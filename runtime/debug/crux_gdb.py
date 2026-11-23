@@ -4,6 +4,7 @@ Load once per session (or from ~/.gdbinit):
     source <toolchain>/share/crux/debug/crux_gdb.py
 
 Same kinds as crux_lldb.py (D296, D297, D501): Slice<T> / SliceMut<T> -> len + elements;
+std::collection::ArrayList<T> -> len + elements; std::string::String -> its text;
 Optional<T> -> none | some(v); Result<T, E> -> ok(v) | err(e); payload enums -> the active
 variant + its fields; i8 / u8 print as numbers.
 """
@@ -36,6 +37,38 @@ class ViewPrinter:
 
     def display_hint(self):
         return "array"
+
+
+class ListPrinter(ViewPrinter):
+    """std::collection::ArrayList<T> {ptr, count, room, alloc}: the `count` live elements (R5.4c)."""
+
+    def to_string(self):
+        return f"len={int(self.value['count'])}"
+
+    def children(self):
+        pointer = self.value["ptr"]
+        for index in range(int(self.value["count"])):
+            yield f"[{index}]", (pointer + index).dereference()
+
+
+TEXT_LIMIT = 256  # bytes of a String shown; gdb marks the cut itself
+
+
+class StringPrinter:
+    """std::string::String {bytes: ArrayList<u8>}: the UTF-8 text (R5.5c)."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def to_string(self):
+        data = self.value["bytes"]
+        count = int(data["count"])
+        if count == 0:
+            return ""
+        return data["ptr"].lazy_string(encoding="utf-8", length=min(count, TEXT_LIMIT))
+
+    def display_hint(self):
+        return "string"
 
 
 class OptionalPrinter:
@@ -102,6 +135,8 @@ def _is_payload_enum(type_):
 
 _PATTERNS = [
     (re.compile(r"^(struct )?Slice(Mut)?<.+>$"), ViewPrinter),
+    (re.compile(r"^(struct )?std::collection::ArrayList<.+>$"), ListPrinter),
+    (re.compile(r"^(struct )?std::string::String$"), StringPrinter),
     (re.compile(r"^(struct )?Optional<.+>$"), OptionalPrinter),
     (re.compile(r"^(struct )?Result<.+>$"), ResultPrinter),
 ]

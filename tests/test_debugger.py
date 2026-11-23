@@ -16,7 +16,8 @@ MODE:
   lldb-arrays DEBUGGER = lldb: tests/debugger/arrays.cx at --debug=full O0 prints fixed arrays
             (nested, of structs), a view's len + elements via ptr, real fn signatures (H1.2c).
   lldb-formatters DEBUGGER = lldb: runtime/debug/crux_lldb.py loaded, views / payload enums /
-            optionals / results / i8 print formatted (H1.3b).
+            optionals / results / i8 print formatted (H1.3b); ArrayList lists its elements and
+            String shows its text (R5.4c / R5.5c, tests/debugger/lists.cx).
   natvis    runtime/debug/crux.natvis is well-formed natvis; Windows: the debug PDB embeds it +
             one entry per payload enum (D500).
   pdb       (Windows) the PDB is published with the executable under `<out>.pdb`, which the
@@ -397,6 +398,9 @@ def check_enums(debugger: str, cruxc: str, work: Path) -> int:
 ARRAYS = HERE / "debugger" / "arrays.cx"
 # arrays.cx: `total`'s return (a view parameter) and `main`'s return.
 ARRAYS_TOTAL_LINE, ARRAYS_RETURN_LINE = 15, 25
+# lists.cx (R5.4c / R5.5c): an ArrayList<i32> of three, an empty one and a String; break at line 14.
+LISTS = HERE / "debugger" / "lists.cx"
+LISTS_TOTAL_LINE = 14
 
 
 def check_arrays(debugger: str, cruxc: str, work: Path) -> int:
@@ -462,6 +466,9 @@ def formatter_cases(kind: str) -> list[tuple[Path, str, int, list[str], list[str
             (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"],
              ["(Slice<i32>) view = len=2 {\n  [0] = 20\n  [1] = 30\n}"]),
             (VARS, "vars.cx", VARS_INNER_LINE, ["small", "byte"], ["small = -5", "byte = 200"]),
+            (LISTS, "lists.cx", LISTS_TOTAL_LINE, ["numbers", "empty", "text"],
+             ["(std::collection::ArrayList<i32>) numbers = len=3 {\n  [0] = 10\n  [1] = 20\n  [2] = 30\n}",
+              "empty = len=0", '(std::string::String) text = "hello list"']),
         ]
     if kind == "gdb":
         return [
@@ -470,12 +477,18 @@ def formatter_cases(kind: str) -> list[tuple[Path, str, int, list[str], list[str
               "none", "ok = 7", "err = invalid"]),
             (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"], ["len=2", "20, 30"]),
             (VARS, "vars.cx", VARS_INNER_LINE, ["small", "byte"], ["= -5", "= 200"]),
+            (LISTS, "lists.cx", LISTS_TOTAL_LINE, ["numbers", "empty", "text"],
+             ["len=3", "10, 20, 30", "len=0", '"hello list"']),
         ]
     # cdb: natvis from the PDB (`dx` applies visualizers).
     return [
         (ENUMS, "enums.cx", ENUMS_RETURN_LINE, ["shape", "round", "some", "none", "good", "bad"],
          ["rect", "circle", "some(11)", "none", "ok(7)", "err(invalid)"]),
         (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"], ["[len]", "[0]", "20", "[1]", "30"]),
+        (LISTS, "lists.cx", LISTS_TOTAL_LINE, ["numbers", "empty", "text"],
+         ["{ len=0x3 } [Type: std::collection::ArrayList<i32>]", "[capacity]       : 0x4",
+          "[0]              : 10 [Type: int]", "[2]              : 30 [Type: int]", "{ len=0x0 }",
+          'text             : "hello list" [Type: std::string::String]']),
         # `,en` is a no-op on a non-enum err payload: an int prints its value, a struct `{...}`.
         (RESULTS, "results.cx", RESULTS_BOUND_LINE, ["number", "problem"],
          ["number           : err(42)", "err              : 42 [Type: int]",
@@ -567,7 +580,8 @@ def check_natvis(cruxc: str, llvm_bin: Path, work: Path) -> int:
             linked = out.read_text(encoding="utf-8")
             errors += natvis_errors(linked, "linked natvis")
             for want in ('<Type Name="enums::Shape">', '<ExpandedItem Condition="tag == 2">rect</ExpandedItem>',
-                         '<DisplayString Condition="tag == 0">empty</DisplayString>', 'Name="Slice&lt;*&gt;"'):
+                         '<DisplayString Condition="tag == 0">empty</DisplayString>', 'Name="Slice&lt;*&gt;"',
+                         'Name="std::collection::ArrayList&lt;*&gt;"', 'Name="std::string::String"'):
                 if want not in linked:
                     errors.append(f"linked natvis lacks {want}")
             for unwanted in ('Name="enums::Color"', 'Name="Result&lt;i32', "crux:enums"):

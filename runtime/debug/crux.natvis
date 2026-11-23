@@ -3,7 +3,7 @@
      cruxc embeds this file and links it into every Windows debug PDB (/NATVIS); the
      per-program payload-enum entries are appended where the marker below stands (D500).
      Shapes as stored (D296, D297): views {ptr, len}; optionals {tag, value}; results
-     {tag, ok, err}; payload enums {tag, <Variant>: {fields}...}. -->
+     {tag, ok, err}; payload enums {tag, <Variant>: {fields}...}; std types as declared. -->
 <AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
   <Type Name="Slice&lt;*&gt;">
     <DisplayString>{{ len={len} }}</DisplayString>
@@ -23,6 +23,25 @@
         <Size>len</Size>
         <ValuePointer>ptr</ValuePointer>
       </ArrayItems>
+    </Expand>
+  </Type>
+  <!-- R5.4c: ArrayList<T> {ptr, count, room, alloc}: the `count` live elements. -->
+  <Type Name="std::collection::ArrayList&lt;*&gt;">
+    <DisplayString>{{ len={count} }}</DisplayString>
+    <Expand>
+      <Item Name="[len]">count</Item>
+      <Item Name="[capacity]">room</Item>
+      <ArrayItems>
+        <Size>count</Size>
+        <ValuePointer>ptr</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <!-- R5.5c: String {bytes: ArrayList<u8>} shows its UTF-8 text. -->
+  <Type Name="std::string::String">
+    <DisplayString>{bytes.ptr,[bytes.count]s8}</DisplayString>
+    <Expand>
+      <Item Name="[len]">bytes.count</Item>
     </Expand>
   </Type>
   <Type Name="Optional&lt;*&gt;">

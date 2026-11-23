@@ -1,0 +1,16 @@
+module lists;
+
+import std::collection::ArrayList;
+import std::string::String;
+
+fn main(): i32 {
+    var numbers = ArrayList<i32>.new();
+    numbers.push(10);
+    numbers.push(20);
+    numbers.push(30);
+    var empty = ArrayList<i32>.new();
+    var text = String.new();
+    text.push_str("hello list");
+    let total = numbers[0] + numbers[2] + (text.len() as i32);
+    return total - 50 + (empty.len() as i32);
+}

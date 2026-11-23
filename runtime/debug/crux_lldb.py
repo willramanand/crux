@@ -5,11 +5,15 @@ Load once per session (or from ~/.lldbinit):
 
 Shapes as cruxc describes them (D296, D297, D501):
   Slice<T> / SliceMut<T>   {ptr: *T, len: usize}         -> len=N + the N elements
+  ArrayList<T>             {ptr, count, room, alloc}      -> len=N + the N elements (R5.4c)
+  String                   {bytes: ArrayList<u8>}         -> the text, quoted (R5.5c)
   Optional<T>              {tag: OptionalTag, value: T}  -> none | some(v), value only when some
   Result<T, E>             {tag: ResultTag, ok: T, err: E} -> ok(v) | err(e), the active payload only
   payload enum             {tag: <E>::tag, <Variant>: {fields}...} -> active variant + its fields
   i8 / u8                  printed as numbers, not characters (D295)
 """
+
+import json
 
 import lldb
 
@@ -32,7 +36,10 @@ def _tag(value):
 
 
 class ViewProvider:
-    """Slice<T> / SliceMut<T>: the elements behind `ptr`, `len` of them."""
+    """Slice<T> / SliceMut<T>: the elements behind `ptr`, `len` of them. Also
+    `ArrayList<T>` (`LEN = "count"`, R5.4c): the first `count` of its `room` slots."""
+
+    LEN = "len"
 
     def __init__(self, value, internal_dict):
         self.value = value
@@ -41,7 +48,7 @@ class ViewProvider:
     def update(self):
         raw = self.value.GetNonSyntheticValue()
         self.ptr = raw.GetChildMemberWithName("ptr")
-        self.len = raw.GetChildMemberWithName("len").GetValueAsUnsigned(0)
+        self.len = raw.GetChildMemberWithName(self.LEN).GetValueAsUnsigned(0)
         self.element = self.ptr.GetType().GetPointeeType()
         self.size = self.element.GetByteSize()
         return False
@@ -70,6 +77,38 @@ class ViewProvider:
 def view_summary(value, internal_dict):
     raw = value.GetNonSyntheticValue()
     return f"len={raw.GetChildMemberWithName('len').GetValueAsUnsigned(0)}"
+
+
+class ListProvider(ViewProvider):
+    """std::collection::ArrayList<T> {ptr, count, room, alloc}: the `count` live elements."""
+
+    LEN = "count"
+
+
+def list_summary(value, internal_dict):
+    raw = value.GetNonSyntheticValue()
+    return f"len={raw.GetChildMemberWithName('count').GetValueAsUnsigned(0)}"
+
+
+TEXT_LIMIT = 256  # bytes of a String shown; longer text ends in an ellipsis
+
+
+def string_summary(value, internal_dict):
+    """std::string::String {bytes: ArrayList<u8>}: the text, quoted (R5.5c). It is always well-formed
+    UTF-8, so only the TEXT_LIMIT cut can split a scalar (shown as U+FFFD)."""
+    raw = value.GetNonSyntheticValue().GetChildMemberWithName("bytes")
+    pointer = raw.GetChildMemberWithName("ptr").GetValueAsUnsigned(0)
+    count = raw.GetChildMemberWithName("count").GetValueAsUnsigned(0)
+    if count == 0:
+        return '""'
+    process = value.GetProcess()
+    error = lldb.SBError()
+    data = process.ReadMemory(pointer, min(count, TEXT_LIMIT), error)
+    if not error.Success() or data is None:
+        return "<unreadable>"
+    text = bytes(data).decode("utf-8", errors="replace")
+    shown = json.dumps(text, ensure_ascii=False)
+    return shown + "..." if count > TEXT_LIMIT else shown
 
 
 class OptionalProvider:
@@ -201,6 +240,10 @@ def __lldb_init_module(debugger, internal_dict):
     for pattern in ("^Slice<.+>$", "^SliceMut<.+>$"):
         run(f'type synthetic add {category} -x "{pattern}" -l {MODULE}.ViewProvider')
         run(f'type summary add -e {category} -x "{pattern}" -F {MODULE}.view_summary')
+    # R5.4c / R5.5c: std::collection::ArrayList<T> lists its elements, std::string::String shows its text.
+    run(f'type synthetic add {category} -x "^std::collection::ArrayList<.+>$" -l {MODULE}.ListProvider')
+    run(f'type summary add -e {category} -x "^std::collection::ArrayList<.+>$" -F {MODULE}.list_summary')
+    run(f'type summary add {category} -x "^std::string::String$" -F {MODULE}.string_summary')
     run(f'type synthetic add {category} -x "^Optional<.+>$" -l {MODULE}.OptionalProvider')
     run(f'type summary add -e {category} -x "^Optional<.+>$" -F {MODULE}.optional_summary')
     run(f'type synthetic add {category} -x "^Result<.+>$" -l {MODULE}.ResultProvider')
