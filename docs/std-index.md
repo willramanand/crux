@@ -465,9 +465,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (rename(2): atomic, not flushed, D986). |
 | `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name from getentropy(3) (`salt` mixed in; a failed call leaves the salt). |
 | `KIND_FILE:` | const | `pub const KIND_FILE: u8 = 0` | `FileStat.kind` values (shared with the Windows backend). |
-| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` |  |
-| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` |  |
-| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` |  |
+| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` | A directory. |
+| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` | A symlink (Windows: name-surrogate reparse point). |
+| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` | Anything else (device, pipe, socket). |
 | `KIND_UNKNOWN:` | const | `pub const KIND_UNKNOWN: u8 = 4` | The OS did not say (`DT_UNKNOWN`); the caller asks `stat_path`. |
 | `FileStat` | struct | `pub struct FileStat` | What `stat_path` found. |
 | `stat_path` | fn | `pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32` | Kind, size, mtime and mode of `path` (stat(2); `follow` = false: lstat(2), a symlink itself). |
@@ -497,9 +497,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one volume, not flushed: D986). |
 | `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name: the performance counter and the process / thread ids, with `salt`. |
 | `KIND_FILE:` | const | `pub const KIND_FILE: u8 = 0` | `FileStat.kind` values (shared with the POSIX backend). |
-| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` |  |
-| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` |  |
-| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` |  |
+| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` | A directory. |
+| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` | A symlink (Windows: name-surrogate reparse point). |
+| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` | Anything else (device, pipe, socket). |
 | `KIND_UNKNOWN:` | const | `pub const KIND_UNKNOWN: u8 = 4` | The OS did not say (POSIX `DT_UNKNOWN`); the caller asks `stat`. |
 | `FileStat` | struct | `pub struct FileStat` | What `stat` found. |
 | `stat_path` | fn | `pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32` | Kind, size, last-write time and attributes of `path`; `follow` = false describes a symlink / junction itself (any name-surrogate reparse point is `KIND_SYMLINK`, like Rust). |

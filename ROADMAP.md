@@ -1106,8 +1106,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         startup hooks only when std::env / std::io imported (hello world unchanged), link-size args case
   - [ ] R6a.4 path + fs: [x] 4a `std::path` PathView / Path + [x] 4b `std::fs` File / read_file / write_file /
         write_atomic / remove_file (`r6a-4ab-path-file`, D847-D848, 48 Rust path vectors, fs kinds in
-        io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [ ] 4c metadata / dirs;
-        [ ] 4d fault pass
+        io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [x] 4c metadata / exists /
+        canonical / absolute / create_dir_all / read_dir / remove_dir, write_atomic keeps mode, relative long
+        paths (`r6a-4c-fs-dirs`, D849, test_fs_dirs); [ ] 4d fault pass
   - [ ] R6a.4e IO DX (user 2026-11-23, lane B after 4c, before R6a.5 / S1 slice 8): `io::print` / `println` /
         `eprint` / `eprintln` taking `$".."` (handler -> stack buffer -> stream, no heap, `fails io::Error`);
         `main` may return `fails` (`try io::println(..)` one line); `Write.write_str(StringView)` (no `.bytes()`);

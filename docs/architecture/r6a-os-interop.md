@@ -225,7 +225,8 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   followed), name only avoids clashes; `already_exists` retries up to 64 names, then fails. Alt: BCryptGenRandom
   on Windows (extra import lib); a fixed `<name>.tmp` (two writers clash).
   Permissions: temp is created 0666 & ~umask (Windows default ACL), so the target's mode / ACL / attributes
-  are lost on replace (fix in 4c: fstat target + fchmod temp before rename; Windows copy attributes).
+  are lost on replace (fix in 4c: fstat target + fchmod temp before rename; Windows copy attributes;
+  done R6a.4c, D849).
 - D848 (R6a.4a) paths: `PathView` borrows a `Slice<u8>` (no StringView constructor: view loans are
   untracked, D557); style = target unless `posix` / `windows` / `with_style`. Rust `std::path` rules for
   components / parent / file_name / extension / push / join (verbatim push not normalized, like Rust).
@@ -233,6 +234,20 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   path, drops `..` at a root, empty -> `.`, verbatim unchanged. Windows long paths: absolute drive / UNC
   >= 248 bytes -> normalize then `\\?\` / `\\?\UNC\` at the OS call; relative ones not prefixed (debt).
   Alt: `PathView.new(StringView)` once D557 tracks views; process long-path manifest opt-in.
+- D849 (R6a.4c) dirs + metadata shape: `fs::canonical` drops the verbatim prefix of the
+  GetFinalPathNameByHandleW answer only when the plain form reads the same (the `dunce` crate rules:
+  `\\?\X:\..` or `\\?\UNC\..`, under 260 bytes, no reserved device name (CON PRN AUX NUL COM0-9 LPT0-9,
+  any extension, trailing spaces), no name ending in `.` / space, no byte Win32 forbids); Rust keeps
+  the prefix always. `absolute` lives in `std::fs`, not `std::path` (`sys` imports `path`: a cycle).
+  `read_dir` returns an owned `ArrayList<DirEntry { name, kind }>` (no iterator; fmt-cx walks small
+  trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
+  Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
+  `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+  `write_atomic` sets the target's permissions on the open temp handle before writing, never by
+  name: POSIX `mode & 0777`, Windows hidden / system / archive / not-indexed (not read-only: a
+  read-only target cannot be replaced and a read-only temp could not be cleaned up).
+  Alt: Rust's always-verbatim canonical; `ReplaceFileW` (keeps ACLs but is not atomic and fails
+  in odd ways); a streaming `ReadDir` iterator (later, if a caller needs it).
 
 Estimate: 11 steps / 27 slices
 
@@ -626,3 +641,33 @@ Estimate: 11 steps / 27 slices
   temp; O0 + O2), link-size case 7 (read-only fs program has no write / atomic / remove / entropy code).
   Manual ch20 paths + files sections doctested. Hello world unchanged (case 1).
 - Left: 4c metadata / directories; debt rows `R6a.4ab`.
+
+### R6a.4c (branch `r6a-4c-fs-dirs`, implementation notes)
+- `stdlib/std/fs.cx` (D849): `FileKind`, `Metadata` (+ `is_file` / `is_dir` / `is_symlink`),
+  `metadata` / `symlink_metadata`, `exists` (only `not_found` = false), `canonical` (+ private
+  `simplify_verbatim`), `absolute` (per-OS `absolute_of`), `create_dir`, `create_dir_all` (recursive on
+  `parent()`), `remove_dir`, `DirEntry` + `read_dir` (DT_UNKNOWN -> lstat of the joined path).
+  `write_atomic` stats the target once (follows symlinks; only a regular file's mode is copied) and
+  `fill` sets it on the temp handle before writing.
+- Windows backend: `open_meta` (FILE_READ_ATTRIBUTES, BACKUP_SEMANTICS, OPEN_REPARSE_POINT when not
+  following), `stat_path` (GetFileInformationByHandle + FileAttributeTagInfo for the tag; FILETIME ->
+  Unix seconds / nanos), `full_units` / `full_path` (GetFullPathNameW), `final_path`
+  (GetFinalPathNameByHandleW, size loop), `create_dir` / `remove_dir`, `read_dir` (FindFirstFileW /
+  FindNextFileW; ERROR_FILE_NOT_FOUND on the first call = empty, like Rust), `set_permissions`
+  (SetFileInformationByHandle FileBasicInfo). `wide_path` sends relative / drive- / root-relative
+  paths of 248+ bytes through GetFullPathNameW, then `\\?\` / `\\?\UNC\`.
+- POSIX backend: `stat` / `lstat` into a 256-byte buffer read at `stat_layout()` offsets (linux x64,
+  linux arm64, macOS), `realpath(path, NULL)` + `free`, `mkdir` 0777, `rmdir`, `opendir` / `readdir`
+  (errno cleared before each call to tell end from error) / `closedir`, `fchmod` (EINTR retried).
+- Windows folds `..` before the lookup, so `canonical("missing/..")` succeeds there (POSIX fails);
+  documented on `canonical`. A forward-slash relative symlink target (`os.symlink("a/b")`) does not
+  resolve on Windows (ERROR_INVALID_NAME): OS behavior, the test uses `\`.
+- Tests: `test_fs_dirs` (file / dir / junction / file symlink kinds (symlink only when the host
+  allows it), mtime vs Python, `..`-heavy canonical and canonical through a junction vs
+  `os.path.realpath`, `con` / `dot.` stay verbatim, absolute, create_dir_all twice + trailing `/` +
+  file in the way, create_dir without parent, read_dir of 10 000 entries + kinds + errors, remove_dir
+  not empty, write_atomic keeps hidden / 0600, relative 270-byte path through create_dir_all /
+  write_file / write_atomic / remove_file, two processes racing create_dir_all over 200 trees; O0 + O2;
+  linux-x64 / linux-arm64 / macos-arm64 `check`). Manual ch20 directories section doctested.
+  Hello world unchanged (link-size case 1).
+- Left: 4d fault pass; debt rows `R6a.4c`.
