@@ -210,6 +210,15 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   subpart); an incomplete trailing sequence (<= 3 bytes) is held in the `Stdout` / `Stderr` value and
   counted as written, finished by that value's next write. Carry is per stream value (not process-wide).
   Alt: Rust's rule (non-UTF-8 to a console = `invalid_input` error); process-global carry (needs a lock).
+- D846 (R6a.3) env surface: `env::var_os(name: StringView): OsString? fails io::Error` (`var` is a
+  keyword); unset and empty name = `null`, NUL in the name = `invalid_input` (no OS call), backend
+  failure = `io::Error.from_os`, allocation = `out_of_memory`. `args()` stops the program on allocation
+  failure (like `String.push`). Windows split = shell32 `CommandLineToArgvW` rules (program name: leading
+  quote to next quote, else to space / tab; `""` inside quotes = literal quote that ends quoting), not
+  the 2008+ CRT / Rust rule (`""` keeps quoting); empty command line = no arguments (shell32 gives the
+  exe path). SIGPIPE (D844) is ignored for programs importing `std::io` (std::env imports it). Runtime
+  hooks live in `runtime/args.c`, included by panic.c (one precompiled object, gc drops unused).
+  Alt: name `env::get`; Rust's CRT rule; exe path for an empty line; a separate runtime object.
 
 Estimate: 11 steps / 27 slices
 
@@ -466,3 +475,30 @@ Estimate: 11 steps / 27 slices
   Windows console branch (release / hello world unchanged, banned list unchanged).
 - Real console not testable in ctest (no console attached): converter + carry tested directly; console
   smoke = manual. Left: SIGPIPE startup shim (D844 row, retargeted R6a.3), Linux shim run (G4), debt rows `R6a.2b`.
+
+### R6a.3 (branch `r6a-3-args-env`, implementation notes)
+- `stdlib/std/ffi.cx`: `OsString` (owns `ArrayList<u8>`) / `OsStr` (ref struct over `Slice<u8>`):
+  `from_bytes`, `as_bytes`, `as_os_str`, `len`, `is_empty`, `to_str` (validate then
+  `from_utf8_unchecked`; the view rule D557 applies: pass it straight to a call or `try`),
+  `to_string_lossy`.
+- `stdlib/std/env.cx`: `args()`, `var_os()`, `current_dir()` (D846) over the per-OS backend surface
+  `args(out) fails i32`, `env_var(name, out): bool fails i32`, `current_dir(out) fails i32`,
+  `NO_MEMORY = -1`; `io::Error.from_os(code)` (new, public) gives the kind.
+- Windows (`std/sys/windows.cx`): `GetCommandLineW` scanned to its NUL, capped at 32768 units, copied,
+  then `std/sys/cmdline.cx` `split` (pure Crux, every index checked, an argument never longer than
+  the line, WTF-8 out so lone surrogates survive). `GetEnvironmentVariableW` with `SetLastError(0)`
+  first (0 + error 0 = set but empty; 203 = unset) and `GetCurrentDirectoryW`: size-retry loops
+  (`grow_to`: the size asked for, else doubling).
+- POSIX (`std/sys/posix.cx`): `crux_rt_args_count` / `crux_rt_arg` (runtime/args.c, argv never copied
+  there, copied per call into `OsString`s), `getenv` copied at once, `getcwd` doubling on ERANGE.
+- Compiler: `lowering::StartupHooks { args, ignore_sigpipe }` set in `Backend::emit_entry_point`
+  (abi.cpp) for non-Windows targets when a shipped std unit `std.env` / `std.io` is in the program;
+  with hooks the shim is `main(i32 %argc, ptr %argv)` calling `crux_rt_set_args` / `crux_rt_ignore_sigpipe`
+  first (TextSink + LlvmSink). Checker: shipped std may name `crux_rt_*` C symbols (E0611 exemption).
+- Tests: conformance `test_cmdline_split` (23 vectors + 400 seeded random lines vs shell32
+  `CommandLineToArgvW` via ctypes, test-only; O0 + O2), `test_env_args_var_cwd` (args with quotes,
+  empty, backslashes, non-BMP, tab; set / empty / unset / unicode-name / empty-name vars, NUL name
+  refused, non-ASCII cwd; O0 + O2; linux-x64 + macos-arm64 `check`), `test_startup_hooks_ir` (shim
+  signature + hook calls per program; Linux assertions run in G4), ir-builder hook text, link-size case 6
+  (args-only: args path kept, no var / cwd / stream code). Hello world unchanged (case 1).
+- Left: debt rows `R6a.3`.

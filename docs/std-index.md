@@ -10,8 +10,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::arena` (6 items, `stdlib/std/arena.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (27 items, `stdlib/std/collection.cx`)
+- `std::env` (3 items, `stdlib/std/env.cx`)
+- `std::ffi` (13 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
-- `std::io` (15 items, `stdlib/std/io.cx`)
+- `std::io` (16 items, `stdlib/std/io.cx`)
 - `std::memory` (8 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (23 items, `stdlib/std/memory/core.cx`)
@@ -23,8 +25,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string` (25 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
-- `std::sys::posix` (4 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (6 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
+- `std::sys::posix` (8 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (10 items, `stdlib/std/sys/windows.cx`)
 
 ## `std::arena`
 
@@ -81,6 +84,32 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
 
+## `std::env`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `args` | fn | `pub fn args(): ArrayList<OsString>` | The process arguments, the program name first. |
+| `var_os` | fn | `pub fn var_os(name: StringView): OsString? fails io::Error` | The value of environment variable `name`, or `null` when it is unset (set but empty is an empty `OsString`). |
+| `current_dir` | fn | `pub fn current_dir(): OsString fails io::Error` | The current working directory (absolute). |
+
+## `std::ffi`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OsString` | struct | `pub struct OsString` | An owned OS string (POSIX bytes / Windows WTF-8). |
+| `OsStr` | ref struct | `pub ref struct OsStr` | A borrowed OS string. |
+| `OsString.new` | fn | `pub fn OsString.new(): Self` | An empty OS string. |
+| `OsString.from_bytes` | fn | `pub fn OsString.from_bytes(bytes: ArrayList<u8>): Self` | Takes `bytes` as an OS string without copying or checking. |
+| `OsString.as_bytes` | fn | `pub fn OsString.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes (POSIX bytes / Windows WTF-8). |
+| `OsString.as_os_str` | fn | `pub fn OsString.as_os_str(self: &Self): OsStr from self` | A borrowed view. |
+| `OsString.len` | fn | `pub fn OsString.len(self: &Self): usize` | Length in bytes. |
+| `OsString.is_empty` | fn | `pub fn OsString.is_empty(self: &Self): bool` | True when there are no bytes. |
+| `OsString.to_str` | fn | `pub fn OsString.to_str(self: &Self): StringView fails Utf8Error` | The text, or the first invalid sequence when the bytes are not well-formed UTF-8 (a Windows unpaired surrogate is one). |
+| `OsString.to_string_lossy` | fn | `pub fn OsString.to_string_lossy(self: &Self): String` | An owned UTF-8 copy; each invalid sequence becomes U+FFFD. |
+| `OsStr.as_bytes` | fn | `pub fn OsStr.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
+| `OsStr.len` | fn | `pub fn OsStr.len(self: &Self): usize` | Length in bytes. |
+| `OsStr.to_str` | fn | `pub fn OsStr.to_str(self: &Self): StringView fails Utf8Error` | The text, or the first invalid sequence (see `OsString.to_str`). |
+
 ## `std::fmt`
 
 | Item | Kind | Signature | Doc |
@@ -122,6 +151,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short). |
 | `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
 | `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
+| `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
 
 ## `std::memory`
 
@@ -333,6 +363,12 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `scalar_count` | fn | `pub fn scalar_count(bytes: Slice<u8>): usize?` | Number of scalars in `bytes`, or null when `bytes` is not well-formed UTF-8. |
 | `view` | fn | `pub fn view(bytes: Slice<u8>): StringView fails Utf8Error` | `bytes` as a StringView, or the first invalid sequence when `bytes` is not well-formed UTF-8. |
 
+## `std::sys::cmdline`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
+
 ## `std::sys::posix`
 
 | Item | Kind | Signature | Doc |
@@ -340,6 +376,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `std_handle` | fn | `pub fn std_handle(which: u32): usize` | File descriptor 0 / 1 / 2. |
 | `read_handle` | fn | `pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32` | Reads up to `buf.len()` bytes; 0 = end of input. |
 | `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
+| `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (errno is positive). |
+| `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (argv from the entry shim, D982) to `out`. |
+| `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (no NUL inside: the caller checks) to `out`; false when it is unset. |
+| `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory to `out` (getcwd, buffer doubled on ERANGE). |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers). |
 
 ## `std::sys::windows`
@@ -351,4 +391,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
 | `is_console` | fn | `pub fn is_console(handle: usize): bool` | True when `handle` is a console (GetConsoleMode succeeds); pipes and files are not. |
 | `write_console` | fn | `pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32` | Writes up to `units.len()` UTF-16 units to console `handle` and returns how many went out. |
+| `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (no Win32 code is negative except ones past 0x7FFFFFFF, which these calls never return). |
+| `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (GetCommandLineW split by `cmdline::split`) to `out`. |
+| `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (WTF-8, no NUL inside: the caller checks) to `out` as WTF-8; false when it is unset. |
+| `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory (WTF-8) to `out`. |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (the exit status a parent sees). |

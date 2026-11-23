@@ -1099,6 +1099,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         `process::exit` (`r6a-2a-io-core`, D843, Win32 + POSIX backends, pipe round trip, link-size io-only
         case, manual ch20); [x] 2b Windows console WriteConsoleW + utf16 / WTF-8 + fault shim
         (`r6a-2b-console-utf16`, D845, `std::string::utf16`, ctest `std-os-fault`)
+  - [x] R6a.3 args + env + cwd (`r6a-3-args-env`, D846): `std::ffi` OsString / OsStr, `std::env` args /
+        var_os / current_dir, Win own cmdline split (vs CommandLineToArgvW oracle), POSIX argv + SIGPIPE
+        startup hooks only when std::env / std::io imported (hello world unchanged), link-size args case
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,

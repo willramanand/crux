@@ -23,9 +23,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
   User review: D727, D726, D725, D724, D719, D720, D721-D722, D723 (interface-syntax-revert.md Calls).
   User review: D710, D711-D714, D715-D716, D717-D718 (interface-syntax-revert.md Calls).
   User review: D151-D170, D181-D189, D400-D415, D416, D417, D418, D419, D420, D421-D423, D424-D425, D426, D427, D428, D430, D440, D441, D431-D433, D442, D443, D444, D445-D448, D452-D453, D454-D457, D458-D461, D462-D464, D465-D467, D468-D470, D471-D473, D474-D475, D476-D478, D479, D480, D484-D486 (r4-foundations.md Calls; D476 = spec §11 note).
-**NEXT B:** R6a.3 args + env + cwd (r6a-os-interop.md step 3, line ~79; D981/D982), then R6a.4, R6a.5 - S1 critical path; then R5.9b..
-  Done `r6a-2b-console-utf16` R6a.2b D845: Win console WriteConsoleW + split-UTF-8 carry, `std::string::utf16` (Utf16View, WTF-8, to_wide_nul), fault shim ctest `std-os-fault` (notes `### R6a.2b`, debt R6a.2b). Lane B next free D846.
-  User review lane B: D845, D844, D843 (r6a-os-interop.md Calls), D842, D841, D840 [L, decided default], D816-D839 (r5-alloc-collections.md Calls).
+**NEXT B:** R6a.4 path + fs (r6a-os-interop.md step 4, line ~86: 4a PathView/Path, 4b File + read_file/write_atomic, 4c metadata/read_dir; 4d may go to lane C), then R6a.5 - S1 critical path; then R5.9b..
+  Done `r6a-3-args-env` R6a.3 D846: `std::ffi` OsString/OsStr, `std::env` args/var_os/current_dir, Win own cmdline split (shell32 oracle), POSIX argv + SIGPIPE startup hooks only when std::env/io imported (notes `### R6a.3`, debt R6a.3). Lane B next free D847.
+  User review lane B: D846, D845, D844, D843 (r6a-os-interop.md Calls), D842, D841, D840 [L, decided default], D816-D839 (r5-alloc-collections.md Calls).
 **NEXT C:** S1 slice 8 (real fmt-cx CLI + fuzz differential; crux-fmt-s1.md Steps 8) once lane B lands R6a.4 path/fs; until then R6a.9 `crux bind-c`, PK.0 planner, L8 slice 3..
   Done `r5-8b-params-tooling` R5.8b: `params` in fmt-cx, tree-sitter (+ Zed pin), LSP hover / signature help, fuzz seeds, manual (notes r5-alloc-collections.md `### R5.8b`; std may now use `params`). Lane C next free D-C251.
   User review lane C: D-C250 (crux-for-agents.md Maintenance notes), D-C249 (crux-fmt-s1.md Calls), D-C248 (`### R4-14 slice 3` Calls), D-C247 (`### R4-14 slice 2` Calls), D-C246 (r4-rhift-spec-notes.md `### R4-14 slice 1` Calls), D-C245, D-C244 (`### R4-1 slices 2-3` / `### R4-1 slice 1` Calls); older ids in each doc's Calls + `git log -p -- STATE.md`.
