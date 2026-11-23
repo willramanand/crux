@@ -1330,6 +1330,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       flush hook takes a typed `extern C fn()` instead of a `usize` via `memory::transmute` (stdlib/std/io.cx +
       runtime/stdout.c). Rule: a tool limit never shapes std. Check: fmt-cx formats io.cx + bind-c goldens == C++;
       grep 0 `transmute` in the stdout path; io tests + link-size unchanged
+      ([x] slice 1 `s1-8b-parse-gaps`: type forms + scan, chained-comparison / inline / `distinct` gap fixes,
+      io.cx hook typed, render 250 + fuzz 1325 0 mismatch, D-C259; [ ] slice 2 built-in annotations + bind-c
+      goldens in the render corpus)
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux

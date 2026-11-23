@@ -892,8 +892,8 @@ Estimate: 11 steps / 27 slices
   kinds 0/1 format into their 1 KiB array then hand it to `out_write` (no GetStdHandle /
   GetConsoleMode per call any more). `crux_rt_flush_stdout` is declared once, in the new
   target-neutral `std::sys::rt` (io + process both call it; a second declaration is E0611, and
-  the doc build loads both `sys` backends). The hook takes the flush fn as a `usize` address
-  (`memory::transmute`): tools/fmt-cx cannot parse `extern C fn()` types nor `void*` type args.
+  the doc build loads both `sys` backends). The hook takes the flush fn as an `extern C fn()`
+  (S1.8b reverted a `usize` + `memory::transmute` workaround for an old tools/fmt-cx limit).
   POSIX `sys::is_terminal` (isatty). Link: a program that never prints links none of it
   (`link-size` io-only pin unchanged: Stdout / Stderr writes call only the C hook).
 - R6a.4e s2 nits: `description()` hole rule now needs `self: &Self` (checker, E0107 otherwise);

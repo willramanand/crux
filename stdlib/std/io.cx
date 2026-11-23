@@ -14,7 +14,6 @@ module std::io;
 
 import std::collection::ArrayList;
 import std::collection;
-import std::memory;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
@@ -556,9 +555,8 @@ c struct StdoutState {
 }
 
 extern C var crux_rt_stdout: StdoutState;
-// Takes a `void (*)(void)`; passed as a `usize` address (same ABI) until tools/fmt-cx
-// parses `extern C fn()` types and `void*` type arguments (debt row R6a.4f).
-extern C fn crux_rt_stdout_hook(flush: usize);
+// Registers the exit / panic flush (runtime/stdout.c takes a `void (*)(void)`).
+extern C fn crux_rt_stdout_hook(flush: extern C fn());
 
 // Must equal CRUX_STDOUT_CAPACITY in runtime/stdout.c (a test ties the two).
 const OUT_CAPACITY: usize = 8192;
@@ -614,7 +612,7 @@ fn out_mode(): u32 {
     unsafe {
         crux_rt_stdout.handle = handle as u64;
         crux_rt_stdout.mode = mode;
-        crux_rt_stdout_hook(memory::transmute<usize>(crux_rt_io_flush_stdout));
+        crux_rt_stdout_hook(crux_rt_io_flush_stdout);
     }
     return mode;
 }
