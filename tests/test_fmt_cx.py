@@ -258,6 +258,8 @@ fn main(): i32 {{
 
 # Declaration shapes the corpus lacks (layout mode only; all must parse in C++).
 LAYOUT_SNIPPETS = {
+    # D851 `main fails E`: the synthesized wrapper must not add a C++ statement end at `main`.
+    "main-fails": b"module m;\nfn main(): i32 fails E {\n    match x {\n        _ => {},\n    }\n    return ok(1);\n}\n",
     "nested-generics": b"module m;\ntype A = Holder<Holder<i32>>;\ntype B = Result<Slice<u8>, Map<K, Holder<V>>>;\n",
     "split-ge": b"module m;\nconst a: Holder<Holder<i32>>= 1;\nvar g: Holder<i32>= 2;\n",
     # R6a.7: C declarations (`c enum` `-` is a Prefix, `{` an Enum body; `c` a plain word else).

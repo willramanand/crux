@@ -3010,7 +3010,11 @@ class Parser {
             m.functions.push_back(std::move(closure));
         }
         closures.clear();
-        failing_main(m);
+        // A layout parse (formatter, probe) sees the source as written: no synthesized wrapper,
+        // whose nodes span `main` and would add a statement end there.
+        if (!layout) {
+            failing_main(m);
+        }
         return m;
     }
     // R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or i32) keeps its body as
