@@ -582,6 +582,17 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      non-capturing one naming T is a generic fn (E0901 as a fn pointer); boxing one as
      `own Fn` E0901 (next slice). Alt: only the parameters the closure uses (smaller instance
      sets; needs a use scan of types).
+756. D756 (d4 slice 4): an `own FnOnce(..)` call consumes the env through vtable slot 0, for
+     every closure kind: slot 0 of a `crux_vt$<env>$FnOnce` table is a thunk
+     (`crux_oncethunk$<closure fn>`, `(ptr env, A..): R`) that hands a body-FnOnce closure fn its
+     env by value from the box (Direct leaves loaded, an Indirect env passes the box itself) and
+     calls an Fn / FnMut closure fn with the pointer, then drops the env in place. The call site
+     then frees the box by the size / align slots without the drop slot; dropping an uncalled
+     owner still runs drop + free. Alt: a per-vtable flag word telling the call site whether
+     slot 0 consumed (two call protocols; rejected: one protocol keeps the call site fixed).
+     Captured closures called in a body: an FnMut one (`own FnMut`, FnMut closure, FnMut-bounded
+     F, `&mut F`) makes the closure FnMut; an `own FnOnce` / FnOnce-bounded F one is consumed
+     (owned capture -> FnOnce closure, borrowed -> E0205).
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -691,7 +702,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     leg (D754, notes `### d3 slice 6`).
   - d3 slice 7 [x] generic-fn captures (+ recheck-instances leg), model / differential cases for
     closure loans (D755, notes `### d3 slice 7`). d3 closed.
-- d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
+- d4 [x] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
   - d4 slice 1 [x] `[move x]` capture lists (owned env, dropped once), FnOnce by body (env by value,
     call consumes), E-codes for misuse (D751, notes `### d4 slice 1`).
@@ -700,8 +711,9 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   - d4 slice 3 [x] `own Fn..` / `own FnMut..` / `own FnOnce..` through `new fn` (owned fat
     pointer, vtable call / drop / free), the all-owned rule (E0207), nested `[move x]` of an
     enclosing capture, ASan (D753, notes `### d4 slice 3`).
-  - d4 slice 4 [ ] consuming (body-FnOnce) closure as `own FnOnce` via a by-pointer thunk; FnMut
-    capture called inside a closure (notes `### d4 slice 3` Left).
+  - d4 slice 4 [x] consuming (body-FnOnce) closure as `own FnOnce` via a by-pointer thunk; FnMut
+    / FnOnce / bounded-F captures called inside a closure; a generic fn's closure as `own Fn`
+    (D756, notes `### d4 slice 4`). d4 closed.
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
   with `Hash + Eq`, linear GPU command buffer, `own FnMut` handlers); each pain point -> a friction-log entry.
   Check: all compile + run O0 / O2.
@@ -1919,3 +1931,32 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `own Fn` -> `&Fn` coercion as an argument (only calls reborrow today); LSP / tree-sitter /
   fmt-cx cases for `new fn`; d1b slice 2 (`own I` for named interfaces) can reuse
   `release_owned_closure`.
+
+### d4 slice 4 (branch `r4d-d4d-own-fnonce`; D756)
+
+- Checker: `fn_interface_coercion` lets a `closure_once` env meet `own FnOnce` (E0901 stub
+  gone; other targets E0102). Generic closure as `own Fn`: the Cast stays open like `&Fn`
+  (E0901 stub gone); `Instantiator::finish_clone` sends an open owned Cast to `fn_vtable` too.
+- `closure_value`: `calls_mutably(type)` (own FnMut, FnMut closure env, FnMut-bounded F, through
+  `&mut`) + `called` -> the capture is mutable (FnMut env; a `let` source stays a shared slot, so
+  the call is E0104); a called `own FnOnce` / FnOnce-bounded capture is `consumed` (owned ->
+  FnOnce env, borrowed -> E0205).
+- `fn_pointer_call`: a bounded `f` callee that is a place, not a Name (`$env.f` / `*$env.f`), is
+  wrapped as the checked place's Borrow / Move (lifts the d3 s7 "needs its name" stub for
+  places); a `&mut F` place callee reborrows as `&mut *$env.f`.
+- Lowering: `Backend::once_thunk` / `emit_once_thunk` (module.cpp, queued after drop glue, like
+  fn pointer thunks); `interface_reference` uses it as slot 0 of an `own FnOnce` vtable;
+  `dynamic_call` frees an `own FnOnce` callee with `release_owned_closure(fat, false)`.
+- Tests: `test_owned_fn_once_consuming_runs` (consuming env Direct + Indirect (40-byte `Big`),
+  returned / passed / uncalled, captured `own FnMut` called by a closure, `own FnOnce` moved
+  into a closure; O0 + O2 `--trace-resources` frees + drops exact; ASan),
+  `test_closure_calls_captured_closure_run` (FnMut closure `[move c]`, `&mut F`, `[move f]`
+  FnMut / FnOnce F, borrowed Fn F, generic boxed closure; O0 + O2 + recheck-instances; E0104),
+  `test_owned_closure_rules` + 6 cases (E0102, E0201 x 2, E0104 x 2, E0205); d3 s7 E0901 cases
+  retargeted; future-feature test -> borrowing an FnMut closure without move. Manual ch18
+  (`Owned closures` paragraph + run block, `Closures in generic fns` run block), ch13 E0104 /
+  E0901 rows; capabilities `closures` detail.
+- Left (debt): borrowing a borrowing (noncopyable ref struct) FnMut closure into a closure without
+  `move` (E0901); `&mut FnMut` interface-reference capture (E0901); borrow_model has no `own Fn`
+  shape (no model case); `own Fn` -> `&Fn` argument coercion; LSP / tree-sitter / fmt-cx cases
+  for `new fn`.

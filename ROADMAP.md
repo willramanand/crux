@@ -627,6 +627,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       - [x] d1 `&I` / `&mut I` fat refs + vtables, per-method object safety (D741 / D946, E0421; Notes `### d1`)
       - [x] d1b `&I` from type params / generic instances, vtable drop / size / align (D828) + slice 2 drop
         through the vtable slot (Notes `### d1b`; branches r4d-d1b, r5-3b-allocref)
+      - [x] d4 move closures: `[move x]`, FnOnce bounds, `own Fn..` through `new fn`, consuming
+        `own FnOnce` thunk, captured closures called in closures (D751-D753, D756; Notes `### d4 slice 1`-`4`)
 - [x] Remaining M2: optional matching, partial moves (R4a.6: `if let` on `&o` / `&mut o`, local partial
       moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;

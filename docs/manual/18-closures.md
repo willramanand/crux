@@ -221,8 +221,23 @@ fn main(): i32 {
 ```
 
 A non-capturing closure that names a type parameter is a generic fn, which cannot become a `fn(..)`
-pointer yet (`E0901`), and boxing a generic fn's closure as `own Fn(..)` is `E0901`. Calling a
-captured `F`-bounded parameter inside the closure is `E0901` too (pass it on as a parameter).
+pointer yet (`E0901`). A generic fn's closure boxes as `own Fn(..)` like any other (each instance
+builds its vtable), and a closure may call a captured `F`-bounded parameter: an `FnMut` one needs
+the closure in a `var` (`E0104` otherwise), an `FnOnce` one must be moved in (`fn [move f]`).
+
+```crux run expect-exit=42
+module closures::captured_bound;
+
+fn twice<F: FnMut(): i32>(f: F): i32 {
+    var both = fn [move f](): i32 => f() + f();
+    return both();
+}
+
+fn main(): i32 {
+    var n = 18;
+    return twice(fn(): i32 { n += 2; return n; });
+}
+```
 
 ## Closure references
 
@@ -391,7 +406,10 @@ everything it uses (the all-owned rule): a closure that still borrows a name is 
 with `move`). A closure that captures nothing is a `fn(A): R` pointer and needs no box
 (`E0102`). Calling `own Fn` borrows it; calling `own FnMut` needs a `var` binding (`E0104`
 otherwise); calling `own FnOnce` consumes it (a second call is `E0201`) and frees the box. Each
-capture is dropped once, when the owner is dropped or the `FnOnce` call ends.
+capture is dropped once, when the owner is dropped or the `FnOnce` call ends. A closure that moves
+a capture out (`FnOnce` by its body) boxes only as `own FnOnce` (`E0102` as `own Fn` / `own
+FnMut`). A closure calling a captured `own FnMut` is itself `FnMut`; calling a captured `own FnOnce`
+moves it out, so list it as `[move f]` (`E0205` otherwise) and the closure becomes `FnOnce`.
 
 ```crux run expect-exit=42
 module closures::owned;
@@ -415,6 +433,27 @@ fn main(): i32 {
     let f = move h.on_event;
     let last: own FnOnce(): i32 = new fn [move f](): i32 => f(10);
     return last() + count();
+}
+```
+
+```crux run expect-exit=42
+module closures::owned_once;
+
+struct Job { id: i32; }
+
+drop fn Job(self: &mut Job) { }
+
+fn finish(job: Job): i32 {
+    return job.id;
+}
+
+fn later(job: Job): own FnOnce(i32): i32 {
+    return new fn [move job](k: i32): i32 => finish(move job) + k;
+}
+
+fn main(): i32 {
+    let done = later(Job { id: 40 });
+    return done(2);
 }
 ```
 
@@ -458,11 +497,8 @@ fn main(): i32 {
 ## What does not work yet
 
 A closure bound on a struct or enum parameter, combined with other bounds and `&FnOnce` are
-`E0901`. A
-closure that moves a capture out (`FnOnce` by body) as `own FnOnce(..)` is `E0901` (pass it to
-an `F: FnOnce(..)` bound). Boxing a generic fn's closure, capturing a noncopyable ref
-struct without `move`, assigning a captured borrow itself and a body that rebinds a captured
-name are `E0901`.
+`E0901`. Capturing a noncopyable ref struct (a borrowing `FnMut` closure included) without
+`move`, assigning a captured borrow itself and a body that rebinds a captured name are `E0901`.
 
 A generic function cannot become a pointer yet (wrap one instance in a non-generic fn), nor can a
 function returning a borrow (`E0901`). An `export C fn` uses the C calling convention, so it does
