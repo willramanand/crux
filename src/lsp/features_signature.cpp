@@ -193,7 +193,8 @@ Json Server::signature_help(Document& document, const Json& params) {
         ++cursor;
         for (size_t i = 0; i < function.parameters.size(); ++i) {
             const auto& parameter = function.parameters[i];
-            const auto shown = std::string(parameter.mutable_binding ? "var " : "") +
+            const auto shown = std::string(parameter.params ? "params " : "") +
+                               std::string(parameter.mutable_binding ? "var " : "") +
                                parameter.name + ": " + display_type(parameter.type);
             cursor += i ? 2 : 0;
             if (label.compare(cursor, shown.size(), shown) != 0) {
@@ -218,6 +219,11 @@ Json Server::signature_help(Document& document, const Json& params) {
     if (function.receiver && !ranges.empty()) {
         ranges.erase(ranges.begin());
         first_argument = 1;
+    }
+    // R5.8b (D615): a `params` parameter takes every argument from its position on.
+    if (!ranges.empty() && ranges.size() + first_argument == function.parameters.size() &&
+        function.parameters.back().params) {
+        active = std::min(active, ranges.size() - 1);
     }
     Docs docs;
     const auto& text_of_owner = resolved->owner->source->text;

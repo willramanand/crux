@@ -141,8 +141,9 @@ std::string display_function(const Function& function) {
     result += '(';
     for (size_t i = 0; i < function.parameters.size(); ++i) {
         const auto& parameter = function.parameters[i];
-        result += (i ? ", " : "") + std::string(parameter.mutable_binding ? "var " : "") +
-                  parameter.name + ": " + display_type(parameter.type);
+        result += (i ? ", " : "") + std::string(parameter.params ? "params " : "") +
+                  std::string(parameter.mutable_binding ? "var " : "") + parameter.name + ": " +
+                  display_type(parameter.type);
     }
     result += ')';
     if (function.never_result) {

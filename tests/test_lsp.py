@@ -2265,6 +2265,34 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(result['activeParameter'],active)
         self.assertEqual(client.stop(),0)
 
+    def test_signature_help_and_hover_show_params(self):
+        # R5.8b (D615): hover + signature help spell `params xs: Slice<T>`; every argument at or
+        # past the `params` position marks it active.
+        text=('module main;\n\nfn sum(scale: i64, params xs: Slice<i64>): i64 {\n    return scale;\n}\n\n'
+              'fn main(): i32 {\n    let t = sum(1, 2, 3);\n    //BODY\n    return 0;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        label='fn sum(scale: i64, params xs: Slice<i64>): i64'
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                  'position':position(text,text.rindex('sum(')+1,False)})
+        self.assertIn(label,hover['contents']['value'])
+        client.version=1
+        for fragment,active in (('sum(|',0),('sum(1, |',1),('sum(1, 2, 3, |',1),('sum(1, 2, 3, 4, 5|);',1)):
+            with self.subTest(fragment=fragment):
+                body=text.replace('//BODY',fragment.replace('|',''))
+                client.version+=1
+                client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                        'contentChanges':[{'text':body}]})
+                offset=text.index('//BODY')+fragment.index('|')
+                result=client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                                  'position':position(body,offset,False)})
+                self.assertEqual(result['signatures'][0]['label'],label)
+                self.assertEqual(self.parameters(result),['scale: i64','params xs: Slice<i64>'])
+                self.assertEqual(result['activeParameter'],active)
+        self.assertEqual(client.stop(),0)
+
     def test_signature_help_uses_the_documents_own_analysis_for_a_complete_call(self):
         client,path=self.signature_client(options={'crux':{'testing':True}})
         before=client.result('crux/stats',{})
