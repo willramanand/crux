@@ -242,6 +242,56 @@ fn main(): i32 {
 }
 ```
 
+## Arenas: `Arena`
+
+`std::arena::Arena` hands out many small values that all die together. It takes an `AllocRef`, carves
+values out of chunks (1024 bytes first, each new chunk twice the last; a value too big for the next chunk
+gets a chunk of its own), and `reset()` drops every value at once while keeping the first chunk for the
+next round. Dropping the arena gives every chunk back. `create(v)` takes the arena by `&` and returns
+`&mut T` ([chapter 6](06-borrowing.md) has the borrow rules); `try_create(v)` returns `fails AllocError`
+where `create` stops the program with `P0009` "Arena: allocation failed".
+
+```crux run expect-exit=42
+module collections::arena;
+
+import std::arena::Arena;
+import std::memory::AllocRef;
+
+struct Point { x: i32; y: i32; }
+
+fn main(): i32 {
+    var arena = Arena.new(AllocRef.heap());
+    var round = 0;
+    var total = 0;
+    while (round < 3) {
+        let a = arena.create(Point { x: 1, y: 2 });
+        let b = arena.create(Point { x: 3, y: 4 });
+        a.x += b.y;
+        total = total + a.x + a.y + b.x;
+        arena.reset();
+        round = round + 1;
+    }
+    return total + 12;
+}
+```
+
+The arena never runs destructors, so a type with one (or holding one, like `String`) is `E0102` at the
+call; so is a linear type and an unbounded generic `T` (`T: Copy` is fine):
+
+```crux expect-error=E0102
+module collections::arena_owner;
+
+import std::arena::Arena;
+import std::memory::AllocRef;
+import std::string::String;
+
+fn main(): i32 {
+    let arena = Arena.new(AllocRef.heap());
+    let name = arena.create(String.from("a"));   // E0102: String has a destructor
+    return 0;
+}
+```
+
 Not yet: `a == b` on whole lists (it waits for conditional conformance, so `equal` is the way today),
 `for` loops over a list (use a counted loop and `list[i]`), `sort`, `iter` / `map` / `filter`, `Map<K, V>` and
 `Set<K>` (ROADMAP R5.10).

@@ -977,6 +977,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] R5.6a sealed fresh-loan rule: `Arena.create` / `try_create` (`&self -> &mut T`) results = fresh disjoint
       places under a shared arena loan; user `&self -> &mut` stays E0204; std::arena stub (D838;
       r5-alloc-collections.md `### R5.6a`; branch r5-6a-fresh-loan)
+- [x] R5.6b `Arena` std: chunked bump over `AllocRef` (doubling, own chunk for oversize, `reset` keeps the
+      first chunk, drop frees all), T with a destructor / linear -> E0102 (D959, D839;
+      r5-alloc-collections.md `### R5.6b`; branch r5-6b-arena)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

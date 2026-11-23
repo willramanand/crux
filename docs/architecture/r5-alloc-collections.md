@@ -106,7 +106,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - R5.6a [O] A {G1} sealed fresh-loan rule (spec §6 audited list = `Arena.create` / `try_create`). Deps R4a+ sp6j.
   Check: two results mutated together OK; reset / drop / move with a live result -> error; escape past arena scope
   -> error; result inside `ref struct` OK; user fn `&self -> &mut` still E0102 (guard); borrow fuzz seeds.
-- R5.6b [O] B {G1} `Arena` std: chunks double, oversize gets its own chunk, `reset` keeps first chunk, T with dtor /
+- R5.6b [x] B {G1} `Arena` std: chunks double, oversize gets its own chunk, `reset` keeps first chunk, T with dtor /
   Linear -> error (D959). Deps 6a, 3b. Check: align 1..4096 vectors; 10^6 creates; Counting allocs stable over a
   reset loop; `try_create` Failing sweep; ASan.
 - R5.7 [O] A (+B, C) R5a phase end: `scripts/phase_end.ps1` gates, security review (below), tick R5 row 1 + Rhift
@@ -291,6 +291,12 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   to a call or `.byte_len()` works -> that is the "live view blocks push" guard until views carry loans.
   String = `{ bytes: ArrayList<u8> }`; `from_utf8` error = `utf8::Utf8Error` (offset + kind). Alt: no `==`
   with views (`s.view() == v` is E0902 today), or `String.eq_view(v)` method.
+- D839 (R5.6b builder) Arena chunk policy: first bump chunk 1024 bytes (lazy, on the first `create`),
+  each new bump chunk doubles; a request that cannot fit a fresh next-size chunk (or aligns past 16) and
+  misses the current chunk gets an own chunk (`round_up(header, align) + size`, aligned to the request).
+  `reset` keeps the first bump chunk and restarts doubling at 2048. D959 check = E0102 at the call (no new
+  code) on a T that needs cleanup, or a non-Copy type parameter (it may have a destructor); linear T is
+  E0102 too. Alt: keep the largest chunk on reset (fewer reallocs per round), new E-code for D959.
 
 Estimate: 13 steps / 30 slices
 
@@ -519,3 +525,21 @@ Estimate: 13 steps / 30 slices
   `reset` (no-op); body anchors a one-element `SliceMut` on a local pointer copy.
 - Tests: borrow_model seeds A1-A9 (RECORDED; accept / E0202 / E0204 incl. the seal), conformance
   `test_std_arena_fresh_loans` (ref struct, `&Arena` param, try_create; O0 + O2), manual ch 6 section.
+
+### R5.6b
+- `stdlib/std/arena.cx` (D839): fields = `AllocRef` + `Cell`s (`head` / `first` / `current` chunk,
+  `used`, `room`, `next_size`), so `create(&self)` bumps through a shared receiver. Every chunk block
+  starts with `ChunkHeader { prev, size, align }` (list newest first; free reads the layout back). `bump`
+  tries the current chunk (`addr()` rounding, any alignment), else a doubled bump chunk, else an own chunk.
+  `reset`: free head..first, then the own chunks older than first, relink first. Drop frees the list.
+  `chunk_bytes()` = test / tuning hook.
+- Checker (`generic_call`): `f.fresh_loan` + T `needs_cleanup()` or non-Copy param -> E0102 (D959).
+- Gotchas: optional pointers do not compare (`!=` on `u8*?` is E0102) -> `address(p)` helper; `own` is a
+  keyword; a `match` on a generic call's `&T fails E` result is E9000 (pre-existing, debt row) -> tests
+  use `try` in helpers; `block.cast<H>()` trips tools/fmt-cx (exit 6) -> typed `let` + transmute.
+- Tests: `test_std_arena_chunks` (align 1..4096 x 3 rounds, no overlap; own chunk 1024 + 8192; doubling;
+  reset loop Counting allocations 4 per round, live 1; 10^6 creates; drop live 0; O0 + O2),
+  `test_std_arena_try_create_failing_sweep` (k 0..5: one error while k < 4, live 0; create OOM -> P0009),
+  `test_std_arena_rejects_destructors` (drop type, field, unbounded T, try_create, linear T; `T: Copy`
+  passes), sanitize-address `arena` (resets + own chunks + drop). Manual ch19 `## Arenas: Arena`.
+  ch13 unchanged (no new code).
