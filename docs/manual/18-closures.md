@@ -205,12 +205,45 @@ fn main(): i32 {
 }
 ```
 
+## Capturing `&mut` borrows
+
+A closure can capture a `&mut T` binding such as a method's `self: &mut S`. When the body only
+reads through it, the closure holds a shared reborrow (`Fn`); when it writes through it (`*p = v`,
+`self.n = v`, a `self: &mut` method) it holds the exclusive reborrow and is an `FnMut`. Either way
+the original reference is borrowed while the closure lives (`E0202`). A closure nested in another
+closure captures that closure's own parameters and locals.
+
+```crux run expect-exit=42
+module closures::mut_capture;
+
+struct Counter { n: i32; }
+
+fn Counter.add_twice(self: &mut Counter, v: i32): i32 {
+    let peek = fn(): i32 => self.n;
+    let before = peek();
+    var add = fn() { self.n = self.n + v; };
+    add();
+    add();
+    return before + self.n;
+}
+
+fn main(): i32 {
+    var c = Counter { n: 1 };
+    let scale = fn(k: i32): i32 {
+        let twice = fn(x: i32): i32 => x * k;
+        return twice(2);
+    };
+    return c.add_twice(10) + scale(10);
+}
+```
+
 ## What does not work yet
 
 A closure bound on a struct or enum parameter, combined with other bounds, `FnOnce`, an owned
-`Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`. A capture inside a closure
-literal nested in another closure, a capturing closure in a generic fn, capturing a `&mut T` or
-ref struct binding and a body that rebinds a captured name are `E0901`. Capture lists
+`Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`. A nested closure capturing a name
+from outside its enclosing closure, a capturing closure in a generic fn, capturing a noncopyable
+ref struct, assigning a captured borrow itself and a body that rebinds a captured name are
+`E0901`. Capture lists
 (`fn [move x]() { .. }`) and `own Fn..` are R4d d4.
 
 A generic function cannot become a pointer yet (wrap one instance in a non-generic fn), nor can a

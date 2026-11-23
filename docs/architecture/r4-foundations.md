@@ -524,6 +524,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      borrow (`&T`, `self: &S`, slices, StringView, `&I`) is copied into the env as-is (field type =
      the borrow, loans carried by the ref struct) instead of `&&T`; `&mut T` / ref struct captures
      stay E0901. Alt: a thunk so fn pointers coerce to `&Fn`; reborrowing `&mut T` captures.
+749. D749 (d3 slice 4): a `&mut T` capture reborrows into the env, shared (`&*x`, Fn) when the
+     body only reads through it, exclusive (`&mut *x`, FnMut) when it writes through it or calls
+     a `self: &mut` method; assigning the captured reference itself is E0901 (no write-back to
+     the outer binding). Copyable ref structs copy in like `&T`. A closure nested in a closure
+     captures only the enclosing closure's own params / locals (beyond it: E0901). Alt: Rust's
+     unique-immutable borrow for `&mut` captures (always exclusive); chaining nested captures
+     through the outer `$env`.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -625,9 +632,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     (D747, notes `### d3 slice 2`).
   - d3 slice 3 [x] `&Fn` / `&mut FnMut` through d1 fat refs, `f: &F` / `&mut F` bound calls, shared-borrow
     captures (`self`, slices, `&T`) (D748, notes `### d3 slice 3`).
-  - d3 slice 4 [ ] FIRST: a `self: &mut S` / `&mut T` capture the body only reads reborrows as shared (method
-    `fn S.run(self: &mut S) { let f = fn() => self.n; }` gives E0901 today); then nested-closure captures, captures in generic fns (+ recheck-instances leg), `&mut T` /
-    ref struct captures, bounded `&F` as `&Fn`, `&Fn` meeting an Fn bound (notes `### d3 slice 3` Left).
+  - d3 slice 4 [x] `&mut T` captures reborrow shared / exclusive by body, copyable ref struct captures,
+    closures nested in closures (own params / locals) (D749, notes `### d3 slice 4`).
+  - d3 slice 5 [ ] generic-fn captures (+ recheck-instances leg), nested captures beyond the enclosing
+    closure, bounded `&F` as `&Fn`, `&Fn` meeting an Fn bound, fn ptr as `&Fn` (thunk), model cases for
+    closure loans (notes `### d3 slice 4` Left).
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
@@ -1650,3 +1659,33 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   recheck-instances leg), `&mut T` / ref struct captures (reborrow), bounded `&F` as `&Fn`, `&Fn`
   meeting an `F: Fn` bound, fn pointers as `&Fn` (thunk), LSP hover of Fn bounds, model /
   differential cases for closure loans.
+
+### d3 slice 4 (branch `r4d-d3d-closures`; D749)
+
+- `&mut T` captures (`closure_value`): a binding of type `&mut T` (not `&mut I` / `&mut FnMut`)
+  becomes `Capture::by_copy` with `reborrow` 1 (field `&T`, initializer `&*x`) or 2 (field
+  `&mut T`, initializer `&mut *x`, env FnMut). Exclusive when the body assigns through it
+  (`scan_closure` `place_root`: `*x = v` sets `written_through`, `x.f = v` both flags, plain
+  `x = v` only `assigned` -> E0901 "assigns captured reference"), takes `&mut`, has a dotted
+  receiver, or calls a method `mutating_method` says takes `self: &mut`. `rewrite_closure`: on a
+  reborrow-2 capture `x.m(..)` -> `(*$env.x).m(..)` (copying the `&mut` field out moved it, E0205);
+  other uses read `$env.x` as slice 3. Loans: the env initializer's reborrow holds the source
+  shared / exclusive to the env's last use (E0202 both ways).
+- Copyable borrow-holding captures (shared-only ref structs) copy in like `&T`; a noncopyable ref
+  struct / `&mut I` is E0901 (d4 `[move x]`); assigning a captured borrow is E0901.
+- Nested closures: a capturing literal inside a closure checks like any other when every capture is
+  bound in the enclosing closure's own scopes (`scopes[scope_floor..]`); a name from beyond it is
+  E0901 "from outside the enclosing closure". The parser now appends lifted closures in literal
+  order (`stable_sort` by N) so the enclosing body checks (and rewrites the nested literal) before
+  the nested fn's `body()`; before, the nested fn came first and was skipped.
+- Tests: `test_closure_mut_reference_captures_run` (read / write `self: &mut S`, `*p` FnMut, copied
+  ref struct, nested closures capturing a param / local / closure; O0 + O2; E0202 x 2),
+  `test_borrowing_closure_rules` (`&mut` capture now E0104 through `let`, noncopyable ref struct +
+  rebinding `&mut` capture E0901, nested-beyond message). Manual ch18 `Capturing &mut borrows`,
+  ch13 E0901 row; capabilities `closures` detail.
+- Left (slice 5): captures in generic fns (closure fn + env generic over the enclosing fn's type
+  params, instance per instance, recheck-instances leg); nested closures capturing an enclosing
+  closure's capture (chain through its `$env`, outer scan must see the inner body's captures);
+  bounded `&F` as `&Fn` (per-instance vtable, d1b style); `&Fn` meeting an `F: Fn` bound
+  (`Instantiator::closure_call` dynamic call); fn pointer as `&Fn` (thunk); model / differential
+  cases for closure loans; LSP hover of Fn bounds.

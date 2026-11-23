@@ -226,7 +226,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0891", "`@build::embed` file missing, not a regular file (directory, device) or unreadable", 90, 1},
     {"E0892", "`@build::embed` file over the embed bound (4 GiB - 1 bytes)", 91, 1},
     {"E0894", "`@build::embed_text` file is not valid UTF-8", 92, 1},
-    {"E0901", "unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (nested / generic fn / `&mut` capture, owned `Fn(..)`, `&FnOnce`, R4d d3-d4)", 93, 3},
+    {"E0901", "unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (beyond an enclosing closure / generic fn / noncopyable ref struct capture, owned `Fn(..)`, `&FnOnce`, R4d d3-d4)", 93, 3},
     {"E0902", "analysis cannot prove a pattern safe (conservative ownership limit)", 96, 2},
     {"E0910", "`break label` / `continue label` names no enclosing loop", 98, 1},
     {"E0911", "loop label shadows the label of an enclosing loop", 99, 1},
