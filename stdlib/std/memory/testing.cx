@@ -11,9 +11,9 @@
 module std::memory::testing;
 
 import std::cell::Cell;
-import std::memory::Layout;
-import std::memory::AllocError;
-import std::memory::Allocator;
+import std::memory::core::Layout;
+import std::memory::core::AllocError;
+import std::memory::core::Allocator;
 
 /// Fails the `k`-th request (0-based) and forwards the rest to `inner`.
 pub struct Failing<A: Allocator> impl Allocator {

@@ -728,7 +728,7 @@ class Collector {
         if (const auto* owner = unit_of(name)) {
             module_items(*owner, true, true);
         }
-        if (name == "std.memory") {
+        if (crux::is_memory_module(name)) {
             // Compiler-provided std::memory operations (no declaration in std/memory.cx).
             for (const auto& [label, detail] : crux::memory_operations) {
                 add(entry(std::string(label), FunctionItem, Items, std::string(detail)));

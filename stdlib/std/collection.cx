@@ -16,7 +16,7 @@ import std::memory;
 import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::Allocator;
-import std::memory::alloc_ref::AllocRef;
+import std::memory::AllocRef;
 import std::ops;
 
 /// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type

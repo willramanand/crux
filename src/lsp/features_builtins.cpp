@@ -1,6 +1,7 @@
 // Hover on builtin types and keywords (c-lsp-interp, R3 best-editor bar): one table of short docs
 // (size / align / range, one line each) with the manual section that explains them. Sizes are the
 // 64-bit layouts every target uses today (manual ch. 3 "Scalar types").
+#include "../memory_ops.hpp"
 #include "server.hpp"
 #include "text_scan.hpp"
 
@@ -270,11 +271,11 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             (module - 2)->kind == Token::Word && (module - 2)->text == "std" &&
             (module - 2 == &tokens.front() || (module - 3)->text != "::") &&
             std::any_of(analysis.import_aliases.begin(), analysis.import_aliases.end(),
-                        [](const auto& alias) { return alias.second == "std.memory"; });
+                        [](const auto& alias) { return crux::is_memory_module(alias.second); });
         const bool std_memory =
-            module->kind == Token::Word &&
-            ((bare && bound != analysis.import_aliases.end() && bound->second == "std.memory") ||
-             full);
+            module->kind == Token::Word && ((bare && bound != analysis.import_aliases.end() &&
+                                             crux::is_memory_module(bound->second)) ||
+                                            full);
         if (const auto* op = byte_operation_doc(at->text); op && std_memory) {
             return answer(std::string(op->code), op->doc, op->chapter);
         }

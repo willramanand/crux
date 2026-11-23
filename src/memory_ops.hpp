@@ -47,4 +47,11 @@ inline constexpr bool is_memory_operation(std::string_view name) {
     return false;
 }
 
+// R5.3d slice 2 (D834): the operations above, `Uninit` and `InteriorMut` answer to the facade
+// `std::memory` and to its leaf `std::memory::core` (where std's own modules import them from,
+// so `std::memory` can re-export `AllocRef` without an import cycle).
+inline constexpr bool is_memory_module(std::string_view unit) {
+    return unit == "std.memory" || unit == "std.memory.core";
+}
+
 } // namespace crux

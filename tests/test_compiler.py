@@ -13163,7 +13163,7 @@ fn main():i32{
     ALLOCREF_PRELUDE = (
         "module main; import std::memory::Layout; import std::memory::AllocError;"
         " import std::memory::Heap; import std::memory::testing::Failing;"
-        " import std::memory::alloc_ref::AllocRef; import std::shared::Shared;\n"
+        " import std::memory::AllocRef; import std::shared::Shared;\n"
         "fn one(a: &AllocRef): i32 fails AllocError {\n"
         "    let layout = try Layout.from_size_align(8, 8); let p = try a.alloc(layout);\n"
         "    var q = p; unsafe { q = try a.realloc(p, layout, 64); }\n"
@@ -13195,7 +13195,7 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
         # The AllocRef drop runs the vtable drop slot: ByShared<A> -> its Shared<A> (the last
         # strong reference here, after the caller's own Shared dropped first).
-        body = ("import std::memory::Heap; import std::memory::alloc_ref::AllocRef;"
+        body = ("import std::memory::Heap; import std::memory::AllocRef;"
                 " import std::shared::Shared; import std::memory::testing::Counting;\n"
                 "fn main(): i32 { let c = Shared.new(Counting.new(Heap {}));"
                 " let r = AllocRef.shared(c.clone()); { let gone = move c; }"
@@ -13205,7 +13205,7 @@ fn main():i32{
                 run = self.resources(body, 42, mode=mode)[2]
                 drops = [line.split()[1] for line in run.stderr.splitlines()
                          if line.startswith("crux.drop")]
-                held = "std.memory.testing.Counting<std.memory.Heap>"
+                held = "std.memory.testing.Counting<std.memory.core.Heap>"
                 self.assertEqual(drops, ["std.shared.Shared<" + held + ">",
                                          "std.memory.alloc_ref.AllocRef",
                                          "std.memory.alloc_ref.ByShared<" + held + ">",
@@ -13241,7 +13241,7 @@ fn main():i32{
 
     ARRAYLIST_PRELUDE = (
         "module main; import std::memory::Heap; import std::memory::AllocError;"
-        " import std::memory::alloc_ref::AllocRef; import std::memory::testing::Counting;"
+        " import std::memory::AllocRef; import std::memory::testing::Counting;"
         " import std::memory::testing::Failing; import std::shared::Shared; import std::cell::Cell;"
         " import std::collection; import std::collection::ArrayList;\n"
         "struct Unit {}\n"
@@ -13249,6 +13249,31 @@ fn main():i32{
         "drop fn Tracked(self: &mut Tracked) { let c = self.log.get(); c.set(c.get() * 10 + self.id); }\n"
         "fn tracked(id: i64, log: &Shared<Cell<i64>>): Tracked {"
         " return Tracked { id: id, log: log.clone() }; }\n")
+
+    def test_std_memory_facade_paths(self):
+        # R5.3d slice 2 (D834): std::memory is a facade over the leaves std::memory::core and
+        # std::memory::alloc_ref. The paths users write keep working, symbol and qualified, the
+        # compiler-provided operations answer through the facade, and a leaf item is the same
+        # declaration as its facade name (a core::Heap passes where a memory::Heap is expected).
+        program = (
+            "module main; import std::memory; import std::memory::Heap;"
+            " import std::memory::AllocRef; import std::memory::Allocator;"
+            " import std::memory::AllocError; import std::memory::core;\n"
+            "fn round<A: Allocator>(a: &A): i32 fails AllocError {\n"
+            "    let l = memory::Layout.of<u64>(); let b = try a.alloc(l);\n"
+            "    unsafe { a.free(b, l); } return ok(1); }\n"
+            "fn take(h: memory::Heap): i32 { return match round(&h) { ok(v) => v, err(e) => 0, }; }\n"
+            "fn main(): i32 {\n"
+            "    let r = AllocRef.heap(); if (!r.is_heap()) { return 1; }\n"
+            "    let q = memory::AllocRef.heap();\n"
+            "    if (match round(&q) { ok(v) => v, err(e) => 0, } != 1) { return 2; }\n"
+            "    if (take(core::Heap {}) != 1 || take(Heap {}) != 1) { return 3; }\n"
+            "    var x = 1; var y = 2; memory::swap(&mut x, &mut y); if (x != 2) { return 4; }\n"
+            "    var slot = memory::Uninit<u32>.new(); slot.write(7);\n"
+            "    unsafe { if (slot.assume_init() != 7) { return 5; } }\n"
+            "    if (memory::size_of<u64>() != 8) { return 6; }\n"
+            "    return 42; }\n")
+        self.native(program, 42)
 
     def test_std_arraylist(self):
         # R5.4a (D830, D831): ArrayList<T> over AllocRef. Heap list grows from 0 (no alloc until

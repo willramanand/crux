@@ -4,7 +4,7 @@
 /// every length and range is checked before the one raw call, so no caller writes `unsafe`.
 module std::slice;
 
-import std::memory;
+import std::memory::core as memory;
 
 /// A byte pointer spelling for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).

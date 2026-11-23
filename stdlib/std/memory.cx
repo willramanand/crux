@@ -1,5 +1,10 @@
-/// Raw memory (spec section 15 Raw memory). The functions below are compiler-provided; this
-/// module documents them and holds `Uninit<T>` (H2.3c).
+/// Raw memory and allocation (spec section 15 Raw memory, spec section 6). A facade (R5.3d
+/// slice 2, D834): the items live in the leaves `std::memory::core` and
+/// `std::memory::alloc_ref` and are re-exported here with `pub import`, so
+/// `import std::memory::Heap;` and `memory::AllocRef.heap()` name the same declarations.
+/// The test allocators stay in `std::memory::testing`.
+///
+/// The functions below are compiler-provided (no declaration; `memory::name(..)`):
 ///
 /// - `unsafe` `with_exposed_provenance<T>(address: usize): T*` - integer to pointer
 ///   (`inttoptr`); the address must belong to an exposed allocation or to non-Crux memory.
@@ -12,193 +17,11 @@
 ///   Linear `T`, D584).
 module std::memory;
 
-/// Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). The two
-/// `&mut` borrows are already disjoint, so `memory::swap(&mut front, &mut back)` is safe;
-/// two elements of one array or view use `slice::swap(view, i, j)`.
-pub fn swap<T>(a: &mut T, b: &mut T) {
-    unsafe {
-        let pa = &raw mut *a;
-        let pb = &raw mut *b;
-        let t = pa.read();
-        pa.write(pb.read());
-        pb.write(move t);
-    }
-}
-
-/// A slot with the size and alignment of `T` that may hold no value yet (spec section 15
-/// Raw memory rule 8). It is never dropped, so a written value leaks unless `assume_init`
-/// takes it out. Its contents are private: write them with `write` or through
-/// `as_mut_ptr()`, read them only with `assume_init`.
-pub struct Uninit<linear T> {
-    value: T;
-}
-
-/// A fresh slot; nothing is stored.
-pub fn Uninit.new(): Self {
-    return uninit_value<Uninit<T>>();
-}
-
-/// A pointer to the (possibly uninitialized) contents; reading through it needs a write first.
-pub fn Uninit.as_ptr(self: &Self): const T* {
-    return &raw self.value;
-}
-
-/// A writable pointer to the contents, for out-parameters and in-place array init.
-pub fn Uninit.as_mut_ptr(self: &mut Self): T* {
-    return &raw mut self.value;
-}
-
-/// Stores `value` without dropping what was there before (unsafe when `T` is Linear, D589).
-pub fn Uninit.write(self: &mut Self, value: T) {
-    unsafe {
-        (&raw mut self.value).write(move value);
-    }
-}
-
-/// Takes the value out (a bitwise move; the slot stays, still never dropped). Unsafe: the
-/// contents must be fully initialized, and taking a non-Copy value twice duplicates it (D679).
-pub unsafe fn Uninit.assume_init(self: &mut Self): T {
-    unsafe {
-        return (&raw self.value).read();
-    }
-}
-
-/// The one way to mutate through `&` (spec section 12 Atomics rule 6, GE.1b). A value whose type
-/// contains an `InteriorMut` is never given LLVM `noalias` / `readonly` (by-value parameter
-/// slots included), so a write through `get_ptr()` behind a shared `&` is defined. Single-thread
-/// core: it is not `Share` (H4.1). Safe wrappers (`std::cell::Cell<T>`) build on it.
-pub struct InteriorMut<T> {
-    value: T;
-}
-
-/// Wraps `value`.
-pub fn InteriorMut.new(value: T): Self {
-    return InteriorMut<T> { value: move value };
-}
-
-/// A writable pointer to the contents, from a shared `&`. Getting it is safe; reading or
-/// writing through it is `unsafe`: the caller keeps no other live `&` / `&mut` into the
-/// contents across the access (D-C126).
-pub fn InteriorMut.get_ptr(self: &Self): T* {
-    return (&raw self.value).cast_mut();
-}
-
-/// Unwraps the value (the owner has it exclusively).
-pub fn InteriorMut.into_inner(self: Self): T {
-    // A bitwise read, then the husk is forgotten (a by-value field move out of a generic
-    // parameter is not lowered yet: E9000 "partial move has no drop flag").
-    unsafe {
-        let value = (&raw self.value).read();
-        forget(move self);
-        return move value;
-    }
-}
-
-/// Why an allocation request failed (R5.2a, D819). Nothing is allocated when it is returned.
-pub enum AllocError {
-    /// The allocator has no block for the request (the system heap returned null, or a
-    /// `testing::Failing` allocator chose to fail).
-    out_of_memory,
-    /// The request cannot be described: `size * count` overflows, the rounded size passes
-    /// `isize::MAX`, or the alignment is not a power of two.
-    invalid_layout,
-}
-
-/// The size and alignment of one allocation request (R5.2a). Every `Layout` is valid: `align`
-/// is a power of two and `size` rounded up to `align` fits in `isize::MAX` bytes, so the
-/// allocator never needs to re-check it (an invalid request fails at construction instead).
-pub struct Layout {
-    bytes: usize;
-    alignment: usize;
-}
-
-/// The largest object size in bytes (`isize::MAX`): pointer offsets stay in signed range.
-const MAX_OBJECT_BYTES: usize = 9223372036854775807;
-
-/// The layout of one `T`.
-pub fn Layout.of<T>(): Layout {
-    return Layout { bytes: size_of<T>(), alignment: align_of<T>() };
-}
-
-/// A checked layout: `align` must be a power of two and `size` rounded up to `align` must
-/// fit in `isize::MAX` bytes; otherwise `AllocError.invalid_layout`.
-pub fn Layout.from_size_align(size: usize, align: usize): Layout fails AllocError {
-    // Power of two (0 and 2^63 included in the rejects: 2^63 > isize::MAX).
-    if (align == 0 || (align & (align - 1)) != 0 || align > MAX_OBJECT_BYTES) {
-        return err(AllocError.invalid_layout);
-    }
-    // Rounded size = size + (align - 1) masked; check before adding so nothing wraps.
-    if (size > MAX_OBJECT_BYTES - (align - 1)) {
-        return err(AllocError.invalid_layout);
-    }
-    return ok(Layout { bytes: size, alignment: align });
-}
-
-/// The layout of `count` consecutive `T` (size `count * size_of<T>()`, align of `T`). A
-/// product past `isize::MAX` bytes is `AllocError.invalid_layout`, never a wrapped size.
-pub fn Layout.array<T>(count: usize): Layout fails AllocError {
-    let element = size_of<T>();
-    let align = align_of<T>();
-    if (element != 0 && count > (MAX_OBJECT_BYTES - (align - 1)) / element) {
-        return err(AllocError.invalid_layout);
-    }
-    return Layout.from_size_align(count * element, align);
-}
-
-/// The size in bytes.
-pub fn Layout.size(self: &Self): usize {
-    return self.bytes;
-}
-
-/// The alignment in bytes (a power of two).
-pub fn Layout.align(self: &Self): usize {
-    return self.alignment;
-}
-
-/// A source of memory blocks (R5.2a, spec section 6). Receivers are `&Self` (D951): an
-/// allocator with state keeps it in `std::cell::Cell`. A block from `alloc` is freed or
-/// resized only through the same allocator, with the layout it was last given.
-pub interface Allocator {
-    /// A new block of `layout.size()` bytes aligned to `layout.align()`; its contents are
-    /// uninitialized. Size 0 still gives a unique block that must be freed.
-    fn alloc(self: &Self, layout: Layout): u8* fails AllocError;
-    /// Frees `block`. Unsafe: `block` came from this allocator with exactly `layout` and is
-    /// not used afterwards.
-    unsafe fn free(self: &Self, block: u8*, layout: Layout);
-    /// Resizes `block` (allocated with `old`) to `new_size` bytes, same alignment, keeping the
-    /// first `min(old.size(), new_size)` bytes. On failure `block` stays live and unchanged.
-    /// Unsafe as `free`; after success only the returned block is used. Required for
-    /// now: a default body (alloc + copy + free) waits for L7 default methods.
-    unsafe fn realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-        fails AllocError;
-}
-
-/// The global system heap (the runtime `crux_rt_*` trio; zero-sized, D952 default).
-pub struct Heap impl Allocator {}
-
-/// `memory::alloc` on the system heap; null -> `AllocError.out_of_memory`.
-pub fn Heap.alloc(self: &Self, layout: Layout): u8* fails AllocError {
-    if let block = alloc(layout.bytes, layout.alignment) {
-        return ok(block);
-    }
-    return err(AllocError.out_of_memory);
-}
-
-/// `memory::free` on the system heap.
-pub unsafe fn Heap.free(self: &Self, block: u8*, layout: Layout) {
-    unsafe {
-        free(block, layout.bytes, layout.alignment);
-    }
-}
-
-/// `memory::realloc` on the system heap; `new_size` is checked as a `Layout` first.
-pub unsafe fn Heap.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-    fails AllocError {
-    let resized = try Layout.from_size_align(new_size, old.alignment);
-    unsafe {
-        if let moved = realloc(block, old.bytes, resized.alignment, resized.bytes) {
-            return ok(moved);
-        }
-    }
-    return err(AllocError.out_of_memory);
-}
+pub import std::memory::core::swap;
+pub import std::memory::core::Uninit;
+pub import std::memory::core::InteriorMut;
+pub import std::memory::core::AllocError;
+pub import std::memory::core::Layout;
+pub import std::memory::core::Allocator;
+pub import std::memory::core::Heap;
+pub import std::memory::alloc_ref::AllocRef;

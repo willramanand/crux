@@ -5,8 +5,8 @@
 /// not `Share`: it never crosses threads (H4.1 adds the check).
 module std::cell;
 
-import std::memory;
-import std::memory::InteriorMut;
+import std::memory::core as memory;
+import std::memory::core::InteriorMut;
 
 /// A mutable slot usable through a shared `&`.
 pub struct Cell<T> {

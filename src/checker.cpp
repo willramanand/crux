@@ -712,7 +712,7 @@ std::optional<std::string> layout_query_name(Program& program, Unit& unit, const
         return std::nullopt;
     }
     const auto selected = module_member(program, unit, e.text);
-    if (!selected || selected->first->name != "std.memory") {
+    if (!selected || !is_memory_module(selected->first->name)) {
         return std::nullopt;
     }
     const auto& name = selected->second;
@@ -2004,9 +2004,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type.traits = std::make_shared<TypeTraits>();
         instance.type.traits->parametric = parametric;
         instance.type.traits->never_drops =
-            structure->module_name == "std.memory" && structure->name == "Uninit";
+            is_memory_module(structure->module_name) && structure->name == "Uninit";
         instance.type.traits->interior_root =
-            structure->module_name == "std.memory" && structure->name == "InteriorMut";
+            is_memory_module(structure->module_name) && structure->name == "InteriorMut";
         instance.type.traits->destructor = structure->destructor != nullptr;
         instance.type.traits->borrows = structure->ref_struct;
         instance.ref_struct = structure->ref_struct;
@@ -7231,14 +7231,15 @@ class Checker {
     std::optional<std::string> memory_intrinsic_name(const std::string& text) {
         // H2.3c: `uninit_value<T>()` = a T with no store (Uninit.new's body); std::memory only.
         // GE.1b: std::memory's own bodies name its operations unqualified (`forget(..)`).
-        if (module.name == "std.memory" && (text == "uninit_value" || is_memory_operation(text))) {
+        if (is_memory_module(module.name) &&
+            (text == "uninit_value" || is_memory_operation(text))) {
             return text;
         }
         if (text.find('.') == std::string::npos || local_root(text)) {
             return std::nullopt;
         }
         const auto selected = module_member(program, unit, text);
-        if (!selected || selected->first->name != "std.memory") {
+        if (!selected || !is_memory_module(selected->first->name)) {
             return std::nullopt;
         }
         // One table with the LSP completion (src/memory_ops.hpp, c-raw-mem-ed3).
@@ -13502,7 +13503,7 @@ class Phases {
                     bool cleanup = structure.type.traits->destructor;
                     bool results = false;
                     bool interior =
-                        structure.module_name == "std.memory" && structure.name == "InteriorMut";
+                        is_memory_module(structure.module_name) && structure.name == "InteriorMut";
                     bool mutable_borrows = false;
                     for (const auto& field : structure.fields) {
                         copyable = copyable && field.type.copyable();

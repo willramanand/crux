@@ -413,7 +413,7 @@ fn main(): i32 {
 ## Allocator handles: `AllocRef`
 
 A container that keeps an allocator for its whole life stores an owned one, never a borrowed
-`&A`. `std::memory::alloc_ref::AllocRef` is that owner, erased to one type so a container has
+`&A`. `std::memory::AllocRef` is that owner, erased to one type so a container has
 one instance per element type whatever allocator it uses. It is itself an `Allocator`:
 
 - `AllocRef.heap()` = the system heap. No state; each request tests one word and calls `Heap`
@@ -429,7 +429,7 @@ module raw::alloc_refs;
 import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::Heap;
-import std::memory::alloc_ref::AllocRef;
+import std::memory::AllocRef;
 import std::memory::testing::Counting;
 import std::shared::Shared;
 

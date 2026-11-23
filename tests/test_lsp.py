@@ -5908,7 +5908,8 @@ class LspTests(unittest.TestCase):
             'position':position(text,text.index('Uninit<u32>')+1,False)})
         self.assertIsNotNone(got)
         got=got[0] if isinstance(got,list) else got
-        self.assertTrue(got['uri'].endswith('memory.cx'),got['uri'])
+        # R5.3d slice 2: Uninit is defined in the leaf std/memory/core.cx (facade re-export).
+        self.assertTrue(got['uri'].endswith('memory/core.cx'),got['uri'])
         self.assertEqual(client.stop(),0)
 
     def test_memory_module_completion(self):

@@ -11,11 +11,11 @@
 /// whatever allocator it uses.
 module std::memory::alloc_ref;
 
-import std::memory;
-import std::memory::Layout;
-import std::memory::AllocError;
-import std::memory::Allocator;
-import std::memory::Heap;
+import std::memory::core as memory;
+import std::memory::core::Layout;
+import std::memory::core::AllocError;
+import std::memory::core::Allocator;
+import std::memory::core::Heap;
 import std::shared::Shared;
 
 /// Forwards every request to the shared allocator. One pointer wide (the `Shared` block), so its

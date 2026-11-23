@@ -150,7 +150,7 @@ fn main(): i32 {
 ARRAYLIST_SOURCE = """module main;
 import std::memory::Heap;
 import std::memory::testing::Counting;
-import std::memory::alloc_ref::AllocRef;
+import std::memory::AllocRef;
 import std::shared::Shared;
 import std::collection::ArrayList;
 struct Value { v: i64; }
@@ -174,7 +174,7 @@ import std::memory::Heap;
 import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::testing::Counting;
-import std::memory::alloc_ref::AllocRef;
+import std::memory::AllocRef;
 import std::shared::Shared;
 fn trip(a: &AllocRef): i32 fails AllocError {
     let layout = try Layout.from_size_align(16, 8);

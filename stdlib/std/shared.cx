@@ -19,7 +19,7 @@
 module std::shared;
 
 import std::cell::Cell;
-import std::memory;
+import std::memory::core as memory;
 
 /// The heap block. `weak` counts the `Weak` values plus one for all strong ones together, so
 /// the block outlives the value while any `Weak` exists.
