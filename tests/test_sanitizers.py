@@ -96,6 +96,35 @@ fn main():i32{
     return a.v+(b.v as i32)+(c.x as i32)-6;
 }
 """
+# R5.2a/b: `Heap` through `interface Allocator` (allocate / reallocate / deallocate, every byte
+# written + read back), wrapped in testing::Counting; exit 0 = clean round trip, nothing live.
+HEAP_SOURCE = """module main;
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Allocator;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+fn trip<A: Allocator>(a: &A): i32 fails AllocError {
+    let l = try Layout.array<u8>(100);
+    let p = try a.allocate(l);
+    var i: usize = 0;
+    unsafe {
+        while (i < 100) { p.add(i).write(i as u8); i = i + 1; }
+        let q = try a.reallocate(p, l, 5000);
+        q.add(4999).write(1);
+        i = 0;
+        while (i < 100) { if (q.add(i).read() != (i as u8)) { return ok(1); } i = i + 1; }
+        a.deallocate(q, try Layout.from_size_align(5000, 1));
+    }
+    return ok(0);
+}
+fn main(): i32 {
+    let c = Counting.new(Heap {});
+    let r = match trip(&c) { ok(v) => v, err(e) => 2, };
+    if (c.live_blocks() != 0) { return 3; }
+    return r;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -252,6 +281,15 @@ def main() -> int:
         f.check(result.returncode == 0, f"aligned {flags} build: {result.stdout}{result.stderr}")
         clean = run(program=program)
         f.check(clean.returncode == 0, f"aligned {flags}: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # R5.2a: std Heap round trip through the Allocator interface runs clean under ASan.
+    heap_source = work / "heap.cx"
+    heap_source.write_text(HEAP_SOURCE, encoding="utf-8")
+    program = out / f"heap{suffix}"
+    result = cruxc_run(cruxc, "build", str(heap_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"heap build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"heap: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

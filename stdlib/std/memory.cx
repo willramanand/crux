@@ -93,3 +93,112 @@ pub fn InteriorMut.into_inner(self: Self): T {
         return move value;
     }
 }
+
+/// Why an allocation request failed (R5.2a, D819). Nothing is allocated when it is returned.
+pub enum AllocError {
+    /// The allocator has no block for the request (the system heap returned null, or a
+    /// `testing::Failing` allocator chose to fail).
+    out_of_memory,
+    /// The request cannot be described: `size * count` overflows, the rounded size passes
+    /// `isize::MAX`, or the alignment is not a power of two.
+    invalid_layout,
+}
+
+/// The size and alignment of one allocation request (R5.2a). Every `Layout` is valid: `align`
+/// is a power of two and `size` rounded up to `align` fits in `isize::MAX` bytes, so the
+/// allocator never needs to re-check it (an invalid request fails at construction instead).
+pub struct Layout {
+    bytes: usize;
+    alignment: usize;
+}
+
+/// The largest object size in bytes (`isize::MAX`): pointer offsets stay in signed range.
+const MAX_OBJECT_BYTES: usize = 9223372036854775807;
+
+/// The layout of one `T`.
+pub fn Layout.of<T>(): Layout {
+    return Layout { bytes: size_of<T>(), alignment: align_of<T>() };
+}
+
+/// A checked layout: `align` must be a power of two and `size` rounded up to `align` must
+/// fit in `isize::MAX` bytes; otherwise `AllocError.invalid_layout`.
+pub fn Layout.from_size_align(size: usize, align: usize): Layout fails AllocError {
+    // Power of two (0 and 2^63 included in the rejects: 2^63 > isize::MAX).
+    if (align == 0 || (align & (align - 1)) != 0 || align > MAX_OBJECT_BYTES) {
+        return err(AllocError.invalid_layout);
+    }
+    // Rounded size = size + (align - 1) masked; check before adding so nothing wraps.
+    if (size > MAX_OBJECT_BYTES - (align - 1)) {
+        return err(AllocError.invalid_layout);
+    }
+    return ok(Layout { bytes: size, alignment: align });
+}
+
+/// The layout of `count` consecutive `T` (size `count * size_of<T>()`, align of `T`). A
+/// product past `isize::MAX` bytes is `AllocError.invalid_layout`, never a wrapped size.
+pub fn Layout.array<T>(count: usize): Layout fails AllocError {
+    let element = size_of<T>();
+    let align = align_of<T>();
+    if (element != 0 && count > (MAX_OBJECT_BYTES - (align - 1)) / element) {
+        return err(AllocError.invalid_layout);
+    }
+    return Layout.from_size_align(count * element, align);
+}
+
+/// The size in bytes.
+pub fn Layout.size(self: &Self): usize {
+    return self.bytes;
+}
+
+/// The alignment in bytes (a power of two).
+pub fn Layout.align(self: &Self): usize {
+    return self.alignment;
+}
+
+/// A source of memory blocks (R5.2a, spec section 6). Receivers are `&Self` (D951): an
+/// allocator with state keeps it in `std::cell::Cell`. A block from `allocate` is freed or
+/// resized only through the same allocator, with the layout it was last given.
+pub interface Allocator {
+    /// A new block of `layout.size()` bytes aligned to `layout.align()`; its contents are
+    /// uninitialized. Size 0 still gives a unique block that must be deallocated.
+    fn allocate(self: &Self, layout: Layout): u8* fails AllocError;
+    /// Frees `block`. Unsafe: `block` came from this allocator with exactly `layout` and is
+    /// not used afterwards.
+    unsafe fn deallocate(self: &Self, block: u8*, layout: Layout);
+    /// Resizes `block` (allocated with `old`) to `new_size` bytes, same alignment, keeping the
+    /// first `min(old.size(), new_size)` bytes. On failure `block` stays live and unchanged.
+    /// Unsafe as `deallocate`; after success only the returned block is used. Required for
+    /// now: a default body (allocate + copy + deallocate) waits for L7 default methods.
+    unsafe fn reallocate(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+        fails AllocError;
+}
+
+/// The global system heap (the runtime `crux_rt_*` trio; zero-sized, D952 default).
+pub struct Heap impl Allocator {}
+
+/// `memory::allocate` on the system heap; null -> `AllocError.out_of_memory`.
+pub fn Heap.allocate(self: &Self, layout: Layout): u8* fails AllocError {
+    if let block = allocate(layout.bytes, layout.alignment) {
+        return ok(block);
+    }
+    return err(AllocError.out_of_memory);
+}
+
+/// `memory::deallocate` on the system heap.
+pub unsafe fn Heap.deallocate(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        deallocate(block, layout.bytes, layout.alignment);
+    }
+}
+
+/// `memory::reallocate` on the system heap; `new_size` is checked as a `Layout` first.
+pub unsafe fn Heap.reallocate(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+    fails AllocError {
+    let resized = try Layout.from_size_align(new_size, old.alignment);
+    unsafe {
+        if let moved = reallocate(block, old.bytes, resized.alignment, resized.bytes) {
+            return ok(moved);
+        }
+    }
+    return err(AllocError.out_of_memory);
+}

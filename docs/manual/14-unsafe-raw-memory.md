@@ -296,6 +296,74 @@ fn main(): i32 {
 | `memory::deallocate(p, size, align)` | `unsafe` | frees a block from `allocate` / `reallocate` |
 | `memory::reallocate(p, old_size, align, new_size)` | `unsafe` | `u8*?`: the moved block, None leaves `p` live |
 
+## Allocators
+
+Code that allocates for someone else (containers, arenas) takes an allocator instead of calling
+the raw trio. `std::memory` defines the pieces:
+
+- `Layout` = size + alignment of one request, always valid. `Layout.of<T>()` is one `T`;
+  `Layout.array<T>(n) fails AllocError` checks `n * size_of<T>()` for overflow;
+  `Layout.from_size_align(size, align) fails AllocError` rejects an align that is not a power
+  of two and a size that, rounded up to `align`, passes `isize::MAX`. A bad request fails
+  here (`AllocError.invalid_layout`), never as a wrapped size or a panic.
+- `AllocError` = `out_of_memory` | `invalid_layout`.
+- `interface Allocator` = `allocate(self: &Self, layout): u8* fails AllocError`, `unsafe
+  deallocate(self: &Self, block, layout)`, `unsafe reallocate(self: &Self, block, old,
+  new_size): u8* fails AllocError` (same alignment; on failure `block` stays live). Receivers
+  are `&Self`: an allocator with state keeps it in `Cell`. All three are required until
+  interface default bodies land (L7).
+- `Heap` = the system heap (zero-sized; the raw trio above).
+
+`std::memory::testing` has two wrappers for tests. `Failing.new(inner, k)` fails request `k`
+(0-based, `allocate` and `reallocate` counted together) and forwards the rest; sweeping `k`
+reaches every error path. `Counting.new(inner)` tracks `live_blocks()`, `live_bytes()`,
+`peak_bytes()` and `allocations()`, so a test can check nothing leaked.
+
+```crux run expect-exit=42
+module raw::allocators;
+
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Allocator;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::memory::testing::Failing;
+
+fn release<A: Allocator>(a: &A, block: u8*, layout: Layout) {
+    unsafe {
+        a.deallocate(block, layout);
+    }
+}
+
+// Two blocks; the first is freed on every exit, including when the second fails.
+fn pair<A: Allocator>(a: &A): u32 fails AllocError {
+    let layout = try Layout.array<u32>(8);
+    let first = try a.allocate(layout);
+    defer release(a, first, layout);
+    let second = try a.allocate(layout);
+    defer release(a, second, layout);
+    return ok(40);
+}
+
+fn main(): i32 {
+    var k: usize = 0;
+    while (k < 2) {
+        let counting = Counting.new(Failing.new(Heap {}, k));
+        let failed = match pair(&counting) { ok(v) => false, err(e) => true, };
+        if (!failed || counting.live_blocks() != 0) {
+            return 1;
+        }
+        k = k + 1;
+    }
+    let counting = Counting.new(Heap {});
+    let value = match pair(&counting) { ok(v) => v, err(e) => 0, };
+    if (counting.live_blocks() != 0 || counting.peak_bytes() != 64) {
+        return 2;
+    }
+    return (value as i32) + 2;
+}
+```
+
 ## Views from raw parts
 
 A view over raw memory: `Slice.from_raw_parts(p, len)` / `SliceMut.from_raw_parts_mut(p, len)`

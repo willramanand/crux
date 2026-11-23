@@ -12047,6 +12047,88 @@ fn main():i32{
                 self.assertEqual(data['diagnostics'][0]['code'], code, data)
                 self.assertIn(text, data['diagnostics'][0]['message'], data)
 
+    ALLOC_PRELUDE = ('module main; import std::memory::Layout; import std::memory::AllocError;'
+                     ' import std::memory::Allocator; import std::memory::Heap;'
+                     ' import std::memory::testing::Failing; import std::memory::testing::Counting;'
+                     ' fn bad(r: Result<Layout, AllocError>): bool {'
+                     ' return match r { ok(v) => false, err(e) => match e {'
+                     ' .invalid_layout => true, .out_of_memory => false, }, }; } ')
+
+    def test_std_allocator(self):
+        # R5.2a (r5-alloc-collections.md): Layout guards (size * count overflow, isize::MAX,
+        # power-of-two align incl. 0 / 3 / 2^63), Heap round trip through interface Allocator.
+        program = self.ALLOC_PRELUDE + (
+            'struct Big { a: u64; b: u64; c: u64; } '
+            'fn trip<A: Allocator>(a: &A): i32 fails AllocError {'
+            ' let l = try Layout.array<u64>(16); let p = try a.allocate(l);'
+            ' unsafe { p.write(7); let q = try a.reallocate(p, l, 4096);'
+            '  if (q.read() != 7) { return ok(1); }'
+            '  a.deallocate(q, try Layout.from_size_align(4096, 8)); }'
+            ' return ok(0); } '
+            'fn main(): i32 {'
+            ' let o = Layout.of<Big>(); if (o.size() != 24 || o.align() != 8) { return 1; }'
+            ' if (!bad(Layout.array<u64>(18446744073709551615))) { return 2; }'  # usize max
+            ' if (!bad(Layout.from_size_align(8, 9223372036854775808))) { return 3; }'  # 2^63
+            ' if (!bad(Layout.from_size_align(8, 3)) || !bad(Layout.from_size_align(8, 0))) { return 4; }'
+            ' if (!bad(Layout.from_size_align(9223372036854775807, 2))) { return 5; }'  # rounds past
+            ' if (bad(Layout.from_size_align(9223372036854775807, 1))) { return 6; }'  # isize::MAX ok
+            ' if (!bad(Layout.array<u8>(9223372036854775808))) { return 7; }'
+            ' if (!bad(Layout.array<u64>(1152921504606846976))) { return 8; }'  # 2^60 * 8 = 2^63
+            ' if (bad(Layout.array<u64>(1152921504606846975))) { return 9; }'
+            ' if (bad(Layout.array<u64>(0))) { return 10; }'
+            ' let h = Heap {}; let r = match trip(&h) { ok(v) => v, err(e) => 20, };'
+            ' if (r != 0) { return 11 + r; }'
+            ' let huge = match Layout.from_size_align(9223372036854775807, 1) {'
+            '  ok(l) => l, err(e) => Layout.of<u8>(), };'
+            ' if (match h.allocate(huge) { ok(p) => true, err(e) => false, }) { return 12; }'
+            ' return 42; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # A conformance that misses or mistypes a requirement (E0411 retired by D706: E0412 /
+        # E0413 now).
+        rejects = [('struct Bad impl Allocator {} '
+                    'fn Bad.allocate(self: &Self, l: Layout): u8* fails AllocError {'
+                    ' return err(AllocError.out_of_memory); }', 'E0412'),
+                   ('struct Bad impl Allocator {} '
+                    'fn Bad.allocate(self: &Self, l: Layout): u8* { return null; } '
+                    'unsafe fn Bad.deallocate(self: &Self, b: u8*, l: Layout) {} '
+                    'unsafe fn Bad.reallocate(self: &Self, b: u8*, o: Layout, n: usize): u8* fails'
+                    ' AllocError { return err(AllocError.out_of_memory); }', 'E0413')]
+        for decl, code in rejects:
+            with self.subTest(reject=code):
+                data = self.reject(self.ALLOC_PRELUDE + decl + ' fn main() {}', code)
+                self.assertEqual(data['diagnostics'][0]['code'], code, data)
+
+    def test_std_testing_allocators(self):
+        # R5.2b: Failing fails the k-th request; sweep k = 0..4 over a 5-request fn -> each
+        # AllocError and Counting live == 0 after each; k = 5 succeeds with peak / count.
+        program = self.ALLOC_PRELUDE + (
+            'fn release<A: Allocator>(a: &A, p: u8*, l: Layout) { unsafe { a.deallocate(p, l); } } '
+            'fn five<A: Allocator>(a: &A): u32 fails AllocError {'
+            ' let l = try Layout.array<u32>(4);'
+            ' let p0 = try a.allocate(l); defer release(a, p0, l);'
+            ' let p1 = try a.allocate(l); defer release(a, p1, l);'
+            ' let p2 = try a.allocate(l); defer release(a, p2, l);'
+            ' let p3 = try a.allocate(l);'
+            ' unsafe { p3.write(9); let r = a.reallocate(p3, l, 64);'
+            '  if (match r { ok(q) => false, err(e) => true, }) { a.deallocate(p3, l); }'
+            '  let g = try r; let v = g.read() as u32;'
+            '  a.deallocate(g, try Layout.from_size_align(64, 4)); return ok(v); } } '
+            'fn main(): i32 { var k: usize = 0;'
+            ' while (k < 5) { let c = Counting.new(Failing.new(Heap {}, k));'
+            '  let failed = match five(&c) { ok(v) => false, err(e) => match e {'
+            '   .out_of_memory => true, .invalid_layout => false, }, };'
+            '  if (!failed) { return 1; }'
+            '  if (c.live_blocks() != 0 || c.live_bytes() != 0) { return 2; }'
+            '  if (c.inner().requests() != k + 1) { return 3; } k = k + 1; }'
+            ' let c = Counting.new(Failing.new(Heap {}, 5));'
+            ' let v = match five(&c) { ok(v) => v, err(e) => 0, }; if (v != 9) { return 4; }'
+            ' if (c.live_blocks() != 0 || c.live_bytes() != 0) { return 5; }'
+            ' if (c.peak_bytes() != 112 || c.allocations() != 4) { return 6; }'
+            ' return 42; }')
+        self.native(program, 42)
+
     def test_layout_gpu_rules(self):
         # H3.4a (layout-control.md "GPU check", L22-L26): `@layout::gpu` checks the engine
         # layout against std140 / std430 / scalar, never pads. Old compilers: E0901 "(H3.4)".

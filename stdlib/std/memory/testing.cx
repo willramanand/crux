@@ -1,0 +1,153 @@
+/// Allocators for tests (R5.2b). Both wrap another allocator and pass every request on to it.
+///
+/// - `Failing<A>` makes exactly one request fail: the `k`-th call to `allocate` or
+///   `reallocate` (0-based, counted together) returns `AllocError.out_of_memory` without
+///   reaching `A`. Sweeping `k` over 0..n checks every error path of a function that makes
+///   n requests.
+/// - `Counting<A>` tracks live blocks, live bytes and the peak of live bytes, so a test can
+///   assert that nothing leaks (`live_blocks() == 0` once all owners are gone).
+///
+/// Neither is `Share` (state in `std::cell::Cell`, D951).
+module std::memory::testing;
+
+import std::cell::Cell;
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Allocator;
+
+/// Fails the `k`-th request (0-based) and forwards the rest to `inner`.
+pub struct Failing<A: Allocator> impl Allocator {
+    wrapped: A;
+    fail_at: usize;
+    seen: Cell<usize>;
+}
+
+/// Wraps `inner`; request number `fail_at` (0-based) fails, every other one is forwarded.
+pub fn Failing.new(inner: A, fail_at: usize): Self {
+    return Failing<A> { wrapped: move inner, fail_at: fail_at, seen: Cell.new(0) };
+}
+
+/// The number of `allocate` + `reallocate` requests seen so far (the failed one included).
+pub fn Failing.requests(self: &Self): usize {
+    return self.seen.get();
+}
+
+/// The wrapped allocator.
+pub fn Failing.inner(self: &Self): &A from self {
+    return &self.wrapped;
+}
+
+/// True when this request is the one chosen to fail; counts it either way.
+fn Failing.take_turn(self: &Self): bool {
+    let n = self.seen.get();
+    self.seen.set(n + 1);
+    return n == self.fail_at;
+}
+
+/// `inner.allocate`, unless this is the chosen request.
+pub fn Failing.allocate(self: &Self, layout: Layout): u8* fails AllocError {
+    if (self.take_turn()) {
+        return err(AllocError.out_of_memory);
+    }
+    return self.wrapped.allocate(layout);
+}
+
+/// `inner.deallocate` (never fails, never counted).
+pub unsafe fn Failing.deallocate(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        self.wrapped.deallocate(block, layout);
+    }
+}
+
+/// `inner.reallocate`, unless this is the chosen request (then `block` stays live).
+pub unsafe fn Failing.reallocate(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+    fails AllocError {
+    if (self.take_turn()) {
+        return err(AllocError.out_of_memory);
+    }
+    unsafe {
+        return self.wrapped.reallocate(block, old, new_size);
+    }
+}
+
+/// Forwards to `inner` and counts live blocks, live bytes and peak live bytes.
+pub struct Counting<A: Allocator> impl Allocator {
+    wrapped: A;
+    blocks: Cell<usize>;
+    bytes: Cell<usize>;
+    peak: Cell<usize>;
+    allocated: Cell<usize>;
+}
+
+/// Wraps `inner` with all counters at zero.
+pub fn Counting.new(inner: A): Self {
+    return Counting<A> {
+        wrapped: move inner,
+        blocks: Cell.new(0),
+        bytes: Cell.new(0),
+        peak: Cell.new(0),
+        allocated: Cell.new(0),
+    };
+}
+
+/// Blocks allocated and not yet deallocated.
+pub fn Counting.live_blocks(self: &Self): usize {
+    return self.blocks.get();
+}
+
+/// Bytes in the live blocks (sum of their layout sizes).
+pub fn Counting.live_bytes(self: &Self): usize {
+    return self.bytes.get();
+}
+
+/// The largest `live_bytes()` seen so far.
+pub fn Counting.peak_bytes(self: &Self): usize {
+    return self.peak.get();
+}
+
+/// Successful `allocate` calls so far (a successful `reallocate` is not a new block).
+pub fn Counting.allocations(self: &Self): usize {
+    return self.allocated.get();
+}
+
+/// The wrapped allocator.
+pub fn Counting.inner(self: &Self): &A from self {
+    return &self.wrapped;
+}
+
+fn Counting.grow(self: &Self, size: usize) {
+    let live = self.bytes.get() + size;
+    self.bytes.set(live);
+    if (live > self.peak.get()) {
+        self.peak.set(live);
+    }
+}
+
+/// `inner.allocate`; a success adds one live block of `layout.size()` bytes.
+pub fn Counting.allocate(self: &Self, layout: Layout): u8* fails AllocError {
+    let block = try self.wrapped.allocate(layout);
+    self.blocks.set(self.blocks.get() + 1);
+    self.allocated.set(self.allocated.get() + 1);
+    self.grow(layout.size());
+    return ok(block);
+}
+
+/// `inner.deallocate`; removes one live block of `layout.size()` bytes.
+pub unsafe fn Counting.deallocate(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        self.wrapped.deallocate(block, layout);
+    }
+    self.blocks.set(self.blocks.get() - 1);
+    self.bytes.set(self.bytes.get() - layout.size());
+}
+
+/// `inner.reallocate`; a success moves the block's bytes from `old.size()` to `new_size`.
+pub unsafe fn Counting.reallocate(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+    fails AllocError {
+    unsafe {
+        let moved = try self.wrapped.reallocate(block, old, new_size);
+        self.bytes.set(self.bytes.get() - old.size());
+        self.grow(new_size);
+        return ok(moved);
+    }
+}
