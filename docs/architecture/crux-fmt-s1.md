@@ -210,6 +210,11 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   value`, `#` comments, integers, booleans, strings without escapes; else FMT0001), source size
   cap, source-changed-meanwhile recheck, diagnostic positions (refusals print `E0902` / code
   lines, no line:col). Output goes out as bytes (no `String.from_utf8`, D-C249 note superseded).
+- D-C259 (S1.8b): split in two slices. Slice 1 = type forms (`extern C fn(..)`, pointer type
+  args) + gap sweep fixes; slice 2 = built-in annotations (`@layout::*`, `@link::*`,
+  `@build::*`: C++ H3.1a registry, attach rules, argument checks), after which the bind-c
+  goldens join the render corpus. fmt-cx mirrors the C++ parser, not the spec, where they differ
+  (spec 14 names params in `extern C fn(context: void*?, ..)`; C++ refuses, so fmt-cx does).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -376,3 +381,19 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   (2 D-C48 cap skips).
 - ctest: render 239 ok (720 KB, 64 refused) ~27 s, cli ~3 s, fuzz ~18 s, lexer / layout unchanged.
 - Left (slice 9 / HX): D-C258 omissions, perf A/B vs `crux fmt` (slice 9), fuzz on option sets.
+
+### S1.8b parse gaps (`s1-8b-parse-gaps`, slice 1)
+- `type_atom`: `extern C fn(..)[: R]` (other ABI word / no `fn` refuse, C++ E0608 / E0003).
+- D560 scan: H2.3a `*` branch (a postfix pointer only before `>` `>>` `,` `*` `?` `[` `)`),
+  `const` pointee after `<` `,` `(`, result colon only at `parens >= 0`: `transmute<void*>(x)`,
+  `size_of<const u8*>()`, `g<i32*?, u8*[2]>(1)` now type args, as in C++.
+- Gap sweep (C++ parser vs fmt-cx): chained comparisons refuse (E0004, `a < b * c > (d)` is
+  one), `inline` / `noinline` before a non-fn refuse (E0003), `distinct D: T;` parses. Both
+  refusal fixes formatted on the slice 8 exe (shown).
+- io.cx: R6a.4f workaround reverted, the hook takes `extern C fn()` (no `memory::transmute`,
+  `import std::memory` gone); runtime/stdout.c already typed `void (*)(void)`.
+- Tests: render snippets `render-extern-c-fn`, `render-pointer-type-args`, `render-distinct`,
+  `reject-extern-*`, `reject-chained-*`, `reject-inline-const`; render 250 ok (69 refused),
+  fuzz 1325 inputs 0 mismatches; io tests 13, std-os-fault, link-size pass.
+- Left (slice 2, D-C259): built-in annotations; then bind-c goldens (`tests/bind_c`
+  `*.cx.golden`) into the render corpus (today: `@link::name` + `@layout::bits` items refuse).

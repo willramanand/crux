@@ -489,6 +489,23 @@ RENDER_SNIPPETS = {
     "render-assign-places": b"module m;\nfn f() { a = 1; s.x = 2; f().y += 3; *p = 4; a[0] = 5; (b) = 6; }\n",
     "render-assign-sum": b"module m;\nfn f() {\n    total +otal += run(&add, 1);\n}\n",
     "render-assign-call": b"module m;\nfn f() { g() = 1; }\n",
+    # S1.8b: `extern C fn(..)` pointer types (C++ R6a.7) and pointer type arguments (H2.3a scan:
+    # `*` before `>` / `,` / `*` / `?` / `[` / `)`, `const` pointee); `b * c` stays a product.
+    "render-extern-c-fn": (b"module m;\nextern C fn hook(flush: extern C fn());\n"
+                           b"struct S { a: extern C fn(i32, u8*): i32; b: (extern C fn())?; c: (extern C fn())[2]; }\n"
+                           b"fn f(g: &extern C fn(): u8) { let h: extern C fn() = k; }\n"),
+    "render-pointer-type-args": (b"module m;\nfn f() {\n    let a = memory::transmute<void*>(x);\n"
+                                 b"    let b = size_of<u8*>() + size_of<const u8*>() + size_of<u8**>();\n"
+                                 b"    let c = g<i32*?, u8*[2]>(1); let d = h<(u8*)>(2);\n"
+                                 b"    let e = (a < b * c) == (d > 1); let k = a < b * c;\n}\n"),
+    "reject-extern-abi": b"module m;\nstruct S { a: extern Rust fn(); }\n",
+    "reject-extern-no-fn": b"module m;\nstruct S { a: extern C i32; }\n",
+    # S1.8b gap sweep: C++ E0004 chained comparisons (`a < b * c > (d)` is one), E0003
+    # `inline` before a non-fn; H3.1c `distinct D: T;`.
+    "reject-chained-comparison": b"module m;\nfn f() { let e = a < b * c > (d); }\n",
+    "reject-chained-equality": b"module m;\nfn f() { let e = a == b != c; }\n",
+    "reject-inline-const": b"module m;\ninline const a: i32 = 1;\n",
+    "render-distinct": b"module m;\npub distinct Id:u64;\ndistinct H: void*;\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;

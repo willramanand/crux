@@ -500,9 +500,17 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
     }
     let result = at(src, p, "Result".bytes());
     let slice = at(src, p, "Slice".bytes()) || at(src, p, "SliceMut".bytes());
-    if (at(src, p, "extern".bytes())) {
-        fail(p); // C++ E0901: C function pointer types
-        return;
+    if (eat(src, p, "extern".bytes())) {
+        // R6a.7: `extern C fn(A): R`, a C-convention code pointer (C++ E0608 / E0003 otherwise).
+        if (at(src, p, "C".bytes()) == false) {
+            fail(p);
+            return;
+        }
+        take(src, p);
+        if (at(src, p, "fn".bytes()) == false) {
+            fail(p);
+            return;
+        }
     }
     if (eat(src, p, "fn".bytes())) {
         // R4d d2: `fn(A, B): R`; the result type takes the rest of the suffixes.
@@ -950,6 +958,10 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     if (at(src, p, "inline".bytes()) || at(src, p, "noinline".bytes())) {
         take(src, p);
         inlined = true;
+        if (at(src, p, "fn".bytes()) == false) {
+            fail(p); // C++ E0003: inline / noinline is a single function modifier
+            return;
+        }
     }
     if (eat(src, p, "const".bytes())) {
         identifier(src, p);
@@ -981,6 +993,14 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "enum".bytes())) {
         enum_declaration(src, p);
+        return;
+    }
+    if (eat(src, p, "distinct".bytes())) {
+        // H3.1c: `[pub] distinct D: T;` (C++ module loop).
+        identifier(src, p);
+        need(src, p, ":".bytes());
+        parse_type(src, p);
+        need(src, p, ";".bytes());
         return;
     }
     if (spells(src, p.tok, "c".bytes())) {
@@ -1511,7 +1531,12 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
         p.depth -= 1;
         return shape_other;
     }
+    // True while the expression so far is an unparenthesized `==` / `<`-level binary (C++
+    // E0004 refuses a second comparison on it); any postfix operator clears it.
+    var comparison_left = false;
     while (p.failed == 0) {
+        let after_comparison = comparison_left;
+        comparison_left = false;
         if (at(src, p, "::".bytes())) {
             fail(p); // `::` qualifies modules only
             break;
@@ -1577,6 +1602,11 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
         } else {
             expression(src, p, level + 1, named, false);
         }
+        let comparison = level == 7 || level == 8;
+        if (comparison && after_comparison) {
+            fail(p); // C++ E0004: chained comparisons need explicit boolean operations
+        }
+        comparison_left = comparison;
         shape = shape_other;
     }
     p.depth -= 1;
@@ -1753,13 +1783,28 @@ fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
                 fail_open(p, head, count);
                 head = count;
             }
+        } else if (is(src, t, "*".bytes())) {
+            // H2.3a: a postfix pointer (`size_of<u8*>()`, `T*?`), never `b * c`: the next
+            // token must end or continue a type, not start an operand.
+            let next = lex::next(src, t.end);
+            if (is(src, next, ">".bytes()) == false && is(src, next, ">>".bytes()) == false &&
+                is(src, next, ",".bytes()) == false && is(src, next, "*".bytes()) == false &&
+                is(src, next, "?".bytes()) == false && is(src, next, "[".bytes()) == false &&
+                is(src, next, ")".bytes()) == false) {
+                fail_open(p, head, count);
+                head = count;
+            }
         } else if (kind == 0) {
-            if (scan_function_type(src, t, before) == false && scan_reserved(src, p, t)) {
+            // H2.3a: `const` of a `const T*` pointee in a type argument.
+            let pointee = is(src, t, "const".bytes()) && (is(src, before, "<".bytes()) ||
+                is(src, before, ",".bytes()) || is(src, before, "(".bytes()));
+            if (pointee == false && scan_function_type(src, t, before) == false &&
+                scan_reserved(src, p, t)) {
                 fail_open(p, head, count);
                 head = count;
             }
         } else if (kind != 1 && kind != 6 && is(src, t, "::".bytes()) == false &&
-            scan_result_colon(src, t, before) == false &&
+            (scan_result_colon(src, t, before) == false || parens < 0) &&
             is(src, t, ",".bytes()) == false && is(src, t, "&".bytes()) == false &&
             is(src, t, "?".bytes()) == false && is(src, t, "[".bytes()) == false &&
             is(src, t, "]".bytes()) == false) {
