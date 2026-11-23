@@ -1108,6 +1108,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         write_atomic / remove_file (`r6a-4ab-path-file`, D847-D848, 48 Rust path vectors, fs kinds in
         io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [ ] 4c metadata / dirs;
         [ ] 4d fault pass
+  - [ ] R6a.4e IO DX (user 2026-11-23, lane B after 4c, before R6a.5 / S1 slice 8): `io::print` / `println` /
+        `eprint` / `eprintln` taking `$".."` (handler -> stack buffer -> stream, no heap, `fails io::Error`);
+        `main` may return `fails` (`try io::println(..)` one line); `Write.write_str(StringView)` (no `.bytes()`);
+        `io::BufWriter` over any Write (line flush for stdout, flush on drop + exit); `stdin().read_line(&mut String)`
+        (+ `lines()` after DF.3). Check: doctested manual ch20 rewritten around print, perf print loop vs C
+        printf, hello world link-size unchanged when print unused, fault shim on print path
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
