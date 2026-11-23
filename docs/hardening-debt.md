@@ -233,6 +233,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R4d d1 review nit: reference_interface lookup runs before type resolution + type-param scope -> generic param named like an interface resolves to the interface | src/checker.cpp resolve_type_shape ~2106
 - [ ] tests | R4d d1 review nit: no test for repeated calls through one `&mut I` (grow; grow; area; grow) | tests/test_compiler.py test_interface_reference_dispatch_runs
 
+- [ ] runtime | R5.2 review nit: runtime/panic.c got a whole-file clang-format pass (include order, braces, line joins) -> churn unrelated to the rename; leave as is unless it hurts blame | runtime/panic.c
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX

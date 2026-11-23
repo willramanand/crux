@@ -160,7 +160,7 @@ pub fn Layout.align(self: &Self): usize {
 /// resized only through the same allocator, with the layout it was last given.
 pub interface Allocator {
     /// A new block of `layout.size()` bytes aligned to `layout.align()`; its contents are
-    /// uninitialized. Size 0 still gives a unique block that must be deallocated.
+    /// uninitialized. Size 0 still gives a unique block that must be freed.
     fn alloc(self: &Self, layout: Layout): u8* fails AllocError;
     /// Frees `block`. Unsafe: `block` came from this allocator with exactly `layout` and is
     /// not used afterwards.
