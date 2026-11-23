@@ -5258,6 +5258,9 @@ fn main():i32{
             "generic fn": ("fn main() { let f: fn(i32): i32 = pick; }", "E0901", "generic function"),
             "borrow result": ("fn main() { let f = first; }", "E0901", "returning a borrow"),
             "borrow result type": ("fn main() { let f: fn(&i32): &i32 = first; }", "E0901", "returning a borrow"),
+            # Review fix: the indirect call used the native ABI on a C-convention fn (accepted before).
+            "export C fn": ("export C fn add(a: i32, b: i32): i32 { return a + b; }\n"
+                            "fn main() { let f: fn(i32, i32): i32 = add; }", "E0901", "extern C fn(T): R"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

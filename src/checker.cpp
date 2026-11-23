@@ -5369,6 +5369,15 @@ class Checker {
             !f.destructor_target.empty() || f.test) {
             s.fail("E0901", "function '" + f.name + "' cannot become a function pointer", span);
         }
+        if (f.c_abi != Function::CAbi::None) {
+            // A `fn(A): R` call uses the native Crux ABI; a C-convention fn behind it would be
+            // called with the wrong signature lowering (sret / aggregates differ).
+            s.fail("E0901",
+                   "C function '" + f.name +
+                       "' cannot become a native fn(..) pointer: the call ABI differs; C "
+                       "function pointers are 'extern C fn(T): R' (R6a.7)",
+                   span);
+        }
         if (std::ranges::find(f.replaces_parameters, true) != f.replaces_parameters.end()) {
             s.fail("E0901",
                    "a function with replaced parameters cannot become a function pointer yet",
