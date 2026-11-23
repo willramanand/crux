@@ -740,6 +740,8 @@ struct GenericParam {
     std::optional<Type> fn_bound = {};
     std::optional<Type> fn_signature = {};
     bool fn_bound_mutable = false;
+    // R4d d4 slice 2 (D752): `F: FnOnce(A): R`: `f(a)` passes `move f` (one call).
+    bool fn_bound_once = false;
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();

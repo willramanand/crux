@@ -5865,7 +5865,15 @@ fn main():i32{
                                   "mutable place"),
             "struct bound": ("struct S<F: Fn()> { n: i32; }\nfn main() {}", "E0901",
                              "closure bound on a type's parameter"),
-            "FnOnce": ("fn ap<F: FnOnce()>(f: F) { }\nfn main() {}", "E0901", "FnOnce"),
+            # d4 slice 2 (D752): FnOnce bounds work; their misuse keeps precise codes.
+            "FnOnce called twice": ("fn ap<F: FnOnce(): i32>(f: F): i32 { let a = f();\n"
+                                    "return a + f(); }\nfn main() {}", "E0201", "moved"),
+            "FnOnce through &F": ("fn ap<F: FnOnce(): i32>(f: &F): i32 { return f(); }\n"
+                                  "fn main() {}", "E0102", "is FnOnce"),
+            "FnOnce param to Fn bound": ("fn ap<G: Fn(): i32>(g: G): i32 { return g(); }\n"
+                                         "fn t<F: FnOnce(): i32>(f: F): i32 {\n"
+                                         "return ap(move f); }\nfn main() {}", "E0414",
+                                         "does not implement Fn(): i32"),
             "FnMut through &F": ("fn ap<F: FnMut()>(f: &F) { f(); }\nfn main() {}", "E0102",
                                  "call it through `&mut F`"),
         }
@@ -6126,6 +6134,65 @@ fn main():i32{
                 data = self.reject(pre + text + "\n", code,
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+
+    def test_fn_once_bound_runs(self):
+        # R4d d4 slice 2 (D752): `F: FnOnce(A): R` takes any closure (Fn implies FnMut implies
+        # FnOnce) and any fn pointer; `f(a)` passes `move f`, so an FnOnce closure's captures
+        # are consumed by the call and an Fn closure's env drops at the instance's scope end
+        # (each Res once). Old code: E0901 "an FnOnce bound is not implemented yet".
+        body = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "fn once<F: FnOnce(i32): i32>(f: F, k: i32): i32 { return f(k); }\n"
+            "fn pass<F: FnOnce(i32): i32>(f: F): i32 { return once(move f, 2); }\n"
+            "fn widen<F: Fn(i32): i32>(f: F): i32 { return once(move f, 3); }\n"
+            "fn add1(x: i32): i32 { return x + 1; }\n"
+            "fn main(): i32 {\n"
+            "    let a = Res { id: 1 };\n"
+            "    let o = fn [move a](k: i32): i32 => consume(move a) + k;\n"
+            "    if (once(move o, 1) != 2) { return 1; }\n"
+            "    let b = Res { id: 2 };\n"
+            "    let f = fn [move b](k: i32): i32 => b.id + k;\n"
+            "    if (once(move f, 1) != 3) { return 2; }\n"
+            "    var n = 0;\n"
+            "    var m = fn(k: i32): i32 { n += k; return n; };\n"
+            "    if (once(move m, 4) != 4 || n != 4) { return 3; }\n"
+            "    if (once(add1, 5) != 6) { return 4; }\n"
+            "    let c = Res { id: 3 };\n"
+            "    let p = fn [move c](k: i32): i32 => consume(move c) * k;\n"
+            "    if (pass(move p) != 6) { return 5; }\n"
+            "    if (widen(fn(k: i32): i32 => k * 7) != 21) { return 6; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[], mode=mode, drops=[
+                    "Res", "$closure1$env", "Res", "Res"])
+        # A call on one branch only: the uncalled FnOnce env drops through its drop flag.
+        flag = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "fn maybe<F: FnOnce(): i32>(f: F, b: bool): i32 { if (b) { return f(); } return 0; }\n"
+            "fn main(): i32 {\n"
+            "    let a = Res { id: 1 };\n"
+            "    let o = fn [move a](): i32 => consume(move a);\n"
+            "    let b = Res { id: 2 };\n"
+            "    let p = fn [move b](): i32 => consume(move b);\n"
+            "    let c = Res { id: 3 };\n"
+            "    let f = fn [move c](): i32 => c.id;\n"
+            "    let d = Res { id: 4 };\n"
+            "    let g = fn [move d](): i32 => d.id;\n"
+            "    if (maybe(move o, true) + maybe(move p, false) + maybe(move f, true) +\n"
+            "        maybe(move g, false) != 4) { return 1; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, case="branch"):
+                self.resources(flag, frees=[], mode=mode, drops=[
+                    "Res", "$closure1$env", "Res", "$closure2$env", "Res", "$closure3$env",
+                    "Res"])
 
     def test_move_closure_nested_in_once_runs(self):
         # R4d d4 fix: a closure nested in an FnOnce closure (env by value) reads the outer

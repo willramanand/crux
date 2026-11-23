@@ -619,13 +619,15 @@ class Instantiator {
     // substituted: a closure type -> a direct call of its fn with the env reference (static
     // dispatch, inlinable); a `fn(A): R` -> a call through the pointer value.
     void closure_call(Expr& c, Span span) {
-        const Type& target = *c.args[0]->type.element;
+        // d4 slice 2 (D752): an FnOnce-bounded call passes `move f` (args[0] typed F itself).
+        const bool by_value = c.args[0]->kind == Expr::Move;
+        const Type target = by_value ? c.args[0]->type : *c.args[0]->type.element;
         // d3 slice 5 (D750): F = `&Fn(A): R` / `&mut FnMut(A): R` -> a vtable slot 0 call on
         // the fat reference (as the checker shapes a direct `&Fn` call).
         const bool fn_reference = target.interface_reference() && target.element->fn_interface();
         if (target.fn_pointer() || fn_reference) {
-            // By value (`&f` here) -> `f`; d3 slice 3 `f: &F` -> `*f`.
-            if (c.args[0]->kind == Expr::Borrow) {
+            // By value (`&f` / `move f` here) -> `f`; d3 slice 3 `f: &F` -> `*f`.
+            if (c.args[0]->kind == Expr::Borrow || by_value) {
                 auto callee = std::move(c.args[0]->args[0]);
                 c.args[0] = std::move(callee);
             } else {
@@ -650,6 +652,15 @@ class Instantiator {
                  span);
         }
         const Function& closure = *found->second->closure;
+        // `move f` on an Fn / FnMut closure type: its fn takes the env by reference, so the call
+        // borrows `f` (dropped at its scope end as usual); an FnOnce env stays by value.
+        if (by_value && !found->second->closure_once) {
+            c.args[0]->kind = Expr::Borrow;
+            c.args[0]->text = found->second->closure_mutable ? "&mut" : "&";
+            c.args[0]->type = found->second->closure_mutable
+                                  ? Type::compose(Type::MutableReference, target)
+                                  : Type::compose(Type::SharedReference, target);
+        }
         c.text = closure.name;
         c.link_name = closure.link_name;
         c.dyn_slot = -1;

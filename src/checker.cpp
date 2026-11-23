@@ -5193,6 +5193,10 @@ class Checker {
             }
             return true;
         };
+        // d4 slice 2 (D752): Fn implies FnMut implies FnOnce: an FnOnce bound takes any closure.
+        const auto kind_meets = [&](bool mutable_closure, bool once_closure) {
+            return p.fn_bound_once || (!once_closure && (p.fn_bound_mutable || !mutable_closure));
+        };
         if (argument.fn_pointer()) {
             return !argument.c_fn_pointer() && same(*argument.params, *argument.element);
         }
@@ -5202,11 +5206,11 @@ class Checker {
             const auto& fn = *argument.element;
             const bool mutable_closure =
                 fn.fn_interface_mutable() || argument.form == Type::MutableReference;
-            return (p.fn_bound_mutable || !mutable_closure) && same(*fn.params, *fn.element);
+            return kind_meets(mutable_closure, false) && same(*fn.params, *fn.element);
         }
         if (argument.form == Type::Parameter) {
             const auto* own = fn_bounded(argument);
-            return own && (p.fn_bound_mutable || !own->fn_bound_mutable) &&
+            return own && kind_meets(own->fn_bound_mutable, own->fn_bound_once) &&
                    same(*own->fn_signature->params, *own->fn_signature->element);
         }
         const auto found = program.structures->find(argument.name.str());
@@ -5219,8 +5223,7 @@ class Checker {
         for (size_t i = 1; i < closure.parameters.size(); ++i) {
             params.push_back(closure.parameters[i].type);
         }
-        return !found->second->closure_once &&
-               (p.fn_bound_mutable || !found->second->closure_mutable) &&
+        return kind_meets(found->second->closure_mutable, found->second->closure_once) &&
                same(params, closure.result);
     }
     // The enclosing generic fn's Fn-bounded parameter `t` names, else nullptr.
@@ -5413,7 +5416,9 @@ class Checker {
             }
             if (p.fn_signature &&
                 !meets_fn_bound(p, substitute_signature(f, *p.fn_signature, bound), argument)) {
-                unmet(std::string(p.fn_bound_mutable ? "FnMut" : "Fn") +
+                unmet(std::string(p.fn_bound_once      ? "FnOnce"
+                                  : p.fn_bound_mutable ? "FnMut"
+                                                       : "Fn") +
                           display_type(*p.fn_signature).substr(2),
                       "E0414");
             }
@@ -5925,8 +5930,9 @@ class Checker {
             name->text = e->args[0]->text;
             name->span = e->args[0]->span;
             auto borrow = std::make_unique<Expr>();
-            borrow->kind = Expr::Borrow;
-            borrow->text = bound->fn_bound_mutable ? "&mut" : "&";
+            // d4 slice 2 (D752): an FnOnce-bounded `f` is passed by value (`move f`): one call.
+            borrow->kind = bound->fn_bound_once ? Expr::Move : Expr::Borrow;
+            borrow->text = bound->fn_bound_once ? "move" : bound->fn_bound_mutable ? "&mut" : "&";
             borrow->span = e->args[0]->span;
             borrow->args.push_back(std::move(name));
             e->args[0] = std::move(borrow);
@@ -5960,6 +5966,13 @@ class Checker {
         // bound call (Instantiator::closure_call).
         if (const auto* bound =
                 pointer.reference() && pointer.element ? fn_bounded(*pointer.element) : nullptr) {
+            if (bound->fn_bound_once) {
+                s.fail("E0102",
+                       "closure '" + display(*pointer.element) +
+                           "' is FnOnce: a call consumes it, so call it by value (`f: " +
+                           display(*pointer.element) + "`), not through a reference",
+                       e->args[0]->span);
+            }
             if (bound->fn_bound_mutable && pointer.form != Type::MutableReference) {
                 s.fail("E0102",
                        "closure '" + display(*pointer.element) +
@@ -12788,7 +12801,7 @@ class Phases {
             p.interfaces.clear();
             p.interface_args.clear();
             p.fn_signature.reset();
-            p.fn_bound_mutable = false;
+            p.fn_bound_mutable = p.fn_bound_once = false;
             p.copy_bound = p.plain_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
@@ -12812,12 +12825,6 @@ class Phases {
                         message += path;
                         message += "(A): R`";
                         source.fail("E0102", message, p.span);
-                    }
-                    if (path == "FnOnce") {
-                        source.fail("E0901",
-                                    "an FnOnce bound is not implemented yet (R4d d4, owned "
-                                    "captures); use Fn or FnMut",
-                                    p.span);
                     }
                     if (!function_bounds) {
                         source.fail("E0901",
@@ -12844,6 +12851,7 @@ class Phases {
                         std::move(params),
                         resolve_type(program, unit, *p.fn_bound->element, p.span), false);
                     p.fn_bound_mutable = path == "FnMut";
+                    p.fn_bound_once = path == "FnOnce";
                     continue;
                 }
                 // D-C130: the old bound spelling is an error whose fix is the prefix.

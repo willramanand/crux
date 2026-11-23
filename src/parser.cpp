@@ -1889,7 +1889,7 @@ class Parser {
             if (at("fn")) {
                 s.fail("E0901",
                        "`new` of a closure (`own Fn(..)` stored callbacks) is not implemented "
-                       "yet (R4d d4 slice 2); call the closure where it is made, or use a "
+                       "yet (R4d d4 slice 3); call the closure where it is made, or use a "
                        "named fn",
                        peek().span);
             }
