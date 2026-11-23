@@ -185,8 +185,9 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
     - E0205 (borrowing.cpp:4412): "write `move v` / `return move v;`" (no auto-fix, spec §5).
   - Cheat-sheet rows.
 - b [O]:
-  - Result `is_ok()` / `is_err()` (D-DF4; spec §8 +1). By value: handles the result, drops payloads; a linear payload
-    is E0208.
+  - Result `is_ok(&self)` / `is_err(&self)` (D-DF4, user 2026-11-23; spec §8 +1). Borrowing: reads only, does NOT
+    discharge the E0301 obligation; the result is still matched / `try`'d / `discard`ed later. Reject test: `if
+    r.is_err() { return; }` with `r` never handled -> E0301.
   - Fn pointer types over type params (checker.cpp:2209): substituted per instance, compared exactly (D128).
   - fmt hugs a last block-closure argument: src/formatter.cpp + tools/fmt-cx/layout.cx (diff = 0) + docs/FORMATTING.md.
     After S1 slice 8 (fmt-cx conflict), in the S1 lane.
@@ -233,7 +234,7 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - DF.7a [S] lane C: `&&` split, full-type expression type args, E0101 / E0104 / E0205 notes, cheat sheet. Check:
   parser + message tests fail on old; tree-sitter corpus.
 - DF.7b [O] S1 lane after slice 8: Result `is_ok` / `is_err`, fn ptr over generic, fmt hug. Check: run / reject; fmt
-  corpus idempotent; fmt-cx diff 0. If before DF.4: DF.4a adds the `is_err()` on linear payload test.
+  corpus idempotent; fmt-cx diff 0. Linear payload: borrowing test is fine; the obligation stays.
 - DF.8a [O] Paper without workarounds + P1b + paper rejected cases (debt :1350); generics-borrowing.md paper respelled;
   every friction outcome filled. Check: ctest r4-paper O0+O2; rejected cases fail on old.
 - DF.8b [O] Phase end: full gates, RECHECK full suite, long model gen run, ASan suite, fuzz seeds for new syntax,
@@ -264,8 +265,8 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - D-DF2 consumer = a by-value `self` method of the type in its own module; elsewhere only a move ends a linear value.
 - D-DF3 `&expr` on a non-place: any value expression, temporary to the end of the statement (not literals only, not
   block scope).
-- D-DF4 Result tests = methods `is_ok()` / `is_err()` (by value, handles the result), not an `if let err(_) = r`
-  pattern form.
+- D-DF4 Result tests = methods `is_ok(&self)` / `is_err(&self)`: borrow, never discharge E0301 (user 2026-11-23
+  overruled the by-value form: it let errors vanish unread). No pattern form.
 - D-DF5 implicit move of a returned local reference cut (spec §5:219); E0205 note only.
 - D-DF6 Q9 `split_first` / `split_at` = std library fns with `unsafe` inside, not compiler-known (amends Q9).
 - D-DF7 const params on fns / types / methods only; interface / alias const params and braced `{expr}` args stay out.
