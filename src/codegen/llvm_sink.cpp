@@ -345,6 +345,15 @@ Ref LlvmSink::global(const std::string& name, const std::string& linkage, IrType
     }
     return make(variable);
 }
+lowering::Ref LlvmSink::external_global(const std::string& name, lowering::IrType ir,
+                                        bool dllimport) {
+    auto* variable = api.LLVMAddGlobal(module, type(ir), unsigiled(name).c_str());
+    api.LLVMSetLinkage(variable, LLVMExternalLinkage);
+    if (dllimport) {
+        api.LLVMSetDLLStorageClass(variable, LLVMDLLImportStorageClass);
+    }
+    return make(variable);
+}
 
 unsigned LlvmSink::attribute_kind(const char* name) {
     auto found = attribute_kinds.find(name);

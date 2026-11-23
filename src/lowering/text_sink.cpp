@@ -80,6 +80,11 @@ Ref TextSink::global(const std::string& name, const std::string& linkage, IrType
     globals << name << " = " << linkage << ' ' << type.text() << ' ' << init_spelling(init) << '\n';
     return named(name);
 }
+Ref TextSink::external_global(const std::string& name, IrType type, bool dllimport) {
+    globals << name << (dllimport ? " = external dllimport global " : " = external global ")
+            << type.text() << '\n';
+    return named(name);
+}
 void TextSink::declare(const Callee& callee) {
     declarations << "declare " << callee.result.text() << ' ' << function_name(callee.name) << '('
                  << join(callee.params) << ")\n";

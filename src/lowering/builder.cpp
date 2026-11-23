@@ -606,6 +606,10 @@ Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, 
     const auto ref = sink.global(name, linkage, type, init);
     return {ref, type, ref};
 }
+Addr ModuleBuilder::external_global(const std::string& name, IrType type, bool dllimport) {
+    const auto ref = sink.external_global(name, type, dllimport);
+    return {ref, type, ref};
+}
 Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
                            const std::vector<uint64_t>& words) {
     const auto type = types.array(slots.size() + words.size(), types.ptr());

@@ -22,6 +22,11 @@ Partition partition(const Program& program, bool optimize) {
         for (const auto& c : unit->module.constants) {
             result.constants.emplace(c.link_name, &c);
         }
+        for (const auto& g : unit->module.globals) {
+            if (g.c_extern) {
+                result.foreign_globals.emplace(g.name, &g);
+            }
+        }
     }
     if (optimize) {
         Cgu whole;

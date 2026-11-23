@@ -2560,6 +2560,7 @@ struct Binding {
     std::optional<double> floating_constant = {};
     std::string link_name;
     bool poisoned = false;
+    bool foreign = false; // R6a.7 slice 4: an `extern C let / var` (link_name = the C symbol)
 };
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
@@ -3300,6 +3301,33 @@ class Checker {
             s.fail("E0002", "module has more than 2^31 - 1 local bindings and temporaries", span);
         }
         return next_id++;
+    }
+
+  public:
+    // R6a.7 slice 4: an `extern C let / var` binds at module scope beside the constants; a
+    // Name naming it carries the C symbol as link_name (lowering: an external global).
+    void bind_foreign(const GlobalDeclaration& g) {
+        auto& scope = scopes.front();
+        if (scope.contains(g.name)) {
+            s.fail("E0101", "duplicate module item '" + g.name + "'", g.span);
+        }
+        const int id = fresh_id(g.span);
+        scope[g.name] = {g.type, id, g.mutable_binding, {}, {}, g.name, false, true};
+        foreign_symbols.insert(id);
+    }
+
+  private:
+    // Binding ids of `extern C let / var` (E0601 / E0602 checks on a place's root Name).
+    std::unordered_set<int> foreign_symbols;
+    // The `extern C let / var` binding id at the root of place `e`, or -1.
+    int foreign_root(const Expr& e) const {
+        const Expr* root = &e;
+        while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+               !root->args[0]->type.reference()) {
+            root = root->args[0].get();
+        }
+        return root->kind == Expr::Name && foreign_symbols.contains(root->symbol) ? root->symbol
+                                                                                  : -1;
     }
     // One entry per enclosing loop: whether a `break` targets it, its L5 label (empty = none)
     // and whether a labeled jump names it.
@@ -7440,6 +7468,13 @@ class Checker {
         array_place(e->args[0]);
         if (!operand.reference()) {
             refuse_packed_borrow(*e->args[0], "a view (`slice`)");
+            if (foreign_root(*e->args[0]) >= 0) {
+                // The view is a safe reference to C storage (spec 14): same rule as `&g`.
+                s.fail("E0601",
+                       "a safe view of C storage cannot be formed; take `&raw` / `&raw mut` in "
+                       "an `unsafe { }` block",
+                       e->span);
+            }
         }
         const Type base = e->args[0]->type;
         bool mutable_view = false;
@@ -8688,6 +8723,14 @@ class Checker {
             if (!e->args[0]->is_place) {
                 s.fail("E0106", "a borrow requires an addressable place", e->span);
             }
+            if (foreign_root(*e->args[0]) >= 0) {
+                // Spec 14: no safe reference to foreign storage (its lifetime, aliasing and
+                // synchronization are the C side's); a raw address is the explicit form.
+                s.fail("E0601",
+                       "a safe reference to C storage cannot be formed; take `&raw` / "
+                       "`&raw mut` in an `unsafe { }` block",
+                       e->span);
+            }
             if (e->text == "&mut" && !e->args[0]->mutable_place && !mutable_index(*e->args[0])) {
                 s.fail("E0104", "an exclusive borrow requires a mutable place", e->span);
             }
@@ -8739,6 +8782,9 @@ class Checker {
             refuse_bitfield_borrow(place, "`" + e->text + "`");
             const bool writable = e->text == "&raw mut";
             if (writable && !place.mutable_place && !mutable_index(*e->args[0])) {
+                if (foreign_root(place) >= 0) {
+                    s.fail("E0602", "`&raw mut` of read-only C storage (`extern C let`)", e->span);
+                }
                 s.fail("E0104", "`&raw mut` requires a mutable place", e->span);
             }
             e->type = Type::compose(writable ? Type::Pointer : Type::ConstPointer, place.type);
@@ -8869,6 +8915,12 @@ class Checker {
                 break;
             }
             const auto& b = lookup(e->text, e->span);
+            if (b.foreign && unsafe_depth == 0) {
+                // Spec 14: C may alias or synchronize on it; reads and writes are unsafe.
+                s.fail("E0601",
+                       "access to C storage '" + e->text + "' requires an `unsafe { }` block",
+                       e->span);
+            }
             index_name(*e);
             e->type = b.type;
             e->symbol = b.id;
@@ -9685,6 +9737,12 @@ class Checker {
                 if (root->kind == Expr::Dereference &&
                     root->args[0]->type.form == Type::ConstPointer) {
                     s.fail("E0104", "cannot write through a `const T*`; use a `T*`",
+                           st.place->span);
+                }
+                if (foreign_root(*st.place) >= 0) {
+                    s.fail("E0602",
+                           "cannot assign to read-only C storage (`extern C let`); declare it "
+                           "`extern C var`",
                            st.place->span);
                 }
                 s.fail("E0104", "cannot assign through an immutable place", st.place->span);
@@ -10565,35 +10623,83 @@ class Phases {
     // no `$`, no non-ASCII, which a linker or header would mangle or misread), not a method, not
     // generic, one definition / declaration per symbol, never the runtime's names (E0611).
     void c_symbol(Unit& unit, const Function& f) {
-        const auto& name = f.name;
+        c_symbol_name(unit, f.name, f.span, f.destructor_target.empty(), "function");
+        if (!f.generics.empty()) {
+            unit.source->fail("E0609", "a C function cannot be generic", f.span);
+        }
+    }
+    // R6a.7 slice 4: a function's or an `extern C let / var`'s C symbol (`what` names it).
+    void c_symbol_name(Unit& unit, const std::string& name, Span span, bool plain,
+                       const std::string& what) {
         const bool identifier = !name.empty() &&
                                 !std::isdigit(static_cast<unsigned char>(name[0])) &&
                                 std::ranges::all_of(name, [](char c) {
                                     const auto u = static_cast<unsigned char>(c);
                                     return u < 0x80 && (std::isalnum(u) || c == '_');
                                 });
-        if (!identifier || !f.destructor_target.empty()) {
+        if (!identifier || !plain) {
             unit.source->fail("E0603",
-                              "a C function needs a plain ASCII C identifier as its name; '" +
+                              "a C " + what + " needs a plain ASCII C identifier as its name; '" +
                                   name + "' is not one (no methods, `$`, `.` or non-ASCII)",
-                              f.span);
-        }
-        if (!f.generics.empty()) {
-            unit.source->fail("E0609", "a C function cannot be generic", f.span);
+                              span);
         }
         if (name == "main" || name.starts_with("crux_")) {
             unit.source->fail("E0611",
                               "C symbol '" + name +
                                   "' conflicts with the Crux runtime (`main`, `crux_*` reserved)",
-                              f.span);
+                              span);
         }
         const auto [found, fresh] = c_symbols.emplace(name, unit.module.name);
         if (!fresh) {
             unit.source->fail("E0611",
                               "duplicate C symbol '" + name + "' (also declared in module " +
                                   found->second + ")",
-                              f.span);
+                              span);
         }
+    }
+    // R6a.7 slice 4 (spec 14 Foreign storage): an `extern C let / var` names a C object of a
+    // C-compatible type: a C scalar (not native `bool`), raw / C fn / nullable pointer, c enum,
+    // a sized `c struct` / `c union`, `i128` / `u128`, or a fixed array of those (E0609). Its
+    // name is the C symbol (E0603 / E0611 as for functions).
+    void c_storage(Unit& unit, GlobalDeclaration& g) {
+        c_symbol_name(unit, g.name, g.span, true, "global");
+        const Type& spelled = *g.annotation;
+        g.type = resolve_type(program, unit, spelled, g.span);
+        if (!c_storage_fits(g.type, spelled)) {
+            unit.source->fail("E0609",
+                              "type '" + display(g.type) +
+                                  "' cannot be the type of C storage; use C scalars (`c_int`, "
+                                  "..), `c_bool`, raw pointers, c enum / c struct / c union or "
+                                  "fixed arrays of them",
+                              g.span);
+        }
+        for (const auto& annotation : g.annotations) {
+            g.dllimport =
+                g.dllimport || (annotation.space == "link" && annotation.name == "dllimport");
+        }
+    }
+    bool c_storage_fits(const Type& resolved, const Type& written) {
+        if (resolved.form == Type::Array) {
+            return resolved.length != Type::unsized && resolved.element &&
+                   c_storage_fits(*resolved.element, written.form == Type::Array && written.element
+                                                         ? *written.element
+                                                         : written);
+        }
+        const bool native_bool =
+            written.form == Type::Named && !written.args && written.name == "bool";
+        const bool scalar = resolved.form == Type::Named && !resolved.character() &&
+                            resolved.bits() != 0 && resolved.bits() <= 128;
+        if ((scalar && !native_bool) || resolved.pointer() || resolved.c_fn_pointer() ||
+            c_nullable(resolved) || c_enum_value(program, resolved)) {
+            return true;
+        }
+        if (c_record(program, resolved)) {
+            lowering::IrTypes types;
+            std::set<std::string> open;
+            const auto laid = laid_out(types, program, resolved, open);
+            return !laid || types.alloc_size(*laid) != 0;
+        }
+        return false;
     }
     // Spec 14 allowed ABI elements (R6a.1 subset): fixed-width integers / floats, target C
     // scalars, `c_bool`, raw pointers; a void (or `never`) result. `written` = the parsed
@@ -11244,6 +11350,13 @@ class Phases {
                 });
             }
             auto& module = unit->module;
+            // An `extern C let / var` shares the module item namespace (a function or constant of
+            // the same name is E0101); bind_foreign binds the scope entry later.
+            for (auto& global : module.globals) {
+                if (global.c_extern) {
+                    recover(source, [&] { declare(global.name, global.span, false); });
+                }
+            }
             module.constant_index = std::make_unique<std::map<std::string, size_t>>();
             module.alias_index = std::make_unique<std::map<std::string, size_t>>();
             for (size_t i = 0; i < module.constants.size(); ++i) {
@@ -11856,6 +11969,14 @@ class Phases {
                                            f.span);
                     }
                 });
+            }
+            for (auto& global : unit->module.globals) {
+                if (global.c_extern && checkers[index]) {
+                    each(*unit->source, global, [&] {
+                        c_storage(*unit, global);
+                        checkers[index]->bind_foreign(global);
+                    });
+                }
             }
             check_statements(*unit);
             check_conformances(*unit);

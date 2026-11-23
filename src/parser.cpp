@@ -1010,6 +1010,12 @@ class Parser {
         if (at_token >= ts.size()) {
             return false;
         }
+        // R6a.7 slice 4: `extern C let / var` takes `@link::dllimport`.
+        if (ts[at_token].text == "extern" && at_token + 2 < ts.size() &&
+            ts[at_token + 1].text == "C" &&
+            (ts[at_token + 2].text == "let" || ts[at_token + 2].text == "var")) {
+            return true;
+        }
         const auto& word = ts[at_token].text;
         const bool c_record =
             word == "c" && at_token + 1 < ts.size() &&
@@ -2676,6 +2682,7 @@ class Parser {
                            "define `fn T.m` at module scope",
                            head);
                 }
+                bool c_storage = false; // R6a.7 slice 4: `extern C let / var`
                 if ((at("extern") || at("export")) && pos + 1 < ts.size() &&
                     ts[pos + 1].kind == Token::Word) {
                     // R6a.1 (spec 14): `extern C fn f(..): R;` / `export C [unsafe] fn f(..) {..}`.
@@ -2687,11 +2694,13 @@ class Parser {
                                    keyword.text + " C` is implemented",
                                abi.span);
                     }
-                    if (!at("fn") &&
+                    c_storage = keyword.text == "extern" && (at("let") || at("var"));
+                    if (!c_storage && !at("fn") &&
                         !(at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "fn")) {
                         s.fail("E0610",
                                "`" + keyword.text + " C " + peek().text +
-                                   "` is not implemented; only C functions are (R6a.1)",
+                                   "` is not implemented; only C functions and `extern C let / "
+                                   "var` are",
                                peek().span);
                     }
                     f.c_abi =
@@ -2710,6 +2719,27 @@ class Parser {
                         global.name = identifier().text;
                         if (eat(":")) {
                             global.annotation = type();
+                        }
+                        global.c_extern = c_storage;
+                        if (c_storage) {
+                            // Spec 14: an imported declaration names its C type and has no
+                            // initializer (the storage is defined by the C side).
+                            if (!global.annotation) {
+                                s.fail("E0603",
+                                       "an `extern C " +
+                                           std::string(global.mutable_binding ? "var" : "let") +
+                                           "` needs its C type: `name: T;`",
+                                       peek().span);
+                            }
+                            if (at("=")) {
+                                s.fail("E0603",
+                                       "an imported C global has no initializer; the C side "
+                                       "defines it",
+                                       peek().span);
+                            }
+                            global.span.end = need(";").span.end;
+                            m.globals.push_back(std::move(global));
+                            continue;
                         }
                         need("=");
                         global.initializer = expr();

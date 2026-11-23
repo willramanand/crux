@@ -15,6 +15,7 @@ namespace crux {
 struct Program;
 struct Function;
 struct Constant;
+struct GlobalDeclaration;
 
 // One function of a CGU and the unit (program.units index) that declares it.
 struct CguFunction {
@@ -49,6 +50,8 @@ struct Partition {
     std::vector<Cgu> cgus;
     std::unordered_map<std::string_view, const Function*> functions;
     std::unordered_map<std::string_view, const Constant*> constants;
+    // R6a.7 slice 4: `extern C let / var` by C symbol, declared external on first use.
+    std::unordered_map<std::string_view, const GlobalDeclaration*> foreign_globals;
     // R4c c4 (D116): the monomorphized instances (owned here; CGUs point into them) and the unit
     // declaring each one's generic fn.
     std::vector<std::unique_ptr<Function>> instances;

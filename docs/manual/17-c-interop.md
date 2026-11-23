@@ -3,8 +3,9 @@
 Crux calls C and C calls Crux through plain C functions. This chapter covers what the compiler
 accepts today (R6a.1 + R6a.6 slice 1, capability M3a "partial"): C function declarations and
 definitions with C scalars, raw pointers, 128-bit integers and, on x86_64 Windows, `c struct` /
-`c union` by value. Callbacks, foreign storage, link inputs and the `crux bind-c` header importer
-follow (spec section 14 is the full surface).
+`c union` by value, C callbacks, `c enum` / `c opaque` and imported C globals. Link inputs,
+exported C storage and the `crux bind-c` header importer follow (spec section 14 is the full
+surface).
 
 ## Calling C: `extern C fn`
 
@@ -189,6 +190,62 @@ module interop::handle;
 c opaque Context;
 
 fn copy(p: Context*): Context { unsafe { return p.read(); } }
+```
+
+## C globals: `extern C let` and `extern C var`
+
+`extern C let name: T;` names a global variable that C code defines; `extern C var` names one
+Crux may also write. The name is the C symbol, there is no initializer (`E0603`) and the type
+must exist in C: a C scalar, `c_bool`, a raw / C fn / nullable pointer, a `c enum`,
+`c struct` or `c union`, `i128`, or a fixed array of those (`E0609`). A C `const` object is an
+`extern C let`.
+
+Every read and write is `unsafe` (`E0601`): C code may change the value or synchronize on it
+behind the compiler's back, and a `let` is never folded to a constant. Assigning to an
+`extern C let` (or taking `&raw mut` of it) is `E0602`. No safe reference `&g` / `&mut g` can
+point at C storage (`E0601`); use `&raw g` / `&raw mut g` in the `unsafe` block.
+
+```crux
+module interop::globals;
+
+c struct Pair { a: i32; b: i32; }
+
+extern C let lib_version: u32;
+extern C var lib_counter: c_int;
+extern C var lib_pair: Pair;
+
+fn bump(): c_int {
+    unsafe {
+        lib_counter += 1;
+        lib_pair.b = lib_pair.a;
+        if (lib_version < 2) { return 0; }
+        let at = &raw mut lib_counter;
+        return at.read();
+    }
+}
+
+fn main() {}
+```
+
+```crux expect-error=E0602
+module interop::globals_ro;
+
+extern C let lib_version: u32;
+
+fn main() { unsafe { lib_version = 2; } }
+```
+
+Data in a DLL on Windows is reached through the DLL's import table (`__imp_name`), not by its
+plain symbol: mark the declaration `@link::dllimport`. Data from a static library or an object
+file stays unmarked. Other targets ignore the annotation (their linker resolves either kind).
+
+```crux
+module interop::dll_data;
+
+@link::dllimport
+extern C var dll_state: i32;
+
+fn main() {}
 ```
 
 ## C scalar types

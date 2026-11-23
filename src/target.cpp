@@ -224,11 +224,14 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     declarations(module.constants);
     declarations(module.globals);
     declarations(module.aliases);
-    if (!module.globals.empty()) {
-        source.fail(
-            "E0901",
-            "active global variable storage is not implemented; use const or explicit local state",
-            module.globals.front().span);
+    // R6a.7 slice 4: `extern C let / var` (foreign storage) is the one global storage form.
+    for (const auto& global : module.globals) {
+        if (!global.c_extern) {
+            source.fail("E0901",
+                        "active global variable storage is not implemented; use const or "
+                        "explicit local state",
+                        global.span);
+        }
     }
     std::sort(inactive_spans.begin(), inactive_spans.end(),
               [](auto left, auto right) { return left.start < right.start; });

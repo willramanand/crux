@@ -16,7 +16,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 11> table = {{
+constexpr std::array<Entry, 12> table = {{
     {"target",
      "os",
      Declaration,
@@ -70,6 +70,9 @@ constexpr std::array<Entry, 11> table = {{
      GpuField,
      {}},
     {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", 0, "H3.4b"},
+    // R6a.7 slice 4 (D-C241): an `extern C let / var` defined in a DLL; Windows reads it
+    // through the import table (`__imp_name`), other targets ignore it.
+    {"link", "dllimport", Static, Argument::None, {}, "extern C let / var", Static, {}},
     // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},

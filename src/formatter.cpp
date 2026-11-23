@@ -93,7 +93,9 @@ Syntax syntax(Source& source) {
     // c-static-assert-ed4: an annotated static_assert item breaks after its annotation too.
     annotation_ends(module.static_asserts);
     for (const auto& global : module.globals) {
-        expression_ends(*global.initializer, result.statement_ends);
+        if (global.initializer) { // null for `extern C let / var`
+            expression_ends(*global.initializer, result.statement_ends);
+        }
     }
     std::sort(result.statement_ends.begin(), result.statement_ends.end());
     return result;

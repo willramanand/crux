@@ -5982,6 +5982,48 @@ fn main():i32{
                 data = self.reject(head + body + "\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_c_foreign_storage(self):
+        # R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var` C globals, accessed only
+        # in unsafe code, `let` read-only, C-compatible types, no initializer, no safe
+        # reference; `@link::dllimport` (D-C241). Runs vs C: ctest c-data-twins. Old code: E0610.
+        head = ("module main;\nc struct Pair { a: i32; b: i32; }\n"
+                "extern C let c_limit: c_int;\nextern C var c_count: i32;\n"
+                "extern C var c_pair: Pair;\nextern C var c_table: u8[4];\n"
+                "@link::dllimport\nextern C var c_dll: u64;\n")
+        self.accept(head + "fn main(): i32 {\n    var k: i32 = 0;\n    unsafe {\n"
+                    "        c_count = c_limit;\n        c_count += 1;\n        c_pair.b = 2;\n"
+                    "        c_table[1] = 3;\n        let p = &raw mut c_count;\n"
+                    "        let q = &raw c_limit;\n        k = p.read() + q.read();\n"
+                    "        c_dll = 1;\n    }\n    return k;\n}\n")
+        for body, code, words in (
+                ("let k = c_limit;", "E0601", "requires an `unsafe"),
+                ("c_count = 1;", "E0601", "requires an `unsafe"),
+                ("unsafe { c_limit = 1; }", "E0602", "read-only C storage"),
+                ("unsafe { let p = &raw mut c_limit; }", "E0602", "read-only C storage"),
+                ("unsafe { let r = &c_count; }", "E0601", "safe reference"),
+                ("unsafe { let r = &mut c_pair; }", "E0601", "safe reference")):
+            with self.subTest(body=body):
+                data = self.reject(head + "fn main() { " + body + " }\n", code)
+                self.assertIn(words, data["diagnostics"][0]["message"], data)
+        for text, code in (
+                ("extern C let x: i32 = 1;", "E0603"),
+                ("extern C var x;", "E0603"),
+                ("extern C let x: bool;", "E0609"),
+                ("extern C let x: i32?;", "E0609"),
+                ("struct N { a: i32; }\nextern C let x: N;", "E0609"),
+                ("extern C var crux_x: i32;", "E0611"),
+                ("extern C var c_abs: i32;\nextern C fn c_abs(x: c_int): c_int;", "E0101"),
+                ("export C let x: i32 = 1;", "E0610"),
+                ("fn v(): u32 { return 1; }\nextern C let v: u32;", "E0101"),
+                ("extern C let v: u32;\nfn v(): u32 { return 1; }", "E0101"),
+                ("extern C let v: u32;\nconst v: u32 = 1;", "E0101"),
+                ("extern C var g: i32[4];\nfn f() { unsafe { let s = g.slice(0, 2); } }",
+                 "E0601"),
+                ("let x: i32 = 1;", "E0901")):
+            with self.subTest(text=text):
+                self.reject("module main;\n" + text + "\nfn main() {}\n", code,
+                            "unsupported" if code == "E0901" else "error")
+
     def test_c_enum_compound_flags_and_constant_raw(self):
         # R6a.7 slice 3 review: `flags |= X` / `&=` / `^=` on a c enum (the compound desugar hung
         # the borrow checker on the wrapped Binary), `E.a.raw()` on a constant (was E0110), and a
@@ -12419,12 +12461,14 @@ fn main():i32{
         rows={row['name']:row for row in caps['builtin_annotations']}
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element',
-                                    'build::embed','build::embed_text'})  # L4: expression directives
+                                    'build::embed','build::embed_text',  # L4: expression directives
+                                    'link::dllimport'})  # R6a.7 slice 4 (D-C241)
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
-                          'build::embed','build::embed_text'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'build::embed','build::embed_text',
+                          'link::dllimport'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -15176,7 +15220,7 @@ fn main(): i32 {
         self.reject("module main;\nextern C fn c_abs(x: c_int): c_int { return x; }\n"
                     "fn main() {}\n", "E0603")
         self.reject("module main;\nextern Rust fn f(): c_int;\nfn main() {}\n", "E0608")
-        self.reject("module main;\nextern C let errno: c_int;\nfn main() {}\n", "E0610")
+        self.reject("module main;\nexport C let errno: c_int = 0;\nfn main() {}\n", "E0610")
 
     def test_c_interop_capability(self):
         data = json.loads(self.invoke("capabilities", "--format", "json").stdout)

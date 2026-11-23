@@ -68,6 +68,9 @@ class Sink {
     // A global of `type` with `init` (the builder checked the pair); the address of the global.
     virtual Ref global(const std::string& name, const std::string& linkage, IrType type,
                        const Init& init) = 0;
+    // R6a.7 slice 4: a global the module reads / writes but C code defines (no initializer);
+    // `dllimport` = Windows DLL data, addressed through `__imp_name`.
+    virtual Ref external_global(const std::string& name, IrType type, bool dllimport) = 0;
     // An external function the module calls but does not define: an LLVM intrinsic, declared on
     // first use. The module's own functions and the runtime's are not declared here.
     virtual void declare(const Callee& callee) = 0;
@@ -214,6 +217,7 @@ class TextSink final : public Sink {
     void named_type(IrType named_struct, IrType struct_body) override;
     Ref global(const std::string& name, const std::string& linkage, IrType type,
                const Init& init) override;
+    Ref external_global(const std::string& name, IrType type, bool dllimport) override;
     void declare(const Callee& callee) override;
     void declare_external(const Callee& callee) override;
     void entry_point(const Callee& main, const Attributes& attributes) override;

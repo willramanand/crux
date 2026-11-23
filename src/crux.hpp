@@ -1258,11 +1258,16 @@ struct GlobalDeclaration {
     std::string name;
     Span span;
     std::optional<Type> annotation;
-    E initializer;
-    bool mutable_binding = false, public_symbol = false;
+    E initializer; // null for `extern C let / var` (R6a.7 slice 4)
+    // R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var name: T;`, a C global the
+    // program reads (and for `var` writes) in unsafe code; `type` = the resolved T, the symbol
+    // = name. `dllimport` = `@link::dllimport` (Windows: through `__imp_name`, D-C241).
+    Type type = {};
     std::vector<TargetPredicate> target_conditions = {};
     std::vector<BuiltinAnnotation> annotations = {};
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    bool mutable_binding = false, public_symbol = false;
+    bool c_extern = false, dllimport = false, poisoned = false;
 };
 // R4c c2 (spec 11): `type Name;` in an interface (no type) / `type Name = T;` in an impl.
 struct AssociatedType {

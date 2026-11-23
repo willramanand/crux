@@ -377,6 +377,15 @@ const Addr& Backend::constant(const std::string& link_name) {
     }
     const auto imported = partition.constants.find(link_name);
     if (imported == partition.constants.end()) {
+        // R6a.7 slice 4: an `extern C let / var` is an external global, never folded (spec 14);
+        // `@link::dllimport` on Windows reads it through the import table (`__imp_name`).
+        if (const auto foreign = partition.foreign_globals.find(link_name);
+            foreign != partition.foreign_globals.end()) {
+            const auto& g = *foreign->second;
+            const bool dllimport = g.dllimport && std::string_view{program.target->os} == "windows";
+            return constants[link_name] =
+                       module.external_global('@' + link_name, ir(g.type), dllimport);
+        }
         throw std::logic_error("internal error: IR type mismatch: unknown constant @" + link_name);
     }
     const auto& c = *imported->second;

@@ -35,6 +35,8 @@ class LlvmSink final : public lowering::Sink {
     void named_type(lowering::IrType named_struct, lowering::IrType struct_body) override;
     lowering::Ref global(const std::string& name, const std::string& linkage, lowering::IrType type,
                          const lowering::Init& init) override;
+    lowering::Ref external_global(const std::string& name, lowering::IrType type,
+                                  bool dllimport) override;
     void declare(const lowering::Callee& callee) override;
     void declare_external(const lowering::Callee& callee) override;
     void entry_point(const lowering::Callee& main, const lowering::Attributes& attributes) override;

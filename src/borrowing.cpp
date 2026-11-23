@@ -5063,7 +5063,10 @@ class BorrowChecker {
                     function.replacement_spans[*parameter] = st.span;
                 }
             }
-            if (st.place->kind == Expr::Name) {
+            if (st.place->kind == Expr::Name && !st.place->link_name.empty()) {
+                // R6a.7 slice 4: an `extern C var` is C storage (C-compatible, no borrows,
+                // results or cleanup), not a local the checker tracks.
+            } else if (st.place->kind == Expr::Name) {
                 int id = st.place->symbol;
                 if (!state.local_at(id).pending_results.empty()) {
                     source.fail("E0301",

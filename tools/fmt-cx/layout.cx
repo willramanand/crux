@@ -979,6 +979,14 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         imported = at(src, p, "extern".bytes());
         take(src, p);
         take(src, p);
+        // R6a.7 slice 4: `extern C let / var name: T;` (no initializer).
+        if (eat(src, p, "var".bytes()) || eat(src, p, "let".bytes())) {
+            identifier(src, p);
+            need(src, p, ":".bytes());
+            parse_type(src, p);
+            need(src, p, ";".bytes());
+            return;
+        }
     }
     eat(src, p, "drop".bytes());
     eat(src, p, "unsafe".bytes());

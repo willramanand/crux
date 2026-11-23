@@ -83,7 +83,9 @@ std::vector<size_t> module_ends(const crux::Module& module) {
     annotation_ends(module.associated_definitions);
     annotation_ends(module.static_asserts);
     for (const auto& global : module.globals) {
-        expression_ends(*global.initializer, ends);
+        if (global.initializer) { // null for `extern C let / var`
+            expression_ends(*global.initializer, ends);
+        }
     }
     std::sort(ends.begin(), ends.end());
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
