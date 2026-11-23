@@ -5820,6 +5820,31 @@ class LspTests(unittest.TestCase):
         self.assertIn('fn score',hover)
         self.assertEqual(client.stop(),0)
 
+    def test_static_interface_call_hover_and_definition(self):
+        # R4-1 slice 3: `T.make(..)` / `T.Maker.make(..)` on a type param hover the requirement
+        # and go to it, then the impl (old: no symbol there, the static call was not indexed).
+        text=('module main;\n\n'
+              'interface Maker { fn make(v: i32): Self; fn get(self: &Self): i32; }\n'
+              'struct S impl Maker { x: i32; }\n'
+              'fn S.make(v: i32): S { return S { x: v }; }\n'
+              'fn S.get(self: &S): i32 { return self.x; }\n\n'
+              'fn build<T: Maker>(): i32 { return T.make(1).get() + T.Maker.make(2).get(); }\n'
+              'fn main(): i32 { return build<S>(); }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        for needle in ('make(1)','make(2)'):
+            got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                'position':position(text,text.index(needle)+1,False)})
+            self.assertIsNotNone(got,needle)
+            starts=[g['range']['start'] for g in (got if isinstance(got,list) else [got])]
+            self.assertEqual(starts[0],position(text,text.index('make(v: i32): Self'),False),needle)
+            self.assertIn(position(text,text.index('make(v: i32): S {'),False),starts,needle)
+            hover=self.hover_at(client,main,text,needle)['contents']['value']
+            self.assertIn('fn make(v: i32): Self',hover,needle)
+        self.assertEqual(client.stop(),0)
+
     def test_memory_byte_operation_hovers(self):
         # c-static-assert-ed4: H2.3b `memory::bitcast` / `transmute` / `bytes_of` / `bytes_of_mut` /
         # `zeroed` / `read_from` hover their signature + rule (none before: no symbol there).

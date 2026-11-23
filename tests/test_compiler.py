@@ -5340,6 +5340,55 @@ fn main():i32{
                 data = self.reject(text + "fn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
+    def test_static_interface_two_bounds_value_form(self):
+        # R4-1 slice 2: `x.get()` with two bounds declaring `get` is E0416 like `T.get(..)`
+        # (old: E0101 "rename one"); the suggested `T.Maker.get(x)` compiles and runs.
+        head = ("module main;\n"
+                "interface Maker { fn make(v: i32): Self; fn get(self: &Self): i32; }\n"
+                "interface Tagged { fn get(self: &Self): i32; }\n"
+                "struct S impl Maker, Tagged { x: i32; }\n"
+                "fn S.make(v: i32): S { return S { x: v }; }\n"
+                "fn S.Maker.get(self: &S): i32 { return self.x; }\n"
+                "fn S.Tagged.get(self: &S): i32 { return 40; }\n")
+        data = self.reject(head + "fn f<T: Maker + Tagged>(x: &T): i32 { return x.get(); }\n"
+                           "fn main() {}\n", "E0416")
+        self.assertIn("call 'T.Maker.get(..)' or 'T.Tagged.get(..)'", data["diagnostics"][0]["message"])
+        self.native(head + "fn f<T: Maker + Tagged>(x: &T): i32 { return T.Maker.get(x) + T.Tagged.get(x); }\n"
+                    "fn main(): i32 { let s = S { x: 2 }; return f(&s); }\n", 42)
+
+    def test_static_interface_across_modules(self):
+        # R4-1 slice 2: interface (geo), implementor (shapes) and generic caller (gen) in three
+        # modules; `T.make(..)` / `T.Maker.make(..)` reach shapes' fns (native O0 + O2).
+        files = {
+            "main.cx": "module app; import gen; import shapes;\n"
+                       "fn main(): i32 { return gen::build<shapes::S>(4) + gen::build<shapes::R>(1); }\n",
+            "geo.cx": "module geo;\n"
+                      "pub interface Maker { fn make(v: i32): Self; fn get(self: &Self): i32; }\n",
+            "shapes.cx": "module shapes; import geo;\n"
+                         "pub struct S impl geo::Maker { x: i32; }\n"
+                         "pub fn S.make(v: i32): S { return S { x: v }; }\n"
+                         "pub fn S.get(self: &S): i32 { return self.x; }\n"
+                         "pub struct R impl geo::Maker { y: i32; }\n"
+                         "pub fn R.make(v: i32): R { return R { y: v * 10 }; }\n"
+                         "pub fn R.get(self: &R): i32 { return self.y; }\n",
+            "gen.cx": "module gen; import geo;\n"
+                      "pub fn build<T: geo::Maker>(v: i32): i32 {\n"
+                      "    return T.make(v).get() + T.Maker.make(1).get(); }\n",
+        }
+        # (4 + 1) + (10 + 10) = 25
+        self.import_program(files, exit_code=25)
+
+    def test_type_param_named_like_module_alias(self):
+        # R4-1 slice 2 (D947, D-C245): E0101 at the param, before any `memory.x` use
+        # (old: accepted unused; a use got E0003 "module access uses '::'").
+        data = self.reject("module main;\nimport std::memory;\n"
+                           "interface Maker { fn make(v: i32): Self; }\n"
+                           "fn f<memory: Maker>(): i32 { return 0; }\nfn main() {}\n", "E0101")
+        self.assertTrue(any("named like the module alias 'memory'" in d["message"]
+                            for d in data["diagnostics"]), data)
+        self.accept("module main;\nimport std::memory;\n"
+                    "fn f<Memory>(x: Memory): Memory { return move x; }\nfn main() {}\n")
+
     def test_interface_reference_borrows_like_a_reference(self):
         # R4d d1: `&I` borrows its source exactly like `&T`: mutating the source while the
         # interface reference is live is E0202, as for `&T`.
@@ -7980,7 +8029,8 @@ fn main():i32{
             "missing bound": ("fn f<T: Named>(x: &T): i32 { return x.area(); }", "E0102", "add a bound"),
             "unknown bound": ("fn f<T: Nope>(x: &T) {}", "E0102", "unknown interface 'Nope'"),
             "duplicate bound": ("fn f<T: Shape + Shape>(x: &T) {}", "E0101", "duplicate bound"),
-            "two bounds, one name": ("fn f<T: Shape + Sized2>(x: &T): i32 { return x.area(); }", "E0101", "more than once"),
+            # R4-1 slice 2: the value form names the qualified calls like `T.area()` (old: E0101).
+            "two bounds, one name": ("fn f<T: Shape + Sized2>(x: &T): i32 { return x.area(); }", "E0416", "T.Sized2.area(..)"),
             "duplicate param": ("fn f<T, T>(x: &T) {}", "E0101", "duplicate type parameter"),
             "builtin name": ("fn f<i32>(x: i32) {}", "E0102", "shadows a builtin"),
             "opaque arithmetic": ("fn f<T>(x: T, y: T) { let z = x + y; }", "E0102", ""),

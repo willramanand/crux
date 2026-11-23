@@ -4540,7 +4540,7 @@ class Checker {
             const auto dot = member.find('.');
             return bound_method(param->type,
                                 dot == std::string::npos ? member : member.substr(dot + 1), span,
-                                dot == std::string::npos ? nullptr : &member, true);
+                                dot == std::string::npos ? nullptr : &member);
         }
         if (name.find('.') == std::string::npos) {
             const auto* symbol = imported_symbol(unit, name);
@@ -4630,9 +4630,9 @@ class Checker {
         return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
     }
     // `qualified` = "I.name" for a static `T.I.name(..)` call (R4-1): only bound I counts,
-    // and two bounds giving an unqualified static `T.name` are E0416.
+    // and two bounds giving an unqualified `T.name` / `x.name` are E0416.
     Function* bound_method(const Type& type, const std::string& name, Span span,
-                           const std::string* qualified = nullptr, bool static_call = false) {
+                           const std::string* qualified = nullptr) {
         const GenericParam* param = nullptr;
         if (current_function) {
             for (const auto& p : current_function->generics) {
@@ -4665,7 +4665,9 @@ class Checker {
                 if (r.name != name) {
                     continue;
                 }
-                if (requirement && static_call) {
+                if (requirement) {
+                    // R4-1 slice 2: one rule for `T.name(..)` and `x.name(..)` (old value form:
+                    // E0101 "rename one"); the qualified calls take the receiver as an argument.
                     std::string message = "bounds of '";
                     message.append(param->name).append("' declare '").append(name);
                     message.append("' more than once; call '").append(param->name).append(".");
@@ -4673,13 +4675,6 @@ class Checker {
                     message.append(param->name).append(".").append(interface->name);
                     message.append(".").append(name).append("(..)'");
                     s.fail("E0416", message, span);
-                }
-                if (requirement) {
-                    // D118's code is unindexed: E0101 until the generics block lands (D568, D455).
-                    s.fail("E0101",
-                           "bounds of '" + param->name + "' give method '" + name +
-                               "' more than once; rename one (no qualified calls yet)",
-                           span);
                 }
                 requirement = &r;
                 bound = interface;
@@ -10533,15 +10528,14 @@ class Checker {
             return;
         }
         if (const auto bound = bound_requirements.find(&f); bound != bound_requirements.end()) {
-            // A bound call links to the interface requirement (the LSP adds the impls).
-            if (instance) {
-                const auto segments = path_spans(s.text, e.span.start, e.span.end);
-                const auto at = !e.args.empty() && e.args[0]->span.end < e.span.end
-                                    ? member_after(s.text, e.args[0]->span.end)
-                                : segments.empty() ? Span{}
-                                                   : segments.back();
-                index_link(at, describe(*bound->second.first, *bound->second.second));
-            }
+            // A bound call links to the interface requirement (the LSP adds the impls); a static
+            // `T.make(..)` / `T.I.make(..)` (R4-1 slice 3) on its last path segment.
+            const auto segments = path_spans(s.text, e.span.start, e.span.end);
+            const auto at = instance && !e.args.empty() && e.args[0]->span.end < e.span.end
+                                ? member_after(s.text, e.args[0]->span.end)
+                            : segments.empty() ? Span{}
+                                               : segments.back();
+            index_link(at, describe(*bound->second.first, *bound->second.second));
             return;
         }
         const auto* owner = unit_owning(f, &Module::functions);
@@ -11237,7 +11231,10 @@ class Phases {
     // slice 3 (D468): inherent methods (`fn S.m<T>`) too. Const parameters and the other
     // generic declarations stay E0901 (c5 / c6). Bounds resolve in the signature pass (interfaces
     // of every unit are parsed by then).
-    static void declare_generics(Source& source, Function& f) {
+    // D947 (R4-1 slice 2): a param named like a module alias of the unit (`imports`) is E0101
+    // here, at the param: `T.f(..)` would read as a requirement call and `T::f` as the module.
+    static void declare_generics(Source& source, Function& f,
+                                 const std::map<std::string, size_t>& imports) {
         if (f.generics.empty()) {
             return;
         }
@@ -11248,6 +11245,12 @@ class Phases {
             }
             if (!names.insert(p.name).second) {
                 source.fail("E0101", "duplicate type parameter '" + p.name + "'", p.span);
+            }
+            if (imports.contains(p.name)) {
+                std::string message = "type parameter '";
+                message.append(p.name).append("' is named like the module alias '");
+                message.append(p.name).append("'; rename one");
+                source.fail("E0101", message, p.span);
             }
             Type probe{p.name};
             if (probe.bits() || p.name == "void" || p.name == "Self") {
@@ -11877,7 +11880,7 @@ class Phases {
                         }
                         declare(qualified_member_name(f), f.span, f.placeholder);
                         adopt_owner_generics(unit->module, f, &source);
-                        declare_generics(source, f);
+                        declare_generics(source, f, unit->imports);
                     });
                     continue;
                 }
@@ -11904,7 +11907,7 @@ class Phases {
                 enter(source, f, [&] {
                     declare(f.name, f.span, f.placeholder);
                     adopt_owner_generics(unit->module, f, &source);
-                    declare_generics(source, f);
+                    declare_generics(source, f, unit->imports);
                 });
             }
             for (auto& f : unit->module.functions) {
@@ -11929,7 +11932,7 @@ class Phases {
                     // Holder.m`.
                     adopt_owner_generics(unit->module, f, &source);
                     if (f.owner_generics) {
-                        declare_generics(source, f);
+                        declare_generics(source, f, unit->imports);
                     }
                 });
             }
