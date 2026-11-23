@@ -6369,13 +6369,19 @@ fn main():i32{
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
-        # `distinct` left the list in H3.1c (the declaration is implemented).
-        for word in ("c", "extern", "export", "async", "reflect"):
+        # `distinct` left the list in H3.1c (the declaration is implemented); `extern` / `export`
+        # left it in R6a.1 (extern C / export C): a bare `extern fn` / `export fn` is now an E0608
+        # calling-convention error.
+        for word in ("c", "async", "reflect"):
             with self.subTest(word=word):
                 data = self.reject("module tests::is1;\n" + word + " fn f() {}\nfn main() {}\n",
                                    "E0901", status="unsupported")
                 self.assertIn("declaration feature '" + word + "'",
                               data["diagnostics"][0]["message"])
+        for word in ("extern", "export"):
+            with self.subTest(word=word):
+                data = self.reject("module tests::is1;\n" + word + " fn f() {}\nfn main() {}\n", "E0608")
+                self.assertIn("only `" + word + " C` is implemented", data["diagnostics"][0]["message"])
         data = self.reject("module tests::is1;\nfoo bar;\nfn main() {}\n", "E0003")
         self.assertIn("expected function or constant declaration", data["diagnostics"][0]["message"])
 
