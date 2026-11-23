@@ -478,6 +478,10 @@ RENDER_SNIPPETS = {
                        b"struct S impl I { }\nfn S.m() { }\n"),
     "render-annotations": (b"module m;\n@target::os(\"linux\") import a; @target::os(\"windows\") fn f() {"
                            b" match x { _ => { } } let y = 1; }\n"),
+    # Slice 8 fuzz find: assignment targets are places (C++ E0106), else both refuse.
+    "render-assign-places": b"module m;\nfn f() { a = 1; s.x = 2; f().y += 3; *p = 4; a[0] = 5; (b) = 6; }\n",
+    "render-assign-sum": b"module m;\nfn f() {\n    total +otal += run(&add, 1);\n}\n",
+    "render-assign-call": b"module m;\nfn f() { g() = 1; }\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;

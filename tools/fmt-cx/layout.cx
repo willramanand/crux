@@ -1147,6 +1147,8 @@ const shape_member: u32 = 4;
 const shape_variant: u32 = 5;
 // R4d d2: a closure literal (C++ `closure_literal`): ends the expression.
 const shape_closure: u32 = 6;
+// A dereference `*x` or an index `a[i]`: with a name / member, what C++ assigns to (E0106).
+const shape_place: u32 = 7;
 
 // R4d d2 (C++ `Parser::closure_literal`), after `fn`: `(params): R { .. }` / `=> e` (no `;`).
 // R4d d4: an optional `[move a, move b]` capture list; type parameters E0003.
@@ -1440,7 +1442,10 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
             eat(src, p, "mut".bytes());
         }
         expression(src, p, 12, named, false);
-        return shape_other;
+        if (borrow) {
+            return shape_other;
+        }
+        return shape_place;
     }
     if (at(src, p, "-".bytes()) || at(src, p, "-%".bytes()) || at(src, p, "+".bytes()) ||
         at(src, p, "!".bytes()) || at(src, p, "~".bytes())) {
@@ -1558,7 +1563,7 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
             take(src, p);
             expression(src, p, 1, true, false);
             need(src, p, "]".bytes());
-            shape = shape_other;
+            shape = shape_place;
             continue;
         }
         let level = precedence(src, p);
@@ -1817,8 +1822,11 @@ fn simple(src: Slice<u8>, p: &mut Layout, semicolon: bool) {
         need(src, p, "=".bytes());
         expression(src, p, 1, true, false);
     } else {
-        expression(src, p, 1, true, false);
+        let shape = expression(src, p, 1, true, false);
         if (assignment(src, p)) {
+            if (shape != shape_name && shape != shape_member && shape != shape_place) {
+                fail(p); // C++ E0106: assignment requires an addressable place
+            }
             take(src, p);
             expression(src, p, 1, true, false);
         }
