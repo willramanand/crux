@@ -238,6 +238,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] tests | R4d d2 s1 FAST: no cross-module named-fn coerce test (`m::f` value, private fn of a bucketed unit), (s2: LSP hover + fmt-cx cases added) | tests/test_compiler.py, tests/test_lsp.py | d2 slice 2
 - [ ] lowering | R4d d2 s1 FAST: fn pointer debug type is `void*` (no DISubroutineType) | src/lowering/debug_types.cpp | HX
 - [ ] parser | R4d d2 s2 FAST: capture detection = enclosing params / let / var / if-let names only; a `for` / `match` / pattern binding captured by a closure gives plain E0100, not the d3 E0901 | src/parser.cpp closure_literal, local_names | d3
+- [ ] parser | R4d d2 s2 fix: `if let x = ..` pushes `x` into local_names for the rest of the enclosing block (its scope is the then-block), so a later closure naming a module `x` gives a false E0901 capture error | src/parser.cpp simple / local_names | d3
 - [ ] parser | R4d d2 s2 FAST: closure inside a generic fn naming `T` fails (lifted fn has no generics) | src/parser.cpp closure_literal | d3
 - [ ] tooling | R4d d2 s2 FAST: lifted `$closure<N>` fns may show in LSP document symbols / outline / doc output; not filtered or tested | src/lsp*, src/doc* | HX
 - [ ] tooling | R4d d2 s2 FAST: VS Code TextMate grammar not updated for `fn(A): R` types / `=>` closures; no Zed highlight query specific to closures | editors/vscode | HX
