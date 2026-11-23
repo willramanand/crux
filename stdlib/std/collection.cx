@@ -49,6 +49,17 @@ fn dangling<T>(): T* {
     }
 }
 
+/// `Layout.array<T>(count)` (spelled through `size_of` / `align_of`: fmt-cx cannot parse a
+/// method call with type arguments yet; see std/shared.cx). A size past `isize::MAX` bytes is
+/// `AllocError.invalid_layout`, never a wrapped product.
+fn block_layout<T>(count: usize): Layout fails AllocError {
+    let element = memory::size_of<T>();
+    if (element != 0 && count > UNBOUNDED / element) {
+        return err(AllocError.invalid_layout);
+    }
+    return Layout.from_size_align(count * element, memory::align_of<T>());
+}
+
 /// An empty list on the global heap; nothing is allocated until the first push.
 pub fn ArrayList.new(): Self {
     return ArrayList.using(AllocRef.heap());
@@ -89,7 +100,7 @@ fn ArrayList.grown(self: &Self, layout: Layout): u8* fails AllocError {
     if (self.room == 0) {
         return self.alloc.alloc(layout);
     }
-    let old = try Layout.array<T>(self.room);
+    let old = try block_layout<T>(self.room);
     unsafe {
         return self.alloc.realloc(memory::transmute<BytePtr>(self.ptr), old, layout.size());
     }
@@ -112,7 +123,7 @@ pub fn ArrayList.try_reserve(self: &mut Self, additional: usize) fails AllocErro
     if (wanted < MIN_CAPACITY) {
         wanted = MIN_CAPACITY;
     }
-    let layout = try Layout.array<T>(wanted);
+    let layout = try block_layout<T>(wanted);
     let block = try self.grown(layout);
     unsafe {
         self.ptr = memory::transmute<ElementPtr<T>>(block);
@@ -214,8 +225,13 @@ drop fn ArrayList(self: &mut Self) {
     if (self.room == 0 || memory::size_of<T>() == 0) {
         return;
     }
-    let layout = match Layout.array<T>(self.room) { ok(v) => v, err(e) => Layout.of<u8>(), };
-    unsafe {
-        self.alloc.free(memory::transmute<BytePtr>(self.ptr), layout);
+    // The layout was valid when the block was made, so the error arm never runs.
+    match block_layout<T>(self.room) {
+        ok(layout) => {
+            unsafe {
+                self.alloc.free(memory::transmute<BytePtr>(self.ptr), layout);
+            }
+        },
+        err(e) => {},
     }
 }
