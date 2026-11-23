@@ -3257,21 +3257,90 @@ bool contains_array(const Program& program, const Type& type) {
     return nominal_contains_array(program, type.name, type.traits && type.traits->enumeration);
 }
 namespace {
+// DF.1a (D-DF8): whether `type` is, or by value holds, a `<linear T>` parameter of the body
+// being checked: through optional / result / array wrappers and the fields of a generic struct
+// or enum instance (the walk of the checker's holds_linear; `seen` stops recursive instances).
+// Not memoized: the same spelling `T` names other parameters elsewhere.
+bool holds_linear_parameter(const Program& program, const Type& type,
+                            std::unordered_set<std::string>& seen) {
+    if (type.pointer() || type.reference()) {
+        return false;
+    }
+    if (type.form == Type::Parameter) {
+        return program.type_parameters &&
+               std::ranges::any_of(*program.type_parameters, [&](const GenericParam& parameter) {
+                   return (parameter.linear || parameter.linear_bound) && parameter.type == type;
+               });
+    }
+    if ((type.element && holds_linear_parameter(program, *type.element, seen)) ||
+        (type.error && holds_linear_parameter(program, *type.error, seen))) {
+        return true;
+    }
+    if (type.form != Type::Named || !type.traits || !type.traits->parametric ||
+        type.traits->never_drops || !seen.insert(type.name.str()).second) {
+        return false;
+    }
+    if (program.structures) {
+        if (auto structure = program.structures->find(type.name);
+            structure != program.structures->end()) {
+            for (const auto& field : structure->second->fields) {
+                if (holds_linear_parameter(program, field.type, seen)) {
+                    return true;
+                }
+            }
+        }
+    }
+    if (program.enumerations) {
+        if (auto enumeration = program.enumerations->find(type.name);
+            enumeration != program.enumerations->end()) {
+            for (const auto& variant : enumeration->second->variants) {
+                for (const auto& field : variant.fields) {
+                    if (holds_linear_parameter(program, field.type, seen)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+bool holds_linear_parameter(const Program& program, const Type& type) {
+    std::unordered_set<std::string> seen;
+    return holds_linear_parameter(program, type, seen);
+}
+// E0901 for an array whose element holds a `<linear T>` parameter, anywhere inside `type`.
+void reject_linear_arrays(const Program& program, Source& source, const Type& type, Span span) {
+    if (type.form == Type::Array && holds_linear_parameter(program, *type.element)) {
+        source.fail("E0901", "arrays of linear elements are not implemented yet", span);
+    }
+    if (type.element) {
+        reject_linear_arrays(program, source, *type.element, span);
+    }
+    if (type.error) {
+        reject_linear_arrays(program, source, *type.error, span);
+    }
+}
 // Trait-dependent array checks run once nominal traits are settled.
 // Memoized per distinct type: a type that passed once is not walked again.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
     if (!program.type_facts) {
         program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
     }
+    if (type.form == Type::Array && holds_linear_parameter(program, *type.element)) {
+        source.fail("E0901", "arrays of linear elements are not implemented yet", span);
+    }
     auto& facts = type_facts(program, type);
     if (facts.storage_valid) {
         return;
     }
     if (type.form == Type::Array) {
-        const auto& element = type_facts(program, *type.element);
-        if (element.contains_result || element.cleanup || !element.copyable) {
-            source.fail("E0901",
-                        "arrays of result-bearing or noncopyable elements are not implemented",
+        // DF.1a: noncopyable / destructor elements are stored (dropped in reverse index
+        // order). A result-bearing element is a rule, not a limitation: each result is handled
+        // where it is made, never parked in an indexed slot (D-DF8).
+        if (type_facts(program, *type.element).contains_result) {
+            source.fail("E0301",
+                        "an array element cannot hold a result: handle each result where it "
+                        "is made",
                         span);
         }
     }
@@ -10048,8 +10117,12 @@ class Checker {
                            std::to_string(expected->length),
                        e->count->span);
             }
-            if (!expected->element->copyable()) {
-                s.fail("E0102", "a repeat literal requires a copyable element type", e->span);
+            // DF.1a: `[null; N]` fills each slot with a fresh `null` (no value is copied).
+            if (!expected->element->copyable() &&
+                (expected->element->form != Type::Optional || e->args[0]->kind != Expr::Null)) {
+                s.fail("E0102",
+                       "a repeat literal requires a copyable element type or the constant `null`",
+                       e->span);
             }
             expression(e->args[0], *expected->element);
             e->type = *expected;
@@ -15558,7 +15631,23 @@ class Phases {
             auto& unit = *program.units[index];
             for (auto& structure : unit.module.structures) {
                 if (!structure.generics.empty()) {
-                    continue; // R4c c5: templates have no storage; instances are checked by use
+                    // R4c c5: templates have no storage; instances are checked by use. A
+                    // `<linear T>` held in an array field is rejected here (D-DF8).
+                    each(*unit.source, structure, [&] {
+                        const auto* outer = program.type_parameters;
+                        program.type_parameters = &structure.generics;
+                        try {
+                            for (const auto& field : structure.fields) {
+                                reject_linear_arrays(program, *unit.source, field.type,
+                                                     field.span);
+                            }
+                        } catch (...) {
+                            program.type_parameters = outer;
+                            throw;
+                        }
+                        program.type_parameters = outer;
+                    });
+                    continue;
                 }
                 each(*unit.source, structure, [&] {
                     for (const auto& field : structure.fields) {
@@ -15569,6 +15658,22 @@ class Phases {
             }
             for (auto& enumeration : unit.module.enumerations) {
                 if (!enumeration.generics.empty()) {
+                    each(*unit.source, enumeration, [&] {
+                        const auto* outer = program.type_parameters;
+                        program.type_parameters = &enumeration.generics;
+                        try {
+                            for (const auto& variant : enumeration.variants) {
+                                for (const auto& field : variant.fields) {
+                                    reject_linear_arrays(program, *unit.source, field.type,
+                                                         field.span);
+                                }
+                            }
+                        } catch (...) {
+                            program.type_parameters = outer;
+                            throw;
+                        }
+                        program.type_parameters = outer;
+                    });
                     continue;
                 }
                 each(*unit.source, enumeration, [&] {

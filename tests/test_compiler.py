@@ -615,6 +615,44 @@ class CompilerTests(unittest.TestCase):
             self.resources(prefix+"fn main():i32{let p:Parent={first:new Child{value:40},second:new Child{value:2}};return p.first.value+p.second.value;}",frees=[3,4,2,5,1],drops=["Parent","Child","Child"],mode=mode)
             self.resources("struct D{value:i32;} struct Marker{} fn edit(x:&mut D){x.value+=1;} fn forward(x:&mut D){edit(x);} drop fn D(self:&mut D){forward(self);new Marker{};} fn main():i32{let d:D={value:42};return d.value;}",frees=[1],drops=["D"],mode=mode)
 
+    def test_noncopy_array_elements(self):
+        # DF.1a (D-DF8): arrays of destructor / owned elements. Frees are the M ids: a store
+        # drops the old element once after the new value is built, scope end drops in reverse
+        # index order, a `try` exit midway through a literal drops the built elements in reverse.
+        prefix = ("struct M{id:i32;} struct D{m:own M;} drop fn D(self:&mut D){} "
+                  "fn make(id:i32):D{return {m:new M{id:id}};} ")
+        store = ("fn main():i32{var a:D[3]=[make(1),make(2),make(3)];a[1]=make(4);"
+                 "let r:&D=&a[2];return r.m.id+a[1].m.id+35;}")
+        literal = ("enum E{bad} fn fail(id:i32):D fails E{if(id==3){return err(.bad);}return ok(make(id));} "
+                   "fn build():i32 fails E{let a:D[3]=[make(1),make(2),try fail(3)];return ok(a[0].m.id);} "
+                   "struct Slots<K>{items:(K?)[4];} fn Slots.fresh():Slots<K>{return {items:[null;4]};} "
+                   "fn main():i32{let r=match build(){ok(v)=>v,err(e)=>0,};if(r!=0){return 1;} "
+                   "var s=Slots<D>.fresh();s.items[2]=make(7);"
+                   "var hs:((own FnMut(i32):i32)?)[3]=[null;3];var total=0;"
+                   "let g0:own FnMut(i32):i32=new fn [move total](x:i32):i32{total+=x;return total;};hs[0]=move g0;"
+                   "var k=2;let g1:own FnMut(i32):i32=new fn [move k](x:i32):i32{return x*k;};hs[1]=move g1;"
+                   "var one=1;let g2:own FnMut(i32):i32=new fn [move one](x:i32):i32{return x+one;};hs[0]=move g2;"
+                   "var sum=0;for(var i:usize=0;i<3;i+=1){if let h=&mut hs[i]{sum+=(*h)(10);}}return sum+11;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(prefix + store, frees=[2, 3, 4, 1], drops=["D"] * 4, mode=mode)
+                self.resources(prefix + literal, frees=[2, 1, 4, 5, 6, 3],
+                               drops=["D", "D", "Slots<resources.D>", "D"], mode=mode)
+        # Rejections (old compiler: E0901 for every one; the linear one now names linear).
+        dtor = "module m; struct D{v:i32;} drop fn D(self:&mut D){} "
+        data = self.reject(dtor + "fn main():i32{var a:D[2]=[D{v:1},D{v:2}];let x=move a[0];return 0;}", "E0206")
+        self.assertIn("memory::swap", data["diagnostics"][0]["message"])
+        self.reject(dtor + "fn main():i32{var a:D[2]=[D{v:1},D{v:2}];let x=a[0];return 0;}", "E0205")
+        data = self.reject("module m; fn keep<linear T>(x:T):T{let a:T[1]=[move x];return x;} fn main():i32{return 0;}", "E0901", status="unsupported")
+        self.assertIn("linear", data["diagnostics"][0]["message"])
+        # A `<linear T>` held through a generic struct is still linear (walk into instance fields).
+        self.reject("module m; struct Bx<linear T>{v:T;} fn keep<linear T>(x:T):T{let a:Bx<T>[1]=[Bx<T>{v:move x}];return x;} fn main():i32{return 0;}", "E0901", status="unsupported")
+        self.reject("module m; struct Bx<linear T>{v:T[1];} fn main():i32{return 0;}", "E0901", status="unsupported")
+        self.reject("module m; enum Ex<linear T>{one{v:T[1]}, none} fn main():i32{return 0;}", "E0901", status="unsupported")
+        self.accept("module m; struct Bx<T>{v:T[1];} fn main():i32{return 0;}")
+        self.reject("module m; enum E{bad} fn main():i32{let a:Result<i32,E>[2]=[ok(1),ok(2)];return 0;}", "E0301")
+        self.reject(dtor + "fn main():i32{let a:D[2]=[D{v:1};2];return 0;}", "E0102")
+
     def test_destructor_rejections(self):
         prefix="module destructor_errors; struct D{value:i32;} "
         cases=[
@@ -19327,10 +19365,7 @@ fn main(): i32 {
             ("fn f(s: Slice<u8>) { let x = *s; }", "E0102"),
             ("fn f(a: u8[]) {}", "E0102"),
             ("fn f(a: u8[N]) {}", "E0100"),
-            ("fn f(a: (own i32)[2]) {}", "E0901"),
             ("struct Slice { x: i32; }", "E0101"),
-            ("struct B { xs: A[2]; } struct A { o: own i32; }", "E0901"),
-            ("struct A { o: own i32; } fn f(xs: A[2]) {}", "E0901"),
             ("fn f(a: u8[1048577]) {}", "E0002"),
             ("struct H { a: u8[1048000]; b: u8[1000]; }", "E0002"),
             ("fn f() { let a: u32[262144]? = null; }", "E0002"),
@@ -19343,13 +19378,19 @@ fn main(): i32 {
             ("struct SliceMut { x: i32; }", "E0101"),
             ("fn f(a: SliceMut<u8>) { let s: Slice<u8> = a; s[0] = 1; }", "E0104"),
             ("fn f(): &u8 { let a: u8[1] = [1]; return &a[0]; }", "E0204"),
-            ("fn f(xs: E[2]) {} enum E { a { o: own i32 }, b }", "E0901"),
             ("fn f(a: u8" + "[1]" * 100000 + ") {}", "E0002"),
         ]
         for declarations, code in modules:
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code,
                             "unsupported" if code == "E0901" else "error")
+        # DF.1a: arrays of owned / cleanup elements were E0901 limitations; now stored.
+        for declarations in ("fn f(a: (own i32)[2]) {}",
+                             "struct B { xs: A[2]; } struct A { o: own i32; }",
+                             "struct A { o: own i32; } fn f(xs: A[2]) {}",
+                             "fn f(xs: E[2]) {} enum E { a { o: own i32 }, b }"):
+            with self.subTest(accepted=declarations):
+                self.accept("module main; " + declarations + " fn main() {}")
         # Array nesting follows the stack-derived type depth (the old fixed cap was 256).
         self.accept("module main; fn f(a: u8" + "[1]" * 1000 + ") {} fn main() {}")
 

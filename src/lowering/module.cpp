@@ -185,6 +185,17 @@ void Backend::emit_drop(const Type& type) {
     };
     if (type.owned_closure()) {
         release_owned_closure(fn.load(object));
+    } else if (type.form == Type::Array && type.length == 0) {
+        // Nothing to drop.
+    } else if (type.form == Type::Array) {
+        // DF.1a: elements drop in reverse index order (spec section 10 arrays), one loop
+        // whatever N is.
+        const auto i64 = types.i64();
+        const auto last = fn.integer(i64, std::to_string(type.length - 1));
+        fn.counter_loop(fn.integer(i64, std::to_string(type.length)), [&](const Value& step) {
+            const auto index = fn.binary(BinOp::Sub, last, step);
+            drop_at(*type.element, fn.element(object, index, true));
+        });
     } else if (type.form == Type::Owner) {
         auto payload = fn.load(object);
         drop_at(*type.element, Addr::assume(payload, ir(*type.element)));

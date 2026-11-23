@@ -4494,6 +4494,13 @@ class BorrowChecker {
                     move_field(e, state);
                     return value;
                 }
+                if (e.args[0]->kind == Expr::Index) {
+                    // DF.1a (D-DF8): an element is borrowed or replaced, never moved out.
+                    source.fail("E0206",
+                                "cannot move out of an array element; borrow it (`&a[i]`) or "
+                                "swap a value in (`memory::swap(&mut a[i], &mut v)`)",
+                                e.span);
+                }
                 if (e.args[0]->kind != Expr::Name || !e.args[0]->link_name.empty()) {
                     source.fail("E0902", "partial moves of noncopyable places are not implemented",
                                 e.span);
@@ -4595,6 +4602,12 @@ class BorrowChecker {
             return unknown(e.type);
         case Expr::Index:
         case Expr::Length:
+            if (e.kind == Expr::Index && !inspect && !e.type.copyable()) {
+                source.fail("E0205",
+                            "a noncopyable array element cannot be copied out; borrow it "
+                            "(`&a[i]`) or swap a value in (`memory::swap(&mut a[i], &mut v)`)",
+                            e.span);
+            }
             for (const auto& place : places(e.kind == Expr::Index ? e : *e.args[0], state)) {
                 access(place, false, state, e.span);
             }

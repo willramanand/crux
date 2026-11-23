@@ -271,6 +271,24 @@ fn main(): i32 {
     return 0;
 }
 """
+# DF.1a: an array of owned elements: built, overwritten (old dropped once), dropped in reverse.
+OWNED_ARRAY_SOURCE = """module main;
+struct M { id: i32; }
+struct D { m: own M; }
+drop fn D(self: &mut D) {}
+fn make(id: i32): D { return {m: new M{id: id}}; }
+fn main(): i32 {
+    var a: D[3] = [make(1), make(2), make(3)];
+    var i = 0;
+    while (i < 50) { a[(i % 3) as usize] = make(i); i = i + 1; }
+    var hs: ((own M)?)[4] = [null; 4];
+    hs[1] = new M{id: 7};
+    hs[1] = new M{id: 8};
+    let r: &D = &a[2];
+    if (r.m.id != 47) { return 1; }
+    return 0;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -482,6 +500,15 @@ def main() -> int:
     f.check(result.returncode == 0, f"arena build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"arena: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # DF.1a: owned array elements stored, overwritten and dropped run clean.
+    owned_array_source = work / "owned_array.cx"
+    owned_array_source.write_text(OWNED_ARRAY_SOURCE, encoding="utf-8")
+    program = out / f"owned_array{suffix}"
+    result = cruxc_run(cruxc, "build", str(owned_array_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"owned_array build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"owned_array: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

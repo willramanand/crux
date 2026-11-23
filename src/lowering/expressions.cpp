@@ -474,6 +474,11 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             auto index = fn.integer(types.i64(), std::to_string(i));
             into(*e.args[i], fn.element(dest, index, true));
         }
+        // DF.1a: built elements stay droppable owned temporaries until the whole literal is
+        // built, so a `try` exit midway drops them in reverse (as a struct initializer does).
+        for (const auto& arg : e.args) {
+            consume(*arg);
+        }
         return;
     }
     case Expr::ArrayRepeat:
@@ -609,6 +614,7 @@ void Backend::repeat(const Expr& e, const Addr& dest) {
     const auto i64 = types.i64();
     if (!memory(element)) {
         const auto scalar = expression(value);
+        consume(value); // DF.1a: `[null; N]` of a cleanup type
         if (count == 1) {
             fn.store(scalar, fn.element(dest, fn.integer(i64, "0"), true));
             return;
@@ -620,6 +626,7 @@ void Backend::repeat(const Expr& e, const Addr& dest) {
     }
     const auto first = fn.element(dest, fn.integer(i64, "0"), true);
     into(value, first);
+    consume(value);
     if (count == 1) {
         return;
     }
