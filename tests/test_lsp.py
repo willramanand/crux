@@ -807,6 +807,26 @@ class LspTests(unittest.TestCase):
         self.assertIn('fn area(self: &Self): i32',hover('area()'))  # the requirement
         self.assertEqual(client.stop(),0)
 
+    def test_hover_shows_function_pointers_and_closures(self):
+        # R4d d2: a `fn(A): R` local bound to a closure literal / a named fn hovers with the
+        # pointer type; a closure parameter hovers like any parameter.
+        text=('module main;\n\nfn inc(x: i32): i32 {\n    return x + 1;\n}\n\n'
+              'fn main(): i32 {\n    let twice = fn(v: i32): i32 => v * 2;\n'
+              '    let next: fn(i32): i32 = inc;\n    return twice(next(1));\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        def hover(needle):
+            at=text.rindex(needle)+1
+            result=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                       'position':position(text,at,False)})
+            return result['contents']['value'] if result else ''
+        self.assertIn('fn(i32): i32',hover('twice('))
+        self.assertIn('fn(i32): i32',hover('next('))
+        self.assertIn('i32',hover('v * 2'))
+        self.assertEqual(client.stop(),0)
+
     def test_navigation_reaches_a_type_with_a_field_error(self):
         # A poisoned type (D201) gates checking only: hover and go-to-definition still reach it.
         text='module main;\n\nstruct Bad {\n    v: Missing;\n}\n\nfn use(b: &Bad) {\n}\n\nfn main() {\n}\n'
