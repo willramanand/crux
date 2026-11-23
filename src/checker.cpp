@@ -2209,13 +2209,17 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (element.name == "void") {
             unit.source->fail("E0102", "reference payload must be a value type", span);
         }
-        if (element.contains_borrow()) {
+        // R4b b7 (D745): a reference to a ref struct carries two-level loans; other
+        // reference-containing referents stay unsupported.
+        if (element.contains_borrow() && !element.ref_struct()) {
             unit.source->fail(
                 "E0902", "references to reference-containing storage are not yet supported", span);
         }
         // D558: a callee could store a transient view through `&mut StringView` (`*out = t`),
-        // past the call D557 bounds it to. Banned until StringView carries loans.
-        if (type.form == Type::MutableReference && stores_borrow(element)) {
+        // past the call D557 bounds it to. Banned until StringView carries loans. A ref struct
+        // referent is safe: storing a borrow through a reference is E0902 (D745).
+        if (type.form == Type::MutableReference && stores_borrow(element) &&
+            !element.ref_struct()) {
             unit.source->fail("E0901", "mutable references to a borrowed view are not implemented",
                               span);
         }
@@ -3199,6 +3203,32 @@ bool composite_value(const Expr& root) {
 }
 // R4c c2 slice 4 (D570): a resolved impl target other than a struct: an enum or a primitive
 // scalar (integer, float, bool, char). Composites and parameters stay E0901.
+// R4b b7 (D745): whether a type holds a reference to reference-containing storage (`&R`,
+// R a ref struct) anywhere. Two-level loans exist for a parameter's or local's top level only.
+static bool references_borrowing(const Type& t) {
+    if (t.pointer() || t.fn_pointer()) {
+        return false;
+    }
+    if (t.reference() && t.element && t.element->contains_borrow()) {
+        return true;
+    }
+    return (t.element && references_borrowing(*t.element)) ||
+           (t.error && references_borrowing(*t.error));
+}
+// R4b b7 (D745): whether place `e` is reached through a shared reference (`self.m` with
+// `self: &M`): a `&mut` field read there grants no write access (`&` of `&mut` is shared).
+static bool through_shared(const Expr& e) {
+    for (const Expr* at = &e; at->is_place && !at->args.empty();) {
+        if (at->kind == Expr::Dereference) {
+            return at->args[0]->type.form == Type::SharedReference;
+        }
+        if (at->kind != Expr::Member && at->kind != Expr::Index) {
+            return false;
+        }
+        at = at->args[0].get();
+    }
+    return false;
+}
 static bool impl_target(const Program& program, const Type& t) {
     if (t.form != Type::Named) {
         return false;
@@ -4256,8 +4286,9 @@ class Checker {
         deref->span = e->span;
         deref->type = *e->type.element;
         deref->is_place = true;
-        deref->mutable_place =
-            e->type.form == Type::Owner ? e->mutable_place : e->type.form == Type::MutableReference;
+        deref->mutable_place = e->type.form == Type::Owner
+                                   ? e->mutable_place
+                                   : e->type.form == Type::MutableReference && !through_shared(*e);
         deref->args.push_back(std::move(e));
         e = std::move(deref);
     }
@@ -7342,6 +7373,7 @@ class Checker {
         call.bound_interface = write->bound_interface;
         call.bound_arguments = write->bound_arguments;
         call.borrow_source = write->borrow_source;
+        call.borrow_field = write->borrow_field;
         call.type = Type::compose(Type::MutableReference, *call.type.element);
         operator_methods[&call] = write;
         place.mutable_place = true;
@@ -8035,7 +8067,7 @@ class Checker {
                 s.fail("E0104", "an exclusive borrow requires a mutable place", e->span);
             }
             refuse_packed_borrow(*e->args[0], "`" + e->text + "`");
-            if (e->args[0]->type.contains_borrow()) {
+            if (e->args[0]->type.contains_borrow() && !e->args[0]->type.ref_struct()) {
                 s.fail("E0902", "references to reference-containing storage are not yet supported",
                        e->span);
             }
@@ -8135,7 +8167,8 @@ class Checker {
             }
             e->type = *e->args[0]->type.element;
             e->is_place = true;
-            e->mutable_place = e->args[0]->type.form == Type::MutableReference;
+            e->mutable_place =
+                e->args[0]->type.form == Type::MutableReference && !through_shared(*e->args[0]);
             break;
         case Expr::Move:
             expression(e->args[0]);
@@ -8536,6 +8569,7 @@ class Checker {
             e->bound_interface = f.bound_interface;
             e->bound_arguments = f.bound_arguments;
             e->borrow_source = f.borrow_source;
+            e->borrow_field = f.borrow_field;
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
@@ -8942,6 +8976,12 @@ class Checker {
             }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;
+            // R4b b7 slice 1 (D745): a local referent's loans are pruned at its last direct
+            // use, so `&t` of a ref struct goes straight to a call; no local holds it.
+            if (references_borrowing(st.type)) {
+                s.fail("E0902", "a reference to a ref struct can only be passed straight to a call",
+                       st.span);
+            }
             st.symbol = bind(st.name, st.type, st.mutable_binding, st.span);
             break;
         case Stmt::Expression:
@@ -8997,6 +9037,22 @@ class Checker {
                 s.fail("E0104", "cannot assign through an immutable place", st.place->span);
             }
             st.type = st.place->type;
+            // R4b b7 (D745): storing a borrow through a reference to a ref struct would add a
+            // loan the referent's owner does not see; only non-borrowed fields are writable.
+            if (st.type.contains_borrow()) {
+                for (const Expr* at = st.place.get();
+                     at->kind == Expr::Member || at->kind == Expr::Index ||
+                     at->kind == Expr::Dereference;
+                     at = at->args[0].get()) {
+                    const auto& base = at->args[0]->type;
+                    if (base.reference() && base.element->contains_borrow()) {
+                        s.fail("E0902",
+                               "storing a borrow through a reference to a ref struct is not "
+                               "supported yet",
+                               st.place->span);
+                    }
+                }
+            }
             st.value_first = through_index_mut(st.place.get());
             if (st.op != "=") {
                 auto bin = std::make_unique<Expr>();
@@ -10752,6 +10808,17 @@ class Phases {
                         } else if (structure.ref_struct && structure.c_layout) {
                             unit->source->fail("E0207", "a ref struct cannot have C layout",
                                                field.span);
+                        } else if (references_borrowing(field.type)) {
+                            // R4b b7 (D745): two-level loans exist only for parameters and
+                            // locals; a field `&N` of ref struct N is self-referential.
+                            const bool self = field.type.reference() &&
+                                              field.type.element->name.str() ==
+                                                  unit->module.name + '.' + structure.name;
+                            unit->source->fail(
+                                "E0207",
+                                self ? "a ref struct cannot reference itself"
+                                     : "a ref struct field cannot reference a ref struct",
+                                field.span);
                         }
                         if (field.type.name == "void") {
                             unit->source->fail("E0102", "struct fields cannot have type void",
@@ -10854,6 +10921,14 @@ class Phases {
                             unit->source->fail("E0102", "parameters cannot have type void",
                                                parameter.span);
                         }
+                        if (references_borrowing(parameter.type) &&
+                            !(parameter.type.reference() &&
+                              !references_borrowing(*parameter.type.element))) {
+                            unit->source->fail("E0902",
+                                               "a reference to a ref struct is supported only "
+                                               "as a whole parameter type",
+                                               parameter.span);
+                        }
                     }
                     // H2.1d: `never` is a result marker only, not a type (spec 7).
                     if (f.result.form == Type::Named && f.result.name == "never" &&
@@ -10862,6 +10937,12 @@ class Phases {
                         f.result = canonical_type("void");
                     } else {
                         f.result = resolve_type(program, *unit, f.result, f.span);
+                    }
+                    if (references_borrowing(f.result)) {
+                        unit->source->fail("E0902",
+                                           "returning a reference to a ref struct is not "
+                                           "supported yet",
+                                           f.span);
                     }
                     if (f.c_abi != Function::CAbi::None) {
                         c_signature(*unit, f, written);
@@ -11031,6 +11112,48 @@ class Phases {
                             !f.parameters[*f.borrow_source].type.contains_borrow()) {
                             unit->source->fail("E0204", "'from' must name a borrowed input",
                                                f.span);
+                        }
+                        // R4b b7: `from p.field` names the loans a ref struct field carries;
+                        // a mutable result needs an exclusive outer path and field.
+                        Type source = f.parameters[*f.borrow_source].type;
+                        bool exclusive = true;
+                        if (!f.borrow_from_fields.empty() && source.reference()) {
+                            exclusive = source.form == Type::MutableReference;
+                            source = *source.element;
+                        }
+                        f.borrow_field.clear();
+                        for (const auto& name : f.borrow_from_fields) {
+                            const auto found = program.structures->find(source.name.str());
+                            const Field* field = nullptr;
+                            if (source.ref_struct() && found != program.structures->end()) {
+                                const auto& fields = found->second->fields;
+                                for (size_t i = 0; i < fields.size(); ++i) {
+                                    if (fields[i].name == name) {
+                                        f.borrow_field.push_back(i);
+                                        field = &fields[i];
+                                    }
+                                }
+                            }
+                            if (!field) {
+                                unit->source->fail("E0204",
+                                                   "'from' field '" + name +
+                                                       "' is not a ref struct field",
+                                                   f.span);
+                            }
+                            source = field->type;
+                        }
+                        if (!f.borrow_from_fields.empty()) {
+                            if (!source.contains_borrow()) {
+                                unit->source->fail("E0204", "'from' must name a borrowed field",
+                                                   f.span);
+                            }
+                            if (f.result.contains_mutable_borrow() &&
+                                (!exclusive || !source.contains_mutable_borrow())) {
+                                unit->source->fail(
+                                    "E0204",
+                                    "a mutable returned borrow requires an exclusive input",
+                                    f.span);
+                            }
                         }
                     } else if (f.receiver && f.parameters[0].type.contains_borrow()) {
                         f.borrow_source = 0;
@@ -11661,7 +11784,7 @@ class Phases {
             }
             return g.result.contains_borrow() ? found : std::nullopt;
         };
-        same = same && from(r) == from(f);
+        same = same && from(r) == from(f) && r.borrow_from_fields == f.borrow_from_fields;
         return same;
     }
     // IS1 A3 (spec 11, D700): a statement `T impl I<..>;` is checked like an impl: it becomes
@@ -13437,6 +13560,9 @@ std::string interface_text(const Module& module) {
             out << "):" << f.result.name << " receiver=" << f.receiver << " references=";
             if (f.borrow_source) {
                 out << "from:" << *f.borrow_source;
+                for (const size_t field : f.borrow_field) {
+                    out << '.' << field;
+                }
             } else {
                 out << "non_escaping";
             }

@@ -361,6 +361,9 @@ constexpr size_t returned_origin_span = size_t{1} << 62;
 bool returned_origin(size_t field) {
     return field <= returned_projection && field > returned_projection - returned_origin_span;
 }
+// R4b b7 (D745): a `&R` parameter's carried loans (the loans its ref struct referent holds) root
+// at {parameter, [carried_loans, field..]}: below 2^62 origins, above every real field index.
+constexpr size_t carried_loans = size_t{1} << 40;
 
 bool overlaps(const Path& a, const Path& b) {
     if (a.root != b.root) {
@@ -2058,6 +2061,11 @@ class BorrowChecker {
     std::unordered_set<Root, RootHash> temporary_resources;
     std::unordered_set<Root, RootHash> temporary_roots;
     std::unordered_map<Root, size_t, RootHash> parameter_roots;
+    // R4b b7 (D745): per `&R` parameter symbol, the references its referent carries (`at` = the
+    // borrowed field path inside R); each loan is a child of the parameter's own loan.
+    std::unordered_map<int, std::vector<Reference>> carried_parameters;
+    // R4b b7: per loan of a `&t` borrow of a ref struct local, the references t carried then.
+    std::unordered_map<int, std::vector<Reference>> borrowed_carried;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
     // Holders prune() dropped while the right operand of `&&` / `||` / `??` ran (null otherwise).
@@ -2312,6 +2320,91 @@ class BorrowChecker {
         charge(facts(value) + words(value.results));
         return value;
     }
+    // R4b b7 (D745): the references the ref struct at `path` carries below `extra` (`at`
+    // relative to that field): a local's stored value, or a `&R` parameter's carried loans.
+    // nullopt = the referent's loans are unknown (a returned origin, a deeper carried level).
+    std::optional<std::vector<Reference>> carried_references(const State& state, const Path& path,
+                                                             const Projection& extra,
+                                                             const Type& type) const {
+        Projection fields = path.fields;
+        fields.insert(fields.end(), extra.begin(), extra.end());
+        if (std::any_of(fields.begin(), fields.end(), [](size_t field) {
+                return field == carried_loans || field == owner_deref || returned_origin(field);
+            })) {
+            return std::nullopt;
+        }
+        std::vector<Reference> result;
+        if (const auto* local = local_find(state, path)) {
+            for (const auto& reference : projection(local->value, fields, type).references.def()) {
+                result.push_back(reference);
+            }
+            return result;
+        }
+        if (!path.root.is_parameter()) {
+            return std::nullopt;
+        }
+        const auto found = carried_parameters.find(path.root.symbol());
+        if (found == carried_parameters.end()) {
+            return std::nullopt;
+        }
+        for (auto reference : found->second) {
+            if (within(reference.at, fields)) {
+                reference.at.erase(reference.at.begin(),
+                                   reference.at.begin() +
+                                       static_cast<std::ptrdiff_t>(fields.size()));
+                result.push_back(std::move(reference));
+            }
+        }
+        return result;
+    }
+    // R4b b7: a `from p.field` call's returned input = the loans that field carries: of a
+    // by-value ref struct argument, its references at the field; of a `&R` argument, the
+    // referent's carried loans there.
+    LoanSet field_references(const Expr& e, const LoanSet& input, const State& state) const {
+        const Type* type = &e.args[*e.borrow_source]->type;
+        const bool through = type->reference();
+        if (through) {
+            type = type->element.get();
+        }
+        for (const size_t field : e.borrow_field) {
+            type = &program.structures->at(type->name)->fields[field].type;
+        }
+        LoanSet result;
+        for (const auto& reference : input) {
+            if (!through) {
+                if (within(reference.at, e.borrow_field)) {
+                    result.insert(reference);
+                }
+                continue;
+            }
+            const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+            std::optional<std::vector<Reference>> carried;
+            if (auto found = borrowed_carried.find(reference.loan);
+                found != borrowed_carried.end()) {
+                carried.emplace();
+                for (auto inner : found->second) {
+                    if (within(inner.at, e.borrow_field)) {
+                        inner.at.erase(inner.at.begin(),
+                                       inner.at.begin() +
+                                           static_cast<std::ptrdiff_t>(e.borrow_field.size()));
+                        carried->push_back(std::move(inner));
+                    }
+                }
+            } else if (loan.path.root.is_parameter()) {
+                carried = carried_references(state, loan.path, e.borrow_field, *type);
+            }
+            if (!carried) {
+                source.fail("E0902",
+                            "the loans this ref struct field carries could not be "
+                            "identified",
+                            e.span);
+            }
+            for (const auto& inner : *carried) {
+                result.insert(inner);
+            }
+        }
+        return result;
+    }
     Value projection(const Value& value, const Projection& prefix, const Type& type) const {
         auto result = unknown(type);
         result.results = project_results(value.results, prefix);
@@ -2479,17 +2572,29 @@ class BorrowChecker {
             return;
         }
         // sp6f2: sparse -> the escape summary's `foreign` flag decides; a hit replays the scan.
-        const bool sparse = h_side();
+        // R4b b7: a `from p.field` source checks every loan's path (no summary fast path).
+        const bool sparse = h_side() && function.borrow_field.empty();
         if (sparse && !escape_of(value.references).foreign) {
             return;
         }
         const auto& parameter = function.parameters[*function.borrow_source];
         const auto origin = Root::parameter(parameter.symbol);
+        Projection field;
+        std::string name = parameter.name;
+        if (!function.borrow_field.empty()) {
+            if (parameter.type.reference()) {
+                field.push_back(carried_loans);
+            }
+            field.insert(field.end(), function.borrow_field.begin(), function.borrow_field.end());
+            for (const auto& part : function.borrow_from_fields) {
+                name += '.' + part;
+            }
+        }
         for (const auto& reference : value.references.check()) {
-            const Root root = loans.at(static_cast<size_t>(reference.loan)).path.root;
-            if (root != origin && !static_text_root(root)) {
-                source.fail("E0204",
-                            "returned reference must borrow from input '" + parameter.name + "'",
+            const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+            const Root root = loan.path.root;
+            if ((root != origin || !within(loan.path.fields, field)) && !static_text_root(root)) {
+                source.fail("E0204", "returned reference must borrow from input '" + name + "'",
                             span);
             }
         }
@@ -4299,8 +4404,35 @@ class BorrowChecker {
                     return value;
                 }
             }
-            for (const auto& place : paths) {
-                value.references.add(borrow(e, place, mut, state));
+            for (auto place : paths) {
+                std::optional<std::vector<Reference>> carried;
+                if (e.args[0]->type.contains_borrow()) {
+                    // R4b b7 (D745): `&t` of a ref struct also depends on the loans t carries
+                    // (its permits + parents), so they stay live while the reference is.
+                    carried = carried_references(state, place.path, {}, e.args[0]->type);
+                    if (!carried) {
+                        source.fail("E0902",
+                                    "the loans this ref struct carries could not be "
+                                    "identified",
+                                    e.span);
+                    }
+                    for (const auto& reference : *carried) {
+                        place.permits.merge(reference.permits);
+                        add_parent(place, reference.loan);
+                    }
+                }
+                auto reference = borrow(e, place, mut, state);
+                if (carried) {
+                    // t may die right after (its references pruned): the loan remembers them
+                    // for a `from p.field` result (the union over every pass through here).
+                    auto& slot = borrowed_carried[reference.loan];
+                    for (const auto& inner : *carried) {
+                        if (std::find(slot.begin(), slot.end(), inner) == slot.end()) {
+                            slot.push_back(inner);
+                        }
+                    }
+                }
+                value.references.add(reference);
             }
             return value;
         }
@@ -4376,7 +4508,12 @@ class BorrowChecker {
                         // obligations; the referent's stay with the caller (D148).
                         // R4b b6: a borrowed field of a ref struct local copies its loans.
                         const auto* local = local_find(state, place.path);
-                        if (e.type.contains_borrow() &&
+                        // R4b b7: through a `&R` parameter, the field's carried loans (D745).
+                        std::optional<std::vector<Reference>> carried;
+                        if (e.type.contains_borrow() && !local) {
+                            carried = carried_references(state, place.path, {}, e.type);
+                        }
+                        if (e.type.contains_borrow() && !carried &&
                             (!local || obligation_prefix(place.path.fields) != place.path.fields)) {
                             source.fail("E0902",
                                         "a borrowed field read through a reference is not "
@@ -4387,6 +4524,11 @@ class BorrowChecker {
                             local && obligation_prefix(place.path.fields) == place.path.fields
                                 ? projection(local->value, place.path.fields, e.type)
                                 : unknown(e.type);
+                        if (carried) {
+                            for (const auto& reference : *carried) {
+                                projected.references.add(reference);
+                            }
+                        }
                         result =
                             result ? unite(std::move(*result), projected) : std::move(projected);
                     }
@@ -4594,7 +4736,10 @@ class BorrowChecker {
                 const size_t projection = returned_projection - origin->second;
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
-                const LoanSet returned_input_refs = returned_input.references.def();
+                LoanSet returned_input_refs = returned_input.references.def();
+                if (!e.borrow_field.empty()) {
+                    returned_input_refs = field_references(e, returned_input_refs, state);
+                }
                 for (const auto& reference : returned_input_refs) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
@@ -4610,11 +4755,25 @@ class BorrowChecker {
                             e.span);
                     }
                     place.path.fields.push_back(projection);
+                    // R4b b7: a `from p.field` result borrows what the field carries, not the
+                    // argument's own loan, so the output's conflict check ignores that loan (a
+                    // `&R` parameter's reborrow `self` overlaps its carried loans' paths); the
+                    // result's permits stay without it, so it does not keep the argument live.
+                    Access checked = place;
+                    if (!e.borrow_field.empty()) {
+                        for (const auto& input : returned_input.references.def()) {
+                            checked.permits.merge(input.permits);
+                        }
+                    }
                     for (const auto& [at, kind] : paths) {
                         if (kind == Type::MutableReference && !loan.mut) {
                             continue;
                         }
-                        auto output = borrow(e, place, kind == Type::MutableReference, state);
+                        if (!e.borrow_field.empty()) {
+                            access(checked, kind == Type::MutableReference, state, e.span, &e);
+                        }
+                        auto output = borrow(e, place, kind == Type::MutableReference, state,
+                                             e.borrow_field.empty());
                         output.at = at;
                         result.references.add(output);
                     }
@@ -5782,6 +5941,8 @@ class BorrowChecker {
         function.replacement_spans.resize(function.parameters.size());
         function.replacement_calls.clear();
         State state;
+        carried_parameters.clear();
+        borrowed_carried.clear();
         for (size_t index = 0; index < function.parameters.size(); ++index) {
             const auto& parameter = function.parameters[index];
             parameter_roots[Root::parameter(parameter.symbol)] = index;
@@ -5798,6 +5959,32 @@ class BorrowChecker {
                     add_loan({std::move(path), kind == Type::MutableReference, parameter.span},
                              true);
                     value.references.add({id, {id}, std::move(at)});
+                }
+            }
+            if (parameter.type.reference() && parameter.type.element->contains_borrow()) {
+                // R4b b7 (D745): `self: &mut Tokens` -- the referent's loans are distinct
+                // referents reached through the parameter's loan (their parent), so reading
+                // `self.p` yields them and the outer loan never conflicts with them.
+                const int outer = value.references.def().begin()->loan;
+                std::vector<std::pair<Projection, Type::Form>> inner;
+                borrow_paths(*parameter.type.element, {}, inner);
+                auto& carried = carried_parameters[parameter.symbol];
+                for (auto& [at, kind] : inner) {
+                    Projection fields{carried_loans};
+                    fields.insert(fields.end(), at.begin(), at.end());
+                    int id = next_loan(parameter.span);
+                    add_loan({{Root::parameter(parameter.symbol), std::move(fields)},
+                              kind == Type::MutableReference &&
+                                  parameter.type.form == Type::MutableReference,
+                              parameter.span},
+                             true);
+                    if (child_edges
+                            .insert((static_cast<uint64_t>(static_cast<uint32_t>(outer)) << 32) |
+                                    static_cast<uint32_t>(id))
+                            .second) {
+                        loan_children[outer].push_back(id);
+                    }
+                    carried.push_back({id, {id, outer}, std::move(at)});
                 }
             }
             store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);

@@ -217,5 +217,46 @@ fn main(): i32 {
 }
 ```
 
-Not yet: generic type arguments (`E0204`), references to a ref struct (`&Window`, `E0902`), arrays of ref
-structs (`E0901`) and `from self.field` results.
+Methods take a ref struct by reference: `self: &mut Tokens` borrows the struct, and the loans it carries stay
+live as long as that borrow does. `from self.field` says a result borrows what that field borrows, not the
+struct itself, so it outlives the next call:
+
+```crux run expect-exit=5
+module borrowing::tokens;
+
+ref struct Tokens {
+    text: Slice<u8>;
+    pos: usize;
+}
+
+fn Tokens.next(self: &mut Tokens): Slice<u8>? from self.text {
+    if (self.pos >= self.text.len()) {
+        return null;
+    }
+    var end = self.pos;
+    while (end < self.text.len() && self.text[end] != 32) {
+        end += 1;
+    }
+    let start = self.pos;
+    self.pos = end + 1;
+    return self.text.slice(start, end);
+}
+
+fn main(): i32 {
+    let text: u8[6] = [97, 98, 32, 99, 100, 101];
+    var tokens = Tokens { text: &text, pos: 0 };
+    let first = tokens.next(); // borrows `text`, not `tokens`
+    let second = tokens.next();
+    var n: usize = 0;
+    if let a = first { n += a.len(); }
+    if let b = second { n += b.len(); }
+    return n as i32;
+}
+```
+
+A field reached through `&Window` is read-only even when it is `&mut` (`E0104`). Storing a borrow through a
+reference (`self.data = other`, `*self = w`), binding `&window` to a local, returning `&Window` and a field of
+type `&Window` (including a self-referential one, `E0207`) are rejected; pass `&window` straight to a call.
+
+Not yet: generic type arguments (`E0204`), arrays of ref structs (`E0901`) and `StringView` fields that carry
+loans.

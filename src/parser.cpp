@@ -2909,6 +2909,10 @@ class Parser {
                 s.fail("E0210", "a destructor cannot declare a returned-borrow source", f.span);
             }
             f.borrow_from = identifier().text;
+            // R4b b7: `from self.text` names a field path of a ref struct input.
+            while (eat(".")) {
+                f.borrow_from_fields.push_back(identifier().text);
+            }
         }
     }
     // `type Name;` (interface) / `type Name = T;` (impl) after `type`.

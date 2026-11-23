@@ -5624,6 +5624,148 @@ fn main():i32{
                 data = self.reject(head + body + "\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_ref_struct_two_level_runs(self):
+        # R4b b7 (spec 6 Borrowed structs, D745): `self: &mut Tokens` methods, `from self.text`
+        # results that outlive the next `next()` call, a Rhift-style context of `&mut World`
+        # fields passed as `&mut Ctx`, an asset packer writing through `&mut` fields. Old code:
+        # E0902 "references to reference-containing storage" on the first `&mut Tokens`.
+        source = (
+            "module main;\n"
+            "ref struct Tokens { text: Slice<u8>; pos: usize; }\n"
+            "fn Tokens.over(text: Slice<u8>): Tokens { return { text: text, pos: 0 }; }\n"
+            "fn Tokens.next(self: &mut Tokens): Slice<u8>? from self.text {\n"
+            "    let b = self.text;\n"
+            "    if (self.pos >= b.len()) { return null; }\n"
+            "    var end = self.pos;\n"
+            "    while (end < b.len() && b[end] != 32) { end += 1; }\n"
+            "    let start = self.pos;\n"
+            "    self.pos = end + 1;\n"
+            "    return b.slice(start, end);\n"
+            "}\n"
+            # One method calling another through `self` / a `&mut` parameter (the parser's
+            # `expect()` -> `next()`): the call's reborrow must not conflict with the field loans.
+            "fn Tokens.skip(self: &mut Tokens) { self.next(); }\n"
+            "fn Tokens.count(self: &mut Tokens): usize {\n"
+            "    let w = self.next();\n"
+            "    if let x = w { return x.len(); }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn Tokens.next2(self: &mut Tokens): Slice<u8>? from self.text { return self.next(); }\n"
+            "fn pass(t: &mut Tokens): Slice<u8>? from t.text { return t.next(); }\n"
+            "struct World { hp: i32; turns: i32; }\n"
+            "struct Log { n: i32; }\n"
+            "ref struct Ctx { world: &mut World; log: &mut Log; scale: &i32; }\n"
+            "fn Ctx.hit(self: &mut Ctx, d: i32) { self.world.hp -= d * *self.scale; "
+            "self.log.n += 1; }\n"
+            "fn Ctx.body(self: &mut Ctx): &mut World from self.world { return &mut *self.world; }\n"
+            "fn Ctx.peek(self: &Ctx): i32 { return self.world.hp; }\n"
+            "fn step(ctx: &mut Ctx) { ctx.hit(2); ctx.world.turns += 1; }\n"
+            "struct Blob { bytes: u8[16]; len: usize; }\n"
+            "ref struct Packer { out: &mut Blob; src: Slice<u8>; }\n"
+            "fn Packer.put(self: &mut Packer, start: usize, n: usize) {\n"
+            "    var i: usize = 0;\n"
+            "    while (i < n) { self.out.bytes[self.out.len] = self.src[start + i]; "
+            "self.out.len += 1; i += 1; }\n"
+            "}\n"
+            "fn Packer.rest(self: &Packer, at: usize): Slice<u8> from self.src "
+            "{ return self.src.slice(at, self.src.len()); }\n"
+            "fn main(): i32 {\n"
+            "    let a: u8[8] = [97, 98, 32, 99, 100, 101, 32, 102];\n"
+            "    var t = Tokens.over(&a);\n"
+            "    let first = t.next();\n"
+            "    var total: usize = 0;\n"
+            "    while (true) {\n"
+            "        if let w = t.next() { total += w.len(); } else { break; }\n"
+            "    }\n"
+            "    if let f = first { total += f.len() * 10; }\n"
+            "    if (total != 24) { return 1; }\n"
+            "    var t2 = Tokens.over(&a);\n"
+            "    t2.skip();\n"
+            "    let c2 = t2.count();\n"
+            "    let n2 = t2.next2();\n"
+            "    let p2 = pass(&mut t2);\n"
+            "    var chain: usize = c2 * 100;\n"
+            "    if let x = n2 { chain += x.len() * 10; }\n"
+            "    if let x = p2 { chain += x.len(); }\n"
+            "    if (chain != 310) { return 5; }\n"
+            "    var w = World { hp: 100, turns: 0 };\n"
+            "    var l = Log { n: 0 };\n"
+            "    let s = 3;\n"
+            "    var c = Ctx { world: &mut w, log: &mut l, scale: &s };\n"
+            "    step(&mut c);\n"
+            "    step(&mut c);\n"
+            "    if (c.peek() != 88) { return 2; }\n"
+            "    let wr = c.body();\n"
+            "    wr.turns += 10;\n"
+            "    c.hit(1);\n"
+            "    if (w.hp != 85 || w.turns != 12 || l.n != 3) { return 3; }\n"
+            "    var blob = Blob { bytes: [0; 16], len: 0 };\n"
+            "    var p = Packer { out: &mut blob, src: &a };\n"
+            "    let tail = p.rest(6);\n"
+            "    p.put(0, 2);\n"
+            "    p.put(3, 3);\n"
+            "    if (tail.len() != 2 || blob.len != 5 || blob.bytes[4] != 101) { return 4; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_ref_struct_two_level_rules(self):
+        # R4b b7 (D745): a reference to a ref struct keeps the referent's loans live; `from
+        # p.field` results hold that field's loans (caller) and must come from it (callee);
+        # storing a borrow through the reference, `&R` results / fields, self-reference rejected.
+        head = ("module main;\nref struct P { a: &i32; b: &i32; }\n"
+                "ref struct M { m: &mut i32; }\n"
+                "ref struct T { s: Slice<u8>; n: usize; }\n"
+                "fn T.next(self: &mut T): Slice<u8> from self.s { return self.s; }\n"
+                "fn T.whole(self: &mut T): Slice<u8> { return self.s; }\n")
+        cases = {
+            "field loan stays": ("fn main(): usize { var a: u8[2] = [1, 2]; var t = T { s: &a, n: 0 }; "
+                                 "let w = t.next(); a[0] = 3; return w.len(); }", "E0202"),
+            "default from self": ("fn main(): usize { let a: u8[2] = [1, 2]; var t = T { s: &a, n: 0 }; "
+                                  "let w = t.whole(); let v = t.whole(); return w.len() + v.len(); }",
+                                  "E0202"),
+            "result keeps carried loans": ("fn keep(p: &P): &i32 { return p.a; }\n"
+                                           "fn main(): i32 { var x = 1; let p = P { a: &x, b: &x }; "
+                                           "let q = keep(&p); x = 2; return *q; }", "E0202"),
+            "from field outer free": ("fn main(): u8 { var a: u8[2] = [1, 2]; var t = T { s: &a, n: 0 }; "
+                                      "let w = t.next(); t.n = 4; a[1] = 0; return w[0]; }", "E0202"),
+            # A `&mut` parameter's own reborrow and its carried loans stay exclusive to each other.
+            "carried mut twice": ("fn M.take(self: &mut M): &mut i32 from self.m "
+                                  "{ return &mut *self.m; }\n"
+                                  "fn M.dup(self: &mut M) { let a = self.take(); "
+                                  "let b = self.take(); *a = 1; *b = 2; }\nfn main() {}", "E0202"),
+            "self and its field": ("fn two(a: &mut M, b: &mut i32) {}\n"
+                                   "fn M.bad(self: &mut M) { two(self, &mut *self.m); }\n"
+                                   "fn main() {}", "E0202"),
+            # slice 1: a local referent's loans are pruned at its last direct use.
+            "bound reference": ("fn main(): i32 { let x = 1; let p = P { a: &x, b: &x }; "
+                                "let r = &p; return *r.a; }", "E0902"),
+            "callee wrong field": ("fn P.get(self: &P): &i32 from self.a { return self.b; }\n"
+                                   "fn main() {}", "E0204"),
+            "callee wrong field by value": ("fn first(p: P): &i32 from p.a { return p.b; }\n"
+                                            "fn main() {}", "E0204"),
+            "unknown field": ("fn P.get(self: &P): &i32 from self.z { return self.a; }\n"
+                              "fn main() {}", "E0204"),
+            "mut result through shared": ("fn M.get(self: &M): &mut i32 from self.m "
+                                          "{ return &mut *self.m; }\nfn main() {}", "E0204"),
+            "write through shared outer": ("fn M.bump(self: &M) { *self.m += 1; }\nfn main() {}",
+                                           "E0104"),
+            "store borrow through ref": ("fn P.set(self: &mut P, q: &i32) { self.a = q; }\n"
+                                         "fn main() {}", "E0902"),
+            "replace through ref": ("fn P.set(self: &mut P, q: P) { *self = q; }\nfn main() {}",
+                                    "E0902"),
+            "result reference": ("fn f(p: &P): &P { return p; }\nfn main() {}", "E0902"),
+            "nested param": ("fn f(p: &P?) {}\nfn main() {}", "E0902"),
+            "self reference": ("ref struct N { next: &N; }\nfn main() {}", "E0207"),
+            "field reference": ("ref struct Q { p: &P; }\nfn main() {}", "E0207"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                self.reject(head + body + "\n", code,
+                            status="unsupported" if code == "E0902" else "error")
+
     def test_function_pointer_rules(self):
         # R4d d2: a fn pointer call checks like a call; the forms a pointer cannot carry yet
         # are E0901 (generic fns, borrow results).

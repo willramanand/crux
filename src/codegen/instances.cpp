@@ -288,6 +288,8 @@ class Instantiator {
         f->inline_hint = g.inline_hint;
         f->borrow_from = g.borrow_from;
         f->borrow_source = g.borrow_source;
+        f->borrow_from_fields = g.borrow_from_fields;
+        f->borrow_field = g.borrow_field;
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
@@ -672,6 +674,7 @@ class Instantiator {
         c->dyn_slot = e.dyn_slot;
         c->bound_arguments = e.bound_arguments;
         c->borrow_source = e.borrow_source;
+        c->borrow_field = e.borrow_field;
         c->is_place = e.is_place;
         c->mutable_place = e.mutable_place;
         c->terminates = e.terminates;

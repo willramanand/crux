@@ -131,8 +131,9 @@ class Builder {
                 expression(*arg, child_address);
             }
         }
-        const bool reads =
-            e.kind == Expr::Name && e.link_name.empty() && e.type.contains_borrow() && !address;
+        // R4b b7 (D745): `&t` of a ref struct reads t's loans (the reference carries them).
+        const bool reads = e.kind == Expr::Name && e.link_name.empty() &&
+                           e.type.contains_borrow() && (!address || e.type.ref_struct());
         emit({Instruction::Evaluate, reads ? e.symbol : -1, &e});
         if (e.kind == Expr::Try) { // the failure edge returns; nothing is live at the exit
             const uint32_t next = block();

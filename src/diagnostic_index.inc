@@ -155,7 +155,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0204", "reference outlives its source, or returned borrow not from the declared input", 32, 1},
     {"E0205", "overlapping move / reassignment", 33, 1},
     {"E0206", "use of a partly moved value, or partial move out of a type with a destructor", 34, 1},
-    {"E0207", "`ref struct` stored outside locals, parameters, results and other ref structs", 35, 1},
+    {"E0207", "`ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference)", 35, 1},
     {"E0210", "invalid destructor result or effect", 36, 1},
     {"E0301", "unhandled result", 37, 1},
     {"E0302", "`try` outside a matching fallible function", 38, 1},

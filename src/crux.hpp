@@ -900,6 +900,8 @@ struct Expr {
     // c7 slice 5 (D737): the bound's written interface args (Function::bound_arguments).
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
+    std::vector<size_t> borrow_field; // R4b b7: `from p.field` path of the callee
+
     bool is_place = false, mutable_place = false;
     bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
     // H3.2a: a place inside a packed record whose guaranteed alignment is below its type's
@@ -1036,6 +1038,9 @@ struct Function {
     std::string inline_hint;
     std::string destructor_target;
     std::string borrow_from;
+    // R4b b7: `from p.a.b` field names, resolved to field indices in borrow_field.
+    std::vector<std::string> borrow_from_fields;
+    std::vector<size_t> borrow_field;
     std::optional<size_t> borrow_source;
     Span span;
     bool public_symbol = false;

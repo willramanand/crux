@@ -411,7 +411,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0204` | reference outlives its source, or returned borrow not from the declared input | [6](06-borrowing.md) |
 | `E0205` | overlapping move / reassignment | [5](05-ownership.md) |
 | `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
-| `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs | [6](06-borrowing.md) |
+| `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference) | [6](06-borrowing.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |

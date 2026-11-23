@@ -148,6 +148,9 @@ std::string display_function(const Function& function) {
     }
     if (!function.borrow_from.empty()) {
         result += " from " + function.borrow_from;
+        for (const auto& field : function.borrow_from_fields) {
+            result += '.' + field;
+        }
     }
     return result;
 }
