@@ -939,7 +939,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `realloc`, D823)
 - [x] R5.3a `std::shared::{Shared, Weak}` (r5-alloc-collections.md `### R5.3`; branch r5-3-shared; D824 linear
       admission check)
-- [ ] R5.3b `AllocRef` (erased allocator, d1 vtable) = R5.3 slice 2
+- [ ] R5.3b `AllocRef` (erased allocator, d1 vtable) = R5.3 slice 2. Blocked: d1 `&I` coercion of a type
+      parameter / generic instance = E0901 (r5-alloc-collections.md `### R5.3b`)
+- [x] R5.3c safe `slice::copy_from` / `fill` / `copy_within` (r5-alloc-collections.md `### R5.3c`; branch
+      r5-3b-allocref; D827 free fns)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

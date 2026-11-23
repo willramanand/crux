@@ -213,6 +213,12 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   caps at `isize::MAX`). Alt: a `memory::` OOM-trap intrinsic giving `P0005` (also wanted by R5.4 `push`).
 - D826 (R5.3a builder) `Shared` extras beyond the plan: `strong_count`, `weak_count`, `ptr_eq`,
   `Weak.strong_count`, `Weak.clone`. No `Weak.new()` (dangling) and no `try_new` until a caller needs them.
+- D827 (R5.3c builder) Safe bulk copies are free functions in `std::slice` like `slice::swap`:
+  `copy_from<T: Copy>(dest: SliceMut<T>, source: Slice<T>)`, `fill<T: Copy>(dest, value)`,
+  `copy_within<T: Copy>(view, start, end, dest)` (half-open `start..end` like `.slice(a, b)`; no std `Range`
+  type yet). The plan's method spelling (`s.copy_from(src)`) needs std methods on built-in view types (slice
+  methods are compiler built-ins today). Guards = `assert` (`P0009` + message), not `P0006`. Alt: compiler
+  inherent methods on `SliceMut<T>` dispatching to these fns.
 
 Estimate: 13 steps / 30 slices
 
@@ -266,7 +272,31 @@ Estimate: 13 steps / 30 slices
   trace: value dropped once inside the 2nd Shared drop, its box freed; cycle trace = 2 allocs, 0 frees, no
   Node drop; rejects), `test_std_shared_count_guard` (counts poked to usize::MAX -> clone / downgrade /
   upgrade P0009), sanitize-address Shared + Weak run, manual ch14 `## Shared ownership` doctest.
-- R5.3b (AllocRef) not started: slice 2.
+- R5.3b (AllocRef) not started: blocked on d1 gaps (see `### R5.3b`).
+
+### R5.3b
+- Blocked (lane B builder 2026-11-23): `AllocRef.shared<A: Allocator>(Shared<A>)` coerces `&A` -> `&Allocator`
+  inside a generic fn, and the Failing check needs `&Failing<Heap>` -> `&Allocator`; d1 rejects both
+  (`interface_coercion`, `src/checker.cpp`: E0901 "a type parameter as `&I`" and "a generic type instance as
+  `&I`"). Needs: per-instance vtable symbol + slots at lowering (substituted `concrete`), vtables for generic
+  instance conformance methods. Also no drop slot in the d1 vtable, so the erased `Shared<A>` release needs
+  its own erased fn (fn pointers not implemented) or a release slot (owned `Box<I>` layout would append
+  size / align / drop). Next: d1 follow-up (lane A, d2-adjacent) first, then R5.3b as planned.
+
+### R5.3c
+- `stdlib/std/slice.cx` (D827): `copy_from` (assert equal len -> `memory::copy_nonoverlapping`),
+  `fill` (`size_of<T>() == 1` -> `set_bytes` with the value's byte; else store loop), `copy_within`
+  (`start <= end && end <= len`, then `dest <= len - count`: no add, so `dest + count` never wraps ->
+  `memory::copy`). Overlap for `copy_from` = E0202 (exclusive dest loan vs source view), no runtime check.
+- Gotcha: a pointer returned through a type alias (`transmute<ConstBytePtr>(..)`) has "no methods" (E0102 on
+  `.read()`); bind it to a typed `let p: const u8*` and deref (debt row).
+- O2 IR (`--release --emit-llvm`): `copy_from` body 1 `llvm.memcpy`, `fill<u8>` 1 `llvm.memset`,
+  `copy_within` 1 `llvm.memmove`. The `fill<i32>` instance still holds the dead `set_bytes` branch in the
+  emitted (pre-opt) IR; runtime path = store loop.
+- Tests: `test_std_slice_copy` (O0 + O2 runs incl. GPU-upload shape `bytes_of(&verts)` -> `u8[24]`,
+  zero-count `copy_within` at the end, overlapping move; IR counts; P0009 per guard x 5 incl. dest =
+  usize::MAX; E0202 `copy_from(&mut a, &a)` / `(s, s)`). Manual ch 11 `## Copying and filling` doctest.
+  Link size unchanged (std not linked by hello world).
 - `defer` takes a statement, not `unsafe { }`: tests free through a safe generic `release(a, p, l)` helper.
 - Tests: `test_std_allocator` (O0 + O2: Layout vectors usize max / 2^63 / 0 / 3 / 2^60 * 8 / isize::MAX, Heap
   round trip + realloc keeps bytes, huge alloc -> out_of_memory, E0412 / E0413), `test_std_testing_allocators`
