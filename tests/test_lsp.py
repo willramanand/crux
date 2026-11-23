@@ -827,6 +827,50 @@ class LspTests(unittest.TestCase):
         self.assertIn('i32',hover('v * 2'))
         self.assertEqual(client.stop(),0)
 
+    def test_std_collection_and_string_hover_and_completion(self):
+        # R5.4c / R5.5c: `ArrayList<T>` and `String` (generic + plain owners in std) hover as types,
+        # methods and locals, and `list.` / `text.` complete their methods with signatures.
+        text=('module main;\nimport std::collection::ArrayList;\nimport std::string::String;\n\n'
+              'fn main(): i32 {\n    var xs = ArrayList<i32>.new();\n    xs.push(1);\n    var s = String.new();\n'
+              '    s.push(\'a\');\n    let n = (xs.len() as i32) + (s.len() as i32);\n    return n;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        value=lambda needle,inside=2:(self.hover_at(client,path,text,needle,inside=inside) or {}).get('contents',{}).get('value','')
+        got=value('ArrayList<i32>')
+        self.assertIn('pub struct ArrayList<i32>',got)
+        self.assertIn('Instance `ArrayList<i32>`: size 40',got)
+        self.assertIn('contiguous growable list',got)
+        got=value('xs.push',inside=4)
+        self.assertIn('pub fn ArrayList.push(self: &mut std::collection::ArrayList<T>, value: T)',got)
+        self.assertIn('stops the program when the allocator fails',got)
+        self.assertIn('var xs: std::collection::ArrayList<i32>',value('xs ='))
+        got=value('String.new')
+        self.assertIn('pub struct String',got)
+        self.assertIn('always well-formed UTF-8 text',got)
+        self.assertIn('pub fn String.push(self: &mut std::string::String, c: char)',value('\n    s.push',inside=8))
+        def complete(fragment):
+            edited=text.replace('    return n;','    let r = %s;\n    return n;'%fragment)
+            client.version=getattr(client,'version',1)+1
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                    'contentChanges':[{'text':edited}]})
+            at=edited.index('let r = %s'%fragment)+8+len(fragment)
+            items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                           'position':position(edited,at,False)})['items']
+            return {i['label']:i.get('detail') for i in items}
+        listed=complete('xs.')
+        self.assertTrue({'len','capacity','push','try_push','push_within_capacity','pop','insert','remove',
+                         'swap_remove','truncate','clear','shrink_to_fit','reserve','try_reserve'}<=set(listed),listed)
+        self.assertNotIn('bytes',listed)
+        self.assertIn('pub fn ArrayList.pop(self: &mut std::collection::ArrayList<T>): T?',listed['pop'])
+        listed=complete('s.')
+        self.assertTrue({'len','push','try_push','push_str','try_push_str','push_utf8_lossy','view','clear',
+                         'reserve'}<=set(listed),listed)
+        self.assertNotIn('bytes',listed)
+        self.assertIn('pub fn String.view(self: &std::string::String): StringView',listed['view'])
+        self.assertEqual(client.stop(),0)
+
     def test_navigation_reaches_a_type_with_a_field_error(self):
         # A poisoned type (D201) gates checking only: hover and go-to-definition still reach it.
         text='module main;\n\nstruct Bad {\n    v: Missing;\n}\n\nfn use(b: &Bad) {\n}\n\nfn main() {\n}\n'

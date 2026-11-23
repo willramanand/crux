@@ -14116,6 +14116,96 @@ fn main():i32{
             with self.subTest(mode=mode, sequences=sequences):
                 self.native(program, 42, mode=mode)
 
+    def test_std_collections_composed(self):
+        # R5.4c: owners inside the list. ArrayList<String> (indexed mutation, pop / remove / insert move
+        # the String, a fn over &ArrayList<String>), ArrayList<ArrayList<i32>> (nested index and
+        # index_mut), nested lists of Tracked drop outer first to last then inner first to last, and
+        # every block comes back (Counting live 0).
+        imports = ("module main; import std::memory::Heap; import std::memory::AllocRef;"
+                   " import std::memory::testing::Counting; import std::shared::Shared;"
+                   " import std::cell::Cell; import std::collection::ArrayList;"
+                   " import std::string::String;\n")
+        program = imports + self.ARRAYLIST_PRELUDE.split("\n", 1)[1] + (
+            "fn joined(parts: &ArrayList<String>): String {\n"
+            "    var out = String.new(); var i: usize = 0;\n"
+            "    while (i < parts.len()) { if (i > 0) { out.push(','); } out.push_str(parts[i].view());"
+            " i = i + 1; }\n"
+            "    return move out; }\n"
+            "fn main(): i32 {\n"
+            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    { var names = ArrayList<String>.using(AllocRef.shared(c.clone()));\n"
+            "      names.push(String.from(\"alpha\")); names.push(String.from(\"be\"));\n"
+            "      var gamma = String.using(AllocRef.shared(c.clone())); gamma.push('g'); gamma.push_str(\"amma\");\n"
+            "      names.push(move gamma);\n"
+            "      if (names.len() != 3 || names[0] != \"alpha\" || names[2] != \"gamma\") { return 1; }\n"
+            "      names[1].push('t'); names[1].push('a');\n"
+            "      if (names[1] != \"beta\" || joined(&names) != \"alpha,beta,gamma\") { return 2; }\n"
+            "      let last = names.pop() ?? String.new(); let first = names.remove(0);\n"
+            "      if (last != \"gamma\" || first != \"alpha\" || names.len() != 1 || names[0] != \"beta\")"
+            " { return 3; }\n"
+            "      names.insert(0, move first); names.truncate(1);\n"
+            "      if (names.len() != 1 || names[0] != \"alpha\") { return 4; } }\n"
+            "    if (c.get().live_blocks() != 0) { return 5; }\n"
+            "    var grid = ArrayList<ArrayList<i32>>.new(); var r: i32 = 0;\n"
+            "    while (r < 3) { var row = ArrayList<i32>.new(); var k: i32 = 0;\n"
+            "        while (k < 4) { row.push(r * 4 + k); k = k + 1; }\n"
+            "        grid.push(move row); r = r + 1; }\n"
+            "    if (grid.len() != 3 || grid[2][3] != 11 || grid[1].len() != 4) { return 6; }\n"
+            "    grid[0][0] = 100;\n"
+            "    let back = grid.pop() ?? ArrayList<i32>.new();\n"
+            "    if (back.len() != 4 || grid[0][0] != 100) { return 7; }\n"
+            "    let log = Shared.new(Cell.new(0 as i64));\n"
+            "    { var outer = ArrayList<ArrayList<Tracked>>.using(AllocRef.shared(c.clone()));\n"
+            "      var a = ArrayList<Tracked>.using(AllocRef.shared(c.clone()));\n"
+            "      a.push(tracked(1, &log)); a.push(tracked(2, &log));\n"
+            "      var b = ArrayList<Tracked>.using(AllocRef.shared(c.clone())); b.push(tracked(3, &log));\n"
+            "      outer.push(move a); outer.push(move b);\n"
+            "      if (outer[0][1].id != 2 || log.get().get() != 0) { return 8; } }\n"
+            "    if (log.get().get() != 123 || c.get().live_blocks() != 0) { return 9; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_std_text_pipeline(self):
+        # R5.5c: String in a text pipeline. Words built with push / push_str / push_utf8_lossy (a
+        # truncated F0 9F 98 tail = one U+FFFD), joined into one String, compared with a literal,
+        # bytes copied into an ArrayList<u8> and validated back through from_utf8 (equal text), a
+        # lossy decode of the same bytes with one bad byte, and a failing allocator on try_push_str
+        # (text unchanged, nothing leaked).
+        program = self.STRING_PRELUDE + (
+            "fn byte_at(text: StringView, at: usize): u8 { return text.bytes()[at]; }\n"
+            "fn joined(parts: &ArrayList<String>): String {\n"
+            "    var out = String.new(); var i: usize = 0;\n"
+            "    while (i < parts.len()) { if (i > 0) { out.push(','); } out.push_str(parts[i].view());"
+            " i = i + 1; }\n"
+            "    return move out; }\n"
+            "fn main(): i32 {\n"
+            "    var words = ArrayList<String>.new();\n"
+            "    words.push(String.from(\"caf\\u{E9}\")); words.push(String.from(\"na\\u{EF}ve\"));\n"
+            "    var broken = String.new(); let tail: u8[4] = [0xF0, 0x9F, 0x98, 0x78];\n"
+            "    broken.push_utf8_lossy(tail.slice(0, 4)); words.push(move broken);\n"
+            "    let all = joined(&words);\n"
+            "    if (all != \"caf\\u{E9},na\\u{EF}ve,\\u{FFFD}x\" || all.len() != 17) { return 1; }\n"
+            "    var copy = ArrayList<u8>.new(); var i: usize = 0;\n"
+            "    while (i < all.view().byte_len()) { copy.push(byte_at(all.view(), i)); i = i + 1; }\n"
+            "    let again = match String.from_utf8(move copy) { ok(t) => move t, err(e) => String.new(), };\n"
+            "    if (again != all) { return 2; }\n"
+            "    var damaged = ArrayList<u8>.new(); damaged.push(0x61); damaged.push(0xFF); damaged.push(0x62);\n"
+            "    let strict = match String.from_utf8(move damaged) { ok(t) => 99 as usize, err(e) => e.offset, };\n"
+            "    if (strict != 1) { return 3; }\n"
+            "    let raw: u8[3] = [0x61, 0xFF, 0x62];\n"
+            "    if (String.from_utf8_lossy(raw.slice(0, 3)) != \"a\\u{FFFD}b\") { return 4; }\n"
+            "    let c = Shared.new(Counting.new(Failing.new(Heap {}, 0)));\n"
+            "    { var s = String.using(AllocRef.shared(c.clone()));\n"
+            "      let failed = match s.try_push_str(\"hi\") { ok() => false, err(e) => true, };\n"
+            "      if (!failed || s.len() != 0 || s != \"\") { return 5; } }\n"
+            "    if (c.get().live_blocks() != 0) { return 6; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_std_shared_count_guard(self):
         # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops
         # the program on clone / downgrade / upgrade instead of wrapping into a use after free.
