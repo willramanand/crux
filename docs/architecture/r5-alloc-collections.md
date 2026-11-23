@@ -3,7 +3,7 @@
 Status: step 0 plan (planner 2026-11-22). Roadmap `ROADMAP.md` `## R5 Allocation + collections + owned text`.
 Inputs: spec §6 (global allocator, arena loans, Handles, Shared), §10, §16 `:1469` paths, rule 11; string-format.md F1;
 variadics.md V0; r2-text.md (lossy -> R5); raw-memory.md; std-standards.md; rhift-design.md §7 R5-1..R5-4;
-crux-fmt-s1.md slice 7. `memory-model.md` not written yet; H4.1 `InteriorMut<T>` core already on main (GE.1b).
+crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `InteriorMut<T>` core already on main (GE.1b).
 
 ## Problem
 - Only alloc path = `new`: global malloc, 16-byte align cap (E0843 `src/checker.cpp:7266-7279`); runtime
