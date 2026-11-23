@@ -125,7 +125,9 @@ gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (
      `.cx` compiles; generated C TU `_Static_assert(sizeof / offsetof)` per record via clang. Check: both triples, 0 diff.
    - 9e (user-approved direction 2026-11-23, D-C236) `crux.toml` `[c-import.<name>]` headers / defines / include /
      libraries -> build runs bind-c on cache miss (9c key + target), output `.cx` in build cache, source
-     `import c::<name>;`. libclang loaded only on miss. `crux.lock` records header digests + generator version +
+     `import c::<name>;`. Optional `module = "vk::raw"` key picks the path (user 2026-11-23, D-C237; default
+     `c::<name>`): clash with a project / dependency module or a reserved root (`std`, `crux`) -> config error
+     naming both; LSP hover marks items "C import from <header>"; calls stay `unsafe` (E0830). libclang loaded only on miss. `crux.lock` records header digests + generator version +
      output digest; `--locked` (CI) fails on drift. `crux bind-c --vendor` commits output instead (no libclang
      needed). LSP / `crux check` never run libclang: read cache, on miss one diagnostic "run crux build" (or
      background build). Skip report shown as build warnings. Check: fresh clone build, header edit -> regen,
