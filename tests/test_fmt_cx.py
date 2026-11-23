@@ -450,7 +450,12 @@ RENDER_SNIPPETS = {
     "render-wrap": (b"module m;\nfn f() {\n    g(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccc,"
                     b" dddddddddddddddddddddd, eeeeeeeeeeee);\n    h(1, [2, 3], S { a: 1 });\n}\n"),
     "render-crlf": b"module m;\r\nfn f() {\r\n    // c\r\n    match x { -5..=-1 | 3 => 1, _ => 2, }\r\n}\r\n",
-    "render-bom": b"\xef\xbb\xbfmodule m;\nconst a: i32 = 1;\n",
+    # R5.8b: C++ E0124 refusals (`params` not last, not exactly `Slice<T>`, in a closure).
+    "params-not-last": b"module m;\nfn f(params xs: Slice<i32>, y: i32) { }\n",
+    "params-slice-mut": b"module m;\nfn f(params xs: SliceMut<i32>) { }\n",
+    "params-optional": b"module m;\nfn f(params xs: Slice<i32>?) { }\n",
+    "params-closure": b"module m;\nfn f() { let g = fn(params xs: Slice<i32>) { }; }\n",
+    "render-bom":b"\xef\xbb\xbfmodule m;\nconst a: i32 = 1;\n",
     # c-fmt-newline (audit #11): mixed endings (CRLF first, then LF; LF first, then CRLF) take
     # one terminator; raw `"""` / `$"""` content keeps its bytes (CRLF and LF) under every
     # `newline` setting (D-C112). Each runs under every OPTION_SETS entry (newline lf / crlf).
