@@ -23,9 +23,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT B:** R6a.5 R6a-I end (r6a-os-interop.md step 5 ~line 97: security review args/env/path/fs/io, perf read_file/write_atomic vs C++/Rust, manual 'OS and files', version bump).
   Done `r6a-4d-fault-pass` R6a.4d: 4f review nits; D853 `io::ErrorKind.device_error`; fault shim read faults + stdout mid-buffer / exit faults + ASan leg; test_fs_faults (sharing violation, deleted-while-open, read_dir vanish, create_dir_all through file, dangling canonical, permission-denied metadata) (notes `### R6a.4d`, debt `R6a.4d`). Lane B next free D854.
   User review lane B: D853-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
-**NEXT C:** S1.8b slice 2: fmt-cx built-in annotations + bind-c goldens in render corpus (crux-fmt-s1.md `### S1.8b` Left, D-C259); then S1 slice 9 perf A/B vs C++ + swap-in D-C43 (crux-fmt-s1.md slice 9 / D-C43 ~line 132 + Left ~line 378); then H4.3 statics (memory-model.md section F) after lane B lands H4.1.
-  Done `s1-8b-parse-gaps` S1.8b slice 1: fmt-cx `extern C fn(..)` types, pointer type args (scan), chained-comparison / inline refusals, `distinct`; io.cx stdout hook typed (no transmute); render 250 / fuzz 1325 0 mismatch. Lane C next free D-C260.
-  User review lane C: D-C259 (crux-fmt-s1.md Calls), D-C258, D-C257, D-C256 (r6a-os-interop.md `### R6a.9d`), D-C255..D-C249; older ids in each doc's Calls + `git log -p -- STATE.md`.
+**NEXT C:** S1 slice 9 perf A/B vs C++ + swap-in decision D-C43 (crux-fmt-s1.md slice 9 / D-C43 ~line 132 + Left); then H4.3 statics (memory-model.md section F) after lane B lands H4.1.
+  Done `s1-8b-s2-annotations` S1.8b slice 2 (S1.8b whole done): fmt-cx built-in directives (registry row string, attach / pending / argument checks, field stacks, `@build::embed`), bind-c goldens in render corpus, `export C let` / non-C ABI refusals; render 272 (87 refused, all C++ refusals) / fuzz 1325 0 mismatch. Lane C next free D-C261.
+  User review lane C: D-C260 (directives end no line; bind-c golden not fmt-stable), D-C259 (crux-fmt-s1.md Calls), D-C258..D-C249; older ids in each doc's Calls + `git log -p -- STATE.md`.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

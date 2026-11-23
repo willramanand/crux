@@ -215,6 +215,12 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `@build::*`: C++ H3.1a registry, attach rules, argument checks), after which the bind-c
   goldens join the render corpus. fmt-cx mirrors the C++ parser, not the spec, where they differ
   (spec 14 names params in `extern C fn(context: void*?, ..)`; C++ refuses, so fmt-cx does).
+- D-C260 (S1.8b slice 2): fmt-cx mirrors the C++ formatter's line ends: only `@target`
+  conditions end a line (`target_conditions` spans); built-in directives do not, so
+  `@link::name("type")` + newline + `pub extern C fn ..` joins one line under both formatters
+  and the bind-c golden layout is not fmt-stable (bind-c keeps its own layout). Alternative
+  (user call): C++ + Crux end a line after a top-level directive stack (field stacks stay
+  inline), then bind-c output == `crux fmt` output.
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -395,5 +401,25 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - Tests: render snippets `render-extern-c-fn`, `render-pointer-type-args`, `render-distinct`,
   `reject-extern-*`, `reject-chained-*`, `reject-inline-const`; render 250 ok (69 refused),
   fuzz 1325 inputs 0 mismatches; io tests 13, std-os-fault, link-size pass.
-- Left (slice 2, D-C259): built-in annotations; then bind-c goldens (`tests/bind_c`
-  `*.cx.golden`) into the render corpus (today: `@link::name` + `@layout::bits` items refuse).
+### S1.8b slice 2 (`s1-8b-s2-annotations`): built-in directives
+- `annotations` reads the whole `@` stack like C++ `target_annotations`: `@target` keeps its
+  path (line end); a reserved non-target namespace goes to `builtin_annotation` (registry
+  lookup E0801, repeat E0803, one argument: number via `literal_number` (u64, `_`, `0x` /
+  `0o` / `0b`), text, const path `m::N`; E0802 argument checks by kind). The registry is one
+  row string + `directive_row` (attach targets, effective targets, argument kind), copied
+  from src/annotations.cpp; a new C++ row = one name + one `match` arm.
+- Attach: module loop classifies the declaration by its first tokens (`directive_target`,
+  C++ `directive_attachable`: struct / c struct / c union / let-var / extern C let-var /
+  extern-export C fn) and refuses rows that do not attach or have no effect there yet (D695
+  `pending`: `align` on statics, `cb_element`, `gpu("hlsl_cbuffer")`); `@link::name` on a
+  plain `let` refuses. Field stacks: directives only (`@target` E0122), `@layout::vec` only
+  in a `@layout::gpu` record. Expressions: `@build::embed` / `embed_text` (`Parser::embedding`).
+- Gap fixes: `export C let` (C++ E0610), `extern Rust fn` declaration (E0608) refuse.
+- Render corpus takes git-tracked `*.cx.golden` (bind-c outputs): both == `crux fmt` x 12
+  option sets. Render 272 ok (87 refused), fuzz 1325 inputs 0 mismatches.
+- Refusal sweep: the 69 refused before = 44 `reject-*` / cap snippets + 25 corpus files C++
+  refuses too (15 editors/vscode scope fragments without `module` or with lex errors on
+  purpose, bind-c `sdk_main.cx` template with a `LAYOUT_CHECKS` placeholder, 9 fuzz reject
+  regressions). No fmt-cx-only refusal is left (the render check fails on one). After: 87 =
+  those 69 + 18 new `reject-*` snippets.
+- Left: D-C260 user call; escaped `@layout::gpu` choice spellings (debt).
