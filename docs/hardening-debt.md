@@ -246,6 +246,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] runtime | R5.2 review nit: runtime/panic.c got a whole-file clang-format pass (include order, braces, line joins) -> churn unrelated to the rename; leave as is unless it hurts blame | runtime/panic.c
 
+- [ ] threads | R5.3b: AllocRef stores non-atomic Shared<A> as two plain usize words; once threads / a Send-style marker land it will look thread-safe -> mark !Send or gate on Arc-style Shared | stdlib/std/memory/alloc_ref.cx:69 | R8
+- [ ] tests | R5.3b: O2 'no indirect call' guard skips when clang missing -> fail instead on CI hosts (LLVM required) | tests/test_compiler.py test_std_alloc_ref_heap_path_has_no_indirect_call | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
@@ -1158,7 +1161,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R5.3c: a pointer typed through an alias (`transmute<ConstBytePtr>(x).read()`, `type ConstBytePtr = const u8*`) is E0102 "type 'const u8*' has no methods"; std/slice.cx binds a typed `let` + deref instead | src/checker.cpp pointer method lookup | lane C
 - [ ] std | R5.3c D827: copy_from / fill / copy_within are free fns, not `SliceMut<T>` methods (no std methods on built-in views); guards are P0009 asserts reported at std/slice.cx, not the caller | stdlib/std/slice.cx | R5 method-on-builtin step
 - [ ] tests | R5.3c: slice copies not run on Linux (WSL), under ASan or --unsafe-checks in the step (FAST MODE) | tests/test_compiler.py test_std_slice_copy | phase-end G4
-- [ ] tests | R4d d1b: no Linux / ASan run of instance vtables, no test of `&Holder<T>` where only the template method is a qualified `fn T.I.m` | tests/test_compiler.py test_interface_reference_* | d1b slice 2 / HX
+- [ ] tests | R4d d1b: no Linux / ASan run of instance vtables, no test of `&Holder<T>` where only the template method is a qualified `fn T.I.m` | tests/test_compiler.py test_interface_reference_* | HX
 - [ ] checker | R4d d1b: an open `&T` -> `&I` Cast (type param) resolves slots in the instance clone; a conformance method missing there is E0901 "no method .. for a bound call in a generic instance" (bound-call wording) | src/codegen/instances.cpp dyn_vtable | HX
 - [ ] std | R4d d1b slice 2: vtable raw parts / drop slot used by hand (`transmute<Raw>(&I)`, slot index = requirement count hard-coded as `DROP_SLOT = 3` in AllocRef); a new `Allocator` requirement shifts the slots silently -> wants a std / intrinsic `dyn_parts` + `drop_slot` | stdlib/std/memory/alloc_ref.cx DROP_SLOT | HX1
 - [ ] checker | R5.3b: `let r: &I = memory::transmute<&I>(parts)` is E0902 "reference liveness could not be established" (no loan); AllocRef uses the transmute as the call receiver directly | src/borrowing.cpp require_ready | HX1
