@@ -408,6 +408,11 @@ class Parser {
     // R4c c5 slice 2 (D475): the type parameters of the fn being parsed (signature + body), so
     // `T.Name` parses as an associated type path (any other `X.Y` type stays E0003).
     std::vector<std::string> type_parameter_names;
+    // R4d d2: closure literals lifted to module fns (appended after the module's own fns), and
+    // the parameter / `let` names of the enclosing bodies (a closure naming one is a capture).
+    std::vector<Function> closures;
+    std::vector<std::string> local_names;
+    size_t closure_count = 0;
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
     // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
@@ -1764,8 +1769,11 @@ class Parser {
         E left;
         auto t = take();
         if (t.text == "fn") {
-            s.fail("E0901", "anonymous functions and closures are planned but not implemented",
-                   t.span);
+            left = closure_literal(t);
+            if (lowest <= 13 && at("(")) {
+                s.fail("E0003", "parenthesize a closure literal before calling it", peek().span);
+            }
+            return left;
         }
         if (t.text == "@" && !at("build")) {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
@@ -2058,6 +2066,7 @@ class Parser {
         auto opening = need("{");
         b->span.start = opening.span.start;
         mark(opening, SyntaxLayout::Block);
+        const size_t outer_locals = local_names.size();
         while (!at("}") && peek().kind != Token::End) {
             auto origin = pos;
             try {
@@ -2067,6 +2076,7 @@ class Parser {
                 ++resyncs;
             }
         }
+        local_names.resize(std::min(local_names.size(), outer_locals)); // names end with the block
         b->span.end = need("}").span.end;
         return b;
     }
@@ -2077,6 +2087,7 @@ class Parser {
             st->kind = Stmt::Binding;
             st->mutable_binding = take().text == "var";
             st->name = identifier().text;
+            local_names.push_back(st->name);
             if (eat(":")) {
                 st->annotation = type();
             }
@@ -2157,6 +2168,7 @@ class Parser {
                 }
                 st->kind = Stmt::IfLet;
                 st->name = identifier().text;
+                local_names.push_back(st->name);
                 need("=");
                 st->condition = expr(1, false);
             } else {
@@ -2686,6 +2698,10 @@ class Parser {
                     expect(Pending::Kind::Function, f.name); // destructors are never named
                 }
                 signature(f);
+                local_names.clear();
+                for (const auto& p : f.parameters) {
+                    local_names.push_back(p.name);
+                }
                 if (f.c_abi == Function::CAbi::Extern) {
                     // No body: the symbol comes from another object / library. An empty
                     // block keeps passes that walk bodies uniform; checker + lowering skip it.
@@ -2723,6 +2739,10 @@ class Parser {
             }
         }
         refuse_unattached();
+        for (auto& closure : closures) {
+            m.functions.push_back(std::move(closure));
+        }
+        closures.clear();
         return m;
     }
     // L3 (D637, D640): `test "name" [panics Pxxxx] { body }` at module scope. The name is one
@@ -2772,7 +2792,50 @@ class Parser {
     // `<generics>(params): R fails E from p` after a function name.
     // R4b b2 (spec 4): `=> expr;` means exactly `{ return expr; }`, or `{ expr; }` for a plain
     // void (or `never`) result; a `fails` fn returns its Result (`=> ok(v)`, `=> call()`).
-    S expression_body(Function& f) {
+    // R4d d2 (spec 11 Closures, stage 1): `fn(a: A): R { .. }` / `fn(a: A): R => e` lifts to a
+    // private module fn `$closure<N>`; the expression is a Name of it (a named fn value, so it
+    // coerces to `fn(A): R`). Names of enclosing params / locals are recorded for the checker's
+    // capture error (captures are d3).
+    E closure_literal(const Token& t) {
+        if (at("[")) {
+            s.fail("E0901", "closure capture lists ('[move x]') are not implemented (R4d d4)",
+                   peek().span);
+        }
+        if (!at("(") && !at("<")) {
+            s.fail("E0003", "expected '(' after 'fn' in a closure literal", peek().span);
+        }
+        Function f;
+        f.name = "$closure" + std::to_string(closure_count++);
+        f.span = t.span;
+        f.closure = true;
+        f.closure_outer = local_names;
+        auto saved_types = type_parameter_names;
+        const auto saved_locals = local_names;
+        signature(f);
+        if (!f.generics.empty()) {
+            s.fail("E0003", "a closure cannot declare type parameters; use a named fn", t.span);
+        }
+        type_parameter_names = std::move(saved_types);
+        for (const auto& p : f.parameters) {
+            local_names.push_back(p.name);
+        }
+        if (at("=>")) {
+            f.body = expression_body(f, true);
+        } else if (at("{")) {
+            f.body = block();
+        } else {
+            s.fail("E0003", "expected a closure body: '{ .. }' or '=> expression'", peek().span);
+        }
+        local_names = saved_locals;
+        f.span.end = f.body->span.end;
+        auto name = std::make_unique<Expr>();
+        name->kind = Expr::Name;
+        name->text = f.name;
+        name->span = f.span;
+        closures.push_back(std::move(f));
+        return name;
+    }
+    S expression_body(Function& f, bool closure = false) {
         auto arrow = need("=>");
         if (at("{")) {
             s.fail("E0003", "an expression body cannot be a block; use a block body without '=>'",
@@ -2784,11 +2847,12 @@ class Parser {
                                 (f.result.name == "void" || f.result.name == "never");
         statement->kind = plain_void ? Stmt::Expression : Stmt::Return;
         statement->expr = expr();
-        auto end = need(";");
-        statement->span.end = end.span.end;
+        // A closure's `=> e` ends with the expression (the enclosing statement owns the `;`).
+        const auto end = closure ? statement->expr->span.end : need(";").span.end;
+        statement->span.end = end;
         auto b = std::make_unique<Stmt>();
         b->kind = Stmt::Block;
-        b->span = {arrow.span.start, end.span.end};
+        b->span = {arrow.span.start, end};
         b->statements.push_back(std::move(statement));
         f.expression_body = true;
         return b;

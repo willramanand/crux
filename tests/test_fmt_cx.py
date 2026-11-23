@@ -336,6 +336,15 @@ LAYOUT_SNIPPETS = {
     # L8 (D-C220): half-open `1..2` is a pattern now; a range without its high bound is not.
     "reject-range-no-high": b"module m;\nfn f() { match x { 1.. => 1, } }\n",
     "reject-closure": b"module m;\nfn f() { let a = fn; }\n",
+    # R4d d2 slice 2: closure literals (block + `=>` body, nested, in args / fields / arrays);
+    # capture list (C++ E0901), type params, `=> {` and an immediate call are refused.
+    "closures": (b"module m;\nfn f() {\n    let a = fn(x: i32): i32 => x + 1;\n"
+                 b"    let b = g(fn(x: i32): i32 { return x; }, 2);\n"
+                 b"    let c = S { f: fn() {} }; let d = [fn(): i32 => 1, fn(): i32 => h(fn() {})];\n}\n"),
+    "reject-closure-capture-list": b"module m;\nfn f() { let a = fn [move x]() {}; }\n",
+    "reject-closure-generic": b"module m;\nfn f() { let a = fn<T>(x: T) {}; }\n",
+    "reject-closure-arrow-block": b"module m;\nfn f() { let a = fn() => { }; }\n",
+    "reject-closure-call": b"module m;\nfn f() { let a = fn() {}(); }\n",
     # R4d d2: calls through fn pointers parse (`a[0](1)`, `f()(x)`, `(a)(1)`); a contextual
     # variant stays not callable (C++ E0102). `fn(A): R` types, also in type arguments.
     "indirect-calls": b"module m;\nfn f() { a[0](1); f()(x); (s.g)(2); (a)(1); }\n",

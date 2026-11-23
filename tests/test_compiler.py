@@ -5240,6 +5240,85 @@ fn main():i32{
                 self.native(source, 42, mode=mode)
         self.accept(source, env=recheck)
 
+    def test_closure_literals_run(self):
+        # R4d d2 slice 2 (spec 11 Closures, stage 1): non-capturing `fn(..): R { }` / `=> e`
+        # literals coerce to `fn(A): R`: passed to a fn, stored in a struct field and an array,
+        # bound to a local, a void block literal, a literal inside a literal. Old code: E0901
+        # "anonymous functions and closures are planned but not implemented".
+        source = (
+            "module main;\n"
+            "struct Op { f: fn(i32): i32; }\n"
+            "fn apply(f: fn(i32): i32, x: i32): i32 { return f(x); }\n"
+            "fn pick<T>(f: fn(i32): i32, x: T): i32 { return f(2); }\n"
+            "fn main(): i32 {\n"
+            "    if (apply(fn(x: i32): i32 => x * 2, 5) != 10) { return 1; }\n"
+            "    let b = apply(fn(x: i32): i32 {\n"
+            "        let y = x + 1;\n"
+            "        return y * y;\n"
+            "    }, 2);\n"
+            "    if (b != 9) { return 2; }\n"
+            "    let op = Op { f: fn(x: i32): i32 => x - 3 };\n"
+            "    if ((op.f)(10) != 7) { return 3; }\n"
+            "    let t: (fn(i32): i32)[2] = [fn(x: i32): i32 => x + 100, fn(x: i32): i32 => -x];\n"
+            "    if (t[0](1) + t[1](4) != 97) { return 4; }\n"
+            "    let g = fn(): i32 => 7;\n"
+            "    var n = 0;\n"
+            "    let h: fn(&mut i32) = fn(p: &mut i32) { *p += 7; };\n"
+            "    if (g() != 7) { return 7; }\n"
+            "    h(&mut n);\n"
+            "    if (n != 7) { return 5; }\n"
+            "    let nest = fn(x: i32): i32 => apply(fn(y: i32): i32 => y + 1, x);\n"
+            "    if (nest(1) != 2 || pick(fn(x: i32): i32 => x * 5, true) != 10) { return 6; }\n"
+            "    return 42;\n"
+            "}\n")
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=recheck)
+
+    def test_closure_names_end_with_their_block(self):
+        # A local that went out of scope is not a capture: the module const is the name.
+        self.native("module main;\n"
+                    "const k: i32 = 40;\n"
+                    "fn apply(f: fn(i32): i32, v: i32): i32 { return f(v); }\n"
+                    "fn main(): i32 {\n"
+                    "    { let k = 1; if (k != 1) { return 1; } }\n"
+                    "    return apply(fn(x: i32): i32 => x + k, 2);\n"
+                    "}\n", 42)
+
+    def test_closure_literal_rules(self):
+        # R4d d2 slice 2: a capture is E0901 naming d3; capture lists are d4; type params and
+        # an immediate call are E0003.
+        cases = {
+            "capture param": ("fn f(k: i32): fn(i32): i32 { return fn(x: i32): i32 => x + k; }\n"
+                              "fn main() {}", "E0901", "closure captures 'k'"),
+            "capture local": ("fn main() { let k = 1; let f = fn(): i32 { return k; }; }",
+                              "E0901", "R4d d3"),
+            "capture call": ("fn main() { let g = fn(): i32 => 1; let f = fn(): i32 => g(); }",
+                             "E0901", "closure captures 'g'"),
+            # Review fix: a same-named module item must not stand in for the capture.
+            "shadowed const": ("const k: i32 = 100;\n"
+                               "fn apply(f: fn(i32): i32, v: i32): i32 { return f(v); }\n"
+                               "fn main(): i32 { let k = 1; return apply(fn(x: i32): i32 => x + k, 0); }",
+                               "E0901", "closure captures 'k'"),
+            "shadowed fn": ("fn helper(): i32 { return 100; }\n"
+                            "fn apply(f: fn(): i32): i32 { return f(); }\n"
+                            "fn main(): i32 { let helper = fn(): i32 => 1; "
+                            "return apply(fn(): i32 => helper()); }", "E0901", "closure captures 'helper'"),
+            "capture list":("fn main() { let k = 1; let f = fn [move k]() {}; }", "E0901", "R4d d4"),
+            "generic": ("fn main() { let f = fn<T>(x: T) {}; }", "E0003", "type parameters"),
+            "immediate call": ("fn main() { let r = fn(): i32 { return 1; }(); }", "E0003",
+                               "parenthesize a closure"),
+            "signature": ("fn main() { let f: fn(i64): i32 = fn(x: i32): i32 => x; }", "E0102",
+                          "found fn(i32): i32"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject("module main;\n" + body + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
     def test_function_pointer_rules(self):
         # R4d d2: a fn pointer call checks like a call; the forms a pointer cannot carry yet
         # are E0901 (generic fns, borrow results).

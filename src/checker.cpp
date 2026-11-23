@@ -3216,6 +3216,8 @@ class Checker {
     Type result;
     // The function whose body is being checked (null outside bodies: constants, defaults).
     Function* current_function = nullptr;
+    // `scopes` index where the current body's own scopes start (below it: module constants).
+    size_t scope_floor = 1;
     // Nesting of `unsafe { }` blocks around the statement being checked (D556).
     size_t unsafe_depth = 0;
     // `*p` nodes that are the projected root of a `&raw` operand: address only, no access.
@@ -5442,6 +5444,7 @@ class Checker {
         return true;
     }
     Binding lookup(const std::string& name, Span span) {
+        refuse_capture(name, span);
         if (name.find('.') != std::string::npos) {
             auto dot = name.find('.');
             auto root = name.substr(0, dot);
@@ -5507,6 +5510,29 @@ class Checker {
         }
         probe_name(name);
         s.fail("E0100", "unknown binding '" + name + "'", span);
+    }
+    // R4d d2: a name (or the root of `a.b`) inside a closure literal that names an enclosing
+    // param / local and is not bound in the closure's own scopes. Checked before any module
+    // constant / fn / import lookup, so a same-named module item cannot silently stand in for
+    // the capture.
+    void refuse_capture(const std::string& name, Span span) {
+        if (current_function && current_function->closure) {
+            const auto root = name.substr(0, name.find('.'));
+            if (std::ranges::find(current_function->closure_outer, root) ==
+                current_function->closure_outer.end()) {
+                return;
+            }
+            for (size_t i = scope_floor; i < scopes.size(); ++i) {
+                if (scopes[i].contains(root)) {
+                    return;
+                }
+            }
+            s.fail("E0901",
+                   "closure captures '" + root +
+                       "': capturing closures are not implemented yet (R4d d3, spec 13 "
+                       "Closure implementation staging); pass it as a parameter",
+                   span);
+        }
     }
     int bind(const std::string& name, const Type& type, bool mut, Span span,
              WideConstant constant = {}, std::optional<double> floating_constant = {}) {
@@ -8072,6 +8098,7 @@ class Checker {
             e->constant = e->text == "true";
             break;
         case Expr::Name: {
+            refuse_capture(e->text, e->span);
             if (variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
                 expression(e, expected);
@@ -8286,6 +8313,9 @@ class Checker {
             if (raw_view_call(*e)) {
                 raw_view(e);
                 break;
+            }
+            if (e->kind == Expr::Call) {
+                refuse_capture(e->text, e->span);
             }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
@@ -9642,6 +9672,7 @@ class Checker {
     void body(Function& f) {
         // D115: a generic body checks once, here, with its parameters opaque.
         const TypeParameters generic_scope(program, f);
+        scope_floor = scopes.size();
         scopes.emplace_back();
         result = f.result;
         current_function = &f;

@@ -986,6 +986,33 @@ const shape_statement_match: u32 = 3;
 const shape_member: u32 = 4;
 // A contextual variant (`.v`, `.v { .. }`): C++ `Expr::Variant`, not callable.
 const shape_variant: u32 = 5;
+// R4d d2: a closure literal (C++ `closure_literal`): ends the expression.
+const shape_closure: u32 = 6;
+
+// R4d d2 (C++ `Parser::closure_literal`), after `fn`: `(params): R { .. }` / `=> e` (no `;`).
+// Capture lists are C++ E0901 (d4), type parameters E0003.
+fn closure_literal(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "(".bytes()) == false) {
+        fail(p);
+        return;
+    }
+    let params_start = p.params_start;
+    let params_end = p.params_end;
+    signature(src, p);
+    p.params_start = params_start;
+    p.params_end = params_end;
+    if (eat(src, p, "=>".bytes())) {
+        if (at(src, p, "{".bytes())) {
+            fail(p);
+            return;
+        }
+        expression(src, p, 1, true, false);
+    } else if (at(src, p, "{".bytes())) {
+        block_stmt(src, p);
+    } else {
+        fail(p);
+    }
+}
 
 // C++ `precedence`: binary operator levels, 0 = not a binary operator.
 fn precedence(src: Slice<u8>, p: &mut Layout): u32 {
@@ -1181,9 +1208,13 @@ fn raw_address_follows(src: Slice<u8>, p: &mut Layout): bool {
 
 fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): u32 {
     let kind = lex::code(p.tok.kind);
-    if (at(src, p, "fn".bytes()) || at(src, p, "@".bytes())) {
-        fail(p); // closures not built; annotations only on declarations (E0122)
+    if (at(src, p, "@".bytes())) {
+        fail(p); // annotations only on declarations (E0122)
         return shape_other;
+    }
+    if (eat(src, p, "fn".bytes())) {
+        closure_literal(src, p);
+        return shape_closure;
     }
     if (eat(src, p, "match".bytes())) {
         let blocks = match_expression(src, p);
@@ -1288,6 +1319,14 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
     if (shape == shape_statement_match) {
         p.depth -= 1;
         return shape_match;
+    }
+    if (shape == shape_closure) {
+        // C++ `expr`: a closure literal ends the expression; `fn() {..}(x)` is E0003.
+        if (lowest <= 13 && at(src, p, "(".bytes())) {
+            fail(p);
+        }
+        p.depth -= 1;
+        return shape_other;
     }
     while (p.failed == 0) {
         if (at(src, p, "::".bytes())) {
