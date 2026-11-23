@@ -1,0 +1,717 @@
+/// Paths (r6a-os-interop.md R6a.4a): `PathView` (borrowed) and `Path` (owned), lexical only (no
+/// OS call here). The rules follow Rust's `std::path` (component split, `parent`, `file_name`,
+/// `extension`, `is_absolute`, `push`), with the Win32 path forms: drive `C:`, UNC
+/// `\\server\share`, device `\\.\name` and verbatim `\\?\..` (only `\` separates there, and
+/// `.` / `..` are not special). POSIX paths are bytes with `/` separators.
+///
+/// A path's style is the target's (`native_style`) unless made with `PathView.posix` /
+/// `PathView.windows`, so tools can read either form on any host. Bytes are OS bytes (POSIX) or
+/// WTF-8 (Windows), as in `std::ffi::OsString`. Nothing here bounds a path's length: every
+/// index is checked against the byte count.
+module std::path;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::ffi::OsStr;
+import std::ffi::OsString;
+import std::string::StringView;
+
+const SLASH: u8 = 47;
+const BACKSLASH: u8 = 92;
+const DOT: u8 = 46;
+const COLON: u8 = 58;
+const QUESTION: u8 = 63;
+
+/// The separator and prefix rules a path follows.
+pub enum Style {
+    posix,
+    windows,
+}
+
+/// The style of the compile target.
+@target::os("windows")
+pub fn native_style(): Style {
+    return Style.windows;
+}
+
+/// The style of the compile target.
+@target::family("posix")
+pub fn native_style(): Style {
+    return Style.posix;
+}
+
+/// A Windows path prefix (`none` on POSIX).
+pub enum PrefixKind {
+    none,
+    /// `C:`
+    disk,
+    /// `\\server\share`
+    unc,
+    /// `\\.\name`
+    device,
+    /// `\\?\name`
+    verbatim,
+    /// `\\?\C:`
+    verbatim_disk,
+    /// `\\?\UNC\server\share`
+    verbatim_unc,
+}
+
+/// What a component is.
+pub enum ComponentKind {
+    /// A Windows prefix (`C:`, `\\server\share`, ..).
+    prefix,
+    /// The root separator (zero bytes long for the implicit root of a UNC / device prefix).
+    root,
+    /// A leading `.` of a relative path (and any `.` inside a verbatim path).
+    cur_dir,
+    /// `..`
+    parent_dir,
+    /// A name.
+    normal,
+}
+
+/// One component: its kind and its byte range in the path (`PathView.part` gives the bytes).
+pub struct Component {
+    /// The kind.
+    pub kind: ComponentKind;
+    /// First byte.
+    pub start: usize;
+    /// One past the last byte.
+    pub end: usize;
+}
+
+/// Where `PathView.next_component` continues; start with `PathView.cursor()`.
+pub struct Cursor {
+    at: usize;
+    stage: u8;
+}
+
+/// A borrowed path.
+pub ref struct PathView {
+    bytes: Slice<u8>;
+    win: bool;
+}
+
+/// An owned path (an `OsString` plus its style).
+pub struct Path {
+    os: OsString;
+    win: bool;
+}
+
+// ---- Construction ----
+
+// A `PathView` borrows bytes (`"a/b".bytes()`, `OsString.as_bytes()`, `Path.view()`); there is
+// no constructor from a `StringView` value, since a view's loan is not tracked (D557).
+
+/// OS bytes (POSIX bytes / Windows WTF-8) as a path of the target's style.
+pub fn PathView.new(bytes: Slice<u8>): Self from bytes {
+    return PathView { bytes: bytes, win: is_windows(native_style()) };
+}
+
+/// Bytes as a path of `style`.
+pub fn PathView.with_style(bytes: Slice<u8>, style: Style): Self from bytes {
+    return PathView { bytes: bytes, win: is_windows(style) };
+}
+
+/// Bytes as a POSIX path (`/` only, no prefixes).
+pub fn PathView.posix(bytes: Slice<u8>): Self from bytes {
+    return PathView { bytes: bytes, win: false };
+}
+
+/// Bytes as a Windows path (`\` and `/`, prefixes).
+pub fn PathView.windows(bytes: Slice<u8>): Self from bytes {
+    return PathView { bytes: bytes, win: true };
+}
+
+fn is_windows(style: Style): bool {
+    match (style) {
+        .windows => {
+            return true;
+        },
+        .posix => {
+            return false;
+        },
+    }
+}
+
+/// The raw bytes.
+pub fn PathView.as_bytes(self: &Self): Slice<u8> from self {
+    return self.bytes;
+}
+
+/// The style.
+pub fn PathView.style(self: &Self): Style {
+    if (self.win) {
+        return Style.windows;
+    }
+    return Style.posix;
+}
+
+/// Length in bytes.
+pub fn PathView.len(self: &Self): usize {
+    return self.bytes.len();
+}
+
+/// True for the empty path.
+pub fn PathView.is_empty(self: &Self): bool {
+    return self.bytes.len() == 0;
+}
+
+/// The bytes of `c` (a component of this path) as a path.
+pub fn PathView.part(self: &Self, c: &Component): PathView from self {
+    return PathView { bytes: self.bytes.slice(c.start, c.end), win: self.win };
+}
+
+/// The bytes `start..end` as a path of the same style (`end <= len()`).
+pub fn PathView.slice(self: &Self, start: usize, end: usize): PathView from self {
+    return PathView { bytes: self.bytes.slice(start, end), win: self.win };
+}
+
+// ---- Prefix ----
+
+struct PrefixInfo {
+    kind: PrefixKind;
+    len: usize;
+}
+
+fn either_sep(b: u8): bool {
+    return b == SLASH || b == BACKSLASH;
+}
+
+// End of the component starting at `at`: the next separator (verbatim: only `\`) or the end.
+fn component_end(bytes: Slice<u8>, at: usize, verbatim: bool): usize {
+    var i = at;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == BACKSLASH || (b == SLASH && !verbatim)) {
+            return i;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+// End of a body component: POSIX stops only at `/`.
+fn body_end(bytes: Slice<u8>, at: usize, win: bool, verbatim: bool): usize {
+    if (win) {
+        return component_end(bytes, at, verbatim);
+    }
+    var i = at;
+    while (i < bytes.len() && bytes[i] != SLASH) {
+        i += 1;
+    }
+    return i;
+}
+
+fn is_alpha(b: u8): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+// `server` from `at`, then `share`: prefix length (formula of Rust's `Prefix::len`).
+fn server_share(bytes: Slice<u8>, at: usize, verbatim: bool): usize {
+    let server_end = component_end(bytes, at, verbatim);
+    if (server_end >= bytes.len()) {
+        return server_end;
+    }
+    let share_end = component_end(bytes, server_end + 1, verbatim);
+    if (share_end == server_end + 1) {
+        return server_end; // empty share: the separator is not part of the prefix
+    }
+    return share_end;
+}
+
+fn parse_prefix(bytes: Slice<u8>, win: bool): PrefixInfo {
+    let n = bytes.len();
+    if (!win || n < 2) {
+        if (win && n >= 2 && is_alpha(bytes[0]) && bytes[1] == COLON) {
+            return PrefixInfo { kind: PrefixKind.disk, len: 2 };
+        }
+        return PrefixInfo { kind: PrefixKind.none, len: 0 };
+    }
+    if (either_sep(bytes[0]) && either_sep(bytes[1])) {
+        if (n >= 4 && bytes[2] == QUESTION && bytes[3] == BACKSLASH && bytes[0] == BACKSLASH
+            && bytes[1] == BACKSLASH) {
+            // \\?\ : verbatim, only `\` separates.
+            if (n >= 8 && bytes[4] == 85 && bytes[5] == 78 && bytes[6] == 67 && bytes[7] == BACKSLASH) {
+                return PrefixInfo { kind: PrefixKind.verbatim_unc, len: server_share(bytes, 8, true) };
+            }
+            if (n >= 6 && is_alpha(bytes[4]) && bytes[5] == COLON && (n == 6 || either_sep(bytes[6]))) {
+                return PrefixInfo { kind: PrefixKind.verbatim_disk, len: 6 };
+            }
+            return PrefixInfo { kind: PrefixKind.verbatim, len: component_end(bytes, 4, true) };
+        }
+        if (n >= 4 && bytes[2] == DOT && either_sep(bytes[3])) {
+            return PrefixInfo { kind: PrefixKind.device, len: component_end(bytes, 4, false) };
+        }
+        let server_end = component_end(bytes, 2, false);
+        if (server_end > 2 && server_end < n) {
+            let share_end = component_end(bytes, server_end + 1, false);
+            if (share_end > server_end + 1) {
+                return PrefixInfo { kind: PrefixKind.unc, len: share_end };
+            }
+        }
+        return PrefixInfo { kind: PrefixKind.none, len: 0 };
+    }
+    if (is_alpha(bytes[0]) && bytes[1] == COLON) {
+        return PrefixInfo { kind: PrefixKind.disk, len: 2 };
+    }
+    return PrefixInfo { kind: PrefixKind.none, len: 0 };
+}
+
+fn is_verbatim(kind: PrefixKind): bool {
+    match (kind) {
+        .verbatim => {
+            return true;
+        },
+        .verbatim_disk => {
+            return true;
+        },
+        .verbatim_unc => {
+            return true;
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+// Every prefix but none / disk implies a root.
+fn implicit_root(kind: PrefixKind): bool {
+    match (kind) {
+        .none => {
+            return false;
+        },
+        .disk => {
+            return false;
+        },
+        _ => {
+            return true;
+        },
+    }
+}
+
+/// The Windows prefix kind (`none` without one, always `none` for POSIX paths).
+pub fn PathView.prefix_kind(self: &Self): PrefixKind {
+    return parse_prefix(self.bytes, self.win).kind;
+}
+
+// Layout facts shared by the queries below.
+struct Layout {
+    prefix: PrefixInfo;
+    verbatim: bool;
+    physical_root: bool;
+    has_root: bool;
+    emit_root: bool;
+    body: usize;
+}
+
+fn PathView.sep_at(self: &Self, i: usize, verbatim: bool): bool {
+    let b = self.bytes[i];
+    if (b == SLASH) {
+        return !(self.win && verbatim);
+    }
+    return b == BACKSLASH && self.win;
+}
+
+fn PathView.layout(self: &Self): Layout {
+    let prefix = parse_prefix(self.bytes, self.win);
+    let verbatim = is_verbatim(prefix.kind);
+    let physical = prefix.len < self.bytes.len() && self.sep_at(prefix.len, verbatim);
+    let implicit = implicit_root(prefix.kind);
+    var body = prefix.len;
+    if (physical) {
+        body += 1;
+    }
+    return Layout {
+        prefix: prefix,
+        verbatim: verbatim,
+        physical_root: physical,
+        has_root: physical || implicit,
+        emit_root: physical || (implicit && !verbatim),
+        body: body,
+    };
+}
+
+/// True when the path has a root: a leading separator, or (Windows) a UNC / device / verbatim
+/// prefix.
+pub fn PathView.has_root(self: &Self): bool {
+    return self.layout().has_root;
+}
+
+/// True when the path names one place without the current directory: POSIX = has a root;
+/// Windows = a prefix plus a root (`C:\a`, `\\server\share`), so `\a` and `C:a` are relative.
+pub fn PathView.is_absolute(self: &Self): bool {
+    let l = self.layout();
+    if (!self.win) {
+        return l.has_root;
+    }
+    return l.has_root && l.prefix.len > 0;
+}
+
+/// Not `is_absolute`.
+pub fn PathView.is_relative(self: &Self): bool {
+    return !self.is_absolute();
+}
+
+// ---- Components ----
+
+/// A cursor at the first component.
+pub fn PathView.cursor(self: &Self): Cursor {
+    return Cursor { at: 0, stage: 0 };
+}
+
+/// The next component after `cursor` (advanced), or `null` at the end. Repeated separators and
+/// `.` inside the path are skipped; a trailing separator adds nothing.
+pub fn PathView.next_component(self: &Self, cursor: &mut Cursor): Component? {
+    let l = self.layout();
+    let n = self.bytes.len();
+    if (cursor.stage == 0) {
+        cursor.stage = 1;
+        cursor.at = l.prefix.len;
+        if (l.prefix.len > 0) {
+            return Component { kind: ComponentKind.prefix, start: 0, end: l.prefix.len };
+        }
+    }
+    if (cursor.stage == 1) {
+        cursor.stage = 2;
+        cursor.at = l.body;
+        if (l.emit_root) {
+            return Component { kind: ComponentKind.root, start: l.prefix.len, end: l.body };
+        }
+    }
+    if (cursor.stage == 2) {
+        cursor.stage = 3;
+        let at = l.body;
+        if (!l.has_root && at < n && self.bytes[at] == DOT
+            && (at + 1 == n || self.sep_at(at + 1, l.verbatim))) {
+            cursor.at = at + 1;
+            return Component { kind: ComponentKind.cur_dir, start: at, end: at + 1 };
+        }
+    }
+    while (cursor.at < n) {
+        let start = cursor.at;
+        let end = body_end(self.bytes, start, self.win, l.verbatim);
+        if (end < n) {
+            cursor.at = end + 1;
+        } else {
+            cursor.at = end;
+        }
+        let len = end - start;
+        if (len == 0) {
+            continue;
+        }
+        if (len == 1 && self.bytes[start] == DOT) {
+            if (l.verbatim) {
+                return Component { kind: ComponentKind.cur_dir, start: start, end: end };
+            }
+            continue;
+        }
+        if (len == 2 && self.bytes[start] == DOT && self.bytes[start + 1] == DOT) {
+            return Component { kind: ComponentKind.parent_dir, start: start, end: end };
+        }
+        return Component { kind: ComponentKind.normal, start: start, end: end };
+    }
+    return null;
+}
+
+/// How many components the path has.
+pub fn PathView.component_count(self: &Self): usize {
+    var cursor = self.cursor();
+    var count: usize = 0;
+    while (true) {
+        if let c = self.next_component(&mut cursor) {
+            count += 1;
+        } else {
+            return count;
+        }
+    }
+    return count;
+}
+
+// The last component and the end of the one before it (`has_prev` false when it is the first).
+struct Tail {
+    last: Component;
+    found: bool;
+    prev_end: usize;
+    has_prev: bool;
+}
+
+fn PathView.tail(self: &Self): Tail {
+    var cursor = self.cursor();
+    var t = Tail {
+        last: Component { kind: ComponentKind.normal, start: 0, end: 0 },
+        found: false,
+        prev_end: 0,
+        has_prev: false,
+    };
+    while (true) {
+        if let c = self.next_component(&mut cursor) {
+            if (t.found) {
+                t.prev_end = t.last.end;
+                t.has_prev = true;
+            }
+            t.last = c;
+            t.found = true;
+        } else {
+            return t;
+        }
+    }
+    return t;
+}
+
+/// The final name (`null` when the path ends in a root, prefix or `..`, or is empty). A
+/// trailing separator or `.` is ignored: `a/b/` and `a/b/.` give `b`.
+pub fn PathView.file_name(self: &Self): PathView? from self {
+    let t = self.tail();
+    if (!t.found) {
+        return null;
+    }
+    match (t.last.kind) {
+        .normal => {
+            return PathView { bytes: self.bytes.slice(t.last.start, t.last.end), win: self.win };
+        },
+        _ => {
+            return null;
+        },
+    }
+}
+
+/// The path without its final component (`null` for a root, a prefix or the empty path; the
+/// empty path for a single relative name).
+pub fn PathView.parent(self: &Self): PathView? from self {
+    let t = self.tail();
+    if (!t.found) {
+        return null;
+    }
+    match (t.last.kind) {
+        .prefix => {
+            return null;
+        },
+        .root => {
+            return null;
+        },
+        _ => {},
+    }
+    var end: usize = 0;
+    if (t.has_prev) {
+        end = t.prev_end;
+    }
+    return PathView { bytes: self.bytes.slice(0, end), win: self.win };
+}
+
+// Index of the dot splitting `file_name` into stem / extension, or `len` (none): the last `.`
+// that is not the first byte; `..` has none.
+fn dot_split(name: Slice<u8>): usize {
+    let n = name.len();
+    if (n == 2 && name[0] == DOT && name[1] == DOT) {
+        return n;
+    }
+    var i = n;
+    while (i > 1) {
+        i -= 1;
+        if (name[i] == DOT) {
+            return i;
+        }
+    }
+    return n;
+}
+
+/// The part of `file_name` after its last `.` (`null` without a dot, or for a name whose only
+/// dot is the first byte, like `.bashrc`). `a.` gives the empty extension.
+pub fn PathView.extension(self: &Self): PathView? from self {
+    let range = self.name_range();
+    if (range.end == range.start) {
+        return null;
+    }
+    let dot = range.start + dot_split(self.bytes.slice(range.start, range.end));
+    if (dot == range.end) {
+        return null;
+    }
+    return PathView { bytes: self.bytes.slice(dot + 1, range.end), win: self.win };
+}
+
+/// `file_name` without its extension (and its dot).
+pub fn PathView.file_stem(self: &Self): PathView? from self {
+    let range = self.name_range();
+    if (range.end == range.start) {
+        return null;
+    }
+    let dot = range.start + dot_split(self.bytes.slice(range.start, range.end));
+    return PathView { bytes: self.bytes.slice(range.start, dot), win: self.win };
+}
+
+// Byte range of `file_name` (empty when there is none; a name is never empty).
+fn PathView.name_range(self: &Self): Component {
+    let t = self.tail();
+    if (t.found) {
+        match (t.last.kind) {
+            .normal => {
+                return t.last;
+            },
+            _ => {},
+        }
+    }
+    return Component { kind: ComponentKind.normal, start: 0, end: 0 };
+}
+
+// ---- Owned paths ----
+
+/// An owned copy of `text` (target style).
+pub fn Path.from(text: StringView): Self {
+    var bytes = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut bytes, text.bytes());
+    return Path { os: OsString.from_bytes(move bytes), win: is_windows(native_style()) };
+}
+
+/// Takes OS bytes as a path of the target's style.
+pub fn Path.from_os(os: OsString): Self {
+    return Path { os: move os, win: is_windows(native_style()) };
+}
+
+/// An owned copy.
+pub fn PathView.to_path(self: &Self): Path {
+    var bytes = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut bytes, self.bytes);
+    return Path { os: OsString.from_bytes(move bytes), win: self.win };
+}
+
+/// A borrowed view.
+pub fn Path.view(self: &Self): PathView from self {
+    return PathView { bytes: self.os.as_bytes(), win: self.win };
+}
+
+/// The raw bytes.
+pub fn Path.as_bytes(self: &Self): Slice<u8> from self {
+    return self.os.as_bytes();
+}
+
+/// Length in bytes.
+pub fn Path.len(self: &Self): usize {
+    return self.os.len();
+}
+
+/// A borrowed OS string.
+pub fn Path.as_os_str(self: &Self): OsStr from self {
+    return self.os.as_os_str();
+}
+
+fn separator(win: bool): u8 {
+    if (win) {
+        return BACKSLASH;
+    }
+    return SLASH;
+}
+
+/// Appends `other` the way Rust's `PathBuf::push` does: an absolute `other` (or, on Windows,
+/// one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`)
+/// keeps only this path's prefix; otherwise `other` joins after a separator.
+pub fn Path.push(self: &mut Self, other: PathView) {
+    let o = other.layout();
+    var replace = other.is_absolute();
+    if (self.win && o.prefix.len > 0) {
+        replace = true;
+    }
+    var bytes = ArrayList<u8>.new();
+    let mine = self.os.as_bytes();
+    if (!replace) {
+        let me = PathView { bytes: mine, win: self.win };
+        let l = me.layout();
+        if (self.win && o.has_root) {
+            collection::extend_from_slice(&mut bytes, mine.slice(0, l.prefix.len));
+        } else {
+            collection::extend_from_slice(&mut bytes, mine);
+            let n = mine.len();
+            var need_sep = n > 0 && !me.sep_at(n - 1, false);
+            if (self.win && l.prefix.len == n) {
+                match (l.prefix.kind) {
+                    .disk => {
+                        need_sep = false;
+                    },
+                    _ => {},
+                }
+            }
+            if (need_sep) {
+                bytes.push(separator(self.win));
+            }
+        }
+    }
+    collection::extend_from_slice(&mut bytes, other.bytes);
+    self.os = OsString.from_bytes(move bytes);
+}
+
+/// This path followed by `other` (see `Path.push`).
+pub fn PathView.join(self: &Self, other: PathView): Path {
+    var out = self.to_path();
+    out.push(other);
+    return move out;
+}
+
+/// The lexical normal form: `.` dropped, `name/..` pairs removed, `..` at a root dropped,
+/// repeated separators collapsed, separators written as the style's own (`\` on Windows), no
+/// trailing separator. A relative path keeps leading `..`; an empty result is `.`. Verbatim
+/// paths come back unchanged (the OS reads them literally). Symlinks are not consulted, so
+/// `a/link/..` may name another place than `a`.
+pub fn PathView.normalize(self: &Self): Path {
+    let l = self.layout();
+    if (l.verbatim) {
+        return self.to_path();
+    }
+    let sep = separator(self.win);
+    var out = ArrayList<u8>.new();
+    for (var i: usize = 0; i < l.prefix.len; i += 1) {
+        var b = self.bytes[i];
+        if (self.win && b == SLASH) {
+            b = BACKSLASH;
+        }
+        out.push(b);
+    }
+    if (l.physical_root) {
+        out.push(sep);
+    }
+    let base = out.len();
+    // Component starts in `out`, so `..` can pop the last name.
+    var starts = ArrayList<usize>.new();
+    var names: usize = 0; // normal names on the stack (leading `..` are not)
+    var cursor = self.cursor();
+    while (true) {
+        if let c = self.next_component(&mut cursor) {
+            match (c.kind) {
+                .parent_dir => {
+                    if (names > 0) {
+                        if let s = starts.pop() {
+                            out.truncate(s);
+                        }
+                        names -= 1;
+                        continue;
+                    }
+                    if (l.has_root) {
+                        continue;
+                    }
+                },
+                .normal => {},
+                _ => {
+                    continue;
+                },
+            }
+            let at = out.len();
+            if (at > base) {
+                out.push(sep);
+            }
+            starts.push(at);
+            collection::extend_from_slice(&mut out, self.bytes.slice(c.start, c.end));
+            match (c.kind) {
+                .normal => {
+                    names += 1;
+                },
+                _ => {},
+            }
+        } else {
+            break;
+        }
+    }
+    if (out.len() == 0) {
+        out.push(DOT);
+    }
+    return Path { os: OsString.from_bytes(move out), win: self.win };
+}

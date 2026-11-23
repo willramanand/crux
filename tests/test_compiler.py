@@ -15246,6 +15246,216 @@ fn main():i32{
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    PATH_PROGRAM = """\
+        module main;
+        import std::io;
+        import std::collection::ArrayList;
+        import std::collection;
+        import std::path::PathView;
+        import std::path::Path;
+        import std::path::Style;
+        import std::path::Component;
+
+        // stdin: lines "<w|p><TAB><path><TAB><join arg>\\n". stdout per line, TAB-separated:
+        // components (kind letter + bytes, joined by '|'), parent, file_name, extension, file_stem
+        // ('-' = null), is_absolute, has_root, normalize, join.
+        fn put(out: &mut ArrayList<u8>, bytes: Slice<u8>) {
+            collection::extend_from_slice(out, bytes);
+        }
+
+        fn opt(out: &mut ArrayList<u8>, v: PathView?) {
+            if let p = v {
+                put(out, p.as_bytes());
+            } else {
+                out.push('-' as u8);
+            }
+            out.push(9);
+        }
+
+        fn flag(out: &mut ArrayList<u8>, b: bool) {
+            if (b) {
+                out.push('1' as u8);
+            } else {
+                out.push('0' as u8);
+            }
+            out.push(9);
+        }
+
+        fn kind_letter(c: &Component): u8 {
+            match (c.kind) {
+                .prefix => { return 'P' as u8; },
+                .root => { return 'R' as u8; },
+                .cur_dir => { return 'C' as u8; },
+                .parent_dir => { return 'D' as u8; },
+                .normal => { return 'N' as u8; },
+            }
+        }
+
+        fn line(out: &mut ArrayList<u8>, p: PathView, other: PathView) {
+            var cursor = p.cursor();
+            var first = true;
+            while (true) {
+                if let c = p.next_component(&mut cursor) {
+                    if (!first) {
+                        out.push('|' as u8);
+                    }
+                    first = false;
+                    out.push(kind_letter(&c));
+                    put(out, p.part(&c).as_bytes());
+                } else {
+                    break;
+                }
+            }
+            out.push(9);
+            opt(out, p.parent());
+            opt(out, p.file_name());
+            opt(out, p.extension());
+            opt(out, p.file_stem());
+            flag(out, p.is_absolute());
+            flag(out, p.has_root());
+            let n = p.normalize();
+            put(out, n.as_bytes());
+            out.push(9);
+            let j = p.join(other);
+            put(out, j.as_bytes());
+            out.push(10);
+        }
+
+        fn main(): i32 {
+            var input = io::stdin();
+            var data = ArrayList<u8>.new();
+            match io::read_to_end(&mut input, &mut data) { ok(n) => {}, err(e) => { return 1; }, }
+            var out = ArrayList<u8>.new();
+            let bytes = collection::as_slice(&data);
+            var i: usize = 0;
+            while (i < bytes.len()) {
+                let style = bytes[i];
+                var a = i + 2;
+                var b = a;
+                while (bytes[b] != 9) { b += 1; }
+                var c = b + 1;
+                var d = c;
+                while (bytes[d] != 10) { d += 1; }
+                var st = Style.posix;
+                if (style == 'w' as u8) {
+                    st = Style.windows;
+                }
+                line(&mut out, PathView.with_style(bytes.slice(a, b), st), PathView.with_style(bytes.slice(c, d), st));
+                i = d + 1;
+            }
+            var o = io::stdout();
+            match io::write_all(&mut o, collection::as_slice(&out)) { ok() => {}, err(e) => { return 2; }, }
+            return 0;
+        }
+        """
+
+    # Rust std::path vectors (library/std/src/path/tests.rs: test_decompositions_unix /
+    # test_decompositions_windows, test_push) ported: (style, path, join arg, components, parent,
+    # file_name, extension, file_stem, is_absolute, has_root, normalize, join). Components are
+    # kind letter + bytes (P prefix, R root, C cur_dir, D parent_dir, N normal); None = null.
+    # normalize / implicit-root bytes are Crux's own rules (r6a-os-interop.md R6a.4a).
+    PATH_VECTORS = [
+        ("p", "", "x", [], None, None, None, None, 0, 0, ".", "x"),
+        ("p", "foo", "bar", ["Nfoo"], "", "foo", None, "foo", 0, 0, "foo", "foo/bar"),
+        ("p", "/", "x", ["R/"], None, None, None, None, 1, 1, "/", "/x"),
+        ("p", "/foo", "x", ["R/", "Nfoo"], "/", "foo", None, "foo", 1, 1, "/foo", "/foo/x"),
+        ("p", "foo/", "bar", ["Nfoo"], "", "foo", None, "foo", 0, 0, "foo", "foo/bar"),
+        ("p", "/foo/", "x", ["R/", "Nfoo"], "/", "foo", None, "foo", 1, 1, "/foo", "/foo/x"),
+        ("p", "foo/bar", "/abs", ["Nfoo", "Nbar"], "foo", "bar", None, "bar", 0, 0, "foo/bar",
+         "/abs"),
+        ("p", "///foo///", "x", ["R/", "Nfoo"], "/", "foo", None, "foo", 1, 1, "/foo",
+         "///foo///x"),
+        ("p", "///foo///bar", "x", ["R/", "Nfoo", "Nbar"], "///foo", "bar", None, "bar", 1, 1,
+         "/foo/bar", "///foo///bar/x"),
+        ("p", "./.", "x", ["C."], "", None, None, None, 0, 0, ".", "././x"),
+        ("p", "/..", "x", ["R/", "D.."], "/", None, None, None, 1, 1, "/", "/../x"),
+        ("p", "../", "x", ["D.."], "", None, None, None, 0, 0, "..", "../x"),
+        ("p", "foo/.", "x", ["Nfoo"], "", "foo", None, "foo", 0, 0, "foo", "foo/./x"),
+        ("p", "foo/..", "x", ["Nfoo", "D.."], "foo", None, None, None, 0, 0, ".", "foo/../x"),
+        ("p", "foo/./bar", "x", ["Nfoo", "Nbar"], "foo", "bar", None, "bar", 0, 0, "foo/bar",
+         "foo/./bar/x"),
+        ("p", "foo/../bar", "x", ["Nfoo", "D..", "Nbar"], "foo/..", "bar", None, "bar", 0, 0,
+         "bar", "foo/../bar/x"),
+        ("p", "./a", "x", ["C.", "Na"], ".", "a", None, "a", 0, 0, "a", "./a/x"),
+        ("p", "../a/..", "x", ["D..", "Na", "D.."], "../a", None, None, None, 0, 0, "..",
+         "../a/../x"),
+        ("p", "a//b", "x", ["Na", "Nb"], "a", "b", None, "b", 0, 0, "a/b", "a//b/x"),
+        ("p", ".foo", "x", ["N.foo"], "", ".foo", None, ".foo", 0, 0, ".foo", ".foo/x"),
+        ("p", "foo.tar.gz", "x", ["Nfoo.tar.gz"], "", "foo.tar.gz", "gz", "foo.tar", 0, 0,
+         "foo.tar.gz", "foo.tar.gz/x"),
+        ("p", "a/foo.", "x", ["Na", "Nfoo."], "a", "foo.", "", "foo", 0, 0, "a/foo.", "a/foo./x"),
+        ("p", "..", "x", ["D.."], "", None, None, None, 0, 0, "..", "../x"),
+        ("p", "a\\b", "x", ["Na\\b"], "", "a\\b", None, "a\\b", 0, 0, "a\\b", "a\\b/x"),
+        ("w", "\\", "x", ["R\\"], None, None, None, None, 0, 1, "\\", "\\x"),
+        ("w", "c:", "foo", ["Pc:"], None, None, None, None, 0, 0, "c:", "c:foo"),
+        ("w", "c:\\", "x", ["Pc:", "R\\"], None, None, None, None, 1, 1, "c:\\", "c:\\x"),
+        ("w", "c:/", "x", ["Pc:", "R/"], None, None, None, None, 1, 1, "c:\\", "c:/x"),
+        ("w", "c:foo", "x", ["Pc:", "Nfoo"], "c:", "foo", None, "foo", 0, 0, "c:foo", "c:foo\\x"),
+        ("w", "c:\\foo", "\\bar", ["Pc:", "R\\", "Nfoo"], "c:\\", "foo", None, "foo", 1, 1,
+         "c:\\foo", "c:\\bar"),
+        ("w", "c:\\foo", "d:bar", ["Pc:", "R\\", "Nfoo"], "c:\\", "foo", None, "foo", 1, 1,
+         "c:\\foo", "d:bar"),
+        ("w", "\\foo", "x", ["R\\", "Nfoo"], "\\", "foo", None, "foo", 0, 1, "\\foo", "\\foo\\x"),
+        ("w", "foo", "c:\\bar", ["Nfoo"], "", "foo", None, "foo", 0, 0, "foo", "c:\\bar"),
+        ("w", "a/b\\c", "x", ["Na", "Nb", "Nc"], "a/b", "c", None, "c", 0, 0, "a\\b\\c",
+         "a/b\\c\\x"),
+        ("w", "C:/a/../b\\", "x", ["PC:", "R/", "Na", "D..", "Nb"], "C:/a/..", "b", None, "b",
+         1, 1, "C:\\b", "C:/a/../b\\x"),
+        ("w", "\\\\server", "x", ["R\\", "Nserver"], "\\", "server", None, "server", 0, 1,
+         "\\server", "\\\\server\\x"),
+        ("w", "\\\\server\\share", "a", ["P\\\\server\\share", "R"], None, None, None, None, 1, 1,
+         "\\\\server\\share", "\\\\server\\share\\a"),
+        ("w", "\\\\server\\share\\foo", "x", ["P\\\\server\\share", "R\\", "Nfoo"],
+         "\\\\server\\share\\", "foo", None, "foo", 1, 1, "\\\\server\\share\\foo",
+         "\\\\server\\share\\foo\\x"),
+        ("w", "//server/share/x/../y", "z", ["P//server/share", "R/", "Nx", "D..", "Ny"],
+         "//server/share/x/..", "y", None, "y", 1, 1, "\\\\server\\share\\y",
+         "//server/share/x/../y\\z"),
+        ("w", "\\\\?\\C:", "x", ["P\\\\?\\C:"], None, None, None, None, 1, 1, "\\\\?\\C:",
+         "\\\\?\\C:\\x"),
+        ("w", "\\\\?\\C:\\foo", "x", ["P\\\\?\\C:", "R\\", "Nfoo"], "\\\\?\\C:\\", "foo", None,
+         "foo", 1, 1, "\\\\?\\C:\\foo", "\\\\?\\C:\\foo\\x"),
+        ("w", "\\\\?\\C:\\foo\\.\\..", "x", ["P\\\\?\\C:", "R\\", "Nfoo", "C.", "D.."],
+         "\\\\?\\C:\\foo\\.", None, None, None, 1, 1, "\\\\?\\C:\\foo\\.\\..",
+         "\\\\?\\C:\\foo\\.\\..\\x"),
+        ("w", "\\\\?\\UNC\\server\\share\\a", "x", ["P\\\\?\\UNC\\server\\share", "R\\", "Na"],
+         "\\\\?\\UNC\\server\\share\\", "a", None, "a", 1, 1, "\\\\?\\UNC\\server\\share\\a",
+         "\\\\?\\UNC\\server\\share\\a\\x"),
+        ("w", "\\\\?\\foo\\bar", "x", ["P\\\\?\\foo", "R\\", "Nbar"], "\\\\?\\foo\\", "bar", None,
+         "bar", 1, 1, "\\\\?\\foo\\bar", "\\\\?\\foo\\bar\\x"),
+        ("w", "\\\\?\\a/b", "x", ["P\\\\?\\a/b"], None, None, None, None, 1, 1, "\\\\?\\a/b",
+         "\\\\?\\a/b\\x"),
+        ("w", "\\\\.\\COM1\\a", "x", ["P\\\\.\\COM1", "R\\", "Na"], "\\\\.\\COM1\\", "a", None,
+         "a", 1, 1, "\\\\.\\COM1\\a", "\\\\.\\COM1\\a\\x"),
+        ("w", "\\\\.\\foo", "x", ["P\\\\.\\foo", "R"], None, None, None, None, 1, 1, "\\\\.\\foo",
+         "\\\\.\\foo\\x"),
+        ("w", "c:.", "x", ["Pc:", "C."], "c:", None, None, None, 0, 0, "c:", "c:.\\x"),
+    ]
+
+    def test_path_vectors(self):
+        # R6a.4a: std::path components / parent / file_name / extension / file_stem /
+        # is_absolute / has_root / normalize / join over PATH_VECTORS (both styles on any host),
+        # O0 + O2.
+        source = self.fixture(textwrap.dedent(self.PATH_PROGRAM))
+        lines = "".join(f"{v[0]}\t{v[1]}\t{v[2]}\n" for v in self.PATH_VECTORS).encode("utf-8")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"path-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], input=lines, capture_output=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run)
+                got = run.stdout.decode("utf-8").split("\n")
+                for v, line in zip(self.PATH_VECTORS, got):
+                    want = ["|".join(v[3])] + ["-" if x is None else x for x in v[4:8]]
+                    want += [str(v[8]), str(v[9]), v[10], v[11]]
+                    self.assertEqual(line.split("\t"), want, f"{v[0]} {v[1]!r}")
+                self.assertEqual(len(got), len(self.PATH_VECTORS) + 1)
+
     CMDLINE_PROGRAM = """\
         module main;
         import std::io;
