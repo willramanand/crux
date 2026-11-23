@@ -68,6 +68,11 @@ from dataclasses import dataclass, field
 # ('e', w, 'v'). ('viewof', w) reads `w.v` (a shared Ref to ('e', w, 'v')). ('store_through',
 # w, refexpr) writes `w.v = refexpr`: a value pointing anywhere else is an 'escape' reject
 # (the caller's view of w's loans would grow).
+#
+# Move-restore (DF.2b, D759): a ('&mut', 'MView') parameter x is `ref struct MView { m: &mut
+# i32; }`; storage ('e', x, 'ms'), the caller-owned i32 ('e', x, 'm'). ('mviewof', x) is the
+# reborrow `&mut *x.m`. ('move_restore', x) is `x.m = move x.m;`: the moved view takes over
+# ('e', x, 'm'), so it writes there (kills every reborrow through x.m) and writes the field.
 
 
 @dataclass
@@ -325,6 +330,11 @@ class Checker:
         if k == "viewof":
             self.access(st, ("deref", e[1]), False)
             return Ref(frozenset({("e", e[1], "v")}), frozenset(), False, "i32")
+        if k == "mviewof":
+            self.access(st, ("deref", e[1]), False)
+            locs = frozenset({("e", e[1], "m")})
+            st.kill(locs, True)
+            return Ref(locs, frozenset({st.fresh_loan(locs, True)}), True, "i32")
         if k in ("first", "g"):
             a = self.arg(st, e[1])
             b = self.arg(st, e[2])
@@ -411,6 +421,10 @@ class Checker:
             self.access(st, ("deref", s[1]), True)
             if not r.locs <= {("e", s[1], "v")}:
                 raise Reject("escape", f"{s[1]}.v stores a loan its referent does not hold")
+            out.append(("n", st))
+        elif k == "move_restore":
+            self.access(st, ("deref", s[1]), True)
+            st.kill(frozenset({("e", s[1], "m")}), True)
             out.append(("n", st))
         elif k == "bump":
             r = self.arg(st, s[1])
@@ -570,6 +584,8 @@ class Checker:
                 locs = {("e", name, "a"), ("e", name, "b")}
             elif pointee == "View":
                 locs = {("e", name, "vs")}
+            elif pointee == "MView":
+                locs = {("e", name, "ms")}
             else:
                 locs = {("e", name, None)}
             st.vars[name] = (t, "ok", Ref(frozenset(locs), frozenset(), t[0] == "&mut", pointee))

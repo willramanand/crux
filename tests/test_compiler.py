@@ -7341,6 +7341,107 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(head + body + "\nfn main() {}\n", "E0204", env=recheck)
 
+    def test_ref_struct_move_restore_runs(self):
+        # DF.2b (D759): an exclusive view field moves out through `&mut self` and the same
+        # statement stores it back (P1 `next` on `SliceMut`). Old code: E0902 at each `move`.
+        source = (
+            "module main;\n"
+            "ref struct It { rest: SliceMut<u32>; }\n"
+            "fn It.next(self: &mut It): u32? {\n"
+            "    if (self.rest.len() == 0) { return null; }\n"
+            "    let first = self.rest[0];\n"
+            "    self.rest[0] = first + 1;\n"
+            "    let n = self.rest.len();\n"
+            "    self.rest = (move self.rest).slice(1, n);\n"
+            "    return first;\n"
+            "}\n"
+            "ref struct Outer { tag: u32; inner: It; }\n"
+            "fn Outer.skip(self: &mut Outer) {\n"
+            "    while (self.inner.rest.len() > 2) {\n"
+            "        let n = self.inner.rest.len();\n"
+            "        self.inner.rest = (move self.inner.rest).slice(1, n);\n"
+            "    }\n"
+            "}\n"
+            "ref struct Items<T> { rest: SliceMut<T>; }\n"
+            "fn Items.skip(self: &mut Items<T>): bool {\n"
+            "    let n = self.rest.len();\n"
+            "    if (n == 0) { return false; }\n"
+            "    self.rest = (move self.rest).slice(1, n);\n"
+            "    return true;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var a: u32[4] = [1, 2, 3, 4];\n"
+            "    var sum: u32 = 0;\n"
+            "    {\n"
+            "        var it = It { rest: &mut a };\n"
+            "        while (true) { if let v = it.next() { sum += v; } else { break; } }\n"
+            "        var o = Outer { tag: 1, inner: It { rest: &mut a } };\n"
+            "        o.skip();\n"
+            "        sum += o.inner.rest[0] + o.tag;\n"
+            "        var g = Items<u32> { rest: &mut a };\n"
+            "        while (g.skip()) { sum += 1; }\n"
+            "    }\n"
+            "    a[0] = 5;\n"
+            "    return (sum + a[0] + a[3]) as i32;\n"
+            "}\n")
+        # 1+2+3+4 = 10; a = [2,3,4,5]; skip leaves [4,5]: +4 +1; Items +4; 19 + 5 + 5 = 29.
+        env = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1",
+                   CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source.replace("a[0] + a[3])", "a[0] + a[3] + 13)"), 42, mode=mode)
+        self.accept(source, env=env)
+
+    def test_ref_struct_move_restore_rejects(self):
+        # DF.2b (D759): only `place = .. (move place) ..` through `&mut`, the root named nowhere
+        # else in the value, no cleanup; a reborrow through the field live across the move
+        # conflicts. Old code: E0902 at the move for all but the destructor / foreign cases.
+        head = ("module main;\nref struct It { rest: SliceMut<u32>; n: usize; }\n"
+                "ref struct Two { a: SliceMut<u32>; b: SliceMut<u32>; }\n"
+                "struct Item { v: i32; }\n"
+                "ref struct Holder { b: own Item; s: SliceMut<u32>; }\n"
+                "fn pick(a: SliceMut<u32>, b: SliceMut<u32>): SliceMut<u32> from a, b "
+                "{ return a; }\n"
+                "ref struct Box<T> { v: T; s: SliceMut<u32>; }\n"
+                "fn id<T>(x: T): T { return move x; }\n")
+        cases = {
+            # An instance `Box<own Item>` needs cleanup; the generic body must not accept it
+            # (old code: check passed, `build` died with E9000 on the instance).
+            "generic T field": ("fn Box.f(self: &mut Box<T>) { self.v = id(move self.v); }",
+                                "E0206"),
+            # D759 over-strict, pinned: the read of `self.n` runs before the move, sound but
+            # E0201 today (hardening-debt, HX1 relaxes the rule on purpose).
+            "read before move": ("fn It.f(self: &mut It) { "
+                                 "self.rest = pick(self.rest.slice(0, self.n), move self.rest); }",
+                                 "E0201"),
+            "no restore": ("fn It.f(self: &mut It) { let v = move self.rest; }", "E0902"),
+            "other place": ("fn Two.f(self: &mut Two) { let n = self.b.len(); "
+                            "self.a = (move self.b).slice(0, n); }", "E0902"),
+            "moved place read": ("fn It.f(self: &mut It) { "
+                                 "self.rest = (move self.rest).slice(1, self.rest.len()); }",
+                                 "E0201"),
+            "root read": ("fn It.f(self: &mut It) { "
+                          "self.rest = (move self.rest).slice(1, self.n); }", "E0201"),
+            "moved twice": ("fn It.f(self: &mut It) { "
+                            "self.rest = pick(move self.rest, move self.rest); }", "E0201"),
+            "match in value": ("fn It.f(self: &mut It, c: u32) { let n = self.rest.len(); "
+                               "self.rest = (move self.rest).slice(match c { 0 => 0, _ => 1, }, n); }",
+                               "E0201"),
+            "needs cleanup": ("fn Holder.f(self: &mut Holder) { self.b = move self.b; }", "E0206"),
+            "shared ref": ("fn It.f(self: &It) { let v = move self.rest; }", "E0206"),
+            "reborrow live": ("fn It.f(self: &mut It) { let s = self.rest.slice(0, 1); "
+                              "let n = s.len(); self.rest = (move self.rest).slice(1, n); "
+                              "s[0] = 1; }", "E0202"),
+            "foreign loan": ("fn It.f(self: &mut It, o: SliceMut<u32>) { "
+                             "self.rest = pick(move self.rest, o); }", "E0204"),
+        }
+        env = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1",
+                   CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                self.reject(head + body + "\nfn main() {}\n", code,
+                            "unsupported" if code == "E0902" else "error", env=env)
+
     MULTI_FROM_HEAD = (
         "module main;\n"
         "struct Item { n: i32; }\n"

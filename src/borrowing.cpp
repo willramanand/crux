@@ -2173,6 +2173,12 @@ class BorrowChecker {
     std::unordered_set<int> literal_views;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
     bool consume_next = false;
+    // DF.2b (D759): while the value of `place = value` with `place` reached through a reference
+    // is evaluated, the place and value; `restore_moved` once its one `move place` ran.
+    const Expr* restore_place = nullptr;
+    const Expr* restore_value = nullptr;
+    const std::vector<Access>* restore_targets = nullptr;
+    bool restore_moved = false;
 
     // Every result position of `type` below `prefix`; `one_level` stops after one level and
     // summarizes each child (expanding a summary where a projection needs it).
@@ -4289,16 +4295,33 @@ class BorrowChecker {
     }
     // D110: `move x.f..` out of a local aggregate. Every aggregate on the path must be a struct
     // without a custom destructor (spec l.340). Through a reference or an owned allocation the
-    // move stays unsupported (E0902; b7 adds the restore-before-exit rule through `&mut self`).
-    void move_field(const Expr& e, State& state) {
+    // move stays unsupported (E0902), except the DF.2b move-restore (D759): through `&mut`
+    // references only, as the one `move` of the place stored by the same statement.
+    void move_field(const Expr& e, const Value& moved_value, State& state) {
         SiteScope site_scope(Site::version);
         Projection path;
         const Expr* at = e.args[0].get();
-        for (; at->kind == Expr::Member; at = at->args[0].get()) {
+        bool through = false;
+        for (; at->kind == Expr::Member || at->kind == Expr::Dereference; at = at->args[0].get()) {
             const auto& base = at->args[0]->type;
-            auto found = base.reference() || base.form == Type::Owner
-                             ? program.structures->end()
-                             : program.structures->find(base.name);
+            if (at->kind == Expr::Dereference || base.reference()) {
+                if (!base.reference()) {
+                    break;
+                }
+                if (base.form != Type::MutableReference) {
+                    source.fail("E0206",
+                                "cannot move a field out through a shared reference (only a "
+                                "`&mut` place restored by the same statement may move)",
+                                e.span);
+                }
+                through = true;
+                if (at->kind == Expr::Dereference) {
+                    continue;
+                }
+            }
+            const Type& owner = base.reference() ? *base.element : base;
+            auto found = owner.form == Type::Owner ? program.structures->end()
+                                                   : program.structures->find(owner.name);
             if (found == program.structures->end()) {
                 source.fail("E0902",
                             "partial moves through references or owned allocations are not "
@@ -4315,6 +4338,10 @@ class BorrowChecker {
         }
         if (at->kind != Expr::Name || !at->link_name.empty()) {
             source.fail("E0902", "partial moves of noncopyable places are not implemented", e.span);
+        }
+        if (through) {
+            move_restore(e, *at, moved_value, state);
+            return;
         }
         std::reverse(path.begin(), path.end());
         for (const auto& place : places(*e.args[0], state)) {
@@ -4336,6 +4363,101 @@ class BorrowChecker {
         } else {
             moved.insert(slot, {std::move(path), true, e.span});
         }
+    }
+    // DF.2b (D759): `place = .. (move place) ..` with `place` reached through `&mut`. Sound
+    // because nothing can observe the moved place before the store restores it: the root
+    // occurs in the value only inside this one `move` (no other read, borrow or call sees it),
+    // an older loan into the place conflicts with the move's write access, no `match` / `try`
+    // leaves the statement early, and a panic aborts without unwinding (spec §7). The field
+    // carries no destructor, so the store drops nothing and no cleanup sees the hole.
+    void move_restore(const Expr& e, const Expr& root, const Value& moved, State& state) {
+        if (restore_place == nullptr || restore_moved || !same_place(*e.args[0], *restore_place)) {
+            source.fail("E0902",
+                        "a field moves out through a reference only when the same statement "
+                        "stores it back (`self.f = (move self.f).slice(1, n)`)",
+                        e.span);
+        }
+        if (may_need_cleanup(e.type)) {
+            source.fail("E0206",
+                        "cannot move a field that needs cleanup out through a reference (take "
+                        "it with `memory::replace`)",
+                        e.span);
+        }
+        size_t uses = 0;
+        if (!restorable_value(*restore_value, root.symbol, uses) || uses != 1) {
+            source.fail("E0201",
+                        "the moved place is unreadable until the store restores it: the value "
+                        "may name its root only inside the `move`, without `match` or `try` "
+                        "(read what you need before the statement)",
+                        e.span);
+        }
+        // The store's places (evaluated before the value; the root may be dead by now): every
+        // loan into the place still live at the move conflicts, also one last used before the
+        // store (`let s = &self.f; self.f = (move self.f).g(s.len())`).
+        for (const auto& place : *restore_targets) {
+            access(place, true, state, e.span);
+        }
+        // The moved value takes over what the field's references reach: a live reborrow
+        // through them (`let s = self.f.slice(0, 1)`, rooted at the carried loan, not below
+        // the field) conflicts like a use of `*self.f` (the Dereference place rule).
+        const LoanSet moved_refs = moved.references.def();
+        for (const auto& reference : moved_refs) {
+            const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+            Access place{loan.path, reference.permits, loan.mut, moved_refs.size() == 1};
+            add_parent(place, reference.loan);
+            access(place, loan.mut, state, e.span);
+        }
+        restore_moved = true;
+    }
+    // A generic body is checked once for every instance: a type parameter (not `Copy`) or a
+    // generic struct / enum over one may need cleanup in some instance (`Box<own Item>`), while
+    // `needs_cleanup` is false for it here. References never need cleanup.
+    static bool may_need_cleanup(const Type& t) {
+        if (t.needs_cleanup()) {
+            return true;
+        }
+        switch (t.form) {
+        case Type::Parameter:
+            return !(t.traits && t.traits->copyable);
+        case Type::Named:
+            return t.traits && t.traits->parametric;
+        case Type::Optional:
+        case Type::Array:
+            return t.element && may_need_cleanup(*t.element);
+        case Type::Result:
+            return (t.element && may_need_cleanup(*t.element)) ||
+                   (t.error && may_need_cleanup(*t.error));
+        default:
+            return false;
+        }
+    }
+    static bool same_place(const Expr& a, const Expr& b) {
+        if (a.kind != b.kind) {
+            return false;
+        }
+        switch (a.kind) {
+        case Expr::Name:
+            return a.symbol >= 0 && a.symbol == b.symbol && a.link_name.empty() &&
+                   b.link_name.empty();
+        case Expr::Member:
+            return a.field_indices == b.field_indices && same_place(*a.args[0], *b.args[0]);
+        case Expr::Dereference:
+            return same_place(*a.args[0], *b.args[0]);
+        default:
+            return false;
+        }
+    }
+    // Counts the uses of `symbol` in `e`; false when `e` may leave the statement early.
+    static bool restorable_value(const Expr& e, int symbol, size_t& uses) {
+        if (e.kind == Expr::Match || e.kind == Expr::Try || !e.arms.empty()) {
+            return false;
+        }
+        if (e.kind == Expr::Name && e.symbol == symbol) {
+            ++uses;
+        }
+        return std::all_of(e.args.begin(), e.args.end(), [&](const auto& arg) {
+            return !arg || restorable_value(*arg, symbol, uses);
+        });
     }
     Value expression(const Expr& e, State& state, bool inspect = false) {
         if (!state.reachable()) {
@@ -4573,7 +4695,7 @@ class BorrowChecker {
             }
             if (!e.type.copyable()) {
                 if (e.args[0]->kind == Expr::Member) {
-                    move_field(e, state);
+                    move_field(e, value, state);
                     return value;
                 }
                 if (e.args[0]->kind == Expr::Index) {
@@ -5150,6 +5272,20 @@ class BorrowChecker {
             // c7 slice 4 (D736): `a[i] = v` through `a.index_mut(i)` evaluates `v` first, so the
             // `&mut a` loan of the place starts after the operands (`b[0] = b[1]`).
             const Expr& right = st.op == "=" ? *st.expr : *st.expr->args[1];
+            // DF.2b (D759): the value may move the place out once (see move_restore).
+            struct RestoreScope {
+                BorrowChecker& owner;
+                const Expr *place, *value;
+                const std::vector<Access>* targets;
+                bool moved;
+                ~RestoreScope() {
+                    owner.restore_place = place;
+                    owner.restore_value = value;
+                    owner.restore_targets = targets;
+                    owner.restore_moved = moved;
+                }
+            } restore_scope{*this, restore_place, restore_value, restore_targets, restore_moved};
+            restore_place = nullptr;
             std::optional<Value> early;
             if (st.value_first) {
                 early = expression(right, state);
@@ -5179,6 +5315,11 @@ class BorrowChecker {
                 for (const auto& place : targets) {
                     access(place, false, state, st.span);
                 }
+            } else if (!st.value_first) {
+                restore_place = st.place.get();
+                restore_value = &right;
+                restore_targets = &targets;
+                restore_moved = false;
             }
             auto value = early ? std::move(*early) : expression(right, state);
             if (!state.reachable()) {

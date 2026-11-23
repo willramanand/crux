@@ -15,6 +15,7 @@ PRELUDE = (
     "module borrow_model;\n"
     "struct Item { a: i32; b: i32; }\n"
     "ref struct View { v: &i32; }\n"
+    "ref struct MView { m: &mut i32; }\n"
     "fn read(p: &i32): i32 { return *p; }\n"
     "fn bump(p: &mut i32) { *p += 1; }\n"
     "fn first(p: &i32, q: &i32): &i32 from p { return p; }\n"
@@ -68,6 +69,8 @@ def render_expr(e):
         return e[1]
     if k == "viewof":
         return f"{e[1]}.v"
+    if k == "mviewof":
+        return f"&mut *{e[1]}.m"
     if k == "mover":
         return f"move {e[1]}"
     if k == "first":
@@ -104,6 +107,8 @@ def render_block(body, indent):
             out.append(f"{pad}bump({render_expr(s[1])});")
         elif k == "store_through":
             out.append(f"{pad}{s[1]}.v = {render_expr(s[2])};")
+        elif k == "move_restore":
+            out.append(f"{pad}{s[1]}.m = move {s[1]}.m;")
         elif k == "take":
             out.append(f"{pad}take(move {s[1]});")
         elif k == "block":
@@ -345,6 +350,7 @@ class Gen:
         if name == "f":
             add_closures(random.Random(seed_closure(self.seed)), body)
             params = add_views(random.Random(seed_view(self.seed)), body, list(params))
+            params = add_mviews(random.Random(f"mview:{self.seed}"), body, params)
         if ret is not None:
             e = self.ref_expr(scope, ret)
             while e is None or e[0] == "first":
@@ -438,6 +444,21 @@ def add_views(rng, body, params):
         elif ints:
             body.insert(i, ("store_through", "w", ("borrow", False, ("var", rng.choice(ints)))))
     return [*params, ("w", ("&mut", "View"))]
+
+
+def add_mviews(rng, body, params):
+    """DF.2b (D759): give f an `x: &mut MView` parameter, one or two top-level
+    `x.m = move x.m;` and maybe a reborrow `&mut *x.m` used before or after one of them (after:
+    a reject). Own stream, so a seed it skips keeps its program."""
+    if rng.random() >= 0.2:
+        return params
+    for _ in range(rng.randrange(1, 3)):
+        body.insert(rng.randrange(len(body) + 1), ("move_restore", "x"))
+    if rng.random() < 0.6:
+        i = rng.randrange(len(body) + 1)
+        body.insert(i, ("decl", "m1", I32M, ("mviewof", "x")))
+        body.insert(rng.randrange(i + 1, len(body) + 1), ("bump", ("copy", "m1")))
+    return [*params, ("x", ("&mut", "MView"))]
 
 
 def generate(seed):

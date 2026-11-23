@@ -164,6 +164,25 @@ ST = {
                    ("store_through", "w", ("copy", "r1")))), False),
 }
 
+MVIEW = ("&mut", "MView")
+
+
+def fm(*body):
+    """`f` with an `x: &mut MView` parameter (DF.2b move-restore)."""
+    return Func("f", [("x", MVIEW)], None, list(body))
+
+
+MR = {
+    # DF.2b (D759): `x.m = move x.m;` through `&mut MView`; a reborrow of `*x.m` live across it
+    # is killed (the moved view takes over its referent): the model's 'invalid-ref'.
+    "M1": (prog(fm(("move_restore", "x"))), True),
+    "M2": (prog(fm(ref("r1", I32M, ("mviewof", "x")), ("bump", ("copy", "r1")),
+                   ("move_restore", "x"))), True),
+    "M3": (prog(fm(ref("r1", I32M, ("mviewof", "x")), ("move_restore", "x"),
+                   ("bump", ("copy", "r1")))), False),
+    "M4": (prog(fm(("while", [("move_restore", "x"), ("bump", ("mviewof", "x"))]))), True),
+}
+
 RAW = {
     # K7 rust#25860: implied bounds + fn-pointer variance. Needs generics / fn types (none today).
     "K7": ("module k7;\nfn pick<T>(a: T): T { return a; }\nfn main() { }\n",
@@ -309,6 +328,8 @@ RECORDED = {
     "L7": "accept", "L8": "accept", "L9": "E0202",
     # DF.2 (D128): same-loan store through `&mut View`; all agree with the model.
     "S1": "accept", "S2": "E0204", "S3": "accept", "S4": "E0204", "S5": "E0204",
+    # DF.2b (D759): move-restore through `&mut MView`; all agree with the model.
+    "M1": "accept", "M2": "accept", "M3": "E0202", "M4": "accept",
 }
 
 
@@ -377,6 +398,7 @@ def model_cases():
     cases += [(k, p, ok) for k, (p, ok) in U.items()]
     cases += [(k, p, ok) for k, (p, ok) in L.items()]
     cases += [(k, p, ok) for k, (p, ok) in ST.items()]
+    cases += [(k, p, ok) for k, (p, ok) in MR.items()]
     cases += [(k, prog(f(PAIR, *body)), ok) for k, (body, _, ok) in PM.items()]
     cases += [(k, prog(f(RES, *body)), ok) for k, (body, _, ok) in RESULTS.items()]
     return cases
@@ -387,6 +409,7 @@ def compiler_seeds():
     out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in U.items()]
     out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in L.items()]
     out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in ST.items()]
+    out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in MR.items()]
     out += [(k, text, target) for k, (text, target) in RAW.items()]
     out += [(k, pm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in PM.items()]
     out += [(k, rm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in RESULTS.items()]
