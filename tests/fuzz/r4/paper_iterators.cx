@@ -1,0 +1,104 @@
+module r4_paper::iterators;
+
+// P1 (generics-borrowing.md "Paper code"): an iterator over a Slice, a generic `count` with a
+// closure filter, two items from one iterator, a sum loop.
+// Deviations from the paper (each one a docs/friction-log.md "R4d d5" entry):
+// - items are copies (`Item = T`, `T: Copy`), not `&T`: `<ref T>` / `ref type` are not built and
+//   a `Slice<T>` of an unbounded `T` is E0901;
+// - the cursor keeps an index instead of re-slicing `self.rest` (E0902 store through `&mut`);
+// - `count`'s `F: Fn(&I.Item): bool` was E0003 before this step's parser fix.
+
+import std::fmt::Buffer;
+import std::fmt::FormatOverflow;
+import std::io;
+
+interface Iterator {
+    type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+ref struct Items<T: Copy> impl Iterator {
+    rest: Slice<T>;
+    pos: usize;
+}
+
+type Items.Item = T;
+
+fn Items.over(items: Slice<T>): Items<T> {
+    return { rest: items, pos: 0 };
+}
+
+fn Items.next(self: &mut Items<T>): T? {
+    if (self.pos == self.rest.len()) {
+        return null;
+    }
+    let first = self.rest[self.pos];
+    self.pos += 1;
+    return first;
+}
+
+fn count<I: Iterator, F: Fn(&I.Item): bool>(var it: I, keep: F): usize {
+    var n: usize = 0;
+    while (true) {
+        if let item = it.next() {
+            if (keep(&item)) {
+                n += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    return n;
+}
+
+fn pair(parts: Slice<u32>): u32 {
+    var it = Items<u32>.over(parts);
+    let a = it.next();
+    let b = it.next();
+    if let x = a {
+        if let y = b {
+            return x + y;
+        }
+    }
+    return 0;
+}
+
+fn sum(parts: Slice<u32>): u32 {
+    var it = Items<u32>.over(parts);
+    var total: u32 = 0;
+    while (true) {
+        if let x = it.next() {
+            total += x;
+        } else {
+            break;
+        }
+    }
+    return total;
+}
+
+fn report(out: &mut Buffer, parts: Slice<u32>) fails FormatOverflow {
+    let limit: u32 = 10;
+    let big = count(Items<u32>.over(parts), fn(x: &u32): bool => *x > limit);
+    let empty: u32[0] = [];
+    let none = count(Items<u32>.over(&empty), fn(x: &u32): bool => true);
+    try out.try_write($"pair={pair(parts)} sum={sum(parts)} big={big} none={none}\n");
+    return ok();
+}
+
+fn main(): i32 {
+    let parts: u32[5] = [4, 17, 9, 30, 11];
+    var storage: u8[128] = [0; 128];
+    var out = Buffer.over(&mut storage);
+    let r = match report(&mut out, &parts) {
+        ok() => 0,
+        err(e) => 1,
+    };
+    if (r != 0) {
+        return r;
+    }
+    var stdout = io::stdout();
+    return match io::write_all(&mut stdout, out.as_bytes()) {
+        ok() => 0,
+        err(e) => 2,
+    };
+}

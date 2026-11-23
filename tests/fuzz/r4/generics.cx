@@ -1,0 +1,77 @@
+module main;
+// R4d d6 fuzz seed (generics, spec 11): generic structs / enums / fns, interfaces with
+// associated types, bounds, operator impls, `&I` fat references, multi-source `from`.
+import std::ops;
+
+interface Shape {
+    type Unit;
+    fn area(self: &Self): i64;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+enum Maybe<T> {
+    some { v: T },
+    none,
+}
+
+struct Sq impl Shape {
+    s: i64;
+}
+
+type Sq.Unit = i64;
+
+fn Sq.area(self: &Sq): i64 {
+    return self.s * self.s;
+}
+
+struct V impl ops::Add {
+    x: i32;
+}
+
+type V.Output = V;
+
+fn V.add(self: V, other: V): V {
+    return V { x: self.x + other.x };
+}
+
+fn largest<T: ops::Order + ops::Eq + Copy>(a: T, b: T): T {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+fn total<S: Shape>(s: &S): i64 {
+    return s.area();
+}
+
+fn erased(s: &Shape): i64 {
+    return s.area();
+}
+
+fn pick(a: &i32, b: &i32, first: bool): &i32 from a, b {
+    if (first) {
+        return a;
+    }
+    return b;
+}
+
+fn main(): i32 {
+    let p = Pair<i32, bool> { a: 3, b: true };
+    let m: Maybe<i32> = Maybe.some { v: p.a };
+    let sq = Sq { s: 2 };
+    let v = V { x: 1 } + V { x: 2 };
+    var n = largest(4, 9) + v.x;
+    n += (total(&sq) + erased(&sq)) as i32;
+    match m {
+        .some { v } => { n += v; }
+        .none => { }
+    }
+    let x = 1;
+    let y = 2;
+    return n + *pick(&x, &y, false);
+}

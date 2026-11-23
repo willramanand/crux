@@ -5789,6 +5789,39 @@ fn main():i32{
                     "    return apply(fn(x: i32): i32 => x + k, 2);\n"
                     "}\n", 42)
 
+    def test_r4_syntax_nesting_bounded(self):
+        # R4d d6 phase-end security review (untrusted source): every R4 nesting form stops at
+        # the stack-derived nesting limit (E0002) instead of overflowing the parser stack, and a
+        # depth under the limit still goes through check, borrow and lowering.
+        n = 20_000
+        cells = "Cell<" * n + "i32" + ">" * n
+        fn_types, fn_bounds, calls = "i32", "i32", "0"
+        blocks, moves = "", ""
+        for _ in range(n):
+            fn_types = "fn(" + fn_types + "): i32"
+            fn_bounds = "Fn(" + fn_bounds + "): i32"
+            calls = "id<i32>(" + calls + ")"
+        for _ in range(n):
+            blocks = "let f = fn(): void { " + blocks + " };"
+            moves = "let f = fn [move x](): void { " + moves + " };"
+        cases = {
+            "generic args": "struct Cell<T> { v: T; }\nfn f(x: " + cells + "): void { }\n",
+            "fn types": "fn g(x: " + fn_types + "): void { }\n",
+            "Fn bounds": "fn g<F: " + fn_bounds + ">(f: &F): void { }\n",
+            "generic calls": "fn id<T>(x: T): T { return move x; }\n"
+                             "fn h(): void { let v = " + calls + "; }\n",
+            "closures": "fn h(): void { " + blocks + " }\n",
+            "move closures": "fn h(): void { let x = 1; " + moves + " }\n",
+        }
+        for name, body in cases.items():
+            with self.subTest(form=name):
+                data = self.reject("module nest;\n" + body + "fn main() {}\n", "E0002")
+                self.assertIn("stack-derived limit", data["diagnostics"][0]["message"], data)
+        deep = ""
+        for i in range(300):
+            deep = f"let f{i} = fn [move x](): void {{ {deep} }}; f{i}();"
+        self.native("module nest;\nfn main(): i32 { let x = 1; " + deep + " return 42; }\n", 42)
+
     def test_closure_literal_rules(self):
         # R4d d2 slice 2: type params and an immediate call are E0003; R4d d4: a capture list
         # entry without `move` is E0003.

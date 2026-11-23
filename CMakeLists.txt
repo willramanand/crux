@@ -374,7 +374,8 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     elseif(BUILD_TESTING)
       add_test(NAME fuzz-replay-${stage} COMMAND crux-fuzz-${stage} "${CMAKE_CURRENT_SOURCE_DIR}/examples"
                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/regressions"
-               "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/text")
+               "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/text"
+               "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/r4")
       set_tests_properties(fuzz-replay-${stage} PROPERTIES LABELS fast)
     endif()
     math(EXPR CRUX_FUZZ_STAGE_INDEX "${CRUX_FUZZ_STAGE_INDEX} + 1")

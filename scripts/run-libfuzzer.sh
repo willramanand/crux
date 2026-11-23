@@ -5,7 +5,8 @@
 # Usage: run-libfuzzer.sh RUNS [HARNESS [SEED_DIR...]]
 #   HARNESS manifest (default; P1c: 28200000 runs) seeds tests/fuzz/manifest.
 #   HARNESS lexer | parser | checker | borrow | formatter | borrowdiff (frontend stages, tests/fuzz/fuzz_frontend.cpp; R4a.8: borrow,
-#   D151) seeds every *.cx under examples/ and tests/fuzz/regressions, plus every *.cx under each SEED_DIR.
+#   D151) seeds every *.cx under examples/, tests/fuzz/regressions and tests/fuzz/r4 (R4d d6: generics +
+#   closures), plus every *.cx under each SEED_DIR.
 # D196: RUNS is the total, split over CRUX_FUZZ_WORKERS libFuzzer jobs (default: one per core, `nproc`); each job runs
 # ceil(RUNS / WORKERS) inputs (-jobs=W -workers=W, all on the one shared corpus dir), so the total is >= RUNS.
 # Exit 0 = every job ran its count, no finding; else libFuzzer's rc and the crash artifacts + per-job logs stay in the
@@ -62,7 +63,7 @@ else
   while IFS= read -r -d '' file; do
     seed=$((seed + 1))
     cp "$file" "$work/corpus/seed-$seed.cx"
-  done < <(find "$repo_dir/examples" "$repo_dir/tests/fuzz/regressions" "${extra_seeds[@]}" -name '*.cx' -type f \
+  done < <(find "$repo_dir/examples" "$repo_dir/tests/fuzz/regressions" "$repo_dir/tests/fuzz/r4" "${extra_seeds[@]}" -name '*.cx' -type f \
              -size -"$((frontend_max_len + 1))"c -print0)
   printf '%s\n' "run-libfuzzer: $seed seeds"
   limits=("-max_len=$frontend_max_len")

@@ -1,0 +1,56 @@
+module main;
+// R4d d6 fuzz seed (closures, spec 11 Closures): every closure form R4 ships, so the
+// mutators start from valid stage 1-4 syntax.
+struct Op {
+    f: fn(i32): i32;
+}
+
+struct Counter {
+    n: i32;
+}
+
+fn apply(f: fn(i32): i32, x: i32): i32 {
+    return f(x);
+}
+
+fn twice<F: FnMut(i32)>(var f: F) {
+    f(1);
+    f(2);
+}
+
+fn once<F: FnOnce(): i32>(f: F): i32 {
+    return f();
+}
+
+fn run(f: &Fn(i32): i32, x: i32): i32 {
+    return f(x) + f(1);
+}
+
+fn bump(f: &mut FnMut(i32)) {
+    f(1);
+}
+
+fn make(k: i32): own Fn(i32): i32 {
+    return new fn [move k](x: i32): i32 => x + k;
+}
+
+fn main(): i32 {
+    let op = Op { f: fn(x: i32): i32 => x - 3 };
+    let t: (fn(i32): i32)[2] = [fn(x: i32): i32 => x + 1, fn(x: i32): i32 { return -x; }];
+    var total = apply(op.f, 10) + t[0](1) + t[1](2);
+    let k = 5;
+    let add = fn(x: i32): i32 => x + k;
+    total += run(&add, 1);
+    var c = Counter { n: 0 };
+    twice(fn(v: i32) { c.n += v; });
+    var acc = 0;
+    var push = fn(v: i32) { acc += v; };
+    bump(&mut push);
+    let owned = make(2);
+    total += owned(1);
+    let b = Counter { n: 7 };
+    total += once(fn [move b](): i32 => b.n);
+    let nest = fn(x: i32): i32 => apply(fn(y: i32): i32 => y + 1, x);
+    total += nest(1);
+    return total;
+}

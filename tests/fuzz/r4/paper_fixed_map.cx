@@ -1,0 +1,134 @@
+module r4_paper::fixed_map;
+
+// P2 (generics-borrowing.md "Paper code"): a fixed-capacity open-addressing map with a
+// `K: Hash + Eq` bound and a const capacity, used as a word counter.
+
+import std::fmt::Buffer;
+import std::fmt::FormatOverflow;
+import std::io;
+import std::ops::Eq;
+
+interface Hash {
+    fn hash(self: &Self): u64;
+}
+
+struct Key impl Hash, Eq {
+    id: u32;
+}
+
+fn Key.hash(self: &Key): u64 {
+    return (self.id as u64) * 2654435761;
+}
+
+fn Key.eq(self: &Key, other: &Key): bool {
+    return self.id == other.id;
+}
+
+enum MapError {
+    full,
+}
+
+// The paper has const N: usize (c6 not built, E0901): one module-level capacity instead.
+const N: usize = 8;
+
+// K, V: Copy only so [null; N] builds (a repeat literal needs a copyable element, Q6).
+struct Map<K: Hash + Eq + Copy, V: Copy> {
+    keys: (K?)[N];
+    values: (V?)[N];
+    used: usize;
+}
+
+fn Map.empty(): Map<K, V> {
+    return { keys: [null; N], values: [null; N], used: 0 };
+}
+
+fn Map.slot(self: &Map<K, V>, key: &K): usize {
+    var i = (key.hash() % (N as u64)) as usize;
+    var probes: usize = 0;
+    while (probes < N) {
+        if let k = &self.keys[i] {
+            if (*k == *key) {
+                return i;
+            }
+        } else {
+            return i;
+        }
+        i = (i + 1) % N;
+        probes += 1;
+    }
+    return N;
+}
+
+fn Map.get_mut(self: &mut Map<K, V>, key: &K): &mut V? {
+    let i = self.slot(key);
+    if (i == N) {
+        return null;
+    }
+    if let v = &mut self.values[i] {
+        return move v; // a local &mut binding needs move (friction log GE.0)
+    }
+    return null;
+}
+
+fn Map.insert(self: &mut Map<K, V>, key: K, value: V) fails MapError {
+    let i = self.slot(&key);
+    if (i == N) {
+        return err(.full);
+    }
+    if (self.keys[i] == null) {
+        self.used += 1;
+    }
+    self.keys[i] = move key;
+    self.values[i] = move value;
+    return ok();
+}
+
+fn bump(m: &mut Map<Key, u32>, k: u32) fails MapError {
+    let key = Key { id: k }; // &Key { .. } is E0106
+    if let v = m.get_mut(&key) {
+        *v += 1;
+        return ok();
+    }
+    return m.insert(key, 1);
+}
+
+fn run(out: &mut Buffer) fails FormatOverflow {
+    var m = Map<Key, u32>.empty();
+    let words: u32[12] = [3, 7, 3, 11, 7, 3, 19, 27, 35, 43, 51, 59];
+    var failed: u32 = 0;
+    for (var i: usize = 0; i < words.len(); i += 1) {
+        failed += match bump(&mut m, words[i]) {
+            ok() => 0,
+            err(e) => 1,
+        };
+    }
+    try out.try_write($"used={m.used} failed={failed}");
+    let probe: u32[4] = [3, 7, 11, 99];
+    for (var i: usize = 0; i < probe.len(); i += 1) {
+        let key = Key { id: probe[i] };
+        if let v = m.get_mut(&key) {
+            try out.try_write($" {probe[i]}:{*v}");
+        } else {
+            try out.try_write($" {probe[i]}:-");
+        }
+    }
+    try out.try_write("\n");
+    return ok();
+}
+
+fn main(): i32 {
+    var storage: u8[128] = [0; 128];
+    var out = Buffer.over(&mut storage);
+    let r = match run(&mut out) {
+        ok() => 0,
+        err(e) => 1,
+    };
+    if (r != 0) {
+        return r;
+    }
+    var stdout = io::stdout();
+    return match io::write_all(&mut stdout, out.as_bytes()) {
+        ok() => 0,
+        err(e) => 2,
+    };
+}
