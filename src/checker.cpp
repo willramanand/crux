@@ -9826,8 +9826,8 @@ class Phases {
                 if (laid && types.alloc_size(*laid) == 0) {
                     // C has no empty struct (clang's GNU one is Ignore); no rule lowers it.
                     unit.source->fail("E0609",
-                                      std::string(record->c_union ? "c union" : "c struct") +
-                                          " '" + display_name(resolved.name.str()) +
+                                      std::string(record->c_union ? "c union" : "c struct") + " '" +
+                                          display_name(resolved.name.str()) +
                                           "' has size zero and cannot pass by value in a C "
                                           "signature; pass a pointer",
                                       span);
