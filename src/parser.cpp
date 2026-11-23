@@ -2917,6 +2917,11 @@ class Parser {
             }
         }
         refuse_unattached();
+        // R4d d3 slice 4: literal order (`$closure<N>`), so an enclosing closure's body checks
+        // (and rewrites the nested literal) before the nested one, which finishes parsing first.
+        std::ranges::stable_sort(closures, {}, [](const Function& f) {
+            return std::stoul(f.name.substr(std::string_view("$closure").size()));
+        });
         for (auto& closure : closures) {
             m.functions.push_back(std::move(closure));
         }

@@ -6337,10 +6337,22 @@ class Checker {
     // gets the hidden first param `$env: &Env` (Fn) / `&mut Env` (FnMut).
     void closure_value(E& e, Function& closure, const std::optional<Type>& expected) {
         if (current_function && current_function->closure) {
-            s.fail("E0901",
-                   "a capturing closure inside a closure is not implemented yet (R4d d3 slice "
-                   "4); lift the inner one to a named fn",
-                   e->span);
+            // d3 slice 4 (D749): a closure nested in a closure captures the enclosing closure's
+            // own params / locals like any local; a name from beyond it (the outer closure's
+            // capture, read through its `$env`) is not chained yet.
+            for (const auto& c : closure.closure_captures) {
+                bool local = false;
+                for (size_t i = scope_floor; i < scopes.size() && !local; ++i) {
+                    local = scopes[i].contains(c.name);
+                }
+                if (!local) {
+                    s.fail("E0901",
+                           "closure nested in a closure captures '" + c.name +
+                               "' from outside the enclosing closure; not implemented yet, "
+                               "copy or borrow it into a local of the enclosing closure first",
+                           e->span);
+                }
+            }
         }
         if (current_function && !current_function->generics.empty()) {
             s.fail("E0901",

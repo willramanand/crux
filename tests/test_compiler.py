@@ -5715,7 +5715,7 @@ fn main():i32{
             "rebind &mut capture": ("fn h(r: &mut i32, q: &mut i32) { var f = fn() { r = q; };\n"
                                     "f(); }\nfn main() {}", "E0901", "assigns captured reference"),
             "nested": ("fn main() { let k = 1; let o = fn(): i32 { let i = fn(): i32 => k;\n"
-                       "return i(); }; }", "E0901", "inside a closure"),
+                       "return i(); }; }", "E0901", "outside the enclosing closure"),
             "rebind": ("fn main() { let k = 1; let f = fn(): i32 { let k = 2; return k; }; }",
                        "E0901", "rebinds captured name 'k'"),
         }
@@ -5926,6 +5926,18 @@ fn main():i32{
             "    if (twice(&mut k) != 13) { return 2; }\n"
             "    if (k != 12) { return 3; }\n"
             "    if (view(V { p: &k, k: 1 }) != 13) { return 4; }\n"
+            # Nested: inner closures capture the enclosing closure's own param / locals,
+            # including another closure (old code: E0901 "inside a closure").
+            "    let o = fn(a: i32): i32 {\n"
+            "        let b = a + k;\n"
+            "        var t = 0;\n"
+            "        let i = fn(v: i32): i32 => v + b;\n"
+            "        var m = fn() { t = t + i(2); };\n"
+            "        m();\n"
+            "        m();\n"
+            "        return t;\n"
+            "    };\n"
+            "    if (o(10) != 48) { return 5; }\n"
             "    return 42;\n"
             "}\n")
         for mode in ("debug", "release"):
