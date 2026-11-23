@@ -11863,7 +11863,11 @@ fn main():i32{
                    '@layout::gpu("std140") c struct L{ @layout::vec p:f32[4]; }'
                    ' @layout::gpu("std140") c struct S{ l:L; }',  # nested last member, sizes agree
                    '@layout::gpu("std140") c struct L{ @layout::vec p:f32[4]; }'
-                   ' @layout::gpu("std140") c struct S{ t:f32; _pad:u32[3]; l:L; ls:L[2]; m:f64; }']
+                   ' @layout::gpu("std140") c struct S{ t:f32; _pad:u32[3]; l:L; ls:L[2]; m:f64; }',
+                   # H3.4a nit: nested arrays + distinct / alias of u32 are padding too
+                   '@layout::gpu("std140") c struct S{ t:f32; _pad:u32[3][1]; m:f64; }',
+                   'distinct Pad: u32; @layout::gpu("std140") c struct S{ t:f32; _p:Pad[3]; m:f64; }',
+                   'type Pad = u32; @layout::gpu("std140") c struct S{ t:f32; _p:Pad[3]; m:f64; }']
         for decl in accepts:
             with self.subTest(accept=decl):
                 self.accept('module main; ' + decl + ' fn main(){}')

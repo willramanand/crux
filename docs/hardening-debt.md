@@ -227,7 +227,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] layout | H3.4a: `distinct` fields (`distinct H: u32`) refused as not GPU-representable; map to their repr? | src/layout.cpp GpuChecker::describe | H3.4b
 - [ ] layout | H3.4a FAST: checker validity vs oracle only on 13 fixture cases (no f64 std140 arrays, no i16 storage, no packed / `@layout::align` gpu records); fixture script run on Windows host only | tests/fixtures/gpu_layout/cases.json, scripts/gen_gpu_layout_fixtures.py | HX
 
-- [ ] layout | H3.4a review nit: layout.cpp:180-191 cpu_padding unwraps one array level only -> `_pad: u32[3][2]` gets the stride check unlike `_pad: u32[6]`; alias / `distinct` of u32 not counted as padding either | src/layout.cpp cpu_padding
+- [x] layout | H3.4a review nit: layout.cpp:180-191 cpu_padding unwraps one array level only -> `_pad: u32[3][2]` gets the stride check unlike `_pad: u32[6]`; alias / `distinct` of u32 not counted as padding either | src/layout.cpp cpu_padding | done r5-1-alloc (recursive unwrap + distinct; aliases already resolved)
 
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2

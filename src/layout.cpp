@@ -179,13 +179,27 @@ std::uint64_t gpu_scalar(const Type& t) {
 
 // D815: a `_`-named field of unsigned integers (`_pad: u32[3]`, `_a: u32`) is CPU-only padding with
 // no shader member. Any other `_`-named field (`_w: f32[4]`) is a real member and gets every check.
-bool cpu_padding(const Field& field) {
+// Arrays unwrap at every level (`_pad: u32[3][2]`) and a `distinct` of an unsigned integer counts
+// too (aliases are already resolved in field types).
+bool cpu_padding(const Program& program, const Field& field) {
     if (!field.name.starts_with('_')) {
         return false;
     }
     const Type* t = &field.type;
-    if (t->form == Type::Array && t->element) {
-        t = t->element.get();
+    for (int guard = 0; guard < 256; ++guard) { // distinct chains are acyclic; cap anyway
+        if (t->form == Type::Array && t->element) {
+            t = t->element.get();
+            continue;
+        }
+        if (t->form == Type::Named && program.structures) {
+            const auto found = program.structures->find(t->name.str());
+            if (found != program.structures->end() && found->second->distinct &&
+                found->second->fields.size() == 1) {
+                t = &found->second->fields.front().type;
+                continue;
+            }
+        }
+        break;
     }
     return t->form == Type::Named &&
            (t->name == "u8" || t->name == "u16" || t->name == "u32" || t->name == "u64");
@@ -275,7 +289,7 @@ struct GpuChecker {
             const auto offset = align_up(running, cpu.align);
             running = offset + cpu.size;
             end = std::max(end, running);
-            if (cpu_padding(field)) {
+            if (cpu_padding(program, field)) {
                 continue; // D815: `_pad: u32[3]` is CPU-only padding, no shader member
             }
             const auto gpu = describe(field.type, has_directive(field.annotations, "vec"), field);
