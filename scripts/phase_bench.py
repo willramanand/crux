@@ -35,7 +35,14 @@ def main():
     ap.add_argument("--work", default="C:/repos/tmp/phase-bench")
     args = ap.parse_args()
 
-    out_dir = PERF / datetime.date.today().isoformat()
+    # A second phase end on the same day gets <date>b, <date>c, ... (sorts after <date>), so it
+    # never overwrites the committed record it compares against.
+    day = datetime.date.today().isoformat()
+    out_dir = PERF / day
+    for suffix in "bcdefghijklmnopqrstuvwxyz":
+        if not (out_dir / NAME).exists():
+            break
+        out_dir = PERF / (day + suffix)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / NAME
     previous = sorted(p for p in PERF.glob("*/" + NAME) if p != out)
