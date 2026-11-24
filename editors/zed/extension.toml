@@ -6,14 +6,14 @@ authors = ["Crux contributors"]
 description = "Crux language support: syntax highlighting, brackets, indentation, outline, and the `crux lsp` language server."
 
 # The grammar lives in this repository (editors/tree-sitter-crux). Zed clones `repository`
-# at `rev` and compiles `path`/src/parser.c to wasm. `rev` must be a commit that contains the
+# at `rev` and compiles `path`/src/parser.c + scanner.c to wasm. `rev` must be a commit that contains the
 # grammar and is reachable in that repository; bump it whenever the grammar changes
 # (scripts/check_zed_grammar_pin.py, ctest editor-manifests, fails when the queries outrun it).
 # For local development `repository` points at a local clone (see README.md); switch it to the
 # public git URL once one exists.
 [grammars.crux]
 repository = "file:///C:/repos/cairn"
-rev = "c56da652e6341103c5106e69b8b3f26393a8c0de"
+rev = "089507815ef12fe3d2f1d45a18d2b7b64a3b0a42"
 path = "editors/tree-sitter-crux"
 
 [language_servers.crux]
