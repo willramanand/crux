@@ -125,7 +125,7 @@
   "module" "import" "as"
   "fn" "struct" "union" "enum" "interface" "impl" "distinct" "type"
   "let" "var" "const" "own" "unsafe" "extern" "export" "inline" "noinline" "reflect" "ref" "params"
-  "if" "else" "match" "for" "while" "break" "continue" "return"
+  "if" "else" "match" "for" "in" "while" "break" "continue" "return"
   "fails" "try" "wraps" "async" "await" "spawn" "tasks"
   "new" "move" "drop" "defer" "discard" "from" "static_assert" "test" "panics"
 ] @keyword
