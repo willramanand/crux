@@ -21,6 +21,11 @@ pub interface Writer {
     fn write(self: &mut Self, bytes: Slice<u8>) fails Self.Error;
 }
 
+/// Marker (SA.6, D-C295): a type taking `$".."` through the handler protocol
+/// (`try_write` -> `fmt_begin`, `fmt_literal` / `fmt_*` per hole, `fmt_finish`;
+/// string-format.md Handlers). `Buffer` and `io::Printer` conform.
+pub interface Handler {}
+
 /// A write did not fit in a `Buffer`.
 pub enum FormatOverflow {
     full,
@@ -28,7 +33,7 @@ pub enum FormatOverflow {
 
 /// Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut
 /// storage);`. The buffer never allocates and never grows.
-pub ref struct Buffer impl Writer {
+pub ref struct Buffer impl Writer, Handler {
     bytes: SliceMut<u8>;
     used: usize;
     // Handler state: where the current `try_write` started, and whether it ran out of room.

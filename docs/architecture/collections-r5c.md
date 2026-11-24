@@ -399,11 +399,22 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
   std marker interface (`fmt::Handler`, also replacing the `std.fmt.Buffer` / `std.io.Printer` names in
   `interpolation_handler`); the parameter type cannot also carry the stream (no const generics, overloads or
   default args), so each print fn declares its stream kind by a `@runtime::` annotation argument on the fn
-  (`Printer.to(kind)` protocol). Not built yet (slice 2).
-- Left: slice 2 (D-C295 build: `fmt::Handler` marker on Buffer / Printer, fn annotation with kind, delete the 4
-  leaf names + 2 handler type names, one reject test); LSP `memory::` completion still reads the
-  `memory_operations` table (switch to declarations); `offset_of<T>()` declared without its `.field` path arg.
+  (`Printer.to(kind)` protocol). Built in slice 2 (sa-6c).
+- Slice 2 (sa-6c, D-C295 build): `pub interface Handler {}` in `std::fmt` (marker); `Buffer` and `io::Printer`
+  conform. `interpolation_handler` keys on `satisfies(target, fmt::Handler)` (`handler_marker`), the
+  `std.fmt.Buffer` / `std.io.Printer` names are gone. `print_statement` resolves the callee
+  (`module_member`), reads `@runtime::print("stdout" | "stdout_line" | "stderr" | "stderr_line")` on its
+  declaration (`print_stream`, kind = choice index = `Printer.to` arg) and picks the callee module's one
+  `fmt::Handler` conformance (`print_handler_type`; none or two -> plain call); the `print` / `println` /
+  `eprint` / `eprintln` leaf list and the `std.io` module check are gone. Hidden alias `$print_homeU` (U = unit
+  index) replaces `$io` so a future second print module cannot collide. Annotation row `runtime::print`
+  (`Choice` over `print_streams`, target `Function`), shipped std only (E0801); fmt-cx row 12 (`arg_stream`).
+  Test `test_runtime_print_std_only` (E0801 user decl, E0802 bad kind); `test_io_print` /
+  `test_fmt_buffer_interpolation` unchanged. Spec section 16 rule 4 bullet.
+- Left: LSP `memory::` completion still reads the `memory_operations` table (switch to declarations);
+  `offset_of<T>()` declared without its `.field` path arg.
 - Surviving std-name checks in checker.cpp: `Uninit` / `InteriorMut` struct names (never-drop / interior
   markers), per-op intrinsic dispatch by name (J), `layout_query_name`, `std.atomic` (`Atomic`, `MemoryOrder`,
-  fences), print leaf names + `Buffer` / `Printer` handler names (`std.io`, `std.fmt`), `std.string.String`
-  text hole, `Arena.create` / `try_create` fresh loan, `memory::replace` store-through, `std.ops` Range / Result.
+  fences), `std.fmt.Handler` marker interface name (`handler_marker`, one marker like `Uninit`),
+  `std.string.String` text hole (SA.7 Describe), `Arena.create` / `try_create` fresh loan, `memory::replace`
+  store-through, `std.ops` Range / Result.

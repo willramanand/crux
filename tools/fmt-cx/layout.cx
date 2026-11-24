@@ -785,11 +785,13 @@ const arg_choice: u32 = 4;
 const arg_embed_path: u32 = 5;
 const arg_symbol: u32 = 6;
 const arg_lang_item: u32 = 7; // D780: `@runtime::lang_item("StringView")`
+// SA.6 slice 2 (D-C295): `@runtime::print` stream kind (C++ `Choice` over `print_streams`).
+const arg_stream: u32 = 8;
 
 // Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
 // n-th name here; `directive_row` holds its columns.
 fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
-    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin ".bytes();
+    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin runtime::print ".bytes();
     let s = space.end - space.start;
     let n = name.end - name.start;
     var row: u32 = 0;
@@ -834,6 +836,7 @@ fn directive_row(row: u32): u32 {
         8 => (to_c_function | to_static) | (to_c_function | to_static) << 11 | arg_symbol << 22,
         11 => to_struct | to_struct << 11 | arg_lang_item << 22,
         12 => to_function | to_function << 11 | arg_none << 22,
+        13 => to_function | to_function << 11 | arg_stream << 22,
         _ => to_expression | to_expression << 11 | arg_embed_path << 22,
     };
 }
@@ -987,6 +990,13 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
                               lex::text_equals(src, arg, "scalar".bytes()) == false)) {
             fail(p);
         }
+    } else if (argument == arg_stream) {
+        if (text == false || (lex::text_equals(src, arg, "stdout".bytes()) == false &&
+                              lex::text_equals(src, arg, "stdout_line".bytes()) == false &&
+                              lex::text_equals(src, arg, "stderr".bytes()) == false &&
+                              lex::text_equals(src, arg, "stderr_line".bytes()) == false)) {
+            fail(p);
+        }
     } else if (argument == arg_embed_path) {
         fail(p); // C++ E0801: `@build::embed` is an expression, not a declaration directive
     } else if (argument == arg_symbol && text == false) {
@@ -1006,7 +1016,7 @@ fn row_bit(row: u32): u32 {
 // a row does not attach there, E0901 when it has no effect there yet); clears the stack.
 fn attach(p: &mut Layout, target: u32) {
     var row: u32 = 1;
-    while (row <= 12) {
+    while (row <= 13) {
         if ((p.directives & row_bit(row)) != 0) {
             let columns = directive_row(row);
             if ((columns & target & 2047) == 0 || ((columns >> 11) & target & 2047) == 0) {

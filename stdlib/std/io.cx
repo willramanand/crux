@@ -14,6 +14,7 @@ module std::io;
 
 import std::collection::ArrayList;
 import std::collection;
+import std::fmt;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
@@ -242,9 +243,12 @@ pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Err
 }
 
 // ---- print / println / eprint / eprintln (R6a.4e, D850). ----
+// `@runtime::print("kind")`: a statement call formats `$".."` straight into
+// `Printer.to(k)`, k = the kind's index (stdout, stdout_line, stderr, stderr_line).
 
 /// Writes `text` to standard output. `print($"x = {x}")` formats through a 1 KiB stack
 /// buffer (no heap) and writes it with as few OS calls as it can: one for any line that fits.
+@runtime::print("stdout")
 pub fn print(text: StringView) fails Error {
     var p = Printer.to(0);
     p.append(text.bytes());
@@ -252,6 +256,7 @@ pub fn print(text: StringView) fails Error {
 }
 
 /// Writes `text` and a newline to standard output; takes `$".."` like `print`.
+@runtime::print("stdout_line")
 pub fn println(text: StringView) fails Error {
     var p = Printer.to(1);
     p.append(text.bytes());
@@ -259,6 +264,7 @@ pub fn println(text: StringView) fails Error {
 }
 
 /// Writes `text` to standard error; takes `$".."` like `print`.
+@runtime::print("stderr")
 pub fn eprint(text: StringView) fails Error {
     var p = Printer.to(2);
     p.append(text.bytes());
@@ -266,15 +272,17 @@ pub fn eprint(text: StringView) fails Error {
 }
 
 /// Writes `text` and a newline to standard error; takes `$".."` like `print`.
+@runtime::print("stderr_line")
 pub fn eprintln(text: StringView) fails Error {
     var p = Printer.to(3);
     p.append(text.bytes());
     return p.finish();
 }
 
-/// The `$".."` handler behind `print` and friends (compiler-known, D850): the statement
-/// `try io::println($"a{x}")` formats into a `Printer` local. Not meant to be named directly.
-pub struct Printer {
+/// The `$".."` handler behind `print` and friends (D850): the statement
+/// `try io::println($"a{x}")` formats into a `Printer` local, the one `fmt::Handler` type
+/// of this module (SA.6, D-C295). Not meant to be named directly.
+pub struct Printer impl fmt::Handler {
     handle: usize;
     console: bool;
     text: Utf8ToUtf16;

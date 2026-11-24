@@ -16,7 +16,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
-- `std::fmt` (17 items, `stdlib/std/fmt.cx`)
+- `std::fmt` (18 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::io` (46 items, `stdlib/std/io.cx`)
@@ -282,8 +282,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Writer` | interface | `pub interface Writer` | A byte sink (D964). |
+| `Handler` | interface | `pub interface Handler` | Marker (SA.6, D-C295): a type taking `$".."` through the handler protocol (`try_write` -> `fmt_begin`, `fmt_literal` / `fmt_*` per hole, `fmt_finish`; string-format.md Handlers). |
 | `FormatOverflow` | enum | `pub enum FormatOverflow` | A write did not fit in a `Buffer`. |
-| `Buffer` | ref struct | `pub ref struct Buffer impl Writer` | Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut storage);`. |
+| `Buffer` | ref struct | `pub ref struct Buffer impl Writer, Handler` | Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut storage);`. |
 | `Buffer.over` | fn | `pub fn Buffer.over(bytes: SliceMut<u8>): Self from bytes` | An empty buffer over `bytes`. |
 | `Buffer.len` | fn | `pub fn Buffer.len(self: &Self): usize` | Bytes written so far. |
 | `Buffer.capacity` | fn | `pub fn Buffer.capacity(self: &Self): usize` | Total room in bytes. |
@@ -385,7 +386,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `println` | fn | `pub fn println(text: StringView) fails Error` | Writes `text` and a newline to standard output; takes `$".."` like `print`. |
 | `eprint` | fn | `pub fn eprint(text: StringView) fails Error` | Writes `text` to standard error; takes `$".."` like `print`. |
 | `eprintln` | fn | `pub fn eprintln(text: StringView) fails Error` | Writes `text` and a newline to standard error; takes `$".."` like `print`. |
-| `Printer` | struct | `pub struct Printer` | The `$".."` handler behind `print` and friends (compiler-known, D850): the statement `try io::println($"a{x}")` formats into a `Printer` local. |
+| `Printer` | struct | `pub struct Printer impl fmt::Handler` | The `$".."` handler behind `print` and friends (D850): the statement `try io::println($"a{x}")` formats into a `Printer` local, the one `fmt::Handler` type of this module (SA.6, D-C295). |
 | `Printer.to` | fn | `pub fn Printer.to(kind: u8): Printer` | A printer for `kind`: 0 `print`, 1 `println`, 2 `eprint`, 3 `eprintln`. |
 | `Printer.fmt_begin` | fn | `pub fn Printer.fmt_begin(self: &mut Self): bool` | Starts the one write (handler protocol). |
 | `Printer.fmt_finish` | fn | `pub fn Printer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails Error` | Ends the write: the newline for `println` / `eprintln`, then everything left goes out. |

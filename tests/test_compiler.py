@@ -16662,7 +16662,7 @@ fn main():i32{
                                     'build::embed','build::embed_text',  # L4: expression directives
                                     'link::dllimport','link::name',  # R6a.7 slice 4 (D-C241), R6a.8
                                     'runtime::lang_item',  # D780: shipped std's StringView
-                                    'runtime::builtin'})  # SA.6 slice 3 (D-C296)
+                                    'runtime::builtin','runtime::print'})  # SA.6 slice 3 (D-C296), slice 2 (D-C295)
         self.assertEqual(rows['runtime::lang_item']['choices'],['StringView'])
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
@@ -16670,7 +16670,7 @@ fn main():i32{
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
                           'build::embed','build::embed_text',
                           'link::dllimport','link::name','runtime::lang_item',
-                          'runtime::builtin'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'runtime::builtin','runtime::print'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -19100,6 +19100,15 @@ fn main():i32{
             "    io::println($\"x = {x}\");\n}\n"), "--format", "json")
         data = self.envelope(result)
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
+
+    def test_runtime_print_std_only(self):
+        # SA.6 slice 2 (D-C295): print binds by `@runtime::print("kind")` on the std fn + the
+        # module's one `fmt::Handler` type, not by name. User code cannot declare one, and the
+        # kind is one of the four streams.
+        self.reject('module main; import std::string::StringView; '
+                    '@runtime::print("stdout") fn say(text: StringView) {} fn main() {}', 'E0801')
+        self.reject('module main; import std::string::StringView; '
+                    '@runtime::print("stdin") fn say(text: StringView) {} fn main() {}', 'E0802')
 
     def build_io_program(self, text, name):
         source = self.fixture(textwrap.dedent(text))

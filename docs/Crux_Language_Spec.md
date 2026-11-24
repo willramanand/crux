@@ -1619,6 +1619,11 @@ Rules:
      size_of<T>(): usize;`) whose semantics the compiler provides, the `std::memory` operations (layout queries,
      byte operations, raw copies, provenance, raw allocation). Calls bind by the declaration, so tooling reaches
      real std source. Shipped std only: anywhere else -> E0801; a body -> E0603. (SA.6, D-C296)
+   - Not a hook either: `@runtime::print("stdout" | "stdout_line" | "stderr" | "stderr_line")` marks a std print
+     `fn` (`std::io::println` and friends). A statement call with one `$"..."` argument formats straight into its
+     module's one `std::fmt::Handler` type, made by `Handler.to(k)` (k = the kind's index), with no heap. A type
+     takes `$"..."` through `try_write` by conforming to the `fmt::Handler` marker, not by its name. Shipped std
+     only: anywhere else -> E0801. (SA.6, D-C295)
 5. Stack probes stay on (section 8 stack exhaustion). On freestanding targets the program sets up guard
    pages; this is documented, not silently dropped. [T2]
 

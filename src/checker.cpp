@@ -10857,6 +10857,21 @@ class Checker {
     // `buf.fmt_finish(buf.fmt_begin(), buf.fmt_literal("a"), buf.fmt_unsigned(..), ..)`, a
     // call whose `Slice<bool>` of steps all run left to right before the receiver borrow
     // (operands_first): every hole runs once even after an overflow.
+    // SA.6 slice 2 (D-C295): std's `fmt::Handler` marker interface; null while std::fmt is not
+    // loaded (then no type is a handler).
+    const Interface* handler_marker() const {
+        for (const auto& u : program.units) {
+            if (u->module.name != "std.fmt") {
+                continue;
+            }
+            for (const auto& i : u->module.interfaces) {
+                if (i.name == "Handler") {
+                    return &i;
+                }
+            }
+        }
+        return nullptr;
+    }
     bool interpolation_handler(E& e) {
         // `buf.try_write(..)` on a local parses as a dotted Call (args = the arguments);
         // `self.buf.try_write(..)` / `(*p).try_write(..)` as a MethodCall (args[0] = receiver).
@@ -10893,8 +10908,9 @@ class Checker {
         while (target->reference() || target->form == Type::Owner) {
             target = target->element.get();
         }
-        if (target->form != Type::Named ||
-            (target->name != "std.fmt.Buffer" && target->name != "std.io.Printer")) {
+        // SA.6 slice 2 (D-C295): a handler is any type conforming to `fmt::Handler`.
+        const auto* marker = handler_marker();
+        if (target->form != Type::Named || !marker || !satisfies(*target, marker)) {
             return false;
         }
         if (dotted) {
@@ -12265,12 +12281,50 @@ class Checker {
             coerce(e, *expected);
         }
     }
-    // R6a.4e (D850): the statement `[try] io::println($"..");` (also print / eprint /
-    // eprintln; `discard`, `return` and a statement `match` scrutinee) becomes `{ var $printN =
-    // $io.Printer.to(kind); [try] $printN.try_write($".."); }`: a hidden `std::io::Printer` local
-    // takes the text through the handler protocol (stack buffer, no heap). `$io` is a hidden alias
-    // of the callee's module, so a bare `import std::io::println;` works too.
+    // R6a.4e (D850): the statement `[try] io::println($"..");` (any `@runtime::print` fn;
+    // `discard`, `return` and a statement `match` scrutinee) becomes `{ var $printN =
+    // $print_homeU.Printer.to(kind); [try] $printN.try_write($".."); }`: a hidden handler local
+    // (the callee module's `fmt::Handler` type, SA.6 slice 2) takes the text through the handler
+    // protocol (stack buffer, no heap). `$print_homeU` is a hidden alias of the callee's module,
+    // so a bare `import std::io::println;` works too.
     size_t print_handlers = 0;
+    // SA.6 slice 2 (D-C295): the stream kind fn `leaf` of `home` declares by
+    // `@runtime::print("kind")` (the choice's index), none when it carries no such annotation.
+    static std::optional<uint64_t> print_stream(const Module& home, const std::string& leaf) {
+        const auto* entry = annotations::find("runtime", "print");
+        for (const auto& f : home.functions) {
+            if (f.name != leaf) {
+                continue;
+            }
+            for (const auto& a : f.annotations) {
+                if (a.space != "runtime" || a.name != "print" || !a.text || !entry) {
+                    continue;
+                }
+                const auto at = std::ranges::find(entry->choices, std::string_view(*a.text));
+                if (at != entry->choices.end()) {
+                    return static_cast<uint64_t>(at - entry->choices.begin());
+                }
+            }
+        }
+        return std::nullopt;
+    }
+    // SA.6 slice 2 (D-C295): the one type of `home` conforming to `fmt::Handler` (its leaf
+    // name), empty when there is none or more than one.
+    std::string print_handler_type(const Module& home) const {
+        const auto* marker = handler_marker();
+        std::string found;
+        size_t count = 0;
+        const auto prefix = home.name + '.';
+        for (const auto& [interface, key] : program.conformances) {
+            if (interface != marker || !key.starts_with(prefix) ||
+                key.find('.', prefix.size()) != std::string::npos) {
+                continue;
+            }
+            found = key.substr(prefix.size());
+            ++count;
+        }
+        return count == 1 ? found : std::string{};
+    }
     bool print_statement(Stmt& st) {
         if ((st.kind != Stmt::Expression && st.kind != Stmt::Discard && st.kind != Stmt::Return &&
              st.kind != Stmt::Match) ||
@@ -12292,31 +12346,36 @@ class Checker {
             local_root(call.text)) {
             return false;
         }
-        static constexpr std::array<std::string_view, 4> names{"print", "println", "eprint",
-                                                               "eprintln"};
-        const auto dot = call.text.find_last_of('.');
-        const auto leaf = dot == std::string::npos ? call.text : call.text.substr(dot + 1);
-        const auto kind = std::ranges::find(names, leaf) - names.begin();
-        if (kind == static_cast<std::ptrdiff_t>(names.size())) {
-            return false;
-        }
+        // SA.6 slice 2 (D-C295): the callee declares the rewrite: `@runtime::print("kind")` on a
+        // shipped-std fn; its module's `fmt::Handler` type is the hidden local.
         const auto member = module_member(program, unit, call.text);
-        if (!member || member->first->name != "std.io" || member->second != leaf) {
+        if (!member) {
             return false;
         }
+        const auto stream = print_stream(*member->first, member->second);
+        const auto handler = stream ? print_handler_type(*member->first) : std::string{};
+        if (handler.empty()) {
+            return false;
+        }
+        std::string home;
         for (size_t i = 0; i < program.units.size(); ++i) {
-            if (&program.units[i]->module == member->first) {
-                unit.imports.try_emplace("$io", i);
+            if (&program.units[i]->module == member->first && program.units[i]->shipped_std) {
+                home = "$print_home" + std::to_string(i);
+                unit.imports.try_emplace(home, i);
             }
         }
+        if (home.empty()) {
+            return false;
+        }
+        const auto kind = *stream;
         const Span span = call.span;
         const auto name = "$print" + std::to_string(print_handlers++);
         auto init = std::make_unique<Expr>();
         init->kind = Expr::Call;
-        init->text = "$io.Printer.to";
+        init->text = home + '.' + handler + ".to";
         init->module_segments = 1;
         init->span = span;
-        init->args.push_back(handler_number(static_cast<uint64_t>(kind), span));
+        init->args.push_back(handler_number(kind, span));
         auto binding = std::make_unique<Stmt>();
         binding->kind = Stmt::Binding;
         binding->span = span;
@@ -13414,6 +13473,16 @@ class Checker {
                 // SA.6 slice 3 (D-C296): the compiler provides only std's builtins.
                 s.fail("E0801", "@runtime::builtin attaches to fn declarations in shipped std",
                        f.span);
+            }
+            if (!unit.shipped_std) {
+                // SA.6 slice 2 (D-C295): print handler binding is std's too.
+                for (const auto& a : f.annotations) {
+                    if (a.space == "runtime" && a.name == "print") {
+                        s.fail("E0801",
+                               "@runtime::print attaches to fn declarations in shipped std",
+                               a.span);
+                    }
+                }
             }
             if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
                 continue; // R6a.1: an `extern C fn` (or a builtin) has no body to check
