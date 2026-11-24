@@ -346,7 +346,9 @@ add_custom_command(OUTPUT "${CRUX_FMT_CX}"
   COMMAND cruxc build "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/main.cx" "$<$<NOT:$<CONFIG:Debug>>:--release>" -o "${CRUX_FMT_CX}"
   DEPENDS cruxc ${CRUX_FMT_CX_SOURCES} ${CRUX_FMT_CX_STD}
   COMMENT "Building fmt-cx (Crux formatter CLI)" VERBATIM COMMAND_EXPAND_LISTS)
-add_custom_target(fmt-cx ALL DEPENDS "${CRUX_FMT_CX}")
+# Target name != output name: off Windows the output is `fmt-cx` (no suffix), and ninja rejects a
+# phony target with the same path as the file it depends on ("multiple rules generate fmt-cx").
+add_custom_target(fmt-cx-tool ALL DEPENDS "${CRUX_FMT_CX}")
 install(PROGRAMS "${CRUX_FMT_CX}" DESTINATION bin)
 # H1.3b debugger formatters (docs/TOOLCHAIN.md "Debugger formatters").
 install(FILES runtime/debug/crux.natvis runtime/debug/crux_lldb.py runtime/debug/crux_gdb.py
