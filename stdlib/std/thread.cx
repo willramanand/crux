@@ -26,6 +26,22 @@ import std::time::Duration;
 
 /// The default thread stack (D-R8.14).
 const STACK_SIZE: usize = 2097152;
+/// The smallest stack a thread gets, and the grain stack sizes round up to.
+const MIN_STACK: usize = 65536;
+const STACK_GRAIN: usize = 16384;
+
+/// `bytes` as a thread stack: at least 64 KiB, rounded up to a 16 KiB multiple. One rule on
+/// every OS (POSIX refuses tiny stacks; Windows would read 0 as the executable's default).
+fn stack_bytes(bytes: usize): usize {
+    if (bytes <= MIN_STACK) {
+        return MIN_STACK;
+    }
+    let rest = bytes % STACK_GRAIN;
+    if (rest == 0 || bytes > 18446744073709551615 - STACK_GRAIN) {
+        return bytes - rest;
+    }
+    return bytes + (STACK_GRAIN - rest);
+}
 
 /// What the child and its handle share: the result slot and two references (the child's and
 /// the handle's). Whoever lets go last drops the result left in the slot and frees the block.
@@ -235,7 +251,7 @@ fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, 
     unsafe {
         let block = memory::transmute<JobPtr>(spot);
         block.write(Job { run: move run, name: label, name_len: name.len() });
-        match sys::thread_create(crux_rt_thread_start, spot.cast<void>(), stack) {
+        match sys::thread_create(crux_rt_thread_start, spot.cast<void>(), stack_bytes(stack)) {
             ok(os) => {
                 started = os;
             },
@@ -371,7 +387,8 @@ pub fn Builder.name(self: Self, name: StringView): Builder {
     return move settings;
 }
 
-/// The thread's stack, in bytes (the OS may round it up).
+/// The thread's stack, in bytes: at least 64 KiB (0 included), rounded up to a 16 KiB
+/// multiple on every OS (the OS may round further).
 pub fn Builder.stack_size(self: Self, bytes: usize): Builder {
     var settings = move self;
     settings.stack = bytes;

@@ -784,8 +784,6 @@ extern C fn pthread_setname_np(thread: c_size, name: const u8*): c_int;
 @target::os("macos")
 extern C fn pthread_setname_np(name: const u8*): c_int;
 
-const MIN_THREAD_STACK: usize = 65536;
-const STACK_GRAIN: usize = 16384;
 // The name bytes the OS keeps, without the NUL (Linux TASK_COMM_LEN 16, macOS 64).
 @target::os("linux")
 const MAX_THREAD_NAME: usize = 15;
@@ -817,20 +815,13 @@ fn online_processors_name(): c_int {
 /// The C entry a new thread runs (`start(parameter)`).
 pub type ThreadStart = extern C fn(void*): void*?;
 
-/// Starts an OS thread running `start(parameter)` with a `stack`-byte stack (rounded up to a
-/// 16 KiB multiple, at least 64 KiB); the handle, or the errno when the OS refuses.
+/// Starts an OS thread running `start(parameter)` with a `stack`-byte stack (std::thread
+/// passes at least 64 KiB, a 16 KiB multiple); the handle, or the errno when the OS refuses.
 pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32 {
     var thread: c_size = 0;
     var code: c_int = 0;
     // `pthread_attr_t` is 56 bytes on glibc x86-64 and 64 on macOS: 64 aligned bytes fit both.
     var attributes: u64[8] = [0; 8];
-    var size = stack;
-    if (size < MIN_THREAD_STACK) {
-        size = MIN_THREAD_STACK;
-    }
-    if (size % STACK_GRAIN != 0 && size < 18446744073709535232) {
-        size = size + (STACK_GRAIN - size % STACK_GRAIN);
-    }
     // SAFETY: `attributes` is live, aligned and big enough for pthread_attr_t; it is destroyed
     // once after the create. `start` and `parameter` are the caller's contract (std::thread
     // keeps `parameter` alive until `start` takes it).
@@ -839,7 +830,7 @@ pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize 
         code = pthread_attr_init(attr);
         if (code == 0) {
             // A size the OS refuses keeps its default stack.
-            pthread_attr_setstacksize(attr, size);
+            pthread_attr_setstacksize(attr, stack);
             code = pthread_create(&raw mut thread, attr, start, parameter);
             pthread_attr_destroy(attr);
         }
@@ -957,6 +948,7 @@ pub fn thread_clear_inherited_name() {
     thread_set_name("".bytes());
 }
 
+/// Nothing to clear: macOS threads start unnamed.
 @target::os("macos")
 pub fn thread_clear_inherited_name() {}
 

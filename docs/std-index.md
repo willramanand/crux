@@ -34,8 +34,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (39 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (39 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (43 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (41 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (16 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
 
@@ -736,7 +736,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the permission bits of `mode` (from `stat_path`; setuid / setgid / sticky are dropped). |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers). |
 | `ThreadStart` | type | `pub type ThreadStart = extern C fn(void*): void*?` | The C entry a new thread runs (`start(parameter)`). |
-| `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack (rounded up to a 16 KiB multiple, at least 64 KiB); the handle, or the errno when the OS refuses. |
+| `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack (std::thread passes at least 64 KiB, a 16 KiB multiple); the handle, or the errno when the OS refuses. |
 | `thread_join` | fn | `pub fn thread_join(thread: usize)` | Waits until the thread ends (the thread's writes happen before this returns). |
 | `thread_detach` | fn | `pub fn thread_detach(thread: usize)` | Lets the thread run on unobserved (its resources go when it ends). |
 | `thread_yield` | fn | `pub fn thread_yield()` | Gives the processor to another ready thread. |
@@ -745,6 +745,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Names the calling thread (cut to what the OS keeps: 15 bytes on Linux, 63 on macOS). |
 | `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` |  |
 | `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Windows stub so std sources check as roots there (`cruxc doc`), like `errno`. |
+| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Clears the name a new thread inherited: Linux threads start with their creator's name, so an unnamed thread would read back as its creator. |
+| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Nothing to clear: macOS threads start unnamed. |
+| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Windows stub, like `thread_set_name`. |
+| `thread_name_into` | fn | `pub fn thread_name_into(out: u8*, capacity: usize): usize` | Writes the calling thread's name to `out`, at most `capacity` bytes and never a cut character; the byte count, 0 when it has none. |
 | `thread_name` | fn | `pub fn thread_name(out: &mut ArrayList<u8>): bool` | Appends the calling thread's name to `out`; false when it has none. |
 | `processor_count` | fn | `pub fn processor_count(): usize` | The online processors, at least 1. |
 
@@ -788,6 +792,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `thread_yield` | fn | `pub fn thread_yield()` | Gives the rest of this time slice to another ready thread. |
 | `thread_sleep` | fn | `pub fn thread_sleep(secs: u64, nanos: u32)` | Blocks this thread for at least `secs` seconds plus `nanos` nanoseconds: a high-resolution waitable timer (100 ns units), or whole milliseconds rounded up where the OS has none. |
 | `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Names the calling thread (`SetThreadDescription`: debuggers and `thread_name` read it). |
+| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Nothing to clear: Windows threads start without a description. |
+| `thread_name_into` | fn | `pub fn thread_name_into(out: u8*, capacity: usize): usize` | Writes the calling thread's name (its description, WTF-8) to `out`, at most `capacity` bytes and never a cut character; the byte count, 0 when it has none. |
 | `thread_name` | fn | `pub fn thread_name(out: &mut ArrayList<u8>): bool` | Appends the calling thread's name (its description, WTF-8) to `out`; false when it has none. |
 | `current_thread_id` | fn | `pub fn current_thread_id(): u64` | The calling thread's id (unique among live threads). |
 | `processor_count` | fn | `pub fn processor_count(): usize` | The processors this process may run on (every group), at least 1. |
@@ -796,21 +802,21 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `JoinHandle` | struct | `pub struct JoinHandle<R>` | A running (or finished, not yet joined) thread. |
-| `start` | fn | `pub fn start<R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R>` | Runs `f` on a new thread (unnamed, 2 MiB stack). |
+| `JoinHandle` | struct | `pub struct JoinHandle<linear R>` | A running (or finished, not yet joined) thread. |
+| `start` | fn | `pub fn start<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R>` | Runs `f` on a new thread (unnamed, 2 MiB stack). |
 | `JoinHandle.join` | fn | `pub fn JoinHandle.join(self: Self): R` | Waits for the thread to end and returns what its closure returned. |
 | `ThreadId` | struct | `pub struct ThreadId impl Eq` | A thread's identity: unique among live threads (the OS may reuse it after one ends). |
 | `ThreadId.eq` | fn | `pub fn ThreadId.eq(self: &Self, other: &ThreadId): bool` | `a == b`: the same thread. |
 | `ThreadId.as_u64` | fn | `pub fn ThreadId.as_u64(self: &Self): u64` | The OS's number for the thread (Windows thread id, POSIX `pthread_self`). |
 | `current_id` | fn | `pub fn current_id(): ThreadId` | The calling thread's id. |
-| `current_name` | fn | `pub fn current_name(): String?` | The calling thread's name (as `Builder.name` set it, cut to what the OS keeps: 15 bytes on Linux), or null when it has none. |
+| `current_name` | fn | `pub fn current_name(): String?` | The calling thread's name (as `Builder.name` set it, cut to what the OS keeps: 15 bytes on Linux, 4096 on Windows), or null when it has none. |
 | `yield_now` | fn | `pub fn yield_now()` | Gives the processor to another ready thread. |
 | `sleep` | fn | `pub fn sleep(span: Duration)` | Blocks the calling thread for at least `span` (sub-millisecond spans as finely as the OS timer allows). |
 | `Builder` | struct | `pub struct Builder` | Thread settings: a name and a stack size. |
 | `Builder.new` | fn | `pub fn Builder.new(): Builder` | No name, the default 2 MiB stack. |
 | `Builder.name` | fn | `pub fn Builder.name(self: Self, name: StringView): Builder` | Names the thread (debuggers and `current_name` show it). |
-| `Builder.stack_size` | fn | `pub fn Builder.stack_size(self: Self, bytes: usize): Builder` | The thread's stack, in bytes (the OS may round it up). |
-| `Builder.start` | fn | `pub fn Builder.start<R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R> fails io::Error` | Runs `f` on a new thread with these settings; the OS error when it cannot start one. |
+| `Builder.stack_size` | fn | `pub fn Builder.stack_size(self: Self, bytes: usize): Builder` | The thread's stack, in bytes: at least 64 KiB (0 included), rounded up to a 16 KiB multiple on every OS (the OS may round further). |
+| `Builder.start` | fn | `pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R> fails io::Error` | Runs `f` on a new thread with these settings; the OS error when it cannot start one. |
 | `available_parallelism` | fn | `pub fn available_parallelism(): usize` | How many threads can run at once (online processors), at least 1. |
 
 ## `std::time`
