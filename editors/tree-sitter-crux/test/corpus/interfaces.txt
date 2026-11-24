@@ -603,3 +603,23 @@ impl Shape for Square {
       (return_statement
         (integer_literal))))
   (ERROR))
+
+================================================================================
+Interface ref associated type (DF.3b)
+================================================================================
+
+interface It {
+    ref type Item;
+    type Key;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (type_identifier)
+    (declaration_list
+      (associated_type_declaration
+        (type_identifier))
+      (associated_type_declaration
+        (type_identifier)))))

@@ -409,7 +409,9 @@ module.exports = grammar({
 
     // R4c c2: `type Unit;` in an interface (a requirement). IS1 C4: the legacy impl block and
     // its `type Unit = i32;` are gone (compiler E0701); a definition is `type T.Unit = i32;`.
+    // DF.3b (D124): `ref type Item;` lets a conformance's Item borrow.
     associated_type_declaration: $ => seq(
+      optional('ref'),
       'type',
       field('name', $._type_identifier),
       ';',

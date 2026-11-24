@@ -299,7 +299,9 @@ LAYOUT_SNIPPETS = {
                       b"fn g<linear>(a: linear) { }\n"),
     # DF.3a: `<ref T>` / `<linear ref T>` prefix (a lone `ref` stays a parameter name).
     "ref-params": (b"module m;\nref struct W<ref T> { t: T; }\nfn f<ref I: A, linear ref V>(a: I) { }\n"
-                   b"fn g<ref>(a: ref) { }\n"),
+                   b"fn g<ref>(a: ref) { }\n"
+                   # DF.3b slice 4: `ref type X;` in an interface.
+                   b"interface It { ref  type Item;\n type Key; fn next(self: &mut Self): Self.Item?; }\n"),
     "const-args": b"module m;\ntype V = Vec<i32, -4>;\ntype W = Vec<char, 'x'>;\n",
     # R5.8b: contextual `params` (a lone `params` / `params: T` stays a parameter name).
     "params": (b"module m;\nfn sum(params   xs:Slice<i64>):i64 { return 0; }\n"
