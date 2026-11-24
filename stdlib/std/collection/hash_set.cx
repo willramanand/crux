@@ -83,11 +83,8 @@ pub fn Set.get(self: &Self, value: &T): &T? from self {
 /// Adds `value`; `true` when it was new (else the stored value stays and `value` is dropped).
 /// Stops the program when the allocator fails (D830).
 pub fn Set.insert(self: &mut Self, value: T): bool {
-    if (self.map.contains_key(&value)) {
-        return false;
-    }
-    let old = self.map.insert(move value, Present {});
-    return true;
+    // One probe: a present key keeps the stored value and drops `value` (Map.insert).
+    return self.map.insert(move value, Present {}) == null;
 }
 
 /// `insert`, returning the `AllocError` instead; on failure the set is unchanged and `value`
@@ -165,8 +162,12 @@ pub fn Set.iter(self: &Self): SetIter<T> from self {
     return SetIter<T> { inner: self.map.keys() };
 }
 
-/// The values of `self` that are also in `other` (Rust `intersection`), borrowing both sets.
+/// The values in both `self` and `other` (Rust `intersection`), borrowing both sets. Walks the
+/// smaller set and probes the larger, so the items are the smaller set's stored values.
 pub fn Set.intersection(self: &Self, other: &Set<T>): Intersection<T> from self, other {
+    if (other.len() < self.len()) {
+        return Intersection<T> { inner: other.iter(), other: self };
+    }
     return Intersection<T> { inner: self.iter(), other: other };
 }
 
