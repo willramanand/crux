@@ -5767,11 +5767,6 @@ class Checker {
                            ">`)",
                        e->span);
             }
-            // DF.3a (D122): a borrowed argument needs a `<ref P>` parameter (a plain one may
-            // store it anywhere). A closure bound implies `ref` (D122, d3).
-            if (!p.ref && !p.fn_signature && stores_borrow(argument)) {
-                s.fail("E0204", borrowed_argument_message(p, argument, e->text), e->span);
-            }
             for (size_t j = 0; j < p.interfaces.size(); ++j) {
                 const auto* interface = p.interfaces[j].second;
                 const auto& written =
@@ -5780,6 +5775,12 @@ class Checker {
                     unmet(bound_display(interface, written), "E0414");
                 }
                 check_output_is_self(program, p, j, argument, "'" + e->text + "'", s, e->span);
+            }
+            // DF.3a (D122): a borrowed argument needs a `<ref P>` parameter (a plain one may
+            // store it anywhere). A closure bound implies `ref` (D122, d3). After the bound
+            // checks (D762): an argument that meets no bound reports that first (E0414).
+            if (!p.ref && !p.fn_signature && stores_borrow(argument)) {
+                s.fail("E0204", borrowed_argument_message(p, argument, e->text), e->span);
             }
         }
         for (size_t i = 0; i < e->args.size(); ++i) {

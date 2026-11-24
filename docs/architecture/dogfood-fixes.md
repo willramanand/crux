@@ -293,6 +293,8 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   Review fix: the requirement itself must name the receiver (`self` first, no `from` or `from self`, no
   `from a, b`): E0204 at the requirement (`requirement_lends_fails`). Else `fn get(self: &mut Self, key: &u32):
   Self.X from key` met by `from self.m` let a generic body hold two `&mut` items from one `g` (alias).
+- D762 (DF.3b) call-site order: an inferred argument that fails an interface bound reports E0414 before the
+  `<ref T>` admission E0204 (`b.add(&b)` with `x: &T`, T = `&Holder`: the missing `Shape` is the real error).
 
 ## Implementation notes
 
