@@ -299,6 +299,62 @@ pub fn Slice.last(self: Self): &T? from self {
     return &self[n - 1];
 }
 
+/// True when both views hold equal elements in the same order (Rust `a == b` on `[T]`). A
+/// bounded member (D-R5c.11): only views whose `T` implements `ops::Eq`. Same as `slice::eq`.
+/// @example run expect-exit=0
+/// module ex::slice_eq_method;
+/// import std::slice;
+/// fn main(): i32 {
+///     let xs: u32[3] = [1, 2, 3];
+///     let s: Slice<u32> = &xs;
+///     if (!s.eq(s) || s.eq(s[0..2]) || !s.contains(&3) || s.contains(&4)) {
+///         return 1;
+///     }
+///     if (!s.starts_with(s[0..1]) || !s.ends_with(s[1..3]) || s.find(&2) != 1) {
+///         return 2;
+///     }
+///     return 0;
+/// }
+pub fn Slice<T: ops::Eq>.eq(self: Self, other: Slice<T>): bool {
+    return eq<T>(self, other);
+}
+
+/// True when an element equals `value` (Rust `[T]::contains`).
+pub fn Slice<T: ops::Eq>.contains(self: Self, value: &T): bool {
+    var i: usize = 0;
+    while (i < self.len()) {
+        if (self[i].eq(value)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// True when the view begins with `prefix` (Rust `[T]::starts_with`). Same as
+/// `slice::starts_with`.
+pub fn Slice<T: ops::Eq>.starts_with(self: Self, prefix: Slice<T>): bool {
+    return starts_with<T>(self, prefix);
+}
+
+/// True when the view ends with `suffix` (Rust `[T]::ends_with`). Same as `slice::ends_with`.
+pub fn Slice<T: ops::Eq>.ends_with(self: Self, suffix: Slice<T>): bool {
+    return ends_with<T>(self, suffix);
+}
+
+/// The index of the first element equal to `value`, or `null` (Rust
+/// `iter().position(|x| x == value)`).
+pub fn Slice<T: ops::Eq>.find(self: Self, value: &T): usize? {
+    var i: usize = 0;
+    while (i < self.len()) {
+        if (self[i].eq(value)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
 /// Exchanges elements `i` and `j` (Rust `[T]::swap`); panics (index out of bounds) unless both
 /// are below `len()`. Same as the free `slice::swap`.
 pub fn SliceMut.swap(self: Self, i: usize, j: usize) {

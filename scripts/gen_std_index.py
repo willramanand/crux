@@ -72,6 +72,10 @@ def item_name(head: str, kind: str) -> str:
         path = rest.split(" as ")[0]
         alias = rest.split(" as ")[1] if " as " in rest else path.split("::")[-1]
         return alias.strip()
+    # A bounded member `fn Slice<T: ops::Eq>.eq` is named `Slice.eq` (D-R5c.11).
+    bounded = re.match(r"(\w+)<[^()]*>\.(\w+)", rest) if kind == "fn" else None
+    if bounded:
+        return bounded.group(1) + "." + bounded.group(2)
     match = re.match(r"[\w.:]+", rest)
     return match.group(0) if match else rest
 

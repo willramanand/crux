@@ -1207,6 +1207,10 @@ struct Function {
     // R4c c4 (D116): a monomorphized clone of a generic fn (codegen::partition owns it).
     bool instance = false;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
+    // R5c.1 (D-R5c.11): a bounded member `fn Owner<T: B>.m` re-spells the owner's params (all,
+    // in order, same names) to add bounds; adopt_owner_generics merges them (else E0419).
+    std::vector<GenericParam> owner_bounds;
+    Span owner_bounds_span;
     // R4c c5 slice 3 (D476): a method of a generic struct `fn Pair.m(..)` takes the template's
     // parameters as its first `owner_generics` generics (copied in at declare).
     size_t owner_generics = 0;

@@ -933,6 +933,45 @@ std::string bound_failure_tail(const Program& program, const std::string& bound_
     }
     return {};
 }
+// R5c.1 X2 (collections-r5c.md): the E0414 tail for a nominal type that lacks an interface
+// bound: how to declare it (Crux has no derive): "; add `struct P impl ops::Eq;` + `fn P.eq`".
+// Empty for generic instances, built-in types and interfaces without requirements.
+std::string missing_bound_hint(const Program& program, const Type& argument,
+                               const Interface* interface) {
+    if (!interface || interface->requirements.empty() || argument.form != Type::Named ||
+        argument.args) {
+        return {};
+    }
+    const char* keyword = nullptr;
+    if (const auto found = program.structures->find(argument.name);
+        found != program.structures->end() && !found->second->instance_of) {
+        keyword = "struct ";
+    } else if (program.enumerations->contains(argument.name)) {
+        keyword = "enum ";
+    }
+    if (!keyword) {
+        return {};
+    }
+    std::string type = argument.name;
+    type = type.substr(type.rfind('.') + 1);
+    std::string path = interface->module_name;
+    path = path.substr(path.rfind('.') + 1);
+    path += "::";
+    path += interface->name;
+    std::string method = interface->requirements[0].name;
+    method = method.substr(method.rfind('.') + 1);
+    std::string hint = "; add `";
+    hint += keyword;
+    hint += type;
+    hint += " impl ";
+    hint += path;
+    hint += "` and `fn ";
+    hint += type;
+    hint += '.';
+    hint += method;
+    hint += "(..)`";
+    return hint;
+}
 // D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
 std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
     if (e.kind != Expr::Call || e.text.find('.') == std::string::npos) {
@@ -2046,13 +2085,14 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         } else if (type_mentions_parameter(argument)) {
             continue; // a parametric composite (`S<Opt<T>>`): checked per concrete instance
         }
-        const auto unmet = [&](const std::string& bound_name, const char* code) {
-            use.source->fail(code,
-                             "type " + display_type(argument) + " does not implement " +
-                                 bound_name + ", required by the bound of '" + p.name + "' in " +
-                                 display_type(Type{name}) +
-                                 bound_failure_tail(program, bound_name, argument),
-                             span);
+        const auto unmet = [&](const std::string& bound_name, const char* code,
+                               const std::string& hint = {}) {
+            std::string message = "type " + display_type(argument) + " does not implement " +
+                                  bound_name + ", required by the bound of '" + p.name + "' in " +
+                                  display_type(Type{name});
+            message += bound_failure_tail(program, bound_name, argument);
+            message += hint;
+            use.source->fail(code, message, span);
         };
         if (p.copy_bound &&
             !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
@@ -2074,7 +2114,8 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             const auto& written =
                 j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{};
             if (!satisfies_bound(program, argument, interface, written)) {
-                unmet(bound_display(interface, written), "E0414");
+                unmet(bound_display(interface, written), "E0414",
+                      missing_bound_hint(program, argument, interface));
             }
             check_output_is_self(program, p, j, argument, display_type(Type{name}), *use.source,
                                  span);
@@ -6030,13 +6071,15 @@ class Checker {
             }
             const auto& p = f.generics[i];
             const Type& argument = *bound[i];
-            const auto unmet = [&](const std::string& bound_name, const char* code) {
+            const auto unmet = [&](const std::string& bound_name, const char* code,
+                                   const std::string& hint = {}) {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
-                s.fail(code,
-                       "type " + display_type(argument) + " does not implement " + bound_name +
-                           ", required by the bound of '" + p.name + "' in '" + e->text + "'" +
-                           bound_failure_tail(program, bound_name, argument),
-                       e->span);
+                std::string message = "type " + display_type(argument) + " does not implement " +
+                                      bound_name + ", required by the bound of '" + p.name +
+                                      "' in '" + e->text + "'";
+                message += bound_failure_tail(program, bound_name, argument);
+                message += hint;
+                s.fail(code, message, e->span);
             };
             // R6a.7 slice 3 (spec 14): a c opaque type has no size or value, so `rd<T>(p: T*)`
             // inferred from a `Tally*` must not bind T to it (the body reads and binds a T).
@@ -6093,7 +6136,8 @@ class Checker {
                 const auto& written =
                     j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{};
                 if (!satisfies_bound(program, argument, interface, written)) {
-                    unmet(bound_display(interface, written), "E0414");
+                    unmet(bound_display(interface, written), "E0414",
+                          missing_bound_hint(program, argument, interface));
                 }
                 check_output_is_self(program, p, j, argument, "'" + e->text + "'", s, e->span);
             }
@@ -13475,6 +13519,51 @@ class Phases {
         return t.args && std::ranges::any_of(
                              *t.args, [&](const auto& a) { return mentions_self(a.type, name); });
     }
+    // R5c.1 (D-R5c.11): a bounded member `fn Owner<T: B>.m` names every owner param, in order,
+    // by its declared name and adds bounds to them (the member answers only instances meeting
+    // them; a call on another instance is E0414). Anything else re-spelled is E0419.
+    static void merge_owner_bounds(const Function& f, const std::string& owner,
+                                   std::vector<GenericParam>& generics, Source* source) {
+        bool fits = f.owner_bounds.size() == generics.size();
+        for (size_t i = 0; fits && i < generics.size(); ++i) {
+            const auto& written = f.owner_bounds[i];
+            fits = written.name == generics[i].name && !written.const_type && !written.linear &&
+                   !written.ref && !written.fn_bound;
+        }
+        if (!fits) {
+            if (source) {
+                std::string params;
+                for (const auto& g : generics) {
+                    params += params.empty() ? "" : ", ";
+                    params += g.name;
+                }
+                std::string message = "a bounded member re-spells every parameter of ";
+                message += owner;
+                message += '<';
+                message += params;
+                message += ">, in order, only to add bounds (`fn ";
+                message += owner;
+                message += '<';
+                message += generics.empty() ? std::string("T") : generics[0].name;
+                message += ": ops::Eq";
+                message += generics.size() > 1 ? ", ..>." : ">.";
+                message += f.name.substr(f.name.find('.') + 1);
+                message += "`)";
+                source->fail("E0419", message, f.owner_bounds_span);
+            }
+            return;
+        }
+        for (size_t i = 0; i < generics.size(); ++i) {
+            auto& p = generics[i];
+            const auto& written = f.owner_bounds[i];
+            p.bound_args.resize(p.bounds.size());
+            for (size_t j = 0; j < written.bounds.size(); ++j) {
+                p.bounds.push_back(written.bounds[j]);
+                p.bound_args.push_back(j < written.bound_args.size() ? written.bound_args[j]
+                                                                     : nullptr);
+            }
+        }
+    }
     static void adopt_owner_generics(Module& module, Function& f, Source* source = nullptr) {
         const auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
         // c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct takes its params too.
@@ -13575,6 +13664,12 @@ class Phases {
             }
         }
         const SelfAssociated scope_associated(associated);
+        if (!owner_params && !f.owner_bounds.empty() && source) {
+            std::string message = "`";
+            message += owner;
+            message += "` takes no parameters here; a bounded member needs a generic owner";
+            source->fail("E0419", message, f.owner_bounds_span);
+        }
         if (!owner_params) {
             // IS1 A2: `Self` in a non-generic `fn T.m` names T. A statement's method names a
             // foreign or primitive owner: `Self` is the statement's written target.
@@ -13609,6 +13704,9 @@ class Phases {
             copy.ref = p.ref;       // DF.3a: and `struct S<ref T>` methods borrowed T
             generics.push_back(std::move(copy));
             self->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
+        }
+        if (!f.owner_bounds.empty()) {
+            merge_owner_bounds(f, owner, generics, source);
         }
         f.owner_generics = generics.size();
         for (auto& p : f.generics) {
@@ -16373,6 +16471,21 @@ class Phases {
             });
         }
     }
+    // R5c.1 slice 2 review: a bounded member `fn Owner<T: B>.m` answers only instances meeting
+    // its bounds, but a conformance's method serves every instance of the owner and a bound
+    // dispatch skips the added bounds. Conditional conformance is slice 3; until then a bounded
+    // member cannot implement a requirement (E0419).
+    static void bounded_requirement_fails(Source& source, const std::string& path,
+                                          const Function& f) {
+        if (std::ranges::none_of(f.owner_bounds,
+                                 [](const GenericParam& p) { return !p.bounds.empty(); })) {
+            return;
+        }
+        const auto method = f.name.substr(f.name.rfind('.') + 1);
+        std::string message = "a bounded member cannot implement " + path + '.' + method;
+        message += "; conditional conformance is R5c.1 slice 3";
+        source.fail("E0419", std::move(message), f.span);
+    }
     // c7 slice 5 (spec 11 Operators, D737): an operator method cannot declare `fails` (it may
     // trap like built-in arithmetic); E0413 with that reason instead of the bare signature
     // mismatch. `async` fns are not parsed yet (E0901 at the declaration).
@@ -16690,6 +16803,7 @@ class Phases {
                         throw Poisoned{}; // its own error is reported
                     }
                     operator_method_fails(source, interface, *f);
+                    bounded_requirement_fails(source, path, *f);
                     lending_fails(source, r, *f, entry.c);
                     if (!signature_matches(r, *f, entry.c)) {
                         // Another conformance of T requiring the same name: one method can

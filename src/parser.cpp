@@ -3252,7 +3252,16 @@ class Parser {
                 need("fn");
                 size_t definition_qualifiers = 0;
                 f.name = path(&definition_qualifiers);
-                const auto owner_args = skip_owner_args();
+                const size_t owner_start = pos;
+                auto owner_args = skip_owner_args();
+                if (owner_args && bounded_owner_args(owner_start)) {
+                    // R5c.1 (D-R5c.11): `fn Slice<T: ops::Eq>.contains` re-spells the owner's
+                    // params to add bounds; the checker matches them against the owner.
+                    pos = owner_start;
+                    f.owner_bounds_span = peek().span;
+                    f.owner_bounds = generic_params();
+                    owner_args.reset();
+                }
                 if (at(".")) {
                     // IS1 A1: `fn q::Sq.m` (module-qualified receiver) and
                     // `fn Vec3.Mul<f32>.mul` (interface qualifier) keep their paths.
@@ -3714,6 +3723,19 @@ class Parser {
     // member takes implicitly (D476). Bounded lookahead (depth <= 64, stops at `;` `{` `}` `(`
     // `=` or the end): a balanced `<..>` followed by `.` is skipped and recorded; the checker
     // rejects it (E0419) naming the owner's declaration. Anything else is left to the caller.
+    // R5c.1 (D-R5c.11): whether the owner args skipped from `from` (at `<`) to `pos` bound a
+    // parameter (`<T: B>`, a `:` at depth 1): a bounded member head, not E0419's case.
+    bool bounded_owner_args(size_t from) const {
+        int nesting = 0;
+        for (size_t i = from; i < pos; ++i) {
+            const auto& t = ts[i].text;
+            nesting += t == "<" ? 1 : t == ">" ? -1 : t == ">>" ? -2 : 0;
+            if (nesting == 1 && t == ":") {
+                return true;
+            }
+        }
+        return false;
+    }
     std::optional<Span> skip_owner_args() {
         if (!at("<")) {
             return std::nullopt;

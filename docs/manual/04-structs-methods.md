@@ -232,6 +232,34 @@ fn main(): i32 {
 }
 ```
 
+The one exception is a *bounded member*: re-spelling every parameter, in order, to add bounds.
+`fn Cell<T: ops::Eq>.same` exists only on instances whose `T` implements `ops::Eq`; a call on
+another instance is `E0414`, with a hint naming the statement and method to add. Renaming,
+dropping or adding a parameter is still `E0419`. Std uses the same form for view methods
+(`fn Slice<T: ops::Eq>.contains`, so `view.contains(&x)` after `import std::slice`).
+
+```crux run expect-exit=0
+module structs::bounded_member;
+import std::ops;
+
+struct Cell<T> {
+    v: T;
+}
+
+fn Cell<T: ops::Eq>.same(self: &Self, other: &Self): bool {
+    return self.v.eq(&other.v);
+}
+
+fn main(): i32 {
+    let a = Cell<u32> { v: 7 };
+    let b = Cell<u32> { v: 8 };
+    if (!a.same(&a) || a.same(&b)) {
+        return 1;
+    }
+    return 0;
+}
+```
+
 An instance nests at most 256 levels of generic type arguments: a generic fn or destructor that
 instantiates itself with ever larger arguments (`f<T>` calling `f<Holder<T>>`) stops with `E0002`.
 

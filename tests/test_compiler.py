@@ -17931,6 +17931,56 @@ fn main():i32{
         self.reject(head + "let s: Slice<u32> = &xs; let f = s.first(); xs[0] = 7; let g = f; }",
                     "E0202")
 
+    def test_bounded_members(self):
+        # R5c.1 slice 2 (D-R5c.11): `fn Owner<T: B>.m` re-spells the owner's params to add bounds;
+        # the member answers instances meeting them, others get E0414; any other re-spelling E0419.
+        program = textwrap.dedent("""\
+        module main;
+        import std::ops;
+        import std::slice;
+        struct Box<T> { v: T; }
+        fn Box<T: ops::Eq>.same(self: &Self, other: &Self): bool { return self.v.eq(&other.v); }
+        fn Box.get(self: &Self): &T from self { return &self.v; }
+        fn main(): i32 {
+            let a = Box<u32> { v: 7 };
+            let b = Box<u32> { v: 7 };
+            if (!a.same(&b) || *a.get() != 7) { return 1; }
+            let xs: u32[3] = [1, 2, 3];
+            let s: Slice<u32> = &xs;
+            let two: u32 = 2;
+            if (!s.contains(&two) || !s.eq(s) || !s.starts_with(s[0..1])) { return 2; }
+            if let i = s.find(&two) { if (i != 1) { return 3; } } else { return 4; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        head = "module main; import std::ops; import std::slice; struct P { x: u32; } struct Box<T> { v: T; } "
+        data = self.reject(head + "fn Box<T: ops::Eq>.same(self: &Self, o: &Self): bool { return self.v.eq(&o.v); }"
+                           " fn main() { let a = Box<P> { v: P { x: 1 } }; let b = a.same(&a); }", "E0414")
+        # X2 hint text pinned (Crux has no derive: the fix names the statement + method).
+        self.assertEqual("type main::P does not implement Eq, required by the bound of 'T' in 'same'; "
+                         "add `struct P impl ops::Eq` and `fn P.eq(..)`", data["diagnostics"][0]["message"])
+        data = self.reject(head + "fn main() { let ps: P[1] = [P { x: 1 }]; let s: Slice<P> = &ps; "
+                           "let p = P { x: 1 }; let b = s.contains(&p); }", "E0414")
+        self.assertIn("add `struct P impl ops::Eq` and `fn P.eq(..)`", data["diagnostics"][0]["message"])
+        for spelled in ("Box<U: ops::Eq>", "Box<T: ops::Eq, U: ops::Eq>", "P<T: ops::Eq>"):
+            with self.subTest(spelled=spelled):
+                self.reject(head + "fn " + spelled + ".m(self: &Self) {} fn main() {}", "E0419")
+        # Review fix: a bounded member cannot implement an interface requirement (the bound would be
+        # skipped through the interface); conditional conformance is slice 3. (A statement cannot name a
+        # generic owner, so the list form `struct Box<T> impl Show` is the only way in.)
+        show = ("module main; import std::ops; interface Show { fn show(self: &Self): u32; } "
+                "struct P { x: u32; } ")
+        for bound in ("ops::Eq", "Copy"):
+            with self.subTest(bound=bound):
+                data = self.reject(show + "struct Box<T> impl Show { v: T; } fn Box<T: " + bound +
+                                   ">.show(self: &Self): u32 { return 1; } "
+                                   "fn f<S: Show>(s: &S): u32 { return s.show(); } "
+                                   "fn main() { let b = Box<P> { v: P { x: 1 } }; let n = f(&b); }", "E0419")
+                self.assertIn("a bounded member cannot implement Show.show", data["diagnostics"][0]["message"])
+
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
         # take / for / is_subset / is_superset / is_disjoint / intersection / difference /

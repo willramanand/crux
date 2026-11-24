@@ -29,7 +29,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (21 items, `stdlib/std/slice.cx`)
+- `std::slice` (26 items, `stdlib/std/slice.cx`)
 - `std::string` (28 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
@@ -607,6 +607,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Slice.is_empty` | fn | `pub fn Slice.is_empty(self: Self): bool` | True when the view has no elements (Rust `[T]::is_empty`). |
 | `Slice.first` | fn | `pub fn Slice.first(self: Self): &T? from self` | The first element, or `null` when the view is empty (Rust `[T]::first`). |
 | `Slice.last` | fn | `pub fn Slice.last(self: Self): &T? from self` | The last element, or `null` when the view is empty (Rust `[T]::last`). |
+| `Slice.eq` | fn | `pub fn Slice<T: ops::Eq>.eq(self: Self, other: Slice<T>): bool` | True when both views hold equal elements in the same order (Rust `a == b` on `[T]`). |
+| `Slice.contains` | fn | `pub fn Slice<T: ops::Eq>.contains(self: Self, value: &T): bool` | True when an element equals `value` (Rust `[T]::contains`). |
+| `Slice.starts_with` | fn | `pub fn Slice<T: ops::Eq>.starts_with(self: Self, prefix: Slice<T>): bool` | True when the view begins with `prefix` (Rust `[T]::starts_with`). |
+| `Slice.ends_with` | fn | `pub fn Slice<T: ops::Eq>.ends_with(self: Self, suffix: Slice<T>): bool` | True when the view ends with `suffix` (Rust `[T]::ends_with`). |
+| `Slice.find` | fn | `pub fn Slice<T: ops::Eq>.find(self: Self, value: &T): usize?` | The index of the first element equal to `value`, or `null` (Rust `iter().position(\|x\| x == value)`). |
 | `SliceMut.swap` | fn | `pub fn SliceMut.swap(self: Self, i: usize, j: usize)` | Exchanges elements `i` and `j` (Rust `[T]::swap`); panics (index out of bounds) unless both are below `len()`. |
 | `SliceMut.reverse` | fn | `pub fn SliceMut.reverse(self: Self)` | Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise. |
 
