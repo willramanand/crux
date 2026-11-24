@@ -13514,7 +13514,15 @@ class Checker {
     // (E0862). Fills what lowering emits: the byte image (empty = all zero: .bss), size,
     // alignment (`@layout::align` raises it) and placement (an InteriorMut inside = writable).
     void static_value(GlobalDeclaration& g) {
-        if (!marker_type(program, g.type, true)) {
+        // R8.5: a `thread_local static` is never shared (each thread has its own copy), but no
+        // thread-exit destructor runs, so its type has no cleanup.
+        if (g.per_thread && g.type.needs_cleanup()) {
+            s.fail("E0862",
+                   "thread_local static type '" + display_type(g.type) +
+                       "' needs cleanup; no destructor runs at thread exit",
+                   g.span);
+        }
+        if (!g.per_thread && !marker_type(program, g.type, true)) {
             s.fail("E0862",
                    "static type '" + display_type(g.type) + "' is not Share" +
                        marker_failure_tail(program, g.type, true) +
@@ -13547,7 +13555,8 @@ class Checker {
     struct ConstConstructor {
         std::string_view module, name, payload;
     };
-    static constexpr std::array<ConstConstructor, 4> const_constructors{{
+    static constexpr std::array<ConstConstructor, 5> const_constructors{{
+        {"std.cell", "Cell", "inner"},
         {"std.sync", "Mutex", "value"},
         {"std.sync", "Once", ""},
         {"std.sync", "Condvar", ""},

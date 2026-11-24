@@ -1488,7 +1488,8 @@ struct GlobalDeclaration {
     // H4.3 (spec 12 rule 8): `static NAME: T = init;`. The checker fills `image` (the
     // initializer's bytes, size_of<T> long; empty = all zero), `align` (T's alignment raised by
     // `@layout::align`) and `writable` (T holds an InteriorMut: .data / .bss, else .rodata).
-    bool is_static = false, writable = false;
+    // R8.5: `per_thread` = `thread_local static` (one copy per thread, LLVM thread_local).
+    bool is_static = false, writable = false, per_thread = false;
     std::uint64_t size = 0, align = 1;
     std::string image = {};
     size_t unit = 0; // the defining unit (program.units index), set by the checker

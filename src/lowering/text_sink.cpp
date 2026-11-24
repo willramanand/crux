@@ -88,12 +88,15 @@ Ref TextSink::external_global(const std::string& name, IrType type, bool dllimpo
     return named(name);
 }
 Ref TextSink::static_storage(const std::string& name, IrType type, const Init* init, bool writable,
-                             uint64_t align) {
+                             uint64_t align, ThreadLocal tls) {
+    const char* model = tls == ThreadLocal::local_exec        ? "thread_local(localexec) "
+                        : tls == ThreadLocal::general_dynamic ? "thread_local "
+                                                              : "";
     if (init) {
-        globals << name << " = hidden " << (writable ? "global " : "constant ") << type.text()
-                << ' ' << init_spelling(*init);
+        globals << name << " = hidden " << model << (writable ? "global " : "constant ")
+                << type.text() << ' ' << init_spelling(*init);
     } else {
-        globals << name << " = external hidden global " << type.text();
+        globals << name << " = external hidden " << model << "global " << type.text();
     }
     globals << ", align " << align << '\n';
     return named(name);

@@ -363,7 +363,8 @@ lowering::Ref LlvmSink::external_global(const std::string& name, lowering::IrTyp
 }
 
 lowering::Ref LlvmSink::static_storage(const std::string& name, lowering::IrType ir,
-                                       const lowering::Init* init, bool writable, uint64_t align) {
+                                       const lowering::Init* init, bool writable, uint64_t align,
+                                       lowering::ThreadLocal tls) {
     auto* variable = api.LLVMAddGlobal(module, type(ir), unsigiled(name).c_str());
     if (init) {
         api.LLVMSetInitializer(variable, init_value(ir, *init));
@@ -372,6 +373,11 @@ lowering::Ref LlvmSink::static_storage(const std::string& name, lowering::IrType
     api.LLVMSetLinkage(variable, LLVMExternalLinkage);
     api.LLVMSetVisibility(variable, LLVMHiddenVisibility);
     api.LLVMSetAlignment(variable, static_cast<unsigned>(align));
+    if (tls != lowering::ThreadLocal::none) {
+        api.LLVMSetThreadLocalMode(variable, tls == lowering::ThreadLocal::local_exec
+                                                 ? LLVMLocalExecTLSModel
+                                                 : LLVMGeneralDynamicTLSModel);
+    }
     return make_address(variable);
 }
 

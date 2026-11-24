@@ -1125,8 +1125,8 @@ class Parser {
         const bool function = word == "fn" || (word == "unsafe" && at_token + 1 < ts.size() &&
                                                ts[at_token + 1].text == "fn");
         // H4.3: `[pub] static NAME: T = init;` takes the Static directives.
-        return word == "struct" || word == "let" || word == "var" || word == "static" || c_record ||
-               ref_record || function;
+        return word == "struct" || word == "let" || word == "var" || word == "static" ||
+               word == "thread_local" || c_record || ref_record || function;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
@@ -3279,9 +3279,13 @@ class Parser {
                     }
                 }
                 if (!at("fn")) {
-                    if (at("thread_local")) {
-                        s.fail("E0901", "`thread_local static` is not implemented (R8)",
-                               peek().span);
+                    // R8.5 (spec 12 rule 8): `[pub] thread_local static NAME: T = init;`, one
+                    // copy per thread (T need not be Share; no cleanup, E0862).
+                    bool per_thread = false;
+                    if (at("thread_local") && pos + 1 < ts.size() && ts[pos + 1].text == "static" &&
+                        !c_storage) {
+                        take();
+                        per_thread = true;
                     }
                     if (at("static") && !c_storage) {
                         // H4.3 (spec 12 rule 8): `[pub] static NAME: T = init;`, one global the
@@ -3290,6 +3294,7 @@ class Parser {
                         global.span.start = declaration_start;
                         take();
                         global.is_static = true;
+                        global.per_thread = per_thread;
                         global.public_symbol = f.public_symbol;
                         global.target_conditions = std::move(f.target_conditions);
                         attach_builtins(global.annotations, annotations::Static);

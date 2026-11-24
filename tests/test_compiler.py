@@ -13522,7 +13522,6 @@ fn main():i32{
             ("static A: i32 = 1; static X: i32 = A + 1; fn main(){}","E0862","not constant"),
             # A call waits for const fn (D-H4.6): the constant evaluator refuses it.
             ("fn f(): i32 { return 1; } static X: i32 = f(); fn main(){}","E0901","function evaluation"),
-            ("thread_local static X: i32 = 1; fn main(){}","E0901","thread_local"),
             # No `from static` contract yet: returning `&NAME` needs a borrowed input (E0204).
             ("import std::atomic::Atomic; static A: Atomic<u32> = Atomic.new(1);"
              " fn get(): &Atomic<u32> { return &A; } fn main(){}","E0204","borrowed input"),
@@ -13559,6 +13558,57 @@ fn main():i32{
         })
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0111",data)
+
+    def test_thread_local_static(self):
+        # R8.5 (spec 12 rule 8, concurrency.md section 4): one copy per thread, starting from the
+        # constant image; T need not be Share; no cleanup (E0862); a borrow cannot cross to a
+        # thread unless T is Share (S3, E0863) nor leave the function (E0204).
+        program = """module main;
+import std::cell::Cell; import std::thread;
+thread_local static DEPTH: Cell<u64> = Cell.new(3);
+pub thread_local static TAG: u32 = 7;
+fn add(n: u64): u64 { var i: u64 = 0; while (i < n) { DEPTH.set(DEPTH.get() + 1); i += 1; }
+    return DEPTH.get(); }
+fn main(): i32 {
+    DEPTH.set(1000);
+    var sum: u64 = 0;
+    thread::scope(fn(s: &thread::Scope) {
+        let a = s.start(fn(): u64 { return add(5); });
+        let b = s.start(fn(): u64 { return add(7); });
+        sum = (move a).join() * 100 + (move b).join(); });
+    if (sum != 810) { return 1; }
+    if (DEPTH.get() != 1000 || TAG != 7) { return 2; }
+    return 42; }
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        source = self.fixture(program)
+        executable = source.parent / ("tls.exe" if os.name == "nt" else "tls")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        ir = "".join(slot_ir(path.parent) for path in records)
+        # Windows: the general model (its `_tls_index` read links the CRT TLS directory).
+        model = "thread_local" if os.name == "nt" else r"thread_local\(localexec\)"
+        self.assertRegex(ir, r"@crux_static_main\$DEPTH = hidden " + model + r" global \[8 x i8\]")
+        other = self.invoke("check", self.fixture(program), "--target", "linux-x64", "--format", "json")
+        self.assertEqual(other.returncode, 0, self.envelope(other))
+        head = "module main; import std::cell::Cell; import std::thread;\n"
+        for text, code, needle in [
+            ("struct D { x: i32; }\ndrop fn D(self: &mut D) {}\n"
+             "thread_local static X: D = D { x: 1 };\nfn main() {}", "E0862", "needs cleanup"),
+            ("thread_local static C: Cell<i32> = Cell.new(1);\nfn main() { let r = &C;"
+             " thread::scope(fn(s: &thread::Scope) { let a = s.start(fn(): i32 {"
+             " return r.get(); }); (move a).join(); }); }", "E0863", "is InteriorMut"),
+            ("thread_local static C: Cell<i32> = Cell.new(1);\n"
+             "fn get(): &Cell<i32> { return &C; }\nfn main() {}", "E0204", "borrowed input"),
+        ]:
+            with self.subTest(reject=code):
+                data = self.reject(head + text + "\n", code)
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
 
     def test_static_aggregates_and_locks(self):
         # R8.5 (D878): struct / array literal statics and the std lock constructors as const

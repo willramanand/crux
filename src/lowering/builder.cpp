@@ -656,7 +656,7 @@ Addr ModuleBuilder::external_global(const std::string& name, IrType type, bool d
 }
 Addr ModuleBuilder::static_storage(const std::string& name, IrType value, uint64_t size,
                                    const std::string* image, bool define, bool writable,
-                                   uint64_t align) {
+                                   uint64_t align, ThreadLocal tls) {
     const auto storage = types.array(size, types.i8());
     // The image byte by byte (Init::bytes would append a NUL); an empty image is all zero.
     Init init = Init::zero();
@@ -671,7 +671,8 @@ Addr ModuleBuilder::static_storage(const std::string& name, IrType value, uint64
     if (define) {
         check_init(types, storage, init);
     }
-    const auto ref = sink.static_storage(name, storage, define ? &init : nullptr, writable, align);
+    const auto ref =
+        sink.static_storage(name, storage, define ? &init : nullptr, writable, align, tls);
     return {ref, value, ref};
 }
 Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,

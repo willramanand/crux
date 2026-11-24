@@ -405,8 +405,21 @@ void Backend::declare_constants(const Unit& unit) {
     }
 }
 Addr Backend::static_storage(const GlobalDeclaration& g, bool define) {
+    ThreadLocal tls = ThreadLocal::none;
+    if (g.per_thread) {
+        // R8.5: an ELF / Mach-O executable (entry `main`, `crux test`, a fuzz target) takes
+        // local-exec. Windows keeps the default: its access reads `_tls_index`, the reference
+        // that links the CRT's TLS directory (`_tls_used`, libcmt tlssup); local-exec skips it
+        // and the image gets no TLS directory at all (garbage per-thread data).
+        const auto& root = program.units[0]->module.functions;
+        const bool executable =
+            options.test || !options.fuzz_target.empty() ||
+            std::ranges::any_of(root, [](const auto& f) { return f.name == "main"; });
+        const bool windows = std::string_view{program.target->os} == "windows";
+        tls = executable && !windows ? ThreadLocal::local_exec : ThreadLocal::general_dynamic;
+    }
     return module.static_storage('@' + g.link_name, ir(g.type), g.size, &g.image, define,
-                                 g.writable, g.align);
+                                 g.writable, g.align, tls);
 }
 void Backend::define_statics() {
     if (!cgu.statics) {

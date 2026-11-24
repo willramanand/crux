@@ -29,6 +29,10 @@ struct IrCounts {
 // POSIX programs importing std::env (args) / std::io (sigpipe); with neither the shim stays
 // `main()` (pay for what you use: hello world unchanged). R8.1 slice 4 (D-R8.10): programs
 // importing std::thread record the main thread's id first (any OS; no argc / argv).
+// R8.5: the TLS model of a `thread_local static` (none = an ordinary static). Programs with
+// an entry point use local-exec (the cheapest; the object ends up in the executable); others
+// (a library linked into foreign code) keep LLVM's general-dynamic default.
+enum class ThreadLocal : uint8_t { none, local_exec, general_dynamic };
 struct StartupHooks {
     bool args = false;
     bool ignore_sigpipe = false;
@@ -402,7 +406,8 @@ class ModuleBuilder {
     Addr external_global(const std::string& name, IrType type, bool dllimport);
     // H4.3: a static's `[size x i8]` storage (Sink::static_storage), addressed as `value`.
     Addr static_storage(const std::string& name, IrType value, uint64_t size,
-                        const std::string* image, bool define, bool writable, uint64_t align);
+                        const std::string* image, bool define, bool writable, uint64_t align,
+                        ThreadLocal tls);
     // R4d d1: the constant `[N x ptr]` vtable `name` over `slots` (an empty name = a null slot):
     // linkonce_odr hidden in its own comdat when `comdat`, else internal. Its address.
     // d1b (D828): `words` (size, align) follow the slots as inttoptr constants.

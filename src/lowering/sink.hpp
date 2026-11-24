@@ -74,7 +74,7 @@ class Sink {
     // H4.3: a `static` item, hidden and aligned to `align`: defined with `*init` (`constant`
     // unless `writable`), or with a null `init` declared for another CGU's definition.
     virtual Ref static_storage(const std::string& name, IrType type, const Init* init,
-                               bool writable, uint64_t align) = 0;
+                               bool writable, uint64_t align, ThreadLocal tls) = 0;
     // An external function the module calls but does not define: an LLVM intrinsic, declared on
     // first use. The module's own functions and the runtime's are not declared here.
     virtual void declare(const Callee& callee) = 0;
@@ -238,7 +238,7 @@ class TextSink final : public Sink {
                const Init& init) override;
     Ref external_global(const std::string& name, IrType type, bool dllimport) override;
     Ref static_storage(const std::string& name, IrType type, const Init* init, bool writable,
-                       uint64_t align) override;
+                       uint64_t align, ThreadLocal tls) override;
     void declare(const Callee& callee) override;
     void declare_external(const Callee& callee) override;
     void entry_point(const Callee& main, const Attributes& attributes,
