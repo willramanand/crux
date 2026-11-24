@@ -656,6 +656,13 @@ fn Ring.pop(self: &mut Self): T {
     }
 }
 
+/// After a pop: wake a sender asleep on a full ring only once the ring is down to half (D885).
+/// Waking on every pop turns a full ring into one futex wake + wait per value (the sender
+/// refills the one slot and sleeps again); waiting for half lets it refill in a batch.
+fn Ring.wake_sender(self: &Self): bool {
+    return self.full_waits != 0 && self.count <= self.room / 2;
+}
+
 /// Drops the values still queued and frees the slots.
 drop fn Ring(self: &mut Self) {
     while (self.count != 0) {
@@ -801,7 +808,7 @@ pub fn Receiver.recv(self: &Self): T? {
         return null;
     }
     let value = guard.get_mut().pop();
-    if (guard.get().full_waits != 0) {
+    if (guard.get().wake_sender()) {
         shared.emptied.notify_one();
     }
     return move value;
@@ -818,7 +825,7 @@ pub fn Receiver.try_recv(self: &Self): T fails TryRecvError {
         return err(.empty);
     }
     let value = guard.get_mut().pop();
-    if (guard.get().full_waits != 0) {
+    if (guard.get().wake_sender()) {
         shared.emptied.notify_one();
     }
     return ok(move value);
