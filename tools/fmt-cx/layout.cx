@@ -1256,6 +1256,27 @@ fn qualifier_follows(src: Slice<u8>, p: &mut Layout): bool {
     return false;
 }
 
+// C++ `bounded_owner_args`: at the `<` of owner args (`qualifier_follows` held), true when a
+// `:` sits at angle depth 1 (`fn Slice<T: ops::Eq>.eq`).
+fn owner_bounded(src: Slice<u8>, p: &mut Layout): bool {
+    var depth: i64 = 0;
+    var t = p.tok;
+    while (true) {
+        if (is(src, t, "<".bytes())) {
+            depth += 1;
+        } else if (lex::code(t.kind) == 3 && src[t.start] == b'>') {
+            depth -= (t.end - t.start) as i64;
+            if (depth <= 0) {
+                return false;
+            }
+        } else if (depth == 1 && is(src, t, ":".bytes())) {
+            return true;
+        }
+        t = lex::next(src, t.end);
+    }
+    return false;
+}
+
 // C++ `receiver_tail`: `. [iface_ref .] name` after a receiver path.
 fn receiver_tail(src: Slice<u8>, p: &mut Layout) {
     need(src, p, ".".bytes());
@@ -1530,6 +1551,15 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     eat(src, p, "unsafe".bytes());
     need(src, p, "fn".bytes());
     path(src, p);
+    // R5c.1 (D-R5c.11): `fn Slice<T: ops::Eq>.eq` re-spells the owner's params with bounds;
+    // a plain `fn Owner<T>.m` keeps type arguments (C++ `bounded_owner_args`).
+    if (at(src, p, "<".bytes()) && qualifier_follows(src, p)) {
+        if (owner_bounded(src, p)) {
+            generic_params(src, p);
+        } else {
+            type_arguments(src, p);
+        }
+    }
     if (at(src, p, ".".bytes())) {
         receiver_tail(src, p);
     }

@@ -462,6 +462,10 @@ LAYOUT_SNIPPETS = {
     "generic-impl-bound": (b"module m;\ninterface Show { fn show(self: &Self): i32; }\n"
                            b"struct Holder<T> impl Show { v: T; }\nfn Holder.show(self: &Self): i32 { return 1; }\n"
                            b"fn f() { let b = Holder<u8> { v: 1 }; let n = b.show(); }\n"),
+    # R5c.1 (D-R5c.11): bounded member re-spells the owner params (a ':' at depth 1).
+    "bounded-member": (b"module m;\nimport std::ops;\nstruct Box<T, U> { v: T; w: U; }\n"
+                       b"fn Box<T: ops::Eq + Copy, U>.same(self: &Self, o: &Self): bool { return self.v == o.v; }\n"
+                       b"fn Box.plain(self: &Self): i32 { return 1; }\n"),
 }
 
 # Large tables (slice 7: growable, no capacity caps): 1000 `>>=` splits of nested generics,
