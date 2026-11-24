@@ -210,7 +210,8 @@ void Backend::consume(const Expr& e) {
 }
 void Backend::local_slot(int symbol, const Type& type) {
     auto& local = locals[symbol];
-    local.slot = fn.stack_slot(slot(symbol), ir(type));
+    // A generic R = void local holds nothing; a byte slot keeps the alloca sized (never read).
+    local.slot = fn.stack_slot(slot(symbol), type.name == "void" ? types.i8() : ir(type));
     if (type.needs_cleanup()) {
         local.live = fn.flag(live(symbol));
         moved_slots(symbol);
@@ -311,6 +312,10 @@ void Backend::lower_statement(const Stmt& st) {
         }
         if (memory(st.type)) {
             into(*st.expr, local.slot);
+        } else if (st.type.name == "void") {
+            // A generic `let r = f();` instantiated with R = void (`thread::scope` over a void
+            // body): the call runs, nothing is stored.
+            expression(*st.expr);
         } else {
             fn.store(expression(*st.expr), local.slot);
         }

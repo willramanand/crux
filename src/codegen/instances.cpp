@@ -676,6 +676,14 @@ class Instantiator {
             c.args[0]->type = found->second->closure_mutable
                                   ? Type::compose(Type::MutableReference, target)
                                   : Type::compose(Type::SharedReference, target);
+            // The FnOnce bound gave up `f` (owned here, its last use), so an FnMut env's
+            // `&mut f` is fine on an immutable binding (`f: F`): the D115 recheck borrows it.
+            if (found->second->closure_mutable) {
+                for (Expr* place = c.args[0]->args[0].get(); place;
+                     place = place->kind == Expr::Member ? place->args[0].get() : nullptr) {
+                    place->mutable_place = true;
+                }
+            }
         }
         c.text = closure.name;
         c.link_name = closure_link(*found->second, span, &c);

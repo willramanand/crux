@@ -13896,6 +13896,23 @@ fn main():i32{
         self.reject("module main;\nfn run<F: FnOnce(): i32 + Copy>(f: F): i32 { return f(); }\n"
                     "fn main() {}\n", "E0901", status="unsupported")
 
+    def test_generic_void_result_and_once_recheck(self):
+        # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
+        # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed
+        # `&mut f` in the instance, which the D115 recheck accepts (old: E9000, E0202 inside).
+        program = (
+            "module main;\n"
+            "fn g<R, F: FnOnce(): R>(f: F): R { let r = f(); return move r; }\n"
+            "fn main(): i32 {\n"
+            "    var x: i32 = 1;\n"
+            "    g(fn() { x = 40; });\n"
+            "    let y = g(fn(): i32 { x = x + 1; return 1; });\n"
+            "    return x + y; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+
     def test_std_thread_builder(self):
         # R8.1 slice 2: Builder (name, stack size, io::Error), current_name, ThreadId, sub-ms
         # sleep; a stress loop (8 threads x 50 named start-joins each, time-limited).
