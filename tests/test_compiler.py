@@ -17930,6 +17930,25 @@ fn main():i32{
                     "let g = f; }", "E0202")
         self.reject(head + "let s: Slice<u32> = &xs; let f = s.first(); xs[0] = 7; let g = f; }",
                     "E0202")
+        # Slice 2: a sized array receiver auto-views (old: E0102 "type 'u32[2]' has no methods").
+        auto_view = textwrap.dedent("""\
+        module main;
+        import std::slice;
+        fn main(): i32 {
+            var xs: u32[3] = [1, 2, 3];
+            let two: u32 = 2;
+            if (xs.is_empty() || !xs.contains(&two)) { return 1; }
+            xs.reverse();
+            if let f = xs.first() { if (*f != 3) { return 2; } } else { return 3; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, case="auto-view"):
+                self.native(auto_view, exit_code=42, mode=mode)
+        self.reject(head + "let f = xs.first(); xs[0] = 7; let g = f; }", "E0202")
+        self.reject("module main; import std::slice; fn main() { let xs: u32[2] = [1, 2]; xs.reverse(); }",
+                    "E0104")
 
     def test_bounded_members(self):
         # R5c.1 slice 2 (D-R5c.11): `fn Owner<T: B>.m` re-spells the owner's params to add bounds;

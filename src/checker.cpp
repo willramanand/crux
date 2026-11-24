@@ -5969,6 +5969,9 @@ class Checker {
             while (told.reference() || told.form == Type::Owner) {
                 told = *told.element;
             }
+            if (f.sealed_builtin && told.form == Type::Array) {
+                told = Type::array(*told.element, Type::unsized); // R5c.1: arrays auto-view
+            }
             if (!unify(f, pattern, told, bound)) {
                 s.fail("E0102",
                        "receiver of '" + e->text + "' is " + display_type(e->args[0]->type) +
@@ -6339,7 +6342,8 @@ class Checker {
     // is checked as an argument), an int / float or StringView. Any loaded std unit counts
     // (D-C292); lookup goes through the signature pass's name index (`program.sealed_methods`).
     Function* sealed_method(const Type& type, const std::string& name) {
-        const bool view = type.form == Type::Array && type.length == Type::unsized;
+        // A sized array receiver (`xs.is_empty()` on `u32[2]`) answers too: it auto-views.
+        const bool view = type.form == Type::Array;
         if (!view && !(type.form == Type::Named && (type.numeric() || type.string_view()))) {
             return nullptr;
         }
@@ -6553,7 +6557,13 @@ class Checker {
             }
             dereference(e);
         }
-        if (e->type != *expected.element) {
+        // R5c.1: a sized array receiver of a sealed view method auto-views (`xs.reverse()` is
+        // `(&mut xs).reverse()`): borrow the array, then coerce the borrow to the view.
+        const auto& want = *expected.element;
+        const bool auto_view = want.form == Type::Array && want.length == Type::unsized &&
+                               e->type.form == Type::Array && e->type.length != Type::unsized &&
+                               *e->type.element == *want.element;
+        if (e->type != want && !auto_view) {
             s.fail("E0102", "receiver type does not match its method", e->span);
         }
         if (!e->is_place) {
@@ -6572,11 +6582,14 @@ class Checker {
         refuse_packed_borrow(*e, "the method receiver");
         auto borrow = std::make_unique<Expr>();
         borrow->kind = Expr::Borrow;
-        borrow->type = expected;
+        borrow->type = auto_view ? Type::compose(expected.form, e->type) : expected;
         borrow->span = e->span;
         borrow->text = expected.form == Type::MutableReference ? "&mut" : "&";
         borrow->args.push_back(std::move(e));
         e = std::move(borrow);
+        if (auto_view) {
+            expression(e, expected);
+        }
     }
     // R4d d2 (spec 11 Function pointers): a non-local name that names a function (not a
     // constant) in a value position, else nullptr. Leaves every other name to lookup().

@@ -622,7 +622,8 @@ Entry format:
 - Workaround: `let s: Slice<u32> = &xs; s.is_empty()` (or `xs[0..2]`).
 - Proposal: a sized-array receiver auto-views (`&xs` / `&mut xs` by the method's owner) for sealed
   view methods, like Rust's unsized coercion; ROADMAP R5c.1 slice 2.
-- Outcome:
+- Outcome: fixed R5c.1 slice 2: `xs.is_empty()` / `xs.reverse()` on `u32[N]` borrow the array
+  (`&` / `&mut` by the method's owner) and view it.
 
 ## 2026-11-24 R8.1 severity medium: std buffers cannot cross threads
 
