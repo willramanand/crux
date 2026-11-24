@@ -5,7 +5,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 `- [ ] <area> | <what> | <file:line or doc section> | <step that deferred it>`.
 
 ## Skipped per-step checks (fast mode default, run at phase ends / HX)
-- [ ] atomics | H4.2 FAST: generic body `Atomic<T>` op with T a parameter skips E0860 / op-class checks (instances unchecked; a bad T reaches lowering as an internal error) | src/checker.cpp atomic_width | H4.2b
+- [ ] atomics | H4.2: E0860 for `Atomic<T>` formed or used in a generic body is checked only per instantiation (codegen/instances.cpp substitute -> atomic_instance_lock_free, span = the call site), so a never-instantiated generic body is not checked (no instance, no lowering). The unconditional unsafe Share / Transfer markers on Atomic<T> rest on E0860 staying complete: re-audit (or bound the markers on T) before any thread spawn / Share-bound std API lands | src/checker.cpp atomic_instance_lock_free + std/atomic markers | H4.2b
+- [ ] stdlib | main tip: std/ffi.cx:180 / :230 still call the removed `.slice(0, n)` (L1 slice 1 vs CString merge), so fmt-cx build + ~10 fast ctests fail on main (E0102 "no method 'slice'"); use `xs[0..n]` | stdlib/std/ffi.cx | lead
 - [ ] atomics | H4.2 FAST: no debugger script for atomic ops (debug-info rule); ops inherit the statement location | tests/test_debugger.py | H4.2b
 - [ ] atomics | H4.2 FAST: receiver must be a place or reference; temporaries go through `receiver` (not tested) | src/checker.cpp atomic_method | H4.2b
 - [ ] all | G8 tidy, G7 perf-gate, G3 full ctest, G4 Linux, G10 TSan per step -> phase end only | gates.ps1 | fast mode
