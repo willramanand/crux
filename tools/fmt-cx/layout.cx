@@ -1336,7 +1336,11 @@ fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
     generic_params(src, p);
     mark_need(src, p, "{".bytes(), members);
     while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
-        if (eat(src, p, "type".bytes())) {
+        // DF.3a: `ref type Item;` (std::iter::Iterator) admits a borrow-carrying type.
+        if (eat(src, p, "ref".bytes())) {
+            need(src, p, "type".bytes());
+            identifier(src, p);
+        } else if (eat(src, p, "type".bytes())) {
             identifier(src, p);
         } else {
             eat(src, p, "unsafe".bytes()); // R5.2: `unsafe fn free(...)` requirement
