@@ -15,7 +15,9 @@ test. Forbidden outcomes must never appear:
 
 Sensitivity control (harness-blind check): SB with release / acquire is allowed to show both loads
 0 (store buffering) and must do so at least once on x86-64; a harness that never shows it cannot
-see reorderings at all, so the run fails.
+see reorderings at all, so the run fails. A blind run is rerun up to CONTROL_RETRIES times (all
+checks again); still blind on a host with < 2 CPUs -> skip with a message (threads never overlap).
+The C driver's hook CRUX_LITMUS_FAIL_THREAD=<n> fakes a failed start of worker n (part 1b).
 
 Two harnesses share the Crux bodies (`export C fn`):
 1. C twin (H4.4): a clang-compiled C driver starts the threads (CreateThread / pthread), a
@@ -47,6 +49,7 @@ EXE = ".exe" if os.name == "nt" else ""
 ROUNDS = int(os.environ.get("CRUX_LITMUS_ROUNDS", "1000000"))
 LITMUS_MS = int(os.environ.get("CRUX_LITMUS_MS", "10000"))
 MIN_ROUNDS = 20000
+CONTROL_RETRIES = 2
 X86 = platform.machine().lower() in ("amd64", "x86_64")
 
 # name, threads, forbidden outcome codes, control (must be seen at least once on x86-64)
@@ -276,13 +279,36 @@ uint64_t litmus_run(uint32_t which, uint64_t rounds, uint32_t ms) {
 #else
     pthread_t workers[4];
 #endif
-    for (uint32_t t = 1; t < nthreads; t++) {
+    /* Test hook: CRUX_LITMUS_FAIL_THREAD=<digit> fakes a failed start of that worker. */
+    char fail[4];
+    uint32_t fail_at = env_get("CRUX_LITMUS_FAIL_THREAD", fail, sizeof fail) &&
+                               fail[0] >= '1' && fail[0] <= '9'
+                           ? (uint32_t)(fail[0] - '0')
+                           : 0;
+    uint32_t started = 1;
+    for (; started < nthreads; started++) {
+        if (started == fail_at) break;
 #ifdef _WIN32
-        workers[t] = CreateThread(0, 0, run, (LPVOID)(uintptr_t)t, 0, 0);
-        if (!workers[t]) return 0;
+        workers[started] = CreateThread(0, 0, run, (LPVOID)(uintptr_t)started, 0, 0);
+        if (!workers[started]) break;
 #else
-        if (pthread_create(&workers[t], 0, run, (void *)(uintptr_t)t) != 0) return 0;
+        if (pthread_create(&workers[started], 0, run, (void *)(uintptr_t)started) != 0) break;
 #endif
+    }
+    if (started < nthreads) {
+        /* A thread failed to start: the started workers wait in the first barrier (sense 1),
+           which can never fill. Set quit, release that barrier, join them, report 0 rounds. */
+        atomic_store(&quit, 1);
+        atomic_store(&sense, 1);
+        for (uint32_t t = 1; t < started; t++) {
+#ifdef _WIN32
+            WaitForSingleObject(workers[t], INFINITE);
+            CloseHandle(workers[t]);
+#else
+            pthread_join(workers[t], 0);
+#endif
+        }
+        return 0;
     }
     uint64_t start = now_ms();
     uint32_t local = 0;
@@ -560,7 +586,9 @@ def vendor(work, name, archive):
 
 
 def program(template, rounds, stop):
-    stop_text = str(stop).replace("\\", "\\\\")
+    # Pasted into a Crux "..." literal: escape the backslash first, then quote / CR / LF.
+    stop_text = (str(stop).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+                 .replace("\r", "\\r"))
     return (template.replace("TESTS", str(len(TESTS))).replace("LIMIT_MS", str(LITMUS_MS))
             .replace("ROUNDS", str(rounds)).replace("STOP_PATH", stop_text))
 
@@ -579,8 +607,11 @@ def parse(output):
     return runs, hist
 
 
-def check(label, output, need_control):
+def check(label, output):
+    """Checks rounds + forbidden outcomes; returns {test index: shown histogram} of the tests
+    whose control outcome was not seen (the caller decides on reruns)."""
     runs, hist = parse(output)
+    blind = {}
     for index, (name, _, forbidden, control) in enumerate(TESTS):
         done = runs.get(index, 0)
         seen = hist.get(index, {})
@@ -589,9 +620,9 @@ def check(label, output, need_control):
         expect(f"{label} {name} ran >= {MIN_ROUNDS} rounds", done >= MIN_ROUNDS, output)
         bad = sum(seen.get(o, 0) for o in forbidden)
         expect(f"{label} {name} forbidden outcomes 0", bad == 0, f"{bad} forbidden of {done}")
-        if control is not None and need_control:
-            expect(f"{label} {name} reordering observed (harness not blind)",
-                   seen.get(control, 0) > 0, shown)
+        if control is not None and seen.get(control, 0) == 0:
+            blind[index] = shown
+    return blind
 
 
 def build(cruxc, work, source, label, flags, env, timeout=300):
@@ -604,14 +635,40 @@ def build(cruxc, work, source, label, flags, env, timeout=300):
     return exe
 
 
-def run(exe, label, need_control, env=None):
+def run_once(exe, label, env):
     limit = len(TESTS) * (LITMUS_MS / 1000 + 20) + 60
     ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=limit, cwd=exe.parent,
                          env=env)
-    if not expect(f"{label} exits 0", ran.returncode == 0,
-                  f"exit {ran.returncode}\n{ran.stdout}\n{ran.stderr}"):
+    ok = expect(f"{label} exits 0", ran.returncode == 0,
+                f"exit {ran.returncode}\n{ran.stdout}\n{ran.stderr}")
+    return ran, ok
+
+
+def run(exe, label, need_control, env=None):
+    ran, ok = run_once(exe, label, env)
+    if not ok:
         return ran
-    check(label, ran.stdout, need_control and X86)
+    blind = check(label, ran.stdout)
+    if not (need_control and X86) or not blind:
+        return ran
+    # The control needs two threads really running at once: a 1-CPU (or starved) host may never
+    # interleave them. Rerun the whole program up to CONTROL_RETRIES times (forbidden outcomes
+    # are checked on every run); still blind -> skip with a message on < 2 CPUs, else fail.
+    for attempt in range(1, CONTROL_RETRIES + 1):
+        print(f"     {label}: control not seen, rerun {attempt}/{CONTROL_RETRIES}")
+        again, ok = run_once(exe, f"{label} rerun {attempt}", env)
+        if not ok:
+            return again
+        still = check(f"{label} rerun {attempt}", again.stdout)
+        blind = {i: s for i, s in blind.items() if i in still}
+        if not blind:
+            return ran
+    for index, shown in blind.items():
+        name = TESTS[index][0]
+        if (os.cpu_count() or 1) < 2:
+            print(f"skip {label} {name} reordering control: 1 CPU, threads never overlap")
+            continue
+        expect(f"{label} {name} reordering observed (harness not blind)", False, shown)
     return ran
 
 
@@ -641,12 +698,31 @@ def main():
     build_env["CRUX_INTERNAL_VENDOR_LINKS"] = "app=litmus"
 
     # 1. C twin driver, O2 full rounds, O0 a tenth.
+    twin = None
     for level, flags, rounds in (("O2", ["--release"], ROUNDS), ("O0", [], max(ROUNDS // 10, MIN_ROUNDS))):
         source = work / f"twin-{level}.cx"
         source.write_text(program(C_TWIN_SOURCE, rounds, stop), encoding="utf-8")
         exe = build(cruxc, work, source, f"c-twin-{level}", flags, build_env)
         if exe:
             run(exe, f"c-twin {level}", True, env)
+            twin = exe
+
+    # 1b. A worker that fails to start (hook: worker 2 of IRIW's 4) -> the started workers are
+    # released + joined and the test reports 0 rounds; old driver: they spun forever (hang).
+    if twin:
+        stopped = work / "STOP-now"
+        stopped.write_text("", encoding="utf-8")
+        fail_env = dict(env, CRUX_LITMUS_STOP=str(stopped), CRUX_LITMUS_FAIL_THREAD="2")
+        try:
+            ran = subprocess.run([str(twin)], capture_output=True, text=True, timeout=120,
+                                 cwd=work, env=fail_env)
+            runs, _ = parse(ran.stdout)
+            iriw = [i for i, t in enumerate(TESTS) if t[1] == 4][0]
+            expect("c-twin thread-start failure returns 0 rounds",
+                   ran.returncode == 0 and runs.get(iriw) == 0 and runs.get(0, 0) > 0,
+                   ran.stdout + ran.stderr)
+        except subprocess.TimeoutExpired:
+            expect("c-twin thread-start failure returns (no hang)", False)
 
     # 2. Crux threads (R8.2 slice 2), O2 full rounds.
     source = work / "crux-threads.cx"
