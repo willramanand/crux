@@ -1353,7 +1353,11 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       tools/fmt-cx/main.cx is one long `\n`-joined literal -> multi-line raw `"""` literal (same bytes; test pins
       `--help` output). Sweep tools/fmt-cx for other hand-rolled code std already covers (`same()` slice equality,
       byte compares, manual loops) -> use std or log the std gap in docs/friction-log.md + SX row. Rule: tools read
-      like idiomatic Crux. Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch
+      like idiomatic Crux. Also (user 2026-11-23, lex.cx): text passed as `Slice<u8>` everywhere. Keep bytes only for
+      unvalidated file contents + paths (may be non-UTF-8); after `check_utf8` use `StringView` for source, token text,
+      names. Std first (SX): `StringView` starts_with / ends_with / find / split / byte_at / bytes, `Slice<T: Eq>` eq /
+      starts_with / find (Rust `str` / `[T]` parity tests); then drop hand-rolled `starts` / `same` / `text_equals`
+      loops. Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux
