@@ -867,6 +867,10 @@ Lane C (tooling):
       op x order; x86-64 asm spot checks (`lock xadd`, xchg store, full fence) (slice 1, D857)
 - [ ] H4.2b [O] H4.2 slice 2: aarch64 IR + object (`ldar` / `stlr`), C `_Atomic` twin, `T*?` atomics,
       `is_lock_free` / `get_mut`, LSP detail, debugger test. memory-model.md `## H4.2 implementation notes` Left
+      (slice 1 done: aarch64 object check, get_mut / is_lock_free D865, T*? E0860 D866, LSP; left: C twin,
+      bare `fence` import, debugger test)
+- [ ] H4.2c [O] `T*?` null-niche storage layout (one word, as at the C boundary) -> `Atomic<T*?>` (D866;
+      friction-log 2026-11-24). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
 - [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
       Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests
 - [ ] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;
