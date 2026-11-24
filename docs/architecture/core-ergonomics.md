@@ -359,6 +359,37 @@ Calls:
   unchanged. JSON `fixes` stays empty for W0920 until the compiler can fill the schema's
   `original_sha256`; the fix lives in the message and the LSP quick fix.
 
+### L1 slice 4 (`l1-4`: StringView slicing, editor grammars for L1 syntax)
+
+- `s[a..b]` / `[a..=b]` / `[..b]` / `[a..]` / `[..]` on a `StringView` (or `&StringView`): checker
+  `subslice` hands text to `text_slice`, which rewrites to `Cast(StringView, Subslice(*Cast(Slice<u8>,
+  s), a, b))` (the `bytes()` / `from_utf8_unchecked` casts, no new node kind); Subslice `text` "utf8"
+  makes `Backend::subslice` check each end below the length is not a continuation byte
+  (`b & 0xC0 == 0x80`, a branch so `s[len]` is never read) after the P0006 range guard; the whole `[..]`
+  form skips both. `hint` types a text range Index as the text. `&mut s[a..b]` = E0104.
+- tree-sitter: `for_in_statement` (pattern / value / body, label), `range_expression` (`a..b` / `a..=b`
+  anywhere; open forms `..b` / `a..` / `..` only as an index, aliased to the same node),
+  `while_statement` takes `let_condition`. `float_literal` now needs a digit after `.` (`0..10` lexed
+  as float `0.` + error before). Queries: `"in"` @keyword.repeat, for-in scope + definition (locals),
+  Zed `"in"` keyword; Zed pinned to the grammar commit (lead re-pins after merge if rewritten).
+  CLI: `npm ci` in editors/tree-sitter-crux, then `npx tree-sitter generate` (no global install).
+  VS Code: `in` scoped only in a `for (x in` head (contextual word, not reserved).
+- Tests: test_compiler.py `test_l1_string_view_slicing` (debug + release; P0006 on start / end inside a
+  scalar and out of range; `&mut` E0104); corpus "Range for, slicing and while let"; VS Code scope
+  lines in test/scopes/expressions.cx; manual ch3 "Slicing text" (2 doctests).
+- check-editor-grammars: 22 -> 15 failing fixtures; the 15 left predate L1 (closure / `Fn` bounds,
+  `<ref I: ..>` generics, layout field attributes, interpolation) - debt row.
+- Not done (slice 5): `Range<T>` / `RangeInclusive<T>` values (`let r = a..b; for (i in r)`: std
+  `std::ops::Range` + an expression form the checker types; grammar already parses it);
+  `.scalars()` iterator (and `for` over `.bytes()` yielding values, not `&u8`); LSP hover / completion
+  in `for` heads; `enumerate` (L2 tuples); std `iter()` ref-struct iterators on containers (R5c).
+
+Calls:
+
+- **D-C267:** a text slice whose end falls inside a UTF-8 sequence panics `P0006`, the same code as an
+  out-of-range or reversed bound (spec 10: slicing text validates range and scalar boundaries); one
+  panic class for "bad slice bounds", no new code. Bounds are byte offsets (no scalar index, spec 10).
+
 ### L8 slice 1 (`l8-match`: half-open ranges + `if let` patterns)
 
 - Bug carry first: G2 `editor-grammars` failed on `test_operator_bound_args_run` #2/#3: not the grammar

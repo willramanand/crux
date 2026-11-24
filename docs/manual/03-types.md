@@ -330,6 +330,34 @@ Not yet: `let b = s.bytes();` (the view's bytes as a named local; `E0902` until 
 origin). Pass `.bytes()` straight to a call, as the [UTF-8 section](#utf-8-stdstringutf8) does. Owned text is
 [`String`](#owned-text-string). Not yet: text literals in `const`.
 
+### Slicing text
+
+`s[a..b]` (and `s[a..=b]`, `s[..b]`, `s[a..]`, `s[..]`) is the `StringView` of bytes `a` up to `b`,
+viewing the same bytes. The bounds are byte offsets: a bound past the end, a reversed range or an
+end inside a multi-byte scalar panics `P0006`. Text views are read-only, so `&mut s[a..b]` is
+`E0104`.
+
+```crux run expect-exit=4
+module types::text_slices;
+
+fn main(): i32 {
+    let word = "h\u{e9}llo";          // U+00E9 takes bytes 1 and 2
+    let accent = word[1..3];         // "\u{e9}"
+    let rest = word[3..];            // "llo"
+    return (accent.byte_len() + rest.byte_len() - word[..1].byte_len()) as i32;
+}
+```
+
+```crux run expect-panic="index out of bounds"
+module types::text_split;
+
+fn main(): i32 {
+    let word = "h\u{e9}llo";
+    let half = word[0..2];           // ends inside U+00E9
+    return half.byte_len() as i32;
+}
+```
+
 ### Raw text literals
 
 A raw literal opens with three or more quotes and closes at the next run of exactly as many; its

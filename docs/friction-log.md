@@ -393,3 +393,12 @@ Entry format:
   `slice::starts_with(xs, ys)` (D-C284, crux-fmt-s1.md), like `collection::equal` (D835).
 - Proposal: R5c.1 sealed std methods on built-in types (`u8`, `StringView`, `Slice<T>`), then flip.
 - Outcome:
+
+## 2026-11-24 L1 slice 4 severity low: no `StringView == StringView`
+
+- Context: testing text slices (`s[1..3]` against `"\u{e9}"`).
+- Repro: `fn f(a: StringView): bool { return a == "x"; }` -> E0102 "operator requires numeric operands".
+- Workaround: `String.from(a) == b` (allocates) in tests/test_compiler.py `test_l1_string_view_slicing`.
+- Proposal: compiler-known `==` / `!=` on `StringView` (byte equality, like `String.Eq<StringView>`);
+  ROADMAP L1 carry row.
+- Outcome:

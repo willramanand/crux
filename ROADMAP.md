@@ -956,7 +956,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] L1 slice 1: range `for`, `for` over arrays / views, `xs[a..b]` slicing (`.slice` gone, D-C205), `while let` (D-C221), D-C264
   - [x] L1 slice 2: Iterator protocol + ArrayList / any Iterator `for`, `&mut` iteration (D-C265)
   - [x] L1 slice 3: D-C219 counting-loop lint W0920 + LSP quick fix (D-C266), O2 view-loop check
-  - [ ] L1 slice 4: Range values, StringView slicing + `.bytes()` / `.scalars()`, tree-sitter / VS Code / LSP for-heads (core-ergonomics.md `### L1 slice 3` Not done); `enumerate` waits on L2 tuples
+  - [x] L1 slice 4: StringView slicing `s[a..b]` (D-C267), tree-sitter / VS Code / Zed grammars for for-in heads, ranges, `while let`
+  - [ ] L1 slice 5: `Range<T>` values, `.scalars()` iterator, LSP hover / completion in for heads (core-ergonomics.md `### L1 slice 4` Not done); `enumerate` waits on L2 tuples
+  - [ ] L1 carry: compiler-known `==` / `!=` on `StringView` (byte equality; friction-log 2026-11-24 L1 slice 4)
 - [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691
 - [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [x] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review) -> `@build::embed` / `embed_text` (D-C231); `align = N` = slice 2 (hardening-debt.md L4)
