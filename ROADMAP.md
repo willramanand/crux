@@ -1338,6 +1338,11 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       ([x] slice 1 `s1-8b-parse-gaps`: type forms + scan, chained-comparison / inline / `distinct` gap fixes,
       io.cx hook typed, render 250 + fuzz 1325 0 mismatch, D-C259; [x] slice 2 `s1-8b-s2-annotations` built-in directives +
       embed, bind-c goldens in the render corpus, render 272 + fuzz 1325 0 mismatch, D-C260)
+- [ ] S1.9b [S] fmt-cx dogfood cleanup (user 2026-11-23, lane C right after S1 slice 9): `help_text()` in
+      tools/fmt-cx/main.cx is one long `\n`-joined literal -> multi-line raw `"""` literal (same bytes; test pins
+      `--help` output). Sweep tools/fmt-cx for other hand-rolled code std already covers (`same()` slice equality,
+      byte compares, manual loops) -> use std or log the std gap in docs/friction-log.md + SX row. Rule: tools read
+      like idiomatic Crux. Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux
