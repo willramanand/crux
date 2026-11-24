@@ -1944,6 +1944,28 @@ class CompilerTests(unittest.TestCase):
                 _, _, run = self.resources(body, exit_code=10, mode=mode)
                 self.assertEqual(run.stderr.splitlines().count("crux.drop resources.D"), 4,
                                  run.stderr)
+        # Drop order: the packed array drops like an array literal, in reverse index order
+        # (args 3, 2, 1 here). The trace ids of `resources` are allocation order, not values:
+        # an earlier reading of "free 1, 3, 2" as value order was wrong.
+        ordered = ("module params_order; import std::io; struct M{id:i32;} struct D{m:own M;} "
+                   "drop fn D(self:&mut D){discard io::eprint($\"drop {self.m.id}\\n\");} "
+                   "fn make(id:i32):D{return {m:new M{id:id}};} "
+                   "fn sum(params xs:Slice<D>):i32{var s=0;var i:usize=0;"
+                   "while(i<xs.len()){s+=xs[i].m.id;i+=1;}return s;} "
+                   "fn main():i32{let d=make(3);return sum(make(1),make(2),move d);}")
+        for mode in ("debug", "release"):
+            with self.subTest(order=mode):
+                source = self.fixture(ordered)
+                executable = source.parent / ("order.exe" if os.name == "nt" else "order")
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 6, run.stderr)
+                self.assertEqual(run.stderr.splitlines(), ["drop 3", "drop 2", "drop 1"], run.stderr)
         # The moved local is gone after the call.
         self.reject("module params_moved; struct D{v:i32;} drop fn D(self:&mut D){} "
                     "fn f(params xs:Slice<D>){} fn main(){let d=D{v:1};f(move d);let x=d.v;}",
