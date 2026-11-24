@@ -8,6 +8,10 @@
 #include <string.h>
 #ifndef _WIN32
 #include <pthread.h>
+#include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
 #endif
 // Variant marker for tests/runtime_embed.cpp (clang defines __OPTIMIZE__ at -O1 and up).
 // Unreferenced and in its own section (-fdata-sections): linker GC drops it from programs.
@@ -186,14 +190,28 @@ void crux_rt_record_main_thread(void) {
 #endif
     __atomic_store_n(&crux_main_thread, id, __ATOMIC_RELEASE);
 }
+// R8.5: whether the caller is the process's initial thread when no entry shim recorded one
+// (a library build): 1 yes, 0 no, -1 unknown (Windows has no such query; the first
+// claimer stands in).
+static int crux_initial_thread(void) {
+#if defined(__APPLE__)
+    return pthread_main_np() != 0;
+#elif defined(__linux__)
+    return syscall(SYS_gettid) == (long)getpid();
+#else
+    return -1;
+#endif
+}
 // The first call installs the hooks. `main_thread` (the caller's id) becomes the main thread
-// only when no entry shim recorded one: a library build (no Crux entry), where the thread
-// that starts the first thread is `main` (unless a foreign C thread starts one first).
+// only when no entry shim recorded one (a library build) and the caller may be the process's
+// initial thread (Linux / macOS know; Windows takes the first starter).
 void crux_rt_threads_started(CruxThreadLabel label, CruxThreadCurrent current,
                              uint64_t main_thread) {
-    uint64_t none = 0;
-    __atomic_compare_exchange_n(&crux_main_thread, &none, main_thread, 0, __ATOMIC_ACQ_REL,
-                                __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&crux_main_thread, __ATOMIC_ACQUIRE) == 0 && crux_initial_thread() != 0) {
+        uint64_t none = 0;
+        __atomic_compare_exchange_n(&crux_main_thread, &none, main_thread, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE);
+    }
     if (!__atomic_exchange_n(&crux_hooks_set, 1, __ATOMIC_ACQ_REL)) {
         __atomic_store_n(&crux_thread_current, current, __ATOMIC_RELEASE);
         __atomic_store_n(&crux_thread_label, label, __ATOMIC_RELEASE);
@@ -204,9 +222,12 @@ uint64_t crux_rt_main_thread(void) {
     return __atomic_load_n(&crux_main_thread, __ATOMIC_ACQUIRE);
 }
 // R8.5: std::thread's MainThread.with. Returns the main thread's id; when none was recorded yet
-// (a library build before any start), `id` claims it first.
+// (a library build before any start), `id` claims it if it may be the initial thread.
 uint64_t crux_rt_claim_main_thread(uint64_t id) {
-    uint64_t main_thread = 0;
+    uint64_t main_thread = __atomic_load_n(&crux_main_thread, __ATOMIC_ACQUIRE);
+    if (main_thread != 0 || crux_initial_thread() == 0) {
+        return main_thread;
+    }
     if (__atomic_compare_exchange_n(&crux_main_thread, &main_thread, id, 0, __ATOMIC_ACQ_REL,
                                     __ATOMIC_ACQUIRE)) {
         return id;
@@ -453,6 +474,7 @@ void crux_note_drop(const char* type) {
 // Unreferenced (and in its own section) outside test builds: linker GC drops it.
 typedef void (*CruxTest)(void);
 int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests, const char* list) {
+    crux_rt_record_main_thread(); // R8.5: the runner's thread is `main`, not the first starter
     if (argc == 2 && strcmp(argv[1], "--crux-test-list") == 0) {
         fputs(list, stdout);
         fflush(stdout);

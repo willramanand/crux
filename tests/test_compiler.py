@@ -13651,6 +13651,21 @@ fn main(): i32 {
                            " (move h).join(); }\n", "E0863")
         self.assertTrue(any("MainThread" in d["message"] and "Transfer" in d["message"]
                             for d in data["diagnostics"]), data)
+        # R8.1 debt (D881): a `--test` runner records its thread as main before any test (old:
+        # no entry shim, so the runner was nameless until it started a thread).
+        tests = self.fixture("module main; import std::thread; import std::thread::MainThread;\n"
+                             "static N: MainThread<u32> = MainThread.new(4);\n"
+                             "test \"runner is main\" {\n"
+                             "    if let name = thread::current_name() { assert(name == \"main\"); }"
+                             " else { assert(false, \"nameless\"); }\n"
+                             "    assert(N.with(fn(n: &mut u32): u32 { return *n; }) == 4); }\n")
+        runner = tests.parent / ("runner.exe" if os.name == "nt" else "runner")
+        data = self.envelope(self.invoke("build", tests, "-o", runner, "--test", "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        run = subprocess.run([str(runner), "--crux-test-run", "0"], capture_output=True, text=True,
+                             timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("crux-test-end 0", run.stdout)
 
     def test_static_aggregates_and_locks(self):
         # R8.5 (D878): struct / array literal statics and the std lock constructors as const
