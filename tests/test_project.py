@@ -1042,6 +1042,13 @@ class ProjectTests(unittest.TestCase):
                 failed=build(expected=1)
                 self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
                 self.assertNotIn('compiler_report_json',failed)
+        for name in ('neon','fp-armv8'): # the aarch64 ABI floor cannot be removed either
+            with self.subTest(name=name):
+                manifest.write_text(base+'\n[target.linux-arm64]\nfeatures = ["-'+name+'"]\n')
+                failed=self.invoke('check','--manifest-path',manifest,'--offline','--target',
+                                   'linux-arm64',expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertIn('cannot be removed',failed['diagnostics'][0]['message'])
         manifest.write_text(base)
         library=self.new('cpu-lib',True)
         (library/'crux.toml').write_text((library/'crux.toml').read_text()+

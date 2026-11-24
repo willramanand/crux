@@ -17467,6 +17467,12 @@ fn main(): i32 {
             with self.subTest(flag=flag):
                 data=self.envelope(self.invoke('check',source,flag,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
+        for flag in ('--target-feature=-neon','--target-feature=-fp-armv8'): # aarch64 ABI floor
+            with self.subTest(flag=flag):
+                data=self.envelope(self.invoke('check',source,'--target','linux-arm64',flag,
+                                               '--format','json'))
+                self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
+                self.assertIn('cannot be removed',data['diagnostics'][0]['message'])
         bad=self.fixture('module bad_feature;@target::feature("AVX2") fn f(){} fn main(){}')
         data=self.envelope(self.invoke('check',bad,'--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0121',data)
