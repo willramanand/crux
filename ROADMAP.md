@@ -1470,8 +1470,10 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       [x] slice 1 `s1-9b-clean` (D-C284): std slice / string / ascii free fns, fmt-cx same / starts / ascii
       sweep, help_text raw literal + `--help` pin, R6a.9g ids -> D-C280..D-C283. [x] slice 2 `s1-9b2`: D-C263
       ship fmt-cx (install beside crux, ctest `stage-install`), review nits. [x] slice 3 `s1-9b3` (D777): `string::split`
-      iterator, lex / layout / writer source as `StringView` after `check_utf8` (`writer::format_bytes`). [ ] slice 4:
-      `word` params + main.cx names / config text as `StringView`, split for line loops (crux-fmt-s1.md `### S1.9b slice 3` Left).
+      iterator, lex / layout / writer source as `StringView` after `check_utf8` (`writer::format_bytes`). [x] slice 4
+      `s1-9b4`: `word` params + main.cx names / config text as `StringView`, split line loops, @LIST / config UTF-8
+      parity (crux-fmt-s1.md `### S1.9b slice 4`). Left: perf A/B vs slice 9a (debt row), drop `same` once `==` on
+      `StringView` lands (L1 carry).
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
       string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b

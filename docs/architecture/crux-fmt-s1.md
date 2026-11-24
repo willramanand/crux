@@ -555,3 +555,22 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - Left (slice 4): `word: Slice<u8>` params (`is` / `at` / `eat` / `piece_is` / `text_equals`) ->
   `StringView` (drops the `"x".bytes()` call-site noise), main.cx names / config text as
   `StringView` after validation, `text.split(sep)` (D778) for the config / response-file line loops.
+
+### S1.9b slice 4 (`s1-9b4`): word params + validated main.cx text
+- fmt-cx `word` params (layout `at` / `eat` / `need` / `mark_need` / `is` / `spells` / `piece_is`,
+  lex `starts`, writer matchers) and `lex::text_equals(want)` are `StringView`; ~500 `"x".bytes()`
+  call sites pass the literal. Word tables (`let words =` / `rows` / `symbols`) and `PathView.new`
+  literals stay bytes.
+- main.cx: directory entry names go through `utf8::view` (lossy text for a non-UTF-8 name: same
+  ASCII answers) -> `visit` / `hidden_or_unowned` / `is_source` on `StringView`. Config bytes ->
+  `utf8::view` -> `parse_config(text: StringView)` over `text.split("\n")` rows, key / value as
+  `piece(row, a, b)` views (ASCII-delimited, so `from_utf8_unchecked` with a SAFETY note) ->
+  `setting(key, value: StringView)`. `@LIST`: validated, then `split("\n")`.
+- Parity gained: C++ `response_file` refuses a NUL / non-UTF-8 line as FMT0001 `@LIST:LINE: ...`
+  before any path is used, and toml++ refuses a non-UTF-8 config; fmt-cx did neither. Now both
+  match (earlier line first, NUL first on one line); CLI tests `list-nul` / `list-utf8` /
+  `list-same-line` / `config-utf8` + C++ oracles, failing on the old fmt-cx.
+- Args stay bytes (OS input, `is(bytes, text)`); `same(a, b)` stays until `==` on `StringView`
+  (ROADMAP L1 carry).
+- Check: fmt-cx lexer / layout / render / cli / fuzz pass. Not re-measured: Release perf A/B vs
+  slice 9a (hardening-debt row from slice 3 still open; D787 makes `word.bytes()` a projection).
