@@ -1711,6 +1711,13 @@ class CompilerTests(unittest.TestCase):
         plan.write_text(original)
         result=self.envelope(self.invoke("check",source,"--source-plan",plan,"--module-root",source.parent,"--format","json"))
         self.assertEqual(result["diagnostics"][0]["code"],"E0005")
+        # h5-3a2 nit: the plan's profile chain base must match --release.
+        for chain,flags,ok in (('["release"]',("--release",),True),('["fast","release"]',(),False),
+                               ('["dev"]',("--release",),False),('["dev"]',(),True)):
+            plan.write_text(original.replace('entry_package=','profiles='+chain+'\nentry_package='))
+            with self.subTest(chain=chain,flags=flags):
+                result=self.envelope(self.invoke("check",source,"--source-plan",plan,*flags,"--format","json"))
+                self.assertEqual([d["code"] for d in result["diagnostics"]],[] if ok else ["E0005"])
 
     def test_check_rejects_debug_level(self):
         # D505: check emits no code, so `cruxc check --debug=lines|full` is E0005; none is accepted.

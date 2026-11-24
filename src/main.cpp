@@ -845,6 +845,15 @@ static int run_compiler(int argc, char** argv) {
             }
             source_plan = read_source_plan(source, source_plan_path);
             if (!source_plan->profiles.empty()) {
+                // The chain base picks the optimization level crux passes as --release; a
+                // plan whose base disagrees with the flag would key and build the wrong mode.
+                if ((source_plan->profiles.back() == "release") != release) {
+                    source.fail("E0005",
+                                release
+                                    ? "--release contradicts the source plan's dev profile chain"
+                                    : "the source plan's release profile chain needs --release",
+                                {0, 0});
+                }
                 build.profiles = source_plan->profiles;
             }
             for (const auto& [id, package] : source_plan->packages) {
