@@ -207,5 +207,11 @@ CRUX_LLVM_FN(LLVMSetComdatSelectionKind)
 CRUX_LLVM_FN(LLVMBuildExactSDiv)
 CRUX_LLVM_FN(LLVMSetVolatile)
 CRUX_LLVM_FN(LLVMVectorType)
+// H4.2 Atomic<T> (memory-model.md B).
+CRUX_LLVM_FN(LLVMSetOrdering)
+CRUX_LLVM_FN(LLVMBuildAtomicRMW)
+CRUX_LLVM_FN(LLVMBuildAtomicCmpXchg)
+CRUX_LLVM_FN(LLVMSetWeak)
+CRUX_LLVM_FN(LLVMBuildFence)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

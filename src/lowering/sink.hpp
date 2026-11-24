@@ -124,6 +124,15 @@ class Sink {
     virtual Ref null_pointer() = 0;
     virtual void store_access(IrType type, Ref value, Ref dest, unsigned align,
                               bool is_volatile) = 0;
+    // H4.2 atomics (the builder checked the operand types; `align` is always explicit).
+    virtual Ref atomic_load(IrType type, Ref from, unsigned align, AtomicOrder order) = 0;
+    virtual void atomic_store(IrType type, Ref value, Ref dest, unsigned align,
+                              AtomicOrder order) = 0;
+    virtual Ref atomic_rmw(AtomicRmw op, IrType type, Ref dest, Ref value, unsigned align,
+                           AtomicOrder order) = 0;
+    virtual Ref cmpxchg(IrType type, Ref dest, Ref expected, Ref desired, unsigned align,
+                        AtomicOrder success, AtomicOrder failure, bool weak) = 0;
+    virtual void fence(AtomicOrder order, bool single_thread) = 0;
     // One `getelementptr` of `source` from `base` by the typed indices.
     virtual Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                     bool inbounds) = 0;
@@ -249,6 +258,13 @@ class TextSink final : public Sink {
     Ref load_access(IrType type, Ref from, unsigned align, bool is_volatile) override;
     Ref null_pointer() override;
     void store_access(IrType type, Ref value, Ref dest, unsigned align, bool is_volatile) override;
+    Ref atomic_load(IrType type, Ref from, unsigned align, AtomicOrder order) override;
+    void atomic_store(IrType type, Ref value, Ref dest, unsigned align, AtomicOrder order) override;
+    Ref atomic_rmw(AtomicRmw op, IrType type, Ref dest, Ref value, unsigned align,
+                   AtomicOrder order) override;
+    Ref cmpxchg(IrType type, Ref dest, Ref expected, Ref desired, unsigned align,
+                AtomicOrder success, AtomicOrder failure, bool weak) override;
+    void fence(AtomicOrder order, bool single_thread) override;
     Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
             bool inbounds) override;
     bool folded(Ref value) const override;

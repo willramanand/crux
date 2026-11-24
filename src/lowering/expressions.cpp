@@ -546,6 +546,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             fn.store(*bytes, dest); // an aggregate target (Plain array / struct)
             return;
         }
+        if (e.text.starts_with("atomic.")) {
+            atomic_operation(e, &dest); // H4.2 compare_exchange*: `T fails T`
+            return;
+        }
         if (e.text.starts_with("read")) {
             // H2.2b slice 2 (D663, A15): a bitwise copy out of `*p`; the pointee keeps its
             // bytes, so the caller owns the only live copy by contract.
@@ -910,8 +914,93 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
     }
     return std::nullopt;
 }
+namespace {
+AtomicOrder atomic_order(std::string_view name) {
+    if (name == "relaxed") {
+        return AtomicOrder::Monotonic;
+    }
+    if (name == "acquire") {
+        return AtomicOrder::Acquire;
+    }
+    if (name == "release") {
+        return AtomicOrder::Release;
+    }
+    if (name == "acq_rel") {
+        return AtomicOrder::AcqRel;
+    }
+    return AtomicOrder::SeqCst;
+}
+} // namespace
+Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
+    const std::string_view op = std::string_view(e.text).substr(std::string_view("atomic.").size());
+    const std::string_view orders = e.link_name;
+    const auto comma = orders.find(',');
+    const AtomicOrder order = atomic_order(orders.substr(0, comma));
+    if (op == "fence" || op == "compiler_fence") {
+        fn.fence(order, op == "compiler_fence");
+        return {};
+    }
+    const auto pointer = expression(*e.args[0]);
+    const IrType value_type = ir(e.cast_type);
+    // bool (i1 in SSA) is one byte in memory: the atomic works on the i8.
+    const bool flag = value_type == types.i1();
+    const IrType cell = flag ? types.i8() : value_type;
+    const auto align = static_cast<unsigned>(types.alloc_size(cell));
+    const auto widen = [&](const Value& v) { return flag ? fn.cast(CastOp::Zext, v, cell) : v; };
+    const auto narrow = [&](const Value& v) {
+        return flag ? fn.cast(CastOp::Trunc, v, value_type) : v;
+    };
+    if (op == "load") {
+        return narrow(fn.atomic_load(cell, pointer, align, order));
+    }
+    if (op == "store") {
+        fn.atomic_store(widen(expression(*e.args[1])), pointer, align, order);
+        return {};
+    }
+    if (op.starts_with("compare_exchange")) {
+        const auto expected = widen(expression(*e.args[1]));
+        const auto desired = widen(expression(*e.args[2]));
+        const AtomicOrder failure =
+            comma == std::string_view::npos ? order : atomic_order(orders.substr(comma + 1));
+        const auto pair = fn.cmpxchg(pointer, expected, desired, align, order, failure,
+                                     op == "compare_exchange_weak");
+        const auto old = narrow(fn.extract(pair, 0));
+        const auto success = fn.extract(pair, 1);
+        // `T fails T`: tag 0 = ok (the swap happened), 1 = err; both payloads get the old value.
+        const auto i32 = types.i32();
+        fn.store(fn.select(success, fn.integer(i32, "0"), fn.integer(i32, "1")),
+                 fn.field(*dest, 0));
+        fn.store(old, fn.field(*dest, 1, 0));
+        fn.store(old, fn.field(*dest, 2, 0));
+        return {};
+    }
+    const bool is_signed = e.cast_type.signed_int();
+    AtomicRmw rmw = AtomicRmw::Xchg;
+    if (op == "fetch_add_wrapping") {
+        rmw = AtomicRmw::Add;
+    } else if (op == "fetch_sub_wrapping") {
+        rmw = AtomicRmw::Sub;
+    } else if (op == "fetch_and") {
+        rmw = AtomicRmw::And;
+    } else if (op == "fetch_or") {
+        rmw = AtomicRmw::Or;
+    } else if (op == "fetch_xor") {
+        rmw = AtomicRmw::Xor;
+    } else if (op == "fetch_nand") {
+        rmw = AtomicRmw::Nand;
+    } else if (op == "fetch_min") {
+        rmw = is_signed ? AtomicRmw::Min : AtomicRmw::UMin;
+    } else if (op == "fetch_max") {
+        rmw = is_signed ? AtomicRmw::Max : AtomicRmw::UMax;
+    }
+    // bool: and / or / xor / swap keep the byte 0 / 1 (the checker refuses nand and arithmetic).
+    return narrow(fn.atomic_rmw(rmw, pointer, widen(expression(*e.args[1])), align, order));
+}
 Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
+    if (op.starts_with("atomic.")) {
+        return atomic_operation(e, nullptr);
+    }
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type
     }

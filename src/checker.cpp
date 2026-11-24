@@ -2076,6 +2076,34 @@ size_t instance_nesting(Program& program, const Type& type) {
     }
     return depth;
 }
+// E0860 (spec 12 Atomics rule 2): why `value` has no lock-free `Atomic<T>` on the target, or
+// empty. Checked where the instance is made, so `Atomic<f32>` cannot be formed (the unconditional
+// Share / Transfer markers on Atomic<T> are sound because only scalars and raw pointers pass).
+std::string atomic_lock_free(const Program& program, const Type& value) {
+    if (value.form == Type::Parameter) {
+        return {}; // a generic body: each instance is checked where it is made
+    }
+    const std::string name(value.name.str());
+    const bool flag = value.form == Type::Named && name == "bool";
+    const bool wide = value.form == Type::Named && (name == "u128" || name == "i128");
+    const std::string target = program.target->name;
+    if (wide) {
+        if (std::string_view(program.target->arch) == "x86_64") {
+            return std::string(name)
+                .append(" atomics on ")
+                .append(target)
+                .append(" need cx16 (cpu = \"x86-64-v2\", H5.2); use a Mutex or two 64-bit "
+                        "atomics");
+        }
+    } else if (!value.pointer() && !flag && !value.integer()) {
+        return std::string("no lock-free atomic for `")
+            .append(display_type(value))
+            .append("` on ")
+            .append(target)
+            .append(": Atomic<T> holds bool, u8-u64, i8-i64, usize, isize or a raw pointer");
+    }
+    return {};
+}
 // The instance of a template for resolved arguments: found by name, else made (fields
 // re-resolved from the template's written types with the parameters bound).
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
@@ -2098,6 +2126,13 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                                   use_span);
         }
         defer_bounds = bounded && concrete && !program.instance_bounds_ready;
+    }
+    // H4.2: `Atomic<T>` with a T that has no lock-free atomic is E0860 where it is formed.
+    if (use && !program.navigating && structure && structure->name == "Atomic" &&
+        is_atomic_module(structure->module_name) && args.size() == 1) {
+        if (const auto why = atomic_lock_free(program, args[0]); !why.empty()) {
+            use->source->fail("E0860", why, use_span);
+        }
     }
     std::string name = (structure ? structure->type.name : enumeration->type.name).str() + "<";
     bool parametric = false;
@@ -2964,6 +2999,24 @@ Type substitute_instance_type(Program& program, const Type& parametric,
         concrete.push_back(substitute(arg));
     }
     return make_instance(program, structure, enumeration, std::move(concrete));
+}
+// H4.2: why `type` is an `Atomic<T>` instance whose T has no lock-free atomic (E0860), or empty.
+// A generic clone's `Atomic<T>` is made by substitution with no use site, so the clone pass
+// checks it.
+std::string atomic_instance_lock_free(const Program& program, const Type& type) {
+    if (type.form != Type::Named) {
+        return {};
+    }
+    const auto found = program.structures->find(type.name.str());
+    if (found == program.structures->end()) {
+        return {};
+    }
+    const Structure* atomic = found->second;
+    if (!atomic->instance_of || !is_atomic_module(atomic->module_name) ||
+        atomic->name != "Atomic" || atomic->instance_args.size() != 1) {
+        return {};
+    }
+    return atomic_lock_free(program, atomic->instance_args[0]);
 }
 Type projection_type(const Type& parameter, const std::string& name, bool borrows) {
     Type projection{parameter.name.str() + "." + name};
@@ -5991,7 +6044,16 @@ class Checker {
             e->link_name = instance_link_name(f.link_name, call->args);
         }
         e->instance_call = std::move(call);
-        return substitute(f, f.result, bound);
+        Type result = substitute(f, f.result, bound);
+        // H4.2: `Atomic<f32>.new(..)` makes its instance here, with no written `Atomic<f32>`
+        // type for make_instance to check (the only way to a value, so E0860 stays complete).
+        if (const Structure* atomic = atomic_structure(result)) {
+            if (const auto why = atomic_lock_free(program, atomic->instance_args[0]);
+                !why.empty()) {
+                s.fail("E0860", why, e->span);
+            }
+        }
+        return result;
     }
     // R4c c2 slice 4 (D570): every method of an enum or a primitive comes from an impl. Lookup
     // searches this module, the enum's module and this module's imports (coherence keeps each
@@ -7775,6 +7837,190 @@ class Checker {
         }
         expression(e->args[0]);
         c_string_cast(e, *accessor);
+        return true;
+    }
+    // H4.2 (memory-model.md B, D-H4.3): `Atomic<T>` from std::atomic (an instance), or null.
+    const Structure* atomic_structure(const Type& type) const {
+        const Type* viewed = &type;
+        while (viewed->reference() || viewed->form == Type::Owner) {
+            viewed = viewed->element.get();
+        }
+        if (viewed->form != Type::Named) {
+            return nullptr;
+        }
+        const auto found = program.structures->find(viewed->name.str());
+        if (found == program.structures->end()) {
+            return nullptr;
+        }
+        const Structure* atomic = found->second;
+        if (!atomic->instance_of || !is_atomic_module(atomic->module_name) ||
+            atomic->name != "Atomic" || atomic->instance_args.size() != 1) {
+            return nullptr;
+        }
+        return atomic;
+    }
+    // The result type of an Atomic<T> method (hints), or nothing.
+    std::optional<Type> atomic_method_type(const Type& receiver, const std::string& name,
+                                           Span span) {
+        const Structure* atomic = atomic_structure(receiver);
+        bool is_explicit = false;
+        const auto* op = atomic ? find_atomic_method(name, is_explicit) : nullptr;
+        if (!op) {
+            return std::nullopt;
+        }
+        const Type& value = atomic->instance_args[0];
+        if (op->name == "store") {
+            return Type{"void"};
+        }
+        return op->orders == 2 ? resolve_local(Type::result(value, value), span) : value;
+    }
+    // The type `MemoryOrder` (std::atomic), loaded whenever Atomic<T> / a fence is in use.
+    Type memory_order_type() const {
+        for (const auto& [name, enumeration] : *program.enumerations) {
+            if (is_atomic_module(enumeration->module_name) && enumeration->name == "MemoryOrder") {
+                return enumeration->type;
+            }
+        }
+        throw std::logic_error("internal error: std::atomic::MemoryOrder not loaded");
+    }
+    // E0861: an ordering argument must be a `MemoryOrder` case written at the call
+    // (`.acquire`, `MemoryOrder.acquire`) and valid for the operation (`role`).
+    std::string atomic_order(E& arg, std::string_view role) {
+        expression(arg, memory_order_type());
+        std::string name;
+        if (arg->kind == Expr::Variant && arg->args.empty()) {
+            const auto dot = arg->text.find_last_of('.');
+            name = dot == std::string::npos ? arg->text : arg->text.substr(dot + 1);
+        }
+        if (name.empty()) {
+            s.fail("E0861",
+                   "a memory order must be a constant `MemoryOrder` case written at the call "
+                   "(`.acquire`), not a computed value",
+                   arg->span);
+        }
+        const bool release_like = name == "release" || name == "acq_rel";
+        const bool acquire_like = name == "acquire" || name == "acq_rel";
+        std::string_view why;
+        if (role == "load" && release_like) {
+            why = "a load cannot release; use .acquire, .relaxed or .seq_cst";
+        } else if (role == "store" && acquire_like) {
+            why = "a store cannot acquire; use .release, .relaxed or .seq_cst";
+        } else if (role == "failure" && release_like) {
+            why = "a failed compare_exchange only loads, so its failure order cannot release; "
+                  "use .acquire, .relaxed or .seq_cst";
+        } else if (role == "fence" && name == "relaxed") {
+            why = "a relaxed fence orders nothing; use .acquire, .release, .acq_rel or .seq_cst";
+        }
+        if (!why.empty()) {
+            s.fail("E0861",
+                   std::string("invalid memory order .").append(name).append(": ").append(why),
+                   arg->span);
+        }
+        return name;
+    }
+    // E0860: only lock-free atomics exist (spec 12 Atomics rule 2, memory-model.md B table).
+    // The type check runs where an `Atomic<T>` instance is made (`atomic_lock_free`), so the
+    // operation check only has the operation / T match left.
+    void atomic_width(const Type& value, const AtomicOperation& op, Span span) {
+        if (value.form == Type::Parameter) {
+            return; // a generic body: each instance is checked at its own calls
+        }
+        const bool pointer = value.pointer();
+        const bool flag = value.form == Type::Named && value.name.str() == "bool";
+        if (op.integer_only && (pointer || flag) && !(flag && op.bitwise)) {
+            s.fail("E0102",
+                   std::string(op.name)
+                       .append(" needs an integer Atomic<T>; `")
+                       .append(display_type(value))
+                       .append(pointer ? "` atomics have load / store / swap / compare_exchange "
+                                         "only (D-H4.5)"
+                                       : "` atomics have no arithmetic or nand; use fetch_and / "
+                                         "fetch_or / fetch_xor"),
+                   span);
+        }
+    }
+    // `a.load()`, `a.store_explicit(v, .release)`, ..: rewritten to Expr::PointerMethod
+    // `atomic.<op>` (args = `&Atomic<T>` + the values, link_name = the orderings `a[,b]`,
+    // cast_type = T); false when `e` is no Atomic<T> method.
+    bool atomic_method(E& e) {
+        bool is_explicit = false;
+        const AtomicOperation* op = find_atomic_method(e->text, is_explicit);
+        if (!op) {
+            return false;
+        }
+        const auto receiver_hint = hint(e->args[0]);
+        const Structure* atomic = receiver_hint ? atomic_structure(*receiver_hint) : nullptr;
+        if (!atomic) {
+            return false;
+        }
+        const Type value = atomic->instance_args[0];
+        const size_t want = 1 + op->values + (is_explicit ? op->orders : 0);
+        if (e->type_args) {
+            s.fail("E0102", std::string(e->text).append(" is not generic; drop the type arguments"),
+                   e->span);
+        }
+        if (e->args.size() != want) {
+            s.fail("E0102",
+                   std::string(e->text)
+                       .append(" takes ")
+                       .append(std::to_string(want - 1))
+                       .append(want == 2 ? " argument" : " arguments"),
+                   e->span);
+        }
+        atomic_width(value, *op, e->span);
+        expression(e->args[0]);
+        receiver(e->args[0], Type::compose(Type::SharedReference, atomic->type));
+        for (size_t i = 1; i <= op->values; ++i) {
+            expression(e->args[i], value);
+        }
+        std::string orders = "seq_cst";
+        if (is_explicit) {
+            const std::string_view role = op->name == "load"    ? "load"
+                                          : op->name == "store" ? "store"
+                                                                : "rmw";
+            orders = atomic_order(e->args[1 + op->values], role);
+            if (op->orders == 2) {
+                orders.append(",").append(atomic_order(e->args[2 + op->values], "failure"));
+            }
+            e->args.resize(1 + op->values); // constant cases: nothing to evaluate
+        } else if (op->orders == 2) {
+            orders = "seq_cst,seq_cst";
+        }
+        e->kind = Expr::PointerMethod;
+        e->link_name = std::move(orders);
+        e->cast_type = value;
+        e->is_place = false;
+        if (op->name == "store") {
+            e->type = Type{"void"};
+        } else if (op->orders == 2) {
+            e->type = resolve_local(Type::result(value, value), e->span);
+        } else {
+            e->type = value;
+        }
+        e->text = std::string("atomic.").append(op->name);
+        return true;
+    }
+    // `atomic::fence(.acquire)` / `atomic::compiler_fence(.seq_cst)`; false for any other call.
+    bool atomic_fence(E& e) {
+        if (e->text.find('.') == std::string::npos || local_root(e->text)) {
+            return false;
+        }
+        const auto selected = module_member(program, unit, e->text);
+        if (!selected || !is_atomic_module(selected->first->name) ||
+            !is_atomic_fence(selected->second)) {
+            return false;
+        }
+        if (e->type_args || e->args.size() != 1) {
+            s.fail("E0102",
+                   std::string(selected->second).append(" takes one argument: the MemoryOrder"),
+                   e->span);
+        }
+        e->link_name = atomic_order(e->args[0], "fence");
+        e->args.clear();
+        e->kind = Expr::PointerMethod;
+        e->text = std::string("atomic.").append(selected->second);
+        e->type = Type{"void"};
+        e->is_place = false;
         return true;
     }
     void c_string_cast(E& e, const Type& accessor) {
@@ -9628,6 +9874,10 @@ class Checker {
                 if (auto c = type ? c_string_result(*type, method) : std::nullopt) {
                     return c;
                 }
+                if (auto atomic =
+                        type ? atomic_method_type(*type, method, e->span) : std::nullopt) {
+                    return atomic;
+                }
                 auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return method_hint(f, type);
             }
@@ -9670,6 +9920,9 @@ class Checker {
             }
             if (auto c = type ? c_string_result(*type, e->text) : std::nullopt) {
                 return c;
+            }
+            if (auto atomic = type ? atomic_method_type(*type, e->text, e->span) : std::nullopt) {
+                return atomic;
             }
             auto f = type ? any_method(*type, e->text, e->span) : nullptr;
             return method_hint(f, type);
@@ -10948,7 +11201,7 @@ class Checker {
                 e->transient_view = !unit.shipped_std;
                 break;
             }
-            if (e->kind == Expr::Call && memory_intrinsic(e)) {
+            if (e->kind == Expr::Call && (memory_intrinsic(e) || atomic_fence(e))) {
                 break;
             }
             if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text)) {
@@ -11029,7 +11282,7 @@ class Checker {
                     break;
                 }
             }
-            if (instance && c_string_method(e)) {
+            if (instance && (c_string_method(e) || atomic_method(e))) {
                 break;
             }
             if (instance && pointer_method_info(e->text)) {

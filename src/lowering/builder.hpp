@@ -480,8 +480,14 @@ enum class CastOp {
     IntToPtr
 };
 enum class Overflow { SAdd, UAdd, SSub, USub, SMul, UMul };
+// H4.2 (memory-model.md B): the C11 orderings as LLVM spells them (relaxed = monotonic) and the
+// `atomicrmw` operations Atomic<T> lowers to.
+enum class AtomicOrder { Monotonic, Acquire, Release, AcqRel, SeqCst };
+enum class AtomicRmw { Xchg, Add, Sub, And, Nand, Or, Xor, Max, Min, UMax, UMin };
 
 // The spelling of each operator in the textual IR (mismatch messages, TextSink).
+const char* text(AtomicOrder order);
+const char* text(AtomicRmw op);
 const char* text(Pred pred);
 const char* text(FPred pred);
 const char* text(BinOp op);
@@ -563,6 +569,16 @@ class FunctionBuilder {
     // H2.2b `p.read*()` / `p.write*(v)` through a raw pointer value: `align` 0 = natural.
     Value raw_load(IrType type, const Value& pointer, unsigned align, bool is_volatile);
     void raw_store(const Value& value, const Value& pointer, unsigned align, bool is_volatile);
+    // H4.2 Atomic<T>: one atomic instruction on an integer / ptr at `pointer`, `align` = the
+    // size (C `_Atomic T`). cmpxchg yields `{ T, i1 }` (old value, success).
+    Value atomic_load(IrType type, const Value& pointer, unsigned align, AtomicOrder order);
+    void atomic_store(const Value& value, const Value& pointer, unsigned align, AtomicOrder order);
+    Value atomic_rmw(AtomicRmw op, const Value& pointer, const Value& value, unsigned align,
+                     AtomicOrder order);
+    Value cmpxchg(const Value& pointer, const Value& expected, const Value& desired, unsigned align,
+                  AtomicOrder success, AtomicOrder failure, bool weak);
+    // `fence [syncscope("singlethread")] order` (compiler_fence = single thread).
+    void fence(AtomicOrder order, bool single_thread);
     // `llvm.memmove` / `llvm.memcpy` (`source` a ptr) or `llvm.memset` (`source` an i8) over
     // `bytes` (i64) bytes at raw `dest`.
     void raw_memory(const char* intrinsic, const Value& dest, const Value& source,

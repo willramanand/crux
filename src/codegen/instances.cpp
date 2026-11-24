@@ -211,6 +211,9 @@ class Instantiator {
     const Function* generic = nullptr;
     const std::vector<Type>* arguments = nullptr;
     size_t current = 0, current_depth = 0, current_unit = 0;
+    // The call site that asked for the instance being cloned (E0860 span).
+    Span request_span{};
+    size_t request_unit = 0;
 
     Type substitute(const Type& t) const {
         if (t.form == Type::Parameter) {
@@ -232,8 +235,14 @@ class Instantiator {
         if (t.traits && t.traits->parametric) {
             // R4c c5 (D473): `Pair<T, u8>` -> the concrete instance (the checker makes it once;
             // partition runs on one thread before lowering reads the type maps).
-            return substitute_instance_type(const_cast<Program&>(program), t,
-                                            [this](const Type& arg) { return substitute(arg); });
+            Type made =
+                substitute_instance_type(const_cast<Program&>(program), t,
+                                         [this](const Type& arg) { return substitute(arg); });
+            // H4.2: `Atomic<T>` formed in a generic body, T bound to a non-lock-free type.
+            if (const auto why = atomic_instance_lock_free(program, made); !why.empty()) {
+                fail(request_unit, "E0860", why, request_span);
+            }
+            return made;
         }
         auto element = substitute(*t.element);
         if (t.form == Type::Result) {
@@ -279,6 +288,8 @@ class Instantiator {
         generic = call.generic;
         arguments = &call.args;
         current = index;
+        request_span = request.span;
+        request_unit = request.span_unit;
         current_depth = request.depth;
         current_unit = owners.back();
         const auto& g = *call.generic;

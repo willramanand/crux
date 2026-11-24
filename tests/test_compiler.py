@@ -12378,6 +12378,179 @@ fn main():i32{
         "/// Invariant: `p` points to immutable static data, so threads may read it.\n"
         "struct Doc impl unsafe Share, unsafe Transfer { p: const i32*; }\n")
 
+    ATOMIC_PRELUDE = ("module main; import std::atomic; import std::atomic::Atomic;"
+                      "import std::atomic::MemoryOrder;")
+
+    def test_atomic_operations(self):
+        # H4.2 (spec 12 Atomics rules 2-5, memory-model.md B / C): compiler-provided Atomic<T>
+        # ops, plain = seq_cst, `_explicit` orders, fences; one atomic instruction each.
+        program = (self.ATOMIC_PRELUDE +
+                   "struct Counter { hits: Atomic<u32>; }"
+                   "fn bump(c: &Counter): u32 { return c.hits.fetch_add_wrapping(1); }"
+                   "fn main(): i32 { let a = Atomic<u64>.new(5); a.store(7);"
+                   "if (a.load() != 7) { return 1; } if (a.swap(9) != 7) { return 2; }"
+                   "if (a.fetch_add_wrapping_explicit(1, .relaxed) != 9) { return 3; }"
+                   "if (a.fetch_sub_wrapping(11) != 10) { return 4; }"
+                   "if (a.load_explicit(.acquire) != 18446744073709551615) { return 5; }"
+                   "a.store_explicit(3, .release);"
+                   "match a.compare_exchange(3, 4) { ok(old) => { if (old != 3) { return 6; } }"
+                   " err(cur) => { return 7; } }"
+                   "match a.compare_exchange_explicit(99, 1, .acq_rel, .acquire) {"
+                   " ok(old) => { return 8; } err(cur) => { if (cur != 4) { return 9; } } }"
+                   "let b = Atomic<bool>.new(false); if (b.fetch_or(true)) { return 10; }"
+                   "if (!b.fetch_xor(true) || b.load()) { return 11; }"
+                   "let s = Atomic<i32>.new(-5); if (s.fetch_max(-7) != -5) { return 12; }"
+                   "if (s.fetch_min(-7) != -5 || s.load() != -7) { return 13; }"
+                   "let m = Atomic<u8>.new(12); m.fetch_and(10); m.fetch_nand(255);"
+                   "if (m.load() != 247) { return 14; }"
+                   "let c = Counter { hits: Atomic<u32>.new(0) }; bump(&c); bump(&c);"
+                   "atomic::fence(.seq_cst); atomic::compiler_fence(.acquire);"
+                   "var x: i32 = 1; var y: i32 = 2; let p = Atomic<i32*>.new(&raw mut x);"
+                   "if (p.swap(&raw mut y) != &raw mut x) { return 15; }"
+                   "unsafe { if (p.load().read() != 2) { return 16; } }"
+                   "if (c.hits.load() != 2 || c.hits.into_inner() != 2) { return 17; }"
+                   "return 42; }")
+        for mode in ["debug", "release"]:
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # IR: one atomic instruction per op x order; align = size; bool works on its byte.
+        shapes = (self.ATOMIC_PRELUDE +
+                  "fn ld(a: &Atomic<u32>): u32 { return a.load_explicit(.acquire); }"
+                  "fn lp(a: &Atomic<u32*>): u32* { return a.load(); }"
+                  "fn st(a: &Atomic<u32>) { a.store(5); }"
+                  "fn rl(a: &Atomic<u32>) { a.store_explicit(6, .release); }"
+                  "fn ad(a: &Atomic<u64>): u64 { return a.fetch_add_wrapping(1); }"
+                  "fn mn(a: &Atomic<i16>): i16 { return a.fetch_min_explicit(3, .relaxed); }"
+                  "fn um(a: &Atomic<u8>): u8 { return a.fetch_max(3); }"
+                  "fn sw(a: &Atomic<bool>): bool { return a.swap(true); }"
+                  "fn cx(a: &Atomic<usize>): bool {"
+                  " return match a.compare_exchange_weak_explicit(1, 2, .acq_rel, .relaxed) {"
+                  " ok(v) => true, err(v) => false, }; }"
+                  "fn fe() { atomic::fence(.acquire); atomic::compiler_fence(.release); }"
+                  "fn main() {}")
+        source = self.fixture(shapes)
+        executable = source.parent / ("atomic-ir.exe" if os.name == "nt" else "atomic-ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        ir = slot_ir(records[0].parent)
+        expected = {
+            "ld": r"load atomic i32, ptr %v\d+ acquire, align 4",
+            "lp": r"load atomic ptr, ptr %v\d+ seq_cst, align 8",
+            "st": r"store atomic i32 5, ptr %v\d+ seq_cst, align 4",
+            "rl": r"store atomic i32 6, ptr %v\d+ release, align 4",
+            "ad": r"atomicrmw add ptr %v\d+, i64 1 seq_cst, align 8",
+            "mn": r"atomicrmw min ptr %v\d+, i16 3 monotonic, align 2",
+            "um": r"atomicrmw umax ptr %v\d+, i8 3 seq_cst, align 1",
+            "sw": r"atomicrmw xchg ptr %v\d+, i8 %v\d+ seq_cst, align 1",
+            "cx": r"cmpxchg weak ptr %v\d+, i64 1, i64 2 acq_rel monotonic, align 8",
+            "fe": r"fence acquire\n\s*fence syncscope\(\"singlethread\"\) release",
+        }
+        for name, pattern in expected.items():
+            with self.subTest(ir=name):
+                self.assertRegex(function_body(ir, "crux_fn_main$" + name), pattern)
+        # x86-64 asm: RMW with a used result = `lock xadd`, a seq_cst store = `xchg`, a seq_cst
+        # fence = `mfence`; a release store is a plain `mov` (no fence).
+        objdump = shutil.which("llvm-objdump") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
+            None)
+        if objdump:
+            asm = (self.ATOMIC_PRELUDE +
+                   "fn ad(a: &Atomic<u64>): u64 { return a.fetch_add_wrapping(3); }"
+                   "fn st(a: &Atomic<u32>) { a.store(5); }"
+                   "fn fe() { atomic::fence(.seq_cst); }"
+                   "fn main(): i32 { let a = Atomic<u64>.new(1); let b = Atomic<u32>.new(0);"
+                   "fe(); st(&b); return (ad(&a) + 41) as i32; }")
+            source = self.fixture(asm)
+            executable = source.parent / ("atomic-asm.exe" if os.name == "nt" else "atomic-asm")
+            result = self.invoke("build", source, "-o", executable)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+            listing = subprocess.run([objdump, "-d", "--no-show-raw-insn", str(executable)],
+                                     capture_output=True, text=True).stdout
+            # objdump prints the `lock` prefix on its own line. LLVM's generic x86-64 tuning
+            # emits a seq_cst fence as `lock or $0, (%rsp)` (a full barrier like mfence, D857).
+            def has(pattern):
+                return re.search(pattern, listing) is not None
+            self.assertTrue(has(r"lock\s*(?:\n[^\n]*\t)?xaddq"), "no lock xadd")
+            self.assertTrue(has(r"\txchgl\t"), "no xchg seq_cst store")
+            self.assertTrue(has(r"\tmfence|lock\s*(?:\n[^\n]*\t)?orl\t\$0x0, \(%rsp\)"),
+                            "no full fence")
+
+    def test_atomic_rejections(self):
+        # E0861 table (memory-model.md B), E0860 widths, E0102 op / T mismatches.
+        prelude = self.ATOMIC_PRELUDE
+        cases = [
+            ("fn f(a: &Atomic<u32>): u32 { return a.load_explicit(.release); }", "E0861",
+             "a load cannot release"),
+            ("fn f(a: &Atomic<u32>): u32 { return a.load_explicit(.acq_rel); }", "E0861",
+             "a load cannot release"),
+            ("fn f(a: &Atomic<u32>) { a.store_explicit(1, .acquire); }", "E0861",
+             "a store cannot acquire"),
+            ("fn f(a: &Atomic<u32>) { a.store_explicit(1, .acq_rel); }", "E0861",
+             "a store cannot acquire"),
+            ("fn f(a: &Atomic<u32>): bool { return match a.compare_exchange_explicit(1, 2,"
+             " .seq_cst, .release) { ok(v) => true, err(v) => false, }; }", "E0861",
+             "failure order"),
+            ("fn f(a: &Atomic<u32>): bool { return match a.compare_exchange_weak_explicit(1, 2,"
+             " .seq_cst, .acq_rel) { ok(v) => true, err(v) => false, }; }", "E0861",
+             "failure order"),
+            ("fn f() { atomic::fence(.relaxed); }", "E0861", "relaxed fence"),
+            ("fn f() { atomic::compiler_fence(.relaxed); }", "E0861", "relaxed fence"),
+            ("fn f(a: &Atomic<u32>, o: MemoryOrder): u32 { return a.load_explicit(o); }",
+             "E0861", "constant"),
+            ("fn f(o: MemoryOrder) { atomic::fence(o); }", "E0861", "constant"),
+            ("fn f(a: &Atomic<u128>): u128 { return a.load(); }", "E0860", "windows-x64 need cx16"),
+            ("fn f(a: &Atomic<f32>): f32 { return a.load(); }", "E0860", "no lock-free atomic"),
+            ("fn f(): f32 { let a = Atomic<f32>.new(1.0); return a.into_inner(); }", "E0860",
+             "no lock-free atomic"),
+            ("fn f(a: &Atomic<u32*>): u32* { return a.fetch_add_wrapping(null); }", "E0102",
+             "D-H4.5"),
+            ("fn f(a: &Atomic<bool>): bool { return a.fetch_add_wrapping(true); }", "E0102",
+             "no arithmetic"),
+            ("fn f(a: &Atomic<u32>): u32 { return a.load(1); }", "E0102", "takes 0 arguments"),
+        ]
+        for body, code, part in cases:
+            with self.subTest(reject=body):
+                data = self.reject(prelude + body + " fn main() {}", code)
+                self.assertTrue(any(part in d["message"] for d in data["diagnostics"]), data)
+        # E0860 names the target (memory-model.md B table: linux-x64 needs cx16).
+        source = self.fixture(prelude + "fn f(a: &Atomic<i128>): i128 { return a.load(); }"
+                              " fn main() {}")
+        data = self.envelope(self.invoke("check", source, "--target", "linux-x64",
+                                         "--format", "json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0860"], data)
+        self.assertIn("i128 atomics on linux-x64 need cx16", data["diagnostics"][0]["message"])
+        # E0860 also covers an `Atomic<T>` formed inside a generic body that never escapes: the
+        # clone pass checks it at the call site (build; `check` does not instantiate bodies).
+        for body in ("fn g<T>(x: T): T { let a = Atomic<T>.new(move x);"
+                     " return (move a).into_inner(); } fn main(): i32 { let v = g(1.5); return 0; }",
+                     "fn g<T>(x: T) { let a = Atomic<T>.new(move x); }"
+                     " fn main(): i32 { g(1.5); return 0; }"):
+            with self.subTest(generic_body=body):
+                source = self.fixture(prelude + body)
+                result = self.invoke("build", source, "-o", source.parent / "g.exe",
+                                     "--format", "json")
+                data = self.envelope(result)
+                self.assertNotEqual(result.returncode, 0, data)
+                self.assertIn("E0860", [d["code"] for d in data["diagnostics"]], data)
+        generic_ok = self.fixture(prelude + "fn g<T>(x: T): T { let a = Atomic<T>.new(move x);"
+                                  " return (move a).into_inner(); }"
+                                  " fn main(): i32 { let x: u32 = 7; if (g(x) != 7) { return 1; } return 0; }")
+        result = self.invoke("build", generic_ok, "-o", generic_ok.parent / "ok.exe",
+                             "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        # Accepted: every valid order of each op class; a named case; bool bit ops.
+        self.accept(prelude +
+                    "fn f(a: &Atomic<u32>, b: &Atomic<bool>) {"
+                    " let x = a.load_explicit(.relaxed) + a.load_explicit(.acquire) +"
+                    " a.load_explicit(MemoryOrder.seq_cst);"
+                    " a.store_explicit(x, .relaxed); a.store_explicit(x, .release);"
+                    " a.fetch_or_explicit(1, .acq_rel); b.fetch_and(false);"
+                    " atomic::fence(.release); atomic::fence(.acq_rel); }"
+                    " fn main() {}")
+
     def test_share_transfer_markers(self):
         # H4.1 (spec 12 rules 6-7, memory-model.md E): structural Share / Transfer bounds.
         prelude = self.MARKER_PRELUDE

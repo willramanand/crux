@@ -10,6 +10,8 @@
 #include <stdexcept>
 
 namespace crux {
+using lowering::AtomicOrder;
+using lowering::AtomicRmw;
 using lowering::IrType;
 using lowering::IrTypeNode;
 using lowering::Ref;
@@ -1039,6 +1041,90 @@ void LlvmSink::store_access(IrType, Ref stored, Ref dest, unsigned align, bool i
     if (is_volatile) {
         api.LLVMSetVolatile(built, 1);
     }
+}
+// The builders without a name parameter: the next temporary's name, as the others take it.
+void LlvmSink::named(LLVMValueRef built) {
+    const char* name = temporary_name();
+    if (*name != 0) {
+        api.LLVMSetValueName2(built, name, std::strlen(name));
+    }
+}
+namespace {
+LLVMAtomicOrdering llvm_order(AtomicOrder order) {
+    switch (order) {
+    case AtomicOrder::Monotonic:
+        return LLVMAtomicOrderingMonotonic;
+    case AtomicOrder::Acquire:
+        return LLVMAtomicOrderingAcquire;
+    case AtomicOrder::Release:
+        return LLVMAtomicOrderingRelease;
+    case AtomicOrder::AcqRel:
+        return LLVMAtomicOrderingAcquireRelease;
+    case AtomicOrder::SeqCst:
+        break;
+    }
+    return LLVMAtomicOrderingSequentiallyConsistent;
+}
+LLVMAtomicRMWBinOp llvm_rmw(AtomicRmw op) {
+    switch (op) {
+    case AtomicRmw::Xchg:
+        return LLVMAtomicRMWBinOpXchg;
+    case AtomicRmw::Add:
+        return LLVMAtomicRMWBinOpAdd;
+    case AtomicRmw::Sub:
+        return LLVMAtomicRMWBinOpSub;
+    case AtomicRmw::And:
+        return LLVMAtomicRMWBinOpAnd;
+    case AtomicRmw::Nand:
+        return LLVMAtomicRMWBinOpNand;
+    case AtomicRmw::Or:
+        return LLVMAtomicRMWBinOpOr;
+    case AtomicRmw::Xor:
+        return LLVMAtomicRMWBinOpXor;
+    case AtomicRmw::Max:
+        return LLVMAtomicRMWBinOpMax;
+    case AtomicRmw::Min:
+        return LLVMAtomicRMWBinOpMin;
+    case AtomicRmw::UMax:
+        return LLVMAtomicRMWBinOpUMax;
+    case AtomicRmw::UMin:
+        break;
+    }
+    return LLVMAtomicRMWBinOpUMin;
+}
+} // namespace
+Ref LlvmSink::atomic_load(IrType ir, Ref from, unsigned align, AtomicOrder order) {
+    auto* built = api.LLVMBuildLoad2(builder, type(ir), value(from), temporary_name());
+    api.LLVMSetAlignment(built, align);
+    api.LLVMSetOrdering(built, llvm_order(order));
+    return make(built);
+}
+void LlvmSink::atomic_store(IrType, Ref stored, Ref dest, unsigned align, AtomicOrder order) {
+    auto* built = api.LLVMBuildStore(builder, value(stored), value(dest));
+    api.LLVMSetAlignment(built, align);
+    api.LLVMSetOrdering(built, llvm_order(order));
+}
+Ref LlvmSink::atomic_rmw(AtomicRmw op, IrType, Ref dest, Ref operand, unsigned align,
+                         AtomicOrder order) {
+    auto* built = api.LLVMBuildAtomicRMW(builder, llvm_rmw(op), value(dest), value(operand),
+                                         llvm_order(order), 0);
+    api.LLVMSetAlignment(built, align);
+    named(built);
+    return make(built);
+}
+Ref LlvmSink::cmpxchg(IrType, Ref dest, Ref expected, Ref desired, unsigned align,
+                      AtomicOrder success, AtomicOrder failure, bool weak) {
+    auto* built = api.LLVMBuildAtomicCmpXchg(builder, value(dest), value(expected), value(desired),
+                                             llvm_order(success), llvm_order(failure), 0);
+    api.LLVMSetAlignment(built, align);
+    if (weak) {
+        api.LLVMSetWeak(built, 1);
+    }
+    named(built);
+    return make(built);
+}
+void LlvmSink::fence(AtomicOrder order, bool single_thread) {
+    api.LLVMBuildFence(builder, llvm_order(order), single_thread ? 1 : 0, "");
 }
 Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {

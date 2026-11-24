@@ -250,6 +250,31 @@ void TextSink::store_access(IrType type, Ref value, Ref dest, unsigned align, bo
          spelling(value) + ", ptr " + spelling(dest) +
          (align ? ", align " + std::to_string(align) : std::string()));
 }
+Ref TextSink::atomic_load(IrType type, Ref from, unsigned align, AtomicOrder order) {
+    return instruction("load atomic " + type.text() + ", ptr " + spelling(from) + " " +
+                       lowering::text(order) + ", align " + std::to_string(align));
+}
+void TextSink::atomic_store(IrType type, Ref value, Ref dest, unsigned align, AtomicOrder order) {
+    line("store atomic " + type.text() + " " + spelling(value) + ", ptr " + spelling(dest) + " " +
+         lowering::text(order) + ", align " + std::to_string(align));
+}
+Ref TextSink::atomic_rmw(AtomicRmw op, IrType type, Ref dest, Ref value, unsigned align,
+                         AtomicOrder order) {
+    return instruction(std::string("atomicrmw ") + lowering::text(op) + " ptr " + spelling(dest) +
+                       ", " + type.text() + " " + spelling(value) + " " + lowering::text(order) +
+                       ", align " + std::to_string(align));
+}
+Ref TextSink::cmpxchg(IrType type, Ref dest, Ref expected, Ref desired, unsigned align,
+                      AtomicOrder success, AtomicOrder failure, bool weak) {
+    return instruction(std::string("cmpxchg ") + (weak ? "weak " : "") + "ptr " + spelling(dest) +
+                       ", " + type.text() + " " + spelling(expected) + ", " + type.text() + " " +
+                       spelling(desired) + " " + lowering::text(success) + " " +
+                       lowering::text(failure) + ", align " + std::to_string(align));
+}
+void TextSink::fence(AtomicOrder order, bool single_thread) {
+    line(std::string("fence ") + (single_thread ? "syncscope(\"singlethread\") " : "") +
+         lowering::text(order));
+}
 Ref TextSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
     // W1b (capi-audit): the LlvmSink's IRBuilder folds a GEP on a global, on null or on such a

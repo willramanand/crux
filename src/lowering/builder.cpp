@@ -71,6 +71,48 @@ unsigned float_rank(IrType type) {
     return type->kind == IrTypeNode::Double ? 2 : 1;
 }
 } // namespace
+const char* text(AtomicOrder order) {
+    switch (order) {
+    case AtomicOrder::Monotonic:
+        return "monotonic";
+    case AtomicOrder::Acquire:
+        return "acquire";
+    case AtomicOrder::Release:
+        return "release";
+    case AtomicOrder::AcqRel:
+        return "acq_rel";
+    case AtomicOrder::SeqCst:
+        return "seq_cst";
+    }
+    return "?";
+}
+const char* text(AtomicRmw op) {
+    switch (op) {
+    case AtomicRmw::Xchg:
+        return "xchg";
+    case AtomicRmw::Add:
+        return "add";
+    case AtomicRmw::Sub:
+        return "sub";
+    case AtomicRmw::And:
+        return "and";
+    case AtomicRmw::Nand:
+        return "nand";
+    case AtomicRmw::Or:
+        return "or";
+    case AtomicRmw::Xor:
+        return "xor";
+    case AtomicRmw::Max:
+        return "max";
+    case AtomicRmw::Min:
+        return "min";
+    case AtomicRmw::UMax:
+        return "umax";
+    case AtomicRmw::UMin:
+        return "umin";
+    }
+    return "?";
+}
 const char* text(Pred pred) {
     switch (pred) {
     case Pred::Eq:
@@ -1066,6 +1108,51 @@ void FunctionBuilder::raw_store(const Value& value, const Value& pointer, unsign
                                 bool is_volatile) {
     expect("raw store pointer", types.ptr(), pointer.type);
     emit().store_access(value.type, value.ref, pointer.ref, align, is_volatile);
+}
+namespace {
+bool atomic_operand(IrType type) {
+    return lowering::integer(type) || type->kind == IrTypeNode::Ptr;
+}
+} // namespace
+Value FunctionBuilder::atomic_load(IrType type, const Value& pointer, unsigned align,
+                                   AtomicOrder order) {
+    expect("atomic load pointer", types.ptr(), pointer.type);
+    if (!atomic_operand(type)) {
+        mismatch("atomic load", "an integer or ptr", type);
+    }
+    return {type, emit().atomic_load(type, pointer.ref, align, order)};
+}
+void FunctionBuilder::atomic_store(const Value& value, const Value& pointer, unsigned align,
+                                   AtomicOrder order) {
+    expect("atomic store pointer", types.ptr(), pointer.type);
+    if (!atomic_operand(value.type)) {
+        mismatch("atomic store", "an integer or ptr", value.type);
+    }
+    emit().atomic_store(value.type, value.ref, pointer.ref, align, order);
+}
+Value FunctionBuilder::atomic_rmw(AtomicRmw op, const Value& pointer, const Value& value,
+                                  unsigned align, AtomicOrder order) {
+    expect("atomicrmw pointer", types.ptr(), pointer.type);
+    if (!lowering::integer(value.type) &&
+        !(op == AtomicRmw::Xchg && value.type->kind == IrTypeNode::Ptr)) {
+        mismatch("atomicrmw", "an integer (or ptr for xchg)", value.type);
+    }
+    return {value.type, emit().atomic_rmw(op, value.type, pointer.ref, value.ref, align, order)};
+}
+Value FunctionBuilder::cmpxchg(const Value& pointer, const Value& expected, const Value& desired,
+                               unsigned align, AtomicOrder success, AtomicOrder failure,
+                               bool weak) {
+    expect("cmpxchg pointer", types.ptr(), pointer.type);
+    if (!atomic_operand(expected.type)) {
+        mismatch("cmpxchg", "an integer or ptr", expected.type);
+    }
+    expect("cmpxchg desired", expected.type, desired.type);
+    const auto result = types.literal({expected.type, types.i1()}, true);
+    return {result, emit().cmpxchg(expected.type, pointer.ref, expected.ref, desired.ref, align,
+                                   success, failure, weak)};
+}
+void FunctionBuilder::fence(AtomicOrder order, bool single_thread) {
+    emit().fence(order, single_thread);
 }
 void FunctionBuilder::raw_memory(const char* intrinsic, const Value& dest, const Value& source,
                                  const Value& bytes) {

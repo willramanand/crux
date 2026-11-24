@@ -66,6 +66,17 @@ class LlvmSink final : public lowering::Sink {
     lowering::Ref null_pointer() override;
     void store_access(lowering::IrType type, lowering::Ref value, lowering::Ref dest,
                       unsigned align, bool is_volatile) override;
+    lowering::Ref atomic_load(lowering::IrType type, lowering::Ref from, unsigned align,
+                              lowering::AtomicOrder order) override;
+    void atomic_store(lowering::IrType type, lowering::Ref value, lowering::Ref dest,
+                      unsigned align, lowering::AtomicOrder order) override;
+    lowering::Ref atomic_rmw(lowering::AtomicRmw op, lowering::IrType type, lowering::Ref dest,
+                             lowering::Ref value, unsigned align,
+                             lowering::AtomicOrder order) override;
+    lowering::Ref cmpxchg(lowering::IrType type, lowering::Ref dest, lowering::Ref expected,
+                          lowering::Ref desired, unsigned align, lowering::AtomicOrder success,
+                          lowering::AtomicOrder failure, bool weak) override;
+    void fence(lowering::AtomicOrder order, bool single_thread) override;
     lowering::Ref gep(lowering::IrType source, lowering::Ref base,
                       const std::vector<std::pair<lowering::IrType, lowering::Ref>>& indices,
                       bool inbounds) override;
@@ -171,6 +182,7 @@ class LlvmSink final : public lowering::Sink {
     // The name of the next instruction result: `vN` as TextSink numbers it (counted even when
     // the IRBuilder folds the instruction away), or "" when names are discarded.
     const char* temporary_name();
+    void named(LLVMValueRef built);
     // `%x` / `@x` -> `x` when names are kept, else "".
     const char* local_name(const std::string& spelled);
     unsigned attribute_kind(const char* name);

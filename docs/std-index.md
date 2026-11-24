@@ -8,6 +8,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 ## Modules
 
 - `std::arena` (6 items, `stdlib/std/arena.cx`)
+- `std::atomic` (5 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (27 items, `stdlib/std/collection.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
@@ -41,6 +42,16 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Arena.try_create` | fn | `pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
 | `Arena.reset` | fn | `pub fn Arena.reset(self: &mut Arena)` | Clears the arena: every value created so far is gone. |
 | `Arena.chunk_bytes` | fn | `pub fn Arena.chunk_bytes(self: &Arena): usize` | Bytes held in chunks (bump chunks and own chunks), for tests and tuning. |
+
+## `std::atomic`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MemoryOrder` | enum | `pub enum MemoryOrder` | The C11 / C++20 orderings (no `consume`). |
+| `Atomic` | struct | `pub struct Atomic<T> impl unsafe Share, unsafe Transfer` | Every access goes through one LLVM atomic instruction, so concurrent use from several threads is race-free (spec section 12 Atomics rule 7). |
+| `Atomic.new` | fn | `pub fn Atomic.new(value: T): Self` | An atomic holding `value`. |
+| `Atomic.as_ptr` | fn | `pub fn Atomic.as_ptr(self: &Self): T*` | The value's address, for a C handoff. |
+| `Atomic.into_inner` | fn | `pub fn Atomic.into_inner(self: Self): T` | Unwraps the value (the owner has it exclusively, no other thread can see it). |
 
 ## `std::cell`
 

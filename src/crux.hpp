@@ -1882,6 +1882,9 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
 // with its arguments mapped by `substitute` (codegen/instances.cpp); made on first need.
 Type substitute_instance_type(Program& program, const Type& parametric,
                               const std::function<Type(const Type&)>& substitute);
+// H4.2: E0860 text when `type` is an Atomic<T> instance with no lock-free T, else empty (the
+// clone pass checks instances made by substitution, which have no use site).
+std::string atomic_instance_lock_free(const Program& program, const Type& type);
 // R4c c5 slice 2 (D475): `T.Name` inside a generic fn is an opaque projection leaf
 // (Type::Parameter named "T.Name"); `projection_parts` splits one into (T, Name) (nullopt for a
 // plain parameter). `project_associated` maps it for T bound to `argument`: the impl's

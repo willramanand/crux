@@ -348,6 +348,9 @@ class Backend {
     // H2.2a `p.add(n)` .. `p.cast<U>()` (Expr::PointerMethod). `present`: the D588 null test of a
     // `T*?` result (wrapping_* / with_addr), set when non-null.
     Value pointer_method(const Expr& e, Value* present);
+    // H4.2 `Atomic<T>` ops / fences (text `atomic.<op>`, link_name the orderings, cast_type T):
+    // one atomic instruction. compare_exchange* writes its `T fails T` into `dest`.
+    Value atomic_operation(const Expr& e, const Addr* dest);
     // H2.3b: memory::bitcast / transmute / zeroed / read_from (the value, an SSA load of the
     // target IR type) and bytes_of[_mut] (a {ptr, len} view); empty when `e` is none of them.
     std::optional<Value> byte_operation(const Expr& e);

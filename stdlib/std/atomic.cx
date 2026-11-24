@@ -1,0 +1,47 @@
+/// Atomics (spec section 12 Atomics, memory model and statics rules 1-5, H4.2).
+///
+/// `Atomic<T>` holds a `bool`, an 8-64-bit integer, `usize` / `isize` or a raw pointer, laid out
+/// like `T` (= C `_Atomic T`). Its operations are compiler-provided (D-H4.3): each lowers to one
+/// LLVM atomic instruction, the plain forms `seq_cst`, the `_explicit` forms with a constant
+/// `MemoryOrder` (E0861 for an invalid or non-constant one). A `T` with no lock-free atomic on
+/// the target is E0860. `fence(order)` / `compiler_fence(order)` are compiler-provided too.
+/// No OS import, no allocation: safe in signal handlers and ISRs.
+module std::atomic;
+
+import std::memory::core as memory;
+import std::memory::core::InteriorMut;
+
+/// The C11 / C++20 orderings (no `consume`).
+pub enum MemoryOrder {
+    relaxed,
+    acquire,
+    release,
+    acq_rel,
+    seq_cst,
+}
+
+/// Every access goes through one LLVM atomic instruction, so concurrent use from several
+/// threads is race-free (spec section 12 Atomics rule 7).
+pub struct Atomic<T> impl unsafe Share, unsafe Transfer {
+    value: InteriorMut<T>;
+}
+
+/// An atomic holding `value`.
+pub fn Atomic.new(value: T): Self {
+    return Atomic<T> { value: InteriorMut<T>.new(move value) };
+}
+
+/// The value's address, for a C handoff. Getting it is safe; access through it is `unsafe`
+/// and must stay atomic (mixed atomic / non-atomic access is UB).
+pub fn Atomic.as_ptr(self: &Self): T* {
+    return self.value.get_ptr();
+}
+
+/// Unwraps the value (the owner has it exclusively, no other thread can see it).
+pub fn Atomic.into_inner(self: Self): T {
+    unsafe {
+        let value = (&raw self.value).read().into_inner();
+        memory::forget(move self);
+        return move value;
+    }
+}
