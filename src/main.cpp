@@ -60,7 +60,7 @@ void help() {
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc build|run FILE.cx [--debug=none|lines|full] "
                  "[--remap-path-prefix=FROM=TO]...\n"
-                 "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer] "
+                 "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
                  "[--fuzz-target=FN]\n"
                  "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
                  "default on, off with --release)\n"
