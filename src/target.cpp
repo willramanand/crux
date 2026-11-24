@@ -460,26 +460,24 @@ BuildConfig build_config(const TargetDescription& target, const std::string& pro
     build.features = std::move(features);
     return build;
 }
-BuildConfig BuildConfig::for_package(std::string_view id) const {
-    BuildConfig result;
+const BuildConfig& BuildConfig::for_package(std::string_view id,
+                                            std::optional<BuildConfig>& storage) const {
+    if (packages.empty()) {
+        return *this;
+    }
+    // Only the small shared fields are copied; the per-package sets come from `packages`.
+    auto& result = storage.emplace();
     result.target = target;
     result.profiles = profiles;
-    result.features = features;
-    result.declared_features = declared_features;
     result.cpu = cpu;
     result.target_feature_changes = target_feature_changes;
-    result.features_declared = features_declared;
-    if (!packages.empty()) {
-        result.features.clear();
-        result.declared_features.clear();
-        result.features_declared = true;
-        const auto found = std::lower_bound(
-            packages.begin(), packages.end(), id,
-            [](const PackageFeatures& entry, std::string_view key) { return entry.id < key; });
-        if (found != packages.end() && found->id == id) {
-            result.features = found->features;
-            result.declared_features = found->declared;
-        }
+    result.features_declared = true;
+    const auto found = std::lower_bound(
+        packages.begin(), packages.end(), id,
+        [](const PackageFeatures& entry, std::string_view key) { return entry.id < key; });
+    if (found != packages.end() && found->id == id) {
+        result.features = found->features;
+        result.declared_features = found->declared;
     }
     return result;
 }

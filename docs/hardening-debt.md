@@ -438,7 +438,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] build-config | H5.3a slice 2: `crux plan` JSON does not list feature sets (only the cruxc plan file) | src/project_main.cpp report | HX
 - [ ] build-config | H5.2 FAST: no `native` CPU (D-H5.4 LLVMGetHostCPUName / HostCPUFeatures, resolved key) | src/target.cpp cpu_rows | H7.4 / HX
 - [ ] build-config | H5.2 FAST: CPU / feature table hand-written, not diffed vs `clang -march=x86-64-vN -dM -E` / LLVM's x86 implication graph (approximate; aarch64 two CPUs only) | src/target.cpp feature_rows | HX
-- [ ] build-config | H5.2: LSP + `crux doc` sessions use the default CPU (manifest `[target.*] cpu` ignored -> avx2 branches shown inactive); `crux` CLI has no `--cpu` flag (manifest only) | src/lsp, src/project_main.cpp | H5.3a slice 2
+- [ ] build-config | H5.2: LSP + `crux doc` sessions use the default CPU (manifest `[target.*] cpu` ignored -> avx2 branches shown inactive); `crux` CLI has no `--cpu` flag (manifest only); not done in H5.3a slice 2 | src/lsp, src/project_main.cpp | HX3
 - [ ] build-config | H5.2 FAST: no test that a cpu change misses every CGU (only no-op key + exe result); no aarch64 attr run | tests/test_compiler.py test_target_cpu_and_feature_conditions | HX
 - [ ] build-config | H5.4b: `c enum` members not gateable; no C-twin discriminant test for gated variants | src/parser.cpp variant loop | HX
 - [ ] build-config | LSP + doc sessions use the target-only overload (dev, no features): gated items for non-default profiles / features show as inactive | src/lsp | HX

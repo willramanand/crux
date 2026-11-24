@@ -64,8 +64,8 @@ struct CguKeyContext {
 // One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-4", the
 // context, and per unit the CGU lowers (one, or every unit for the whole-program CGU) its source
 // path, package id, runtime path, module name, source bytes, condition inputs (H5.3a) plus the
-// module name, package id
-// and deep interface hash of each direct import; then the entry flag, bucket and bucket count.
+// module name, package id and deep interface hash of each direct import; then the entry flag,
+// bucket and bucket count.
 // Fields are length-prefixed, so no two inputs share an encoding. Calls deep_interface_hash
 // (single thread). `source_bytes_hashed` (optional) grows by the source bytes hashed.
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,

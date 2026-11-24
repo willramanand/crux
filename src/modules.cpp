@@ -451,8 +451,10 @@ class Loader {
         if (!target.source->diagnostics.empty()) {
             throw Stop{};
         }
+        std::optional<BuildConfig> package_build;
         select_target(*target.source, target.module,
-                      program.build.for_package(requested.package_id), target.inactive_spans);
+                      program.build.for_package(requested.package_id, package_build),
+                      target.inactive_spans);
         if (!requested.package_entry && target.module.name != requested.logical_name) {
             unit.source->fail("E0112",
                               "import '" + import_spelling(import.path) +
@@ -718,8 +720,10 @@ class Loader {
         auto unit = std::make_unique<Unit>();
         unit->source = &entry;
         unit->module = std::move(module);
+        std::optional<BuildConfig> package_build;
         select_target(entry, unit->module,
-                      program.build.for_package(plan ? plan->entry_package : std::string_view{}),
+                      program.build.for_package(plan ? plan->entry_package : std::string_view{},
+                                                package_build),
                       unit->inactive_spans);
         unit->shipped_std = shipped_std_entry(unit->module.name);
         if (source_plan) {

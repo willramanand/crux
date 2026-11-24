@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -55,8 +56,8 @@ struct BuildConfig {
     std::vector<PackageFeatures> packages = {};
     // The configuration a module of package `id` selects with: this one, with `features` /
     // `declared_features` from `packages` when that is set (a package it lacks: none, all
-    // checked).
-    BuildConfig for_package(std::string_view id) const;
+    // checked). Without `packages` that is `*this` (no copy); else the copy lands in `storage`.
+    const BuildConfig& for_package(std::string_view id, std::optional<BuildConfig>& storage) const;
     bool profile(std::string_view name) const;
     bool feature(std::string_view name) const;
     // `@target::feature(name)`: membership in the static set the CPU and changes enable.
