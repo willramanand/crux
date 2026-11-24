@@ -38,7 +38,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 
 Where Crux keeps more than one tool for a job, the owning chapter carries one decision table (job -> tool -> why):
 
-- Cleanup (ch 07, with R4b b4 / b5): destructor `drop T { }` / `defer` / `errdefer` / `linear` must-finish.
+- Cleanup (ch 07, with R4b b4 / b5): destructor `drop T { }` / `defer` / `linear` must-finish (`errdefer` cut, SA.8).
 - Interior mutability (ch 15): `InteriorMut` / `Cell` / `Atomic` / `Mutex` / `Once` / `MainThread` / `Shared` +
   `Weak` / `Store` + `Handle`. Ch 15 has the GE.1b table; later rows join it as each type lands.
 - Calls (functions chapter, with V0 / L): plain parameters / options struct with field defaults + contextual

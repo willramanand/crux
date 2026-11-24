@@ -860,6 +860,11 @@ class Parser {
         if (x == "{" && found == "-" && pos + 1 < ts.size() && ts[pos + 1].text == ">") {
             return "Crux writes the result type after `:`: `fn f(x: i32): i32 { .. }`";
         }
+        // SA.8 (D-C307): Zig's `errdefer f();` reads as the expression `errdefer` missing a `;`.
+        if (x == ";" && pos > 0 && ts[pos - 1].text == "errdefer") {
+            return "Crux has no `errdefer`: clean up through an owner's `drop`, a `defer` whose "
+                   "call checks a success flag, or a `linear` guard the success path consumes";
+        }
         return nullptr;
     }
     Token need(const std::string& x) {

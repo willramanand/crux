@@ -148,8 +148,12 @@ borrow design), `Arena.create` sealed list (revisit at R4-5).
 - D-C305 (SA.11) `impl I for T { .. }` / `unsafe impl I for T` = plain parse error `E0003` at the item fallback,
   with one note naming `struct T impl I` / `T impl I;` / `impl unsafe I` (agent DX kept, no skip path, no own
   code). `impl` stays reserved. A stray `.crn` beside a `.cx` is now simply ignored by the loader (no probe, no
-  E0115). Kept: `crux migrate`'s `.crn` -> `.cx` rename (project.cpp, the migration tool, not a language path):
-  separate cut candidate (**user review**).
+  E0115). Update (lead call, SA.8 branch): `crux migrate` (`.crn` -> `.cx` rename + `cairn.*` manifest / lock
+  reading) cut too -> legacy gone entirely; pre-rename projects are not read (no migration command).
+- D-C307 (SA.8) `errdefer` cut (user approved): grammar `defer_stmt = "defer" call_expression ";"` only.
+  `errdefer f();` stays a plain parse `E0003` (the ident `errdefer` then a missing `;`) with one AX note naming
+  the three replacements (owner `drop`, `defer` checking a success flag, `linear` guard); no own code, the word
+  is not reserved.
 - D-C306 (SA.11) Closure split code = new `E0423` "call-interface conformance" (next free in the interface
   block E0412-E0422): closure kind / signature vs `&Fn` / `&mut FnMut` / `own Fn..` / `fn(A): R`, `extern C fn`
   as `&Fn`, `new fn` of a non-capturing literal, `FnMut` / `FnOnce`-bounded `F` called through `&F`. Plain
@@ -168,3 +172,9 @@ borrow design), `Arena.create` sealed list (revisit at R4-5).
   E0701 section -> E0423 explainer, rows E0115 / E0701 / E0843 dropped, E0102 row trimmed; spec rows match.
   Tests re-pinned: 19 closure cases -> E0423, impl / is1 / recovery / foreign-notes -> E0003, LSP legacy impl
   -> `E0003` x2, stray `.crn` = no rebuild (input manifest, project decide, LSP incremental fallback removed).
+- D-C305 follow-up: project.cpp `migrate()` + legacy entry / counterpart / lock-metadata paths, project.hpp
+  `LegacyFormat` / `MigrateFault`, the `migrate` command + capabilities entry, LSP legacy root stamps and ~33
+  migration tests gone; spec / TOOLCHAIN / README say there is no migration command.
+- SA.8: the compiler never parsed `errdefer` (only spec §9 + grammar named it); the cut = spec §9 / grammar /
+  agent guide / manual line + parser `foreign_token_note` (`errdefer` before the missing `;`) + a row in
+  `test_foreign_spelling_notes`. fmt-cx tables have no `errdefer` entry (nothing to mirror).

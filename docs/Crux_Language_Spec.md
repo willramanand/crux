@@ -499,9 +499,9 @@ Cleanup uses one reverse-registration sequence for initialized locals and deferr
 
 Do not manually close a resource with `defer` when its owner already guarantees the same close. Use explicit `finish`, `flush`, or `commit` calls returning `fails` when successful completion matters, leaving destruction to release resources.
 
-`errdefer call_expression;` follows the `defer` rules but runs only when the block is left through an error exit: a failing `try`, or a `return` of an `err(...)` result. It shares the same reverse-registration sequence. It lets a factory undo earlier setup steps whose results are not yet owned fields. Its receiver and arguments must be copyable values (C handles, integers, `Handle<T>`): no borrows and no owned transfers (D-C212); setup that is already owned uses `drop`.
+There is no error-only `defer` (SA.8): cleanup on an error exit comes from owners (`drop`), a `defer` whose call checks a success flag the function sets last, or a `linear` guard that only the success path consumes. Zig's `errdefer f();` is `E0003` with a note naming these forms (D-C307).
 
-A deferred action (`defer` or `errdefer`) may not own a linear value unless the deferred call consumes it by value; an `errdefer` never owns one (D-C213).
+A deferred action may not own a linear value unless the deferred call consumes it by value (D-C213).
 
 ### Linear types (must finish)
 
@@ -2017,7 +2017,7 @@ c_union     = [ "pub" ] "c" "union" identifier "{" { [ "pub" ] identifier ":" ty
 c_opaque    = [ "pub" ] "c" "opaque" identifier ";" ;
 initializer = [ module_path [ "." identifier ] ] "{" [ field_init { "," field_init } [ "," ] ] "}" ;
 field_init  = identifier ":" expression ;
-defer_stmt  = ( "defer" | "errdefer" ) call_expression ";" ;
+defer_stmt  = "defer" call_expression ";" ;
 try_expr    = "try" unary_expression ;
 move_expr   = "move" place_expression ;
 task_scope  = "tasks" block ;

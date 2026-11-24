@@ -40,7 +40,7 @@ topic; `docs/std-index.md` lists every public std item.
 | `T::new()` in a generic body | `T.make(v)` (receiver-less requirement in `T`'s bound) | spec 11 |
 | `Option<T>`, `Some(x)`, `None` | `T?`, plain `x`, `null`; `v ?? d`, `if let x = v { }` | manual 08 |
 | `match e { E::A => .. }` | `match e { .a => .., .b { x } => .., }` | manual 08 |
-| `defer` (Zig) / RAII | `defer call();`, `errdefer call();` | manual 07 |
+| `defer` (Zig) / RAII | `defer call();` (no `errdefer`: `drop`, flag + `defer`, or `linear` guard) | manual 07 |
 | `unsafe { *p }`, `*mut T` / `*const T` | `unsafe { *p }`, `T*` / `const T*`, `&raw mut x` | manual 14 |
 | `extern "C" fn` / `#[link_name]` | `extern C fn f(x: c_int): c_int;` + `@link::name("sym")` | manual 17 |
 | `#[inline]`, `#[repr(C)]` | keyword `inline`, `c struct`; directives `@target::..`, `@link::..`, `@build::..` | spec 13 |

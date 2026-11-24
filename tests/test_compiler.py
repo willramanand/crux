@@ -4791,6 +4791,10 @@ fn main():i32{
              "Crux has no macros (`name!(..)`); call a function"),
             ("closure bars", "module m; fn main() { let f = |x: i32| x + 1; }", "E0003",
              "a closure is `fn(x: i32): i32 => x + 1` (no `|x|` syntax)"),
+            # SA.8 (D-C307): `errdefer` is cut; Zig's spelling is E0003 + one note.
+            ("errdefer", "module m; fn undo() {} fn main() { errdefer undo(); }", "E0003",
+             "Crux has no `errdefer`: clean up through an owner's `drop`, a `defer` whose "
+             "call checks a success flag, or a `linear` guard the success path consumes"),
         ]
         for name, text, code, note in cases:
             with self.subTest(name):
