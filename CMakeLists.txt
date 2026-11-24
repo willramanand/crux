@@ -502,10 +502,12 @@ if(BUILD_TESTING)
   file(GLOB CRUX_FMT_CX_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/*.cx")
   file(GLOB_RECURSE CRUX_FMT_CX_STD CONFIGURE_DEPENDS "${CRUX_STDLIB_DIR}/*.cx")
   set(CRUX_FMT_CX "${CMAKE_CURRENT_BINARY_DIR}/fmt-cx${CMAKE_EXECUTABLE_SUFFIX}")
+  # S1 slice 9: Release configs build it at -O2 (`--release`): O0 fmt-cx is ~2.2x slower than
+  # C++ `crux fmt`, O2 ~0.6x (crux-fmt-s1.md slice 9 notes).
   add_custom_command(OUTPUT "${CRUX_FMT_CX}"
-    COMMAND cruxc build "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/main.cx" -o "${CRUX_FMT_CX}"
+    COMMAND cruxc build "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/main.cx" "$<$<CONFIG:Release>:--release>" -o "${CRUX_FMT_CX}"
     DEPENDS cruxc ${CRUX_FMT_CX_SOURCES} ${CRUX_FMT_CX_STD}
-    COMMENT "Building fmt-cx (Crux formatter CLI)" VERBATIM)
+    COMMENT "Building fmt-cx (Crux formatter CLI)" VERBATIM COMMAND_EXPAND_LISTS)
   add_custom_target(fmt-cx ALL DEPENDS "${CRUX_FMT_CX}")
   # S1 slices 5-8: `fmt-cx` output bytes vs `crux fmt` (corpus x option sets), CLI behavior, and the
   # seeded fuzz differential over the crux-fuzz-formatter seeds.
