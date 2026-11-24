@@ -775,7 +775,17 @@ Rules:
    published in interfaces.
    - Types containing raw pointers or `InteriorMut` have neither, unless they declare
      `struct T impl unsafe Share { .. }` with a `///` invariant comment (E0863 if missing). `unsafe` in a
-     conformance list is valid only before `Share` / `Transfer` (E0102 on any other interface).
+     conformance list is valid only before `Share` / `Transfer` (E0102 on any other interface), and
+     each marker writes its own (`impl unsafe Share, unsafe Transfer`). The safe spelling `impl Share`
+     is E0863 (the property is inferred). The list form covers every instance of a generic type.
+   - Structure (H4.1): scalars, `bool`, `char`, floats, fn pointers and payload-free enums have both;
+     interface references and `own` interface values have neither. `&T` is `Share` and `Transfer`
+     iff `T: Share`; `&mut T` is `Share` iff `T: Share` and `Transfer` iff `T: Transfer`. `own T`,
+     arrays, views, optionals, results, struct fields and enum payloads (private ones included),
+     closures (their captures) and generic instances after substitution need every part. A type met
+     again inside its own fields counts as holding the property (the other parts decide).
+   - Bounds `T: Share` / `T: Transfer` hold structurally (like `Plain`); an unmet one is E0863 naming
+     the failing field path. Inside a generic body a parameter has the property only through its bound.
    - `Atomic<T>` is both `Share` and `Transfer`. [T1, T4]
 8. `static NAME: T = const_expr;` (section 4) lands with atomics.
    - `T` must be `Share` and the initializer constant (E0862).

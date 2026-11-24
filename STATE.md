@@ -20,9 +20,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT A:** DF.3b slice 3: refs to borrow-carrying values + K8, `Fn..` implies `ref` in bodies, model gen `ref` instances + K20 seed, `replace<ref T>`, fmt-cx + tree-sitter `ref type`, K20 for if-let / match / for / closure captures (dogfood-fixes.md DF.3 notes "Left (DF.3b slice 3)"); then DF.3c (Steps ~line 223).
   Done `df-3b2` DF.3b slice 2: E0414 before ref admission (D762, G3 fix), K20 dropck for `let` bindings via liveness drop uses (D763; test_dropck_k20, manual 06 `dropck`). Lane A next D764.
   User review lane A: D763, D762, D761, D760, D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls).
-**NEXT B:** H4.1 Share / Transfer inference + impl unsafe (E0863) (docs/architecture/memory-model.md section E + Steps H4.1).
-  Done `fix-g3-main`: G3 green on main again (W1b constant GEP on a global spelled alike by both sinks; DF.1a-stale E0901 test rows; D855 env name WTF-8; symlink row not silent; notes r6a-os-interop.md `### fix-g3-main`). Lane B next free D856. Sign-off: ROADMAP R6a.5 console check.
-  User review lane B: D855-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
+**NEXT B:** H4.2 (docs/architecture/memory-model.md Steps H4.2), then R8.1 (docs/architecture/concurrency.md Steps R8.1); H4.1b conditional markers + std opt-ins (ROADMAP H4.1b, memory-model.md `## H4.1 implementation notes` Left) before R8 spawn needs them.
+  Done `h4-1-share` H4.1 slice 1: structural Share / Transfer (`marker_rule`), `T: Share` / `T: Transfer` bounds E0863 w/ field path, list `impl unsafe` + `///` (E0863), statement form E0901, E0860-E0863 index rows, spec 12 rule 7, manual 15. Lane B next free D857.
+  User review lane B: D856 (memory-model.md Decisions), D855-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
 **NEXT C:** S1.9b fmt-cx dogfood cleanup (ROADMAP row S1.9b), then R6a.9f C string literals (ROADMAP row R6a.9f), then R6a.9e (r6a-os-interop.md 9e), then H4.3 / H5.0..
   Done `s1-fmt-9b` S1 slice 9b + S1 phase end: `crux fmt` spawns fmt-cx (C++ for json / discovery / exit 2, stdin via file, `CRUX_FMT_ENGINE=cxx` oracle), fmt-cx size cap + write recheck + closure-capture scope fix (notes `### slice 9b`). Lane C next free D-C264.
   User review lane C: D-C263 (fmt-cx test-trees only, not installed), D-C261, D-C260, D-C259 (crux-fmt-s1.md Calls); older ids in each doc's Calls.

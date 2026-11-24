@@ -148,3 +148,25 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
 - D-H4.8 No outline atomics on aarch64.
 - D-H4.9 Litmus via C-twin threads now, Crux threads at R8.2.
 - D-H4.10 Non-lock-free `_Atomic` / `atomic_flag` imports -> E0860.
+- D856 (H4.1 slice 1) Markers computed on demand (`marker_rule`, like `plain_rule`), not `TypeTraits` bits;
+  coinductive on cycles. `unsafe` per list item (`impl unsafe Share, unsafe Transfer`, grammar as is); safe
+  `impl Share` = E0863; statement form = E0901 until H4.1b. `interface_text` gains no `share=` line: the
+  property is a function of already-hashed inputs (field types incl. private, `conform unsafe` lines, deps'
+  deep hashes). `///` = the line directly above the declaration's first token. Alt: TypeTraits bits + explicit
+  `share=` text (needs Program in `interface_text`).
+
+## H4.1 implementation notes
+- Code: `marker_rule` / `marker_type` / `bound_failure_tail` beside `plain_rule` (`src/checker.cpp`);
+  `register_marker_overrides` runs before `desugar_statements` so every later bound sees the flags
+  (`Structure` / `Enumeration` `unsafe_share` / `unsafe_transfer`, instances read `instance_of`); bound
+  parse beside `Plain` in `resolve_bounds`; checks at generic calls + `check_instance_bounds`.
+- Tests: `test_share_transfer_markers`, `test_impl_unsafe_marker_rules` (`tests/test_compiler.py`); manual 15
+  `## Share and Transfer` doctests.
+- Std today (slice 1): Share + Transfer = `FormatOverflow`, `OpenOptions`, `File`, `FileKind`, `Metadata`,
+  `io::ErrorKind` / `Error` / `Stdin` / `Stdout` / `Stderr` / `Printer`, `Uninit<i32>`, `AllocError`, `Layout`,
+  `Heap`, `AllocRef`, `Ordering`, `path::Style` / `PrefixKind` / `ComponentKind` / `Component` / `Cursor`.
+  Neither (correct): `Cell`, `InteriorMut`, `Arena` (Cell inside), `Shared` / `Weak` (raw ptr, non-atomic count).
+  Neither (wrong until H4.1b): `ArrayList<T>` (raw ptr), so `String`, `OsString`, `Path`, `DirEntry`.
+- Left (H4.1b): conditional statement (D-H4.2); `ArrayList<T: Share> impl unsafe Share;` (+ Transfer);
+  parametric instances in generic bodies fail (`Wrap<T>` with `T: Share` -> "depends on a type parameter",
+  as Plain); interface hash test for a private Cell field (holds by construction, not tested).

@@ -856,9 +856,13 @@ Lane C (tooling):
 
 - [x] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
       C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
-- [ ] H4.1 [O] `InteriorMut<T>`, `Share` / `Transfer` inference + `unsafe impl` (E0863); no `readonly` / `noalias`
+- [x] H4.1 [O] `InteriorMut<T>`, `Share` / `Transfer` inference + `unsafe impl` (E0863); no `readonly` / `noalias`
       through InteriorMut. Check: IR scan test; rejection tests. InteriorMut core landed in GE.1b (trait +
-      param gating + IR scan); H4.1 keeps Share / Transfer + Cell-not-Share rejection test
+      param gating + IR scan); H4.1 keeps Share / Transfer + Cell-not-Share rejection test (slice 1 done:
+      inference, bounds, list-form `impl unsafe` + `///`, D856)
+- [ ] H4.1b [O] Conditional marker statement `Mutex<T: Transfer> impl unsafe Share;` (D-H4.2) + std opt-ins
+      (`ArrayList<T>` -> `String` / `OsString` / `Path` / `DirEntry` follow) + generic-body instances over
+      parameters (`Wrap<T>` with `T: Share`). memory-model.md `### H4.1 implementation notes` Left
 - [ ] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per
       op x order; x86-64 + aarch64 asm spot checks (`lock`, `ldar` / `stlr`); C `_Atomic` twin
 - [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
