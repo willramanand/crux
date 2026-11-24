@@ -532,3 +532,17 @@ Entry format:
 - Proposal: the implicit optional wrap of a hint (`T` into `T?`) must not unify a generic result with the
   payload when the call itself can produce `T?`; infer `U` from `u32?` against `U?`. ROADMAP DF.3f.
 - Outcome:
+
+## 2026-11-24 R5.10b s2 severity medium: spec bit intrinsics (`trailing_zeros`, `from_le`) missing
+
+- Context: `Map` SWAR group probe (D963) needs the lowest match byte of a `u64` group word (Rust
+  `trailing_zeros() / 8`) and a little-endian load (`u64::from_le`).
+- Repro (`cruxc check`): `module main; fn main(): i32 { let x: u64 = 8; return x.trailing_zeros() as i32; }`
+  -> E0102 "type 'u64' has no method 'trailing_zeros'"; `u64.from_le(x)` -> E0110. Spec section 5
+  item 6 lists both.
+- Workaround: `hash_map.cx` `lowest` isolates the low bit and multiplies by `0x0001020304050607`
+  (byte index lands in the top byte); `load_group` reads the word natively (x86-64 / AArch64 are
+  little-endian).
+- Proposal: ROADMAP H7.1 (bit intrinsics + endian methods); then `lowest` = `trailing_zeros() / 8`
+  and `load_group` = `from_le`.
+- Outcome:

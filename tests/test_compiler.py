@@ -17329,10 +17329,12 @@ fn main():i32{
             // try_reserve near MAX with tombstones: an error, never a wrapped "fits".
             var t = Map<u64, u64>.new();
             var i: u64 = 0;
-            while (i < 7) { let o = t.insert(i, i); i += 1; }
+            // 28 keys in 32 slots (4 groups): a remove in a group with no EMPTY byte leaves a
+            // tombstone (D963 group rule; an 8-slot table always has an EMPTY in its one group).
+            while (i < 28) { let o = t.insert(i, i); i += 1; }
             i = 0;
-            while (i < 6 && t.capacity() == 7) { let r = t.remove(&i); i += 1; }
-            if (t.capacity() >= 7) { return 4; }
+            while (i < 27 && t.capacity() == 28) { let r = t.remove(&i); i += 1; }
+            if (t.capacity() >= 28) { return 4; }
             let n = t.len();
             match t.try_reserve(MAX - n) {
                 ok() => { return 5; },
