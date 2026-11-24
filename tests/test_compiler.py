@@ -13515,7 +13515,7 @@ fn main():i32{
                     self.assertEqual(subprocess.run([str(executable)]).returncode,expected)
 
     def test_static_rejections(self):
-        # H4.3: T Share, constant init, never assigned (E0862); D-C298 aggregates wait (E0901).
+        # H4.3: T Share, constant init, never assigned (E0862); R8.5 aggregates (D878).
         cases=[
             ("import std::cell::Cell; static C: Cell<i32> = Cell.new(1); fn main(){}","E0862","is not Share"),
             ("static X: i32 = 1; fn main(){ X = 2; }","E0862","a static is never assigned"),
@@ -13527,12 +13527,16 @@ fn main():i32{
             ("import std::atomic::Atomic; static A: Atomic<u32> = Atomic.new(1);"
              " fn get(): &Atomic<u32> { return &A; } fn main(){}","E0204","borrowed input"),
             ("@layout::align(8) let X: i32 = 1; fn main(){}","E0801","attaches to a `static`"),
-            ("struct P { a: i32; } static X: P = P { a: 1 }; fn main(){}","E0901","aggregate static"),
             # D786: ref structs hold loans, a static none (the literal views included).
             ('import std::ffi::CStr; static G: CStr = c"x"; fn main(){}',"E0207",
              "cannot be stored in a static"),
             ('import std::string::StringView; static G: StringView = "x"; fn main(){}',"E0207",
              "cannot be stored in a static"),
+            # R8.5 (D878): struct literals name every field once; repeat counts fit the array.
+            ("struct P { a: i32; b: i32; } static X: P = P { a: 1 }; fn main(){}","E0102",
+             "missing field 'b'"),
+            ("static X: u8[4] = [0; 3]; fn main(){}","E0102","must equal the array length"),
+            ("static X: i32? = null; fn main(){}","E0862","not constant"),
         ]
         for text,code,message in cases:
             with self.subTest(text=text):
@@ -13547,6 +13551,45 @@ fn main():i32{
         })
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0111",data)
+        # R8.5: a struct literal of another module's private field is refused (E0111).
+        source=self.module_fixture({
+            "main.cx":'module app; import counter; static B: counter::Box = counter::Box { v: 1 };'
+                      ' fn main(): i32 { return 0; }',
+            "counter.cx":'module counter; pub struct Box { v: i32; }',
+        })
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0111",data)
+
+    def test_static_aggregates_and_locks(self):
+        # R8.5 (D878): struct / array literal statics and the std lock constructors as const
+        # init: a static Mutex 8 threads bump, a static Once, Condvar, nested Atomic.
+        program = """module main;
+import std::sync::Mutex; import std::sync::Once; import std::sync::Condvar;
+import std::atomic::Atomic; import std::thread;
+struct Pair { a: u32; b: Atomic<u64>; }
+static COUNT: Mutex<u64> = Mutex.new(5);
+static INIT: Once<u64> = Once.new();
+static SIGNAL: Condvar = Condvar.new();
+static P: Pair = Pair { a: 7, b: Atomic.new(9) };
+static TABLE: u16[4] = [1, 2, 3, 4];
+static FILL: u8[64] = [3; 64];
+fn bump(n: u32) { var i: u32 = 0; while (i < n) { var g = COUNT.lock(); *g.get_mut() += 1; i += 1; } }
+fn main(): i32 {
+    thread::scope(fn(s: &thread::Scope) {
+        var k: u32 = 0;
+        while (k < 8) { let h = s.start(fn(): u32 { bump(100000); return 0; }); k += 1; } });
+    if (COUNT.with(fn(v: &mut u64): u64 { return *v; }) != 800005) { return 1; }
+    if (*INIT.get_or_init(fn(): u64 { return 11; }) != 11) { return 2; }
+    if (*INIT.get_or_init(fn(): u64 { return 12; }) != 11) { return 3; }
+    SIGNAL.notify_all();
+    if (P.a != 7 || P.b.load() != 9) { return 4; }
+    if (TABLE[2] != 3 || FILL[63] != 3) { return 5; }
+    return 42; }
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
 
     def test_atomic_operations(self):
         # H4.2 (spec 12 Atomics rules 2-5, memory-model.md B / C): compiler-provided Atomic<T>

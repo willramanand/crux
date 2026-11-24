@@ -13,6 +13,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string_view>
 #include <unordered_set>
@@ -13541,10 +13542,137 @@ class Checker {
             g.image.clear();
         }
     }
+    // R8.5 (D878): std constructors a static may call until `const fn` (D-H4.6). Their value
+    // is all zero bytes except `payload` (when named), a field laid out like the one argument.
+    struct ConstConstructor {
+        std::string_view module, name, payload;
+    };
+    static constexpr std::array<ConstConstructor, 4> const_constructors{{
+        {"std.sync", "Mutex", "value"},
+        {"std.sync", "Once", ""},
+        {"std.sync", "Condvar", ""},
+        {"std.thread", "MainThread", "value"},
+    }};
+    // The type a `T.new(..)` callee / `T { .. }` literal names: generic arguments and module
+    // path dropped (`sync::Mutex<i32>.new` -> `Mutex`); empty for a callee not ending `.new`.
+    static std::string spelled_type(const std::string& text, bool callee) {
+        std::string head = text;
+        if (callee) {
+            const auto dot = head.rfind('.');
+            if (dot == std::string::npos || head.compare(dot + 1, std::string::npos, "new") != 0) {
+                return {};
+            }
+            head.resize(dot);
+        }
+        head = head.substr(0, head.find('<'));
+        const auto cut = head.find_last_of(".:");
+        return cut == std::string::npos ? head : head.substr(cut + 1);
+    }
+    // R8.5 (D878): the aggregate forms of a static initializer: a struct literal (every field,
+    // each visible here), an array literal / `[v; N]`, and the std constructors above. False
+    // when `init` is none of them.
+    bool static_aggregate(E& init, const Type& type, uint64_t offset, GlobalDeclaration& g) {
+        lowering::IrTypes types;
+        std::set<std::string> open;
+        if ((init->kind == Expr::ArrayLiteral || init->kind == Expr::ArrayRepeat) &&
+            type.form == Type::Array && type.element && type.length != Type::unsized) {
+            const auto element = laid_out(types, program, *type.element, open);
+            const uint64_t width = element ? types.alloc_size(*element) : 0;
+            if (init->kind == Expr::ArrayLiteral) {
+                if (init->args.size() != type.length) {
+                    s.fail("E0102",
+                           "array literal has " + std::to_string(init->args.size()) +
+                               " elements; expected " + std::to_string(type.length),
+                           init->span);
+                }
+                for (size_t i = 0; i < init->args.size(); ++i) {
+                    static_image(init->args[i], *type.element, offset + i * width, g);
+                }
+            } else {
+                const LocalNames locals = local_names();
+                if (fold_length(program, unit, *init->count, &locals) != type.length) {
+                    s.fail("E0102",
+                           "repeat literal count must equal the array length " +
+                               std::to_string(type.length),
+                           init->count->span);
+                }
+                static_image(init->args[0], *type.element, offset, g);
+                for (uint64_t i = 1; i < type.length && width > 0; ++i) {
+                    std::memcpy(g.image.data() + offset + i * width, g.image.data() + offset,
+                                width);
+                }
+            }
+            return true;
+        }
+        if (type.form != Type::Named ||
+            (init->kind != Expr::Initializer && init->kind != Expr::Call)) {
+            return false;
+        }
+        const auto found = program.structures->find(type.name);
+        if (found == program.structures->end() || found->second->c_union) {
+            return false;
+        }
+        const Structure& record = *found->second;
+        const Structure& own = record.instance_of ? *record.instance_of : record;
+        if (spelled_type(init->text, init->kind == Expr::Call) != own.name) {
+            return false;
+        }
+        const auto laid = laid_out(types, program, type, open);
+        const auto field_at = [&](std::string_view name) {
+            for (size_t i = 0; i < record.fields.size(); ++i) {
+                if (record.fields[i].name == name) {
+                    return i;
+                }
+            }
+            return record.fields.size();
+        };
+        if (init->kind == Expr::Call) {
+            for (const auto& known : const_constructors) {
+                if (own.module_name != known.module || own.name != known.name ||
+                    init->args.size() != (known.payload.empty() ? 0U : 1U)) {
+                    continue;
+                }
+                if (!known.payload.empty()) {
+                    const size_t at = field_at(known.payload);
+                    static_image(init->args[0], record.instance_args.at(0),
+                                 offset + lowering::field_offset(types, *laid, {at}), g);
+                }
+                return true;
+            }
+            return false;
+        }
+        std::vector<bool> given(record.fields.size(), false);
+        for (size_t i = 0; i < init->field_names.size(); ++i) {
+            const auto& name = init->field_names[i];
+            const size_t at = field_at(name);
+            if (at == record.fields.size() || given[at]) {
+                s.fail("E0102",
+                       "struct '" + own.name + "' has no field '" + name + "' to initialize here",
+                       init->args[i]->span);
+            }
+            if (!record.fields[at].public_symbol && own.module_name != unit.module.name) {
+                s.fail("E0111", "field '" + name + "' of '" + own.name + "' is private",
+                       init->args[i]->span);
+            }
+            given[at] = true;
+            static_image(init->args[i], record.fields[at].type,
+                         offset + lowering::field_offset(types, *laid, {at}), g);
+        }
+        for (size_t i = 0; i < given.size(); ++i) {
+            if (!given[i]) {
+                s.fail("E0102", "missing field '" + record.fields[i].name + "' in initializer",
+                       init->span);
+            }
+        }
+        return true;
+    }
     // Writes the constant `init` of `type` into `g.image` at `offset`. `Atomic.new(c)` /
     // `InteriorMut.new(c)` are compiler-known constant constructors until `const fn` (D-H4.6):
     // their one field holds `c` at offset 0.
     void static_image(E& init, const Type& type, uint64_t offset, GlobalDeclaration& g) {
+        if (static_aggregate(init, type, offset, g)) {
+            return;
+        }
         if (init->kind == Expr::Call && init->args.size() == 1 && type.form == Type::Named) {
             const auto found = program.structures->find(type.name);
             if (found != program.structures->end() && !found->second->instance_args.empty()) {
@@ -13568,8 +13696,9 @@ class Checker {
         }
         if (composite_value(*init)) {
             s.fail("E0901",
-                   "aggregate static initializers are not implemented yet; use scalars, const "
-                   "items, `Atomic.new(c)` or `InteriorMut.new(c)`",
+                   "this static initializer is not implemented yet; use scalars, const items, "
+                   "struct / array literals of them, `Atomic.new(c)`, `InteriorMut.new(c)` or "
+                   "a std lock constructor",
                    init->span);
         }
         constant_initializer = true;
