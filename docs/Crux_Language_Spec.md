@@ -850,8 +850,12 @@ pub fn ticks(): u64 {
 ```
 
 Build speed: the properties are structural per type and cached in interfaces. [T4, T9]
-Deferred to R8: threads, mutex, `Once<T>`, `MainThread<T>`, `thread_local static`, wait/notify, TSan. Also
-deferred: float atomics (std CAS loop), a loom-style model checker.
+R8.4 (library, no compiler rule): `std::sync` gives `Mutex<T>` (guard + `with`, no poisoning;
+`Mutex<T: Transfer> impl unsafe Share;` + `Transfer`), `Condvar` (`wait(&mut guard)`, `wait_while`,
+`wait_timeout`, `notify_one` / `notify_all`), `Once<T>` (`get_or_init`, `Share` iff `T: Share + Transfer`)
+and `Barrier`, each one 32-bit futex word with acquire / release edges (concurrency.md section 3, D-R8.4,
+D874-D877). Deferred to R8: `MainThread<T>`, `thread_local static`, statics. Also deferred: float atomics
+(std CAS loop), a loom-style model checker.
 
 ## 13. Reflection, compile-time work, and inlining
 

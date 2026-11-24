@@ -59,9 +59,9 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
   short spin, futex wait; unlock = swap(0) release, wake if 2. Const-init (static OK), movable, 4-byte overhead.
   API (`fn T.m`, rule 9(g)): `Mutex.new`, `lock(self: &Self): MutexGuard<T>` (ref struct; `get(): &T from self`,
   `get_mut(): &mut T from self`; unlock on drop), `with(f: FnOnce(&mut T): R): R`, `try_lock(): MutexGuard<T>?`,
-  `get_mut`, `into_inner`. `Mutex<T: Transfer> impl unsafe Share;` + `impl unsafe Transfer` (same bound).
-- `Condvar`: futex sequence word; `wait(guard): MutexGuard<T>` (guard moves), `wait_while`, `notify_one` / `notify_all`;
-  timed waits with Duration. `Barrier` (frame sync). RwLock deferred (D-R8.13).
+  `get_mut`, `into_inner`. `Mutex<T: Transfer> impl unsafe Share;` + `impl unsafe Transfer` (same bound); `MutexGuard<T: Share> impl unsafe Share;` (a shared guard gives every thread `&T`).
+- `Condvar`: futex sequence word; `wait(&mut guard)` (D874; was: guard moves), `wait_while`, `notify_one` /
+  `notify_all`; timed waits with Duration (`wait_timeout`, D877). `Barrier` (frame sync). RwLock deferred (D-R8.13).
 - `Once<T>`: `get_or_init(f): &T from self`; futex state; Share iff T Share + Transfer.
 - Channels: `sync::channel<T>(capacity): Channel<T>` (fields `sender`, `receiver`), bounded MPSC; `Sender` cloneable;
   `send(v) fails SendError<T>` (value back), blocks when full; `try_send`; `recv(): T?` (none = all senders gone);
@@ -96,7 +96,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
 | yield / sleep | SwitchToThread / Sleep | sched_yield / nanosleep |
 | name | SetThreadDescription | pthread_setname_np (15 bytes, truncated) |
 | cpus | GetActiveProcessorCount(ALL) | sched_getaffinity |
-- Futex-word primitives on both OSes: one algorithm, const-init, movable (D-R8.4). macOS later: os_sync_wait_on_address.
+- Futex-word primitives on both OSes: one algorithm, const-init, movable (D-R8.4). macOS: `__ulock_wait` (D875), os_sync_wait_on_address later.
 - Per-thread stack-overflow handler (sigaltstack) once the P0007 runtime handler exists.
 
 ### 7. Job pool (`std::jobs`)
@@ -137,8 +137,9 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
 - R8.2 [O] TSan (linux-x64). Check: deliberate race reported; atomics clean; H4.4 litmus rerun on Crux threads.
 - R8.3 [x] `thread::scope` + S1-S4 + closure markers + linear handles. Check: rejects (body-local borrow, two `&mut`
   spawns, `&Cell` capture, non-Transfer R, Scope escape); runs under TSan; R8-5 linear join test.
-- R8.4 [O] Mutex / Condvar / Once / Barrier. Check: 8 threads x 10^6 increments exact; condvar ping-pong; Once with
-  64 racers inits once; static Mutex; TSan clean; uncontended lock + unlock within 1.2x of a Rust twin.
+- R8.4 [x] Mutex / Condvar / Once / Barrier. Check: 8 threads x 10^6 increments exact; condvar ping-pong; Once with
+  64 racers inits once; static Mutex (-> R8.5: statics land there); TSan clean; uncontended lock + unlock within
+  1.2x of a Rust twin.
 - R8.5 [O] stdout / stderr lock + `stdout().lock()` + static storage + `thread_local static` + MainThread. Check:
   8 x 10^5 println, every line parses (no tearing); TSan clean; 1M println <= 1.2x 26 ms; MainThread off-main +
   re-entry traps; E0863 non-Transfer test; per-thread TLS values.
@@ -211,8 +212,23 @@ Debug at step end; R8.8 = all gates + reviewer high.
   action at the body's outermost scope (one per call site; a loop re-start unites), so a `&mut`
   capture restarted in a loop is rejected (E0902, as Rust rejects it).
 - D873 (R8.3) `scope` waits on an atomic running count (yield x64, then 50 us sleeps) until R8.4
-  brings futex waits. `R = void` for `thread::start` / `Scope.start` is E0102 (`Packet<void>`):
-  closures return a value. Alt: a unit type.
+  brings futex waits (done R8.4: futex wait on the 32-bit count, the last child wakes it).
+  `R = void` for `thread::start` / `Scope.start` is E0102 (`Packet<void>`): closures return a
+  value. Alt: a unit type.
+- D874 (R8.4) `Condvar.wait` / `wait_while` / `wait_timeout` take `&mut MutexGuard<T>` and
+  relock in place (the guard stays valid), instead of moving the guard in and returning it
+  (a by-value ref struct cannot hand its loan to a result yet, hash_map.cx Entry note). Alt:
+  `wait(guard): MutexGuard<T>` once that lands.
+- D875 (R8.4) macOS futex = `__ulock_wait` / `__ulock_wake` (private Darwin calls; libc++'s
+  atomic wait and Rust's fallback use them) until the minimum macOS reaches 14.4 for
+  `os_sync_wait_on_address`. Alt: os_sync now (raises the minimum) or a pthread fallback.
+- D876 (R8.4) Synchronization.lib (WaitOnAddress) is named by `#pragma comment(lib)` in the
+  Windows panic runtime: a default library adds no import unless a program calls it, so hello
+  world is unchanged (link-size pin passes). Alt: std-declared link libraries (no mechanism yet).
+- D877 (R8.4) `Condvar.wait_timeout(guard, span): bool` is one futex wait with a relative
+  timeout (false = time ran out; a spurious wake returns true early); no deadline loop or
+  `wait_timeout_while` until std::time has a monotonic `Instant`. `Barrier` = Mutex + Condvar
+  (Rust's design), leader = last arrival. Alt: a futex-only barrier.
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -310,3 +326,33 @@ Debug at step end; R8.8 = all gates + reviewer high.
 - Left (R8.2 slice 2): H4.4 litmus rerun on Crux threads (H4.4 suite does not exist yet: ROADMAP H4.4
   open); `_TSAN` runtime variants (D864); lld `--icf=safe ... SHT_LLVM_ADDRSIG` warning flood on every
   Linux sanitized link (ASan too, ~126 lines).
+
+## R8.4 implementation notes
+- Code: new `stdlib/std/sync.cx`. `Mutex<T>` = `Atomic<u32>` (0 / 1 / 2) + `InteriorMut<T>`:
+  lock = weak CAS 0 -> 1 acquire, else spin 100 relaxed loads, then swap 2 + futex wait (Rust's
+  futex mutex); unlock = swap 0 release, wake one if it was 2. `MutexGuard<T>` = ref struct
+  holding `&Mutex<T>`, `drop fn` unlocks; `lock` / `try_lock` return it `from self`. `Condvar` =
+  sequence word: read seq (relaxed), unlock, futex wait on seq, relock (no lost wake: a notify
+  bumps seq before waking). `Once<T>` = state 0 / 1 / 2 (waiters queued) / 3 + `Uninit<T>`;
+  `drop fn` drops the value when complete. `Barrier` = Mutex<count, generation> + Condvar (D877).
+- OS layer: `futex_wait(word, expected, nanos): bool` (false = timed out) / `futex_wake` /
+  `futex_wake_all` at the end of `stdlib/std/sys/windows.cx` (WaitOnAddress, ms rounded up) and
+  `stdlib/std/sys/posix.cx` (Linux `syscall(SYS_futex)` 202 / 98 PRIVATE ops, ETIMEDOUT;
+  macOS `__ulock_*` D875; Windows stubs keep the module checkable). Wakes may name a freed word
+  (unlock / scope end): both OSes use the address only as a key.
+- Runtime: `runtime/panic.c` names `synchronization.lib` (D876); `link-size` pin unchanged.
+- `thread::scope`: `Scope.running` is `Atomic<u32>`; `wait_all` futex-waits on it; the child
+  whose decrement reaches 0 wakes all (D873 spin gone).
+- Tests: `test_std_sync` (debug + release native: 8 x 10^6 locked increments, 1000-turn condvar
+  ping-pong, 3 rounds x 64 racers on Once + Barrier (one init, one leader per round),
+  try_lock / timed wait / get_mut / into_inner; RECHECK_INSTANCES; linux-x64 + macos-arm64
+  check; 10 s release stress or `stop-sync-stress`; E0863 rejects for `Mutex<Shared>`, `&MutexGuard<Transfer-only>` /
+  `Once<Cell>`, E0204 guard outliving its mutex), `tests/test_tsan.py` clean program gains the
+  four types guarding plain data, manual 23 doctests (mutex, condvar, once + barrier).
+- Linux (WSL, by hand, `build-linux.sh --skip-tests`): `test_tsan.py` (race 66, clean incl.
+  sync, 114 stress runs clean), `test_std_sync`, `test_std_thread_scope`, `test_std_thread_start`
+  pass.
+- Perf: uncontended lock + unlock (10^8, release) 0.819 s vs Rust `std::sync::Mutex` 0.809 s
+  median of 7 interleaved runs (1.01x, Windows; budget 1.2x).
+- Left -> R8.5: static Mutex / Once (statics land there; const-init unproven). Debt rows:
+  macOS run, model check, monotonic-clock timed waits, spin hint.

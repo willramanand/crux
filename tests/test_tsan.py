@@ -8,6 +8,7 @@ Where `capabilities` lists `thread` (Linux hosts with the TSan runtime archive, 
   - std::thread start / join (the Packet's atomic refcount) and an `Atomic<i64>` counter bumped
     by two threads run clean (exit 42, no report): futex / atomic edges need no annotation;
   - thread::scope (R8.3) children borrowing main's locals, one never joined, run clean;
+  - std::sync (R8.4) Mutex / Condvar / Once / Barrier guarding plain data run clean;
   - `--emit-llvm` keeps IR whose Crux functions carry `sanitize_thread`;
   - a time-limited stress loop (<= STRESS_SECONDS, stops early when WORK/STOP exists) reruns the
     clean program; every run stays clean.
@@ -51,6 +52,10 @@ fn main(): i32 {
 CLEAN = """module demo::clean;
 import std::thread;
 import std::atomic::Atomic;
+import std::sync::Barrier;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::sync::Once;
 
 /// Test only: points at an atomic local of `main`, which joins every thread before it returns.
 struct Counter impl unsafe Transfer { p: Atomic<i64>*; }
@@ -96,6 +101,40 @@ fn main(): i32 {
     });
     if (both != 10 || late != 5) {
         return 2;
+    }
+    // R8.4: plain (non-atomic) data behind a Mutex, a Condvar handoff, a Once and a Barrier;
+    // only their futex-word acquire / release edges order the accesses.
+    let hits = Mutex<u64>.new(0);
+    let ready = Mutex<u32>.new(0);
+    let changed = Condvar.new();
+    let table = Once<u64>.new();
+    let gate = Barrier.new(4);
+    thread::scope(fn(s: &thread::Scope) {
+        var n: u32 = 0;
+        while (n < 4) {
+            let worker = s.start(fn(): u64 {
+                gate.wait();
+                var i: u32 = 0;
+                while (i < 1000) {
+                    var g = hits.lock();
+                    *g.get_mut() += 1;
+                    i += 1;
+                }
+                return *table.get_or_init(fn(): u64 { return 3; });
+            });
+            n += 1;
+        }
+        let p = s.start(fn(): u32 {
+            var g = ready.lock();
+            *g.get_mut() = 7;
+            changed.notify_all();
+            return 0;
+        });
+        var w = ready.lock();
+        changed.wait_while(&mut w, fn(v: &mut u32): bool { return *v == 0; });
+    });
+    if ((move hits).into_inner() != 4000 || (move ready).into_inner() != 7) {
+        return 3;
     }
     if (total.load() != 2000 || acc != 2450 || ra + rb != 0) {
         return 1;

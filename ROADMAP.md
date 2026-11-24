@@ -1684,6 +1684,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] R8.3 [O] Scoped threads (concurrency.md Steps R8.3): `thread::scope` + `Scope.start` (plain JoinHandle D870,
       linear for linear R), S1 strict body-capture borrows (D871), S2 hold to body end + sealed-by-path flags (D872),
       S3 markers, S4 via `&Scope` param; spin wait until R8.4 futex (D873); TSan clean program gains a scope
+- [x] R8.4 [O] Locks (concurrency.md Steps R8.4): `std::sync` Mutex / Condvar / Once / Barrier on one futex
+      word each (WaitOnAddress, Linux futex, macOS `__ulock`, D875-D876), `wait(&mut guard)` (D874), scope futex
+      wait (D873 spin gone); uncontended lock 1.01x Rust; static Mutex -> R8.5 (statics)
 - [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
       cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists

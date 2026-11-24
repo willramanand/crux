@@ -315,4 +315,113 @@ fn main() {
 }
 ```
 
-Not yet: locks and channels (R8.4, R8.6).
+## Locks: `std::sync`
+
+`Mutex<T>` owns a `T` and lets one thread at a time reach it. `m.lock()` blocks until the
+calling thread holds the lock and returns a `MutexGuard<T>`: `get()` / `get_mut()` give the `T`,
+and dropping the guard unlocks. `m.with(f)` runs `f(&mut T)` under the lock. Threads share the
+mutex by borrowing it (a scoped thread) and need no `unsafe`:
+
+```crux run expect-exit=42
+module manual::threads_mutex;
+
+import std::sync::Mutex;
+import std::thread;
+
+fn main(): i32 {
+    let hits = Mutex<u64>.new(0);
+    thread::scope(fn(s: &thread::Scope) {
+        var k: u32 = 0;
+        while (k < 4) {
+            let h = s.start(fn(): u32 {
+                var i: u32 = 0;
+                while (i < 1000) {
+                    var g = hits.lock();
+                    *g.get_mut() += 1;
+                    i += 1;
+                } // each guard drops here: unlock
+                return 0;
+            });
+            k += 1;
+        }
+    });
+    let total = hits.with(fn(v: &mut u64): u64 { return *v; });
+    if (total != 4000) {
+        return 1;
+    }
+    return 42;
+}
+```
+
+- `Mutex<T>` is `Share` and `Transfer` when `T` is `Transfer` (the `T` moves between threads, one
+  at a time); a `Mutex<Shared<i32>>` cannot cross (`E0863`).
+- `try_lock()` returns the guard or `null` without waiting; `get_mut()` (through `&mut Mutex`)
+  and `into_inner()` need no lock, since nothing else can reach the mutex then.
+- Locking a mutex again on the thread that holds it deadlocks. There is no poisoning: a panic
+  ends the whole program.
+- A guard borrows its mutex, so it cannot outlive it (`E0204`).
+
+`Condvar` lets a thread sleep until another changes the locked state. `cv.wait(&mut guard)`
+unlocks the guard's mutex, sleeps until `notify_one` / `notify_all`, and locks it again before it
+returns; wakes can be spurious, so wait in a loop, or let `wait_while(&mut guard, condition)`
+loop while `condition(&mut T)` holds. `wait_timeout(&mut guard, span)` returns false when the
+time ran out.
+
+```crux run expect-exit=42
+module manual::threads_condvar;
+
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::thread;
+
+fn main(): i32 {
+    let ready = Mutex<u32>.new(0);
+    let changed = Condvar.new();
+    thread::scope(fn(s: &thread::Scope) {
+        let producer = s.start(fn(): u32 {
+            var g = ready.lock();
+            *g.get_mut() = 42;
+            changed.notify_one();
+            return 0;
+        });
+        var g = ready.lock();
+        changed.wait_while(&mut g, fn(v: &mut u32): bool { return *v == 0; });
+    });
+    return (move ready).into_inner() as i32;
+}
+```
+
+`Once<T>` makes a value once: the first `get_or_init(f)` runs `f`; threads racing it wait, and
+every call returns the same `&T`. `Barrier.new(n)` holds threads at `wait()` until `n` have
+arrived, then lets them all go (true for exactly one of them, the last); it can be reused, round
+after round.
+
+```crux run expect-exit=42
+module manual::threads_once;
+
+import std::sync::Barrier;
+import std::sync::Once;
+import std::thread;
+
+fn main(): i32 {
+    let table = Once<u64>.new();
+    let start = Barrier.new(4);
+    thread::scope(fn(s: &thread::Scope) {
+        var k: u32 = 0;
+        while (k < 4) {
+            let h = s.start(fn(): u64 {
+                start.wait(); // all four race the initializer
+                return *table.get_or_init(fn(): u64 { return 40; });
+            });
+            k += 1;
+        }
+    });
+    return (*table.get_or_init(fn(): u64 { return 0; }) + 2) as i32;
+}
+```
+
+The four are one 32-bit word each on top of their data, woken through the OS address wait
+(`WaitOnAddress`, Linux `futex`); they allocate nothing. An uncontended `lock` + unlock is two
+atomic operations. Statics (`static LOCK: Mutex<T>`) come with R8.5.
+
+Not yet: channels (R8.6).
