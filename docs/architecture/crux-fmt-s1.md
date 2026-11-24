@@ -237,7 +237,17 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   rule, so a packaged `crux` (no `fmt-cx` beside it) formats with the C++ path; dev / test trees
   run fmt-cx. Packaging it needs the in-tree `cruxc` + std at configure time even without tests.
   Alternative (user call): build `fmt-cx` in every configuration and `install(PROGRAMS ..)` it
-  next to `crux`.
+  next to `crux`. Flipped in S1.9b slice 2 (lead default, ROADMAP S1.9b): every configuration
+  builds fmt-cx and installs it to `bin/` beside `crux`; ctest `stage-install` checks a staged
+  install.
+- D-C285 (S1.9b slice 2): `string::split` and fmt-cx `StringView` text wait for D557 (StringView
+  values carry no loans). Today a `StringView` made from a `Slice<u8>` is transient (only a call
+  argument / `try` operand), a `ref struct` holding `StringView` fields can not name them in
+  `from` (E0204 "must name a borrowed input"), and a plain struct can not hold them (E0204), so
+  a borrowing `Split` iterator yielding `StringView` pieces can not be written, and validated text
+  can not be bound as a `StringView` local / passed on (test harnesses call `layout::parse(&src)`
+  with bytes). Both stay bytes until lane A gives StringView loans. Alt: `split` yielding byte
+  ranges now (not Rust parity), or an owned `String` text.
 - D-C284 (S1.9b): std can not declare methods on built-in types (`fn u8.m` / `fn StringView.m`
   are E0100 `Self`; R5c.1), so the S1.9b std helpers are free functions named after Rust:
   `slice::eq / starts_with / ends_with / find<T: ops::Eq>`, `string::starts_with / ends_with /
@@ -503,3 +513,20 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - Left (slice 2): text as `StringView` after `check_utf8` (lex / layout / writer signatures, bytes only
   for file contents + paths), `string::split` (needs the L1 Iterator protocol), D-C263 build +
   install fmt-cx in every config beside `crux`; R5c.1 then flips the free functions to methods.
+
+### S1.9b slice 2 (`s1-9b2`): ship fmt-cx, split blocked
+- First: slice 1 review nits: main.cx `is(bytes, text)` / `takes_value(arg)` helpers replace the
+  uneven `slice::eq<u8>(..) ||` chains; stale duplicate `'\x41'` debt row dropped.
+- D-C263 flipped: the fmt-cx custom command + `install(PROGRAMS .. DESTINATION bin)` sit next to
+  the crux targets, outside `BUILD_TESTING`. scripts/stage_install.py = `cmake --install` into a
+  fresh prefix, then staged crux + fmt-cx side by side, staged `fmt-cx --help`, staged `crux fmt
+  --stdin` == `CRUX_FMT_ENGINE=cxx` bytes, `--check` exit 1; ctest `stage-install` (fast). A
+  Release `BUILD_TESTING=OFF` tree builds fmt-cx at -O2 and stages it (0 failed).
+- Blocked (D-C285, friction log 2026-11-24 "StringView carries no loans"): `string::split`
+  ref-struct iterator and fmt-cx `StringView` text after `check_utf8`.
+- Check: fmt-cx lexer / layout / render / cli / fuzz pass; Release `--check` over stdlib + tools +
+  tests/formatter + examples, paired 9 rounds: new min 61.4 ms / old 63.8 ms (A/A 60.9 / 60.0,
+  shared host, wall time) -> no regression.
+- Left (slice 3, after D557 lift): `string::split` (`ref struct Split impl iter::Iterator`, Item
+  `StringView`), fmt-cx text as `StringView` after `check_utf8` (lex / layout / writer + the
+  tests/test_fmt_cx.py harness programs).

@@ -402,3 +402,16 @@ Entry format:
 - Proposal: compiler-known `==` / `!=` on `StringView` (byte equality, like `String.Eq<StringView>`);
   ROADMAP L1 carry row.
 - Outcome:
+
+## 2026-11-24 S1.9b StringView carries no loans
+- Hurt: `string::split` as a `ref struct Split impl iter::Iterator` (Item `StringView`) can not be
+  written: `fn split(text: StringView, sep: StringView): Split from text, sep` is E0204 "'from'
+  must name a borrowed input"; without `from` E0204 "a returned borrow requires a borrowed input";
+  a plain struct holding `StringView` is E0204 "borrowed references can only be stored in ref
+  struct fields"; `StringView.from_utf8_unchecked(slice)` returned from `next` is E0902 (D557
+  transient view). Same wall for fmt-cx text: a validated `StringView` of file bytes can only be
+  passed straight into a call, never bound.
+- Workaround: none taken; split not shipped, fmt-cx keeps `Slice<u8>` text (D-C285).
+- Proposal: ROADMAP "StringView to std source" (`ref struct StringView { bytes: Slice<u8> }`, real
+  loans), then S1.9b slice 3.
+- Outcome:

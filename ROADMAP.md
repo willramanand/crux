@@ -722,7 +722,7 @@ steps before G1), hardening debt (-> HX1), sign-offs (user).
 - [ ] Rhift need R4-12: compile-time field iteration (`fields_of<T>()` in `const fn`; proposal only, Rhift default needs none) (rhift-design.md §7)
 - [ ] Rhift need R4-13: `ref enum` (payloads borrow or hold a `ref struct`; linear if any payload is linear) (rhift-design.md §7) **G1 gate** — user-approved D948 (`r4-rhift-spec-notes.md`), ~4 slices after R4b b5-b7
 - [x] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — user-approved D949 (`r4-rhift-spec-notes.md`), ~3 slices, buildable now (done: s1 `r4-14-multi-from`, s2 `r4-14b-multi-from`, s3 `r4-14c-multi-from` LSP / capability / requirement `from` validation, D-C246-D-C248; notes `### R4-14 slice 1..3`)
-- [ ] StringView to std source (lead proposal 2026-11-22): `ref struct StringView { bytes: Slice<u8> }` + methods in `stdlib/std/string.cx`; compiler keeps only a lang-item hook (literal type + UTF-8 invariant constructor). Drops the D555-D558 special cases (~55 compiler sites) in favour of general ref struct loan rules; LSP go-to-definition reaches real source. Deps: R4b b5-b7 ref struct + R4-13 (D948). Check: string literal / `utf8::view` tests unchanged, D555-D558 rejection tests pass via generic rules, no new compiler mention of the name outside the hook
+- [ ] StringView to std source (lead proposal 2026-11-22): `ref struct StringView { bytes: Slice<u8> }` + methods in `stdlib/std/string.cx`; compiler keeps only a lang-item hook (literal type + UTF-8 invariant constructor). Drops the D555-D558 special cases (~55 compiler sites) in favour of general ref struct loan rules; LSP go-to-definition reaches real source. Deps: R4b b5-b7 ref struct + R4-13 (D948). Check: string literal / `utf8::view` tests unchanged, D555-D558 rejection tests pass via generic rules, no new compiler mention of the name outside the hook. Unblocks S1.9b slice 3 (D-C285: `string::split` iterator, fmt-cx `StringView` text; friction log 2026-11-24 "StringView carries no loans")
 - Rhift G1 gate needs (P, already planned): R4-7 (rhift-design.md §7)
 
 ## IS1 Interface syntax revert (user 2026-11-22; in R4) — design: `docs/architecture/interface-syntax-revert.md` (D700-D709)
@@ -1423,8 +1423,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       shipped `crux fmt` runs the Crux engine (today only BUILD_TESTING trees have it -> C++ path).
       Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
       [x] slice 1 `s1-9b-clean` (D-C284): std slice / string / ascii free fns, fmt-cx same / starts / ascii
-      sweep, help_text raw literal + `--help` pin, R6a.9g ids -> D-C280..D-C283. [ ] slice 2: StringView text
-      after check_utf8, `string::split`, D-C263 ship fmt-cx (crux-fmt-s1.md `### S1.9b slice 1` Left).
+      sweep, help_text raw literal + `--help` pin, R6a.9g ids -> D-C280..D-C283. [x] slice 2 `s1-9b2`: D-C263
+      ship fmt-cx (install beside crux, ctest `stage-install`), review nits. [ ] slice 3 (blocked on StringView
+      loans, D-C285): StringView text after check_utf8, `string::split` (crux-fmt-s1.md `### S1.9b slice 2` Left).
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
       string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b
