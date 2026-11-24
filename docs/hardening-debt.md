@@ -417,6 +417,15 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lang | DF.1b: linear-element view check covers fn signatures + bodies; methods of generic structs (`fn Box.m(v: Slice<T>)` with the struct's `<linear T>`) not probed | src/checker.cpp bodies() signature loop | HX
 
 ## Tooling (lane C)
+- [ ] build-config | H5.3a slice 1: crux applies the root feature set to every package; a dependency with `@build::feature` sites gets E0804 (no `dep/feat`, per-package sets) | src/project_main.cpp | H5.3a slice 2
+- [ ] build-config | H5.3a slice 1: no lock `format_version` 2 / plan `schema_version` 2 feature records; conditions key coarse (whole option key, no per-unit `condition_inputs`, `crux-cgu-4`) | build-config.md Implementation notes | H5.3a slice 2
+- [ ] build-config | custom profile output dir shares `release` / `debug` per inherits (no `target/<profile>`) | src/project_main.cpp | H5.3a slice 2
+- [ ] build-config | H5.4b: `c enum` members not gateable; no C-twin discriminant test for gated variants | src/parser.cpp variant loop | HX
+- [ ] build-config | LSP + doc sessions use the target-only overload (dev, no features): gated items for non-default profiles / features show as inactive | src/lsp | HX
+- [ ] build-config | no target_model.cpp rows for new predicates (abi / env / endian / pointer_width / any-all-not); manual 12-targets chapter not updated | tests/target_model.cpp, docs/manual/12-targets.md | HX
+- [ ] build-config | condition parse errors: only the first one per condition reported (no recovery inside nested combinators) | src/parser.cpp condition_term | HX
+- [ ] build-config | fmt-cx refuses (fails safe) an escaped `@build::feature("\u{61}")` name C++ decodes and accepts; plain spellings only | tools/fmt-cx/layout.cx build_name | HX
+- [ ] build-config | H5 FAST: no fuzz of nested condition trees (depth Guard only), no RED proofs for E0120/E0121/E0122/E0804 tests | tests/test_compiler.py | HX
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
 - [ ] fmt-cx | S1 slice 2: hex byte constants (0x22 ...) not yet `b'x'` literals (readability); no fuzz differential of error spans | tools/fmt-cx/lex.cx | S1 slice 4

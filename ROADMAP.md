@@ -888,17 +888,18 @@ Lane C (tooling):
 Doc saved 2026-11-23 (planner): steps H5.0-H5.5 + new H5.4b gated variants / arms (Rhift H5-2); H5.0 left = spec §16
 edits + TARGETS.md table. Needs only H4.3 statics. D-H5.1..12 in doc.
 
-- [ ] H5.0 [O] Design doc: grammar, evaluation in `select_target` (`src/target.cpp:103-115`), predicate values
+- [x] H5.0 [O] Design doc: grammar, evaluation in `select_target` (`src/target.cpp:103-115`), predicate values
       (`src/target.cpp:90-101`), project-tool feature resolution, lock + cache bumps, LSP inactive spans
-- [ ] H5.1 [O] `@target::any/all/not` + `abi` / `env` / `endian` / `pointer_width` + new `os` / `arch` / `family`
+- [x] H5.1 [O] `@target::any/all/not` + `abi` / `env` / `endian` / `pointer_width` + new `os` / `arch` / `family`
       values. Check: target-validation fixtures per profile (TARGETS.md "Lightweight selector validation")
 - [ ] H5.2 [O] Profile `cpu` / `features` keys (replace hard-coded `src/codegen/emit.cpp:65-66`), `@target::feature`.
       Check: IR `target-cpu` / `target-features`; avx2 branch selected with `cpu = "x86-64-v3"`; cache key test
 - [ ] H5.3 [O] `@build::profile` / `@build::feature`, manifest `[features]`, unification, lock record, E0804, bounded
-      parsing. Check: 2-package graph tests; lock diff; cache invalidation
-- [ ] H5.4 [O] Conditions on block statements. Check: inactive block's missing SDK import never opened; E0122 tests
+      parsing. Check: 2-package graph tests; lock diff; cache invalidation. Slice 1 done (`h5`: root features,
+      custom profiles, cruxc flags, E0804); slice 2 left (build-config.md `## Implementation notes` Left)
+- [x] H5.4 [O] Conditions on block statements. Check: inactive block's missing SDK import never opened; E0122 tests
 - [ ] H5.5 [O] Phase end: security review (manifest parsing) + formatter / grammars / LSP + gates
-- [ ] Rhift need H5-2: gated enum variants (conditions on closed-enum variants, gated arms, exhaustiveness per configuration; U9) (rhift-design.md §7)
+- [x] Rhift need H5-2 (H5.4b): gated enum variants (conditions on closed-enum variants, gated arms, exhaustiveness per configuration; U9) (rhift-design.md §7)
 
 ## H6 Codegen control (after H5, before R6 C interop) — design: `docs/architecture/codegen-control.md`, spec: amendment §2
 

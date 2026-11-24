@@ -157,3 +157,29 @@ Roadmap `ROADMAP.md` `## H5`. Consumers: Rhift H5-1 / H5-2 (`C:/repos/rhift-wt/g
 - D-H5.10 [L] Gated variants keep discriminant numbering across configurations.
 - D-H5.11 [L] Arms must repeat a gated variant's conditions (explicit, config-independent check); fields deferred.
 - D-H5.12 cruxc `--feature` declares + enables for single-file builds only.
+- D-C302 cruxc `--profile=NAME`: custom names inherit `release` with `--release`, else `dev`; single-file
+  `@build::profile` names are checked by spelling only (no manifest to declare them).
+- D-C303 cruxc `--feature` enables only; `--declare-feature=NAME` declares (off). The undeclared check
+  (E0804) runs once any name is declared or a source plan is given (crux always passes the declared set).
+  Supersedes D-H5.12's "with a plan -> error": slice 1 forwards root features as flags, not plan v2.
+
+## Implementation notes (branch `h5`, 2026-11-24)
+- Done H5.0 (spec 16 rules 1/2/5, TARGETS.md table), H5.1, H5.3b compiler side, H5.4, H5.4b, H5.3a slice 1.
+- Tree: `TargetPredicate` gained `kind` + `children` (recursive) instead of the flat node vector; the 12
+  `target_conditions` lists stay. Parser `condition_term` / `condition_leaf`; `evaluate` / `condition_text`
+  / `annotation_text` in `src/target.cpp` (doc JSON + LSP hover use them).
+- `BuildConfig` (target, profile chain, features, declared set) lives on `Program::build`; `select_target`
+  takes it (target-only overload = dev, nothing declared: LSP / analysis sessions).
+- Cache: a non-default profile chain or feature set appends `build=profile:..;features:..` to the option key
+  (CGU keys + no-op manifest, cruxc and the crux driver alike); defaults keep old keys. Coarse: a toggle
+  rebuilds every CGU (per-unit `condition_inputs`, `crux-cgu-4` = slice 2).
+- Blocks + arms: one site list on `Module` (`condition_blocks`, inner first) so emptying an outer block never
+  leaves a dangling inner site. Variants: inactive ones stay in place (`Variant::inactive`, payload cleared)
+  -> discriminants unchanged with no lowering change; `variant_named` reports E0100 naming the condition;
+  exhaustiveness counts active variants; `gated_arm` compares sorted annotation texts (E0122).
+- Dogfood: `stdlib/std/sys/posix.cx` errno / clear_errno = one body each with os blocks (Windows twins gone).
+- Size: hello `--release` 158208 B before and after (Windows x64).
+- Left: H5.2 (TargetConfig cpu / features, feature table, per-fn attrs, `@target::feature`); H5.3a slice 2
+  (dependency `dep/feat`, per-package feature sets, lock `format_version` 2, plan `schema_version` 2,
+  per-unit `condition_inputs` + `crux-cgu-4` / `crux-input-4`, custom-profile build dir); `c enum` gated
+  members; H5.5.
