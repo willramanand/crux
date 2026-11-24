@@ -151,15 +151,15 @@ fn text_end(src: StringView, it: Item): usize {
 }
 
 // True when the item's text is exactly `word`.
-fn is(src: StringView, it: Item, word: Slice<u8>): bool {
+fn is(src: StringView, it: Item, word: StringView): bool {
     let start = it.start as usize;
     let e = text_end(src, it);
-    if (e - start != word.len()) {
+    if (e - start != word.byte_len()) {
         return false;
     }
     var i: usize = 0;
-    while (i < word.len()) {
-        if (src.bytes()[start + i] != word[i]) {
+    while (i < word.byte_len()) {
+        if (src.bytes()[start + i] != word.bytes()[i]) {
             return false;
         }
         i += 1;
@@ -316,32 +316,32 @@ fn write_item(src: StringView, f: &mut Format, index: usize) {
 // ---- Formatter (C++ `Formatter`) ----
 
 fn space_between(src: StringView, left: Item, right: Item): bool {
-    if (is(src, right, ",".bytes()) || is(src, right, ";".bytes()) || is(src, right, ":".bytes()) ||
-        is(src, right, "::".bytes()) || role(right) == layout::suffix ||
+    if (is(src, right, ",") || is(src, right, ";") || is(src, right, ":") ||
+        is(src, right, "::") || role(right) == layout::suffix ||
         role(right) == layout::angle_close) {
         return false;
     }
-    if (is(src, left, "..".bytes()) || is(src, left, "..=".bytes()) || is(src, right, "..".bytes()) ||
-        is(src, right, "..=".bytes())) {
+    if (is(src, left, "..") || is(src, left, "..=") || is(src, right, "..") ||
+        is(src, right, "..=")) {
         return false;
     }
-    if (is(src, right, ".".bytes()) && role(right) != layout::prefix) {
+    if (is(src, right, ".") && role(right) != layout::prefix) {
         return kind(left) == 1 || kind(left) == 2;
     }
-    if (is(src, left, ".".bytes()) || is(src, left, "::".bytes()) || is(src, left, "(".bytes()) ||
-        is(src, left, "[".bytes()) || role(left) == layout::angle_open) {
+    if (is(src, left, ".") || is(src, left, "::") || is(src, left, "(") ||
+        is(src, left, "[") || role(left) == layout::angle_open) {
         return false;
     }
     if (role(left) == layout::prefix) {
-        return is(src, left, "&".bytes()) && is(src, right, "&".bytes());
+        return is(src, left, "&") && is(src, right, "&");
     }
     if (role(right) == layout::angle_open) {
         return false;
     }
-    if (is(src, right, "(".bytes())) {
+    if (is(src, right, "(")) {
         return role(right) != layout::list && role(right) != layout::tight;
     }
-    if (is(src, right, "[".bytes())) {
+    if (is(src, right, "[")) {
         return role(right) != layout::tight;
     }
     return true;
@@ -419,7 +419,7 @@ fn multiline_commas(f: &mut Format): bool {
 // a binding or a call).
 fn borrow_sources(src: StringView, f: &mut Format, i: usize, end: usize, has_previous: bool,
                   previous: usize): bool {
-    if (is(src, f.items[i], "from".bytes()) == false || has_previous == false || i + 1 >= end) {
+    if (is(src, f.items[i], "from") == false || has_previous == false || i + 1 >= end) {
         return false;
     }
     let next = f.items[i + 1];
@@ -427,15 +427,15 @@ fn borrow_sources(src: StringView, f: &mut Format, i: usize, end: usize, has_pre
         return false;
     }
     let before = f.items[previous];
-    if (is(src, before, "{".bytes()) || is(src, before, ",".bytes()) ||
-        is(src, before, "(".bytes()) || is(src, before, "let".bytes()) ||
-        is(src, before, "var".bytes()) || is(src, before, ".".bytes())) {
+    if (is(src, before, "{") || is(src, before, ",") ||
+        is(src, before, "(") || is(src, before, "let") ||
+        is(src, before, "var") || is(src, before, ".")) {
         return false;
     }
-    return is(src, next, ":".bytes()) == false && is(src, next, "=".bytes()) == false &&
-        is(src, next, "(".bytes()) == false && is(src, next, ".".bytes()) == false &&
-        is(src, next, ",".bytes()) == false && is(src, next, ";".bytes()) == false &&
-        is(src, next, ")".bytes()) == false;
+    return is(src, next, ":") == false && is(src, next, "=") == false &&
+        is(src, next, "(") == false && is(src, next, ".") == false &&
+        is(src, next, ",") == false && is(src, next, ";") == false &&
+        is(src, next, ")") == false;
 }
 
 // `[value; count]` takes no trailing comma: its top level holds a `;`.
@@ -445,7 +445,7 @@ fn repeat_literal(src: StringView, f: &mut Format, begin: usize, end: usize): bo
         let it = f.items[i];
         if ((it.info & is_open) != 0) {
             i = it.closing as usize;
-        } else if ((it.info & is_comment) == 0 && is(src, it, ";".bytes())) {
+        } else if ((it.info & is_comment) == 0 && is(src, it, ";")) {
             return true;
         }
         i += 1;
@@ -484,10 +484,10 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
         let it = f.items[i];
         let start = it.start as usize;
         if ((it.info & is_comment) == 0) {
-            if (is(src, it, "impl".bytes()) ||
+            if (is(src, it, "impl") ||
                 borrow_sources(src, f, i, end, has_previous, previous)) {
                 conformance_head = true;
-            } else if (is(src, it, ";".bytes()) || is(src, it, "{".bytes())) {
+            } else if (is(src, it, ";") || is(src, it, "{")) {
                 conformance_head = false;
             }
         }
@@ -527,7 +527,7 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
                 line(f, 1);
             }
             write_item(src, f, i);
-            let padded = is(src, it, "{".bytes()) && last > i + 1;
+            let padded = is(src, it, "{") && last > i + 1;
             if (wrapped) {
                 line(f, 1);
                 f.depth += 1;
@@ -537,7 +537,7 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
                     while (tail > i && (f.items[tail].info & is_comment) != 0) {
                         tail -= 1;
                     }
-                    if (tail > i && is(src, f.items[tail], ",".bytes()) == false &&
+                    if (tail > i && is(src, f.items[tail], ",") == false &&
                         repeat_literal(src, f, i, last) == false) {
                         f.items[tail].info = f.items[tail].info | is_extra_comma;
                     }
@@ -563,9 +563,9 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
                 var breaks = true;
                 if (last + 1 < end) {
                     let next = f.items[last + 1];
-                    breaks = is(src, next, "else".bytes()) == false &&
-                        is(src, next, ",".bytes()) == false && is(src, next, ";".bytes()) == false &&
-                        is(src, next, ")".bytes()) == false;
+                    breaks = is(src, next, "else") == false &&
+                        is(src, next, ",") == false && is(src, next, ";") == false &&
+                        is(src, next, ")") == false;
                 }
                 if (breaks) {
                     line(f, 1);
@@ -578,14 +578,14 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
         }
         write_item(src, f, i);
         suffix(f, i, multi);
-        if (is(src, it, ";".bytes())) {
+        if (is(src, it, ";")) {
             // `for (init; condition; step)` and `[value; count]` stay on a line.
             if (context == layout::control || context == layout::list) {
                 space(f);
             } else {
                 line(f, 1);
             }
-        } else if (is(src, it, ",".bytes())) {
+        } else if (is(src, it, ",")) {
             if (multi && context != layout::control && conformance_head == false) {
                 line(f, 1);
             } else {
@@ -650,10 +650,10 @@ fn add_token(src: StringView, p: &mut layout::Layout, f: &mut Format, start: usi
         info = info | has_newline;
     }
     let it = Item { start: start as u32, end: end as u32, closing: none, info: info };
-    if (is(src, it, "(".bytes()) || is(src, it, "{".bytes()) || is(src, it, "[".bytes()) ||
+    if (is(src, it, "(") || is(src, it, "{") || is(src, it, "[") ||
         r == layout::angle_open) {
         info = info | is_open;
-    } else if (is(src, it, ")".bytes()) || is(src, it, "}".bytes()) || is(src, it, "]".bytes()) ||
+    } else if (is(src, it, ")") || is(src, it, "}") || is(src, it, "]") ||
         r == layout::angle_close) {
         info = info | is_close;
     }
@@ -729,11 +729,11 @@ fn mark_pattern_signs(src: StringView, f: &mut Format) {
             i += 1;
             continue;
         }
-        if (is(src, it, "-".bytes()) && role(it) == 0 && has_before && i + 1 < f.item_count) {
+        if (is(src, it, "-") && role(it) == 0 && has_before && i + 1 < f.item_count) {
             let b = f.items[before];
-            if ((is(src, b, "..=".bytes()) || is(src, b, "..".bytes()) || is(src, b, "|".bytes()) ||
-                is(src, b, ",".bytes()) ||
-                is(src, b, "{".bytes())) && kind(f.items[i + 1]) == 1) {
+            if ((is(src, b, "..=") || is(src, b, "..") || is(src, b, "|") ||
+                is(src, b, ",") ||
+                is(src, b, "{")) && kind(f.items[i + 1]) == 1) {
                 f.items[i].info = it.info | layout::prefix;
             }
         }
@@ -856,13 +856,13 @@ struct Cursor {
 
 const trivia: u32 = 99;
 
-fn piece_is(src: StringView, pc: Piece, word: Slice<u8>): bool {
-    if (pc.end - pc.start != word.len()) {
+fn piece_is(src: StringView, pc: Piece, word: StringView): bool {
+    if (pc.end - pc.start != word.byte_len()) {
         return false;
     }
     var i: usize = 0;
-    while (i < word.len()) {
-        if (src.bytes()[pc.start + i] != word[i]) {
+    while (i < word.byte_len()) {
+        if (src.bytes()[pc.start + i] != word.bytes()[i]) {
             return false;
         }
         i += 1;
@@ -910,14 +910,14 @@ fn logical(src: StringView, splits: Slice<usize>, cur: &mut Cursor): Piece {
 fn signature_next(src: StringView, splits: Slice<usize>, cur: &mut Cursor): Piece {
     while (true) {
         let pc = logical(src, splits, cur);
-        if (pc.code == 3 && piece_is(src, pc, ",".bytes())) {
+        if (pc.code == 3 && piece_is(src, pc, ",")) {
             var look = Cursor { at: cur.at, split: cur.split };
             var next = logical(src, splits, &mut look);
             while (next.code == trivia) {
                 next = logical(src, splits, &mut look);
             }
-            if (next.code == 3 && (piece_is(src, next, ")".bytes()) || piece_is(src, next, "}".bytes()) ||
-                piece_is(src, next, "]".bytes()))) {
+            if (next.code == 3 && (piece_is(src, next, ")") || piece_is(src, next, "}") ||
+                piece_is(src, next, "]"))) {
                 continue;
             }
         }

@@ -114,8 +114,8 @@ fn scalar(value: u32): bool {
 }
 
 // True when src.bytes()[at..] starts with the bytes of `word`.
-fn starts(src: StringView, at: usize, word: Slice<u8>): bool {
-    return at <= src.bytes().len() && slice::starts_with<u8>(src.bytes()[at..src.bytes().len()], word);
+fn starts(src: StringView, at: usize, word: StringView): bool {
+    return at <= src.bytes().len() && slice::starts_with<u8>(src.bytes()[at..src.bytes().len()], word.bytes());
 }
 
 fn byte(src: StringView, at: usize): u8 {
@@ -190,7 +190,7 @@ pub fn check_utf8(src: Slice<u8>): Token {
 
 /// Where lexing starts: after a UTF-8 byte order mark, else 0.
 pub fn first(src: StringView): usize {
-    if (starts(src, 0, "\u{FEFF}".bytes())) {
+    if (starts(src, 0, "\u{FEFF}")) {
         return 3;
     }
     return 0;
@@ -306,8 +306,8 @@ fn plain_escapes(src: StringView, start: usize, end: usize): Scan {
 /// C++ `decode_text` of a plain `"..."` text token (escapes already checked by `plain_escapes`)
 /// compared with `want`; `$"` and `"""` texts never equal (callers refuse them where C++
 /// `decode_text` does).
-pub fn text_equals(src: StringView, t: Token, want: Slice<u8>): bool {
-    if (t.end - t.start < 2 || src.bytes()[t.start] != b'"' || starts(src, t.start, "\"\"\"".bytes())) {
+pub fn text_equals(src: StringView, t: Token, want: StringView): bool {
+    if (t.end - t.start < 2 || src.bytes()[t.start] != b'"' || starts(src, t.start, "\"\"\"")) {
         return false;
     }
     var i = t.start + 1;
@@ -349,7 +349,7 @@ pub fn text_equals(src: StringView, t: Token, want: Slice<u8>): bool {
                 }
                 var j: usize = 0;
                 while (j < width) {
-                    if (k >= want.len() || want[k] != bytes[j]) {
+                    if (k >= want.byte_len() || want.bytes()[k] != bytes[j]) {
                         return false;
                     }
                     k += 1;
@@ -367,12 +367,12 @@ pub fn text_equals(src: StringView, t: Token, want: Slice<u8>): bool {
                 c = 0;
             }
         }
-        if (k >= want.len() || want[k] != c) {
+        if (k >= want.byte_len() || want.bytes()[k] != c) {
             return false;
         }
         k += 1;
     }
-    return k == want.len();
+    return k == want.byte_len();
 }
 
 // `decode_text`'s `where(i)` end: one past `i`, at most the closing quote.
@@ -590,7 +590,7 @@ fn hole(src: StringView, at: usize, nesting: usize): Scan {
             i = inner.end;
         } else if (c == b'"') {
             var inner = ok(0);
-            if (starts(src, i, "\"\"\"".bytes())) {
+            if (starts(src, i, "\"\"\"")) {
                 inner = raw_text(src, i);
             } else {
                 inner = plain_text(src, i);
@@ -766,28 +766,28 @@ fn number(src: StringView, start: usize): Token {
 // Operator length at `at`: the C++ pair table in the same order (longest first where it
 // matters), else 1 for a single symbol byte, 0 for a byte no token starts with.
 fn operator(src: StringView, at: usize): usize {
-    if (starts(src, at, "<<=".bytes()) || starts(src, at, ">>=".bytes()) ||
-        starts(src, at, "+%=".bytes()) || starts(src, at, "-%=".bytes()) ||
-        starts(src, at, "*%=".bytes())) {
+    if (starts(src, at, "<<=") || starts(src, at, ">>=") ||
+        starts(src, at, "+%=") || starts(src, at, "-%=") ||
+        starts(src, at, "*%=")) {
         return 3;
     }
-    if (starts(src, at, "::".bytes()) || starts(src, at, "==".bytes()) ||
-        starts(src, at, "!=".bytes()) || starts(src, at, "<=".bytes()) ||
-        starts(src, at, ">=".bytes()) || starts(src, at, "&&".bytes()) ||
-        starts(src, at, "||".bytes()) || starts(src, at, "<<".bytes()) ||
-        starts(src, at, ">>".bytes()) || starts(src, at, "+%".bytes()) ||
-        starts(src, at, "-%".bytes()) || starts(src, at, "*%".bytes()) ||
-        starts(src, at, "+=".bytes()) || starts(src, at, "-=".bytes()) ||
-        starts(src, at, "*=".bytes()) || starts(src, at, "/=".bytes()) ||
-        starts(src, at, "%=".bytes()) || starts(src, at, "&=".bytes()) ||
-        starts(src, at, "|=".bytes()) || starts(src, at, "^=".bytes()) ||
-        starts(src, at, "??".bytes()) || starts(src, at, "=>".bytes())) {
+    if (starts(src, at, "::") || starts(src, at, "==") ||
+        starts(src, at, "!=") || starts(src, at, "<=") ||
+        starts(src, at, ">=") || starts(src, at, "&&") ||
+        starts(src, at, "||") || starts(src, at, "<<") ||
+        starts(src, at, ">>") || starts(src, at, "+%") ||
+        starts(src, at, "-%") || starts(src, at, "*%") ||
+        starts(src, at, "+=") || starts(src, at, "-=") ||
+        starts(src, at, "*=") || starts(src, at, "/=") ||
+        starts(src, at, "%=") || starts(src, at, "&=") ||
+        starts(src, at, "|=") || starts(src, at, "^=") ||
+        starts(src, at, "??") || starts(src, at, "=>")) {
         return 2;
     }
-    if (starts(src, at, "..=".bytes())) {
+    if (starts(src, at, "..=")) {
         return 3;
     }
-    if (starts(src, at, "..".bytes())) {
+    if (starts(src, at, "..")) {
         return 2;
     }
     let symbols = "{}();,:.+-*/%<>=!~&|^?[]@".bytes();
@@ -918,7 +918,7 @@ pub fn piece(src: StringView, at: usize): Token {
     if (c == b'$' && byte(src, at + 1) == b'"') {
         return scanned(.text, at, interpolated(src, at, 0));
     }
-    if (starts(src, at, "\"\"\"".bytes())) {
+    if (starts(src, at, "\"\"\"")) {
         let scan = raw_text(src, at);
         if (scan.error != 0) {
             return scanned(.text, at, scan);
@@ -934,7 +934,7 @@ pub fn piece(src: StringView, at: usize): Token {
     }
     if ((c == b'c' || c == b'w') && byte(src, at + 1) == b'"') {
         // R6a.9f `c"..."` / `w"..."`: no raw form (E0007), escapes as `"..."`, no NUL (E0010).
-        if (starts(src, at + 1, "\"\"\"".bytes())) {
+        if (starts(src, at + 1, "\"\"\"")) {
             return invalid(7, at, at + 4);
         }
         let scan = plain_text(src, at + 1);
@@ -952,7 +952,7 @@ pub fn piece(src: StringView, at: usize): Token {
     }
     if (c == b'b' && byte(src, at + 1) == b'"') {
         // R6a.9g `b"..."`: no raw form (E0007), ASCII + byte escapes only.
-        if (starts(src, at + 1, "\"\"\"".bytes())) {
+        if (starts(src, at + 1, "\"\"\"")) {
             return invalid(7, at, at + 4);
         }
         let scan = plain_text(src, at + 1);
