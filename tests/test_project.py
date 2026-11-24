@@ -941,6 +941,19 @@ class ProjectTests(unittest.TestCase):
             self.assertFalse(hit); self.assertEqual(built,0) # objects reused, relinked
             self.assertTrue(pdb.is_file())
 
+    def test_package_build_keeps_std_names(self):
+        """D782: a package build names shipped std modules as written (`std.collection`), not
+        `std.std.collection`, so the std paths the compiler names match. Old: `String` (an
+        ArrayList inside) stopped at E0416 / E0102 in std::collection / std::ops."""
+        app=self.new('std-names')
+        (app/'src/main.cx').write_text(
+            'module main;\nimport std::string::String;\n\n'
+            'fn main(): i32 {\n    var s = String.from("ab");\n    s.push_str("cde");\n'
+            '    return s.view().byte_len() as i32;\n}\n')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline')
+        exe=app/'.crux/build/dev'/('std-names'+('.exe' if os.name=='nt' else ''))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,5)
+
     def test_link_libraries_manifest(self):
         """R6a.8 (D988): `[target.<alias>] libraries` links system libraries by bare name; the
         list keys the build (edit -> miss, revert -> hit) and the lock digest only of users; bad

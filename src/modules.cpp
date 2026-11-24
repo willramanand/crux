@@ -475,7 +475,10 @@ class Loader {
                               import.span);
         }
         target.package_id = requested.package_id;
-        if (source_plan) {
+        if (source_plan && !target.shipped_std) {
+            // D782: shipped std keeps its own names (all under `std.`; a user package `std`
+            // declaring the same path stops at E0112), so the std paths the compiler names
+            // match in package builds too.
             target.module.name = requested.package_id + '.' + target.module.name;
         }
         if (names.contains(target.module.name) && names.at(target.module.name) != dependency) {
