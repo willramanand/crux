@@ -112,7 +112,10 @@ while (true) {
   if (!review) return { step, stage: 'review', built, fixes }
   // User 2026-11-20 (speed a): only blockers get an in-step fix round; shoulds + nits carry into the lane's next
   // step as its first commits. fixShoulds (net / save / security / file-format steps) keeps shoulds in-step.
-  const real = review.findings.filter(f => f.severity === 'blocker' || (a.fixShoulds && f.severity === 'should'))
+  // A should that only asks the lead to accept a re-slice has no code fix: never spend a fix round on it.
+  const leadCall = f => /^\s*lead\b/i.test(f.fix) || /no code change/i.test(f.fix)
+  const real = review.findings.filter(f => f.severity === 'blocker' ||
+    (a.fixShoulds && f.severity === 'should' && !leadCall(f)))
   if (real.length === 0) break
   if (rounds >= maxRounds) return { step, stage: 'review-exhausted', built, fixes, review }
   rounds++
