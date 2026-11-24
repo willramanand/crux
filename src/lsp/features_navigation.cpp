@@ -1356,18 +1356,6 @@ Json Server::hover(Document& document, const Json& params) {
     }
     auto found = resolve_at(*analysis, *offset);
     const auto explained = diagnostic_hover(*analysis, *offset); // D264
-    // D780: `StringView` now resolves to the std lang item struct; its builtin hover (doc,
-    // `type Text = ..` for an alias) still answers until StringView slice 3 (LSP).
-    const auto text_view = found && found->detail.ends_with("struct StringView")
-                               ? builtin_site(*analysis, *offset)
-                               : std::nullopt;
-    if (text_view) {
-        return Json::object()
-            .set("contents", Json::object()
-                                 .set("kind", Json::string("markdown"))
-                                 .set("value", Json::string(text_view->second)))
-            .set("range", lines.range(text_view->first, utf8));
-    }
     if (!found) {
         // No symbol here: a diagnostic's explain text (D264), else the systems notes (D262): the
         // heap size a `new` allocates, or an item compiled out for the target.

@@ -6,6 +6,11 @@
 #include <string_view>
 
 namespace crux::lsp {
+namespace {
+// Annotation lines skipped between a doc block and its declaration: bounded work per request
+// (a declaration under more stacked annotations shows no docs, never a wrong block).
+constexpr size_t max_annotation_lines = 64;
+} // namespace
 const Docs::Entry& Docs::entry(const std::string& text, Span declaration) {
     auto [lines, fresh] = starts.try_emplace(&text);
     auto& begin = lines->second;
@@ -24,10 +29,22 @@ const Docs::Entry& Docs::entry(const std::string& text, Span declaration) {
     if (!inserted) {
         return at->second;
     }
+    // sv-std3: annotation lines (`@runtime::lang_item(..)`, `@target::os(..)`) between the
+    // block and the declaration belong to the declaration; the block sits above them.
+    size_t anchor = line;
+    for (size_t skipped = 0; anchor > 0 && skipped < max_annotation_lines; ++skipped) {
+        std::string_view content(text.data() + begin[anchor - 1],
+                                 begin[anchor] - begin[anchor - 1]);
+        const auto first = content.find_first_not_of(" \t");
+        if (first == std::string_view::npos || content[first] != '@') {
+            break;
+        }
+        --anchor;
+    }
     // The `///` lines directly above, upward until a non-doc line or the byte budget.
-    size_t top = line;
+    size_t top = anchor;
     size_t bytes = 0;
-    for (size_t above = line; above-- > 0 && bytes <= max_completion_doc_bytes;) {
+    for (size_t above = anchor; above-- > 0 && bytes <= max_completion_doc_bytes;) {
         std::string_view content(text.data() + begin[above], begin[above + 1] - begin[above]);
         auto first = content.find_first_not_of(" \t");
         // `////` is a plain comment (doc_comment.cpp), not documentation.
@@ -39,7 +56,7 @@ const Docs::Entry& Docs::entry(const std::string& text, Span declaration) {
         top = above;
     }
     auto& result = at->second;
-    if (top == line) {
+    if (top == anchor) {
         return result;
     }
     // c-debt-batch8: the line scan caps the count, not the lines: one huge `///` line would
@@ -49,7 +66,7 @@ const Docs::Entry& Docs::entry(const std::string& text, Span declaration) {
     // DocTag spans point into the copy; no Docs consumer reads them.
     std::string block;
     bool cut_block = false;
-    for (size_t above = top; above < line; ++above) {
+    for (size_t above = top; above < anchor; ++above) {
         std::string_view content(text.data() + begin[above], begin[above + 1] - begin[above]);
         content.remove_prefix(content.find_first_not_of(" \t"));
         while (!content.empty() && (content.back() == '\n' || content.back() == '\r')) {

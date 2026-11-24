@@ -179,6 +179,9 @@ class Client:
 def errors(params):
     return [d for d in params['diagnostics'] if d.get('severity')==1]
 
+# StringView slice 3: the type's hover is the std leaf's declaration (D780 lang item).
+STRING_VIEW_HOVER='```crux\nmodule std::string::view\npub ref struct StringView\n```'
+
 def position(text,offset,utf8):
     """LSP position of a character offset in a Python string."""
     before=text[:offset]
@@ -5187,10 +5190,20 @@ class LspTests(unittest.TestCase):
         client.open(main,text)
         self.assertEqual(errors(client.diagnostics(main)),[])
         value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        # StringView slice 3 (sv-std3): hover + definition come from the std source (the leaf's
+        # `ref struct` and its `///` block above the lang-item annotation), not a builtin text.
         got=value('StringView)',inside=2)
-        self.assertTrue(got.startswith('```crux\nstd::string::StringView\n```\n\nRead-only view'),got)
-        self.assertIn('16 bytes, align 8',got)
-        self.assertIn('type Text = std::string::StringView',value('Text =',inside=1))
+        self.assertTrue(got.startswith(STRING_VIEW_HOVER),got)
+        self.assertIn('size 16, align 8',got)
+        self.assertIn('Read-only view of well-formed UTF-8 bytes',got)
+        self.assertTrue(value('Text =',inside=1).startswith(STRING_VIEW_HOVER))
+        for needle in ('StringView)','Text ='):
+            with self.subTest(needle=needle):
+                index=text.index(needle)+1
+                found=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                                    'position':position(text,index,False)})
+                found=found[0] if isinstance(found,list) else found
+                self.assertTrue(found['uri'].endswith('/std/string/view.cx'),found)
         self.assertEqual(client.stop(),0)
 
     def test_stringview_hover_skips_declared_names(self):
@@ -5208,10 +5221,11 @@ class LspTests(unittest.TestCase):
         def value(*args,**kw):
             got=self.hover_at(client,main,text,*args,**kw)
             return got['contents']['value'] if got else ''
-        self.assertNotIn('type Text =',value('Text;',inside=1))
+        # sv-std3: the import alias links like any symbol import (`import alias Text =`).
+        self.assertTrue(value('Text;',inside=1).startswith('```crux\nimport alias Text =\nmodule std::string::view'))
         self.assertNotIn('Read-only view',value('StringView: i32',inside=2))
         self.assertNotIn('Read-only view',value('StringView: 1',inside=2))
-        self.assertIn('type Text = std::string::StringView',value('Text =',inside=1))
+        self.assertTrue(value('Text =',inside=1).startswith(STRING_VIEW_HOVER))
         self.assertEqual(client.stop(),0)
 
     def test_stringview_hover_on_full_path(self):
@@ -5227,23 +5241,24 @@ class LspTests(unittest.TestCase):
         def value(*args,**kw):
             got=self.hover_at(client,main,text,*args,**kw)
             return got['contents']['value'] if got else ''
-        self.assertTrue(value('StringView;',inside=2).startswith('```crux\nstd::string::StringView\n```'))
-        self.assertTrue(value('StringView)',inside=2).startswith('```crux\nstd::string::StringView\n```'))
+        self.assertTrue(value('StringView;',inside=2).startswith(STRING_VIEW_HOVER))
+        self.assertTrue(value('StringView)',inside=2).startswith(STRING_VIEW_HOVER))
         self.assertNotIn('Read-only view',value('string::',inside=2))
         self.assertEqual(client.stop(),0)
 
-    def test_stringview_full_path_needs_string_import(self):
-        # c-debt-batch11 (batch10 nit): with no import from std.string the spelled path is
-        # unresolved, so no type hover (old: showed it), like the `std::memory::name` rule.
+    def test_stringview_full_path_without_import(self):
+        # c-debt-batch11 pinned no hover for `std::string::StringView` with no std.string import;
+        # the checker resolves that path anyway (spec section 5) and, since slice 2c, the leaf
+        # auto-loads on the name, so StringView slice 3 (sv-std3) hovers it from source.
         text=('module main;\n\n'
               'fn size(t: std::string::StringView): usize {\n    return t.byte_len();\n}\n\n'
               'fn main(): i32 {\n    return 0;\n}\n')
         main=self.write('svn.cx',text)
         client=self.client()
         client.open(main,text)
-        client.diagnostics(main)
+        self.assertEqual(errors(client.diagnostics(main)),[])
         got=self.hover_at(client,main,text,'StringView)',inside=2)
-        self.assertNotIn('Read-only view',got['contents']['value'] if got else '')
+        self.assertTrue((got['contents']['value'] if got else '').startswith(STRING_VIEW_HOVER),got)
         self.assertEqual(client.stop(),0)
 
     def test_raw_text_hover_and_semantic_tokens(self):

@@ -307,66 +307,8 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         const auto bound = analysis.import_aliases.find(receiver->text);
         return bound != analysis.import_aliases.end() && bound->second == Type::string_view_path;
     };
-    // c-debt-batch9 (R2.C row): the type name itself, under the same receiver rule (an import
-    // alias of std.string.StringView, or bare inside the shipped std); a user item resolves first.
-    // c-debt-batch10: not the alias name an import declares (`import .. as Text;`): it spells
-    // no type at that site. A `StringView:` field label resolves to the field first.
-    const auto declares_name = [&] {
-        const Token* before = previous(at);
-        if (!before || before->text != "as") {
-            return false;
-        }
-        for (auto walk = at - 1; walk != tokens.begin();) {
-            --walk;
-            // c-debt-batch11: a `{` right after `::` / `.` opens an import name list (no such
-            // syntax today, E0003; kept so a recovered file reads the same), so walk on.
-            const bool list_open = walk->text == "{" && walk != tokens.begin() &&
-                                   ((walk - 1)->text == "::" || (walk - 1)->text == ".");
-            if (walk->text == ";" || walk->text == "}" || (walk->text == "{" && !list_open)) {
-                return false;
-            }
-            if (walk->kind == Token::Word && walk->text == "import") {
-                return true;
-            }
-        }
-        return false;
-    };
-    // c-debt-batch10: also the last segment of the spelled path `std::string::StringView`
-    // (an import path or a qualified type); `x::StringView` of another module is not it.
-    // c-debt-batch11: like the `std::memory::name` rule, only once the file imports from
-    // std.string (or inside the shipped std); without it the path is unresolved.
-    const auto string_imported = [&] {
-        const Unit* root = analysis.program && !analysis.program->units.empty()
-                               ? analysis.program->units.front().get()
-                               : nullptr;
-        if (root && root->shipped_std) {
-            return true;
-        }
-        return std::any_of(
-            analysis.import_aliases.begin(), analysis.import_aliases.end(), [](const auto& alias) {
-                // D780: the hidden `$text` import of the leaf std.string.view is no import.
-                return !alias.first.starts_with('$') &&
-                       (alias.second == "std.string" || alias.second.rfind("std.string.", 0) == 0);
-            });
-    };
-    const auto full_path = [&] {
-        if (at->text != "StringView" || at - tokens.begin() < 4 || !string_imported()) {
-            return false;
-        }
-        const auto* path = &*(at - 4);
-        return path[0].text == "std" && path[1].text == "::" && path[2].text == "string" &&
-               path[3].text == "::" &&
-               (path == &tokens.front() || ((path - 1)->text != "::" && (path - 1)->text != "."));
-    };
-    if ((names_string_view(&*at) && !declares_name()) || full_path()) {
-        return answer(at->text == "StringView"
-                          ? std::string("std::string::StringView")
-                          : "type " + std::string(at->text) + " = std::string::StringView",
-                      "Read-only view of UTF-8 bytes (a text literal's type): pointer + length, "
-                      "16 bytes, align 8, Copy, no allocation. `.byte_len()` counts bytes, "
-                      "`.bytes()` is a `Slice<u8>`.",
-                      "03-types.md#text-literals-and-stringview");
-    }
+    // StringView slice 3 (sv-std3): the type name itself hovers from the std leaf's source
+    // (resolution: the lang item struct), so no builtin text answers it here.
     if (const auto* dot = previous(at); at->text == "from_utf8_unchecked" && dot &&
                                         dot->text == "." && dot != &tokens.front() &&
                                         names_string_view(dot - 1)) {

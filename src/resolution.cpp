@@ -303,7 +303,7 @@ SymbolReference describe(const Unit& owner, const Structure& structure) {
     const auto names = keyword_path(owner.source->text, structure.span, "struct");
     return described(owner, SymbolReference::Structure, first_or(names, structure.span),
                      module_line(owner.module) + (structure.public_symbol ? "pub " : "") +
-                         "struct " + structure.name,
+                         (structure.ref_struct ? "ref struct " : "struct ") + structure.name,
                      structure.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Structure& structure, const Field& field) {
@@ -435,6 +435,22 @@ void index_declarations(const Program& program, size_t unit_index, ResolutionInd
         } else if (auto module_found = unit.imports.find(import.alias);
                    module_found != unit.imports.end()) {
             target = describe_module(*program.units.at(module_found->second));
+        } else if (auto builtin = unit.builtin_types.find(import.alias);
+                   builtin != unit.builtin_types.end()) {
+            // StringView slice 3: a type import the loader maps to a std lang item struct
+            // (`std::string::StringView` -> std.string.view) links to its declaration.
+            const auto& full = builtin->second;
+            const auto dot = full.rfind('.');
+            for (const auto& defining : program.units) {
+                if (dot == std::string::npos || defining->module.name != full.substr(0, dot)) {
+                    continue;
+                }
+                for (const auto& structure : defining->module.structures) {
+                    if (structure.name == full.substr(dot + 1)) {
+                        target = describe(*defining, structure);
+                    }
+                }
+            }
         }
         if (!target) {
             continue;
