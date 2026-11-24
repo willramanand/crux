@@ -1544,3 +1544,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | DF.3b slice 5 FAST (D767): second carried level tested only through closure envs (user ref structs cannot reference a ref struct, E0207); no borrow_model gen case for closures over `ref F`; deeper levels E0902 | src/borrowing.cpp carried_nested / carried_references | HX
 - [ ] lang | L1 slice 3 fix 1: W0920 stays quiet for any pointer-rooted bound and, for `&mut` / ref-struct roots, whenever the body calls anything (coarse; a call-graph-aware check could lint more); a bound read from a `static mut` / global is not tracked | src/lint.cpp counting_for | HX
 - [ ] bytes | R6a.9g: char literal `'\x41'` is E0008 (Rust allows `\x00..=\x7F` in char); decide with D-C281 review | src/source.cpp scan_char_literal | HX
+- [ ] std-text | S1.9b: `string::find` is a naive O(n*m) scan (Rust uses Two-Way); fine for fmt-cx sizes, revisit with R5c.1 methods | stdlib/std/string.cx find | HX
+- [ ] std-text | S1.9b: `slice::eq` on `&array` needs an explicit `<T>` (`eq<i32>(&xs, &xs)`): no array -> Slice<T> inference | src/checker.cpp generic arg fit | HX

@@ -384,3 +384,12 @@ Entry format:
 - Proposal: an owning closure bound (`F: own Fn(..)` / no-`ref` opt-out, Rust `'static`) checked per
   instance; fn pointer types over type parameters.
 - Outcome:
+
+## 2026-11-24 S1.9b std cannot add methods to built-in types
+- Hurt: `fn u8.is_ascii_digit(self: Self)` / `fn StringView.starts_with(self: &Self, ..)` in std are
+  E0100 "unknown type 'Self'"; `impl I for u8 { .. }` is E0701 legacy syntax. Rust parity names
+  (`b.is_ascii_digit()`, `text.starts_with("x")`, `xs.starts_with(ys)`) cannot be written.
+- Workaround: free functions `ascii::is_digit(b)`, `string::starts_with(text, p)`,
+  `slice::starts_with(xs, ys)` (D-C284, crux-fmt-s1.md), like `collection::equal` (D835).
+- Proposal: R5c.1 sealed std methods on built-in types (`u8`, `StringView`, `Slice<T>`), then flip.
+- Outcome:

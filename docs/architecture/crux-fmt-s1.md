@@ -238,6 +238,12 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   run fmt-cx. Packaging it needs the in-tree `cruxc` + std at configure time even without tests.
   Alternative (user call): build `fmt-cx` in every configuration and `install(PROGRAMS ..)` it
   next to `crux`.
+- D-C284 (S1.9b): std can not declare methods on built-in types (`fn u8.m` / `fn StringView.m`
+  are E0100 `Self`; R5c.1), so the S1.9b std helpers are free functions named after Rust:
+  `slice::eq / starts_with / ends_with / find<T: ops::Eq>`, `string::starts_with / ends_with /
+  find` on `StringView`, `std::ascii` `is_alpha / is_digit / is_hexdigit / is_alphanumeric /
+  is_whitespace / to_lower / to_upper` (like `collection::equal`, D835). Flip to methods
+  (`b.is_ascii_digit()`, `text.starts_with(..)`) in R5c.1. Alt: wait for R5c.1 first.
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -482,3 +488,18 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   fuzz 1350 inputs 0 mismatches, cli 0 failed.
 - D-C263: fmt-cx is built only in BUILD_TESTING trees and not installed.
 - Left (HX): `$"` hole sub-parse (debt row S1 s9), recheck / size-cap tests, install rule.
+
+### S1.9b slice 1 (`s1-9b-clean`): std helpers + fmt-cx sweep
+- First: R6a.9g calls renumbered D-C280..D-C283 (D-C276 clashed with R6a.9f slice 2); source.cpp
+  `\u{}` loop reuses `hex_digit`.
+- std (D-C284): stdlib/std/slice.cx `eq` / `starts_with` / `ends_with` / `find`, stdlib/std/string.cx
+  `starts_with` / `ends_with` / `find` (String's private `slice_equal` -> `slice::eq`), new
+  stdlib/std/ascii.cx. Test: conformance `test_std_slice_text_ascii` (Rust parity values, O0 + O2).
+- fmt-cx: `same()` gone (`slice::eq`), `starts` / `same_signature` on `slice::`, lex `alpha` / `digit`
+  + layout number prefix on `std::ascii`, `0x24` -> `b'$'`; UTF-8 range checks stay numeric.
+  `help_text()` = multi-line raw literal, fmt-cx-cli pins the `--help` bytes.
+- Check: fmt-cx lexer / layout / render / cli / fuzz pass; Release `--check` over 136 corpus files
+  paired 9 rounds old min 85 ms / new min 73 ms (no regression; shared host, wall time).
+- Left (slice 2): text as `StringView` after `check_utf8` (lex / layout / writer signatures, bytes only
+  for file contents + paths), `string::split` (needs the L1 Iterator protocol), D-C263 build +
+  install fmt-cx in every config beside `crux`; R5c.1 then flips the free functions to methods.

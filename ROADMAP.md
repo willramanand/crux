@@ -1067,6 +1067,8 @@ API style decided by user (D-R5c.1-8: C# literals, `.freeze()`, entry / `get_or`
 types / builders / out-params). Open calls D-R5c.10-20 = user review.
 
 - [ ] R5c.1 language seam: sealed std methods on built-in types, bounded members + conditional conformance, misuse hints
+      (+ flip S1.9b free fns `slice::eq / starts_with / ends_with / find`, `string::starts_with / ends_with /
+      find`, `std::ascii::*` to methods, D-C284; friction-log 2026-11-24)
 - [ ] R5c.2 slice + Order basics, ArrayList retain / dedup / drain, ArrayList perf bench debt
 - [ ] R5c.3 sort family (driftsort / ipnsort ports, `sort_by(_key)`, `select_nth_unstable`)
 - [ ] R5c.4 `Deque<T>` ring
@@ -1418,6 +1420,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       Also D-C263 follow-up (lead default): build fmt-cx in every config + install / package it beside `crux`, so
       shipped `crux fmt` runs the Crux engine (today only BUILD_TESTING trees have it -> C++ path).
       Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
+      [x] slice 1 `s1-9b-clean` (D-C284): std slice / string / ascii free fns, fmt-cx same / starts / ascii
+      sweep, help_text raw literal + `--help` pin, R6a.9g ids -> D-C280..D-C283. [ ] slice 2: StringView text
+      after check_utf8, `string::split`, D-C263 ship fmt-cx (crux-fmt-s1.md `### S1.9b slice 1` Left).
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
       string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b
