@@ -57,6 +57,12 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'    }\n    *pointer += 1;',formatted)
         self.assertIn(b'    } + 2;',formatted)
 
+    def test_thread_local_and_plain_statics(self):
+        # R8.5 carry: `thread_local static` / `static` items format and stay stable.
+        source='module main;\nimport std::cell::Cell;\nthread_local   static  COUNT : Cell<u32> = Cell.new(0);\nstatic N: u32 = 3;\nfn main(): i32 { COUNT.set(1); return COUNT.get() as i32; }\n'
+        formatted=self.stable(source)
+        self.assertIn(b'\nthread_local static COUNT: Cell<u32> = Cell.new(0);\nstatic N: u32 = 3;\n',formatted)
+
     def test_params_parameter_round_trips(self):
         # R5.8a (D615): the C++ formatter keeps `params` (layout polish = R5.8b).
         source='module test;fn sum(params   xs:Slice<i64>):i64{return 0;}fn f(){sum();sum(1,2);}'
