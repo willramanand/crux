@@ -639,8 +639,8 @@ struct Type {
     }
     bool contains_borrow() const {
         return !pointer() && !fn_pointer() &&
-               (reference() || ref_struct() || string_view() ||
-                (element && element->contains_borrow()) || (error && error->contains_borrow()));
+               (reference() || ref_struct() || (element && element->contains_borrow()) ||
+                (error && error->contains_borrow()));
     }
     // DF.3b K20 (D763): dropping the value may run a destructor that reads the loans it holds: an
     // own `drop fn`, or a field whose drop does (`loan_drop`); an owned field without one cannot
@@ -723,10 +723,12 @@ struct Type {
     bool character() const {
         return form == Named && name == "char";
     }
-    // `std::string::StringView` (R2 step 3): compiler-known read-only UTF-8 view `{ptr, len}`,
-    // laid out and passed like `Slice<u8>`. Copy, no borrow facts yet: the only views so far
-    // are static literals (D544).
-    static constexpr const char* string_view_name = "std.string.StringView";
+    // `std::string::StringView` (R2 step 3; D780 lang item): `pub ref struct StringView { bytes:
+    // Slice<u8> }` in the leaf `std::string::view`, marked `@runtime::lang_item("StringView")`.
+    // The compiler names it as a text literal's type; its loans follow the generic ref struct
+    // rules. `string_view_path` is the spelling users import (`std::string::StringView`).
+    static constexpr const char* string_view_name = "std.string.view.StringView";
+    static constexpr const char* string_view_path = "std.string.StringView";
     bool string_view() const {
         return form == Named && name == string_view_name;
     }
@@ -876,14 +878,16 @@ inline bool stores_borrow(const Type& type) {
     if (type.pointer()) {
         return false;
     }
-    return type.reference() || type.string_view() || type.ref_struct() ||
+    return type.reference() || type.ref_struct() ||
            (type.element && stores_borrow(*type.element)) ||
            (type.error && stores_borrow(*type.error));
 }
-// D776: a result whose only borrows are StringViews (`StringView`, `StringView?`, a Result of
-// one): with no borrowed input it can only be static text, so it needs no borrow source.
+// D776: a result whose only borrows are shared ref struct values (`StringView`, `StringView?`,
+// a Result of one): with no borrowed input it can only hold static loans (text literals), so
+// it needs no borrow source. Slice 2c (D780): keyed on the ref struct, not the StringView name.
 inline bool static_text_result(const Type& type) {
-    if (type.string_view() || !type.contains_borrow()) {
+    if ((type.form == Type::Named && type.ref_struct() && !type.traits->mutable_borrows) ||
+        !type.contains_borrow()) {
         return true;
     }
     if (type.form != Type::Optional && type.form != Type::Result) {

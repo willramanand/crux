@@ -602,8 +602,13 @@ class Loader {
         }
         introduced.emplace(import.alias,
                            std::pair{import.span, "import '" + import_spelling(import.path) + "'"});
-        if (import.path == Type::string_view_name || import.path == Type::cstr_name ||
-            import.path == Type::wstr_name) {
+        if (import.path == Type::string_view_path) {
+            // D780: `std::string::StringView` names the lang item in the leaf (auto-loaded by
+            // the name), without loading std::string itself.
+            unit.builtin_types[import.alias] = Type::string_view_name;
+            return false;
+        }
+        if (import.path == Type::cstr_name || import.path == Type::wstr_name) {
             // Compiler-known until `std` ships as source (R2 step 4): no module to load.
             unit.builtin_types[import.alias] = import.path;
             return false;

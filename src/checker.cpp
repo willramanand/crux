@@ -310,6 +310,15 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
     }
     return name + args; // a primitive or an unknown name
 }
+// D780: the StringView lang item's type (its struct's, traits included) once the leaf module is
+// declared; the bare name before (signature passes never run without the leaf loaded).
+static Type string_view_type(const Program& program) {
+    if (const auto found = program.structures->find(Type::string_view_name);
+        found != program.structures->end()) {
+        return found->second->type;
+    }
+    return canonical_type(Type::string_view_name);
+}
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
 // Answers whether a plain name is a local binding where a type is resolved inside a body.
@@ -2528,7 +2537,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               "implemented",
                               span);
         }
-        if (made.element->contains_borrow() || made.element->string_view()) {
+        if (made.element->contains_borrow()) {
             unit.source->fail("E0901",
                               "a function pointer returning a borrow is not implemented (R4d "
                               "d3 closures)",
@@ -2657,11 +2666,14 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (const auto builtin = unit.builtin_types.find(type.name.str());
         builtin != unit.builtin_types.end()) {
+        if (builtin->second == Type::string_view_name) {
+            return string_view_type(program); // D780: the lang item struct (traits included)
+        }
         return canonical_type(builtin->second); // an imported compiler-known type
     }
-    if (type.name == Type::string_view_name) {
+    if (type.name == Type::string_view_path || type.name == Type::string_view_name) {
         // `std::string::StringView` by qualified path or explicit import (spec section 5).
-        return canonical_type(Type::string_view_name);
+        return string_view_type(program);
     }
     if (program.type_parameters && type.name.find('.') == std::string::npos) {
         for (const auto& parameter : *program.type_parameters) {
@@ -3008,8 +3020,7 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.error));
         return finish_record(out);
     }
-    if (type.slice() || type.string_view() || type.c_string() || type.interface_reference() ||
-        type.owned_closure()) {
+    if (type.slice() || type.c_string() || type.interface_reference() || type.owned_closure()) {
         return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
     if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer()) {
@@ -3250,8 +3261,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         return check({finish_record(out), depth + 1});
     }
     if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-        type.fn_pointer() || type.string_view() || type.c_string() ||
-        type.form == Type::Parameter) {
+        type.fn_pointer() || type.c_string() || type.form == Type::Parameter) {
         return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
     }
     if (type.form == Type::Array) {
@@ -6424,6 +6434,18 @@ class Checker {
         head += '(';
         return text.find(head) != std::string::npos;
     }
+    // D779: an unknown method on the StringView lang item. Its text methods are sealed std
+    // methods (D778) that answer only once std::string is loaded (D-C292): a name std::string
+    // defines gets the import hint, any other the plain unknown method (a typo).
+    [[noreturn]] void text_view_missing_method(const std::string& name, Span span) {
+        std::string message = "type 'StringView' has no method '";
+        message += name;
+        message += '\'';
+        if (!std_string_loaded() && std_string_defines(name)) {
+            message += " here; its std methods live in std::string: add `import std::string;`";
+        }
+        s.fail("E0102", message, span);
+    }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
@@ -6456,23 +6478,6 @@ class Checker {
             }
             if (impl_target(program, type)) {
                 return impl_method(type, name, span);
-            }
-            if (type.string_view() && !std_string_loaded() && std_string_defines(name)) {
-                // D779: StringView's text methods are sealed std methods (D778); like other
-                // sealed methods (D-C292) they answer only once their module is loaded. Only
-                // a name std::string defines gets the hint; any other is a plain unknown method.
-                std::string message = "type 'StringView' has no method '";
-                message += name;
-                message += "' here; its std methods live in std::string: add `import std::string;`";
-                s.fail("E0102", message, span);
-            }
-            if (type.string_view()) {
-                // std::string loaded, name unknown (typo): StringView has sealed methods, so
-                // "has no methods" would mislead.
-                std::string message = "type 'StringView' has no method '";
-                message += name;
-                message += '\'';
-                s.fail("E0102", message, span);
             }
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
         }
@@ -6518,6 +6523,9 @@ class Checker {
         }
         // An impl of an interface for this type in the interface's module (R4c c2 slice 2).
         const auto* methods = structure->second->interface_methods.get();
+        if (type.string_view() && (!methods || !methods->contains(name))) {
+            text_view_missing_method(name, span);
+        }
         if (!methods) {
             return nullptr;
         }
@@ -6722,7 +6730,7 @@ class Checker {
                    "a function with replaced parameters cannot become a function pointer yet",
                    span);
         }
-        if (f.result.contains_borrow() || f.result.string_view() || f.borrow_source) {
+        if (f.result.contains_borrow() || f.borrow_source) {
             s.fail("E0901",
                    "a function pointer returning a borrow is not implemented (R4d d3 closures)",
                    span);
@@ -7744,9 +7752,8 @@ class Checker {
     // D746: does `x.m(..)` on a T take `self: &mut T`? A method found on a struct decides; an
     // unknown one (enum, impl, interface, missing) is conservatively mutating.
     bool mutating_method(const Type& type, const std::string& name) {
-        // The built-in array / StringView accessors (`len`, `slice`, `bytes`, `byte_len`) read.
-        if (((type.form == Type::Array || type.string_view()) && array_method(type, name)) ||
-            c_string_result(type, name)) {
+        // The built-in array accessors (`len`, `slice`) read.
+        if ((type.form == Type::Array && array_method(type, name)) || c_string_result(type, name)) {
             return false;
         }
         if (type.form != Type::Named) {
@@ -8322,17 +8329,6 @@ class Checker {
         auto viewed = receiver;
         while (viewed.reference() || viewed.form == Type::Owner) {
             viewed = *viewed.element;
-        }
-        if (viewed.string_view()) {
-            // Auto-deref like the array path: `&StringView` answers the same accessors.
-            // R2 step 3: `view.bytes(): Slice<u8>` (same {ptr, len}), `view.byte_len(): usize`.
-            if (name == "bytes") {
-                return Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
-            }
-            if (name == "byte_len") {
-                return Type{"usize"};
-            }
-            return {};
         }
         auto type = receiver;
         while (type.reference() || type.form == Type::Owner) {
@@ -9710,7 +9706,8 @@ class Checker {
         return nullptr;
     }
     bool user_operand(const Type& t) const {
-        return t.form == Type::Named &&
+        // D780: the StringView lang item keeps its built-in text operators (`+` fold, slicing).
+        return t.form == Type::Named && !t.string_view() &&
                (program.structures->contains(t.name) || program.enumerations->contains(t.name));
     }
     // A Binary / Unary whose left (only) operand is a user struct / enum becomes a call of its
@@ -10182,10 +10179,10 @@ class Checker {
             }
         }
         if (retype_primitive(*e)) {
-            return canonical_type(Type::string_view_name);
+            return string_view_type(program);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Text) {
-            return canonical_type(Type::string_view_name);
+            return string_view_type(program);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Bytes) {
             return embed_bytes_type();
@@ -10545,7 +10542,7 @@ class Checker {
     // literal when every operand is constant text. Runtime text has no allocation-free value:
     // `+` refuses it for good (D601); interpolation waits for R5 handlers (D600, D562).
     void concatenate_text(E& e) {
-        const Type view = canonical_type(Type::string_view_name);
+        const Type view = string_view_type(program);
         if (e->interpolation && !e->link_name.empty()) {
             s.fail("E0901",
                    "interpolation alignment and format need a handler target such as "
@@ -11323,7 +11320,7 @@ class Checker {
                 e->type = embed_bytes_type();
             } else if (e->literal == Expr::Literal::Text) {
                 // A string literal is a static view: typed without importing StringView.
-                e->type = canonical_type(Type::string_view_name);
+                e->type = string_view_type(program);
             } else if (e->literal == Expr::Literal::CText || e->literal == Expr::Literal::WText) {
                 // R6a.9f: a C string literal is a static CStr / WStr, no import needed.
                 e->type = canonical_type(e->literal == Expr::Literal::CText ? Type::cstr_name
@@ -11543,7 +11540,7 @@ class Checker {
                                                      Type::array(Type{"u8"}, Type::unsized)));
                 e->kind = Expr::Cast;
                 e->text.clear();
-                e->type = canonical_type(Type::string_view_name);
+                e->type = string_view_type(program);
                 e->cast_type = e->type;
                 // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
@@ -14166,6 +14163,26 @@ class Phases {
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
                     structure.type.traits->borrows = structure.ref_struct;
+                    for (const auto& a : structure.annotations) {
+                        // D780: the compiler-named std structs; only shipped std declares them,
+                        // at the one path the compiler names.
+                        if (a.space != "runtime" || a.name != "lang_item") {
+                            continue;
+                        }
+                        if (!unit->shipped_std) {
+                            source.fail("E0801",
+                                        "@runtime::lang_item attaches to struct declarations in "
+                                        "shipped std",
+                                        a.span);
+                        }
+                        if (structure.type.name != Type::string_view_name ||
+                            !structure.ref_struct) {
+                            source.fail("E0801",
+                                        "lang item 'StringView' is the `ref struct StringView` "
+                                        "of std::string::view",
+                                        a.span);
+                        }
+                    }
                     (*program.structures)[structure.type.name] = &structure;
                     if (declare_type_generics(source, structure.generics)) {
                         structure.generic_unit = unit.get();
@@ -14730,11 +14747,7 @@ class Phases {
                             }
                             static const std::set<std::string> view_builtins{
                                 "len", "slice", "as_ptr", "as_mut_ptr"};
-                            static const std::set<std::string> text_builtins{"bytes", "byte_len"};
-                            if ((sealed == SealedOwner::View ? view_builtins : text_builtins)
-                                    .contains(method) &&
-                                (sealed == SealedOwner::View ||
-                                 Type{builtin_owner(*unit, owner)}.string_view())) {
+                            if (sealed == SealedOwner::View && view_builtins.contains(method)) {
                                 std::string message = "'";
                                 message += method;
                                 message += "' is a built-in method of ";

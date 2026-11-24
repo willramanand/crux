@@ -309,7 +309,19 @@ fn main(): i32 {
 A text literal `"..."` is a `std::string::StringView`: a read-only view of UTF-8 bytes stored in the
 binary (like `Slice<u8>`: a pointer and a length, no allocation, Copy). Name the type with
 `import std::string::StringView;` or spell it `std::string::StringView`. `.byte_len()` is the length in
-bytes (not scalars) and `.bytes()` the bytes as a `Slice<u8>`.
+bytes (not scalars) and `.bytes()` the bytes as a `Slice<u8>`. `StringView` is plain std source: a
+`ref struct` holding one `Slice<u8>`, in the small module `std::string::view` that the compiler loads for any
+file with a text literal. A plain `struct` cannot hold one as a field (E0207); a `ref struct` can.
+
+```crux expect-error=E0207
+module types::view_field;
+
+import std::string::StringView;
+
+struct Name {
+    text: StringView;
+}
+```
 
 ```crux run expect-exit=5
 module types::views;

@@ -1,0 +1,25 @@
+/// The read-only borrowed UTF-8 text view, the type of every text literal (spec section 10).
+///
+/// A leaf module: no allocator, no collections. The compiler loads it with any unit that has a
+/// text literal or names `StringView` (D780), so literal-only programs pay for nothing else.
+/// `import std::string::StringView;` names this type without loading `std::string`; its text
+/// methods (`starts_with`, `find`, `split`, ..) live in `std::string`.
+module std::string::view;
+
+/// Read-only view of well-formed UTF-8 bytes: pointer + length, 16 bytes, Copy, no allocation.
+/// It borrows the bytes it views (a ref struct): a literal's view borrows static text.
+/// Invariant: `data` is well-formed UTF-8 (`StringView.from_utf8_unchecked` is `unsafe`).
+@runtime::lang_item("StringView")
+pub ref struct StringView {
+    data: Slice<u8>;
+}
+
+/// The text's UTF-8 bytes, borrowing what the view borrows.
+pub fn StringView.bytes(self: Self): Slice<u8> {
+    return self.data;
+}
+
+/// The text's length in bytes (not scalars).
+pub fn StringView.byte_len(self: Self): usize {
+    return self.data.len();
+}

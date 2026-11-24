@@ -442,6 +442,7 @@ class Parser {
     // hidden import (`$Range` / `$RangeInclusive`), added once per module that writes one.
     bool range_value_used = false;
     bool inclusive_range_used = false;
+    bool text_literals = false; // D780: a StringView text literal was parsed
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
     // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
@@ -480,6 +481,7 @@ class Parser {
         auto e = std::make_unique<Expr>();
         e->kind = Expr::Integer;
         e->literal = name.text == "embed" ? Expr::Literal::Bytes : Expr::Literal::Text;
+        text_literals |= e->literal == Expr::Literal::Text;
         e->text = decode_text(s, path);
         e->embed_pending = true;
         embeds.push_back({e.get(), at_sign.span.start});
@@ -1110,7 +1112,10 @@ class Parser {
         const bool c_record =
             word == "c" && at_token + 1 < ts.size() &&
             (ts[at_token + 1].text == "struct" || ts[at_token + 1].text == "union");
-        return word == "struct" || word == "let" || word == "var" || c_record;
+        // D780: `[pub] ref struct` takes `@runtime::lang_item`.
+        const bool ref_record =
+            word == "ref" && at_token + 1 < ts.size() && ts[at_token + 1].text == "struct";
+        return word == "struct" || word == "let" || word == "var" || c_record || ref_record;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
@@ -2074,6 +2079,7 @@ class Parser {
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Integer;
             e->literal = Expr::Literal::Text;
+            text_literals = true;
             e->text = std::move(value);
             e->span = t.span;
             return e;
@@ -2267,6 +2273,7 @@ class Parser {
                 // 3). An Integer node like char literals, so borrow analysis sees a constant.
                 left->kind = Expr::Integer;
                 left->literal = Expr::Literal::Text;
+                text_literals = true;
                 left->text = decode_text(s, t);
             } else if (t.kind == Token::FloatNumber) {
                 left->kind = Expr::Float;
@@ -3350,6 +3357,15 @@ class Parser {
         if (!layout) {
             failing_main(m);
         }
+        // D780: a StringView text literal (plain, `$"..."` pieces, `@build::embed_text`) or the
+        // name `StringView` loads the lang item's leaf module by a hidden import (like `$Range`).
+        // Annotation arguments, `c"..."` / `b"..."` and `@build::embed` bytes load nothing.
+        if (m.name != "std.string.view" &&
+            (text_literals || std::ranges::any_of(ts, [](const Token& t) {
+                 return t.kind == Token::Word && t.text == "StringView";
+             }))) {
+            m.imports.push_back({"std.string.view", "$text", {}, {}, false});
+        }
         return m;
     }
     // R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or i32) keeps its body as
@@ -3404,6 +3420,7 @@ class Parser {
         };
         auto text = node(Expr::Integer, "error: ");
         text->literal = Expr::Literal::Text;
+        text_literals = true;
         auto message = node(Expr::Binary, "+");
         message->interpolation = true;
         message->args.push_back(std::move(text));

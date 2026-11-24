@@ -23,7 +23,7 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
         return types.literal(
             {types.i32(), types.literal(value, false), types.literal({*error}, false)}, true);
     }
-    if (t.slice() || t.string_view() || t.c_string()) {
+    if (t.slice() || t.c_string()) {
         return types.literal({types.ptr(), types.i64()}, true);
     }
     if (t.interface_reference() || t.owned_closure()) {

@@ -149,17 +149,9 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     if (from == to) {
         return v;
     }
-    if (from.string_view()) {
-        // `view.bytes()` is the same {ptr, len}; `view.byte_len()` its length field.
-        return to.slice() ? v : fn.extract(v, 1);
-    }
     if (from.c_string()) {
         // R6a.9f `.bytes()` / `.units()` = the {ptr, len} pair, `.ptr()` / `.len()` a field.
         return to.slice() ? v : fn.extract(v, to.pointer() ? 0 : 1);
-    }
-    if (to.string_view() && from.slice()) {
-        // D556 `StringView.from_utf8_unchecked`: same {ptr, len}, no copy.
-        return v;
     }
     if (from.character()) {
         // A char is its u32 scalar: `as u32` is no instruction, other widths cast from u32.
@@ -431,6 +423,16 @@ std::optional<Init> Backend::constant_init(const Expr& e) {
 }
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
 void Backend::construct(const Expr& e, const Addr& dest) {
+    if (e.type.string_view() && e.kind == Expr::Integer) {
+        // D780: a text literal's StringView holds the static text's {ptr, len} as field 0.
+        fn.store(text_view(e.text), fn.field(dest, 0));
+        return;
+    }
+    if (e.type.string_view() && e.kind == Expr::Cast && e.args[0]->type.slice()) {
+        // D556 `StringView.from_utf8_unchecked` / a text slice: the bytes become field 0.
+        fn.store(expression(*e.args[0]), fn.field(dest, 0));
+        return;
+    }
     switch (e.kind) {
     case Expr::PlaceValue: // c7: `a op= b`'s old value (a copyable type)
         copy(dest, address(e));
@@ -805,6 +807,11 @@ Value Backend::expression_value(const Expr& e) {
         }
         if (e.type.interface_reference() || e.type.owned_closure()) {
             return interface_reference(e);
+        }
+        if (e.args[0]->type.string_view()) {
+            // D780: a StringView (lang item struct, in memory) -> its field 0 `Slice<u8>`
+            // (text slicing reads the bytes this way).
+            return fn.load(fn.field(view(*e.args[0]), 0));
         }
         return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
     case Expr::Unary: {

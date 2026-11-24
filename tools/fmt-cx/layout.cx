@@ -779,11 +779,12 @@ const arg_bit_width: u32 = 3;
 const arg_choice: u32 = 4;
 const arg_embed_path: u32 = 5;
 const arg_symbol: u32 = 6;
+const arg_lang_item: u32 = 7; // D780: `@runtime::lang_item("StringView")`
 
 // Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
 // n-th name here; `directive_row` holds its columns.
 fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
-    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text ".bytes();
+    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item ".bytes();
     let s = space.end - space.start;
     let n = name.end - name.start;
     var row: u32 = 0;
@@ -826,6 +827,7 @@ fn directive_row(row: u32): u32 {
         6 => to_c_struct | arg_none << 20,
         7 => to_static | to_static << 10 | arg_none << 20,
         8 => (to_c_function | to_static) | (to_c_function | to_static) << 10 | arg_symbol << 20,
+        11 => to_struct | to_struct << 10 | arg_lang_item << 20,
         _ => to_expression | to_expression << 10 | arg_embed_path << 20,
     };
 }
@@ -983,6 +985,9 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
         fail(p); // C++ E0801: `@build::embed` is an expression, not a declaration directive
     } else if (argument == arg_symbol && text == false) {
         fail(p);
+    } else if (argument == arg_lang_item &&
+               (text == false || lex::text_equals(src, arg, "StringView".bytes()) == false)) {
+        fail(p); // C++ E0802: the one lang item
     }
 }
 
@@ -995,7 +1000,7 @@ fn row_bit(row: u32): u32 {
 // a row does not attach there, E0901 when it has no effect there yet); clears the stack.
 fn attach(p: &mut Layout, target: u32) {
     var row: u32 = 1;
-    while (row <= 10) {
+    while (row <= 11) {
         if ((p.directives & row_bit(row)) != 0) {
             let columns = directive_row(row);
             if ((columns & target & 1023) == 0 || ((columns >> 10) & target & 1023) == 0) {
@@ -1030,8 +1035,9 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
         }
         return 0;
     }
-    if (spells(src, t, "struct".bytes())) {
-        return to_struct;
+    if (spells(src, t, "struct".bytes()) ||
+        (spells(src, t, "ref".bytes()) && spells(src, second, "struct".bytes()))) {
+        return to_struct; // D780: `[pub] ref struct` takes `@runtime::lang_item`
     }
     if (spells(src, t, "c".bytes()) && spells(src, second, "struct".bytes())) {
         return to_c_struct;

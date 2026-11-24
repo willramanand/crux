@@ -375,6 +375,13 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `std::string`: drags allocator + collection modules into every literal-only program (pay for what
   you use, compile speed). Why not (b) plain leaf + alias hook: still needs an implicit load, so (c)
   only adds the annotation that makes the lookup explicit instead of name-based.
+- D781 (slice 2c, builder default): the leaf's field is `data`, not `bytes` (a field and a method may not
+  share a name, E0101; `bytes()` stays the public accessor). A misplaced lang item is E0801 (the
+  built-in annotation attachment code; D780 said E0901). `import std::string::StringView` maps to the
+  leaf type in the loader instead of a `pub import` re-export in std::string, so naming the type does
+  not load std::string (pay for what you use).
+- D782 (slice 2c, builder default): package builds keep shipped std module names as declared
+  (`std.string.view`, not `std.std.string.view`), so compiler-named std paths match there too.
 
 ## Implementation notes
 
@@ -610,6 +617,42 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   2726 / 2813 / 5573), static text = shared loan on the static root for the literal only; (7) re-run
   D555-D558 rejects + D776 tests unchanged. Baseline (one run, std-heavy split / find / starts_with
   program, warm cache): O0 0.88 s, O2 0.85 s; hello world `--release` 156160 B (must not grow).
+- Slice 2c core done (sv-std2d), steps (1)-(7):
+  (1) `@runtime::lang_item("StringView")` (annotations.cpp row 14, Struct target, `ref struct` attachable;
+  checker declare pass: outside shipped std or not the `ref struct StringView` of `std::string::view` ->
+  E0801); leaf `stdlib/std/string/view.cx`. D781: the field is `data`, not `bytes` (D780 sketch), since a
+  field and a method may not share a name (E0101) and `bytes()` stays the public accessor.
+  (2) auto-load: the parser adds a hidden `import std::string::view as $text` (the D628 `$Range`
+  pattern; not in the leaf itself) when the module parses a StringView text literal (plain, `$"..."`
+  pieces, `@build::embed_text`, the failing-main message) or has the word `StringView`; annotation
+  arguments, `c"..."` / `b"..."` and `@build::embed` bytes load nothing. `import std::string::StringView`
+  maps the alias to the leaf type without loading `std::string`. Source plans (crux.toml) no longer
+  prefix shipped std module names with the package id (`std.std.string.view` -> `std.string.view`),
+  so the compiler-named std paths match in package builds too (D782; all std modules start with
+  `std.`; a user package named `std` declaring the same path stops at E0112, never mixes) (fixes the old package-mode E0416 /
+  E0102 on `std::string` heavy programs). LSP: `StringView` now resolves to the struct; its builtin
+  hover still answers (slice 3), and the hidden `$text` import does not count as a std.string import.
+  Test pins: link-size debug sets gain `std.string.view$StringView.bytes` (O0 keeps the call).
+  (3) identity: `Type::string_view_name` = `std.string.view.StringView`; `string_view_type(program)` gives
+  literals / retypes / concat the struct's traits, so `ref_struct()` / `contains_borrow()` /
+  `static_text_result` are generic (keyed on a shared-only ref struct).
+  (4) lowering: types.cpp / debug_types.cpp arms gone (named body `{ {ptr, i64} }`); a literal stores the
+  static `{ptr, len}` into field 0 in `construct()`, `from_utf8_unchecked` / text slices store the slice
+  there; view -> slice retype loads field 0. natvis had no arm.
+  (5) `bytes()` / `byte_len()` are leaf methods; the array_method hook + sealed redefinition check gone.
+  (6) borrowing: `borrow_paths` / `reference_type` / `available` / `stores_borrow` arms gone; a literal is a
+  shared static-root loan at field 0, view <-> slice casts shift the reference path by that field.
+  (7) D555-D558 rejects unchanged except the four D555 storage rows (plain struct field, `StringView?`
+  field, enum payload, `own StringView`): E0204 -> E0207, the generic ref struct rule with a user
+  `ref struct`'s exact message (the justified new code). `+` fold / slicing stay built in
+  (`user_operand` skips the lang item, else `"a" + ("b" + "c")` asked for ops::Add). Typo-method message moved to the struct
+  path (`text_view_missing_method`), hint only when std::string defines the name (D779).
+  Survivors (`grep -n "string_view()\|string_view_name\|string_view_path" src`): lang-item hook
+  (resolve_type, declare-pass check, literal / retype types), sealed_owner, retype_primitive, text slicing
+  (`text_slice` / `viewed_text`, range-index hint), fmt holes, `+` concat, display name, LSP hover +
+  import alias, E0100 import hint, the borrowing / lowering view <-> slice casts, parser token scan,
+  modules import mapping -> slice 3. Perf vs baseline (heavy split / find / starts_with program, warm):
+  base O0 1.39 s / O2 1.19 s, new O0 1.31 s / O2 0.92 s (median of 7, fresh cache root, busy shared host: noise); hello world `--release` 156160 B (unchanged).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values

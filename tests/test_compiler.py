@@ -5156,10 +5156,13 @@ fn main():i32{
             "fn main() { let a: u8[\"x\"] = []; }": "E0102",
             "fn main() { let n = \"abc\".len(); }": "E0102",
             # D555: StringView is a borrowed type: no struct / enum fields, `own`, arrays.
-            "import std::string::StringView; struct N { name: StringView; } fn main() {}": "E0204",
-            "import std::string::StringView; struct N { name: StringView?; } fn main() {}": "E0204",
-            "import std::string::StringView; enum E { a { name: StringView } } fn main() {}": "E0204",
-            "import std::string::StringView; fn f(x: own StringView) {} fn main() {}": "E0204",
+            # D780 (was E0204): StringView is a std `ref struct`, so a plain struct field of it
+            # (or of `StringView?`), an enum payload or `own StringView` is the generic ref struct
+            # rule E0207 (same message as a user `ref struct`).
+            "import std::string::StringView; struct N { name: StringView; } fn main() {}": "E0207",
+            "import std::string::StringView; struct N { name: StringView?; } fn main() {}": "E0207",
+            "import std::string::StringView; enum E { a { name: StringView } } fn main() {}": "E0207",
+            "import std::string::StringView; fn f(x: own StringView) {} fn main() {}": "E0207",
             "fn main() { let n = \"abc\".byte_len(1); }": "E0102",
         }
         for body, code in cases.items():
@@ -16463,13 +16466,15 @@ fn main():i32{
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element',
                                     'build::embed','build::embed_text',  # L4: expression directives
-                                    'link::dllimport','link::name'})  # R6a.7 slice 4 (D-C241), R6a.8
+                                    'link::dllimport','link::name',  # R6a.7 slice 4 (D-C241), R6a.8
+                                    'runtime::lang_item'})  # D780: shipped std's StringView
+        self.assertEqual(rows['runtime::lang_item']['choices'],['StringView'])
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
                           'build::embed','build::embed_text',
-                          'link::dllimport','link::name'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'link::dllimport','link::name','runtime::lang_item'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -18405,6 +18410,20 @@ fn main():i32{
         for name in ("CStr", "WStr"):
             self.reject("module m; import std::ffi::" + name + "; fn " + name + ".m(self: " + name +
                         "): i32 { return 1; }", "E0111")
+
+    def test_string_view_lang_item(self):
+        # D780 / sv-std2d: StringView is the leaf's `ref struct`, marked `@runtime::lang_item`.
+        leaf = ROOT / "stdlib" / "std" / "string" / "view.cx"
+        self.assertIn('@runtime::lang_item("StringView")\npub ref struct StringView {',
+                      leaf.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        data = self.envelope(self.invoke("check", leaf, "--format", "json"))
+        self.assertEqual([d for d in data["diagnostics"] if d["severity"] == "error"], [], data)
+        # Outside shipped std the lang item is E0801.
+        self.reject('module m; @runtime::lang_item("StringView") ref struct StringView { data: Slice<u8>; }',
+                    "E0801")
+        # A literal alone loads the leaf (no import): its methods answer, layout = one Slice<u8>.
+        self.native('module main; fn main(): i32 { return ("abcd".byte_len() + '
+                    '"xy".bytes().len()) as i32; }', 6)
 
     def test_bounded_members(self):
         # R5c.1 slice 2 (D-R5c.11): `fn Owner<T: B>.m` re-spells the owner's params to add bounds;

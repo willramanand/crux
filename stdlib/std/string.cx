@@ -1,7 +1,8 @@
 /// Owned growable UTF-8 text (spec section 10). `String` owns its bytes in an `ArrayList<u8>`
 /// and keeps them well-formed UTF-8: every safe operation appends whole scalars or validated
-/// text, so `view()` never needs to re-check. The read-only borrowed view `StringView` stays
-/// compiler-known; `import std::string::StringView;` names it as before.
+/// text, so `view()` never needs to re-check. The read-only borrowed view `StringView` is the
+/// `ref struct` of the leaf `std::string::view` (D780); its text methods live here, and
+/// `import std::string::StringView;` names it as before.
 ///
 /// Allocation follows `ArrayList` (D952, D830): `new` / `from` use the global heap, `using(a)`
 /// takes an explicit allocator. Every growing operation has a `try_` twin that returns

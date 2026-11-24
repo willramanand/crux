@@ -9,6 +9,8 @@ constexpr std::array<std::string_view, 6> namespaces = {"target",  "build",  "li
                                                         "codegen", "layout", "runtime"};
 constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scalar",
                                                        "hlsl_cbuffer"};
+// D780: the compiler-known shipped-std structs (`@runtime::lang_item("StringView")`).
+constexpr std::array<std::string_view, 1> lang_items = {"StringView"};
 constexpr unsigned record = Struct | CStruct | CUnion;
 // Attachment table (layout-control.md, D-C52 [L]).
 // Layout rows not effective yet (D695) on a target are refused (E0901): align is effective on
@@ -16,7 +18,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 13> table = {{
+constexpr std::array<Entry, 14> table = {{
     {"target",
      "os",
      Declaration,
@@ -86,6 +88,16 @@ constexpr std::array<Entry, 13> table = {{
     // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
+    // StringView to std source slice 2c (D780): a shipped-std struct the compiler names (the
+    // type of a text literal); the checker refuses it outside shipped std (E0801).
+    {"runtime",
+     "lang_item",
+     Struct,
+     Argument::Choice,
+     lang_items,
+     "struct declarations in shipped std",
+     Struct,
+     {}},
 }};
 
 std::string_view argument_name(Argument argument) {

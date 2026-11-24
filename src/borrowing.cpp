@@ -2650,10 +2650,6 @@ class BorrowChecker {
         }
         if (type.reference()) {
             paths.emplace_back(std::move(prefix), type.form);
-        } else if (type.string_view()) {
-            // D776: a StringView's loans are opaque like a shared `ref T` value's: one shared
-            // loan at its own path (the viewed bytes).
-            paths.emplace_back(std::move(prefix), Type::SharedReference);
         } else if (type.borrow_parameter()) {
             // DF.3a (D122): a `ref T` value's loans are opaque: one loan at its own path,
             // exclusive unless `T: Copy` (only shared borrows copy).
@@ -2700,7 +2696,7 @@ class BorrowChecker {
             }
         }
         // DF.3a: a `ref T` value's opaque loan ends at the parameter type (no referent).
-        if (!current->reference() && !current->borrow_parameter() && !current->string_view()) {
+        if (!current->reference() && !current->borrow_parameter()) {
             throw std::logic_error(
                 "internal error: carried-reference projection is not a reference");
         }
@@ -2723,7 +2719,7 @@ class BorrowChecker {
         if (!type.contains_borrow()) {
             return true;
         }
-        if (type.reference() || type.borrow_parameter() || type.string_view()) {
+        if (type.reference() || type.borrow_parameter()) {
             // DF.3a: a `ref T` value's one opaque loan sits at its own path, like a reference.
             const LoanSet refs = value.references.def();
             return std::any_of(refs.begin(), refs.end(),
@@ -4788,12 +4784,17 @@ class BorrowChecker {
         charge(1);
         if (e.kind == Expr::Integer &&
             (e.literal == Expr::Literal::Bytes ||
-             (e.literal == Expr::Literal::Text && e.type.string_view()))) {
+             (e.literal == Expr::Literal::Text && e.type.ref_struct()))) {
             // L4: `@build::embed` bytes: a shared loan on the static-text root (program
-            // lifetime, never written); a text literal's StringView alike (D427, D776).
+            // lifetime, never written); a text literal's StringView alike (D427, D776), the
+            // loan at its one field (`bytes`, D780: an ordinary ref struct value).
             Value result;
             const Access text{{global_root(static_text_name), {}}, {}, false, true};
-            result.references.add(borrow(e, text, false, state));
+            auto reference = borrow(e, text, false, state);
+            if (e.literal == Expr::Literal::Text) {
+                reference.at = {0};
+            }
+            result.references.add(reference);
             return result;
         }
         switch (e.kind) {
@@ -5574,12 +5575,25 @@ class BorrowChecker {
             // bytes it views, so the retypes `view.bytes()` (StringView -> Slice<u8>) and
             // `StringView.from_utf8_unchecked(slice)` (Slice<u8> -> StringView) keep their
             // operand's loans: a literal's static-text loan, a param slice's caller loans.
+            // D780: the view is a ref struct `{ bytes: Slice<u8> }`, so the loans move between
+            // the slice's own path and the view's field 0.
             if (e.kind == Expr::Cast && e.args.size() == 1 &&
                 (e.args[0]->type.string_view() || e.type.string_view()) &&
                 e.type.contains_borrow() && e.args[0]->type.contains_borrow()) {
                 auto value = expression(*e.args[0], state);
                 result.moves.insert(value.moves.begin(), value.moves.end());
-                result.references = value.references;
+                const bool from_view = e.args[0]->type.string_view();
+                for (auto reference : value.references.def()) {
+                    if (from_view) {
+                        if (reference.at.empty() || reference.at.front() != 0) {
+                            continue;
+                        }
+                        reference.at.erase(reference.at.begin());
+                    } else {
+                        reference.at.insert(reference.at.begin(), 0);
+                    }
+                    result.references.add(reference);
+                }
                 return result;
             }
             // DF.3c: `view.as_ptr()` / `as_mut_ptr()` read the view's address, not its

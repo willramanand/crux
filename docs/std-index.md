@@ -33,6 +33,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string` (31 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
+- `std::string::view` (3 items, `stdlib/std/string/view.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
 - `std::sys::posix` (43 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (41 items, `stdlib/std/sys/windows.cx`)
@@ -697,6 +698,14 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `encode` | fn | `pub fn encode(c: char, out: SliceMut<u8>): usize` | Writes the UTF-8 encoding of `c` to the start of `out` and returns its length (1..=4). |
 | `scalar_count` | fn | `pub fn scalar_count(bytes: Slice<u8>): usize?` | Number of scalars in `bytes`, or null when `bytes` is not well-formed UTF-8. |
 | `view` | fn | `pub fn view(bytes: Slice<u8>): StringView fails Utf8Error` | `bytes` as a StringView, or the first invalid sequence when `bytes` is not well-formed UTF-8. |
+
+## `std::string::view`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `StringView` | ref struct | `pub ref struct StringView` | Read-only view of well-formed UTF-8 bytes: pointer + length, 16 bytes, Copy, no allocation. |
+| `StringView.bytes` | fn | `pub fn StringView.bytes(self: Self): Slice<u8>` | The text's UTF-8 bytes, borrowing what the view borrows. |
+| `StringView.byte_len` | fn | `pub fn StringView.byte_len(self: Self): usize` | The text's length in bytes (not scalars). |
 
 ## `std::sys::cmdline`
 

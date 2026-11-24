@@ -56,6 +56,10 @@ if WINDOWS:
                      "crux_fn_std.string.utf8$decode_next", "crux_fn_std.string.utf8$first_error",
                      "crux_fn_std.string.utf8$maximal_subpart", "crux_fn_std.string.utf8$step",
                      "crux_fn_std.string.utf8$fail", "crux_fn_std.string.utf8$continuation"})
+# D780 (sv-std2d): `"..".bytes()` is the std leaf's `StringView.bytes` (O0 keeps the call; O2
+# inlines it into `main`).
+MULTI_DEBUG.add("crux_fn_std.string.view$StringView.bytes")
+IO_DEBUG.add("crux_fn_std.string.view$StringView.bytes")
 
 
 def expect(name, condition, detail=""):
