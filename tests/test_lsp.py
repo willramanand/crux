@@ -2397,6 +2397,27 @@ class LspTests(unittest.TestCase):
         self.assertTrue(hover('real() -').endswith('\n```\n\nReal docs.'),hover('real() -'))
         self.assertEqual(client.stop(),0)
 
+    def test_hover_shows_interface_docs(self):
+        # W0701 fix: an interface requirement shows its `///` docs on hover.
+        text=('module main;\n\n'
+              '/// Equality.\n'
+              'interface Same {\n'
+              '    /// The test.\n'
+              '    fn same(self: &Self, other: &Self): bool;\n'
+              '}\n'
+              'fn check<T: Same>(a: &T, b: &T): bool { return a.same(b); }\n'
+              'fn main() {}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        def hover(needle):
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,text.index(needle),False)})['contents']['value']
+        # An interface NAME has no hover yet (hardening-debt docs row); its requirement does.
+        self.assertTrue(hover('same(b)').endswith('\n```\n\nThe test.'),hover('same(b)'))
+        self.assertEqual(client.stop(),0)
+
     @staticmethod
     def link_text(body):
         # The editor rendering of a JSON `doc` body (src/doc/editor.cpp link_text), fences kept.

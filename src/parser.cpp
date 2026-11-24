@@ -2768,15 +2768,19 @@ class Parser {
                         const size_t member_start = pos;
                         try {
                             if (eat("type")) {
+                                const size_t head = ts[pos - 1].span.start;
                                 interface.types.push_back(associated_type(false));
+                                interface.types.back().head = head;
                                 continue;
                             }
                             // DF.3b (D124): `ref type X;` lets a conformance's X borrow.
                             if (at("ref") && pos + 1 < ts.size() && ts[pos + 1].text == "type") {
+                                const size_t head = ts[pos].span.start;
                                 take();
                                 take();
                                 interface.types.push_back(associated_type(false));
                                 interface.types.back().ref = true;
+                                interface.types.back().head = head;
                                 continue;
                             }
                             Function requirement;

@@ -1508,3 +1508,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] diag | H4.1 review nit: E0863 field path text stacks prefixes ("its element its referent `main::X.c`" for `&X?` field); flatten to one path.
 - [ ] checker | H4.1 review nit: check_instance_bounds `declared` picks last param of a name, marker_rule picks first non-const one; unify lookup.
 - [ ] checker | H4.1 review nit: resolve_bounds treats any unqualified `Share` / `Transfer` as builtin even when a user item shadows it; resolve via scope first.
+- [ ] lsp | W0701 fix: hover on an interface NAME (bound `T: Same`, declaration, `impl Same`) returns null, so interface docs show only in doc gen; requirement hover shows docs (test_hover_shows_interface_docs) | src/lsp/features_navigation.cpp hover | HX
+- [ ] docs | W0701 fix: no W0700 "missing docs" on pub interfaces / requirements yet (std has undocumented ones); `///` above a module-scope `impl` conformance statement still W0701 (no doc field; none in std) | src/doc/check.cpp unit, src/doc/doc_comment.cpp | HX

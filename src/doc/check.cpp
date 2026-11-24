@@ -221,6 +221,15 @@ struct Checker {
                 }
             }
         }
+        for (const auto& interface : module.interfaces) {
+            item(interface.doc); // no W0700 yet: std has undocumented pub interfaces
+            for (const auto& requirement : interface.requirements) {
+                item(requirement.doc);
+            }
+            for (const auto& type : interface.types) {
+                item(type.doc);
+            }
+        }
     }
 };
 

@@ -154,6 +154,18 @@ std::vector<Diagnostic> attach_doc_comments(const Source& source, const std::vec
             }
         }
     }
+    // An interface, its requirements and its associated types (W0701 false positive fix).
+    for (auto& interface : module.interfaces) {
+        items[interface.span.start] = &interface.doc;
+        for (auto& requirement : interface.requirements) {
+            items[requirement.span.start] = &requirement.doc;
+        }
+        for (auto& type : interface.types) {
+            // An associated type starts at `[ref] type` (AssociatedType::head); its span is the
+            // name onward.
+            items[type.head == std::string::npos ? type.span.start : type.head] = &type.doc;
+        }
+    }
     std::vector<Diagnostic> warnings;
     for (const auto& block : doc_blocks(source.text, trivia)) {
         auto item = block.target == std::string::npos ? items.end() : items.find(block.target);

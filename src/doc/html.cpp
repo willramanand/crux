@@ -213,7 +213,7 @@ bool windows_device(std::string_view segment) {
 }
 
 bool is_type(std::string_view kind) {
-    return kind == "struct" || kind == "enum";
+    return kind == "struct" || kind == "enum" || kind == "interface";
 }
 
 class Renderer {
@@ -754,8 +754,9 @@ class Renderer {
         std::string out = "<h1>module <code>" + escape(module.path) + "</code></h1>\n" +
                           body(module.block.doc, module.block, path) + tags(module.block, path);
         static const std::vector<std::pair<std::string_view, std::string_view>> kinds = {
-            {"struct", "Structs"},  {"enum", "Enums"},        {"fn", "Functions"},
-            {"const", "Constants"}, {"type", "Type aliases"}, {"global", "Globals"}};
+            {"struct", "Structs"}, {"enum", "Enums"},      {"interface", "Interfaces"},
+            {"fn", "Functions"},   {"const", "Constants"}, {"type", "Type aliases"},
+            {"global", "Globals"}};
         for (const auto& [kind, title] : kinds) {
             std::vector<const Item*> rows;
             for (const auto& item : module.items) {

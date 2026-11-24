@@ -1410,6 +1410,8 @@ struct AssociatedType {
     Span span;
     std::optional<Type> resolved = {}; // checker: an impl's `type Name = X;` target (D475)
     bool ref = false; // DF.3b (D124): `ref type Name;` (an impl may give a borrowed type)
+    Span doc = {};    // `///` block directly above (doc::attach_doc_comments); empty = none
+    size_t head = std::string::npos; // interface member: start of `[ref] type`; npos = unset
 };
 // `[pub] interface I { fn m(self: &Self, ..): R; type Item; }`: requirement signatures only
 // (bodies are empty statements); `Self` / `Self.Name` stay unresolved, the impl check

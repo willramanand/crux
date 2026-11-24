@@ -3794,6 +3794,25 @@ fn main():i32{
                                 "/// L.\n    @target::os(\"linux\") fn f() {}\nfn main() {}")
         data = self.envelope(self.invoke("check", targeted, "--format", "json", "--doc-check"))
         self.assertEqual(data["diagnostics"], [])
+        # W0701 false positive (was: every `///` on an interface / requirement / associated type).
+        interface = self.fixture("module m;\n/// Equality.\npub interface Eq<Rhs = Self> {\n"
+                                 "    /// The test.\n    fn eq(self: &Self, other: &Rhs): bool;\n}\n"
+                                 "/// Items.\npub interface Seq {\n    /// The item.\n    type Item;\n"
+                                 "    /// Borrowed.\n    ref type View;\n}\nfn main() {}")
+        data = self.envelope(self.invoke("check", interface, "--format", "json", "--doc-check"))
+        self.assertEqual(data["diagnostics"], [])
+        generated = self.invoke("doc", interface, "--format", "json")
+        items = {i["id"]: (i["kind"], i["doc"])
+                 for i in json.loads(generated.stdout)["modules"][0]["items"]}
+        self.assertEqual(items["m::Eq"], ("interface", "Equality."))
+        self.assertEqual(items["m::Eq.eq"], ("method", "The test."))
+        self.assertEqual(items["m::Seq.Item"], ("type", "The item."))
+        self.assertEqual(items["m::Seq.View"], ("type", "Borrowed."))
+        # The signature carries the `type` / `ref type` keywords, not just the name.
+        signatures = {i["id"]: i["signature"]
+                      for i in json.loads(generated.stdout)["modules"][0]["items"]}
+        self.assertEqual(signatures["m::Seq.Item"], "type Item")
+        self.assertEqual(signatures["m::Seq.View"], "ref type View")
         human = self.invoke("check", self.fixture("module m;\npub fn f() {}\nfn main() {}"), "--doc-check")
         self.assertEqual(human.returncode, 0)
         self.assertIn(": warning W0700: missing docs on pub fn 'f'", human.stderr)

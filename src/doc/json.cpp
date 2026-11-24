@@ -168,6 +168,20 @@ struct Writer {
                      variant.doc, ",;}");
             }
         }
+        for (const auto& i : module.interfaces) {
+            item("interface", i.name, i.public_symbol, i.span, i.doc, "{;",
+                 targets(i.target_conditions));
+            for (const auto& requirement : i.requirements) {
+                item("method", i.name + "." + requirement.name, i.public_symbol, requirement.span,
+                     requirement.doc, ";");
+            }
+            for (const auto& type : i.types) {
+                // The signature starts at `[ref] type`, not the name.
+                Span head = type.span;
+                head.start = type.head == std::string::npos ? head.start : type.head;
+                item("type", i.name + "." + type.name, i.public_symbol, head, type.doc, ";");
+            }
+        }
         std::sort(entries.begin(), entries.end(),
                   [](const Entry& a, const Entry& b) { return a.start < b.start; });
     }

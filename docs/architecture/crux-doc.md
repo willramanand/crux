@@ -69,7 +69,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   - top: `schema_version` `"1.1"`, `package` `{name, version}` (D319), `modules[]`, `index[]`.
   - module: `path` (`a::b`), block fields (below), `items[]` in source order.
   - item: `id` (D314: `geo::Point`, members `geo::Point.x`), `kind` (`fn` `method` `struct` `field`
-    `enum` `variant` `const` `type` `global`), `name` (members `Type.member`), `visibility` (`pub` /
+    `enum` `variant` `interface` `const` `type` `global`; requirements are `method`, associated
+    types `type`), `name` (members `Type.member`), `visibility` (`pub` /
     `private`), `signature` (declaration text, `@target` prefix dropped, whitespace folded), `targets`
     (`["os(\"windows\")"]`), `file` (relative to the module root), `line` (1-based), block fields.
   - block fields: `summary`, `doc` (body Markdown), `tags[]` `{name, argument, text}`, `links[]`
