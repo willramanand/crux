@@ -560,8 +560,21 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - D773 (DF.3c slice 3, lead call, user-overridable): the K16a restore may carry a split of the moved-out view
   (the held loan, or call results whose one input loan chains back to it), not only the held loan itself.
   Exclusive reborrows of the field stay E0204 (design: "move an exclusive view out first").
-- Left (DF.3c slice 4): caller relaxation for items that left through move-out + split (D124: one exclusive
-  loan, two live items; today the result is a returned-origin loan below the field's loan, and distinct
-  origins overlap, so two live items are E0202) + K16b / K16d E0204 at the impl in the same step (both
-  accepted today, sound only because the caller still conflicts; K16b must tell `&mut self.rest[0]` from a
-  split part, e.g. via `returned_input_of`), model generator K16d case, iterators.cx P1b `bump_pair`.
+- Slice 4 (K16b-d, D774): caller relaxation + impl rule in one step. Caller (borrowing.cpp Call
+  `split_call`): a `from p.field` (or carried `Self.X`) result through a reference, on an exclusive loan
+  the field holds, takes a split origin (`split_origin`, the lower half of the returned origins): two split
+  origins at one position never overlap (`overlaps`), everything else still does, so items of different
+  calls coexist while an owner access conflicts (E0202, the field's loan stays in their permits) and an
+  escape is E0204. Impl (`verify_split_return`): for a reference parameter, every returned loan inside an
+  exclusive-kind carried loan of the field (`SliceMut`, `&mut`, `ref T` unless Copy; also through
+  `&ItemsMut`) must be that loan itself or `returned_below` it, else E0204 (K16b `&mut self.rest[0]`, K16d
+  `&self.rest[0]`, a split of a reborrow, the whole reborrow). Test `test_k16_split_items` (O0 + O2 +
+  RECHECK: three live items, generic two live items; rejects x3 caller + leak, x5 impl); iterators.cx
+  `bump_pair` (spelling `if let x = move a`); borrow_model seeds K16b / K16c / K16c2 / K16d; manual 06,
+  spec 6. Review carry first: K16a `move_out` E0902 -> E0206 for a reassigned parameter and a `self`
+  never used after the move.
+- D774 (DF.3c slice 4, lead call, user-overridable): the split rule keys on the field's type kind at the
+  impl and on the caller's loan being exclusive; a result equal to the carried loan itself (the whole view
+  moved out, the field restored from elsewhere) counts as moved out. Results in one loop iteration share
+  one origin per call expression, so items kept across iterations of the same call still conflict
+  (conservative).
