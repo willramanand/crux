@@ -1185,6 +1185,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         `w""`. Check: literal bytes test (NUL, escapes, UTF-8, interior NUL E-code), printf / vkCreateInstance
         run with `c""`, CString round trip + NulError, conformance rejects (`c""` to `StringView` no coercion),
         manual 03-types + interop section. Lane D, first.
+  - [ ] fix W0701 false positive (user 2026-11-23): `///` above `pub interface Eq` warns "not directly above an
+        item": src/doc/doc_comment.cpp attach_doc_comments maps fns / consts / aliases / globals / structs / enums only,
+        never interfaces + requirements (Interface has `doc`), likely also c union / opaque / extern / conformance
+        blocks. Map every documentable item kind. Check: RED test fails on old code; 0 W0701 over stdlib/std;
+        LSP hover + doc gen show interface + requirement docs. Lane D after R6a.9f.
   - [ ] R6a.9g byte literals (user 2026-11-23: tools/fmt-cx/lex.cx compares `c == 0x5F`; `'a'` is `char` (u32) so
         `u8` compares need `as u8`). Defaults (D-C270, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
         \xNN` only, non-ASCII = compile error; `b"..."` -> static `Slice<u8>` (any `\xNN`). C++ lexer + fmt-cx
