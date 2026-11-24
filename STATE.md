@@ -27,7 +27,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
   Done `l1-3` L1 slice 3: W0920 counting C-style `for` lint (`cruxc check --lint`, editor + quick fix), O2 check of the view loop via clang -O2 (notes `### L1 slice 3`). Lane C next free D-C267.
   User review lane C: D-C266, D-C265, D-C264 (core-ergonomics.md Calls), D-C263, D-C261, D-C260, D-C259 (crux-fmt-s1.md Calls).
 **NEXT D:** S1.9b fmt-cx dogfood cleanup (ROADMAP row S1.9b: StringView, b'x' u8 compares, help_text), then R6a.9e (r6a-os-interop.md 9e), then lane D ends; R6a.9f slice 3 `as_cstr` / `to_cstring` + D-C271 revisit open (r6a-os-interop.md `### R6a.9f slice 2` Left).
-  Done `r6a-9g-bytes` R6a.9g: `b"..."` static Slice<u8> + `b'\xNN'` (notes `### R6a.9g byte literals`), fmt-cx lex.cx on b'x'. Next free D-C280; user review D-C274..D-C279 (r6a-os-interop.md Calls).
+  Done `r6a-9g-bytes` R6a.9g: `b"..."` static Slice<u8> + `b'\xNN'` (notes `### R6a.9g byte literals`), fmt-cx lex.cx on b'x'. Next free D-C284; user review D-C280..D-C283 (r6a-os-interop.md Calls).
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

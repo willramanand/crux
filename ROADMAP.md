@@ -1236,11 +1236,11 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         blocks. Map every documentable item kind. Check: RED test fails on old code; 0 W0701 over stdlib/std;
         LSP hover + doc gen show interface + requirement docs. Lane D after R6a.9f. Done `r6a-9f2-cstring`: interfaces / requirements / associated types mapped, stdlib 305 -> 0 W0701, doc JSON + HTML interface pages, requirement hover (interface-name hover = debt row).
   - [x] R6a.9g byte literals (user 2026-11-23: tools/fmt-cx/lex.cx compares `c == 0x5F`; `'a'` is `char` (u32) so
-        `u8` compares need `as u8`). Defaults (D-C274, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
+        `u8` compares need `as u8`). Defaults (D-C280, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
         \xNN` only, non-ASCII = compile error; `b"..."` -> static `Slice<u8>` (any `\xNN`). C++ lexer + fmt-cx
         lexer + C++ fmt + LSP tokens + Zed grammar. Check: literal value tests, reject table, corpus diff 0, fuzz
         seeds, manual 03-types. Lane D after R6a.9f, before 9e; S1.9b then uses it. Done `r6a-9g-bytes`
-        (D-C277..D-C279): `b"..."` = embed-bytes node, `b'\xNN'` any byte, LSP hover, fmt-cx lex.cx on `b'x'`.
+        (D-C280..D-C283): `b"..."` = embed-bytes node, `b'\xNN'` any byte, LSP hover, fmt-cx lex.cx on `b'x'`.
   - [x] R6a.8 link inputs: `crux.toml [target.<name>] libraries` -> link line (bare names, D988) + `@link::name` on extern / export C items (`r6a-8-link-inputs`, D-C242 / D-C243, user32 `MessageBeep` twin, rejected-name table + mutant, cache key)
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time

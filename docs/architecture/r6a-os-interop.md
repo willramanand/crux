@@ -756,11 +756,13 @@ Estimate: 11 steps / 27 slices
   mutants into the known `$"` hole-parse gap) + `tests/fuzz/fmt/byte_strings.cx`, tree-sitter corpus
   `Byte literals`, manual 03 doctests. fmt-cx `lex.cx` dogfoods `b'x'` compares.
 - Calls:
-  - D-C277 `b'\xNN'` takes any byte `0x00..=0xFF` (Rust); ASCII-only applies to source characters.
+  - D-C280 `b'a'` is a `u8`, `b"..."` a static `Slice<u8>`; only ASCII source characters (non-ASCII =
+    compile error). Alt: `b"..."` as a fixed `[u8; N]` array.
+  - D-C281 `b'\xNN'` takes any byte `0x00..=0xFF` (Rust); ASCII-only applies to source characters.
     `'\xNN'` (char) stays E0008. Alt: `b'\x..'` capped at 0x7F.
-  - D-C278 `b"..."` has no raw `b"""` form (E0007) and no `\u{...}` (E0007, "write UTF-8 bytes as
+  - D-C282 `b"..."` has no raw `b"""` form (E0007) and no `\u{...}` (E0007, "write UTF-8 bytes as
     \xNN"), matching D-C270 for C strings. Alt: raw byte strings for embedded binary blobs.
-  - D-C279 codes reused: non-ASCII in `b"..."` = E0009 (byte literal outside ASCII), bad byte-string
+  - D-C283 codes reused: non-ASCII in `b"..."` = E0009 (byte literal outside ASCII), bad byte-string
     escape = E0007 (text escape), bad `b'\x..'` = E0008; no new code.
 
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)

@@ -656,7 +656,7 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
         } else if (c == '\\' || c == '\'' || c == '"') {
             value = static_cast<unsigned char>(c);
         } else if (c == 'x' && byte) {
-            // R6a.9g (D-C276): `b'\xNN'` names any byte, 0x00..=0xFF.
+            // R6a.9g (D-C281): `b'\xNN'` names any byte, 0x00..=0xFF.
             const uint32_t high = at < text.size() ? hex_digit(text[at]) : 16;
             const uint32_t low = at + 1 < text.size() ? hex_digit(text[at + 1]) : 16;
             if (high == 16 || low == 16) {
@@ -673,11 +673,7 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
             ++at;
             size_t digits = 0;
             while (at < text.size() && text[at] != '}') {
-                const char d = text[at];
-                const uint32_t digit = d >= '0' && d <= '9'   ? static_cast<uint32_t>(d - '0')
-                                       : d >= 'a' && d <= 'f' ? static_cast<uint32_t>(d - 'a' + 10)
-                                       : d >= 'A' && d <= 'F' ? static_cast<uint32_t>(d - 'A' + 10)
-                                                              : 16;
+                const uint32_t digit = hex_digit(text[at]);
                 if (digit == 16 || ++digits > 6) {
                     fail("invalid Unicode escape: 1 to 6 hex digits inside \\u{...}");
                 }

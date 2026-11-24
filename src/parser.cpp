@@ -311,7 +311,7 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
             i = scan_plain_text(s, start + 1);
             decode_c_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
         } else if (c == 'b' && i + 1 < n && s.text[i + 1] == '"') {
-            // R6a.9g (D-C274): `b"..."` byte string, a static `Slice<u8>`; no raw form (D-C277).
+            // R6a.9g (D-C280): `b"..."` byte string, a static `Slice<u8>`; no raw form (D-C282).
             kind = Token::Text;
             if (s.text.compare(i + 1, 3, "\"\"\"") == 0) {
                 s.fail("E0007",

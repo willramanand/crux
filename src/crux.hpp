@@ -282,7 +282,7 @@ std::string decode_text(Source& source, const Token& token);
 // R6a.9f: decodes a `c"..."` / `w"..."` token (text keeps the prefix) like a plain literal;
 // an interior NUL (`\0`) is E0010, since C would see the string end there (D-C262).
 std::string decode_c_text(Source& source, const Token& token);
-// R6a.9g (D-C274): decodes a `b"..."` token (text keeps the prefix) to raw bytes: ASCII source
+// R6a.9g (D-C280): decodes a `b"..."` token (text keeps the prefix) to raw bytes: ASCII source
 // bytes plus `\n \r \t \0 \\ \' \" \xNN`; non-ASCII is E0009, any other escape E0007.
 std::string decode_byte_text(Source& source, const Token& token);
 // Interpolated raw literal `"""..."""` (token.text) with each hole masked to one U+0001 byte:

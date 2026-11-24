@@ -4156,7 +4156,7 @@ fn main():i32{
         self.accept("module c; fn main() { let x: char? = char.from_u32(0x10FFFF);"
                     " let y = 'a' == 'b'; let z: u8 = b'\\n'; }")
 
-    # R6a.9g (D-C274 / D-C276): `b'x'` is a u8 (any `\xNN`), `b"..."` a static `Slice<u8>`:
+    # R6a.9g (D-C280 / D-C281): `b'x'` is a u8 (any `\xNN`), `b"..."` a static `Slice<u8>`:
     # every escape, the \x7F / \xFF boundary, no NUL appended, len counts bytes.
     BYTE_LITERAL_PROGRAM = (
         "module bytes;\n"
