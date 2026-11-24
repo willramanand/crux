@@ -1542,17 +1542,20 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
       -> general rule or justified exception each ([simplicity-audit.md](docs/architecture/simplicity-audit.md) SA.2: 19)
 - [x] SA.3 Spec rule 11 filter over every feature added since R4; merge / cut / keep with reason (cuts = user calls)
       ([simplicity-audit.md](docs/architecture/simplicity-audit.md) SA.3 + top 5)
+  Order (user 2026-11-24 "do all of the recommendations"): SA.5 lane A right after StringView slice 3;
+  SA.6-SA.9 + SA.11 lane C after R5c.1 slice 3 (one lane after Thu: lane A order, before G1); SA.12 design
+  first; SA.10 decided at R5d step 0.
 - [ ] SA.5 `CStr` / `WStr` to std source after "StringView to std source" (same template, SA.2 #2)
 - [ ] SA.6 Name checks -> declarations: `fn Cell<T: Copy>.get`, `@builtin` marker for `std::memory` intrinsics +
       `Uninit` rule, handler-typed `print` rewrite (SA.2 #6, #8-#10)
 - [ ] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)
-- [ ] SA.8 (user call) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
-- [ ] SA.9 (user call) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
+- [ ] SA.8 (user approved 2026-11-24) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
+- [ ] SA.9 (user approved 2026-11-24) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
       `&Fn` under `&I`, one "unsafe conformance" rule (SA.3 merges)
 - [ ] SA.10 (user call) `params` vs R5d collection literals `f(&[a, b])`: keep one (decide at R5d step 0)
-- [ ] SA.11 (user call) Cut legacy `.crn` (E0115) + `impl` block (E0701) paths, drop retired E0843 row; one closure
+- [ ] SA.11 (user approved 2026-11-24) Cut legacy `.crn` (E0115) + `impl` block (E0701) paths, drop retired E0843 row; one closure
       code split out of E0102
-- [ ] SA.12 (user call) General "store into `&mut` param takes the value's loans" rule for `memory::replace` /
+- [ ] SA.12 (user approved 2026-11-24) General "store into `&mut` param takes the value's loans" rule for `memory::replace` /
       `swap` / `Cell.replace` (SA.2 #4; borrow design first)
 - [ ] SA.2b Lint (crux check warning or std test): qualified `fn T.I.m` where `T` has one conformance declaring `m`
       -> "use `fn T.m`" (std-standards rule 9(g)); std clean

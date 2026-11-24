@@ -32,7 +32,7 @@ Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged vi
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`
 until you decide.
-User review SA (simplicity-audit.md, done SA.1-SA.3): user calls SA.8 cut errdefer, SA.9 Fn-ptr conformance, SA.10 params vs literals, SA.11 legacy codes, SA.12 store rule.
+SA decided (user 2026-11-24): do all audit recommendations -> SA.5-SA.9, SA.11, SA.12 approved (errdefer cut, legacy .crn / impl / E0843 cut, Fn-ptr conforms to Fn); SA.10 at R5d step 0.
 User review (D text lives in each doc's Calls; ids only here): fast-builds D14-D18; p1b-plan D19-D21, D25-D32;
 p1c-plan D33-D73 (D72 one-body/public 100k missed = frontend, budgets kept; D73 Win serial cold +6-9%, unmeasured);
 D87 (refusal <= 10 s Debug CPU); D98-D99 (T1 twins/load); D127 (E0404/E0405); D140 (borrow model over-strict = E02xx);
