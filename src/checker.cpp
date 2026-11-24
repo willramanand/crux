@@ -13621,10 +13621,10 @@ class Phases {
         }
         // R5c.1 (D-R5c.10): `fn Slice.m` takes the view's element param `T`; `Self` in
         // `fn u32.m` is u32. Only shipped std may define them (E0415 in the signature pass).
-        const SealedOwner sealed =
-            local_owner || !f.destructor_target.empty() || f.conformance_statement
-                ? SealedOwner::None
-                : sealed_owner(owner);
+        const SealedOwner sealed = local_owner || !f.destructor_target.empty() ||
+                                           f.conformance_statement || f.conformance_qualifier
+                                       ? SealedOwner::None
+                                       : sealed_owner(owner);
         if (sealed == SealedOwner::View) {
             owner_params = &sealed_view_params();
         }
@@ -14591,8 +14591,9 @@ class Phases {
                             }
                         }
                         const SealedOwner sealed =
-                            f.conformance_statement || found != program.structures->end() ||
-                                    enumeration || method.find('.') != std::string::npos
+                            f.conformance_statement || f.conformance_qualifier ||
+                                    found != program.structures->end() || enumeration ||
+                                    method.find('.') != std::string::npos
                                 ? SealedOwner::None
                                 : sealed_owner(owner);
                         if (sealed != SealedOwner::None) {

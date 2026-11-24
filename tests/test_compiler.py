@@ -18096,6 +18096,13 @@ fn main():i32{
             data = self.reject("module m; " + text, "E0415")
             self.assertIn("methods on the built-in type " + owner + " are sealed (only std defines them)",
                           data["diagnostics"][0]["message"])
+        # An interface-qualified member on a built-in is no sealed method: it goes through the
+        # conformance checks (no impl statement -> E0413, never E0415).
+        data = self.reject("module m; interface Mul<R> { fn mul(self: Self, r: R): i32; }\n"
+                           "fn u32.Mul<f32>.mul(self: u32, r: f32): i32 { return 5; }\n",
+                           "E0413")
+        codes = [d["code"] for d in data["diagnostics"]]
+        self.assertNotIn("E0415", codes, data)
         # Slice a review nits: the sealed path keeps the receiver + loan checks.
         head = "module main; import std::slice; fn main() { var xs: u32[2] = [1, 2]; "
         self.reject(head + "let s: Slice<u32> = &xs; s.reverse(); }", "E0102")
