@@ -6854,7 +6854,12 @@ fn main():i32{
             "shared to &mut": ("fn main() { var t = 0; var b = fn() { t += 1; };\n"
                                "let r: &mut FnMut() = &b; }", "E0102", "exclusive access"),
             "not a closure": ("fn main() { let k = 1; let r: &Fn(): i32 = &k; }", "E0102",
-                              "only a reference to a capturing closure"),
+                              "only a closure or a `fn(..)` pointer conforms"),
+            # SA.9: a native fn pointer conforms to Fn; an `extern C fn` pointer does not.
+            "C fn pointer": ("extern C fn abs(v: c_int): c_int;\nfn main() {\n"
+                             "let p: extern C fn(c_int): c_int = abs;\n"
+                             "let r: &Fn(c_int): c_int = &p; }", "E0102",
+                             "does not conform to `Fn`"),
             "method on &Fn": ("fn g(f: &Fn()) { f.call(); }\nfn main() {}", "E0102",
                               "has no method 'call'"),
             "owned Fn": ("fn g(f: Fn()) { }\nfn main() {}", "E0901", "only usable behind"),

@@ -38,6 +38,11 @@ the unsafe act. Each conformance writes `impl unsafe I` (list or statement form)
 saying why it keeps the contract; a plain `impl I` is `E0422`, and `impl unsafe` on a safe interface
 is `E0102`. Calling the methods, and bounds such as `T: I`, stay safe.
 
+This is the one "unsafe conformance" rule: `impl unsafe I` is how a type promises a contract the
+compiler cannot check. The thread markers use it too: `impl unsafe Share` / `impl unsafe Transfer`
+([chapter 15](15-interior-mutability.md)) are conformances to compiler-known unsafe interfaces, with
+the same `///` invariant line.
+
 ```crux run expect-exit=3
 module raw::unsafe_interface;
 

@@ -141,6 +141,10 @@ borrow design), `Arena.create` sealed list (revisit at R4-5).
   `String` (new `String.description` = `view()`) and `io::Error` conform; `std::string` now imports `std::fmt`.
   Holes match by conformance only: a bare `description` method is E0102 / E0107. Holes do not peel `&T` (as
   before). A `Describe` hole with a format spec is E0125 (was E0102 for user types).
+- SA.9 (no new D): restatement only, behavior unchanged. `checker.cpp` `fn_conformance` is the one source of a
+  concrete type's call-interface conformance (closure by body, native fn pointer = `Fn`); `meets_fn_bound` and
+  `fn_argument_signature` read it. The `&p` -> `&Fn` lowering keeps its pointer thunk (Backend::fn_pointer_thunk)
+  as that conformance's vtable. Spec §11 / manual ch. 14 + 18 teach `&Fn` as `&I`, one unsafe-conformance rule.
 
 ## Implementation notes
 

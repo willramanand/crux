@@ -1564,8 +1564,8 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
 - [x] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)
   (done sa-7, D-C304: `std::fmt::Describe`, String + io::Error conform; simplicity-audit.md Calls)
 - [ ] SA.8 (user approved 2026-11-24) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
-- [ ] SA.9 (user approved 2026-11-24) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
-      `&Fn` under `&I`, one "unsafe conformance" rule (SA.3 merges)
+- [x] SA.9 (user approved 2026-11-24) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
+      `&Fn` under `&I`, one "unsafe conformance" rule (SA.3 merges) (done sa-7: `fn_conformance`, spec §11, ch. 14 + 18)
 - [ ] SA.10 (user call) `params` vs R5d collection literals `f(&[a, b])`: keep one (decide at R5d step 0)
 - [ ] SA.11 (user approved 2026-11-24) Cut legacy `.crn` (E0115) + `impl` block (E0701) paths, drop retired E0843 row; one closure
       code split out of E0102

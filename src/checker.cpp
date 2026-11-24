@@ -5758,12 +5758,16 @@ class Checker {
             erased_cast({});
             return;
         }
-        // d3 slice 6 (D754): `&p` of a native `fn(A): R` pointer -> `&Fn(A): R`: the data
+        // SA.9: a native `fn(A): R` pointer conforms to `Fn(A): R` (fn_conformance), so `&p` is
+        // an `&Fn(A): R` like any `&I` of a conforming type. Its vtable (D754): the data
         // pointer is the pointer's slot; lowering emits a thunk (Backend::fn_pointer_thunk)
         // that loads it and calls through it.
         if (concrete.fn_pointer() && target.form != Type::Owner) {
             if (concrete.c_fn_pointer()) {
-                s.fail("E0102", mismatch + ": an `extern C fn(..)` pointer has no Crux thunk",
+                s.fail("E0102",
+                       mismatch +
+                           ": an `extern C fn(..)` pointer does not conform to `Fn`; call it in "
+                           "`unsafe`",
                        e->span);
             }
             exclusive();
@@ -5774,9 +5778,8 @@ class Checker {
         if (concrete.form != Type::Named || found == program.structures->end() ||
             !found->second->closure) {
             s.fail("E0102",
-                   mismatch + ": only a reference to a capturing closure becomes " +
-                       display(target) + " (a named fn or non-capturing literal is a `fn(..)` " +
-                       "pointer)",
+                   mismatch + ": only a closure or a `fn(..)` pointer conforms to " +
+                       display(target),
                    e->span);
         }
         exclusive();
@@ -6091,8 +6094,10 @@ class Checker {
         const auto kind_meets = [&](bool mutable_closure, bool once_closure) {
             return p.fn_bound_once || (!once_closure && (p.fn_bound_mutable || !mutable_closure));
         };
-        if (argument.fn_pointer()) {
-            return !argument.c_fn_pointer() && same(*argument.params, *argument.element);
+        // SA.9: a closure type or a native `fn(A): R` pointer conforms (fn_conformance).
+        if (const auto conforms = fn_conformance(argument)) {
+            return kind_meets(conforms->mutable_body, conforms->once_body) &&
+                   same(*conforms->signature.params, *conforms->signature.element);
         }
         // d3 slice 5 (D750): a `&Fn(sig)` meets Fn and FnMut, a `&mut FnMut(sig)` FnMut only;
         // instances call through the vtable (Instantiator::closure_call).
@@ -6107,26 +6112,23 @@ class Checker {
             return own && kind_meets(own->fn_bound_mutable, own->fn_bound_once) &&
                    same(*own->fn_signature->params, *own->fn_signature->element);
         }
-        const auto found = program.structures->find(argument.name.str());
-        if (argument.form != Type::Named || found == program.structures->end() ||
-            !found->second->closure) {
-            return false;
-        }
-        const Function& closure = *found->second->closure;
-        std::vector<Type> params;
-        for (size_t i = 1; i < closure.parameters.size(); ++i) {
-            params.push_back(closure.parameters[i].type);
-        }
-        return kind_meets(found->second->closure_mutable, found->second->closure_once) &&
-               same(params, closure.result);
+        return false;
     }
-    // The native `fn(..)` signature a closure type or fn pointer argument carries (D861).
-    std::optional<Type> fn_argument_signature(const Type& argument) const {
+    // SA.9 (spec 11): the call-interface conformance of a concrete type. A closure type conforms
+    // to `Fn` / `FnMut` / `FnOnce` by its body (D752); a native `fn(A): R` pointer conforms to
+    // `Fn(A): R` (so to FnMut and FnOnce too): no conversion rule, the pointer is one more
+    // conforming type. An `extern C fn(..)` pointer does not conform.
+    struct FnConformance {
+        Type signature; // as a native `fn(A): R` pointer type
+        bool mutable_body = false;
+        bool once_body = false;
+    };
+    std::optional<FnConformance> fn_conformance(const Type& argument) const {
         if (argument.fn_pointer()) {
             if (argument.c_fn_pointer()) {
                 return std::nullopt;
             }
-            return argument;
+            return FnConformance{argument};
         }
         const auto found = program.structures->find(argument.name.str());
         if (argument.form != Type::Named || found == program.structures->end() ||
@@ -6138,7 +6140,15 @@ class Checker {
         for (size_t i = 1; i < closure.parameters.size(); ++i) {
             params.push_back(closure.parameters[i].type);
         }
-        return Type::function_pointer(std::move(params), closure.result, false);
+        return FnConformance{Type::function_pointer(std::move(params), closure.result, false),
+                             found->second->closure_mutable, found->second->closure_once};
+    }
+    // The native `fn(..)` signature a conforming closure type or fn pointer carries (D861).
+    std::optional<Type> fn_argument_signature(const Type& argument) const {
+        if (auto conforms = fn_conformance(argument)) {
+            return std::move(conforms->signature);
+        }
+        return std::nullopt;
     }
     // The enclosing generic fn's Fn-bounded parameter `t` names, else nullptr.
     const GenericParam* fn_bounded(const Type& t) const {

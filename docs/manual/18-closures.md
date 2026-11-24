@@ -262,9 +262,12 @@ fn main(): i32 {
 
 ## Closure references
 
-`&Fn(A): R` and `&mut FnMut(A): R` erase the closure type: one function takes any closure of that
-signature through a fat reference {env, vtable} and calls it through the vtable (dynamic dispatch,
-like `&I` in [chapter 4](04-structs-methods.md#interface-references)). Write `&c` (or `&mut c` for an `FnMut`) to make one;
+`Fn`, `FnMut` and `FnOnce` are interfaces, so `&Fn(A): R` and `&mut FnMut(A): R` are no new
+concept: they are `&I` from [chapter 4](04-structs-methods.md#interface-references) for a call
+interface. A closure conforms by its body, a `fn(A): R` pointer conforms to `Fn(A): R`. The
+reference erases the type: one function takes anything conforming to that signature through a fat
+reference {env, vtable} and calls it through the vtable (dynamic dispatch). Write `&c` (or `&mut c`
+for an `FnMut`) to make one;
 the closure stays borrowed while the reference lives (`E0202`). A closure reads its shared-borrow
 captures as they are: a method's `self: &S`, a slice, a `&T` or a `&Fn` parameter.
 
@@ -317,8 +320,8 @@ fn main(): i32 {
 }
 ```
 
-An `FnMut` closure does not become `&Fn` (`E0102`), nor does a value that is not a capturing
-closure (a `fn(A): R` pointer stays one).
+An `FnMut` closure does not become `&Fn` (`E0102`), nor does a value that conforms to no call
+interface (an integer, a struct).
 
 ```crux expect-error=E0102
 module closures::fnmut_ref;
@@ -487,8 +490,9 @@ fn main() {
 }
 ```
 
-A plain `fn(A): R` pointer becomes a `&Fn(A): R` the same way: `&p` borrows the pointer and a
-small thunk calls through it (an `extern C fn` pointer cannot, `E0102`). Inside a generic fn a
+A plain `fn(A): R` pointer conforms to `Fn(A): R` (so to `FnMut` and `FnOnce` too): it meets
+every closure bound, and `&p` is an `&Fn(A): R` like `&c` (the vtable's call loads the pointer
+and calls through it). An `extern C fn` pointer conforms to nothing (`E0102`). Inside a generic fn a
 bounded `f: &F` (or `&mut F` for `FnMut`) passes on as `&Fn` (or `&mut FnMut`); each instance
 builds the vtable for its F. An `F: FnMut` parameter cannot become a shared `&Fn` (`E0102`).
 
