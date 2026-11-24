@@ -798,7 +798,7 @@ class Parser {
         drop_embeds(origin);
         builtins.clear(); // H3.1a: a failed declaration's stack is not "unattached" (E0801)
         const auto& code = s.diagnostics.back().code;
-        if (code != "E0003" && code != "E0004" && code != "E0106" && code != "E0701") {
+        if (code != "E0003" && code != "E0004" && code != "E0106") {
             throw Stop{};
         }
         if (const size_t limit = error_limit(); limit != 0 && s.diagnostics.size() >= limit) {
@@ -3212,43 +3212,6 @@ class Parser {
                     m.interfaces.back().span.end = need("}").span.end;
                     continue;
                 }
-                // AX (D-C250): Rust's `unsafe impl I for T` gets the same E0701 plus a note.
-                const bool unsafe_block =
-                    at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "impl";
-                if (at("impl") || unsafe_block) {
-                    // IS1 A5: the legacy `impl I for T { .. }` block is gone (D706). Skip its
-                    // head and balanced body (iterative, any depth) so recovery resumes at the
-                    // next item, then report once.
-                    Span head = take().span;
-                    while (peek().kind != Token::End && !at("{") && !at(";") && !at("}")) {
-                        head.end = take().span.end;
-                    }
-                    if (eat("{")) {
-                        size_t nesting = 1;
-                        while (nesting > 0 && peek().kind != Token::End) {
-                            if (at("{")) {
-                                ++nesting;
-                            } else if (at("}")) {
-                                --nesting;
-                            }
-                            take();
-                        }
-                    } else if (!eat(";")) {
-                        eat("}"); // is1-a5 nit: `impl I for S }` -> one E0701, no stray `}`
-                    }
-                    if (unsafe_block) {
-                        fail_note("E0701",
-                                  "legacy implementation-block syntax; declare `struct T impl I` "
-                                  "and define `fn T.m` at module scope",
-                                  head,
-                                  "an unsafe conformance is `struct T impl unsafe I { .. }` (or "
-                                  "the statement `T impl unsafe I;`)");
-                    }
-                    s.fail("E0701",
-                           "legacy implementation-block syntax; declare `struct T impl I` and "
-                           "define `fn T.m` at module scope",
-                           head);
-                }
                 bool c_storage = false; // R6a.7 slice 4: `extern C let / var`
                 if ((at("extern") || at("export")) && pos + 1 < ts.size() &&
                     ts[pos + 1].kind == Token::Word) {
@@ -3410,6 +3373,15 @@ class Parser {
                     f.unsafe_function = true;
                 }
                 if (!at("fn")) {
+                    // SA.11 (D-C305): Rust's `impl I for T` / `unsafe impl` is no item: the plain
+                    // E0003 plus the AX note naming the Crux conformance form.
+                    if (at("impl") ||
+                        (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "impl")) {
+                        fail_note("E0003", "expected function or constant declaration", peek().span,
+                                  "a conformance is declared on the type: `struct T impl I { .. }` "
+                                  "(or the statement `T impl I;`, `impl unsafe I` for an unsafe "
+                                  "interface) with each method at module scope as `fn T.m`");
+                    }
                     static const std::set<std::string> later = {
                         "enum",  "drop",    "c",      "extern",   "export", "unsafe",
                         "async", "reflect", "inline", "noinline", "var",    "let"};

@@ -6325,7 +6325,8 @@ class LspTests(unittest.TestCase):
 
     def test_requirement_definition_legacy_impl_rejected(self):
         # IS1 A5 (was _lists_every_impl, twin: _is1_forms below): a legacy `impl I for T` block
-        # is one E0701 per block; a requirement still takes no default body (E0003 on `{`).
+        # is one E0003 per block (SA.11: parse error + note); a requirement still takes no default
+        # body (E0003 on `{`).
         text=('module main;\n\n'
               'interface Label { fn label(self: &Self): i32; }\n'
               'struct A { n: i32; }\nstruct B { n: i32; }\n'
@@ -6335,7 +6336,7 @@ class LspTests(unittest.TestCase):
         main=self.write('main.cx',text)
         client=self.client()
         client.open(main,text)
-        self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))],['E0701','E0701'])
+        self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))],['E0003','E0003'])
         bad=text.replace('i32; }','i32 { return 1; } }',1)
         client.open(main,bad)
         self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))][:1],['E0003'])

@@ -1597,8 +1597,8 @@ fn interface_declaration(src: StringView, p: &mut Layout) {
 
 // One declaration after its annotations and `pub` (C++ `Parser::module` loop body). Every
 // declaration keeps its annotation ends (D-C85: interfaces + conformance statements too).
-// IS1 C4: a legacy `impl I for T { .. }` block (C++ E0701) is no declaration: `impl` is
-// reserved, so it falls to the `fn` path and fails like C++ refuses it.
+// IS1 C4 / SA.11: `impl I for T { .. }` is no declaration (no special C++ code since SA.11):
+// `impl` is reserved, so it falls to the `fn` path and fails like C++ refuses it.
 fn declaration(src: StringView, p: &mut Layout) {
     var inlined = false;
     if (at(src, p, "inline") || at(src, p, "noinline")) {

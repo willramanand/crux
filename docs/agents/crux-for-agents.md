@@ -120,7 +120,7 @@ fn main(): i32 {
 }
 ```
 
-```crux expect-error=E0701
+```crux expect-error=E0003
 module agents::impl_block;
 
 interface Shape {
@@ -138,7 +138,7 @@ fn main() {}
 ```
 
 An `unsafe interface` (like `std::memory::Allocator`) is implemented with `impl unsafe`; a plain `impl` is
-`E0422`, and Rust's `unsafe impl I for T` is `E0701` with a note.
+`E0422`, and Rust's `impl I for T` / `unsafe impl I for T` block is a parse error (`E0003`) with a note.
 
 ```crux run expect-exit=3
 module agents::unsafe_interface;

@@ -648,27 +648,6 @@ def run_refusals(crux, work, checker):
                             ("import name",), "E0101")
             touch()
             expect_recheck(session, checker, main, f"refusals after alias clash {declaration!r}")
-        # A probe the loader made answers differently now: the entry's counterpart main.crn on disk.
-        counterpart = root / "main.crn"
-        counterpart.write_text("module main;\n", encoding="utf-8")
-        touch()
-        expect_fallback(session, checker, main, "refusals counterpart main.crn created", ("inputs",), "E0115")
-        counterpart.unlink()
-        touch()
-        # The failed analysis left no base: the one before it (no main.crn) serves again.
-        checker.check(session, main, "refusals counterpart main.crn removed", root_only=False)
-        touch()
-        expect_recheck(session, checker, main, "refusals after counterpart")
-        # The missing lib.crn the loader probed is opened (open documents count as files).
-        legacy = root / "lib.crn"
-        session.open(legacy, "module lib;\n")
-        touch()
-        expect_fallback(session, checker, main, "refusals lib.crn opened", ("inputs",), "E0115")
-        session.close(legacy)
-        touch()
-        checker.check(session, main, "refusals lib.crn closed", root_only=False)
-        touch()
-        expect_recheck(session, checker, main, "refusals after lib.crn")
         # Another target profile: every document restales; the next edit must not reuse the base.
         session._both("workspace/didChangeConfiguration", {"settings": {"crux": {"target": "linux-x64"}}})
         session.dump(main)

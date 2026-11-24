@@ -4756,9 +4756,16 @@ fn main():i32{
         # names the Crux form (docs/agents/crux-for-agents.md).
         cases = [
             ("unsafe impl", "module m; interface I { fn m(self: &Self): i32; } struct T {}"
-             " unsafe impl I for T { } fn main() {}", "E0701",
-             "an unsafe conformance is `struct T impl unsafe I { .. }` (or the statement "
-             "`T impl unsafe I;`)"),
+             " unsafe impl I for T { } fn main() {}", "E0003",
+             "a conformance is declared on the type: `struct T impl I { .. }` (or the statement "
+             "`T impl I;`, `impl unsafe I` for an unsafe interface) with each method at module "
+             "scope as `fn T.m`"),
+            # SA.11 (D-C305): Rust's `impl I for T` block is plain E0003 + the same note.
+            ("impl block", "module m; interface I { fn m(self: &Self): i32; } struct T {}"
+             " impl I for T { } fn main() {}", "E0003",
+             "a conformance is declared on the type: `struct T impl I { .. }` (or the statement "
+             "`T impl I;`, `impl unsafe I` for an unsafe interface) with each method at module "
+             "scope as `fn T.m`"),
             ("postfix ?", "module m; enum E { bad } fn f(): i32 fails E { return ok(1); }"
              " fn g(): i32 fails E { let x = f()?; return ok(x); } fn main() {}", "E0003",
              "Crux propagates an error with a prefix `try`: `let v = try f();` (no postfix `?`)"),
@@ -6451,16 +6458,16 @@ fn main():i32{
         # R4d d3 slice 1: a capturing closure where a fn pointer is expected is E0102.
         cases = {
             "capture param": ("fn f(k: i32): fn(i32): i32 { return fn(x: i32): i32 => x + k; }\n"
-                              "fn main() {}", "E0102", "capturing closure cannot become"),
+                              "fn main() {}", "E0423", "capturing closure cannot become"),
             # Review fix: a same-named module item must not stand in for the capture.
             "shadowed const": ("const k: i32 = 100;\n"
                                "fn apply(f: fn(i32): i32, v: i32): i32 { return f(v); }\n"
                                "fn main(): i32 { let k = 1; return apply(fn(x: i32): i32 => x + k, 0); }",
-                               "E0102", "it borrows 'k'"),
+                               "E0423", "it borrows 'k'"),
             "shadowed fn": ("fn helper(): i32 { return 100; }\n"
                             "fn apply(f: fn(): i32): i32 { return f(); }\n"
                             "fn main(): i32 { let helper = fn(): i32 => 1; "
-                            "return apply(fn(): i32 => helper()); }", "E0102", "it borrows 'helper'"),
+                            "return apply(fn(): i32 => helper()); }", "E0423", "it borrows 'helper'"),
             "capture list":("fn main() { let k = 1; let f = fn [k]() {}; }", "E0003", "only 'move name'"),
             "generic": ("fn main() { let f = fn<T>(x: T) {}; }", "E0003", "type parameters"),
             "immediate call": ("fn main() { let r = fn(): i32 { return 1; }(); }", "E0003",
@@ -6560,7 +6567,7 @@ fn main():i32{
             "FnMut through let": ("fn main() { var t = 0; let b = fn() { t += 1; }; b(); }",
                                   "E0104", "mutable place"),
             "to fn pointer": ("fn main() { let k = 1; let f: fn(): i32 = fn(): i32 => k; }",
-                              "E0102", "capturing closure cannot become"),
+                              "E0423", "capturing closure cannot become"),
             # d3 slice 4 (D749): a written-through `&mut` capture makes an FnMut (was E0901).
             "mut borrow capture": ("fn h(r: &mut i32) { let f = fn() { *r = 1; }; f(); }\n"
                                    "fn main() {}", "E0104", "mutable place"),
@@ -6663,12 +6670,12 @@ fn main():i32{
             "FnOnce called twice": ("fn ap<F: FnOnce(): i32>(f: F): i32 { let a = f();\n"
                                     "return a + f(); }\nfn main() {}", "E0201", "moved"),
             "FnOnce through &F": ("fn ap<F: FnOnce(): i32>(f: &F): i32 { return f(); }\n"
-                                  "fn main() {}", "E0102", "is FnOnce"),
+                                  "fn main() {}", "E0423", "is FnOnce"),
             "FnOnce param to Fn bound": ("fn ap<G: Fn(): i32>(g: G): i32 { return g(); }\n"
                                          "fn t<F: FnOnce(): i32>(f: F): i32 {\n"
                                          "return ap(move f); }\nfn main() {}", "E0414",
                                          "does not implement Fn(): i32"),
-            "FnMut through &F": ("fn ap<F: FnMut()>(f: &F) { f(); }\nfn main() {}", "E0102",
+            "FnMut through &F": ("fn ap<F: FnMut()>(f: &F) { f(); }\nfn main() {}", "E0423",
                                  "call it through `&mut F`"),
         }
         for name, (body, code, text) in cases.items():
@@ -6846,29 +6853,29 @@ fn main():i32{
                                          "let c = fn(): i32 => *r; x = 2; return c(); }",
                                          "E0202", "access may conflict"),
             "FnMut to Fn": ("fn main() { var t = 0; var b = fn() { t += 1; };\n"
-                            "let r: &Fn() = &b; }", "E0102", "mutates its captures"),
-            "call FnMut through &": ("fn g(f: &FnMut()) { f(); }\nfn main() {}", "E0102",
+                            "let r: &Fn() = &b; }", "E0423", "mutates its captures"),
+            "call FnMut through &": ("fn g(f: &FnMut()) { f(); }\nfn main() {}", "E0423",
                                      "call it through `&mut FnMut()`"),
             "signature differs": ("fn main() { let k = 1; let c = fn(): i32 => k;\n"
-                                  "let r: &Fn(i32): i32 = &c; }", "E0102", "signature differs"),
+                                  "let r: &Fn(i32): i32 = &c; }", "E0423", "signature differs"),
             "shared to &mut": ("fn main() { var t = 0; var b = fn() { t += 1; };\n"
-                               "let r: &mut FnMut() = &b; }", "E0102", "exclusive access"),
-            "not a closure": ("fn main() { let k = 1; let r: &Fn(): i32 = &k; }", "E0102",
+                               "let r: &mut FnMut() = &b; }", "E0423", "exclusive access"),
+            "not a closure": ("fn main() { let k = 1; let r: &Fn(): i32 = &k; }", "E0423",
                               "only a closure or a `fn(..)` pointer conforms"),
             # SA.9: a native fn pointer conforms to Fn; an `extern C fn` pointer does not.
             "C fn pointer": ("extern C fn abs(v: c_int): c_int;\nfn main() {\n"
                              "let p: extern C fn(c_int): c_int = abs;\n"
-                             "let r: &Fn(c_int): c_int = &p; }", "E0102",
+                             "let r: &Fn(c_int): c_int = &p; }", "E0423",
                              "does not conform to `Fn`"),
             "method on &Fn": ("fn g(f: &Fn()) { f.call(); }\nfn main() {}", "E0102",
                               "has no method 'call'"),
             "owned Fn": ("fn g(f: Fn()) { }\nfn main() {}", "E0901", "only usable behind"),
             "&FnOnce": ("fn g(f: &FnOnce()) { }\nfn main() {}", "E0901", "FnOnce"),
             "FnMut &F as &Fn": ("fn ap<F: FnMut()>(f: &mut F) { let r: &Fn() = f; }\n"
-                                "fn main() {}", "E0102", "may need exclusive"),
+                                "fn main() {}", "E0423", "may need exclusive"),
             "fn pointer signature": ("fn one(): i32 { return 1; }\nfn main() {\n"
                                      "let p: fn(): i32 = one; let r: &Fn(i32): i32 = &p; }",
-                                     "E0102", "signature differs"),
+                                     "E0423", "signature differs"),
             "fn pointer reassigned": ("fn one(): i32 { return 1; }\nfn two(): i32 { return 2; }\n"
                                       "fn main(): i32 { var p: fn(): i32 = one;\n"
                                       "let r: &Fn(): i32 = &p; p = two; return r(); }",
@@ -7059,7 +7066,7 @@ fn main():i32{
             "move out of borrowed capture": (
                 "fn main() { let c = Res { id: 1 }; let o = fn(): i32 => consume(move c); o(); }",
                 "E0205", "fn [move c]"),
-            "FnOnce as &Fn": ("fn main() { " + once + " let r: &Fn(): i32 = &o; }", "E0102",
+            "FnOnce as &Fn": ("fn main() { " + once + " let r: &Fn(): i32 = &o; }", "E0423",
                               "FnOnce"),
             "FnOnce to Fn bound": (
                 "fn ap<F: Fn(): i32>(f: F): i32 { return f(); }\n"
@@ -7248,7 +7255,7 @@ fn main():i32{
                 "mutable place"),
             "FnMut as own Fn": (
                 "fn main() { " + res + " let f: own Fn(): i32 =\n"
-                "new fn [move r](): i32 { r.id += 1; return r.id; }; }", "E0102",
+                "new fn [move r](): i32 { r.id += 1; return r.id; }; }", "E0423",
                 "own FnMut"),
             "own FnOnce called twice": (
                 "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
@@ -7257,15 +7264,15 @@ fn main():i32{
                 "fn main() { " + res + " let o = new fn [move r](): i32 => r.id;\n"
                 "let f: own Fn(): i32 = o; let g: own Fn(): i32 = o; }", "E0201", "moved"),
             "non-capturing": ("fn main() { let f: own Fn(): i32 = new fn(): i32 => 1; }",
-                              "E0102", "needs no box"),
+                              "E0423", "needs no box"),
             "signature": (
                 "fn main() { " + res + " let f: own Fn(i32): i32 =\n"
-                "new fn [move r](): i32 => r.id; }", "E0102", "signature differs"),
+                "new fn [move r](): i32 => r.id; }", "E0423", "signature differs"),
             "&FnOnce": ("fn ap(f: &FnOnce(): i32) { }", "E0901", "own FnOnce"),
             # d4 slice 4 (D756): a consuming env meets only `own FnOnce`, called once.
             "consuming env as own Fn": (
                 "fn main() { " + res + " let f: own Fn(): i32 =\n"
-                "new fn [move r](): i32 => consume(move r); }", "E0102", "moves a capture out"),
+                "new fn [move r](): i32 => consume(move r); }", "E0423", "moves a capture out"),
             "consuming own FnOnce called twice": (
                 "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
                 "new fn [move r](): i32 => consume(move r); o(); o(); }", "E0201", "moved"),
@@ -8937,10 +8944,10 @@ fn main():i32{
                         "E0417", "must be 'pub'"),
             "twice": ("pub struct Sq impl Shape, Shape { side: i32; }\n" + ok,
                       "E0418", "already declared"),
-            # IS1 A5: the legacy `impl` block is E0701.
+            # SA.11: an `impl` block is no item (E0003, no legacy code).
             "twice with impl": ("pub struct Sq impl Shape { side: i32; }\n" + ok +
                                 "impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\n",
-                                "E0701", "legacy implementation-block syntax"),
+                                "E0003", "expected function or constant declaration"),
             "unsafe marker": ("pub struct Sq impl unsafe Shape { side: i32; }\n" + ok,
                               "E0102", "Share / Transfer"),
         }
@@ -9002,13 +9009,13 @@ fn main():i32{
             "fn Holder.get(self: &Self): i32 { return 7; }\n"
             "fn pull<T: Get>(x: &T): T.Item { return x.get(); }\n"
             "fn main(): i32 { let h = Holder<u8> { item: 1 }; return pull(&h); }\n", exit_code=7)
-        # Nit: a legacy impl block (own `type Unit`) is E0701 since IS1 A5.
+        # Nit: an `impl` block (own `type Unit`) is no item: E0003 since SA.11.
         self.reject(
             "module tests::is1;\ninterface A { type Unit; fn a(self: &Self): Self.Unit; }\n"
             "interface B { type Unit; fn b(self: &Self): i32; }\n"
             "struct S impl B { v: i32; }\ntype S.Unit = u8;\nfn S.b(self: &S): i32 { return 1; }\n"
             "impl A for S { type Unit = i32; fn a(self: &S): Self.Unit { return 300; } }\n"
-            "fn main(): i32 { let s = S { v: 0 }; return s.b(); }\n", "E0701")
+            "fn main(): i32 { let s = S { v: 0 }; return s.b(); }\n", "E0003")
         # Nit: one diagnostic per mistake (no cascade from a failed conformance / type def).
         head = "module tests::is1;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\n"
         for name, body, code in (
@@ -9645,7 +9652,7 @@ fn main():i32{
         own = dict(files, **{"squares.cx": files["squares.cx"] + "interface Local { fn l(self: &Self); }\n"
                                                                  "Sq impl Local;\nfn Sq.l(self: &Sq) {}\n"})
         twice = dict(files, **{"shapes.cx": files["shapes.cx"] + "u32 impl Shape;\n"})
-        # IS1 A5: a legacy `impl` block beside the statement is E0701.
+        # SA.11: an `impl` block beside the statement is E0003.
         with_impl = dict(files, **{"shapes.cx": files["shapes.cx"] +
                                    "interface Two { fn two(self: &Self): i32; }\nu32 impl Two;\npub fn u32.two(self: &u32): i32 { return 2; }\n"
                                    "impl Two for u32 { fn two(self: &u32): i32 { return 2; } }\n"})
@@ -9658,7 +9665,7 @@ fn main():i32{
             "third module": (third, "E0415", "one of its parts"),
             "own module": (own, "E0415", "list it on the declaration"),
             "twice": (twice, "E0418", "already"),
-            "statement + impl": (with_impl, "E0701", "legacy implementation-block syntax"),
+            "statement + impl": (with_impl, "E0003", "expected function or constant declaration"),
             "missing": (missing, "E0412", "u32 impl Shape is missing method 'area'"),  # D715 wording
             "private": (private, "E0417", "must be 'pub'"),
             "unimported": (unimported, "E0102", "import shapes"),
@@ -10250,8 +10257,8 @@ fn main():i32{
         # IS1 A4: an extra inherent method is no error, and an inherent `fn Sq.area` IS the
         # implementation (the old `extra` E0413 / `clash` E0416 cases now accept).
         self.accept(head + sq + ok + " fn Sq.other(self: &Sq) {}\nfn main() {}\n")
-        # IS1 A5: the legacy `impl` block is E0701.
-        self.reject(head + "struct Sq { side: i32; }\nimpl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\nfn main() {}\n", "E0701")
+        # SA.11: an `impl` block is E0003.
+        self.reject(head + "struct Sq { side: i32; }\nimpl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\nfn main() {}\n", "E0003")
         # c2 slice 3: requirement types resolve without any conformance.
         for body, code, message in [("interface Bad { fn f(self: &Self, x: Nope); }", "E0100", "unknown type 'Nope'"),
                                     ("interface Bad { fn f(self: &Self): Self.Missing; }", "E0102", "no associated type 'Missing'")]:
@@ -15687,8 +15694,8 @@ fn main(): i32 {
         lookups included), context and products are unchanged skips the frontend (stage
         `input_manifest` only), reports every check passed, leaves metadata.json untouched and
         never loads LLVM. Content, not mtimes, decides: an edit with the mtime restored rebuilds, a
-        touch does not. A new `.crn` counterpart (E0115) or a new module file shadowing a symbol
-        import changes a recorded probe, so it rebuilds."""
+        touch does not. A new module file shadowing a symbol import changes a recorded probe,
+        so it rebuilds (SA.11: no `.crn` counterpart probe)."""
         import shutil
         source=self.module_fixture({"main.cx":"module app; import dep; import math::twice; fn main():i32{return dep::v()+twice(1);}",
                                     "dep.cx":"module dep; pub fn v():i32{return 10;}",
@@ -15752,15 +15759,11 @@ fn main(): i32 {
         self.assertFalse(edited["cache_hit"]); self.assertIn("load_modules",edited["milliseconds"])
         self.assertEqual(run(),22)
         self.assertTrue(built()["cache_hit"])
-        # A new legacy counterpart of an imported module: the recorded negative probe changes ->
-        # the frontend runs and reports E0115.
-        counterpart=folder/"dep.crn"
-        counterpart.write_text("module dep; pub fn v():i32{return 30;}",encoding="utf-8")
-        result=build()
-        self.assertEqual(result.returncode,1,result.stdout)
-        self.assertIn("E0115",result.stdout)
-        counterpart.unlink()
+        # SA.11: a `.crn` file beside a module is no input (legacy loader path cut): still a hit.
+        stray=folder/"dep.crn"
+        stray.write_text("module dep; pub fn v():i32{return 30;}",encoding="utf-8")
         self.assertTrue(built()["cache_hit"])
+        stray.unlink()
         # A new module file that shadows the symbol import `math::twice`: not a stale hit.
         shadow=folder/"math"/"twice.cx"
         shadow.parent.mkdir()
@@ -23150,8 +23153,8 @@ fn main(): i32 {
     def test_syntax_recovery_interface_impl(self):
         # c2 slice 4: a failed interface / impl member resyncs inside its block, so later members
         # keep Self in scope and the block's uses stay quiet (no cascade); others still report.
-        # IS1 A5: a legacy `impl` block is one E0701 (head to its balanced `}`, any depth or
-        # broken member inside) and parsing resumes at the next item.
+        # SA.11 (D-C305): an `impl` block is no item: the first error is E0003 (no legacy
+        # skip path), any depth or broken member inside, without crashing.
         def codes(text):
             data = self.envelope(self.invoke("check", self.fixture(text), "--format", "json"))
             self.assertEqual(data["status"], "error", data)
@@ -23173,16 +23176,14 @@ fn main(): i32 {
             "deep nesting": "impl I for S { fn a(self: &S): i32 { " + "{ " * 3000 + "}" * 3000 + " return 1; } }\n",
             "pub": "pub impl I for S { }\n",
             "generic": "impl<T> I for S { fn a(self: &S): i32 { return 1; } }\n",
-            # is1-a5 nit: a head cut by a stray `}` consumes it (one E0701, no E0003).
             "stray brace": "impl I for S }\n",
         }
         for label, block in legacy.items():
             with self.subTest(legacy=label):
-                # A type error after the block still reports (recovery progressed).
-                self.assertEqual(codes(head + methods + block + "fn main() { let k: bool = 1; }"),
-                                 ["E0701", "E0102"])
-        self.assertEqual(codes(head + methods + "fn main() {}\nimpl I for S { fn a(self: &S): i32 { return 1; }"),
-                         ["E0701"])
+                found = codes(head + methods + block + "fn main() { let k: bool = 1; }")
+                self.assertEqual(found[0], "E0003", found)
+        self.assertEqual(codes(head + methods + "fn main() {}\nimpl I for S { fn a(self: &S): i32 { return 1; }")[0],
+                         "E0003")
 
     def test_syntax_addendum_seeds(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)

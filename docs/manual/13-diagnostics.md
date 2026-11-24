@@ -369,35 +369,27 @@ fn main(): i32 {
 }
 ```
 
-**`E0701`, legacy implementation block.** The old `impl I for T { .. }` block is gone (D706). Declare the
-conformance on the type (`struct T impl I`, or a statement `T impl I;` for a foreign type) and define each
-method at module scope as `fn T.m`. The parser skips the whole block and resumes at the next item.
+**`E0423`, call-interface conformance.** A closure conforms to `Fn` / `FnMut` / `FnOnce` by its
+body and a `fn(A): R` pointer conforms to `Fn(A): R` ([chapter 18](18-closures.md)); a value used where
+one of them (or a `fn(A): R` pointer) is expected must conform with the same signature. Typical cases: an
+`FnMut` closure as `&Fn`, a capturing closure as a `fn(A): R` pointer, an `extern C fn` pointer as
+`&Fn`, an `FnOnce`-bounded `F` called through `&F`.
 
-```crux expect-error=E0701
-module diagnostics::legacy;
-
-interface Shape {
-    fn area(self: &Self): i32;
-}
-
-struct Square {
-    side: i32;
-}
-
-impl Shape for Square {
-    fn area(self: &Square): i32 {
-        return self.side;
-    }
-}
+```crux expect-error=E0423
+module diagnostics::call_conformance;
 
 fn main(): i32 {
+    var t = 0;
+    var bump = fn() { t += 1; };
+    let r: &Fn() = &bump;
     return 0;
 }
 ```
 
 The language spec's table (section 11) names these rules `E0701`-`E0708`; D568 moves them to the block above
-because `E07xx` belongs to the doc check. `E0701` alone stays here (D706, user); the doc check uses `E0700`,
-`E0702`, `E0704`, `E0705`, `E0707` and never promotes `W0701` (D723).
+because `E07xx` belongs to the doc check, which uses `E0700`, `E0702`, `E0704`, `E0705`, `E0707` and never
+promotes `W0701` (D723). `E0701` (the old `impl I for T { .. }` block) is retired (SA.11): that spelling is
+a syntax error with a note naming `struct T impl I`.
 
 ## Code index
 
@@ -417,7 +409,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0010` | C string literal (`c"..."` / `w"..."`) contains a NUL | [3](03-types.md) |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
-| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected; an `FnMut` / `FnOnce` / mismatched closure, an `extern C fn` pointer or an `F: FnMut` parameter as `&Fn(A): R`; an `FnOnce`-bounded `F` called through `&F`) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
+| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
 | `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`; also `a[i] = v` on a type without `ops::IndexMut`; calling an `FnMut` closure or `own FnMut(..)` bound with `let`, also a closure calling an `FnMut` capture) | [1](01-tour.md), [11](11-arrays-views.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0105` | `break` / `continue` outside a loop | |
@@ -429,7 +421,6 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0112` | imported file declares a different module identity | [10](10-modules.md) |
 | `E0113` | dependency alias conflicts with a local module | [10](10-modules.md) |
 | `E0114` | module resolves outside the declared module root | [10](10-modules.md) |
-| `E0115` | both legacy `.crn` and `.cx` sources exist for one module | [10](10-modules.md) |
 | `E0116` | local module under the reserved root `std` | [10](10-modules.md) |
 | `E0120` | unknown `@target` predicate | [12](12-targets.md) |
 | `E0121` | invalid `@target` value | [12](12-targets.md) |
@@ -465,6 +456,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0420` | interface: a type stands for `T` under an operator bound (`T: ops::Add`, which means `Output = T`) but its conformance's `Output` is another type | [16](16-operators.md) |
 | `E0421` | interface: a method called through `&I` has no `self` receiver, takes `self` by value, is generic, or mentions `Self` | 13, [4](04-structs-methods.md) |
 | `E0422` | interface: a conformance to an `unsafe interface` misses `impl unsafe` | 13, [14](14-unsafe-raw-memory.md) |
+| `E0423` | call interface: a closure / `fn(A): R` pointer does not conform where `&Fn` / `&mut FnMut` / `own Fn..` / a `fn(A): R` pointer is expected (kind, signature, `extern C fn`, `new fn` of a non-capturing literal), or an `FnMut` / `FnOnce`-bounded `F` called through a shared `&F` | 13, [18](18-closures.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0601` | C storage (`extern C let` / `var`) read or written outside `unsafe { }`, or a safe reference `&g` / `&mut g` to it (use `&raw`) | [17](17-c-interop.md) |
 | `E0602` | write to read-only C storage: assignment to an `extern C let` or `&raw mut` of it | [17](17-c-interop.md) |
@@ -493,7 +485,6 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
 | `E0841` | a `@layout::gpu` field whose CPU offset, array stride or type breaks the GPU rule (std140 / std430 / scalar): misaligned offset, std140 array stride 4 vs 16, a member inside the padding after a struct / array, `bool`, a pointer or bitfield; the text names the CPU and GPU values and the fix | [14](14-unsafe-raw-memory.md) |
 | `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits | [14](14-unsafe-raw-memory.md) |
-| `E0843` | retired (R5.1a): `new` now allocates at the type's alignment, so `@layout::align(64)` types heap-allocate | 13 |
 | `E0844` | `memory::alloc` / `free` / `realloc` with a constant alignment that is not a power of two | [14](14-unsafe-raw-memory.md) |
 | `E0860` | `Atomic<T>` with a `T` that has no lock-free atomic on the target (not bool / integer / raw pointer, or 128-bit on x86-64 without `cx16`); the text names the target and the missing feature | [22](22-atomics.md) |
 | `E0861` | invalid memory order for the operation (load releasing, store acquiring, compare_exchange failure order releasing, relaxed fence) or an order that is not a `MemoryOrder` case written at the call | [22](22-atomics.md) |
@@ -514,7 +505,6 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
 | `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |
-| `E0701` | legacy `impl I for T { .. }` block (write `struct T impl I` + `fn T.m`) | 13 |
 | `E0702` | doc check: `@param` names no parameter, or repeats one | 13 |
 | `W0703` | doc check: `@returns` on a function that returns nothing | 13 |
 | `E0704` | doc check: `@fails` names no `fails` case, repeats one, or the function has no `fails` | 13 |

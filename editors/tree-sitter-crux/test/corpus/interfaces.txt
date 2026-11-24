@@ -577,7 +577,7 @@ fn Pair.m<C>(self: &Pair, c: C) {}
     (block)))
 
 ================================================================================
-Legacy impl block is an ERROR (IS1 C4 pin: compiler E0701)
+Legacy impl block is an ERROR (IS1 C4 pin: compiler E0003, SA.11)
 ================================================================================
 
 impl Shape for Square {

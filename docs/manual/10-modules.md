@@ -164,7 +164,7 @@ fn main(): i32 {
 ```
 
 Related module errors: `E0113` (a dependency alias clashes with a local module), `E0114` (a module resolves
-outside the declared root), `E0115` (both a legacy `.crn` and a `.cx` file exist for one module), `E0116` (a local module under the
+outside the declared root), `E0116` (a local module under the
 reserved root `std`: `std::...` always names the shipped standard library). The full
 list is in chapter 13.
 

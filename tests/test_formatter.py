@@ -319,7 +319,7 @@ class FormatterTests(unittest.TestCase):
                b'module test;/* unterminated',b'module test;fn f(){let x=await g();}',
                b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn[move y](){};}',
                b'module test;\xff',b'module test;\x00',
-               # IS1 A5: a legacy impl block (E0701) refuses like any syntax error, no crash.
+               # IS1 A5: an `impl` block (E0003, SA.11) refuses like any syntax error, no crash.
                b'module test;interface I{fn a(self:&Self):i32;}struct S{}impl I for S{fn a(self:&S):i32{return 1;}}']
         for source in cases:
             with self.subTest(source=source):

@@ -353,7 +353,7 @@ LAYOUT_SNIPPETS = {
                b"enum E { a, b { x: i32, y: Slice<u8> }, }\n"
                b"enum L<T> { io wraps a::IoError, inner wraps Holder<T>, }\n"
                b"interface I<T> { type Item; fn get(self: &Self): Self.Item?; }\n"
-               # IS1 A5: was a legacy `impl I<i32> for S { .. }` block (now E0701).
+               # IS1 A5: was a legacy `impl I<i32> for S { .. }` block (now E0003, SA.11).
                b"S impl I<i32>;\ntype S.I<i32>.Item = i32;\npub fn S.I<i32>.get(self: &Self): i32 { return 1; }\n"
                b"inline fn f<T>(var a: T, b: (i32)): i32 fails E from a { return 0; }\n"
                b"drop fn S(self: &mut S) { }\n"),
@@ -420,7 +420,7 @@ LAYOUT_SNIPPETS = {
     "reject-type-dot": b"module m;\ntype A = a.B;\n",
     "reject-self-path-dot": b"module m;\ntype A = Self::a.B;\n",
     "reject-reserved": b"module m;\ntype A = match;\n",
-    # IS1 C4: the legacy impl block (C++ E0701) is refused, never laid out or crashed on.
+    # IS1 C4: an `impl` block (C++ E0003 since SA.11) is refused, never laid out or crashed on.
     "reject-legacy-impl": b"module m;\nimpl I for S {\n    fn f(self: &S) { }\n}\n",
     "reject-const-no-pointer": b"module m;\ntype A = const u8;\n",
     "reject-const-optional": b"module m;\ntype A = const u8*?;\n",

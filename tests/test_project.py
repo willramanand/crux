@@ -1362,14 +1362,12 @@ fn main(): i32 {
         self.assertFalse(decide())
         self.assertTrue(decide())
         self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=22)
-        # A new legacy counterpart (E0115) and a module shadowing a symbol import: recorded probes.
-        counterpart=app/'src/math.crn'
-        counterpart.write_text('module math; pub fn twice(x:i32):i32{return 3*x;}')
-        self.assertFalse(decide(expected=1))
-        report=build(expected=1)
-        self.assertIn('E0115',report['compiler_report_json'])
-        counterpart.unlink()
+        # SA.11: a `.crn` file is no compiler input (legacy loader path cut): still a no-op.
+        # A module shadowing a symbol import is a recorded probe.
+        stray=app/'src/math.crn'
+        stray.write_text('module math; pub fn twice(x:i32):i32{return 3*x;}')
         self.assertTrue(decide())
+        stray.unlink()
         shadow=app/'src/math/twice.cx'
         shadow.parent.mkdir()
         shadow.write_text('module math::twice; pub fn other():i32{return 0;}')

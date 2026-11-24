@@ -89,9 +89,9 @@ fn main(): i32 {
 }
 ```
 
-A capturing closure never becomes a `fn(A): R` pointer (it carries borrows): `E0102`.
+A capturing closure never becomes a `fn(A): R` pointer (it carries borrows): `E0423`.
 
-```crux expect-error=E0102
+```crux expect-error=E0423
 module closures::capture;
 
 fn adder(k: i32): fn(i32): i32 {
@@ -154,7 +154,7 @@ fn main(): i32 {
 ```
 
 A bounded closure may also come in by reference: `f: &F` calls it for `Fn`, `f: &mut F` for
-`FnMut` (`E0102` when an `FnMut` is called through `&F`).
+`FnMut` (`E0423` when an `FnMut` is called through `&F`).
 
 An `Fn..` bound implies `ref` (a closure may borrow its captures, see `<ref T>` in
 [6](06-borrowing.md)), so F's loans are tracked like any `ref T` value: it may pass to a
@@ -179,7 +179,7 @@ fn main(): i32 {
 
 `F: FnOnce(A): R` takes any closure, also one that moves a capture out (`Fn` implies `FnMut`
 implies `FnOnce`), and any `fn(A): R`. The call `f(x)` takes `f` by value, so a second call is
-`E0201`; an `FnOnce` cannot be called through `&F` (`E0102`), and an `FnOnce`-bounded parameter
+`E0201`; an `FnOnce` cannot be called through `&F` (`E0423`), and an `FnOnce`-bounded parameter
 does not meet an `Fn` / `FnMut` bound (`E0414`). Each capture is dropped once: by the consuming
 call for an `FnOnce` closure, at the end of the generic fn for an `Fn` / `FnMut` one.
 
@@ -320,10 +320,10 @@ fn main(): i32 {
 }
 ```
 
-An `FnMut` closure does not become `&Fn` (`E0102`), nor does a value that conforms to no call
+An `FnMut` closure does not become `&Fn` (`E0423`), nor does a value that conforms to no call
 interface (an integer, a struct).
 
-```crux expect-error=E0102
+```crux expect-error=E0423
 module closures::fnmut_ref;
 
 fn main(): i32 {
@@ -378,7 +378,7 @@ closure whose captures are all moved borrows nothing, so it is an ordinary struc
 ref struct. Unlisted names still borrow. A body that moves an owned capture out (`move x`) makes
 the closure `FnOnce`: the call takes the closure by value, so a second call is `E0201`, and it is
 neither an `Fn` / `FnMut` bound argument (`E0414`, an `FnOnce` bound takes it) nor a `&Fn`
-(`E0102`); moving a copyable
+(`E0423`); moving a copyable
 capture out copies it, so only noncopyable ones make `FnOnce`. Moving out a capture that was
 only borrowed is `E0205` (list it with `move`).
 
@@ -428,10 +428,10 @@ enclosing closure only borrows `x`, that is `E0205` (list it with `move` there f
 struct field can hold, a function can return and a caller can drop at any time. The box must own
 everything it uses (the all-owned rule): a closure that still borrows a name is `E0207` (list it
 with `move`). A closure that captures nothing is a `fn(A): R` pointer and needs no box
-(`E0102`). Calling `own Fn` borrows it; calling `own FnMut` needs a `var` binding (`E0104`
+(`E0423`). Calling `own Fn` borrows it; calling `own FnMut` needs a `var` binding (`E0104`
 otherwise); calling `own FnOnce` consumes it (a second call is `E0201`) and frees the box. Each
 capture is dropped once, when the owner is dropped or the `FnOnce` call ends. A closure that moves
-a capture out (`FnOnce` by its body) boxes only as `own FnOnce` (`E0102` as `own Fn` / `own
+a capture out (`FnOnce` by its body) boxes only as `own FnOnce` (`E0423` as `own Fn` / `own
 FnMut`). A closure calling a captured `own FnMut` is itself `FnMut`; calling a captured `own FnOnce`
 moves it out, so list it as `[move f]` (`E0205` otherwise) and the closure becomes `FnOnce`.
 
@@ -492,9 +492,9 @@ fn main() {
 
 A plain `fn(A): R` pointer conforms to `Fn(A): R` (so to `FnMut` and `FnOnce` too): it meets
 every closure bound, and `&p` is an `&Fn(A): R` like `&c` (the vtable's call loads the pointer
-and calls through it). An `extern C fn` pointer conforms to nothing (`E0102`). Inside a generic fn a
+and calls through it). An `extern C fn` pointer conforms to nothing (`E0423`). Inside a generic fn a
 bounded `f: &F` (or `&mut F` for `FnMut`) passes on as `&Fn` (or `&mut FnMut`); each instance
-builds the vtable for its F. An `F: FnMut` parameter cannot become a shared `&Fn` (`E0102`).
+builds the vtable for its F. An `F: FnMut` parameter cannot become a shared `&Fn` (`E0423`).
 
 ```crux run expect-exit=42
 module closures::erased_pointer;

@@ -29,7 +29,6 @@ class Loader {
     const SourcePlan* source_plan;
     std::map<std::string, size_t> names;
     std::set<size_t> active, complete;
-    std::string extension;
     const SourceProvider* sources = nullptr;
     // load_program_partial (D245): an import that stops in the module it loads (a syntax error
     // there, an error reported in that unit) is dropped like any failed import, not fatal.
@@ -254,7 +253,7 @@ class Loader {
         if (!result.package_entry) {
             auto relative = result.logical_name;
             std::replace(relative.begin(), relative.end(), '.', '/');
-            result.path = result.module_root / (relative + extension);
+            result.path = result.module_root / (relative + ".cx");
         }
         result.allowed_root = result.package_entry
                                   ? source_plan->packages.at(result.package_id).root
@@ -264,8 +263,7 @@ class Loader {
         // so it is E0116 instead of a silent override. Inside stdlib/ the two paths coincide.
         if (!result.package_entry && (name == "std" || name.starts_with("std."))) {
             const bool inside_std = !std_root().empty() && within_root(result.path, std_root());
-            if (!inside_std && (probe(unit, import, result.path) ||
-                                probe(unit, import, counterpart(result.path)))) {
+            if (!inside_std && probe(unit, import, result.path)) {
                 unit.source->fail("E0116",
                                   "local module '" + import_spelling(import.path) +
                                       "' is under the reserved root 'std'; the shipped std cannot "
@@ -322,11 +320,6 @@ class Loader {
         note(InputProbe::Equivalent, a, result, b);
         return result;
     }
-    fs::path counterpart(const fs::path& path) const {
-        auto result = path;
-        result.replace_extension(extension == ".crn" ? ".cx" : ".crn");
-        return result;
-    }
     // Filesystem probes on import-derived paths never throw: a name the host cannot represent
     // (too long, invalid) is a diagnosis at the import, not an internal compiler error.
     [[noreturn]] static void unusable(Unit& unit, const Import& import,
@@ -374,8 +367,7 @@ class Loader {
     }
     bool available(Unit& unit, const Import& import, const Request& requested) {
         return names.contains(requested.key) ||
-               (!requested.path.empty() && (probe(unit, import, requested.path) ||
-                                            probe(unit, import, counterpart(requested.path))));
+               (!requested.path.empty() && probe(unit, import, requested.path));
     }
     size_t load(Unit& unit, const Import& import, const Request& requested) {
         if (names.contains(requested.key)) {
@@ -387,13 +379,6 @@ class Loader {
                 "E0901",
                 "this dependency has no Crux entry module; prepare supported bindings explicitly",
                 import.span);
-        }
-        if (probe(unit, import, path) && probe(unit, import, counterpart(path))) {
-            unit.source->fail("E0115",
-                              "both legacy and Crux sources exist for module '" +
-                                  import_spelling(import.path) +
-                                  "'; run crux migrate after resolving the conflict",
-                              import.span);
         }
         std::error_code error;
         const auto* open = overlay(path);
@@ -725,22 +710,10 @@ class Loader {
   public:
     Loader(Source& entry, Module module, const fs::path& root, const SourcePlan* plan,
            const BuildConfig& build, const SourceProvider* provider = nullptr)
-        : entry(entry), root(fs::canonical(root)), source_plan(plan),
-          extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".cx"),
-          sources(provider) {
+        : entry(entry), root(fs::canonical(root)), source_plan(plan), sources(provider) {
         program.build = build;
         program.target = build.target;
         note(InputProbe::Canonical, root, probe_path_bytes(this->root));
-        auto counterpart = fs::path(entry.path);
-        counterpart.replace_extension(extension == ".crn" ? ".cx" : ".crn");
-        const bool duplicate = overlay(counterpart) || fs::exists(counterpart);
-        note(InputProbe::Exists, counterpart, duplicate);
-        if (duplicate && counterpart != fs::path(entry.path)) {
-            entry.fail(
-                "E0115",
-                "both legacy and Crux entry sources exist; resolve the duplicate before migration",
-                {0, 0});
-        }
         auto unit = std::make_unique<Unit>();
         unit->source = &entry;
         unit->module = std::move(module);

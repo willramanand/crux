@@ -445,8 +445,8 @@ interface and the type. `unsafe` before an interface in a list (`struct Foo impl
 or a statement (`u8 impl unsafe Alloc;`) is required exactly when the interface is an
 `unsafe interface` ([chapter 14](14-unsafe-raw-memory.md#unsafe-blocks-and-functions); missing:
 `E0422`, on a safe interface: `E0102`); the `Share` / `Transfer` markers land with atomics
-(`E0901` today). The old `impl I for T { .. }` block is removed: it reports `E0701`
-and the parser skips it. The interface errors `E0412`-`E0418` and `E0701` have examples in
+(`E0901` today). The old `impl I for T { .. }` block is removed: it is `E0003` with a note naming
+the form above. The interface errors `E0412`-`E0418` and `E0423` have examples in
 [Diagnostics](13-diagnostics.md#interface-and-conformance-errors).
 
 ### Interface functions without `self`

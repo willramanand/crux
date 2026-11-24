@@ -5700,7 +5700,7 @@ class Checker {
                 same = params[i] == (*sig.params)[i];
             }
             if (!same) {
-                s.fail("E0102", mismatch + ": the signature differs", e->span);
+                s.fail("E0423", mismatch + ": the signature differs", e->span);
             }
         };
         const auto erased_cast = [&](std::string link) {
@@ -5735,7 +5735,7 @@ class Checker {
         };
         const auto exclusive = [&] {
             if (target.form == Type::MutableReference && e->type.form != Type::MutableReference) {
-                s.fail("E0102", mismatch + ": a shared reference cannot give exclusive access",
+                s.fail("E0423", mismatch + ": a shared reference cannot give exclusive access",
                        e->span);
             }
         };
@@ -5746,7 +5746,7 @@ class Checker {
             const auto& bound = *fn_bounded(concrete);
             if (target.form == Type::Owner || bound.fn_bound_once ||
                 (bound.fn_bound_mutable && !sig.fn_interface_mutable())) {
-                s.fail("E0102",
+                s.fail("E0423",
                        mismatch + ": a `" + concrete.name.str() + ": " +
                            (bound.fn_bound_once ? "FnOnce" : "FnMut") +
                            "` parameter may need exclusive or consuming access; take it as `" +
@@ -5764,7 +5764,7 @@ class Checker {
         // that loads it and calls through it.
         if (concrete.fn_pointer() && target.form != Type::Owner) {
             if (concrete.c_fn_pointer()) {
-                s.fail("E0102",
+                s.fail("E0423",
                        mismatch +
                            ": an `extern C fn(..)` pointer does not conform to `Fn`; call it in "
                            "`unsafe`",
@@ -5777,7 +5777,7 @@ class Checker {
         }
         if (concrete.form != Type::Named || found == program.structures->end() ||
             !found->second->closure) {
-            s.fail("E0102",
+            s.fail("E0423",
                    mismatch + ": only a closure or a `fn(..)` pointer conforms to " +
                        display(target),
                    e->span);
@@ -5787,13 +5787,13 @@ class Checker {
         // d4 slice 4 (D756): a body-FnOnce env meets `own FnOnce(..)` (lowering's once_thunk
         // loads the env from the box as slot 0); every other target needs repeat calls.
         if (found->second->closure_once && !sig.fn_interface_once()) {
-            s.fail("E0102",
+            s.fail("E0423",
                    mismatch + ": the closure moves a capture out (FnOnce); call it directly",
                    e->span);
         }
         if (found->second->closure_mutable && !sig.fn_interface_mutable() &&
             !sig.fn_interface_once()) {
-            s.fail("E0102",
+            s.fail("E0423",
                    mismatch + ": the closure mutates its captures (FnMut); take it as `" +
                        (target.form == Type::Owner ? "own" : "&mut") + " FnMut(..)`",
                    e->span);
@@ -5804,7 +5804,7 @@ class Checker {
             same = closure.parameters[i].type == (*sig.params)[i - 1];
         }
         if (!same) {
-            s.fail("E0102", mismatch + ": the closure's signature differs", e->span);
+            s.fail("E0423", mismatch + ": the closure's signature differs", e->span);
         }
         auto cast = std::make_unique<Expr>();
         cast->kind = Expr::Cast;
@@ -5834,7 +5834,7 @@ class Checker {
         const auto found = program.structures->find(env.name.str());
         if (env.form != Type::Named || found == program.structures->end() ||
             !found->second->closure) {
-            s.fail("E0102",
+            s.fail("E0423",
                    "`new fn ..` boxes a capturing closure's env; a closure that captures "
                    "nothing is a `fn(..)` pointer and needs no box",
                    e->span);
@@ -7157,14 +7157,14 @@ class Checker {
         if (const auto* bound =
                 pointer.reference() && pointer.element ? fn_bounded(*pointer.element) : nullptr) {
             if (bound->fn_bound_once) {
-                s.fail("E0102",
+                s.fail("E0423",
                        "closure '" + display(*pointer.element) +
                            "' is FnOnce: a call consumes it, so call it by value (`f: " +
                            display(*pointer.element) + "`), not through a reference",
                        e->args[0]->span);
             }
             if (bound->fn_bound_mutable && pointer.form != Type::MutableReference) {
-                s.fail("E0102",
+                s.fail("E0423",
                        "closure '" + display(*pointer.element) +
                            "' is FnMut: call it through `&mut " + display(*pointer.element) + "`",
                        e->args[0]->span);
@@ -7269,7 +7269,7 @@ class Checker {
         if (pointer.interface_reference() && pointer.element->fn_interface()) {
             const Type& sig = *pointer.element;
             if (sig.fn_interface_mutable() && pointer.form != Type::MutableReference) {
-                s.fail("E0102",
+                s.fail("E0423",
                        "a " + display(sig) +
                            " closure mutates its captures: call it through `&mut " + display(sig) +
                            "`",
@@ -7806,7 +7806,7 @@ class Checker {
             closure.generics = current_function->generics;
         }
         if (expected && expected->fn_pointer()) {
-            s.fail("E0102",
+            s.fail("E0423",
                    "a capturing closure cannot become a function pointer " + display(*expected) +
                        " (it borrows '" + closure.closure_captures.front().name +
                        "'); call it directly, or capture nothing",
@@ -11406,7 +11406,7 @@ class Checker {
             if (e->args[0]->type.contains_ref_struct()) {
                 s.fail("E0207", "a ref struct cannot be placed in owned storage (`new`)", e->span);
             }
-            // R5.1a: `new` allocates at the payload's alignment (E0843 retired).
+            // R5.1a: `new` allocates at the payload's alignment (no over-alignment refusal).
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
         }

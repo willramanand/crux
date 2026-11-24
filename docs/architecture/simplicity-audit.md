@@ -145,6 +145,15 @@ borrow design), `Arena.create` sealed list (revisit at R4-5).
   concrete type's call-interface conformance (closure by body, native fn pointer = `Fn`); `meets_fn_bound` and
   `fn_argument_signature` read it. The `&p` -> `&Fn` lowering keeps its pointer thunk (Backend::fn_pointer_thunk)
   as that conformance's vtable. Spec §11 / manual ch. 14 + 18 teach `&Fn` as `&I`, one unsafe-conformance rule.
+- D-C305 (SA.11) `impl I for T { .. }` / `unsafe impl I for T` = plain parse error `E0003` at the item fallback,
+  with one note naming `struct T impl I` / `T impl I;` / `impl unsafe I` (agent DX kept, no skip path, no own
+  code). `impl` stays reserved. A stray `.crn` beside a `.cx` is now simply ignored by the loader (no probe, no
+  E0115). Kept: `crux migrate`'s `.crn` -> `.cx` rename (project.cpp, the migration tool, not a language path):
+  separate cut candidate (**user review**).
+- D-C306 (SA.11) Closure split code = new `E0423` "call-interface conformance" (next free in the interface
+  block E0412-E0422): closure kind / signature vs `&Fn` / `&mut FnMut` / `own Fn..` / `fn(A): R`, `extern C fn`
+  as `&Fn`, `new fn` of a non-capturing literal, `FnMut` / `FnOnce`-bounded `F` called through `&F`. Plain
+  type mismatches stay `E0102`.
 
 ## Implementation notes
 
@@ -153,3 +162,9 @@ borrow design), `Arena.create` sealed list (revisit at R4-5).
   the way: `signature_matches` read a requirement's written `StringView` result unresolved (no borrow), so any
   impl of a requirement returning a ref struct failed E0413; it now resolves requirement parts (test
   `test_requirement_ref_struct_result_borrows_self`).
+- SA.11: parser E0701 skip path + its recover() arm gone (impl items hit the E0003 fallback, recover() resumes
+  at the next item: one E0003 per block). modules.cpp: `extension`, `counterpart()`, the counterpart probes and
+  both E0115 sites gone (module path = `.cx`). checker.cpp: 13 closure sites E0102 -> E0423. Manual ch. 13:
+  E0701 section -> E0423 explainer, rows E0115 / E0701 / E0843 dropped, E0102 row trimmed; spec rows match.
+  Tests re-pinned: 19 closure cases -> E0423, impl / is1 / recovery / foreign-notes -> E0003, LSP legacy impl
+  -> `E0003` x2, stray `.crn` = no rebuild (input manifest, project decide, LSP incremental fallback removed).
