@@ -14018,6 +14018,16 @@ fn main():i32{
         self.assertEqual(late.returncode, plain.returncode, late.stdout + late.stderr)
         self.assertRegex(late.stderr, r"^thread 'main' panicked at main\.cx:6:\d+: P0009: "
                                       r"assertion failed: late")
+        # R8.1 slice 4 (D-R8.10): the entry shim records the main thread, so it is `main`
+        # before any thread starts (old: Linux = the program name, Windows = null); a panic
+        # before the first start keeps the plain line (no hooks yet).
+        early = run("early", "module main; import std::thread;\n"
+                    "fn main(): i32 {\n"
+                    "    if let name = thread::current_name() { if (name != \"main\") { return 2; } }"
+                    " else { return 3; }\n"
+                    "    assert(false, \"early\"); return 0; }\n")
+        self.assertEqual(early.returncode, plain.returncode, early.stdout + early.stderr)
+        self.assertRegex(early.stderr, r"^main\.cx:4:\d+: P0009: assertion failed: early")
         # Stress (<= 10 s, or until a `stop-panic-stress` file appears in the work dir):
         # 8 children panic at once while main waits; exactly one well-formed panic line.
         many = ("module main; import std::thread; import std::thread::JoinHandle;\n"

@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 // Variant marker for tests/runtime_embed.cpp (clang defines __OPTIMIZE__ at -O1 and up).
 // Unreferenced and in its own section (-fdata-sections): linker GC drops it from programs.
 #ifdef __OPTIMIZE__
@@ -166,20 +169,34 @@ typedef uint64_t (*CruxThreadCurrent)(void);
 static CruxThreadLabel crux_thread_label;
 static CruxThreadCurrent crux_thread_current;
 static uint64_t crux_main_thread;
+static int crux_hooks_set;
 // 0 = no panic yet; else the OS id of the one thread allowed to print its panic.
 static uint64_t crux_panic_owner;
-// The first call wins: `main_thread` is the caller's id, the thread that starts the first
-// thread (the program's main thread unless a foreign C thread starts one first).
+// R8.1 slice 4 (D-R8.10): the entry shim of a program importing std::thread calls this before
+// `main`, so the main thread is `main` before any thread starts. The id is std::sys's
+// current_thread_id (GetCurrentThreadId / pthread_self).
+void crux_rt_record_main_thread(void) {
+#ifdef _WIN32
+    const uint64_t id = GetCurrentThreadId();
+#else
+    const uint64_t id = (uint64_t)(uintptr_t)pthread_self();
+#endif
+    __atomic_store_n(&crux_main_thread, id, __ATOMIC_RELEASE);
+}
+// The first call installs the hooks. `main_thread` (the caller's id) becomes the main thread
+// only when no entry shim recorded one: a library build (no Crux entry), where the thread
+// that starts the first thread is `main` (unless a foreign C thread starts one first).
 void crux_rt_threads_started(CruxThreadLabel label, CruxThreadCurrent current,
                              uint64_t main_thread) {
     uint64_t none = 0;
-    if (__atomic_compare_exchange_n(&crux_main_thread, &none, main_thread, 0, __ATOMIC_ACQ_REL,
-                                    __ATOMIC_ACQUIRE)) {
+    __atomic_compare_exchange_n(&crux_main_thread, &none, main_thread, 0, __ATOMIC_ACQ_REL,
+                                __ATOMIC_ACQUIRE);
+    if (!__atomic_exchange_n(&crux_hooks_set, 1, __ATOMIC_ACQ_REL)) {
         __atomic_store_n(&crux_thread_current, current, __ATOMIC_RELEASE);
         __atomic_store_n(&crux_thread_label, label, __ATOMIC_RELEASE);
     }
 }
-// The id `crux_rt_threads_started` recorded, or 0 before any thread was started.
+// The main thread's id (entry shim or first starter), or 0 when neither ran yet.
 uint64_t crux_rt_main_thread(void) {
     return __atomic_load_n(&crux_main_thread, __ATOMIC_ACQUIRE);
 }

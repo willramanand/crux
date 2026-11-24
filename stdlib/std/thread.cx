@@ -221,8 +221,9 @@ fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, 
         }
         label = copy;
     }
-    // SAFETY: the hooks are this module's exported C functions; the first call records the
-    // caller as the main thread, later calls do nothing.
+    // SAFETY: the hooks are this module's exported C functions; the first call installs them
+    // (and, in a library build, records the caller as the main thread); later calls do
+    // nothing.
     unsafe {
         crux_rt_threads_started(crux_rt_thread_label, crux_rt_thread_current,
                                 sys::current_thread_id());
@@ -321,8 +322,8 @@ pub fn current_id(): ThreadId {
 }
 
 /// The calling thread's name (as `Builder.name` set it, cut to what the OS keeps: 15 bytes on
-/// Linux), or null when it has none. The thread that started the first thread is `main`;
-/// before any thread starts, Linux names the main thread after the program.
+/// Linux, 4096 on Windows), or null when it has none. The program's main thread is `main`
+/// (in a library build, with no Crux entry: the thread that started the first thread).
 pub fn current_name(): String? {
     var bytes = ArrayList<u8>.new();
     if (!name_into(&mut bytes)) {

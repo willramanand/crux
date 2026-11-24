@@ -672,8 +672,9 @@ void ModuleBuilder::entry_point(const Callee& main, const StartupHooks& hooks) {
     }
     // `define i32 @main()`: the call and the `ret`, plus one call per startup hook.
     ++counted.functions;
-    counted.instructions +=
-        2 + static_cast<size_t>(hooks.args) + static_cast<size_t>(hooks.ignore_sigpipe);
+    counted.instructions += 2 + static_cast<size_t>(hooks.args) +
+                            static_cast<size_t>(hooks.ignore_sigpipe) +
+                            static_cast<size_t>(hooks.main_thread);
     sink.entry_point(main, every_function, hooks);
 }
 void ModuleBuilder::test_entry_point(const std::vector<Callee>& tests, const std::string& list) {

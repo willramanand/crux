@@ -441,13 +441,14 @@ void Backend::emit_entry_point() {
     }
     // R6a.3 (D982 / D844): POSIX startup hooks only for programs importing std::env (argv) /
     // std::io (SIGPIPE ignored); Windows reads GetCommandLineW and has no SIGPIPE.
+    // R8.1 slice 4 (D-R8.10): std::thread records the main thread's id at entry, any OS.
     StartupHooks hooks;
-    if (std::string_view{program.target->os} != "windows") {
-        for (const auto& unit : program.units) {
-            if (unit->shipped_std) {
-                hooks.args = hooks.args || unit->module.name == "std.env";
-                hooks.ignore_sigpipe = hooks.ignore_sigpipe || unit->module.name == "std.io";
-            }
+    const bool posix = std::string_view{program.target->os} != "windows";
+    for (const auto& unit : program.units) {
+        if (unit->shipped_std) {
+            hooks.args = hooks.args || (posix && unit->module.name == "std.env");
+            hooks.ignore_sigpipe = hooks.ignore_sigpipe || (posix && unit->module.name == "std.io");
+            hooks.main_thread = hooks.main_thread || unit->module.name == "std.thread";
         }
     }
     for (const auto& f : program.units[0]->module.functions) {

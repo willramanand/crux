@@ -27,11 +27,14 @@ struct IrCounts {
 };
 // R6a.3 (D982 / D844): runtime/args.c hooks the entry shim calls before `main`. Set only for
 // POSIX programs importing std::env (args) / std::io (sigpipe); with neither the shim stays
-// `main()` (pay for what you use: hello world unchanged).
+// `main()` (pay for what you use: hello world unchanged). R8.1 slice 4 (D-R8.10): programs
+// importing std::thread record the main thread's id first (any OS; no argc / argv).
 struct StartupHooks {
     bool args = false;
     bool ignore_sigpipe = false;
-    bool any() const {
+    bool main_thread = false;
+    // Whether the shim takes `(argc, argv)`.
+    bool takes_arguments() const {
         return args || ignore_sigpipe;
     }
 };

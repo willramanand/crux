@@ -737,7 +737,8 @@ void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attribu
     LLVMTypeRef main_params[] = {i32, ptr};
     auto* entry_function = api.LLVMAddFunction(
         module, "main",
-        api.LLVMFunctionType(i32, hooks.any() ? main_params : nullptr, hooks.any() ? 2 : 0, 0));
+        api.LLVMFunctionType(i32, hooks.takes_arguments() ? main_params : nullptr,
+                             hooks.takes_arguments() ? 2 : 0, 0));
     add_attributes(entry_function, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex),
                    attributes);
     api.LLVMPositionBuilderAtEnd(
@@ -755,7 +756,7 @@ void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attribu
         }
         api.LLVMBuildCall2(builder, type, target, args, count, "");
     };
-    if (hooks.any()) {
+    if (hooks.takes_arguments()) {
         for (unsigned i = 0; i < 2; ++i) {
             const auto* spelled = local_name(i == 0 ? "%argc" : "%argv");
             api.LLVMSetValueName2(api.LLVMGetParam(entry_function, i), spelled,
@@ -769,6 +770,9 @@ void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attribu
     }
     if (hooks.ignore_sigpipe) {
         hook("crux_rt_ignore_sigpipe", nullptr, 0);
+    }
+    if (hooks.main_thread) {
+        hook("crux_rt_record_main_thread", nullptr, 0); // std::thread (D-R8.10)
     }
     auto* callee = function(main);
     auto* signature = api.LLVMGlobalGetValueType(callee);
