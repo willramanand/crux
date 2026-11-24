@@ -738,6 +738,31 @@ Estimate: 11 steps / 27 slices
   non-literal CStr must key on its origin, not the static root), `StringView.to_cstring()`,
   Failing-allocator sweep + ASan run of `try_from_in`.
 
+### R6a.9g byte literals (branch `r6a-9g-bytes`, implementation notes)
+
+- Lexer (`src/parser.cpp` `lex_range`, `tools/fmt-cx/lex.cx` `piece`): `b"` at a token start opens
+  one Text token whose text keeps the prefix (like `c"` / `w"`); `decode_byte_text`
+  (`src/source.cpp`) decodes it. `b'...'` already existed (char literal scanner); it gains `\xNN`.
+- Node: `b"..."` parses to the `Expr::Literal::Bytes` node `@build::embed` uses (text = decoded
+  bytes, `embed_pending` false), so typing (`embed_bytes_type`, static `Slice<u8>`), lowering
+  (`text_view`: NUL-terminated global, slice len without it) and borrows (shared loan on the
+  static-text root) are shared; no new checker / lowering code.
+- LSP: hover on `b"..."` = `Slice<u8>` + `len N (bytes, static)`; the long-literal cut never splits
+  `\xNN`. Semantic tokens need nothing (Text tokens are strings). Tree-sitter: `b"` opener in
+  `string_literal`, `\xNN` in `char_literal`.
+- Tests: conformance `test_byte_literals` (every escape, `\x7F` / `\xFF` / `\x00`, empty, match on
+  `b'..'`, reject table), LSP `test_literal_hover_char_and_text`, fmt-cx lexer snippets, fuzz seeds
+  `tests/fuzz/text/xnn-byte-strings.cx` (named to sort last: an earlier name reshuffles the shared
+  mutants into the known `$"` hole-parse gap) + `tests/fuzz/fmt/byte_strings.cx`, tree-sitter corpus
+  `Byte literals`, manual 03 doctests. fmt-cx `lex.cx` dogfoods `b'x'` compares.
+- Calls:
+  - D-C277 `b'\xNN'` takes any byte `0x00..=0xFF` (Rust); ASCII-only applies to source characters.
+    `'\xNN'` (char) stays E0008. Alt: `b'\x..'` capped at 0x7F.
+  - D-C278 `b"..."` has no raw `b"""` form (E0007) and no `\u{...}` (E0007, "write UTF-8 bytes as
+    \xNN"), matching D-C270 for C strings. Alt: raw byte strings for embedded binary blobs.
+  - D-C279 codes reused: non-ASCII in `b"..."` = E0009 (byte literal outside ASCII), bad byte-string
+    escape = E0007 (text escape), bad `b'\x..'` = E0008; no new code.
+
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
   broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,

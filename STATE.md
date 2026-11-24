@@ -27,8 +27,8 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
   Done `l1-range-for` L1 slice 1: range `for`, `for` over arrays / views, `xs[a..b]` slicing (`.slice` removed + migrated), `while let` (notes `### L1 slice 1`). Lane C next free D-C274.
   Done `s1-fmt-9b` S1 slice 9b + S1 phase end: `crux fmt` spawns fmt-cx (C++ for json / discovery / exit 2, stdin via file, `CRUX_FMT_ENGINE=cxx` oracle), fmt-cx size cap + write recheck + closure-capture scope fix (notes `### slice 9b`).
   User review lane C: D-C264 (core-ergonomics.md Calls), D-C263, D-C261, D-C260, D-C259 (crux-fmt-s1.md Calls).
-**NEXT D:** R6a.9g byte literals b'x' / b"..." (ROADMAP row R6a.9g, D-C274), then S1.9b (ROADMAP row S1.9b), then R6a.9e, then lane D ends; R6a.9f slice 3 `as_cstr` / `to_cstring` + D-C271 revisit open (r6a-os-interop.md `### R6a.9f slice 2` Left, debt c-strings slice 3).
-  Done `r6a-9f2-cstring`: owned CString / WString (D-C275 / D-C276) + W0701 fix (interfaces / requirements / assoc types; std 305 -> 0). Lane D next free D-C277.
+**NEXT D:** S1.9b fmt-cx dogfood cleanup (ROADMAP row S1.9b: StringView, b'x' u8 compares, help_text), then R6a.9e (r6a-os-interop.md 9e), then lane D ends; R6a.9f slice 3 `as_cstr` / `to_cstring` + D-C271 revisit open (r6a-os-interop.md `### R6a.9f slice 2` Left).
+  Done `r6a-9g-bytes` R6a.9g: `b"..."` static Slice<u8> + `b'\xNN'` (notes `### R6a.9g byte literals`), fmt-cx lex.cx on b'x'. Next free D-C280; user review D-C274..D-C279 (r6a-os-interop.md Calls).
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`
