@@ -258,6 +258,43 @@ Calls:
   live in their own namespace (a label may equal a local's name). An unused label is an error, not a warning,
   as §5 says.
 
+### L1 slice 1 (`l1-range-for`: range `for`, `for` over arrays / views, slicing, `while let`)
+
+- Parser rewrites, no new Stmt kind: `Parser::range_for` turns `for (x in a..b)` / `a..=b` into a Block
+  (`Stmt::range_for`) `{ let $endN = b; var $iN = a; for (; $iN < $endN; $iN += 1) { let x = $iN; body } }`
+  (start bound first unless it is a literal); `for (x in xs)` into `{ let $sN = &xs[..]; var $iN: usize = 0;
+  for (; $iN < $sN.len(); $iN += 1) { let x = &$sN[$iN]; body } }` (a call / literal iterable is first bound
+  `let $aN = ..;`, and the `&` keeps the view shared so a `SliceMut` / `&mut` operand stays readable). The label stays on the inner `for`, so
+  `continue` runs the increment and labels work. Checker `Stmt::Block`: in a `range_for` block the second
+  hidden binding takes the first one's type (D-C264), integer only (E0102).
+- Borrow: the `$sN` view holds the loan on `xs` for the loop, so `a[0] = ..` in the body = E0202 (note points
+  at the iterable).
+- `while let` (`Parser::while_let`): `while (true) { if let .. { body } else { break; } }`, both `if let`
+  forms (`let_name_form` shared); `else` after it = E0003.
+- Slicing: `Expr::range_index` Index (args base, start [, end]; `..=` end = `b + 1`); checker `subslice`
+  (also from `&xs[..]` / `&mut xs[..]`, `access` 0 / 1, E0104 for `&mut` of an immutable place); 2 args =
+  to the length (lowering uses the length, borrowing skips the end); `xs[..]` lowers without the P0006
+  guard. `hint` types a range Index as the view. `.slice(a, b)` on arrays / views = E0102 with the fix;
+  ~200 callers migrated by script (std, fmt-cx, tests, manual, spec; archive docs keep history);
+  `PathView.slice` (a std method) stays. LSP drops the `slice` completion.
+- fmt-cx `layout.cx` parses the three forms (`let_condition` shared by `if let` / `while let`); C++ formatter
+  is token-based and needed nothing.
+- Tests: `test_l1_range_for_slicing_while_let` (run debug + release; P0006 panic; rejects slice method,
+  index form, float bounds, mutate in loop, `while let .. else`, `&mut` view of `let`); manual ch11
+  "Loops over ranges and views" (doctested).
+- Not done (slice 2): `std::iter::Iterator` protocol (`next(self: &mut Self): Self.Item?`, ref-struct
+  iterators with `&T from self.<field>` items for R5c / R5d / R5.10b) + `for` over ArrayList / any
+  Iterator; `for (x in &mut xs)`; `enumerate` fast path (needs L2 tuples); `Range<T>` / `RangeInclusive<T>`
+  as values (ranges exist only in `for` heads and slicing); `StringView` slicing + `.scalars()` /
+  `.bytes()` fast paths; D-C219 counting-loop lint + quick fix; tree-sitter grammar (no tree-sitter CLI on
+  the host to regenerate `src/parser.c`) + VS Code grammar + LSP hover / semantic tokens for the hidden
+  locals; O2 IR snapshot test of the index loop.
+
+Calls:
+
+- **D-C264:** a range `for` counts in one integer type: the bound that is not a literal fixes it (both
+  literals = `i32`); mixed non-literal types are a type error, no widening. `..=` slicing ends at `b + 1`.
+
 ### L8 slice 1 (`l8-match`: half-open ranges + `if let` patterns)
 
 - Bug carry first: G2 `editor-grammars` failed on `test_operator_bound_args_run` #2/#3: not the grammar

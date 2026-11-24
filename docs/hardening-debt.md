@@ -548,6 +548,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] c-strings | R6a.9f slice 3 open: `CString.as_cstr()` / `WString.as_wstr()` + `StringView.to_cstring()` (D-C275); Failing-allocator sweep + ASan of `try_from_in` not run (fast mode); `x.as_cstr().ptr()` path untested until then | stdlib/std/ffi.cx, src/checker.cpp holds_view, src/borrowing.cpp | R6a.9f slice 3
 - [ ] c-strings | R6a.9f slice 2 MUST revisit D-C271: CStr carries no borrow facts and `.bytes()` borrows the static root; unsound once `CString.as_cstr()` returns a CStr into an owner (origin keying like StringView, E0902-style transient rule for `.ptr()` / `.bytes()`) | src/borrowing.cpp, src/checker.cpp c_string_result | R6a.9f slice 3
 - [x] c-strings | R6a.9f fix round 1: accessor on a generic call result (`id(c"x").len()`) hit E0102 "no methods": `c_string_method` needs the hint; retried on the typed receiver in the instance-call fallback (test in test_c_string_literals) | src/checker.cpp | done
+- [ ] lang | L1 slice 1: `for (i in a..=b)` with `b` = the type's max overflows the `+= 1` (debug panic / release wrap = endless loop); `xs[a..=usize max]` overflows `b + 1` | src/parser.cpp range_for, index range | HX
+- [ ] lang | L1 slice 1: range `for` evaluates the end bound first when the start is a literal (no side effects, but a reordered panic site) | src/parser.cpp range_for | HX
+- [ ] diag | L1 slice 1: E0202 from mutating the iterable in a `for` body says "shared loan taken here" at the iterable; no fix hint naming the loop's loan (plan: hint naming the live borrow) | src/borrowing.cpp | HX
+- [ ] perf | L1 slice 1 FAST: no O2 IR snapshot test that `for (x in xs)` is an index loop with the bounds check removed (only the `xs[..]` P0006 guard is dropped at O0) | tests | HX
+- [ ] editors | L1 slice 1: tree-sitter grammar / VS Code grammar / LSP not updated for `for (x in ..)`, `while let`, `xs[a..b]` (no tree-sitter CLI on the host to regenerate src/parser.c; agents never install tools); hidden `$iN` / `$endN` / `$sN` locals may surface in LSP inlay hints / symbols | editors/tree-sitter-crux/grammar.js, src/lsp | L1 slice 2
+- [ ] tests | L1 slice 1 FAST: no formatter pair for the new syntax (fmt-cx spot-checked on scratch files), no generic-instance / RECHECK_INSTANCES run of a range `for` | tests/formatter | HX
+- [ ] perf | L1 slice 1: perf-gate linux-x86_64 counters not re-recorded for gen_project FORMAT_VERSION 3 (Windows host only; Linux gate fails "generated project changed" until `perf_gate.py --record` runs on Linux) | benchmarks/perf-gate/expected.json | next Linux gate run
 
 ## Parked
 - (none yet)
