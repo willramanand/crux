@@ -16794,6 +16794,19 @@ fn main():i32{
             "    var s1 = SipHash13.new(); s1.write_str(\"ab\"); s1.write_str(\"c\");\n"
             "    var s2 = SipHash13.new(); s2.write_str(\"a\"); s2.write_str(\"bc\");\n"
             "    if (s1.finish() == s2.finish()) { return 108; }\n"
+            # i16 / isize go through `twos` at widths 16 / 64 (R5.10a review nit).
+            "    let g: i16 = -2; let h: u16 = 0xfffe; let gp: i16 = 0x1234; let hp: u16 = 0x1234;\n"
+            "    if (hash::hash_one(1, 2, &g) != hash::hash_one(1, 2, &h)) { return 109; }\n"
+            "    if (hash::hash_one(1, 2, &gp) != hash::hash_one(1, 2, &hp)) { return 110; }\n"
+            "    let gm: i16 = -32768; let hm: u16 = 0x8000;\n"
+            "    if (hash::hash_one(1, 2, &gm) != hash::hash_one(1, 2, &hm)) { return 111; }\n"
+            "    let p: isize = -1; let q: usize = 0xffffffffffffffff;\n"
+            "    if (hash::hash_one(1, 2, &p) != hash::hash_one(1, 2, &q)) { return 112; }\n"
+            "    let pm: isize = -9223372036854775807 - 1; let qm: usize = 0x8000000000000000;\n"
+            "    if (hash::hash_one(1, 2, &pm) != hash::hash_one(1, 2, &qm)) { return 113; }\n"
+            "    var wi = SipHash13.with_keys(k0, k1); let i16v: i16 = 0x0100; i16v.hash(&mut wi);\n"
+            "    let i16w: i16 = 0x0302; i16w.hash(&mut wi);\n"
+            f"    if (wi.finish() != 0x{sip13[4]}) {{ return 114; }}\n"
             "    return 0;\n}\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
