@@ -4547,10 +4547,29 @@ class BorrowChecker {
                         "it with `memory::replace`)",
                         e.span);
         }
+        // DF.3c slice 4: `self` is not used after this move, so its loans are already dead and
+        // the hole can never be restored before the exit (E0206 ahead of the "reference
+        // liveness" E0902 that re-reading `self` for the moved place would raise).
+        if (const auto* local = state.local(root.symbol);
+            local && local->value.terminal && local->value.references.empty()) {
+            std::string message = "field of '*";
+            message += root.text;
+            message += "' moves out here but '";
+            message += root.text;
+            message += "' is not used again, so the field is never restored before the exit "
+                       "(store it back first)";
+            source.fail("E0206", message, e.span);
+        }
         const auto accessed = places(*e.args[0], state);
         for (const auto& place : accessed) {
             if (place.path.root != Root::parameter(root.symbol) || place.path.fields != path) {
-                source.fail("E0902", "moved place provenance could not be established", e.span);
+                // A reassigned parameter (`var a: &mut It`, `a = ..`) no longer designates the
+                // caller's referent, whose holes alone check_holes tracks.
+                std::string message = "cannot move a field out through '";
+                message += root.text;
+                message += "' after it was reassigned (move out only through the incoming "
+                           "reference, or take it with `memory::replace`)";
+                source.fail("E0206", message, e.span);
             }
             access(place, true, state, e.span);
         }

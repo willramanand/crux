@@ -12923,6 +12923,9 @@ fn main():i32{
                               "E0204"),
             "reborrow store": (" let n = self.rest.len(); let s = slice::split_at_mut<T>(self.rest[0..n], 1);"
                                " self.rest = move s.right; return null; }", "E0204"),
+            # DF.3c slice 4 (s3 review nit): old E0902 "reference liveness could not be
+            # established" (self dead after the move, the hole never restored).
+            "self dead after move": (split + " return move s.first; }", "E0206"),
         }.items():
             with self.subTest(reject=label):
                 self.reject(head + body + main, code)
@@ -12933,6 +12936,15 @@ fn main():i32{
                  " let r = &mut it; let s = slice::split_first_mut<u32>(move r.rest);"
                  " r.rest = move s.rest; return 0; }")
         self.reject(local, "E0902", status="unsupported")
+        # A reassigned `var` parameter no longer designates the caller's referent (DF.3c slice 4;
+        # old E0902 "moved place provenance could not be established").
+        reassigned = ("module main; import std::slice; ref struct ItemsMut<T> { rest: SliceMut<T>; }"
+                      " fn ItemsMut.next(var self: &mut ItemsMut<T>, other: &mut ItemsMut<T>): &mut T?"
+                      " from self.rest { self = move other;"
+                      " let s = slice::split_first_mut<T>(move self.rest);"
+                      " self.rest = move s.rest; return null; } fn main(): i32 { return 0; }")
+        self.reject(reassigned, "E0206")
+        self.reject(reassigned, "E0206", env=recheck)
 
     def test_std_slice_text_ascii(self):
         # S1.9b (D-C284): slice::eq / starts_with / ends_with / find (T: Eq), string::starts_with /
