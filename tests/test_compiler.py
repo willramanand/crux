@@ -13361,8 +13361,12 @@ fn main():i32{
                      "let s = Cell.new(Item { v: 1 }); let i = Cell<Item>.get(&s);"):
             with self.subTest(body=body):
                 data = self.reject(prelude + "fn main(){" + body + "}", "E0102")
-                self.assertTrue(any("requires a Copy T" in d["message"]
+                # SA.6: the bounded member `fn Cell<T: Copy>.get` reports through the bound.
+                self.assertTrue(any("does not implement Copy" in d["message"]
                                     for d in data["diagnostics"]), data)
+        # SA.6: a bounded but non-Copy parameter (`T: Share`) does not meet the member's Copy bound.
+        self.reject(prelude + "fn bad<T: Share>(c: &Cell<T>): T { return c.get(); } fn main() {}",
+                    "E0102")
         # `&mut` of a Cell is still exclusive: no shared borrow while it lives.
         self.reject(prelude + "fn main(){ var c = Cell.new(1); let a = &mut c; let b = &c;"
                     " a.set(2); let k = b.get(); }", "E0202")

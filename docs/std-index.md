@@ -88,7 +88,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 |---|---|---|---|
 | `Cell` | struct | `pub struct Cell<T>` | A mutable slot usable through a shared `&`. |
 | `Cell.new` | fn | `pub fn Cell.new(value: T): Self` | A cell holding `value`. |
-| `Cell.get` | fn | `pub fn Cell.get(self: &Self): T` | A copy of the contents. |
+| `Cell.get` | fn | `pub fn Cell<T: Copy>.get(self: &Self): T` | A copy of the contents. |
 | `Cell.set` | fn | `pub fn Cell.set(self: &Self, value: T)` | Stores `value`; the old contents are dropped (D-C125: any `T`). |
 | `Cell.replace` | fn | `pub fn Cell.replace(self: &Self, value: T): T` | Stores `value` and returns the old contents. |
 | `Cell.swap` | fn | `pub fn Cell.swap(self: &Self, other: &Cell<T>)` | Exchanges the contents of two cells (the same cell twice is a no-op). |

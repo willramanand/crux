@@ -6182,7 +6182,13 @@ class Checker {
                            e->span);
                 }
             }
-            if (p.copy_bound && !argument.copyable()) {
+            // SA.6: a type parameter argument is Copy when its own declaration says so (Copy or
+            // Plain), the rule check_instance_bounds uses (`dup<T: Copy>` calling `c.get()`).
+            const GenericParam* declared = argument.form == Type::Parameter
+                                               ? scope_type_parameter(program, argument)
+                                               : nullptr;
+            if (p.copy_bound &&
+                !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
                 unmet("Copy", "E0102");
             }
             if (p.fn_signature &&
@@ -11890,39 +11896,6 @@ class Checker {
                     s.fail("E0830",
                            "'Uninit.write' of a Linear value requires an `unsafe { }` block "
                            "(the Uninit never drops it; assume_init must take it out, D589)",
-                           e->span);
-                }
-            }
-            if (f.name == "Cell.get" && !e->args.empty()) {
-                // GE.1b (D-C215): `get` copies the contents out, so `T` must be Copy (a bitwise
-                // read of a non-Copy value would duplicate it). Method and path forms both.
-                auto base = e->args[0]->type;
-                while (base.reference() || base.form == Type::Owner) {
-                    base = Type(*base.element);
-                }
-                // A generic parameter is Copy when its declared bound says so (Copy or Plain),
-                // the same rule as the instantiation bound check; an unbounded `T` stays refused.
-                const auto cell_arg_copyable = [&](const Type& arg) {
-                    if (arg.form != Type::Parameter) {
-                        return arg.copyable();
-                    }
-                    for (size_t j = 0;
-                         program.type_parameters && j < program.type_parameters->size(); ++j) {
-                        const auto& declared = (*program.type_parameters)[j];
-                        if (declared.name == arg.name) {
-                            return declared.copy_bound || declared.plain_bound;
-                        }
-                    }
-                    return false;
-                };
-                if (auto c = program.structures->find(base.name);
-                    c != program.structures->end() && c->second->module_name == "std.cell" &&
-                    c->second->instance_args.size() == 1 &&
-                    !cell_arg_copyable(c->second->instance_args[0])) {
-                    s.fail("E0102",
-                           "'Cell.get' requires a Copy T; '" +
-                               std::string(c->second->instance_args[0].name) +
-                               "' is not Copy (use replace or into_inner, D-C215)",
                            e->span);
                 }
             }

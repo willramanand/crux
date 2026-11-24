@@ -264,8 +264,8 @@ to use` (landed GE.1b); this section does not repeat it, it records the rules th
 - Lowering: only Indirect by-value parameters carried `noalias readonly captures(none)`
   (`src/lowering/abi.cpp` begin_function); a type holding InteriorMut now gets none. `&` params
   were already bare `ptr`; no `!invariant.load` is emitted anywhere. Generic instances checked by hand.
-- `Cell<T>` = `stdlib/std/cell.cx`; `Cell.get` Copy check in the checker call path next to the
-  `Uninit.write` Linear check (E0102). `into_inner` = read + `forget` (field move out of a generic
+- `Cell<T>` = `stdlib/std/cell.cx`; `Cell.get` needs Copy through the bounded member
+  `fn Cell<T: Copy>.get` (SA.6 dropped the checker's name check; E0102 from the bound). `into_inner` = read + `forget` (field move out of a generic
   `self` is E9000 in lowering, debt). std::memory bodies may name their operations unqualified.
 - Tests: `test_cell` (O0 + O2 run, aliasing two `&Cell`, non-Copy payloads, IR scan incl. nested
   + plain twin), `test_cell_rejections` (non-Copy get both forms, `&mut` exclusive E0202, private
