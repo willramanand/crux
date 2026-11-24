@@ -1564,3 +1564,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std-hash | R5.10a FAST: SipHash13 vectors run on Windows O0 / O2 only (no Linux G4), no fuzz / differential vs a C reference beyond the 64 vectors + bench checksum | tests/test_compiler.py test_siphash13_vectors | HX
 - [ ] std-hash | R5.10a: no `Hash` for StringView / Slice<u8> / String / raw pointers (E0901 compound conformance; String needs string.cx <-> hash.cx import order); Map<String, V> keys wait for it | stdlib/std/hash.cx | R5.10b / R5c.1
 - [ ] std-hash | R5.10a: signed ints hash through a branchy `twos` helper (no bit-reinterpreting cast) | stdlib/std/hash.cx twos | R5.10 carry
+- [ ] lang | R5.10a review nit: `for (i in &mut r)` over a range value takes the borrowed deref path (counts a copy, correct) but has no test | src/checker.cpp ~11973 range_value_form | L1 slice 6
+- [ ] std | R5.10a review nit: hash twos() i16 / isize paths untested (vectors cover i8 / i32 / i64) -> add vectors | stdlib/std/hash.cx ~255 | R5.10b first commit
