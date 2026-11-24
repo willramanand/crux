@@ -1561,7 +1561,8 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
   (done sa-5, D785: leaf std::ffi::cstr, ref structs; dogfood-fixes.md "SA.5 done")
 - [ ] SA.6 Name checks -> declarations: `fn Cell<T: Copy>.get`, `@builtin` marker for `std::memory` intrinsics +
       `Uninit` rule, handler-typed `print` rewrite (SA.2 #6, #8-#10)
-- [ ] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)
+- [x] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)
+  (done sa-7, D-C304: `std::fmt::Describe`, String + io::Error conform; simplicity-audit.md Calls)
 - [ ] SA.8 (user approved 2026-11-24) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
 - [ ] SA.9 (user approved 2026-11-24) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
       `&Fn` under `&I`, one "unsafe conformance" rule (SA.3 merges)

@@ -10963,18 +10963,24 @@ class Checker {
     // (operands_first): every hole runs once even after an overflow.
     // SA.6 slice 2 (D-C295): std's `fmt::Handler` marker interface; null while std::fmt is not
     // loaded (then no type is a handler).
-    const Interface* handler_marker() const {
+    const Interface* fmt_interface(std::string_view name) const {
         for (const auto& u : program.units) {
             if (u->module.name != "std.fmt") {
                 continue;
             }
             for (const auto& i : u->module.interfaces) {
-                if (i.name == "Handler") {
+                if (i.name == name) {
                     return &i;
                 }
             }
         }
         return nullptr;
+    }
+    const Interface* handler_marker() const {
+        return fmt_interface("Handler");
+    }
+    const Interface* describe_interface() const {
+        return fmt_interface("Describe");
     }
     bool interpolation_handler(E& e) {
         // `buf.try_write(..)` on a local parses as a dotted Call (args = the arguments);
@@ -11094,8 +11100,13 @@ class Checker {
                 finish->args.push_back(std::move(call));
                 continue;
             }
-            const bool text = type.string_view() ||
-                              (type.form == Type::Named && type.name == "std.string.String");
+            // SA.7 (D-C304): a named type conforming to `fmt::Describe` (`String`, `io::Error`,
+            // user error types) formats as its `description()` text; no name match. A type
+            // parameter bounded by it (`T: fmt::Describe`) qualifies and lowers to the bound call.
+            const bool nameable = type.form == Type::Named || type.form == Type::Parameter;
+            const auto* describe = nameable ? describe_interface() : nullptr;
+            const bool described = describe && satisfies(type, describe);
+            const bool text = type.string_view() || described;
             if (format.spec != 0 && (text || type == Type{"bool"} || type.character())) {
                 s.fail("E0125",
                        "format specifiers apply to integer holes only; bool, char and text "
@@ -11103,10 +11114,10 @@ class Checker {
                        at);
             }
             if (text) {
-                if (!type.string_view()) {
+                if (described) {
                     auto view = std::make_unique<Expr>();
                     view->kind = Expr::MethodCall;
-                    view->text = "view";
+                    view->text = "description";
                     view->span = at;
                     view->args.push_back(std::move(value));
                     value = std::move(view);
@@ -11127,48 +11138,15 @@ class Checker {
             if (type.floating()) {
                 s.fail("E0901", "float interpolation holes land in R5.9b (D965)", at);
             }
-            // D851: a named type with `description(self: &Self): StringView` formats as that
-            // text (Rust's `Error::description`); `main(): .. fails E` prints E this way.
-            const auto declares_description = [&] {
-                const std::string name = type.name.str();
-                const auto dot = name.find_last_of('.');
-                if (type.form != Type::Named || format.spec || dot == std::string::npos ||
-                    (!program.structures->contains(name) &&
-                     !program.enumerations->contains(name))) {
-                    return false;
-                }
-                const auto method = name.substr(dot + 1) + ".description";
-                return std::ranges::any_of(program.units, [&](const auto& u) {
-                    return u->module.name == std::string_view(name).substr(0, dot) &&
-                           std::ranges::any_of(u->module.functions,
-                                               [&](const Function& f) { return f.name == method; });
-                });
-            };
-            const auto* describe =
-                declares_description() ? find_method(type, "description", at) : nullptr;
-            if (describe && describe->parameters.size() == 1 &&
-                describe->parameters[0].type.form == Type::SharedReference &&
-                describe->result.string_view()) {
-                auto view = std::make_unique<Expr>();
-                view->kind = Expr::MethodCall;
-                view->text = "description";
-                view->span = at;
-                view->args.push_back(std::move(value));
-                auto call = step("fmt_text");
-                call->args.push_back(std::move(view));
-                align(*call);
-                finish->args.push_back(std::move(call));
-                continue;
-            }
             if (value->kind == Expr::Name && value->text == "$e") {
                 s.fail("E0107",
                        "main's error type cannot be printed: 'fails E' needs an integer, bool, "
-                       "char, text or a type with 'description(self: &Self): StringView' (D851)",
+                       "char, text or a type conforming to 'fmt::Describe' (D851, SA.7)",
                        at);
             }
             s.fail("E0102",
                    "this hole type cannot be formatted: holes take integers, bool, char, "
-                   "StringView or String (D603)",
+                   "StringView or a type conforming to 'fmt::Describe' (D603, SA.7)",
                    at);
         }
         // The steps travel as one `Slice<bool>` view of a caller temp array (the R5.8a pack

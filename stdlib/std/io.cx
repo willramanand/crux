@@ -63,7 +63,7 @@ pub enum ErrorKind {
 
 /// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
 /// std itself found the problem).
-pub struct Error {
+pub struct Error impl fmt::Describe {
     /// The portable kind.
     pub kind: ErrorKind;
     /// The OS error number (errno on POSIX, `GetLastError` on Windows), 0 if none.

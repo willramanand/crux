@@ -26,6 +26,13 @@ pub interface Writer {
 /// string-format.md Handlers). `Buffer` and `io::Printer` conform.
 pub interface Handler {}
 
+/// Readable text for a `$".."` hole (SA.7, D-C304): a hole whose type conforms formats as
+/// `description()`, the way `main(): .. fails E` prints `E` after `error: `. `String` and
+/// `io::Error` conform; a type without the conformance is no hole type, whatever its methods.
+pub interface Describe {
+    fn description(self: &Self): StringView;
+}
+
 /// A write did not fit in a `Buffer`.
 pub enum FormatOverflow {
     full,

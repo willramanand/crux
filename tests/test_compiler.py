@@ -19719,10 +19719,11 @@ fn main(): i32 {
                          (1, b"before\n", b"error: not found\n"))
         user = self.build_io_program("""\
             module main;
+            import std::fmt;
             import std::io;
             import std::string::StringView;
 
-            enum Problem {
+            enum Problem impl fmt::Describe {
                 empty,
             }
 
@@ -19760,7 +19761,7 @@ fn main(): i32 {
             "    return err(.oops);\n}\n"), "--format", "json")
         data = self.envelope(result)
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0107"])
-        self.assertIn("description", data["diagnostics"][0]["message"])
+        self.assertIn("fmt::Describe", data["diagnostics"][0]["message"])
 
     def test_io_read_line_bufwriter(self):
         # R6a.4e slice 2: Stdin.read_line keeps the newline (CRLF too), returns 0 at end of
@@ -19988,6 +19989,7 @@ fn main(): i32 {
         executable = self.build_io_program("""\
             module main;
             import std::env;
+            import std::fmt;
             import std::io;
             import std::process;
             import std::string::StringView;
@@ -20008,7 +20010,7 @@ fn main(): i32 {
                 }
             }
 
-            enum Problem {
+            enum Problem impl fmt::Describe {
                 bad,
             }
 
@@ -20115,14 +20117,51 @@ fn main(): i32 {
         run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
         self.assertEqual((run.returncode, run.stdout), (2, b"one\ntw"))
 
-    def test_io_description_needs_shared_self(self):
-        # R6a.4f (R6a.4e s2 nit): `description` must take `self: &Self` to format a hole.
+    def test_io_description_needs_describe(self):
+        # SA.7 (D-C304): a hole formats through `fmt::Describe`, not a `description` name match:
+        # the method alone is E0107 / E0102; the conformance with `&mut self` breaks the
+        # interface signature instead.
+        bare = ("module main;\nimport std::string::StringView;\nenum Bad {\n    oops,\n}\n"
+                "fn Bad.description(self: &Self): StringView {\n    return \"x\";\n}\n")
         result = self.invoke("check", self.fixture(
-            "module main;\nimport std::string::StringView;\nenum Bad {\n    oops,\n}\n"
+            bare + "fn main(): i32 fails Bad {\n    return err(.oops);\n}\n"), "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0107"])
+        self.assertIn("fmt::Describe", data["diagnostics"][0]["message"])
+        result = self.invoke("check", self.fixture(
+            bare.replace("module main;\n", "module main;\nimport std::fmt;\n") + "fn main() {\n    var st: u8[8] = [0; 8];\n"
+            "    var buf = fmt::Buffer.over(&mut st);\n"
+            "    let b = Bad.oops;\n    discard buf.try_write($\"{b}\");\n}\n"), "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"])
+        result = self.invoke("check", self.fixture(
+            "module main;\nimport std::fmt;\nimport std::string::StringView;\n"
+            "enum Bad impl fmt::Describe {\n    oops,\n}\n"
             "fn Bad.description(self: &mut Self): StringView {\n    return \"x\";\n}\n"
             "fn main(): i32 fails Bad {\n    return err(.oops);\n}\n"), "--format", "json")
         data = self.envelope(result)
-        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0107"])
+        self.assertNotEqual(data["status"], "success", data)
+
+    def test_generic_describe_bound_hole(self):
+        # SA.7 review: a type parameter bounded by `fmt::Describe` is a hole type (it lowers to
+        # the bound `description()` call); an unbounded one stays E0102.
+        head = ("module main;\nimport std::fmt;\nimport std::io;\nimport std::string::StringView;\n"
+                "enum Problem impl fmt::Describe {\n    empty,\n}\n"
+                "fn Problem.description(self: &Self): StringView {\n    return \"input was empty\";\n}\n")
+        put = ("fn put<T%s>(buf: &mut fmt::Buffer, t: T) {\n"
+               "    discard buf.try_write($\"<{t}>\");\n}\n")
+        main = ("fn main(): i32 fails io::Error {\n    var st: u8[32] = [0; 32];\n"
+                "    var buf = fmt::Buffer.over(&mut st);\n    put(&mut buf, Problem.empty);\n"
+                "    var out = io::stdout();\n    try io::write_all(&mut out, buf.as_bytes());\n"
+                "    return ok(0);\n}\n")
+        executable = self.build_io_program(head + put % ": fmt::Describe" + main,
+                                           "generic-describe-hole")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
+        self.assertEqual((run.returncode, run.stdout), (0, b"<input was empty>"))
+        result = self.invoke("check", self.fixture(
+            head + put % "" + "fn main() {\n}\n"), "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"])
 
     ENV_PROGRAM = """\
         module main;

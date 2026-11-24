@@ -41,7 +41,8 @@ deviations below accepted as defaults (D600-D603). Calls D600-D614, D625-D626.
    `String.append`. No `string + object` conversion, no implicit `to_string`.
 3. **Invariant formatting only (D602):** fixed `.` decimal separator, no grouping, no currency.
 4. **Formattable types (D603):** until interfaces (spec §11) only built-ins format: integers (incl. 128-bit), floats,
-   `bool`, `char`, `StringView` / `String`. Other hole types -> error. User types + derived enum names: F2.
+   `bool`, `char`, `StringView`. SA.7 (D-C304): a named type conforming to `std::fmt::Describe`
+   (`String`, `io::Error`, user error types) formats as `description()`. Other hole types -> error. User types + derived enum names: F2.
 - **Constant interpolation (C# 10, D607):** every hole a constant `StringView` and no alignment / format -> folds to
   a static `StringView`, usable in `const`. (C# 10 rule; numbers stay runtime until `const fn` formatting, F2.)
 

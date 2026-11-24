@@ -14,6 +14,7 @@ import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::collection;
 import std::collection::ArrayList;
+import std::fmt;
 import std::iter;
 import std::ops::Eq;
 import std::slice;
@@ -22,7 +23,7 @@ import std::string::utf8;
 import std::string::utf8::Utf8Error;
 
 /// Owned, growable, always well-formed UTF-8 text. Invariant: `bytes` holds well-formed UTF-8.
-pub struct String impl Eq, Eq<StringView> {
+pub struct String impl Eq, Eq<StringView>, fmt::Describe {
     bytes: ArrayList<u8>;
 }
 
@@ -192,6 +193,11 @@ pub fn String.view(self: &Self): StringView {
     unsafe {
         return StringView.from_utf8_unchecked(self.bytes.as_slice());
     }
+}
+
+/// The text as is: what a `$"{s}"` hole prints (`fmt::Describe`, SA.7).
+pub fn String.description(self: &Self): StringView {
+    return self.view();
 }
 
 /// `a == b`: byte equality (no normalization, spec section 10).

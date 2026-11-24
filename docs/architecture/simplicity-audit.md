@@ -134,3 +134,18 @@ Tally (33 rows): keep 27, merge 4 (thunk + `params` = user calls; `&Fn` docs, pr
 
 Watch: `params` vs collection literals (decide at R5d step 0), `memory::replace` general store rule (needs
 borrow design), `Arena.create` sealed list (revisit at R4-5).
+
+## Calls (lane C, SA.7-SA.11)
+
+- D-C304 (SA.7) `Describe` lives in `std::fmt` (`interface Describe { fn description(self: &Self): StringView; }`);
+  `String` (new `String.description` = `view()`) and `io::Error` conform; `std::string` now imports `std::fmt`.
+  Holes match by conformance only: a bare `description` method is E0102 / E0107. Holes do not peel `&T` (as
+  before). A `Describe` hole with a format spec is E0125 (was E0102 for user types).
+
+## Implementation notes
+
+- SA.7: `checker.cpp` hole lowering asks `satisfies(type, fmt::Describe)` (`describe_interface()`, beside
+  `handler_marker()`); the `std.string.String` name check and the D851 method-name scan are gone. Fix found on
+  the way: `signature_matches` read a requirement's written `StringView` result unresolved (no borrow), so any
+  impl of a requirement returning a ref struct failed E0413; it now resolves requirement parts (test
+  `test_requirement_ref_struct_result_borrows_self`).

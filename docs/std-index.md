@@ -17,7 +17,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (8 items, `stdlib/std/ffi/cstr.cx`)
-- `std::fmt` (18 items, `stdlib/std/fmt.cx`)
+- `std::fmt` (19 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::io` (50 items, `stdlib/std/io.cx`)
@@ -31,7 +31,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (26 items, `stdlib/std/slice.cx`)
-- `std::string` (31 items, `stdlib/std/string.cx`)
+- `std::string` (32 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
@@ -298,6 +298,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 |---|---|---|---|
 | `Writer` | interface | `pub interface Writer` | A byte sink (D964). |
 | `Handler` | interface | `pub interface Handler` | Marker (SA.6, D-C295): a type taking `$".."` through the handler protocol (`try_write` -> `fmt_begin`, `fmt_literal` / `fmt_*` per hole, `fmt_finish`; string-format.md Handlers). |
+| `Describe` | interface | `pub interface Describe` | Readable text for a `$".."` hole (SA.7, D-C304): a hole whose type conforms formats as `description()`, the way `main(): .. |
 | `FormatOverflow` | enum | `pub enum FormatOverflow` | A write did not fit in a `Buffer`. |
 | `Buffer` | ref struct | `pub ref struct Buffer impl Writer, Handler` | Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut storage);`. |
 | `Buffer.over` | fn | `pub fn Buffer.over(bytes: SliceMut<u8>): Self from bytes` | An empty buffer over `bytes`. |
@@ -383,7 +384,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `ErrorKind` | enum | `pub enum ErrorKind` | What went wrong, portable across targets. |
-| `Error` | struct | `pub struct Error` | An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when std itself found the problem). |
+| `Error` | struct | `pub struct Error impl fmt::Describe` | An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when std itself found the problem). |
 | `Read` | interface | `pub interface Read` | A byte source. |
 | `Write` | interface | `pub interface Write` | A byte sink. |
 | `Stdin` | struct | `pub struct Stdin impl Read` | Standard input. |
@@ -685,7 +686,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `String` | struct | `pub struct String impl Eq, Eq<StringView>` | Owned, growable, always well-formed UTF-8 text. |
+| `String` | struct | `pub struct String impl Eq, Eq<StringView>, fmt::Describe` | Owned, growable, always well-formed UTF-8 text. |
 | `String.new` | fn | `pub fn String.new(): Self` | An empty string on the global heap. |
 | `String.using` | fn | `pub fn String.using(allocator: AllocRef): Self` | An empty string whose bytes come from `allocator`. |
 | `String.try_with_capacity` | fn | `pub fn String.try_with_capacity(bytes: usize): Self fails AllocError` | An empty string on the global heap with room for at least `bytes` bytes, or the allocator's error. |
@@ -708,6 +709,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `String.try_push_utf8_lossy` | fn | `pub fn String.try_push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends `bytes` as text, each maximal ill-formed subpart replaced with U+FFFD (Unicode section 3.9 best practice). |
 | `String.push_utf8_lossy` | fn | `pub fn String.push_utf8_lossy(self: &mut Self, bytes: Slice<u8>)` | `try_push_utf8_lossy`; stops the program when the allocator fails. |
 | `String.view` | fn | `pub fn String.view(self: &Self): StringView` | The text as a read-only view, borrowing the string (no copy). |
+| `String.description` | fn | `pub fn String.description(self: &Self): StringView` | The text as is: what a `$"{s}"` hole prints (`fmt::Describe`, SA.7). |
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
 | `String.Eq` | fn | `pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool` | `s == view`: byte equality with a view or literal (`s == "text"`). |
 | `StringView.starts_with` | fn | `pub fn StringView.starts_with(self: Self, prefix: StringView): bool` | True when `self` begins with `prefix` (Rust `str::starts_with`, byte compare). |
