@@ -84,6 +84,89 @@ pub fn split_at<T>(view: Slice<T>, mid: usize): SplitAt<T> {
     return { left: view[0..mid], right: view[mid..n] };
 }
 
+/// The data pointer of `view` (a range argument `view[a..b]` is bounds-checked at the call).
+fn data_mut<T>(view: SliceMut<T>): T* {
+    return view.as_mut_ptr();
+}
+
+/// The first element of an exclusive view and the elements after it: the result of
+/// `split_first_mut`. Both borrow the split view's elements exclusively and are disjoint, so
+/// both may be written while they live (a ref struct, spec section 6).
+pub ref struct SplitFirstMut<T> {
+    /// The first element.
+    pub first: &mut T;
+    /// Every element after `first` (empty for a one-element view).
+    pub rest: SliceMut<T>;
+}
+
+/// The two disjoint halves of an exclusive view cut at one index: the result of
+/// `split_at_mut`.
+pub ref struct SplitAtMut<T> {
+    /// Elements `0..mid`.
+    pub left: SliceMut<T>;
+    /// Elements `mid..len`.
+    pub right: SliceMut<T>;
+}
+
+/// Splits `view` into its first element and the rest, both writable at once (Rust
+/// `[T]::split_first_mut`, which returns `None` on an empty slice). Panics (index out of
+/// bounds) when `view` is empty: check `view.len() > 0` first (DF.3c, D771). The parts keep
+/// `view`'s exclusive loan: the viewed array is not usable while either lives.
+/// @example run expect-exit=0
+/// module ex::split_first_mut;
+/// import std::slice;
+/// fn main(): i32 {
+///     var xs: u32[3] = [7, 8, 9];
+///     let s = slice::split_first_mut<u32>(&mut xs);
+///     *s.first += s.rest[1];
+///     s.rest[0] = 1;
+///     if (xs[0] != 16 || xs[1] != 1) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn split_first_mut<T>(view: SliceMut<T>): SplitFirstMut<T> {
+    let n = view.len();
+    let head = &raw mut view[0];
+    let tail = data_mut<T>(view[1..n]);
+    unsafe {
+        // Sound: index 0 and the range 1..n were bounds-checked above, so the one-element
+        // view at 0 and the rest are disjoint parts of `view` (the split anchor, D772).
+        let first = SliceMut.from_raw_parts_split(view, head, 1);
+        let rest = SliceMut.from_raw_parts_split(view, tail, n - 1);
+        return { first: &mut first[0], rest: move rest };
+    }
+}
+
+/// Cuts `view` at `mid` into two halves writable at once: `left` holds elements `0..mid`,
+/// `right` the rest (Rust `[T]::split_at_mut`). Panics (index out of bounds) unless `mid <=
+/// view.len()`. The halves keep `view`'s exclusive loan.
+/// @example run expect-exit=0
+/// module ex::split_at_mut;
+/// import std::slice;
+/// fn main(): i32 {
+///     var xs: u32[4] = [1, 2, 3, 4];
+///     let s = slice::split_at_mut<u32>(&mut xs, 1);
+///     s.left[0] = s.right[2];
+///     s.right[0] = 0;
+///     if (xs[0] != 4 || xs[1] != 0) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn split_at_mut<T>(view: SliceMut<T>, mid: usize): SplitAtMut<T> {
+    let n = view.len();
+    let tail = data_mut<T>(view[mid..n]);
+    let head = view.as_mut_ptr();
+    unsafe {
+        // Sound: mid <= n was bounds-checked above, so 0..mid and mid..n are disjoint parts
+        // of `view` (the split anchor, D772).
+        let left = SliceMut.from_raw_parts_split(view, head, mid);
+        let right = SliceMut.from_raw_parts_split(view, tail, n - mid);
+        return { left: move left, right: move right };
+    }
+}
+
 /// Copies every element of `source` into `dest` (one `memcpy`). Panics unless both have the
 /// same length. The two views never overlap: `dest` is an exclusive borrow, so `source` cannot
 /// view the same elements (`copy_from(&mut a, &a)` is a borrow error).

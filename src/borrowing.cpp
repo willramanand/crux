@@ -5212,6 +5212,21 @@ class BorrowChecker {
             // H2.3b: `bytes_of[_mut](&v)` borrows its reference operand the same way (an anchor).
             const bool bytes_view =
                 e.kind == Expr::PointerMethod && (e.text == "bytes_of" || e.text == "bytes_of_mut");
+            if (e.kind == Expr::PointerMethod && e.text == "from_raw_parts_split") {
+                // DF.3c (D772): the split anchor. The view holds the named anchor's own
+                // references (read, not moved, no new loan), so sibling views cut from one
+                // anchor share its loans and never conflict with each other, while the owner
+                // stays borrowed (writing it while a view lives is E0202) and a view never
+                // outlives the anchor's loans (E0204). Disjointness is the unsafe obligation.
+                auto anchor = expression(*e.args[0], state, true);
+                result.references = std::move(anchor.references);
+                result.moves.insert(anchor.moves.begin(), anchor.moves.end());
+                for (size_t i = 1; i < e.args.size(); ++i) {
+                    auto value = expression(*e.args[i], state);
+                    result.moves.insert(value.moves.begin(), value.moves.end());
+                }
+                return result;
+            }
             if (e.kind == Expr::PointerMethod &&
                 (bytes_view || e.text == "from_raw_parts" || e.text == "from_raw_parts_mut")) {
                 const bool mut = e.text == "from_raw_parts_mut" || e.text == "bytes_of_mut";
@@ -5299,8 +5314,13 @@ class BorrowChecker {
                 }
                 return result;
             }
+            // DF.3c: `view.as_ptr()` / `as_mut_ptr()` read the view's address, not its
+            // elements: the operand (`*view` after the checker's rewrite) is inspected, not
+            // copied, so a view of noncopyable `T` has a data pointer too (was E0205).
+            const bool address =
+                e.kind == Expr::PointerMethod && (e.text == "as_ptr" || e.text == "as_mut_ptr");
             for (const auto& arg : e.args) {
-                auto value = expression(*arg, state);
+                auto value = expression(*arg, state, address);
                 result.moves.insert(value.moves.begin(), value.moves.end());
             }
             return result;

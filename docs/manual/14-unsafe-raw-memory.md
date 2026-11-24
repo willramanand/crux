@@ -508,7 +508,10 @@ are unsafe (p non-null, aligned, `len` initialized values in one allocation, no 
 a `SliceMut` lives). Without an anchor the view borrows the pointer variable, so it cannot be
 returned or outlive it; `from_raw_parts(anchor, p, len)` borrows `anchor` instead, which lets a
 method return the view `from self`. `s.as_ptr()` / `s.as_mut_ptr()` give the data pointer back
-(safe). `&*p` and `&raw (*p).f` work in `unsafe` too; the reference borrows the pointer variable.
+(safe). `SliceMut.from_raw_parts_split(anchor, p, len)` is the split anchor (how `slice::split_at_mut`
+is written): the view holds the named `anchor`'s own loans instead of a new reborrow, so several views
+cut from one anchor can all be written at once. You promise they are disjoint and that `anchor` is not
+used while one lives; the checker still blocks the owner and stops a view outliving the anchor's loan. `&*p` and `&raw (*p).f` work in `unsafe` too; the reference borrows the pointer variable.
 
 ```crux run expect-exit=42
 module raw::raw_view;

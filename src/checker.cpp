@@ -4396,10 +4396,12 @@ class Checker {
         }
         return unit.shipped_std && root == "StringView";
     }
-    // H2.2c (D573): `Slice.from_raw_parts(..)` / `SliceMut.from_raw_parts_mut(..)`.
+    // H2.2c (D573): `Slice.from_raw_parts(..)` / `SliceMut.from_raw_parts_mut(..)`; DF.3c
+    // (D772): the split anchor `SliceMut.from_raw_parts_split(anchor, ..)`.
     bool raw_view_call(const Expr& e) const {
         return e.kind == Expr::Call && !e.type_args &&
-               (e.text == "Slice.from_raw_parts" || e.text == "SliceMut.from_raw_parts_mut") &&
+               (e.text == "Slice.from_raw_parts" || e.text == "SliceMut.from_raw_parts_mut" ||
+                e.text == "SliceMut.from_raw_parts_split") &&
                !local_root(e.text);
     }
     bool local_root(const std::string& name) const {
@@ -8519,9 +8521,24 @@ class Checker {
     // `SliceMut.from_raw_parts_mut([anchor,] p, len)`, unsafe. Rewritten to Expr::PointerMethod
     // (text = the method name, args as written). The view borrows the anchor reference when
     // given, else the pointer's own place (scoped like `&p`), so it never outlives either.
+    // DF.3c (D772): `SliceMut.from_raw_parts_split(anchor, p, len)` is the split anchor: the
+    // view holds the anchor's own loans (no new reborrow, anchor not moved), so several views
+    // cut from one named `&mut` anchor are siblings that never conflict with each other; the
+    // caller promises they are disjoint (the unsafe obligation).
     void raw_view(E& e) {
-        const bool mut = e->text == "SliceMut.from_raw_parts_mut";
+        const bool split = e->text == "SliceMut.from_raw_parts_split";
+        const bool mut = split || e->text == "SliceMut.from_raw_parts_mut";
         const std::string spelled = e->text;
+        if (split && e->args.size() != 3) {
+            s.fail("E0102", "SliceMut.from_raw_parts_split takes (anchor, pointer, length)",
+                   e->span);
+        }
+        if (split && e->args[0]->kind != Expr::Name) {
+            s.fail("E0102",
+                   "a split anchor must be a named `&mut` reference or view (a local or "
+                   "parameter), not an expression (D772)",
+                   e->args[0]->span);
+        }
         if (unsafe_depth == 0) {
             s.fail("E0830",
                    "'" + spelled +
@@ -8566,7 +8583,7 @@ class Checker {
         }
         expression(e->args[anchored ? 2 : 1], Type{"usize"});
         e->kind = Expr::PointerMethod;
-        e->text = mut ? "from_raw_parts_mut" : "from_raw_parts";
+        e->text = split ? "from_raw_parts_split" : mut ? "from_raw_parts_mut" : "from_raw_parts";
         e->type = Type::compose(mut ? Type::MutableReference : Type::SharedReference,
                                 Type::array(element, Type::unsized));
         e->is_place = false;

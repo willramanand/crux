@@ -27,7 +27,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (12 items, `stdlib/std/slice.cx`)
+- `std::slice` (16 items, `stdlib/std/slice.cx`)
 - `std::string` (28 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
@@ -479,6 +479,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `SplitAt` | ref struct | `pub ref struct SplitAt<T>` | The two halves of a view cut at one index: the result of `split_at`. |
 | `split_first` | fn | `pub fn split_first<T>(view: Slice<T>): SplitFirst<T>` | Splits `view` into its first element and the rest (Rust `[T]::split_first`, which returns `None` on an empty slice). |
 | `split_at` | fn | `pub fn split_at<T>(view: Slice<T>, mid: usize): SplitAt<T>` | Cuts `view` at `mid`: `left` holds elements `0..mid`, `right` the rest (Rust `[T]::split_at`). |
+| `SplitFirstMut` | ref struct | `pub ref struct SplitFirstMut<T>` | The first element of an exclusive view and the elements after it: the result of `split_first_mut`. |
+| `SplitAtMut` | ref struct | `pub ref struct SplitAtMut<T>` | The two disjoint halves of an exclusive view cut at one index: the result of `split_at_mut`. |
+| `split_first_mut` | fn | `pub fn split_first_mut<T>(view: SliceMut<T>): SplitFirstMut<T>` | Splits `view` into its first element and the rest, both writable at once (Rust `[T]::split_first_mut`, which returns `None` on an empty slice). |
+| `split_at_mut` | fn | `pub fn split_at_mut<T>(view: SliceMut<T>, mid: usize): SplitAtMut<T>` | Cuts `view` at `mid` into two halves writable at once: `left` holds elements `0..mid`, `right` the rest (Rust `[T]::split_at_mut`). |
 | `copy_from` | fn | `pub fn copy_from<T: Copy>(dest: SliceMut<T>, source: Slice<T>)` | Copies every element of `source` into `dest` (one `memcpy`). |
 | `fill` | fn | `pub fn fill<T: Copy>(dest: SliceMut<T>, value: T)` | Stores `value` in every element of `dest`. |
 | `copy_within` | fn | `pub fn copy_within<T: Copy>(view: SliceMut<T>, start: usize, end: usize, dest: usize)` | Copies elements `start..end` of `view` to the elements starting at `dest` in the same view (one `memmove`; the ranges may overlap). |

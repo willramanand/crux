@@ -475,4 +475,12 @@ Entry format:
 - Workaround: none; DF.3c slice 1 ships only the shared `split_first` / `split_at`; P1b stays unwritten.
 - Proposal: compiler-known `split_first_mut` / `split_at_mut` (Q9 original) or an unsafe split-anchor
   primitive (dogfood-fixes.md `### DF.3c` Left); ROADMAP DF.3c slice 2.
+- Outcome: DF.3c slice 2 (D772): unsafe split anchor `SliceMut.from_raw_parts_split`; `split_first_mut` /
+  `split_at_mut` in std.
+
+## 2026-11-24 DF.3c slice 2 severity low: no field of a noncopyable call result
+- Hurt: `return slice::split_at_mut<u32>(v, 1).right;` -> E0902 "noncopyable fields/payloads require
+  move; partial moves are not implemented" (Rust: `v.split_at_mut(1).1`).
+- Workaround: `let s = slice::split_at_mut<u32>(v, 1); return move s.right;` (tests + manual 11 say so).
+- Proposal: a field of an rvalue struct moves out (the rest of the temporary drops); ROADMAP row.
 - Outcome:

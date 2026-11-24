@@ -1061,7 +1061,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     if (op == "as_ptr" || op == "as_mut_ptr") {
         return array_storage(*e.args[0]).first.value(types);
     }
-    if (op == "from_raw_parts" || op == "from_raw_parts_mut") {
+    if (op == "from_raw_parts" || op == "from_raw_parts_mut" || op == "from_raw_parts_split") {
         const size_t first = e.args.size() == 3 ? 1 : 0;
         if (first) {
             expression(*e.args[0]);

@@ -12728,6 +12728,97 @@ fn main():i32{
                 self.reject(head + body, code)
                 self.reject(head + body, code, env=recheck)
 
+    def test_std_slice_split_mut(self):
+        # DF.3c slice 2 (D772): slice::split_first_mut / split_at_mut on the unsafe split anchor
+        # `SliceMut.from_raw_parts_split`; Rust `[T]::split_first_mut` / `split_at_mut` parity
+        # values (both parts written while both live, one-element rest empty, mid 0 / len give
+        # an empty half, a part split again). Old: E0102 (no such fn).
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        program = (
+            "module main; import std::slice;"
+            " fn main(): i32 { var xs: u32[4] = [1, 2, 3, 4];"
+            " let f = slice::split_first_mut<u32>(&mut xs);"
+            " *f.first += f.rest[2]; f.rest[0] = *f.first + 1;"
+            " if (xs[0] != 5 || xs[1] != 6 || xs[3] != 4) { return 1; }"
+            " var one: u32[1] = [5]; let g = slice::split_first_mut<u32>(&mut one);"
+            " *g.first = 9; if (g.rest.len() != 0 || one[0] != 9) { return 2; }"
+            " let a = slice::split_at_mut<u32>(&mut xs, 0);"
+            " if (a.left.len() != 0 || a.right.len() != 4) { return 3; }"
+            " let b = slice::split_at_mut<u32>(&mut xs, 4);"
+            " if (b.left.len() != 4 || b.right.len() != 0) { return 4; }"
+            " let c = slice::split_at_mut<u32>(&mut xs, 2);"
+            " c.left[1] = c.right[0]; c.right[1] = c.left[0];"
+            " let d = slice::split_at_mut<u32>(c.right, 1); d.left[0] = 10; d.right[0] += 1;"
+            " if (xs[0] != 5 || xs[1] != 3 || xs[2] != 10 || xs[3] != 6) { return 5; }"
+            " return (xs[0] + xs[1] + xs[2] + xs[3]) as i32 + 18; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=recheck)
+        head = "module main; import std::slice; "
+        # A part of a parameter view returned through a fn boundary keeps the caller's loan; a
+        # view of a noncopyable T has a data pointer (as_mut_ptr was E0205 on generic T).
+        tail = (head + "fn tail(v: SliceMut<u32>): SliceMut<u32> { let s = slice::split_at_mut<u32>(v, 1);"
+                " return move s.right; }"
+                " fn main(): i32 { var xs: u32[3] = [1, 2, 3]; let t = tail(&mut xs); t[1] = 40;"
+                " return (xs[1] + xs[2]) as i32; }")
+        self.native(tail, 42)
+        self.accept(tail, env=recheck)
+        for body in ("var xs: u32[0] = []; let s = slice::split_first_mut<u32>(&mut xs); return (*s.first) as i32;",
+                     "var xs: u32[2] = [1, 2]; let s = slice::split_at_mut<u32>(&mut xs, 3); return s.left.len() as i32;"):
+            with self.subTest(panic=body):
+                source = self.fixture(head + "fn main(): i32 {" + body + "}")
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("slice.cx:", run.stderr)
+                self.assertIn("P0006: index out of bounds", run.stderr)
+        # Soundness: the parts keep the view's exclusive loan.
+        cases = {
+            # The parent used while a part lives (write and read).
+            "parent write": ("fn main(): i32 { var xs: u32[2] = [1, 2]; let s = slice::split_at_mut<u32>(&mut xs, 1);"
+                             " xs[1] = 7; s.left[0] = 1; return 0; }", "E0202"),
+            "parent read": ("fn main(): i32 { var xs: u32[2] = [1, 2]; let s = slice::split_first_mut<u32>(&mut xs);"
+                            " let v = xs[1]; *s.first = v; return 0; }", "E0202"),
+            # Two overlapping parts: a second split of the same array while the first lives.
+            "overlap": ("fn main(): i32 { var xs: u32[2] = [1, 2]; let s = slice::split_at_mut<u32>(&mut xs, 1);"
+                        " let t = slice::split_at_mut<u32>(&mut xs, 1); s.right[0] = 1; t.right[0] = 2; return 0; }",
+                        "E0202"),
+            # A part split again: the outer part is blocked while the inner ones live.
+            "part reused": ("fn main(): i32 { var xs: u32[3] = [1, 2, 3]; let s = slice::split_at_mut<u32>(&mut xs, 1);"
+                            " let t = slice::split_at_mut<u32>(s.right, 1); s.right[0] = 9; t.left[0] = 1; return 0; }",
+                            "E0202"),
+            # A part outliving its parent.
+            "dangle": ("fn bad(): SliceMut<u32> { var xs: u32[2] = [1, 2];"
+                       " let s = slice::split_at_mut<u32>(&mut xs, 1); return move s.right; } fn main() {}",
+                       "E0204"),
+            "dangle first": ("fn bad(): &mut u32 { var xs: u32[2] = [1, 2];"
+                             " let s = slice::split_first_mut<u32>(&mut xs); return move s.first; } fn main() {}",
+                             "E0204"),
+            # The primitive: unsafe only, a named anchor only, the owner blocked while a view lives,
+            # a view never outlives the anchor's loan; an exclusive (non-split) anchor used twice
+            # conflicts.
+            "primitive safe": ("fn main() { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs; let p = v.as_mut_ptr();"
+                               " let a = SliceMut.from_raw_parts_split(v, p, 1); }", "E0830"),
+            "primitive anchor expr": ("fn main() { var xs: u32[2] = [1, 2]; let p = &raw mut xs[0];"
+                                      " unsafe { let a = SliceMut.from_raw_parts_split(&mut xs, p, 1); } }", "E0102"),
+            "primitive owner": ("fn main() { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs; let p = v.as_mut_ptr();"
+                                " unsafe { let a = SliceMut.from_raw_parts_split(v, p, 1); xs[0] = 3; a[0] = 4; } }", "E0202"),
+            "primitive dangle": ("fn bad(): SliceMut<u32> { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs;"
+                                 " let p = v.as_mut_ptr(); unsafe { return SliceMut.from_raw_parts_split(v, p, 1); } }"
+                                 " fn main() {}", "E0204"),
+            "anchor twice": ("fn main() { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs; let p = v.as_mut_ptr();"
+                             " unsafe { let a = SliceMut.from_raw_parts_mut(v, p, 1);"
+                             " let b = SliceMut.from_raw_parts_mut(v, p, 1); a[0] = 1; b[0] = 2; } }", "E0202"),
+        }
+        for label, (body, code) in cases.items():
+            with self.subTest(reject=label):
+                self.reject(head + body, code)
+                self.reject(head + body, code, env=recheck)
+
     def test_k16_items_mut_caller(self):
         # K16 (generics-borrowing.md): an item from an exclusive `SliceMut` field `from self.rest`
         # is a borrow of the iterator at the caller (DF.3c slice 1 probe), so K16d's

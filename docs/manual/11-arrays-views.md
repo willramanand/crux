@@ -396,7 +396,27 @@ fn main(): i32 {
 gives `{ left, right }` (elements `0..mid` and `mid..len`), like Rust `split_first` / `split_at`. Both
 parts borrow the view's elements, so the array stays read-only while either lives (`E0202`). An empty view
 (`split_first`) or `mid > len` (`split_at`) traps (`P0006`), like indexing: check `len()` first where
-Rust would match on `None`. The exclusive forms (`SliceMut`) are not built yet.
+Rust would match on `None`.
+
+The exclusive forms take a `SliceMut`: `slice::split_first_mut<T>(view)` gives `{ first: &mut T, rest:
+SliceMut<T> }` and `slice::split_at_mut<T>(view, mid)` gives two `SliceMut` halves. Both parts can be
+written while both live (they never overlap); the array itself is blocked until neither is used
+(`E0202`). To keep one part past the struct, bind it and `move s.right` out (a field of a call result
+cannot be taken directly yet).
+
+```crux run expect-exit=42
+module arrays::splits_mut;
+
+import std::slice;
+
+fn main(): i32 {
+    var xs: u32[4] = [1, 2, 3, 4];
+    let s = slice::split_at_mut<u32>(&mut xs, 2);
+    s.left[0] = s.right[1] * 10;
+    s.right[0] = 0;
+    return (xs[0] + xs[1] + xs[2]) as i32;
+}
+```
 
 ```crux run expect-exit=42
 module arrays::splits;

@@ -351,6 +351,17 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `std::slice` (std cannot declare methods on built-in views yet, like `slice::eq`), safe bodies, result
   `from view` (one input). Empty `split_first` / `mid > len` trap (P0006) as Q9 says, not Rust's
   `Option`: callers check `len()` first. Named ref structs, not tuples (no tuples before L2).
+- D772 (DF.3c slice 2, lead call, user-overridable) `_mut` split = option (b): an unsafe split anchor
+  primitive, not a compiler-known split. `SliceMut.from_raw_parts_split(anchor, p, len)` (unsafe, E0830
+  outside `unsafe`; anchor = a named `&mut` reference / view, else E0102): the view holds the anchor's
+  own loans (anchor read, not moved, no new reborrow), so sibling views never conflict with each other,
+  the owner stays blocked while any lives (E0202) and none outlives the anchor's loans (E0204). Unsafe
+  obligation (`// Sound:` at each use): the views are disjoint and the anchor itself is not used while a
+  view lives (the checker does not see anchor reuse inside the block, as Rust's raw-parts split).
+  General: chunks_mut / Map get_many_mut / swap can cut parts the same way. `slice::split_first_mut` /
+  `split_at_mut` (`SplitFirstMut { first: &mut T, rest }`, `SplitAtMut { left, right }`) are written on
+  it, traps as D771. Why (b): no compiler-known std fn, one general mechanism, the disjointness
+  promise stays explicit in `unsafe`; smallest checker change (one PointerMethod form, no new loan kind).
 
 ## Implementation notes
 
@@ -524,12 +535,17 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `from self.rest` of a `SliceMut` field) are accepted at the impl, but sound: the caller treats an item from
   an exclusive field as a borrow of `it` (two live items E0202; `peek` then `next` E0202). They must become
   E0204 in the same step that relaxes the caller (P1b).
-- Left (DF.3c slice 2), design gap first: `split_first_mut` / `split_at_mut` cannot be written in std. Two
-  exclusive parts of one `SliceMut` need either two anchored `from_raw_parts_mut(view, ..)` (second anchor
-  read = E0202 against the first) or a reference from a raw pointer that carries `view`'s loan
-  (`&mut *p` borrows `p` -> E0204; `memory::transmute<&mut T>(p)` -> E0902 liveness). D-DF6 assumed
-  `unsafe` could express it. Needs a call: (a) compiler-known split (Q9 original), or (b) an unsafe
-  "split anchor" primitive whose views reborrow the anchor's loans as disjoint siblings. Then P1b: K16a move
+- Slice 2: the design gap (two exclusive parts of one `SliceMut` had no std body: a second anchored
+  `from_raw_parts_mut(view, ..)` = E0202 against the first, `&mut *p` borrows `p`) closed by D772, the
+  split anchor `SliceMut.from_raw_parts_split` (checker raw_view, borrowing.cpp copies the anchor's
+  references, lowering = `from_raw_parts_mut`). `slice::split_first_mut` / `split_at_mut` on it; test
+  `test_std_slice_split_mut` (Rust parity O0 + O2 + RECHECK, both parts written at once, a part split
+  again, P0006 traps; rejects: parent write / read while a part lives, second split while the first
+  lives, outer part used while inner parts live, part of a local returned x2, primitive outside unsafe
+  / expression anchor / owner write / view of a local returned, non-split anchor used twice). Fix on
+  the way: `view.as_mut_ptr()` on a view of unbounded `T` was E0205 (borrowing copied `*view`; now
+  inspected). borrow_model fast unsound 0. Manual 11 + 14, spec 6.
+- Left (DF.3c slice 3): P1b: K16a move
   out of `self.rest` + restore before every exit (today E0902, same-statement store only; E0206 wanted),
   caller relaxation for items that left through move-out + split (D124: one exclusive loan, two live items),
   K16b / K16d E0204 at the impl, model generator K16d case, iterators.cx P1b `bump_pair`.
