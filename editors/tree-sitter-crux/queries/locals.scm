@@ -7,6 +7,7 @@
 (closure_expression) @local.scope
 (block) @local.scope
 (for_statement) @local.scope
+(for_in_statement) @local.scope
 (match_arm) @local.scope
 
 ; Definitions
@@ -17,6 +18,9 @@
   name: (identifier) @local.definition)
 
 (let_condition
+  pattern: (identifier) @local.definition)
+
+(for_in_statement
   pattern: (identifier) @local.definition)
 
 (capture

@@ -233,6 +233,7 @@
 
 [
   "for"
+  "in"
   "while"
   "break"
   "continue"

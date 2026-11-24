@@ -272,3 +272,76 @@ fn f() {
           (field_initializer
             (field_identifier)
             (integer_literal)))))))
+
+================================================================================
+Range for, slicing and while let
+================================================================================
+
+fn f(xs: Slice<i32>) {
+  outer: for (i in 0..10) { }
+  for (x in &mut xs) { }
+  let r = a..=b;
+  let s = xs[1..];
+  let t = &xs[..n];
+  let u = xs[..];
+  while let v = it.next() { }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (block
+      (for_in_statement
+        (label)
+        (identifier)
+        (range_expression
+          (integer_literal)
+          (integer_literal))
+        (block))
+      (for_in_statement
+        (identifier)
+        (reference_expression
+          (mutable_specifier)
+          (identifier))
+        (block))
+      (let_declaration
+        (identifier)
+        (range_expression
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (index_expression
+          (identifier)
+          (range_expression
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (index_expression
+            (identifier)
+            (range_expression
+              (identifier)))))
+      (let_declaration
+        (identifier)
+        (index_expression
+          (identifier)
+          (range_expression)))
+      (while_statement
+        (let_condition
+          (identifier)
+          (call_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (arguments)))
+        (block)))))

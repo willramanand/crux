@@ -25,6 +25,7 @@
 const PREC = {
   assign: -1,
   closure: 0,
+  range: 0,
   nullish: 1,
   or: 2,
   and: 3,
@@ -532,6 +533,7 @@ module.exports = grammar({
       $.if_statement,
       $.while_statement,
       $.for_statement,
+      $.for_in_statement,
       $.return_statement,
       $.break_statement,
       $.continue_statement,
@@ -584,7 +586,7 @@ module.exports = grammar({
     while_statement: $ => seq(
       optional($._loop_label),
       'while',
-      field('condition', $.condition),
+      field('condition', choice($.condition, $.let_condition)),
       field('body', $.block),
     ),
 
@@ -598,6 +600,18 @@ module.exports = grammar({
       optional(field('condition', $._expression)),
       ';',
       optional(field('update', choice(alias($._binding, $.let_declaration), $._expression))),
+      ')',
+      field('body', $.block),
+    ),
+
+    // L1: `for (x in a..b)` / `for (x in xs)` / `for (x in &mut xs)` / `for (x in it)`.
+    for_in_statement: $ => seq(
+      optional($._loop_label),
+      'for',
+      '(',
+      field('pattern', $.identifier),
+      'in',
+      field('value', $._expression),
       ')',
       field('body', $.block),
     ),
@@ -663,6 +677,7 @@ module.exports = grammar({
       $.spawn_expression,
       $.cast_expression,
       $.binary_expression,
+      $.range_expression,
       $.assignment_expression,
       $.match_expression,
       $.closure_expression,
@@ -791,9 +806,23 @@ module.exports = grammar({
     index_expression: $ => prec(PREC.postfix, seq(
       field('object', $._expression),
       '[',
-      field('index', $._expression),
+      field('index', choice($._expression, alias($._open_range, $.range_expression))),
       ']',
     )),
+
+    // L1 (D628): `a..b` / `a..=b` (a `std::ops::Range` value or a `for` head).
+    range_expression: $ => prec.left(PREC.range, seq(
+      field('start', $._expression),
+      field('operator', choice('..', '..=')),
+      field('end', $._expression),
+    )),
+
+    // Slicing only (D632): `xs[..b]`, `xs[..=b]`, `xs[a..]`, `xs[..]`.
+    _open_range: $ => choice(
+      seq(field('operator', choice('..', '..=')), field('end', $._expression)),
+      seq(field('start', $._expression), field('operator', '..')),
+      field('operator', '..'),
+    ),
 
     // prec.dynamic(-2): see raw_address_expression.
     unary_expression: $ => prec.dynamic(-2, prec(PREC.unary, seq(
@@ -1001,7 +1030,7 @@ module.exports = grammar({
     integer_literal: _ => token(/[0-9][0-9A-Za-z_]*/),
 
     float_literal: _ => token(prec(1, choice(
-      /[0-9][0-9_]*\.[0-9_]*([eE][+-]?[0-9_]+)?[A-Za-z0-9_]*/,
+      /[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?[A-Za-z0-9_]*/,
       /[0-9][0-9_]*[eE][+-]?[0-9_]+[A-Za-z0-9_]*/,
     ))),
 

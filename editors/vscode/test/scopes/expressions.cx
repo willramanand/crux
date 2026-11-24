@@ -93,6 +93,11 @@ fn main(): i32 fails Error {
 //                ^^ keyword.operator.logical.crux
 //                   ^ keyword.operator.logical.crux
 //                                      ^^^^^ keyword.control.loop.crux
+    for (x in 0..=n) { }
+//  ^^^ keyword.control.loop.crux
+//       ^ variable.other.crux
+//         ^^ keyword.control.loop.crux
+//             ^^^ keyword.operator.range.crux
     let p = path::join(a, b);
 //          ^^^^ entity.name.namespace.crux
 //              ^^ punctuation.separator.namespace.crux
