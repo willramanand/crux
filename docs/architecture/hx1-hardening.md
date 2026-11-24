@@ -1,0 +1,229 @@
+# HX1 hardening pass
+
+Status: plan, 2026-11-24. Source: `ROADMAP.md:1432-1437`, `docs/hardening-debt.md` (1719 lines, 1102 open `- [ ]`).
+Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triangle (`ROADMAP.md:17-19`).
+
+## 1. Problem
+- Fast mode left 1102 open debt lines. Full gates never ran on tip since R4c c8 (L102), R5.7 (L384-L385), H1.7 (L718-L721): no G3 / G4 / G10 / Release / libFuzzer / T1-T3.
+- Known holes still open:
+  - L1597: ref struct with drop fn → two `&mut x` live, compiler accepts it, program runs.
+  - L1609: split views escape the unsafe block, unchecked.
+  - L22: E0860 skips generic bodies. `thread::start` landed → Atomic<T> Share / Transfer markers rest on a check that has gaps.
+  - L1372: linear admission checked only at inference.
+  - L1453: F raw writes unchecked.
+  - L1392: std-unit E9000 dropped → exit 1, status success, no diagnostic.
+  - L1391 / L418: closure instances ICE under RECHECK.
+  - L581 / L1587: `a..=MAX` → endless loop at release.
+  - L1644: `copy` launders loans.
+- Stale lines: fixed in code, box still open.
+  - L23: `.slice` gone from std/ffi.cx.
+  - L1618: AllocRef, fixed fc26ee54 (D860).
+  - L893: L30 test at `tests/test_compiler.py:22715`.
+  - L154: guarded at `src/borrowing.cpp:6615`.
+  - Dead targets: `sp7`, `R4a+ sp6*`, bare `HX`, `fast mode`, `n/a`.
+- G1 = Vulkan / D3D12 through bind-c, c structs, bitfields, callbacks, Win + Linux → C interop + borrow + std must be sound on both hosts before H9 / HX2.
+
+## 2. Approach
+- Each open line gets one of 3 outcomes:
+  - **fix**: test included; RED if it is a guard.
+  - **tick**: stale or covered by a gate run; cite the evidence.
+  - **move**: append `-> <Phase>` to the last field.
+- Allowed destinations (open ROADMAP rows):
+  - HX2: soundness / net / save / untrusted-input only.
+  - HX3 (after G2): polish, nits, LSP / editor / doc / debugger variants.
+  - P2: perf (memory fast-builds-goal: no perf work before Rhift).
+  - R6b: std OS breadth.
+  - H9 / H9.x: macOS, arm64, variadics.
+  - H4.2c, H4.4, R8.8 (R8-owned files), GE.3 (ref struct ergonomics), R5d / R5e, PK, N, `user call`.
+  - Feature-blocked lines keep their feature row id.
+- Priority within a step: soundness -> G1 path (C interop, layout, Linux legs) -> matrices -> triage the rest.
+- RED rule: every new or unproven soundness guard must fail on the old binary.
+  - Old binary = merge-base worktree in `C:\repos\tmp\hx1-<n>\`.
+  - Evidence line goes in Implementation notes.
+  - Pins that cannot fail on old code (L67, L687, L788): say so, tick.
+- Matrix rule: each fast-mode feature gets {O0, O2} x {Win, Linux G4} x the shapes its lines name. Borrow features also get model / differential cases.
+- Shared files:
+  - `docs/hardening-debt.md`: each step edits only its own lines (distinct hunks).
+  - `tests/test_compiler.py` (25080 lines): add next to the area's existing tests, never at EOF.
+
+## 3. File map / lanes
+| Lane | Steps | Owns (no other lane edits) |
+|---|---|---|
+| A | HX1.2 -> HX1.3 | src/borrowing.cpp, src/borrow_cfg.cpp, src/borrow_*.hpp, tests/borrow_model/, tests/borrow_shapes.py, tests/borrow_diff.py, tests/test_borrow_harness.py, tests/fuzz/fuzz_frontend.cpp |
+| B | HX1.4 -> HX1.5 | src/checker.cpp, src/parser.cpp, src/codegen/instances.cpp, src/lowering/, src/layout.cpp, src/bind_c/, tests/interop_twins/, tests/fixtures/gpu_layout/ |
+| C | HX1.6 -> HX1.7 | stdlib/ (except thread.cx / sync.cx / atomic.cx = R8, lane B), runtime/, src/lsp/, src/doc/, src/project*.cpp, src/build_cache.cpp, src/noop.cpp, src/main.cpp, tools/fmt-cx/, editors/, scripts/, tests/test_{lsp,sanitizers,tsan,debugger,project,fmt_cx,manual}.py, tests/fuzz/ (except fuzz_frontend.cpp) |
+| all | HX1.1, HX1.8 | docs/hardening-debt.md, scripts/debt_check.py, this doc, ROADMAP.md, STATE.md |
+
+- Order: HX1.1 alone first → A, B, C in parallel (disjoint files; serial within a lane, B is serial because both its steps edit checker.cpp) → HX1.8 alone on the merged tip.
+
+## 4. Steps
+
+**HX1.1 [S] Gates on tip + debt tooling (M)**
+- Scope:
+  - Gate lines: L8, L26, L27, L102, L384, L385, L718-L721.
+  - Every "Linux / G4 / G10 not run" line whose test is already a ctest.
+  - Cross-cutting tags all / tests / test / perf / bench / flake / process / H1 (~110 lines): tick, or re-tag to the owning area.
+- Write scripts/debt_check.py:
+  - Area = first field minus a leading `(..)`.
+  - Resolved = `[x]`, or last field ends `-> <allowed>`.
+  - Flags: `--area a,b`; exit 1 if anything unresolved; `--self-test`.
+- Run `scripts/phase_end.ps1 -Only A1,A2,A3,B0,B1,B,B2` on main tip.
+  - Each failure → new debt line tagged with its area; the owning step fixes it.
+  - Flakes L196, L202, L239, L1308: rerun 3x, then keep or tick.
+- Check: `debt_check.py --self-test`; logs in `C:\repos\tmp\hx1-1\` summarized in notes; `debt_check.py --area all,tests,test,perf,bench,flake,process,H1` exit 0.
+
+**HX1.2 [O] Borrow soundness + RED (lane A, L)**
+- Scope: L146-L210 (sp* engine rows), L319-L320, L1564, L1586, L1597, L1609, L1640, L1642-L1643, plus borrow-tagged rows in L607-L848 that are not model or oracle-run rows (those go to HX1.3). L685 pulled in from HX2 (same files).
+- Fixes:
+  - L1597: dropping a ref struct with a drop fn = exclusive use of its carried loans. Seam ~`src/borrowing.cpp:5433` from_field (debt cites :5053, drifted).
+  - L1609: sibling-group loan over `from_raw_parts_split` views (`src/borrowing.cpp:5604`).
+  - L157, L160, L179, L182: re-check now that ref fields + generics have landed → test or fix.
+  - L154: tick (stale).
+- RED: L609 (forced missed def → E9000), L685 (oracle_verify seeded mismatch), L203, L1479 (dropping `shipped_std` fails A9), and the new L1597 / L1609 guards.
+- Move:
+  - Meter / perf rows (L163, L169, L181, L184, L186, L192, L193, L205, L636, L696, L700, L793, L834, L847, L848) → P2.
+  - Rows whose target is a dead `sp7` / `sp6*` → fix, or move to a live destination.
+- Check: targeted `-k borrow`; G3 with `CRUX_INTERNAL_SPARSE_CROSSCHECK=1` → 0 E9000; `borrow-diff` fast.
+
+**HX1.3 [O] Borrow test matrices + oracle tiers (lane A, L)**
+- Scope:
+  - L147-L149 (StringView D776), L155, L162, L164-L168, L170, L264, L270, L273, L275.
+  - L607, L608, L634, L635, L794, L796, L818, L837.
+  - Closure model rows L1412, L1413, L1420, L1426, L1429, L1449; L1562, L1571, L1611, L1636-L1638, L419.
+  - L266, L267, L276-L278, L1384 → GE.3.
+- Do:
+  - Model generators + seeds:
+    - ref struct fields + `&R` two-level loans
+    - store_through on Slice / SliceMut / nested fields
+    - move_restore shapes
+    - closure captures (`&mut` reborrow, by-copy `&T`, nested, `&Fn`, `own FnOnce`)
+    - split items and StringView loans
+  - Add `borrow_shapes.py` cases.
+  - Run: slow tier `--oracle`; crosscheck on full ctest + slow corpora; libFuzzer borrowdiff on Linux at the D96 run count.
+  - Bugs found → fix in the same step.
+- Check: `borrow-diff-slow`; model slow tier 20k seeds with unsound 0; libFuzzer 0 crashes; `debt_check.py --area borrow` exit 0.
+
+**HX1.4 [O] Checker / generics / closures soundness + matrices (lane B, L)**
+- Scope (~250 lines), tags: generics, closures (non-model rows), checker, lang, interfaces, operators, dyn, params, parser, diag, match, text, char, utf8, strview, markers, modules, cache, atomics (L25), lang-sealed, errors, statics (L13-L16).
+- Fixes:
+  - L22: check E0860 at definition, or bound the Atomic markers on T.
+  - L1372: linear admission in signatures / annotations (`src/checker.cpp:2153`).
+  - L1453: raw writes of F (`src/checker.cpp:15620`).
+  - L1392: E9000 plumbing (`src/codegen/instances.cpp:1070`, `:1138`).
+  - L1391 / L418: recheck ICE.
+  - L878: guard the clone field list at compile time. L880: recheck on cache hits.
+  - L581 / L1587: range overflow at the type max.
+  - L300: index_mut arity mismatch silently skipped (`src/checker.cpp:10208`).
+  - L398 (1): `&mut` to a params slot silently becomes shared.
+  - L1442, L1444: open BUG lines.
+- RED: L1068, L1358, L1473, L801, plus every new guard above.
+- Matrices: params (R5.8), `$"` handlers (L334-L336), range-for (L586-L592), if-let / guards (L567-L575), fn pointers (L256-L260), statics (L13, L16).
+- Move: diagnostic wording / polish → HX3.
+- Check: G3 + `generic-recheck` (`CRUX_INTERNAL_RECHECK_INSTANCES=1`) 0 E9000; G4; `debt_check.py` on these tags exit 0.
+
+**HX1.5 [O] C interop / ABI / layout / unsafe for G1 (lane B after HX1.4, L)**
+- Scope (~150 lines), tags: abi, bind-c, layout, unsafe, raw-memory, c-strings, interop, view, lowering. L17 stays H4.3b.
+- Fixes:
+  - L292: refuse native bool by resolved type, not spelled name (`src/checker.cpp:2567-2573`; debt cites :2059).
+  - L528-L529: c enum range checked at the declaration; refuse deref through an opaque alias.
+  - L521: replace the `logic_error` throw with an assert + test.
+  - L524, L533: caches keyed by `Expr*` / `Phases`.
+  - L1644: refuse `copy` / `copy_nonoverlapping` of a borrow-carrying T, like `read` (D665).
+  - L1319: user `repr` / `from_repr` silently shadowed by the built-ins. L1504.
+- Linux legs in G4: L508, L519 (add pointer fields, f32 + bitfield, 2-D arrays, i128 union), L520, L522, L526, L531, L540, L226, L232, L971, L975, L977, L982.
+- G1 risk:
+  - L227: measure bitfield codegen against clang (Vulkan instance arrays) → G1 risk list.
+  - L525 + L412: nullable pointer / fn-pointer fields in c structs → H4.2c (call 1).
+- RED: L1266 (E0801-E0803).
+- Matrices: bitfields (L229, L233), GPU layout (L249), c enum / opaque, c strings (L576), unsafe checks (L976-L978), Uninit (L974).
+- Move: macOS / arm64 rows (L348, L509, L513, L518) → H9. L1119 / L1120 stay HX2.
+- Check: `c-*-twins` on Win + G4; G5 with `CRUX_INTERNAL_SINK_CHECK=1`; G6; `debt_check.py` exit 0.
+
+**HX1.6 [O] Std + runtime soundness + matrices (lane C, M)**
+- Scope (~120 lines), tags: std, std-map, std-set, std-hash, std-string, runtime, interior, io, std-io, threads, plus fs security rows L351, L369, L374 and io / fs test rows L337-L375. R8-owned rows: validate the destination only.
+- Fixes:
+  - L307 / L1408: shrink_to_fit failure → keep the block; test with a shrink-failing allocator.
+  - L327: Arena (Share check vs D860, align > 16 carve). L288: stale vs D860 → tick.
+  - L1381: hard-coded `DROP_SLOT` → static_assert or intrinsic.
+  - L1366 / L1367: aligned-alloc slack; debug size / align check on free.
+  - L345: cap on the env retry loop.
+  - L370: verbatim `push` of `..` → normalize or refuse.
+  - L352: align-4 stack buffers.
+  - L343: `crux test` binaries never set POSIX args.
+- RED: L1292 (Cell O2 miscompile on old code).
+- Matrices:
+  - io / fs / path Linux legs: L338, L342, L347, L359-L361, L366, L368, L371.
+  - L1610 split_*_mut: noncopyable, drop, ZST, O2 UB checks.
+  - L1653: map model diff + Failing sweep.
+- Move: OS breadth → R6b; perf (L333, L363, L372) → P2; fs ACL / temp-name hardening → HX2.
+- Check: targeted std tests; `sanitize-address` (Win) + G4 ASan / LSan; G4; `debt_check.py`.
+
+**HX1.7 [O] Tooling + untrusted input (lane C after HX1.6, L)**
+- Scope (~300 lines), tags: lsp, editors, editor, vscode, doc, docs, manual, debug, fmt, fmt-cx, sanitize, symbolize, int128, vendor, project, build, build-config, tooling, tools, ergonomics, crux, link, security (L1346, L1348, L1501, L1603, L1604), plus L12 and L19.
+- Fixes:
+  - L504: libFuzzer target for crux.toml / crux.lock / formatter config / source plan.
+  - L505: Linux ENAMETOOLONG lock-path test.
+  - L312: `libs` substring match on `address` → cache miss. L313: empty `libraries` list still writes an entry.
+  - L1346 / L1348: `@embed` TOCTOU + hard links. L1604: bind-c TOCTOU.
+  - L124: Windows libFuzzer.
+  - Long fuzz runs: L123 (`fuzz_lsp` 1 h, Linux ASan + Windows), L721 (`fuzz_symbolize` 1 h).
+  - L432: fuzz nested H5 conditions + RED for E0120-E0122 / E0804.
+- RED: L54, L59, L1403 (cache keys), L1151, L744, L559.
+- Move: polish → HX3 (call 3); vendor aarch64 → H9. H5.3a slice 2 rows keep their ids.
+- In-step security review: bound sizes + counts at each trust boundary, one test per mitigation.
+- Check: new fuzz targets 0 crashes at the D96 run count; lsp ctests; G4; G11; `debt_check.py`.
+
+**HX1.8 [O] Phase end + ledger + exit (all lanes merged, M)**
+- Gates:
+  - Full `phase_end.ps1` (A1-B2 + T1-T3). Quiet host: check Windows CPU, not WSL loadavg (shared-host memory).
+  - `phase_bench.py` record; G5 with SINK_CHECK; G6; G11.
+  - Re-record perf-gate pins: L150, L593, L846.
+- Concept ledger (D-C222):
+  - Features since the SR doc (a780a913, 2026-11-22): L, R5, R6a, R8, H4, H5, SA cuts.
+  - Per feature: concepts added / retired → new "HX1" column in `docs/architecture/simplicity-review.md:233-250`.
+  - Net vs the ~145 target (`docs/architecture/simplicity-audit.md:33,41`). Over budget without a retirement → user call; does not block exit.
+- Security pass over HX1 diffs that touch persistence or untrusted input (HX1.6, HX1.7). Review HX2 entries: soundness / net / save / untrusted only.
+- `debt_check.py` (all areas) exit 0.
+- ROADMAP:
+  - Tick HX1.
+  - Fix the stale "HX1 before S1 fmt" (`ROADMAP.md:96`, `:1433`).
+  - Mark H4.2c as a G1 gate.
+- STATE next = H9 Win/Linux.
+- Check: phase_end verdict PASS; reviewer high.
+
+## 5. Verification plan
+- Per commit: builds alone + G1 G8 G2 G7.
+- Step end: G3 full Debug on tip, plus the lane gate:
+  - Lane A: CROSSCHECK + `borrow-diff-slow`.
+  - Lane B: `generic-recheck`, G4 twins, G5.
+  - Lane C: G4, ASan, fuzz.
+- Every fix ships a regression test; every soundness guard is shown RED on the old binary.
+- Reviewer effort: high for HX1.2-HX1.7 (soundness / save / security / threading); medium for HX1.1. Verifier only when review fixes land in net / save / security code.
+- Scratch: only `C:\repos\tmp\hx1-<n>\`, deleted at step end except logs the lead keeps.
+
+## 6. Format bump, security review
+- No format change planned. If HX1.7 changes lock / plan schema:
+  - Lock: bump `format_version` (`src/project.cpp:618` write; `:1329`, `:1430`, `:1649` read).
+  - Plan: bump `schema_version` (`src/project.cpp:1462`).
+  - No migration (memory autonomy-refactors).
+- bind-c manifest changes: bump `manifest_schema_version` (`src/bind_c/manifest.hpp:16`).
+- Compiler cache keys carry `CRUX_BUILD_ID` (`src/main.cpp:835`) → no manual bump.
+- Security review points: HX1.7 (in-step) and HX1.8 (pass).
+
+## 7. Calls (default taken; user may overrule)
+1. L525 + L412 (Vulkan `pNext`, NULL callback fields) → H4.2c (`ROADMAP.md:877`), marked as a G1 gate, lane B right after HX1.5. Reason: bind-c maps pointer fields as non-null (`src/bind_c/bind_c.cpp:606`).
+2. Perf rows → P2; HX1 only measures and records.
+3. LSP / editor / doc polish → HX3. Overrule option: an R3 E2 row (per the R3 best-editor memory).
+4. Ref struct ergonomics rows → GE.3.
+5. L685 pulled from HX2 into HX1.2; the other borrow HX2 rows stay in HX2.
+6. L1609: sibling-group loan rather than a doc-only unsafe obligation.
+7. R8-owned threading lines left alone while R8 is in flight; destinations validated only.
+
+## 8. Exit
+- `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
+- L22, L581, L1372, L1391, L1392, L1453, L1597, L1609, L1644 fixed, each with RED evidence.
+- phase_end PASS on the merged tip, both hosts; ledger column added to SR §4.
+- ROADMAP HX1 ticked; STATE updated.
+
+## Implementation notes
+(per step: RED evidence, gate log paths, moved / ticked counts)
