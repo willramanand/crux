@@ -345,7 +345,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   2026-11-24 R5.10c). Alt: a raw table shared by both (only worth it if `Set` needs its own layout).
 - D-C290 (R5.10b slice 2 builder) `Map.entry(k)` returns one `Entry` ref struct (occupied flag +
   slot + hash + owned key) instead of Rust's `Occupied` / `Vacant` enum, with `&mut self` methods
-  (`or_insert` returns `&mut V from self.map`): a by-value ref struct cannot return its `&mut`
+  (`or_insert` returns `&mut V from self`, D-C293): a by-value ref struct cannot return its `&mut`
   loan yet (E0204, friction-log 2026-11-24 R5.10b s2). `iter_mut` yields `KeyValueMut { key: &K,
   value: &mut V }` (no tuples before L2). Alt: Rust's enum + consuming methods once the checker
   takes a by-value ref struct as an exclusive input.
@@ -818,6 +818,24 @@ P2 O2 codegen, P3 allocations, P4 bytes / entry, C1 code size rows; n = 0 / 1 ro
 keys, 10^7; absl twin (fetch to bench-ref); Set rows beyond insert / contains; X3 LSP row, X4 natvis /
 lldb / gdb views, X5 names test; `extend` from any iterator (needs an `Item` bound); SIMD groups at
 H7; `char` keys (no `ops::Eq`); Linux + ASan + fuzz (FAST MODE).
+
+D774 carry (branch r5c-1, D-C293). Lane A's D774 split rule made `Map` stop building (E0204 x3):
+a `from self.field` result on an exclusive field is now a disjoint split at the caller, so it must
+be a split at the impl. `MapIterMut.next` moves `slots` out, `split_at_mut` to the next full slot,
+`split_first_mut`, restores the rest (`slots` now views `at..room`; `kv_parts` turns the split
+`&mut KeyValue` into `KeyValueMut`); `ValuesMut.next` = `move kv.value` of `inner.next()`. Items
+of different calls may now live at once (two live items written). `Entry` results cannot be a
+split (two calls name one slot), so they borrow the entry (`from self`, below).
+- D-C293 (r5c-1 builder) `Entry` results (`or_insert` / `try_or_insert` / `or_insert_with` /
+  `get_mut`) borrow the entry (`from self`), not the map (`from self.map`): under D774 a `from
+  self.map` result would be a disjoint split, so two results of one entry would alias one slot
+  (unsound). `*m.entry(k).or_insert(0) += 1` still works in one statement; keeping the result past
+  it needs a named entry (`var e = m.entry(k); let v = e.or_insert(0);`), else E0204 "a retained
+  reference cannot borrow a temporary receiver". Alt: consuming `or_insert(self: Entry)` returning
+  the map's loan (Rust), once a by-value ref struct is an exclusive input (ROADMAP R5.10 carry).
+  Test `test_std_map_split_items` (O0 + O2: two live `iter_mut` items, three live `values_mut`
+  items, named entry result; rejects: two live entry results E0202, temporary entry result E0204,
+  map read while an item lives E0202 x2).
 
 ### R5.10c
 Slice 1 (branch r5-10c, D-C289). First the R5.10b review shoulds: `Map.rebuild` computes both layouts

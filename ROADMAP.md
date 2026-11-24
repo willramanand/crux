@@ -1062,7 +1062,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [ ] R5.10 carry: user code cannot declare a C symbol std already declares (E0611, `QueryPerformanceCounter`);
         std clock API (`std::time::Instant`) (friction-log 2026-11-24 R5.10b s3)
   - [ ] R5.10 carry: by-value ref struct with a `&mut` field = exclusive input (E0204) + `&mut` ref struct results
-        (E0902) -> consuming `Entry` methods, chained `and_modify` (friction-log 2026-11-24 R5.10b s2; lane A DF.3c)
+        (E0902) -> consuming `Entry` methods, chained `and_modify`, `let v = m.entry(k).or_insert(0);` kept past
+        its statement (E0204 today, D-C293) (friction-log 2026-11-24 R5.10b s2; lane A DF.3c)
   - [ ] R5.10 carry: `iter_mut` item `kv.key` read (per-field loans, E0202) + `for` over a non-Copy rvalue iterator
         without `move` (E0205) (friction-log 2026-11-24 R5.10b s2)
   - [ ] R5.10 carry: generic `T fails E` result shape not registered on substitution -> E9000 (friction-log 2026-11-24 R5.10b);

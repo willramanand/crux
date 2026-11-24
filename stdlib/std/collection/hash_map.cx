@@ -35,6 +35,7 @@ import std::memory::AllocError;
 import std::memory::Allocator;
 import std::memory::AllocRef;
 import std::ops;
+import std::slice;
 
 type SlotPtr<K, V> = KeyValue<K, V>*;
 type BytePtr = u8*;
@@ -641,7 +642,9 @@ fn Map.try_add(self: &mut Self, h: u64, key: K, value: V): usize fails AllocErro
 /// One key's place in a map after one probe (`Map.entry`): occupied (the key is stored) or
 /// vacant. Holds the map's exclusive loan; a vacant entry owns the key until it is inserted.
 /// Methods take `&mut self` (a by-value ref struct cannot hand its `&mut` loan to a result
-/// yet, friction-log 2026-11-24 R5.10b s2).
+/// yet, friction-log 2026-11-24 R5.10b s2), and their `&mut V` results borrow the entry, so
+/// two results of one entry never alias: name the entry to keep a result past its statement
+/// (`var e = m.entry(k); let v = e.or_insert(0);`, D-C293).
 pub ref struct Entry<K: hash::Hash + ops::Eq, V> {
     map: &mut Map<K, V>;
     wanted: K?;
@@ -661,7 +664,7 @@ pub fn Entry.is_vacant(self: &Self): bool {
 }
 
 /// The stored value of an occupied entry (stops the program on a vacant one: a bug in this file).
-fn Entry.stored(self: &mut Self): &mut V from self.map {
+fn Entry.stored(self: &mut Self): &mut V from self {
     assert(self.occupied, "Map: entry is vacant");
     let at = self.at;
     let map = &mut *self.map;
@@ -691,7 +694,7 @@ fn Entry.try_fill(self: &mut Self, value: V) fails AllocError {
 
 /// The stored value, inserting `value` first when vacant (`value` is dropped when occupied).
 /// Stops the program when the allocator fails (D830).
-pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self.map {
+pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self {
     let filled = match self.try_fill(move value) {
         ok() => true,
         err(e) => false,
@@ -702,13 +705,13 @@ pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self.map {
 
 /// `or_insert`, returning the `AllocError` instead; on failure the map is unchanged, the entry
 /// stays vacant and `value` is dropped.
-pub fn Entry.try_or_insert(self: &mut Self, value: V): &mut V fails AllocError from self.map {
+pub fn Entry.try_or_insert(self: &mut Self, value: V): &mut V fails AllocError from self {
     try self.try_fill(move value);
     return ok(self.stored());
 }
 
 /// The stored value, inserting `make()` first when vacant (`make` runs only then).
-pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from self.map {
+pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from self {
     if (!self.occupied) {
         return self.or_insert(make());
     }
@@ -716,7 +719,7 @@ pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from s
 }
 
 /// The stored value when occupied, else `null` (Rust `OccupiedEntry::get_mut`).
-pub fn Entry.get_mut(self: &mut Self): &mut V? from self.map {
+pub fn Entry.get_mut(self: &mut Self): &mut V? from self {
     if (self.occupied) {
         return self.stored();
     }
@@ -785,7 +788,13 @@ pub ref struct KeyValueMut<K, V> {
     pub value: &mut V;
 }
 
-/// Iterator over a map's entries with writable values (`Map.iter_mut`).
+/// One entry's key (read-only) and value (writable), both borrowing `kv`.
+fn kv_parts<K, V>(kv: &mut KeyValue<K, V>): KeyValueMut<K, V> from kv {
+    return KeyValueMut<K, V> { key: &kv.key, value: &mut kv.value };
+}
+
+/// Iterator over a map's entries with writable values (`Map.iter_mut`). Invariant: `slots`
+/// views the not-yet-passed slots `at..room`, so element 0 of `slots` is slot `at`.
 pub ref struct MapIterMut<K, V> impl iter::Iterator {
     ctrl: u8*;
     slots: SliceMut<KeyValue<K, V>>;
@@ -794,26 +803,31 @@ pub ref struct MapIterMut<K, V> impl iter::Iterator {
 
 type MapIterMut.Item = KeyValueMut<K, V>;
 
-/// The index of the next full slot, or `null` at the end.
-fn MapIterMut.advance(self: &mut Self): usize? {
-    while (self.at < self.slots.len()) {
-        let i = self.at;
-        self.at = i + 1;
+/// The offset in `slots` of the next full slot, or `null` at the end (`slots` and `at` are
+/// left for `next` to move past it).
+fn MapIterMut.advance(self: &Self): usize? {
+    var j: usize = 0;
+    while (j < self.slots.len()) {
         unsafe {
-            if (self.ctrl.add(i).read() < 0x80) {
-                return i;
+            if (self.ctrl.add(self.at + j).read() < 0x80) {
+                return j;
             }
         }
+        j += 1;
     }
     return null;
 }
 
-/// The next full slot's key and writable value, or `null` at the end.
+/// The next full slot's key and writable value, or `null` at the end. Moves the view out and
+/// splits off the slots up to and including the yielded one (D774), so each item is a
+/// disjoint part of the map's loan and items of different calls may live at once.
 pub fn MapIterMut.next(self: &mut Self): KeyValueMut<K, V>? from self.slots {
-    if let i = self.advance() {
-        // Each full slot is yielded once, so the writable borrows never overlap.
-        let kv = &mut self.slots[i];
-        return KeyValueMut<K, V> { key: &kv.key, value: &mut kv.value };
+    if let j = self.advance() {
+        let cut = slice::split_at_mut<KeyValue<K, V>>(move self.slots, j);
+        let s = slice::split_first_mut<KeyValue<K, V>>(move cut.right);
+        self.slots = move s.rest;
+        self.at = self.at + j + 1;
+        return kv_parts<K, V>(move s.first);
     }
     return null;
 }
@@ -827,8 +841,8 @@ type ValuesMut.Item = &mut V;
 
 /// The next writable value, or `null` at the end.
 pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots {
-    if let i = self.inner.advance() {
-        return &mut self.inner.slots[i].value;
+    if let kv = self.inner.next() {
+        return move kv.value;
     }
     return null;
 }

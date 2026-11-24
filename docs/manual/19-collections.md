@@ -395,7 +395,8 @@ attacker picks should take a secret key: `Map<K, V>.with_seed(k0, k1)`.
 
 `entry(key)` probes once and remembers the slot: `or_insert` / `or_insert_with` add the value only
 when the key is missing, `and_modify` changes a stored value, `insert` / `remove` replace or take it
-(Rust's entry API). `retain` keeps the entries a function accepts, and `values_mut()` /
+(Rust's entry API). An entry's `&mut V` result borrows the entry: to keep it past one statement,
+name the entry (`var e = m.entry(k); let v = e.or_insert(0);`). `retain` keeps the entries a function accepts, and `values_mut()` /
 `iter_mut()` write values in place.
 
 ```crux run expect-exit=0

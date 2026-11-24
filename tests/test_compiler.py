@@ -17584,6 +17584,66 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=42, mode=mode)
 
+    def test_std_map_split_items(self):
+        # D774 soundness (D-C293): `iter_mut` / `values_mut` items are disjoint splits of the map's
+        # loan, so two live items may both be written; `Entry` results borrow the entry itself, so
+        # two live results of one entry (the same slot) conflict.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Map;
+
+        fn main(): i32 {
+            var m = Map<u32, u32>.new();
+            var i: u32 = 0;
+            while (i < 20) { m.insert(i, i); i += 1; }
+            var first: u32 = 0;
+            {
+                var it = m.iter_mut();
+                let a = it.next();
+                let b = it.next();
+                if let x = move a {
+                    if let y = move b {
+                        if (*x.value == *y.value) { return 1; }
+                        let sum = *x.value + *y.value;
+                        first = sum;
+                        *x.value = sum;
+                        *y.value = sum;
+                    }
+                }
+            }
+            {
+                var vs = m.values_mut();
+                let a = vs.next();
+                let b = vs.next();
+                let c = vs.next();
+                if let x = move a { if let y = move b { if let z = move c { *x += 100; *y += 100; *z += 100; } } }
+            }
+            // A named entry's result lives past its statement.
+            var e = m.entry(3);
+            let v = e.or_insert(0);
+            *v += 1000;
+            var total: u32 = 0;
+            for (kv in m.iter()) { total += kv.value; }
+            // 0..19 sum 190, the first two items both hold their sum, three values + 100, + 1000.
+            if (total != 1490 + first) { return 2; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        head = "module m; import std::collection::Map; fn main() { var m = Map<u32, u32>.new(); "
+        # Two live results of one entry alias one slot (E0202).
+        self.reject(head + "var e = m.entry(1); let a = e.or_insert(0); let b = e.get_mut(); *a += 1; }",
+                    "E0202")
+        # A retained result cannot borrow a temporary entry (E0204; name the entry instead).
+        self.reject(head + "let v = m.entry(1).or_insert(0); *v += 1; }", "E0204")
+        # A live item keeps the map's exclusive loan (E0202), for both iterators.
+        self.reject(head + "var it = m.values_mut(); let a = it.next(); let n = m.len();"
+                    " if let x = move a { *x += 1; } }", "E0202")
+        self.reject(head + "var it = m.iter_mut(); let a = it.next(); let n = m.len();"
+                    " if let x = move a { *x.value += 1; } }", "E0202")
+
     def test_std_map_drain_extend(self):
         # R5.10b slice 3: Map / Set drain (owned items, map empty once the drain drops, even
         # early; blocks kept) and extend (later value wins; Set keeps the stored value);

@@ -559,6 +559,10 @@ Entry format:
   Rust chain `.and_modify(f).or_insert(v)` is two statements on a `var e = m.entry(k)`.
 - Proposal: count a by-value ref struct parameter with a `&mut` field as an exclusive input
   (lane A, DF.3c); then by-value `or_insert` + chaining `and_modify`. ROADMAP R5.10 carry row.
+- Update (r5c-1, D774, D-C293): `from self.map` became a disjoint split at the caller (two live
+  results of one entry = one slot twice), so the results now borrow the entry (`from self`).
+  Cost: `let v = m.entry(k).or_insert(0);` kept past its statement is E0204 (temporary receiver);
+  workaround `var e = m.entry(k); let v = e.or_insert(0);`. The proposal above removes it.
 - Outcome:
 
 ## 2026-11-24 R5.10b s2 severity medium: `for` over a non-Copy iterator value

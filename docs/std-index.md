@@ -164,10 +164,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Entry` | ref struct | `pub ref struct Entry<K: hash::Hash + ops::Eq, V>` | One key's place in a map after one probe (`Map.entry`): occupied (the key is stored) or vacant. |
 | `Entry.is_occupied` | fn | `pub fn Entry.is_occupied(self: &Self): bool` | True when the key is stored. |
 | `Entry.is_vacant` | fn | `pub fn Entry.is_vacant(self: &Self): bool` | True when the key is absent. |
-| `Entry.or_insert` | fn | `pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self.map` | The stored value, inserting `value` first when vacant (`value` is dropped when occupied). |
-| `Entry.try_or_insert` | fn | `pub fn Entry.try_or_insert(self: &mut Self, value: V): &mut V fails AllocError from self.map` | `or_insert`, returning the `AllocError` instead; on failure the map is unchanged, the entry stays vacant and `value` is dropped. |
-| `Entry.or_insert_with` | fn | `pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from self.map` | The stored value, inserting `make()` first when vacant (`make` runs only then). |
-| `Entry.get_mut` | fn | `pub fn Entry.get_mut(self: &mut Self): &mut V? from self.map` | The stored value when occupied, else `null` (Rust `OccupiedEntry::get_mut`). |
+| `Entry.or_insert` | fn | `pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self` | The stored value, inserting `value` first when vacant (`value` is dropped when occupied). |
+| `Entry.try_or_insert` | fn | `pub fn Entry.try_or_insert(self: &mut Self, value: V): &mut V fails AllocError from self` | `or_insert`, returning the `AllocError` instead; on failure the map is unchanged, the entry stays vacant and `value` is dropped. |
+| `Entry.or_insert_with` | fn | `pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from self` | The stored value, inserting `make()` first when vacant (`make` runs only then). |
+| `Entry.get_mut` | fn | `pub fn Entry.get_mut(self: &mut Self): &mut V? from self` | The stored value when occupied, else `null` (Rust `OccupiedEntry::get_mut`). |
 | `Entry.and_modify` | fn | `pub fn Entry.and_modify<F: Fn(&mut V)>(self: &mut Self, change: F)` | Runs `change` on the stored value when occupied. |
 | `Entry.insert` | fn | `pub fn Entry.insert(self: &mut Self, value: V): V?` | Sets the value; returns the old one when occupied (the stored key stays, like `Map.insert`). |
 | `Entry.remove` | fn | `pub fn Entry.remove(self: &mut Self): V?` | Removes the stored entry and returns its value; `null` when vacant. |
