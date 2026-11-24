@@ -35,7 +35,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
-- `std::sync` (24 items, `stdlib/std/sync.cx`)
+- `std::sync` (48 items, `stdlib/std/sync.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
 - `std::sys::posix` (53 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (45 items, `stdlib/std/sys/windows.cx`)
@@ -806,6 +806,30 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Barrier` | struct | `pub struct Barrier` | Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it can be used again for the next round (frame sync). |
 | `Barrier.new` | fn | `pub fn Barrier.new(n: usize): Barrier` | A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks). |
 | `Barrier.wait` | fn | `pub fn Barrier.wait(self: &Self): bool` | Blocks until `n` threads have called `wait` in this round. |
+| `AtomicShared` | struct | `pub struct AtomicShared<T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
+| `AtomicWeak` | struct | `pub struct AtomicWeak<T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
+| `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |
+| `AtomicShared.get` | fn | `pub fn AtomicShared.get(self: &Self): &T from self` | A shared borrow of the value (no count change). |
+| `AtomicShared.clone` | fn | `pub fn AtomicShared.clone(self: &Self): Self` | Another strong reference to the same value (strong + 1). |
+| `AtomicShared.downgrade` | fn | `pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T>` | A weak reference to the same block (weak + 1). |
+| `AtomicShared.strong_count` | fn | `pub fn AtomicShared.strong_count(self: &Self): usize` | The number of strong references (this one included); other threads may change it at once. |
+| `AtomicShared.weak_count` | fn | `pub fn AtomicShared.weak_count(self: &Self): usize` | The number of `AtomicWeak` references; other threads may change it at once. |
+| `AtomicShared.ptr_eq` | fn | `pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool` | True when both refer to the same block. |
+| `AtomicWeak.upgrade` | fn | `pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>?` | A new strong reference while the value lives, else `null`: a compare-exchange loop never raises a strong count that already reached 0. |
+| `AtomicWeak.clone` | fn | `pub fn AtomicWeak.clone(self: &Self): Self` | Another weak reference to the same block (weak + 1). |
+| `AtomicWeak.strong_count` | fn | `pub fn AtomicWeak.strong_count(self: &Self): usize` | The number of strong references left (0 once the value is gone). |
+| `Sender` | struct | `pub struct Sender<T>` | The sending end: cloneable, one per producer thread (each clone keeps the channel open). |
+| `Receiver` | struct | `pub struct Receiver<T>` | The receiving end; one per channel. |
+| `Channel` | struct | `pub struct Channel<T>` | Both ends of a new channel; move them out (`move ch.sender`). |
+| `SendError` | struct | `pub struct SendError<T>` | `send` found the receiver gone; the value comes back. |
+| `TrySendError` | struct | `pub struct TrySendError<T>` | `try_send` could not queue the value now; it comes back. |
+| `TryRecvError` | enum | `pub enum TryRecvError` | Why `try_recv` returned nothing. |
+| `channel` | fn | `pub fn channel<T>(capacity: usize): Channel<T>` | A bounded channel holding at most `capacity` values (at least 1; 0 stops the program): `send` blocks while it is full, `recv` while it is empty. |
+| `Sender.send` | fn | `pub fn Sender.send(self: &Self, value: T) fails SendError<T>` | Queues `value`, blocking while the channel is full; fails with the value when the receiver is gone (then or while waiting). |
+| `Sender.try_send` | fn | `pub fn Sender.try_send(self: &Self, value: T) fails TrySendError<T>` | Queues `value` if there is room now (never blocks); fails with the value when the channel is full or the receiver is gone. |
+| `Sender.clone` | fn | `pub fn Sender.clone(self: &Self): Self` | Another sender on the same channel. |
+| `Receiver.recv` | fn | `pub fn Receiver.recv(self: &Self): T?` | The oldest queued value, blocking while the channel is empty; `null` once it is empty and every sender is gone. |
+| `Receiver.try_recv` | fn | `pub fn Receiver.try_recv(self: &Self): T fails TryRecvError` | The oldest queued value if there is one now (never blocks). |
 
 ## `std::sys::cmdline`
 

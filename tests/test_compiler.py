@@ -14582,6 +14582,244 @@ fn main(): i32 {
                     "fn leak(): MutexGuard<i32> { let m = Mutex<i32>.new(1);"
                     " return m.lock(); }\nfn main() {}\n", "E0204")
 
+    def test_std_channel(self):
+        # R8.6 (concurrency.md section 3, D-R8.6, D882): bounded MPSC channel. 4 producers x 10^6
+        # values, each producer's order kept; backpressure (capacity 2, the third send waits for a
+        # recv); disconnect both ways (recv drains then null, a blocked send gets its value back);
+        # try_send full / try_recv empty + disconnected; queued values drop with the last end.
+        program = """module main;
+import std::atomic::Atomic;
+import std::sync;
+import std::sync::Sender;
+import std::sync::TryRecvError;
+import std::thread;
+import std::thread::JoinHandle;
+import std::time::Duration;
+static SENT: Atomic<u32> = Atomic.new(0);
+static DROPS: Atomic<u32> = Atomic.new(0);
+struct Tracked { id: u64; }
+drop fn Tracked(self: &mut Tracked) { DROPS.fetch_add_wrapping(1); }
+fn producer(tx: Sender<u64>, p: u64, n: u64): JoinHandle<u32> {
+    return thread::start(fn [move tx, move p, move n](): u32 {
+        var i: u64 = 0;
+        while (i < n) {
+            match tx.send((p << 32) | i) { ok() => {}, err(e) => { return 1; }, }
+            i += 1; }
+        return 0; }); }
+fn ordered(n: u64): i32 {
+    let ch = sync::channel<u64>(64);
+    let tx = move ch.sender;
+    let rx = move ch.receiver;
+    let h0 = producer(tx.clone(), 0, n);
+    let h1 = producer(tx.clone(), 1, n);
+    let h2 = producer(tx.clone(), 2, n);
+    let h3 = producer(move tx, 3, n);
+    var next: u64[4] = [0; 4];
+    var total: u64 = 0;
+    while (true) {
+        if let v = rx.recv() {
+            let p = (v >> 32) as usize;
+            if ((v & 4294967295) != next[p]) { return 2; }
+            next[p] += 1; total += 1;
+        } else { break; } }
+    if (total != 4 * n) { return 3; }
+    if ((move h0).join() + (move h1).join() + (move h2).join() + (move h3).join() != 0) { return 4; }
+    return 0; }
+fn edges(): i32 {
+    // Backpressure: capacity 2, the third send blocks until one recv.
+    let ch = sync::channel<u32>(2);
+    let rx = move ch.receiver;
+    let tx = move ch.sender;
+    let h = thread::start(fn [move tx](): u32 {
+        var i: u32 = 0;
+        while (i < 3) { discard tx.send(i); SENT.fetch_add_wrapping(1); i += 1; }
+        return 0; });
+    // No timing assumption: wait (bounded, >= 10 s) until the first 2 sends landed, then give a
+    // third send time to (wrongly) get through before checking it is still blocked.
+    var waited: u32 = 0;
+    while (SENT.load() < 2 && waited < 10000) { thread::sleep(Duration.from_millis(1)); waited += 1; }
+    if (SENT.load() != 2) { return 10; }
+    thread::sleep(Duration.from_millis(30));
+    if (SENT.load() != 2) { return 29; }
+    discard rx.recv();
+    discard (move h).join();
+    if (SENT.load() != 3) { return 30; }
+    if let v = rx.recv() { if (v != 1) { return 11; } } else { return 12; }
+    if let v = rx.recv() { if (v != 2) { return 13; } } else { return 14; }
+    // Every sender gone: recv drains, then null; try_recv says disconnected.
+    if (rx.recv() != null) { return 15; }
+    match rx.try_recv() { ok(v) => { return 16; }, err(e) => { match e { .disconnected => {}, .empty => { return 17; }, } }, }
+    // try_send full / try_recv empty; receiver gone -> send gives the value back.
+    let c2 = sync::channel<u32>(1);
+    let t2 = move c2.sender;
+    let r2 = move c2.receiver;
+    match r2.try_recv() { ok(v) => { return 18; }, err(e) => { match e { .empty => {}, .disconnected => { return 19; }, } }, }
+    discard t2.try_send(5);
+    match t2.try_send(6) { ok() => { return 20; }, err(e) => { if (e.value != 6 || e.disconnected) { return 21; } }, }
+    // A send blocked on a full channel fails once the receiver drops.
+    let t3 = t2.clone();
+    let blocked = thread::start(fn [move t3](): u32 {
+        match t3.send(7) { ok() => { return 0; }, err(e) => { return e.value; }, } });
+    thread::sleep(Duration.from_millis(20));
+    { let closing = move r2; }
+    let back = (move blocked).join();
+    if (back != 7) { return 22; }
+    match t2.send(8) { ok() => { return 23; }, err(e) => { if (e.value != 8) { return 24; } }, }
+    // Queued values drop with the last end.
+    let c3 = sync::channel<Tracked>(4);
+    discard c3.sender.send(Tracked { id: 1 });
+    discard c3.sender.send(Tracked { id: 2 });
+    if let t = c3.receiver.recv() { if (t.id != 1) { return 25; } } else { return 26; }
+    if (DROPS.load() != 1) { return 27; }
+    { let gone = move c3; }
+    if (DROPS.load() != 2) { return 28; }
+    return 0; }
+fn main(): i32 {
+    let a = ordered(N);
+    if (a != 0) { return a; }
+    let b = edges();
+    if (b != 0) { return b; }
+    return 42; }
+const N: u64 = 1000000;
+"""
+        # Debug: 4 x 10^5 through `native` (10 s run limit). Release: 4 x 10^6 with a 60 s limit:
+        # on Linux a full ring costs a futex wake + wait per hand-off (~4 us; ~2 s on Windows,
+        # ~17 s on WSL2; lock-free channel = hardening-debt row).
+        started = time.monotonic()
+        self.native(program.replace("const N: u64 = 1000000;", "const N: u64 = 100000;"), 42)
+        source = self.fixture(program)
+        executable = source.parent / ("ordered.exe" if os.name == "nt" else "ordered")
+        result = self.invoke("build", source, "-o", executable, "--release", "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60 * SCALE)
+        self.assertEqual(run.returncode, 42, run.stderr)
+        self.assertLess(time.monotonic() - started, 90 * CPU_FACTOR)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                other = self.invoke("check", self.fixture(program), "--target", target,
+                                    "--format", "json")
+                self.assertEqual(other.returncode, 0, self.envelope(other))
+        # Stress (<= 10 s, or until a `stop-channel-stress` file appears in the work dir): a lost
+        # wake hangs (timeout), a race reorders or loses a value.
+        source = self.fixture(program.replace("const N: u64 = 1000000;", "const N: u64 = 100000;"))
+        executable = source.parent / ("channel.exe" if os.name == "nt" else "channel")
+        result = self.invoke("build", source, "-o", executable, "--release", "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        started, rounds = time.monotonic(), 0
+        while (rounds < 3 or time.monotonic() - started < 3) and rounds < 100 \
+                and time.monotonic() - started < 10 and not (WORK / "stop-channel-stress").exists():
+            rounds += 1
+            run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                 timeout=20 * SCALE)
+            self.assertEqual(run.returncode, 42, run.stderr)
+        self.assertGreaterEqual(rounds, 3)
+        # The ends cross threads only for a Transfer T (S3, through the ring's opt-in).
+        self.reject("module main; import std::thread; import std::sync;\n"
+                    "import std::shared::Shared;\nfn main() { let ch = sync::channel<Shared<i32>>(1);"
+                    " let tx = move ch.sender; let h = thread::start(fn [move tx](): i32 {"
+                    " discard tx.send(Shared.new(1)); return 0; }); discard (move h).join(); }\n",
+                    "E0863")
+        # Capacity 0 stops the program (D882).
+        source = self.fixture("module main; import std::sync;\n"
+                              "fn main(): i32 { let ch = sync::channel<u8>(0); return 0; }\n")
+        executable = source.parent / ("zero.exe" if os.name == "nt" else "zero")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("channel capacity must be at least 1", run.stderr)
+
+    def test_std_atomic_shared(self):
+        # R8.6: AtomicShared / AtomicWeak = Shared / Weak with atomic counts. Differential: the
+        # same steps on both agree on counts, values, upgrades and drops; 8 threads x 10^5
+        # clone / upgrade / weak clone leave the counts exact; a last strong drop racing an
+        # upgrading thread drops the value once (200 rounds).
+        program = """module main;
+import std::atomic::Atomic;
+import std::shared::Shared;
+import std::sync::AtomicShared;
+import std::sync::AtomicWeak;
+import std::thread;
+static DROPS: Atomic<u32> = Atomic.new(0);
+struct Tracked { id: u64; }
+drop fn Tracked(self: &mut Tracked) { DROPS.fetch_add_wrapping(1); }
+// The same steps on Shared and AtomicShared: counts, values and upgrades agree at each one.
+fn same(a: &Shared<Tracked>, b: &AtomicShared<Tracked>): bool {
+    return a.strong_count() == b.strong_count() && a.weak_count() == b.weak_count()
+        && a.get().id == b.get().id; }
+fn differential(): i32 {
+    let a = Shared.new(Tracked { id: 7 });
+    let b = AtomicShared.new(Tracked { id: 7 });
+    if (!same(&a, &b)) { return 1; }
+    let a2 = a.clone(); let b2 = b.clone();
+    if (!same(&a, &b) || !b.ptr_eq(&b2) || a.strong_count() != 2) { return 2; }
+    let aw = a.downgrade(); let bw = b.downgrade();
+    let aw2 = aw.clone(); let bw2 = bw.clone();
+    if (!same(&a, &b) || b.weak_count() != 2) { return 3; }
+    {
+        let au = aw.upgrade(); let bu = bw.upgrade();
+        if (au == null || bu == null || !same(&a, &b) || b.strong_count() != 3) { return 4; }
+    }
+    { let x = move a2; let y = move b2; }
+    if (!same(&a, &b) || bw.strong_count() != 1) { return 5; }
+    { let x = move a; let y = move b; }
+    if (DROPS.load() != 2) { return 6; }
+    if (aw.upgrade() != null || bw.upgrade() != null) { return 7; }
+    if (aw.strong_count() != bw.strong_count() || bw2.strong_count() != 0) { return 8; }
+    return 0; }
+fn races(): i32 {
+    let a = AtomicShared.new(Tracked { id: 9 });
+    let w = a.downgrade();
+    thread::scope(fn(s: &thread::Scope) {
+        var k: u32 = 0;
+        while (k < 8) {
+            let h = s.start(fn(): u64 {
+                var i: u32 = 0; var sum: u64 = 0;
+                while (i < 100000) {
+                    let c = a.clone();
+                    if let u = w.upgrade() { sum += u.get().id; }
+                    let v = w.clone();
+                    sum += c.get().id; i += 1; }
+                return sum; });
+            k += 1; }
+    });
+    if (a.strong_count() != 1 || a.weak_count() != 1 || DROPS.load() != 2) { return 10; }
+    // A last strong drop races an upgrading thread: the value drops once, upgrades then fail.
+    var round: u32 = 0;
+    while (round < 200) {
+        let b = AtomicShared.new(Tracked { id: 5 });
+        let bw = b.downgrade();
+        let h = thread::start(fn [move bw](): u32 {
+            var seen: u32 = 0;
+            while (true) {
+                if let u = bw.upgrade() { if (u.get().id != 5) { return 1000000; } seen += 1; }
+                else { return seen; } } });
+        { let gone = move b; }
+        if ((move h).join() >= 1000000) { return 11; }
+        round += 1; }
+    if (DROPS.load() != 202) { return 12; }
+    return 0; }
+fn main(): i32 {
+    let d = differential();
+    if (d != 0) { return d; }
+    let r = races();
+    if (r != 0) { return r; }
+    return 42; }
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        # Share / Transfer need T: Share + Transfer.
+        data = self.reject(
+            "module main; import std::thread; import std::sync;\nimport std::cell::Cell;\n"
+            "fn main() { let a = sync::AtomicShared.new(Cell.new(1)); let b = a.clone();"
+            " let h = thread::start(fn [move b](): i32 { return b.get().get(); });"
+            " discard (move h).join(); }\n", "E0863")
+        self.assertTrue(any("opts in only when its parameter 'T' is Share" in d["message"]
+                            for d in data["diagnostics"]), data)
+
     def test_std_thread_builder(self):
         # R8.1 slice 2: Builder (name, stack size, io::Error), current_name, ThreadId, sub-ms
         # sleep; a stress loop (8 threads x 50 named start-joins each, time-limited).

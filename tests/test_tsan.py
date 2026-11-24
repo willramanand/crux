@@ -11,6 +11,8 @@ Where `capabilities` lists `thread` (Linux hosts with the TSan runtime archive, 
   - std::sync (R8.4) Mutex / Condvar / Once / Barrier guarding plain data run clean;
   - R8.5: println from 4 threads, `stdout().lock()`, a static Mutex and a thread_local Cell
     run clean;
+  - R8.6: 4 producers send AtomicShared clones through a bounded channel (clone / upgrade /
+    drop on every thread) and run clean;
   - `--emit-llvm` keeps IR whose Crux functions carry `sanitize_thread`;
   - a time-limited stress loop (<= STRESS_SECONDS, stops early when WORK/STOP exists) reruns the
     clean program; every run stays clean.
@@ -58,6 +60,8 @@ import std::sync::Barrier;
 import std::sync::Condvar;
 import std::sync::Mutex;
 import std::sync::Once;
+import std::sync;
+import std::sync::AtomicShared;
 import std::cell::Cell;
 import std::io;
 import std::io::Write;
@@ -168,6 +172,38 @@ fn main(): i32 {
     });
     if (SHARED.with(fn(v: &mut u64): u64 { return *v; }) != 800 || DEPTH.get() != 0) {
         return 4;
+    }
+    // R8.6: 4 producers over a 4-slot channel carry AtomicShared clones of one plain-data box
+    // (cloned and dropped on every thread; the last drop may land on any of them) plus a
+    // Mutex-free u64 payload; only the channel's lock and the atomic counts order them.
+    let ch = sync::channel<AtomicShared<u64>>(4);
+    let rx = move ch.receiver;
+    let tx = move ch.sender;
+    let five: u64 = 5;
+    let boxed = AtomicShared.new(five);
+    var p: u32 = 0;
+    while (p < 4) {
+        let mine = tx.clone();
+        let item = boxed.clone();
+        let w = item.downgrade();
+        let h = thread::start(fn [move mine, move item, move w](): u32 {
+            var i: u32 = 0;
+            while (i < 500) {
+                discard mine.send(item.clone());
+                if let up = w.upgrade() { discard up.get(); }
+                i += 1;
+            }
+            return 0;
+        });
+        p += 1;
+    }
+    { let gone = move tx; let last = move boxed; }
+    var got: u64 = 0;
+    while (true) {
+        if let v = rx.recv() { got += *v.get(); } else { break; }
+    }
+    if (got != 10000) {
+        return 5;
     }
     if (total.load() != 2000 || acc != 2450 || ra + rb != 0) {
         return 1;

@@ -398,3 +398,437 @@ pub fn Barrier.wait(self: &Self): bool {
     self.arrived.notify_all();
     return true;
 }
+
+// ---- AtomicShared / AtomicWeak (R8.6): `std::shared::Shared` with atomic counts. ----
+
+/// The heap block: `weak` counts the `AtomicWeak` values plus one for all strong ones together
+/// (as `std::shared`), so the block outlives the value while any weak reference exists.
+struct AtomicBlock<T> {
+    strong: Atomic<usize>;
+    weak: Atomic<usize>;
+    value: T;
+}
+
+/// Pointer spellings for `transmute` type arguments (fmt-cx, as `std::shared`).
+type BytePtr = u8*;
+type AtomicBlockPtr<T> = AtomicBlock<T>*;
+
+/// Counts stop the program at `isize::MAX` (Rust's bound): far above any reachable number of
+/// live references, and the gap to `usize::MAX` absorbs racing increments before the stop.
+const MAX_REFS: usize = 9223372036854775807;
+
+/// One strong reference to a reference-counted `T` that several threads may hold at once:
+/// the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts,
+/// `ptr_eq`), with atomic counts (increment relaxed, decrement release, the last one then
+/// acquire-loads the count before dropping). The value is reached only by `&T`; mutate through a
+/// `Mutex` or `Atomic` inside.
+pub struct AtomicShared<T> {
+    block: AtomicBlock<T>*;
+}
+
+/// One weak reference: keeps the block, not the value; `upgrade` while a strong one lives.
+pub struct AtomicWeak<T> {
+    block: AtomicBlock<T>*;
+}
+
+/// Invariant: every thread holding a clone reaches the `T` only by `&T` (needs `T: Share`) and
+/// the last one, on whatever thread, drops it (needs `T: Transfer`); the counts are atomic, the
+/// final decrement (release) + acquire load orders every holder's use before the drop.
+AtomicShared<T: Share + Transfer> impl unsafe Share;
+/// Invariant: as the `Share` opt-in; moving a clone to a thread lets that thread drop the `T`.
+AtomicShared<T: Share + Transfer> impl unsafe Transfer;
+/// Invariant: a weak reference reaches the `T` only through `upgrade` (an `AtomicShared`), so
+/// it needs the same bounds.
+AtomicWeak<T: Share + Transfer> impl unsafe Share;
+/// Invariant: as `AtomicWeak`'s `Share` opt-in.
+AtomicWeak<T: Share + Transfer> impl unsafe Transfer;
+
+/// Adds one to a count (relaxed: the caller already holds a reference, so the block lives);
+/// stops the program before a count could wrap.
+fn add_ref(count: &Atomic<usize>) {
+    let old = count.fetch_add_wrapping_explicit(1, .relaxed);
+    assert(old < MAX_REFS, "reference count overflow");
+}
+
+/// Gives up one weak share; the last one frees the block (the value is already gone).
+fn release_weak<T>(block: AtomicBlock<T>*) {
+    unsafe {
+        if ((*block).weak.fetch_sub_wrapping_explicit(1, .release) != 1) {
+            return;
+        }
+        // An acquire load, not a fence: same edge (it reads this release sequence), and
+        // ThreadSanitizer models it (it misses standalone fences).
+        discard (*block).weak.load_explicit(.acquire);
+        memory::free(memory::transmute<BytePtr>(block), memory::size_of<AtomicBlock<T>>(),
+                     memory::align_of<AtomicBlock<T>>());
+    }
+}
+
+/// Moves `value` into a new block with strong 1. Allocation failure stops the program.
+pub fn AtomicShared.new(value: T): Self {
+    let found = memory::alloc(memory::size_of<AtomicBlock<T>>(), memory::align_of<AtomicBlock<T>>());
+    assert(found != null, "allocation failed");
+    unsafe {
+        let block = memory::transmute<AtomicBlockPtr<T>>(found ?? memory::without_provenance<u8>(0));
+        block.write(AtomicBlock<T> {
+            strong: Atomic<usize>.new(1),
+            weak: Atomic<usize>.new(1),
+            value: move value
+        });
+        return AtomicShared<T> { block: block };
+    }
+}
+
+/// The block as a one-element view anchored on `self` (as `Shared.inner`); a strong reference
+/// keeps the block and the value.
+fn AtomicShared.inner(self: &Self): &AtomicBlock<T> from self {
+    unsafe {
+        let view = Slice.from_raw_parts(self, self.block.cast_const(), 1);
+        return &view[0];
+    }
+}
+
+/// A shared borrow of the value (no count change).
+pub fn AtomicShared.get(self: &Self): &T from self {
+    return &self.inner().value;
+}
+
+/// Another strong reference to the same value (strong + 1).
+pub fn AtomicShared.clone(self: &Self): Self {
+    add_ref(&self.inner().strong);
+    return AtomicShared<T> { block: self.block };
+}
+
+/// A weak reference to the same block (weak + 1).
+pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T> {
+    add_ref(&self.inner().weak);
+    return AtomicWeak<T> { block: self.block };
+}
+
+/// The number of strong references (this one included); other threads may change it at once.
+pub fn AtomicShared.strong_count(self: &Self): usize {
+    return self.inner().strong.load_explicit(.acquire);
+}
+
+/// The number of `AtomicWeak` references; other threads may change it at once.
+pub fn AtomicShared.weak_count(self: &Self): usize {
+    return self.inner().weak.load_explicit(.acquire) - 1;
+}
+
+/// True when both refer to the same block.
+pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool {
+    return self.block == other.block;
+}
+
+/// Strong - 1; the last strong reference drops the value (after an acquire load, so every
+/// other holder's use happens before), then gives up the strong side's weak share.
+drop fn AtomicShared(self: &mut Self) {
+    let block = self.block;
+    if (self.inner().strong.fetch_sub_wrapping_explicit(1, .release) != 1) {
+        return;
+    }
+    discard self.inner().strong.load_explicit(.acquire);
+    unsafe {
+        let value = (&raw mut (*block).value).read();
+    }
+    release_weak(block);
+}
+
+/// The block (anchored view); only the counts are read through it, the value may be gone.
+fn AtomicWeak.inner(self: &Self): &AtomicBlock<T> from self {
+    unsafe {
+        let view = Slice.from_raw_parts(self, self.block.cast_const(), 1);
+        return &view[0];
+    }
+}
+
+/// A new strong reference while the value lives, else `null`: a compare-exchange loop never
+/// raises a strong count that already reached 0.
+pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>? {
+    let strong = &self.inner().strong;
+    var n = strong.load_explicit(.relaxed);
+    while (n != 0) {
+        assert(n < MAX_REFS, "reference count overflow");
+        match strong.compare_exchange_weak_explicit(n, n + 1, .acquire, .relaxed) {
+            ok(old) => {
+                return AtomicShared<T> { block: self.block };
+            },
+            err(current) => {
+                n = current;
+            },
+        }
+    }
+    return null;
+}
+
+/// Another weak reference to the same block (weak + 1).
+pub fn AtomicWeak.clone(self: &Self): Self {
+    add_ref(&self.inner().weak);
+    return AtomicWeak<T> { block: self.block };
+}
+
+/// The number of strong references left (0 once the value is gone).
+pub fn AtomicWeak.strong_count(self: &Self): usize {
+    return self.inner().strong.load_explicit(.acquire);
+}
+
+/// Weak - 1; the last reference of either kind frees the block.
+drop fn AtomicWeak(self: &mut Self) {
+    release_weak(self.block);
+}
+
+// ---- Channels (R8.6, D-R8.6): bounded MPSC, a ring behind a Mutex + two Condvars. ----
+
+/// The queue: `room` slots from `slots`, `count` filled from `head` (wrapping). `senders`
+/// counts live `Sender`s; `receiving` drops to false with the `Receiver`. `full_waits` /
+/// `empty_waits` count threads asleep on `emptied` / `filled`: a send or recv notifies only
+/// when one waits (a Linux futex wake is a system call even with nobody asleep).
+struct Ring<T> {
+    slots: T*;
+    head: usize;
+    count: usize;
+    room: usize;
+    senders: usize;
+    full_waits: usize;
+    empty_waits: usize;
+    receiving: bool;
+}
+
+/// Invariant: the ring owns its queued `T`s outright (the slot block is its own), so moving
+/// it moves `Transfer` values.
+Ring<T: Transfer> impl unsafe Transfer;
+
+type SlotPtr<T> = T*;
+
+fn dangling<T>(): T* {
+    unsafe {
+        return memory::without_provenance<T>(memory::align_of<T>());
+    }
+}
+
+fn Ring.with_room(room: usize): Ring<T> {
+    let size = memory::size_of<T>();
+    assert(room != 0, "channel capacity must be at least 1");
+    // A zero-sized `T` needs no slots: a dangling aligned pointer (as `ArrayList`).
+    var slots = dangling<T>();
+    if (size != 0) {
+        assert(room <= MAX_REFS / size, "channel capacity too large");
+        let found = memory::alloc(room * size, memory::align_of<T>());
+        assert(found != null, "allocation failed");
+        unsafe {
+            slots = memory::transmute<SlotPtr<T>>(found ?? memory::without_provenance<u8>(0));
+        }
+    }
+    return Ring<T> {
+        slots: slots,
+        head: 0,
+        count: 0,
+        room: room,
+        senders: 1,
+        full_waits: 0,
+        empty_waits: 0,
+        receiving: true
+    };
+}
+
+/// Appends `value`; the caller checked `count < room`.
+fn Ring.push(self: &mut Self, value: T) {
+    var at = self.head + self.count;
+    if (at >= self.room) {
+        at -= self.room;
+    }
+    unsafe {
+        self.slots.add(at).write(move value);
+    }
+    self.count += 1;
+}
+
+/// Takes the oldest value; the caller checked `count > 0`.
+fn Ring.pop(self: &mut Self): T {
+    let at = self.head;
+    self.head += 1;
+    if (self.head == self.room) {
+        self.head = 0;
+    }
+    self.count -= 1;
+    unsafe {
+        return self.slots.add(at).read();
+    }
+}
+
+/// Drops the values still queued and frees the slots.
+drop fn Ring(self: &mut Self) {
+    while (self.count != 0) {
+        let left = self.pop();
+    }
+    let size = memory::size_of<T>();
+    if (size != 0) {
+        unsafe {
+            memory::free(memory::transmute<BytePtr>(self.slots), self.room * size,
+                         memory::align_of<T>());
+        }
+    }
+}
+
+/// What both ends share: the ring and a condvar per direction (`filled` wakes the receiver,
+/// `emptied` the senders).
+struct ChannelState<T> {
+    ring: Mutex<Ring<T>>;
+    filled: Condvar;
+    emptied: Condvar;
+}
+
+/// The sending end: cloneable, one per producer thread (each clone keeps the channel open).
+pub struct Sender<T> {
+    state: AtomicShared<ChannelState<T>>;
+}
+
+/// The receiving end; one per channel.
+pub struct Receiver<T> {
+    state: AtomicShared<ChannelState<T>>;
+}
+
+/// Both ends of a new channel; move them out (`move ch.sender`).
+pub struct Channel<T> {
+    /// The first sender; clone it for more producers.
+    pub sender: Sender<T>;
+    /// The only receiver.
+    pub receiver: Receiver<T>;
+}
+
+/// `send` found the receiver gone; the value comes back.
+pub struct SendError<T> {
+    /// The value that was not sent.
+    pub value: T;
+}
+
+/// `try_send` could not queue the value now; it comes back.
+pub struct TrySendError<T> {
+    /// The value that was not sent.
+    pub value: T;
+    /// True when the receiver is gone, false when the channel was full.
+    pub disconnected: bool;
+}
+
+/// Why `try_recv` returned nothing.
+pub enum TryRecvError {
+    /// Nothing queued right now; a sender still lives.
+    empty,
+    /// Nothing queued and every sender is gone.
+    disconnected,
+}
+
+/// A bounded channel holding at most `capacity` values (at least 1; 0 stops the program):
+/// `send` blocks while it is full, `recv` while it is empty. Several producers (clone the
+/// sender), one consumer; each sender's values arrive in the order it sent them.
+pub fn channel<T>(capacity: usize): Channel<T> {
+    let state = AtomicShared.new(ChannelState<T> {
+        ring: Mutex.new(Ring<T>.with_room(capacity)),
+        filled: Condvar.new(),
+        emptied: Condvar.new()
+    });
+    let receiver = Receiver<T> { state: state.clone() };
+    return Channel<T> { sender: Sender<T> { state: move state }, receiver: move receiver };
+}
+
+/// Queues `value`, blocking while the channel is full; fails with the value when the receiver
+/// is gone (then or while waiting).
+pub fn Sender.send(self: &Self, value: T) fails SendError<T> {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    // A loop, not `wait_while`: a closure parameter cannot name `T` yet (hardening-debt row).
+    while (guard.get().receiving && guard.get().count == guard.get().room) {
+        guard.get_mut().full_waits += 1;
+        shared.emptied.wait(&mut guard);
+        guard.get_mut().full_waits -= 1;
+    }
+    if (!guard.get().receiving) {
+        return err(SendError<T> { value: move value });
+    }
+    guard.get_mut().push(move value);
+    if (guard.get().empty_waits != 0) {
+        shared.filled.notify_one();
+    }
+    return ok();
+}
+
+/// Queues `value` if there is room now (never blocks); fails with the value when the channel
+/// is full or the receiver is gone.
+pub fn Sender.try_send(self: &Self, value: T) fails TrySendError<T> {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    if (!guard.get().receiving) {
+        return err(TrySendError<T> { value: move value, disconnected: true });
+    }
+    if (guard.get().count == guard.get().room) {
+        return err(TrySendError<T> { value: move value, disconnected: false });
+    }
+    guard.get_mut().push(move value);
+    if (guard.get().empty_waits != 0) {
+        shared.filled.notify_one();
+    }
+    return ok();
+}
+
+/// Another sender on the same channel.
+pub fn Sender.clone(self: &Self): Self {
+    var guard = self.state.get().ring.lock();
+    guard.get_mut().senders += 1;
+    return Sender<T> { state: self.state.clone() };
+}
+
+/// The last sender to go wakes the receiver (its `recv` then drains and returns `null`).
+drop fn Sender(self: &mut Self) {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    guard.get_mut().senders -= 1;
+    if (guard.get().senders == 0) {
+        shared.filled.notify_all();
+    }
+}
+
+/// The oldest queued value, blocking while the channel is empty; `null` once it is empty and
+/// every sender is gone.
+pub fn Receiver.recv(self: &Self): T? {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    while (guard.get().count == 0 && guard.get().senders != 0) {
+        guard.get_mut().empty_waits += 1;
+        shared.filled.wait(&mut guard);
+        guard.get_mut().empty_waits -= 1;
+    }
+    if (guard.get().count == 0) {
+        return null;
+    }
+    let value = guard.get_mut().pop();
+    if (guard.get().full_waits != 0) {
+        shared.emptied.notify_one();
+    }
+    return move value;
+}
+
+/// The oldest queued value if there is one now (never blocks).
+pub fn Receiver.try_recv(self: &Self): T fails TryRecvError {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    if (guard.get().count == 0) {
+        if (guard.get().senders == 0) {
+            return err(.disconnected);
+        }
+        return err(.empty);
+    }
+    let value = guard.get_mut().pop();
+    if (guard.get().full_waits != 0) {
+        shared.emptied.notify_one();
+    }
+    return ok(move value);
+}
+
+/// Closes the channel: blocked and later sends fail with their value; values still queued
+/// drop with the last end.
+drop fn Receiver(self: &mut Self) {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    guard.get_mut().receiving = false;
+    shared.emptied.notify_all();
+}
