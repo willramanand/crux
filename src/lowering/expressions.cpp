@@ -958,6 +958,10 @@ Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
         return {};
     }
     if (op.starts_with("compare_exchange")) {
+        if (!dest) {
+            // `T fails T` is a memory value: only `into` lowers it (expression() refuses).
+            throw std::logic_error("internal error: compare_exchange lowered as an SSA value");
+        }
         const auto expected = widen(expression(*e.args[1]));
         const auto desired = widen(expression(*e.args[2]));
         const AtomicOrder failure =

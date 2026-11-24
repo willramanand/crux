@@ -1147,9 +1147,9 @@ Value FunctionBuilder::cmpxchg(const Value& pointer, const Value& expected, cons
         mismatch("cmpxchg", "an integer or ptr", expected.type);
     }
     expect("cmpxchg desired", expected.type, desired.type);
-    const auto result = types.literal({expected.type, types.i1()}, true);
-    return {result, emit().cmpxchg(expected.type, pointer.ref, expected.ref, desired.ref, align,
-                                   success, failure, weak)};
+    const auto pair = types.literal({expected.type, types.i1()}, true);
+    return {pair, emit().cmpxchg(expected.type, pointer.ref, expected.ref, desired.ref, align,
+                                 success, failure, weak)};
 }
 void FunctionBuilder::fence(AtomicOrder order, bool single_thread) {
     emit().fence(order, single_thread);
