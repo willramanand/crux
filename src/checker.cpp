@@ -9947,9 +9947,7 @@ class Checker {
         // where the comparison needs it; D732).
         const bool ordering = interface_name == "Order";
         if (const Interface* eq = ops_interface("Eq");
-            ordering && eq &&
-            !(parameter ? satisfies_interface(program, *left, eq)
-                        : program.conformances.contains({eq, key}))) {
+            ordering && eq && !satisfies_interface(program, *left, eq)) {
             s.fail("E0102",
                    display_type(*left) + " implements ops::Order but not ops::Eq; Order requires Eq"
                                          " (spec 11 Operators)",

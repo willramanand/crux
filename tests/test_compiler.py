@@ -18731,6 +18731,12 @@ fn main():i32{
                      "var xs = ArrayList<P>.new(); let b = xs == xs;"):
             with self.subTest(body=body):
                 self.reject(head + "fn main() { " + body + " }", "E0414")
+        # Order needs Eq (D732) through the conditional head: an unconditional Order on Box<P>,
+        # P not Eq, is refused at `<`.
+        data = self.reject(head.replace("struct Box<T> {", "struct Box<T> impl ops::Order {") +
+                           "fn Box.compare(self: &Self, o: &Self): ops::Ordering { return ops::Ordering.equal; } "
+                           "fn main() { let a = Box<P> { v: P { x: 1 } }; let b = a < a; }", "E0102")
+        self.assertIn("Order requires Eq", data["diagnostics"][0]["message"])
         # The head names a generic type of this module with all its params, in order.
         for spelled in ("Box<U: ops::Eq>", "P<T: ops::Eq>", "u32<T: ops::Eq>"):
             with self.subTest(spelled=spelled):

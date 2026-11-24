@@ -375,4 +375,7 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
   instead of skipping its tokens, so `crux fmt` keeps it as written, like fmt-cx (layout snippet
   `plain-owner-args`, `conditional-conformance`).
 - Left (slice 4): C2 bench (10k-call bounded-member project, checker time <= +2% vs main, host_lease, paired
-  CPU time); then tick R5c.1.
+  CPU time) deferred to R5c phase end (lead 2026-11-24: shared host, timing noisy now); then tick R5c.1.
+- Slice 3 nits (fixed on sa-6): Order-requires-Eq (D732) asks `satisfies_interface` for named types too, so a
+  conditional `Box<T: ops::Eq> impl ops::Eq` + unconditional Order refuses `<` on `Box<P>` (P not Eq); LSP test
+  covers scalar sealed completion (`c.` on a `u8`, std::ascii).

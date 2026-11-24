@@ -853,16 +853,21 @@ class LspTests(unittest.TestCase):
     def test_sealed_method_completion_and_hover(self):
         # R5c.1 slice 3: `view.` / `array.` list the sealed std methods (plain + bounded members of
         # Slice / SliceMut); a sealed call hovers with its signature.
-        text=('module main;\nimport std::slice;\n\n'
+        text=('module main;\nimport std::slice;\nimport std::ascii;\n\n'
               'fn main(): i32 {\n    let xs: i32[3] = [1, 2, 3];\n    let v: Slice<i32> = &xs;\n'
-              '    let f = v.is_empty();\n    let n = 1;\n    return n;\n}\n')
+              '    let f = v.is_empty();\n    let c: u8 = 65;\n    let g = c.is_ascii_digit();\n'
+              '    let n = 1;\n    return n;\n}\n')
         path=self.write('main.cx',text)
         client=self.client()
         client.open(path,text)
         self.assertEqual(errors(client.diagnostics(path)),[])
         got=(self.hover_at(client,path,text,'v.is_empty',inside=4) or {}).get('contents',{}).get('value','')
         self.assertIn('Slice.is_empty',got)
-        for receiver in ('v.','xs.'):
+        # A scalar receiver lists its sealed std methods (std::ascii on u8).
+        expected={'v.':{'len','is_empty','first','last','contains','starts_with','find'},
+                  'c.':{'is_ascii_digit','is_ascii_alphabetic','is_ascii_hexdigit'}}
+        expected['xs.']=expected['v.']
+        for receiver in ('v.','xs.','c.'):
             with self.subTest(receiver=receiver):
                 edited=text.replace('    return n;','    let r = %s;\n    return n;'%receiver)
                 client.version=getattr(client,'version',1)+1
@@ -872,7 +877,7 @@ class LspTests(unittest.TestCase):
                 items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
                                                                'position':position(edited,at,False)})['items']
                 labels={i['label'] for i in items}
-                self.assertTrue({'len','is_empty','first','last','contains','starts_with','find'}<=labels,labels)
+                self.assertTrue(expected[receiver]<=labels,labels)
         self.assertEqual(client.stop(),0)
 
     def test_std_collection_and_string_hover_and_completion(self):
