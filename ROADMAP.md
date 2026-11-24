@@ -904,8 +904,9 @@ edits + TARGETS.md table. Needs only H4.3 statics. D-H5.1..12 in doc.
       (`src/target.cpp:90-101`), project-tool feature resolution, lock + cache bumps, LSP inactive spans
 - [x] H5.1 [O] `@target::any/all/not` + `abi` / `env` / `endian` / `pointer_width` + new `os` / `arch` / `family`
       values. Check: target-validation fixtures per profile (TARGETS.md "Lightweight selector validation")
-- [ ] H5.2 [O] Profile `cpu` / `features` keys (replace hard-coded `src/codegen/emit.cpp:65-66`), `@target::feature`.
+- [x] H5.2 [O] Profile `cpu` / `features` keys (replace hard-coded `src/codegen/emit.cpp:65-66`), `@target::feature`.
       Check: IR `target-cpu` / `target-features`; avx2 branch selected with `cpu = "x86-64-v3"`; cache key test
+      (done sa-8, D-C308: `--cpu` / `--target-feature`, root `[target.*] cpu` / `features`; build-config.md notes)
 - [ ] H5.3 [O] `@build::profile` / `@build::feature`, manifest `[features]`, unification, lock record, E0804, bounded
       parsing. Check: 2-package graph tests; lock diff; cache invalidation. Slice 1 done (`h5`: root features,
       custom profiles, cruxc flags, E0804); slice 2 left (build-config.md `## Implementation notes` Left)
@@ -1527,7 +1528,7 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
       types over type parameters (friction-log 2026-11-24 DF.3b slice 5)
 - [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10
-- [ ] DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer / errdefer
+- [ ] DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer (errdefer cut, SA.8)
 - [ ] DF.4c [O] Linear closures (D125, K19) + model `lin`; P4 as written
 - [ ] DF.5a [O] Fn const params, `N` as value, inference from lengths, const-item args; deep-11
 - [ ] DF.5b [O] Methods / impls / dtors on const-generic types + P2 as written; security review of const args
@@ -1575,7 +1576,8 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
       `Uninit` rule, handler-typed `print` rewrite (SA.2 #6, #8-#10)
 - [x] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)
   (done sa-7, D-C304: `std::fmt::Describe`, String + io::Error conform; simplicity-audit.md Calls)
-- [ ] SA.8 (user approved 2026-11-24) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
+- [x] SA.8 (user approved 2026-11-24) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
+  (done sa-8, D-C307: `errdefer f();` = E0003 + note; also `crux migrate` cut, D-C305 update)
 - [x] SA.9 (user approved 2026-11-24) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
       `&Fn` under `&I`, one "unsafe conformance" rule (SA.3 merges) (done sa-7: `fn_conformance`, spec §11, ch. 14 + 18)
 - [ ] SA.10 (user call) `params` vs R5d collection literals `f(&[a, b])`: keep one (decide at R5d step 0)
