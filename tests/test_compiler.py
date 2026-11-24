@@ -4496,6 +4496,24 @@ fn main():i32{
         self.reject("module m; fn f() { let s = \"abc\"; let t = &mut s[0..1]; } fn main() {}",
                     "E0104")
 
+    def test_l1_range_values(self):
+        # L1 slice 5 (D628, D-C268): `a..b` / `a..=b` as a binding / return value is a
+        # std::ops::Range<T> / RangeInclusive<T> (no import needed); `for (i in r)` counts a copy
+        # like `for (i in a..b)`, so `r` is unchanged and iterates again; non-integer T = E0102.
+        program = (
+            "module main;\n"
+            "fn upto(n: u8): std::ops::Range<u8> { return 0..n; }\n"
+            "fn main(): i32 { let r = 2..5; var sum = 0;\n"
+            "for (i in r) { sum += i; } for (i in r) { sum += i; }\n"
+            "let k = 1..=3; for (i in k) { sum += i * 10; }\n"
+            "var t: u8 = 0; for (b in upto(4)) { t += b; }\n"
+            "var w = 0..1; w = 3..4; for (i in w) { sum += i; }\n"
+            "return sum + r.start + r.end + k.end + t as i32; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=18 + 60 + 3 + 2 + 5 + 3 + 6, mode=mode)
+        self.reject("module m; fn main() { let r = 0.5..2.5; for (x in r) { } }", "E0102")
+
     def test_l1_view_for_o2_drops_bounds_check(self):
         # L1 slice 3 (D631 filter (c)): `for (x in xs)` lowers to an index loop whose in-body
         # bounds check (P0006) the O2 pipeline removes: the emitted IR run through clang -O2

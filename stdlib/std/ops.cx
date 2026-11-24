@@ -142,3 +142,21 @@ pub interface IndexMut<Idx = usize> {
     type Output;
     fn index_mut(self: &mut Self, idx: Idx): &mut Self.Output;
 }
+
+/// `a..b` as a value (L1, D628): the integers from `start` up to, not including, `end`.
+/// `for (i in r)` counts like `for (i in a..b)` (the compiler's counting loop, D631) over a
+/// copy, so `r` is unchanged.
+pub struct Range<T: Copy> {
+    /// The first value.
+    pub start: T;
+    /// One past the last value.
+    pub end: T;
+}
+
+/// `a..=b` as a value: the integers from `start` through `end` (see `Range`).
+pub struct RangeInclusive<T: Copy> {
+    /// The first value.
+    pub start: T;
+    /// The last value.
+    pub end: T;
+}

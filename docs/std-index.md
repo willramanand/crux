@@ -22,7 +22,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (24 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
-- `std::ops` (23 items, `stdlib/std/ops.cx`)
+- `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
@@ -367,6 +367,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Order` | interface | `pub interface Order` | `a < b`, `a <= b`, `a > b`, `a >= b`. |
 | `Index` | interface | `pub interface Index<Idx = usize>` | `a[i]` read: `a[i]` is the place `*a.index(i)`, a shared borrow of `a` (copy out, `&a[i]`, `a[i].field`). |
 | `IndexMut` | interface | `pub interface IndexMut<Idx = usize>` | `a[i] = v`, `a[i] += v`, `&mut a[i]`: the place `*a.index_mut(i)`, an exclusive borrow of `a`. |
+| `Range` | struct | `pub struct Range<T: Copy>` | `a..b` as a value (L1, D628): the integers from `start` up to, not including, `end`. |
+| `RangeInclusive` | struct | `pub struct RangeInclusive<T: Copy>` | `a..=b` as a value: the integers from `start` through `end` (see `Range`). |
 
 ## `std::path`
 

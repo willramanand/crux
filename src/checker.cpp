@@ -11947,6 +11947,40 @@ class Checker {
     // that view. Anything with `next()` (std::iter::Iterator), or with `iter()` / `iter_mut()`
     // giving one, becomes `{ .. var $sN = it; for (; true;) { if let x = $sN.next() { body }
     // else { break; } } }`, so labels / `continue` still target the loop.
+    // L1 slice 5 (D631, D-C268): `for (x in r)` over a std::ops::Range / RangeInclusive value
+    // counts a copy: `{ var $sN = r; for (; $sN.start < $sN.end; $sN.start += 1) { let x =
+    // $sN.start; body } }` (`<=` for RangeInclusive), the same counting loop as `a..b`.
+    void range_value_form(Stmt& st, size_t at, bool inclusive) {
+        auto& view = *st.statements[at];
+        const Span head = view.span;
+        const std::string counter = view.name;
+        const auto range_field = [&](const char* name, Span span) {
+            auto base = std::make_unique<Expr>();
+            base->kind = Expr::Name;
+            base->text = counter;
+            base->span = span;
+            auto member = std::make_unique<Expr>();
+            member->kind = Expr::Member;
+            member->text = name;
+            member->span = span;
+            member->args.push_back(std::move(base));
+            return member;
+        };
+        view.mutable_binding = true;
+        view.expr = std::move(view.expr->args[0]->args[0]);
+        st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+        auto& loop = *st.statements.back();
+        auto compare = std::make_unique<Expr>();
+        compare->kind = Expr::Binary;
+        compare->text = inclusive ? "<=" : "<";
+        compare->span = head;
+        compare->args.push_back(range_field("start", head));
+        compare->args.push_back(range_field("end", head));
+        loop.condition = std::move(compare);
+        loop.increment->place = range_field("start", head);
+        auto& element = *loop.body->statements[0];
+        element.expr = range_field("start", element.span);
+    }
     void for_in_form(Stmt& st, size_t at, const std::optional<Type>& told) {
         st.for_in = false;
         if (!told) {
@@ -11959,6 +11993,22 @@ class Checker {
         if (base.form == Type::Array || base.form == Type::Parameter ||
             !program.structures->contains(base.name)) {
             return; // views, arrays and anything else keep the index form (its errors)
+        }
+        if (const Structure* range_type = program.structures->at(base.name);
+            range_type->module_name == "std.ops") {
+            const auto& declared = range_type->instance_of ? *range_type->instance_of : *range_type;
+            const std::string_view declared_name = declared.name;
+            if (declared_name.ends_with("Range") || declared_name.ends_with("RangeInclusive")) {
+                if (range_type->instance_args.size() != 1 ||
+                    !range_type->instance_args[0].integer()) {
+                    s.fail("E0102",
+                           "a `for` over a range needs integer bounds, found " +
+                               display_type(*told),
+                           st.statements[at]->span);
+                }
+                range_value_form(st, at, declared_name.ends_with("RangeInclusive"));
+                return;
+            }
         }
         auto& view = *st.statements[at];
         auto& receiver = view.expr->args[0]->args[0];

@@ -438,6 +438,10 @@ class Parser {
     size_t closure_count = 0;
     // L1: numbers the hidden locals of each range `for` (`$i1`, `$end1`, `$s1`).
     size_t hidden_loops = 0;
+    // L1 slice 5 (D628): a range value names `std::ops::Range` / `RangeInclusive` through a
+    // hidden import (`$Range` / `$RangeInclusive`), added once per module that writes one.
+    bool range_value_used = false;
+    bool inclusive_range_used = false;
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
     // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
@@ -2457,6 +2461,26 @@ class Parser {
         b->span.end = need("}").span.end;
         return b;
     }
+    // L1 slice 5 (D628, D-C268): `a..b` / `a..=b` as a value (a binding / assignment value or
+    // a `return`) is the initializer `$Range{start: a, end: b}` of std::ops::Range<T> (T from
+    // the bounds). `for` heads and `xs[a..b]` keep their own forms.
+    E value_expr() {
+        auto first = expr();
+        if (!at("..") && !at("..=")) {
+            return first;
+        }
+        const auto dots = take();
+        const bool inclusive = dots.text == "..=";
+        (inclusive ? inclusive_range_used : range_value_used) = true;
+        auto last = expr();
+        auto range = synthetic(Expr::Initializer, inclusive ? "$RangeInclusive" : "$Range",
+                               {first->span.start, last->span.end});
+        range->field_names = {"start", "end"};
+        range->args.push_back(std::move(first));
+        range->args.push_back(std::move(last));
+        tree_limit(*range);
+        return range;
+    }
     S simple(bool semicolon = true) {
         auto st = std::make_unique<Stmt>();
         st->span.start = peek().span.start;
@@ -2473,7 +2497,7 @@ class Parser {
                        peek().span);
             }
             need("=");
-            st->expr = expr();
+            st->expr = value_expr();
         } else {
             st->expr = expr();
             st->kind = Stmt::Expression;
@@ -2488,7 +2512,7 @@ class Parser {
                     s.fail("E0106", "assignment requires an addressable place", st->expr->span);
                 }
                 st->place = std::move(st->expr);
-                st->expr = expr();
+                st->expr = value_expr();
             }
         }
         if (semicolon) {
@@ -2595,7 +2619,7 @@ class Parser {
         } else if (eat("return")) {
             st->kind = Stmt::Return;
             if (!at(";")) {
-                st->expr = expr();
+                st->expr = value_expr();
             }
             need(";");
         } else if (at("break") || at("continue")) {
@@ -3277,6 +3301,12 @@ class Parser {
             m.functions.push_back(std::move(closure));
         }
         closures.clear();
+        if (range_value_used) {
+            m.imports.push_back({"std.ops.Range", "$Range", {}, {}, false});
+        }
+        if (inclusive_range_used) {
+            m.imports.push_back({"std.ops.RangeInclusive", "$RangeInclusive", {}, {}, false});
+        }
         // A layout parse (formatter, probe) sees the source as written: no synthesized wrapper,
         // whose nodes span `main` and would add a statement end there.
         if (!layout) {
