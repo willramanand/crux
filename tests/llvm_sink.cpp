@@ -47,7 +47,9 @@ LLVMModuleRef parse(const LlvmApi& api, LLVMContextRef context, const std::strin
 
 // Runs `emit` into both sinks (same datalayout and triple, W4; one context, W5); returns
 // sink_mismatch, after requiring that the built module verifies.
-std::string both(const std::string& what, const Emit& emit) {
+// `instructions`, when given, receives the builder's instruction count on each side.
+std::string both(const std::string& what, const Emit& emit,
+                 std::pair<uint64_t, uint64_t>* instructions = nullptr) {
     const auto& api = llvm_api();
     const auto& target = host_target();
     IrTypes text_types;
@@ -57,6 +59,9 @@ std::string both(const std::string& what, const Emit& emit) {
         FunctionBuilder fn{text_types, module};
         declare_runtime(text_types, module);
         emit(text_types, module, fn);
+        if (instructions) {
+            instructions->first = module.counts().instructions;
+        }
     }
     auto* context = api.LLVMContextCreate();
     LLVMModuleRef built = nullptr;
@@ -67,6 +72,9 @@ std::string both(const std::string& what, const Emit& emit) {
         FunctionBuilder fn{llvm_types, module};
         declare_runtime(llvm_types, module);
         emit(llvm_types, module, fn);
+        if (instructions) {
+            instructions->second = module.counts().instructions;
+        }
         built = sink.take();
     }
     char* error = nullptr;
@@ -435,32 +443,38 @@ void globals() {
 }
 
 // W1b (capi-audit): a GEP whose base is a global and whose indices are constants is folded by
-// the IRBuilder into a constant expression, which instsimplify on the text side folds further
-// (to an `i8` offset under the datalayout). Lowering never takes a field of a global today
-// (ir.cpp, expressions.cpp); this pins what the check reports if it ever does.
+// the IRBuilder into a DataLayout-free constant expression; an instruction on the text side
+// would be folded by instsimplify further (to an `i8` offset under the datalayout). R6a.4f's
+// global stdout (std::io out_flush) made lowering address a global's fields: the TextSink now
+// spells the same constant expression and the builder counts no instruction for it. Fields,
+// a constant element of a field (a GEP on the fold) and a runtime element (an instruction).
 void constant_gep_on_global() {
-    const auto mismatch = both("w1b", [](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
-        auto s = t.literal({t.i32(), t.i32()}, true);
-        auto g = m.global("@crux_user_g", "internal global", s, Init::zero());
-        m.declare({"user_main", t.i32(), {}, {}, {}});
-        fn.define("internal", m.callee("user_main"), {}, {});
-        fn.ret(fn.load(fn.field(g, 1)));
-        fn.close();
-        m.entry_point(m.callee("user_main"));
-    });
-    // Pinned as a known difference (audit W1b default): the text side's constant GEP becomes
-    // `getelementptr inbounds nuw (i8, ptr @crux_user_g, i64 4)`, the built one stays a struct
-    // GEP. If lowering starts addressing globals, sink_check must learn this first.
-    const auto expect_both = [&](const std::string& part) {
-        const auto split = mismatch.find("' vs llvm '");
-        return split != std::string::npos && mismatch.find(part) < split &&
-               mismatch.find(part, split) != std::string::npos;
-    };
-    require(mismatch.rfind("mismatch in @user_main: ", 0) == 0 && expect_both("getelementptr") &&
-                expect_both("@crux_user_g") &&
-                mismatch.find("(i8, ptr @crux_user_g, i64 4)") != std::string::npos,
-            "w1b pin moved: " + (mismatch.empty() ? std::string("now equivalent") : mismatch));
-    // The driver hook names it (E9000 still), so a corpus hit never reads as a new class.
+    std::pair<uint64_t, uint64_t> instructions;
+    const auto folded = both(
+        "w1b",
+        [](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
+            auto s = t.literal({t.i32(), t.i32(), t.array(4, t.i32()), t.i64()}, true);
+            auto g = m.global("@crux_user_g", "internal global", s, Init::zero());
+            m.declare({"user_main", t.i32(), {}, {}, {}});
+            fn.define("internal", m.callee("user_main"), {}, {});
+            fn.store(fn.load(fn.field(g, 1)), fn.field(g, 0));
+            fn.store(fn.load(fn.element(fn.field(g, 2), fn.integer(t.i64(), "3"), true)),
+                     fn.field(g, 1));
+            auto at = fn.load(fn.field(g, 3));
+            fn.ret(fn.load(fn.element(fn.field(g, 2), at, true)));
+            fn.close();
+            m.entry_point(m.callee("user_main"));
+        },
+        &instructions);
+    require(folded.empty(), "w1b: " + folded);
+    require(instructions.first == instructions.second,
+            "w1b counts: text " + std::to_string(instructions.first) + " vs llvm " +
+                std::to_string(instructions.second));
+    // The driver hook still names the class if a new fold ever splits the sinks again.
+    const std::string mismatch =
+        "mismatch in @user_main: text '  %v1 = load i32, ptr getelementptr inbounds nuw (i8, ptr "
+        "@crux_user_g, i64 4), align 4' vs llvm '  %v1 = load i32, ptr getelementptr ({ i32, i32 "
+        "}, ptr @crux_user_g, i32 0, i32 1), align 4'";
     require(known_sink_difference(mismatch) == "W1b (constant GEP on a global)",
             "w1b not classified: " + mismatch);
     // Only the same global on both sides: a GEP on another global is a new class.

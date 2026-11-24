@@ -636,6 +636,9 @@ class FunctionBuilder {
         ++module.counted.instructions;
         return sink;
     }
+    // A GEP, counted only when the sink did not fold it to a constant (W1b).
+    Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
+            bool inbounds);
     // `op` is a literal, so a passing check builds no text.
     void expect(const char* op, IrType expected, IrType got) const;
     IrTypes& types;

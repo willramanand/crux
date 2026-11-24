@@ -127,6 +127,10 @@ class Sink {
     // One `getelementptr` of `source` from `base` by the typed indices.
     virtual Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                     bool inbounds) = 0;
+    // True when the operation that made `value` folded to a constant (no instruction line): a
+    // GEP with constant indices on a global, on null or on such a fold (W1b, the IRBuilder's
+    // DataLayout-free fold; the builder counts only real instructions).
+    virtual bool folded(Ref value) const = 0;
     virtual Ref icmp(Pred pred, IrType type, Ref a, Ref b) = 0;
     virtual Ref fcmp(FPred pred, IrType type, Ref a, Ref b) = 0;
     // `select i1 condition, T a, T b` (R6a.7 slice 2: the C null niche of `T*?`).
@@ -247,6 +251,7 @@ class TextSink final : public Sink {
     void store_access(IrType type, Ref value, Ref dest, unsigned align, bool is_volatile) override;
     Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
             bool inbounds) override;
+    bool folded(Ref value) const override;
     Ref icmp(Pred pred, IrType type, Ref a, Ref b) override;
     Ref fcmp(FPred pred, IrType type, Ref a, Ref b) override;
     Ref select(IrType type, Ref condition, Ref a, Ref b) override;

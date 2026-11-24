@@ -69,6 +69,7 @@ class LlvmSink final : public lowering::Sink {
     lowering::Ref gep(lowering::IrType source, lowering::Ref base,
                       const std::vector<std::pair<lowering::IrType, lowering::Ref>>& indices,
                       bool inbounds) override;
+    bool folded(lowering::Ref value) const override;
     lowering::Ref icmp(lowering::Pred pred, lowering::IrType type, lowering::Ref a,
                        lowering::Ref b) override;
     lowering::Ref fcmp(lowering::FPred pred, lowering::IrType type, lowering::Ref a,
@@ -148,8 +149,15 @@ class LlvmSink final : public lowering::Sink {
     struct Record {
         LLVMValueRef value;
         std::optional<bool> literal;
+        // W1b, recorded at creation for the same reason: an integer() constant (TextSink spells
+        // digits), a global / function / null (TextSink spells `@..` / `null`), and a GEP
+        // TextSink spells as a constant expression (folded()).
+        bool integer = false;
+        bool address = false;
+        bool folded_gep = false;
     };
     lowering::Ref make(LLVMValueRef value, std::optional<bool> literal = std::nullopt);
+    lowering::Ref make_address(LLVMValueRef value);
     // The LLVM value of an operand this sink made.
     LLVMValueRef value(lowering::Ref ref) const;
     // Hands every label referenced but never begun to the current function, so the module frees

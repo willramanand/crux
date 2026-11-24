@@ -198,6 +198,11 @@ Ref LlvmSink::make(LLVMValueRef llvm_value, std::optional<bool> literal) {
     records.push_back({llvm_value, literal});
     return Ref{&records.back()};
 }
+Ref LlvmSink::make_address(LLVMValueRef llvm_value) {
+    auto made = make(llvm_value);
+    records.back().address = true;
+    return made;
+}
 LLVMValueRef LlvmSink::value(Ref ref) const {
     if (!ref) {
         internal("use of a null IR value");
@@ -343,7 +348,7 @@ Ref LlvmSink::global(const std::string& name, const std::string& linkage, IrType
             internal(message);
         }
     }
-    return make(variable);
+    return make_address(variable);
 }
 lowering::Ref LlvmSink::external_global(const std::string& name, lowering::IrType ir,
                                         bool dllimport) {
@@ -352,7 +357,7 @@ lowering::Ref LlvmSink::external_global(const std::string& name, lowering::IrTyp
     if (dllimport) {
         api.LLVMSetDLLStorageClass(variable, LLVMDLLImportStorageClass);
     }
-    return make(variable);
+    return make_address(variable);
 }
 
 unsigned LlvmSink::attribute_kind(const char* name) {
@@ -987,7 +992,9 @@ Ref LlvmSink::integer(IrType ir, const std::string& digits) {
     if (digits == "1" || digits == "0") {
         literal = digits == "1";
     }
-    return make(api.LLVMConstIntOfString(type(ir), digits.c_str(), 10), literal);
+    auto made = make(api.LLVMConstIntOfString(type(ir), digits.c_str(), 10), literal);
+    records.back().integer = true;
+    return made;
 }
 Ref LlvmSink::floating(IrType ir, const std::string& bits) {
     return make(floating_value(ir, bits));
@@ -1012,7 +1019,7 @@ void LlvmSink::store(IrType, Ref stored, Ref dest) {
     api.LLVMBuildStore(builder, value(stored), value(dest));
 }
 Ref LlvmSink::null_pointer() {
-    return make(api.LLVMConstNull(api.LLVMPointerTypeInContext(context, 0)));
+    return make_address(api.LLVMConstNull(api.LLVMPointerTypeInContext(context, 0)));
 }
 Ref LlvmSink::load_access(IrType ir, Ref from, unsigned align, bool is_volatile) {
     auto* built = api.LLVMBuildLoad2(builder, type(ir), value(from), temporary_name());
@@ -1046,7 +1053,24 @@ Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, R
                                         static_cast<unsigned>(operands.size()), temporary_name())
             : api.LLVMBuildGEP2(builder, type(source), value(base), operands.data(),
                                 static_cast<unsigned>(operands.size()), temporary_name());
-    return make(built);
+    // TextSink's rule (a global or null base, or such a GEP; integer() indices), decided on what
+    // each operand was made as: the IRBuilder also folds a GEP on a constant TextSink prints as
+    // `%vN` (an extract of a constant aggregate), which stays a counted instruction there.
+    const auto* from = static_cast<const Record*>(base.p);
+    const bool constant_base = from->folded_gep || from->address;
+    const bool constant_indices =
+        std::all_of(indices.begin(), indices.end(), [](const auto& entry) {
+            return static_cast<const Record*>(entry.second.p)->integer;
+        });
+    auto made = make(built);
+    records.back().folded_gep = constant_base && constant_indices;
+    return made;
+}
+bool LlvmSink::folded(Ref folded_value) const {
+    if (!folded_value) {
+        internal("use of a null IR value");
+    }
+    return static_cast<const Record*>(folded_value.p)->folded_gep;
 }
 Ref LlvmSink::icmp(lowering::Pred pred, IrType, Ref a, Ref b) {
     return make(api.LLVMBuildICmp(builder, predicate(pred), value(a), value(b), temporary_name()));
@@ -1144,7 +1168,7 @@ Ref LlvmSink::call_indirect(const lowering::Callee& callee, Ref target,
     return make(built);
 }
 Ref LlvmSink::function_address(const lowering::Callee& callee) {
-    return make(function(callee));
+    return make_address(function(callee));
 }
 Ref LlvmSink::vtable(const std::string& name, bool comdat,
                      const std::vector<lowering::Callee>& slots,
@@ -1172,7 +1196,7 @@ Ref LlvmSink::vtable(const std::string& name, bool comdat,
     } else {
         api.LLVMSetLinkage(variable, LLVMInternalLinkage);
     }
-    return make(variable);
+    return make_address(variable);
 }
 void LlvmSink::br(const std::string& target) {
     api.LLVMBuildBr(builder, block(target));

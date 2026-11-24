@@ -1,5 +1,7 @@
 #include "lowering/sink.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <stdexcept>
 
 namespace crux::lowering {
@@ -250,12 +252,35 @@ void TextSink::store_access(IrType type, Ref value, Ref dest, unsigned align, bo
 }
 Ref TextSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
-    auto instruction_text = std::string("getelementptr ") + (inbounds ? "inbounds " : "") +
-                            source.text() + ", ptr " + spelling(base);
+    // W1b (capi-audit): the LlvmSink's IRBuilder folds a GEP on a global, on null or on such a
+    // fold with constant indices into a DataLayout-free constant expression. Spell the same
+    // constant expression here, so the parser builds it through the same fold; an instruction
+    // would be folded by instsimplify with the DataLayout to an `i8` offset instead. The number
+    // stays used, as the IRBuilder's name counter does.
+    const auto& base_text = spelling(base);
+    const bool constant_base = base_text.starts_with('@') || base_text == "null" ||
+                               base_text.starts_with("getelementptr ");
+    const bool constant_indices =
+        std::all_of(indices.begin(), indices.end(), [this](const auto& entry) {
+            const auto& index = spelling(entry.second);
+            const auto digits = index.starts_with('-') ? index.substr(1) : index;
+            return !digits.empty() && std::all_of(digits.begin(), digits.end(), [](char c) {
+                return std::isdigit(static_cast<unsigned char>(c)) != 0;
+            });
+        });
+    auto operands = source.text() + ", ptr " + base_text;
     for (const auto& [type, index] : indices) {
-        instruction_text += ", " + type.text() + " " + spelling(index);
+        operands += ", " + type.text() + " " + spelling(index);
     }
-    return instruction(instruction_text);
+    const std::string head = std::string("getelementptr ") + (inbounds ? "inbounds " : "");
+    if (constant_base && constant_indices) {
+        ++temporary;
+        return make(head + "(" + operands + ")");
+    }
+    return instruction(head + operands);
+}
+bool TextSink::folded(Ref value) const {
+    return spelling(value).starts_with("getelementptr ");
 }
 Ref TextSink::icmp(Pred pred, IrType type, Ref a, Ref b) {
     return instruction(std::string("icmp ") + lowering::text(pred) + " " + type.text() + " " +

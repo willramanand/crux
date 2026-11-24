@@ -17,6 +17,10 @@ Condensed at D4 (docs-consolidation.md): P1b done (0.3.12). Full audit (feature 
   strips local names.
 - **W1b (latent) folded constant GEP on a global** differs by datalayout (instsimplify folds to i8 GEP). No global
   is a GEP base today (ir.cpp:59-66, expressions.cpp:10/329). Default: `llvm-sink` unit test pins the case.
+  Fixed (fix-g3-main, R6a.4f's global stdout made it live): TextSink spells a GEP on `@g` / `null` / such a
+  GEP with `integer()` indices as the same constant expression the IRBuilder folds to, and the builder
+  counts no instruction for it (`Sink::folded`); `llvm-sink` `constant_gep_on_global` now asserts
+  equivalence + equal counts. `known_sink_difference` stays as the classifier.
 - **W2 names** via the `LLVMBuild*` name argument only; never `SetValueName2` on a folded result (all-zero GEP
   returns `@g`). Void calls get `""`.
 - **W3 attributes arrive as strings.** **D28 (lead):** structured attributes in the builder (enum list + string

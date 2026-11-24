@@ -944,12 +944,12 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
                      base.pointee);
         }
         const auto& member = base.pointee->bit_members[logical];
-        Addr place{emit().gep(types.i8(), base.ptr,
-                              {{types.i64(),
-                                sink.integer(types.i64(), std::to_string(member.byte_offset))}},
-                              true),
-                   member.shape, base.root,
-                   member.width != 0 ? 0 : inner_align(types, base.align, 0, member.shape)};
+        Addr place{
+            gep(types.i8(), base.ptr,
+                {{types.i64(), sink.integer(types.i64(), std::to_string(member.byte_offset))}},
+                true),
+            member.shape, base.root,
+            member.width != 0 ? 0 : inner_align(types, base.align, 0, member.shape)};
         place.bit_offset = member.bit_offset;
         place.bit_width = member.width;
         place.bit_signed = member.is_signed;
@@ -988,7 +988,7 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         target = (*fields)[*inner];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(*inner)));
     }
-    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root,
+    return {gep(base.pointee, base.ptr, indices, false), target, base.root,
             inner_align(types, base.align, own, target)};
 }
 Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
@@ -1005,7 +1005,7 @@ Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
         target = (*fields)[index];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(index)));
     }
-    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root,
+    return {gep(base.pointee, base.ptr, indices, false), target, base.root,
             inner_align(types, base.align, 0, target)};
 }
 void FunctionBuilder::store_leaves(const Value& flat, const Addr& dest) {
@@ -1023,6 +1023,14 @@ std::vector<Value> FunctionBuilder::load_leaves(const Addr& from) {
     }
     return out;
 }
+Ref FunctionBuilder::gep(IrType source, Ref base,
+                         const std::vector<std::pair<IrType, Ref>>& indices, bool inbounds) {
+    auto built = sink.gep(source, base, indices, inbounds);
+    if (!sink.folded(built)) {
+        ++module.counted.instructions;
+    }
+    return built;
+}
 Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inbounds) {
     if (array.pointee->kind != IrTypeNode::Array) {
         mismatch("element", "an array", array.pointee);
@@ -1030,13 +1038,13 @@ Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inboun
     expect("element index", types.i64(), index.type);
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), sink.integer(types.i64(), "0")},
                                                       {types.i64(), index.ref}};
-    return {emit().gep(array.pointee, array.ptr, indices, inbounds), array.pointee->element,
-            array.root, inner_align(types, array.align, 0, array.pointee->element)};
+    return {gep(array.pointee, array.ptr, indices, inbounds), array.pointee->element, array.root,
+            inner_align(types, array.align, 0, array.pointee->element)};
 }
 Addr FunctionBuilder::offset(const Addr& base, const Value& index) {
     expect("offset index", types.i64(), index.type);
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
-    return {emit().gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
+    return {gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
 }
 
 Value FunctionBuilder::pointer_offset(const Value& base, IrType element, const Value& index,
@@ -1044,7 +1052,7 @@ Value FunctionBuilder::pointer_offset(const Value& base, IrType element, const V
     expect("pointer offset base", types.ptr(), base.type);
     expect("pointer offset index", types.i64(), index.type);
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
-    return {types.ptr(), emit().gep(element, base.ref, indices, inbounds)};
+    return {types.ptr(), gep(element, base.ref, indices, inbounds)};
 }
 Value FunctionBuilder::raw_load(IrType type, const Value& pointer, unsigned align,
                                 bool is_volatile) {
