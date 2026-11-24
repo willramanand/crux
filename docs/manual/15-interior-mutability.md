@@ -19,9 +19,9 @@ compiler has one fact to track (spec section 12, Atomics rule 6).
 | `Shared<T>` / `Weak<T>` | a refcounted owner; payload mutable only through the types above | one | refcount (R5) |
 | `Store<T>` / `Handle` | graphs and cross-links; reach for these first | one | index check |
 
-Not yet: `Atomic`, `Mutex`, `Once`, `MainThread`, `Shared` and the `Share` check that keeps `Cell` on
-one thread land in later phases (ROADMAP H4, R5, R8). `Cell` is already not `Share`; the check that
-enforces it is H4.1.
+Not yet: `Atomic`, `Mutex`, `Once`, `MainThread` and `Shared` land in later phases (ROADMAP H4, R5,
+R8). `Cell` is not `Share` (see [`Share` and `Transfer`](#share-and-transfer) below); threads that rely
+on the check arrive with R8.
 
 ## `Cell<T>`
 
@@ -112,5 +112,90 @@ fn main(): i32 {
     let slot = InteriorMut<i32>.new(0);
     poke(&slot);
     return slot.into_inner();
+}
+```
+
+## `Share` and `Transfer`
+
+Two properties say what may cross threads (spec section 12, rule 7). `Share`: a `&T` may be used from
+several threads at once. `Transfer`: a value may move to another thread. Nobody writes them; the
+compiler reads them off the type's parts:
+
+| type | `Share` | `Transfer` |
+| --- | --- | --- |
+| integers, floats, `bool`, `char`, fn pointers, enums without payloads | yes | yes |
+| raw pointers (`T*`, `const T*`), `InteriorMut<T>` and so `Cell<T>`, `Shared<T>` | no | no |
+| `&T` | if `T: Share` | if `T: Share` |
+| `&mut T` | if `T: Share` | if `T: Transfer` |
+| `own T`, arrays, views, `T?`, results, struct fields, enum payloads, closures (their captures) | if every part has it | if every part has it |
+| interface references, `own` interface values | no | no |
+
+Private fields count too. A generic instance is checked with its arguments filled in, so
+`Wrap<Cell<i32>>` is not `Share` while `Wrap<i32>` is. Generic code asks for the property with a bound;
+inside the body a type parameter has it only when it carries the bound:
+
+```crux run expect-exit=0
+module interior::markers;
+
+fn needs_share<T: Share>(value: &T) {}
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+fn forward<T: Share>(value: &T) {
+    needs_share(value);
+}
+
+fn main(): i32 {
+    let p = Point { x: 1, y: 2 };
+    needs_share(&p);
+    forward(&p);
+    return 0;
+}
+```
+
+A type whose parts fail the rule but which is still safe to share (a pointer only ever read, a count
+kept by atomics) opts in with `impl unsafe Share` / `impl unsafe Transfer` on its declaration, and a
+`///` comment directly above it states the invariant that makes it safe. Without that comment the
+conformance is E0863; so is the safe spelling `impl Share`, and a bound the type does not meet. The
+error names the path to the failing part (`Job.counter: Cell<i32>` -> `Cell<i32>.inner:
+InteriorMut<i32>`). The list form covers every instance of a generic type; a conditional opt-in
+(`Mutex<T: Transfer> impl unsafe Share;`) is not implemented yet (E0901).
+
+```crux run expect-exit=0
+module interior::opt_in;
+
+fn needs_share<T: Share>(value: &T) {}
+
+/// Invariant: `table` points to immutable static data; nothing writes through it.
+struct Lookup impl unsafe Share, unsafe Transfer {
+    table: const u8*;
+}
+
+fn main(): i32 {
+    let byte: u8 = 7;
+    let lookup = Lookup { table: &raw byte };
+    needs_share(&lookup);
+    return 0;
+}
+```
+
+```crux expect-error=E0863
+module interior::not_share;
+
+import std::cell::Cell;
+
+fn needs_share<T: Share>(value: &T) {}
+
+struct Job {
+    id: i32;
+    counter: Cell<i32>;
+}
+
+fn main() {
+    let job = Job { id: 1, counter: Cell.new(0) };
+    needs_share(&job);
 }
 ```

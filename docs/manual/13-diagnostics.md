@@ -494,6 +494,10 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits | [14](14-unsafe-raw-memory.md) |
 | `E0843` | retired (R5.1a): `new` now allocates at the type's alignment, so `@layout::align(64)` types heap-allocate | 13 |
 | `E0844` | `memory::alloc` / `free` / `realloc` with a constant alignment that is not a power of two | [14](14-unsafe-raw-memory.md) |
+| `E0860` | atomic type not lock-free on the target (lands with `Atomic<T>`, H4.2) | 13 |
+| `E0861` | invalid or non-constant memory order (lands with `Atomic<T>`, H4.2) | 13 |
+| `E0862` | `static` type not `Share` or its initializer not constant (lands with statics, H4.3) | 13 |
+| `E0863` | `Share` / `Transfer` bound not met (the text names the failing field path), `impl unsafe Share` / `impl unsafe Transfer` without a `///` invariant comment directly above the declaration, or the safe spelling `impl Share` | [15](15-interior-mutability.md) |
 | `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
 | `E0890` | `@build::embed` path refused: absolute, `\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction) | [11](11-arrays-views.md) |
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |

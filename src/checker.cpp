@@ -731,6 +731,175 @@ std::string plain_failure_tail(const Program& program, const Type& t) {
     const std::string reason = plain_failure(program, t);
     return reason.empty() ? std::string() : ": " + reason;
 }
+// H4.1 (spec 12 rules 6-7, memory-model.md E): whether `t` is Share (`share`) or Transfer.
+// Structural, computed on demand like Plain: scalars, bool, char, floats, fn pointers and
+// payload-free enums have both; raw pointers, InteriorMut, interface references / owners have
+// neither; `&T` is Share and Transfer iff T is Share; `&mut T` is Share iff T is Share and
+// Transfer iff T is Transfer; owners, arrays, views, optionals, results, struct fields and enum
+// payloads (private too, generic instances after substitution) need every part. A declaration's
+// `impl unsafe Share` / `impl unsafe Transfer` grants it for every instance. A type reached again
+// while its own fields are checked counts as holding the marker (coinductive, like Rust's auto
+// traits): the other parts decide. `why` (when asked) gets the path to the first failing part.
+bool marker_rule(const Program& program, const Type& t, bool share, std::set<std::string>& open,
+                 std::string* why) {
+    const auto fail = [&](auto&& reason) {
+        if (why) {
+            *why = reason();
+        }
+        return false;
+    };
+    const auto shown = [&] { return "`" + display_type(t) + "`"; };
+    const char* marker = share ? "Share" : "Transfer";
+    switch (t.form) {
+    case Type::Parameter:
+        if (program.type_parameters) {
+            for (const auto& p : *program.type_parameters) {
+                if (p.name == t.name && !p.const_type) {
+                    if (share ? p.share_bound : p.transfer_bound) {
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+        return fail(
+            [&] { return shown() + " has no `" + display_type(t) + ": " + marker + "` bound"; });
+    case Type::Pointer:
+    case Type::ConstPointer:
+        return fail([&] { return shown() + " is a raw pointer"; });
+    case Type::Interface:
+        return fail([&] { return shown() + " is an interface (dynamic type unknown)"; });
+    case Type::FnPointer:
+        return true;
+    case Type::SharedReference:
+    case Type::MutableReference: {
+        if (t.element->form == Type::Interface) {
+            return fail([&] { return shown() + " is an interface reference"; });
+        }
+        // `&T`: both need T Share; `&mut T`: the same marker of T.
+        const bool inner_share = share || t.form == Type::SharedReference;
+        std::string inner;
+        if (marker_rule(program, *t.element, inner_share, open, why ? &inner : nullptr)) {
+            return true;
+        }
+        return fail([&] { return "its referent " + inner; });
+    }
+    case Type::Owner:
+        if (t.element->form == Type::Interface) {
+            return fail([&] { return shown() + " owns an interface value"; });
+        }
+        [[fallthrough]];
+    case Type::Array:
+    case Type::Optional: {
+        std::string inner;
+        if (marker_rule(program, *t.element, share, open, why ? &inner : nullptr)) {
+            return true;
+        }
+        return fail([&] { return "its element " + inner; });
+    }
+    case Type::Result: {
+        std::string inner;
+        if (!marker_rule(program, *t.element, share, open, why ? &inner : nullptr)) {
+            return fail([&] { return "its value " + inner; });
+        }
+        if (!marker_rule(program, *t.error, share, open, why ? &inner : nullptr)) {
+            return fail([&] { return "its error " + inner; });
+        }
+        return true;
+    }
+    case Type::Named:
+        break;
+    }
+    if (t.traits && t.traits->interior_root) {
+        return fail([&] { return shown() + " is InteriorMut (mutable behind `&`)"; });
+    }
+    const std::string name = t.name.str();
+    const auto fields_hold = [&](const std::vector<Field>& fields, const std::string& owner) {
+        for (const auto& field : fields) {
+            std::string inner;
+            if (!marker_rule(program, field.type, share, open, why ? &inner : nullptr)) {
+                return fail([&] {
+                    std::string text = "`";
+                    text += owner;
+                    text += '.';
+                    text += field.name;
+                    text += ": ";
+                    text += display_type(field.type);
+                    text += "` -> ";
+                    text += inner;
+                    return text;
+                });
+            }
+        }
+        return true;
+    };
+    if (program.structures) {
+        if (auto found = program.structures->find(name); found != program.structures->end()) {
+            const auto& s = *found->second;
+            const auto* root = s.instance_of ? s.instance_of : &s;
+            if (share ? root->unsafe_share : root->unsafe_transfer) {
+                return true;
+            }
+            if (t.traits && t.traits->parametric) {
+                return fail([&] { return shown() + " depends on a type parameter"; });
+            }
+            if (!open.insert(name).second) {
+                return true;
+            }
+            const bool holds = fields_hold(s.fields, display_type(t));
+            open.erase(name);
+            return holds;
+        }
+    }
+    if (program.enumerations) {
+        if (auto found = program.enumerations->find(name); found != program.enumerations->end()) {
+            const auto& e = *found->second;
+            const auto* root = e.instance_of ? e.instance_of : &e;
+            if (share ? root->unsafe_share : root->unsafe_transfer) {
+                return true;
+            }
+            if (t.traits && t.traits->parametric) {
+                return fail([&] { return shown() + " depends on a type parameter"; });
+            }
+            if (!open.insert(name).second) {
+                return true;
+            }
+            bool holds = true;
+            for (const auto& variant : e.variants) {
+                if (!fields_hold(variant.fields, display_type(t) + "." + variant.name)) {
+                    holds = false;
+                    break;
+                }
+            }
+            open.erase(name);
+            return holds;
+        }
+    }
+    // Scalars, bool, char, void and the other builtin leaves.
+    return true;
+}
+bool marker_type(const Program& program, const Type& t, bool share) {
+    std::set<std::string> open;
+    return marker_rule(program, t, share, open, nullptr);
+}
+// The E0863 tail: ": <path to the failing part>" or nothing.
+std::string marker_failure_tail(const Program& program, const Type& t, bool share) {
+    std::set<std::string> open;
+    std::string why;
+    marker_rule(program, t, share, open, &why);
+    return why.empty() ? std::string() : ": " + why;
+}
+// The unmet-bound message tail for the builtin structural bounds (Plain, Share, Transfer).
+std::string bound_failure_tail(const Program& program, const std::string& bound_name,
+                               const Type& argument) {
+    if (bound_name == "Plain") {
+        return plain_failure_tail(program, argument);
+    }
+    if (bound_name == "Share" || bound_name == "Transfer") {
+        return marker_failure_tail(program, argument, bound_name == "Share");
+    }
+    return {};
+}
 // D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
 std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
     if (e.kind != Expr::Call || e.text.find('.') == std::string::npos) {
@@ -1850,12 +2019,12 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             continue; // a parametric composite (`S<Opt<T>>`): checked per concrete instance
         }
         const auto unmet = [&](const std::string& bound_name, const char* code) {
-            use.source->fail(
-                code,
-                "type " + display_type(argument) + " does not implement " + bound_name +
-                    ", required by the bound of '" + p.name + "' in " + display_type(Type{name}) +
-                    (bound_name == "Plain" ? plain_failure_tail(program, argument) : std::string()),
-                span);
+            use.source->fail(code,
+                             "type " + display_type(argument) + " does not implement " +
+                                 bound_name + ", required by the bound of '" + p.name + "' in " +
+                                 display_type(Type{name}) +
+                                 bound_failure_tail(program, bound_name, argument),
+                             span);
         };
         if (p.copy_bound &&
             !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
@@ -1863,6 +2032,14 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         }
         if (p.plain_bound && !(declared ? declared->plain_bound : plain_type(program, argument))) {
             unmet("Plain", "E0832");
+        }
+        // H4.1: a parameter argument meets the marker bound only by declaring it (marker_rule
+        // reads the scope's bounds); a concrete one structurally.
+        if (p.share_bound && !marker_type(program, argument, true)) {
+            unmet("Share", "E0863");
+        }
+        if (p.transfer_bound && !marker_type(program, argument, false)) {
+            unmet("Transfer", "E0863");
         }
         for (size_t j = 0; j < p.interfaces.size(); ++j) {
             const auto* interface = p.interfaces[j].second;
@@ -1908,7 +2085,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     if (use && !program.navigating) {
         bool bounded = false;
         for (const auto& p : generics) {
-            bounded = bounded || p.copy_bound || p.plain_bound || !p.interfaces.empty();
+            bounded = bounded || p.copy_bound || p.plain_bound || p.share_bound ||
+                      p.transfer_bound || !p.interfaces.empty();
         }
         bool concrete = true;
         for (const auto& a : args) {
@@ -5721,8 +5899,7 @@ class Checker {
                 s.fail(code,
                        "type " + display_type(argument) + " does not implement " + bound_name +
                            ", required by the bound of '" + p.name + "' in '" + e->text + "'" +
-                           (bound_name == "Plain" ? plain_failure_tail(program, argument)
-                                                  : std::string()),
+                           bound_failure_tail(program, bound_name, argument),
                        e->span);
             };
             // R6a.7 slice 3 (spec 14): a c opaque type has no size or value, so `rd<T>(p: T*)`
@@ -5750,6 +5927,12 @@ class Checker {
             }
             if (p.plain_bound && !plain_type(program, argument)) {
                 unmet("Plain", "E0832");
+            }
+            if (p.share_bound && !marker_type(program, argument, true)) {
+                unmet("Share", "E0863");
+            }
+            if (p.transfer_bound && !marker_type(program, argument, false)) {
+                unmet("Transfer", "E0863");
             }
             // R5.6b (D959): the arena runs no destructors, so the sealed `Arena.create` /
             // `try_create` take only a T without one (a non-Copy parameter may have one).
@@ -13167,6 +13350,7 @@ class Phases {
             // IS1 A3: statements `T impl I;` (with their `fn T.m` / `type T.Name`) join the
             // impl machinery before the methods declare; lists and other `type T.Name` are
             // check_conformances' (A2).
+            register_marker_overrides(*unit);
             desugar_statements(*unit);
             // Statement methods after inherent ones: a clash names the statement (D566).
             for (auto& f : unit->module.functions) {
@@ -13899,6 +14083,7 @@ class Phases {
             p.fn_signature.reset();
             p.fn_bound_mutable = p.fn_bound_once = false;
             p.copy_bound = p.plain_bound = false;
+            p.share_bound = p.transfer_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
             if (p.default_type) {
@@ -13969,6 +14154,16 @@ class Phases {
                     if (!p.type.traits) {
                         p.type.traits = std::make_shared<TypeTraits>();
                     }
+                    continue;
+                }
+                // H4.1: `Share` / `Transfer` = builtin marker bounds, satisfied exactly when
+                // the structural property holds (marker_type) or the type opts in unsafely.
+                if (path == "Share" || path == "Transfer") {
+                    bool& flag = path == "Share" ? p.share_bound : p.transfer_bound;
+                    if (flag) {
+                        source.fail("E0101", "duplicate bound '" + path + "'", p.span);
+                    }
+                    flag = true;
                     continue;
                 }
                 // D458 / D121: `Copy` is the builtin marker bound (std_ops.cx names it).
@@ -14761,6 +14956,76 @@ class Phases {
             unit.source->fail("E0419", message, written.span);
         }
     }
+    // H4.1 (spec 12 rule 7, memory-model.md E): whether a `///` line sits directly above the
+    // line holding `offset` (the declaration's first token).
+    static bool doc_comment_above(std::string_view text, size_t offset) {
+        const size_t line_start =
+            offset == 0 ? std::string_view::npos : text.rfind('\n', offset - 1);
+        if (line_start == std::string_view::npos || line_start == 0) {
+            return false;
+        }
+        const size_t previous = text.rfind('\n', line_start - 1);
+        const size_t from = previous == std::string_view::npos ? 0 : previous + 1;
+        auto line = text.substr(from, line_start - from);
+        const size_t first = line.find_first_not_of(" \t");
+        return first != std::string_view::npos && line.substr(first).starts_with("///");
+    }
+    // H4.1: `struct T impl unsafe Share { .. }` / `impl unsafe Transfer` sets the declaration's
+    // override before any bound reads it; the declaration needs a `///` invariant comment
+    // (E0863). The safe spelling `impl Share` is E0863 too (the property is inferred). The
+    // statement form (D-H4.2 conditional markers) is not implemented yet (E0901).
+    void register_marker_overrides(Unit& unit) {
+        auto& module = unit.module;
+        auto& source = *unit.source;
+        for (auto& decl : module.conformances) {
+            const std::string path = decl.interface_type.name;
+            if ((path != "Share" && path != "Transfer") || decl.interface_type.args) {
+                continue;
+            }
+            each(source, decl, [&] {
+                if (!decl.unsafe_marker) {
+                    std::string message = "'";
+                    message += path;
+                    message += "' is inferred from the type's parts; a type whose invariant makes "
+                               "it safe anyway writes `impl unsafe ";
+                    message += path;
+                    message += "` with a `///` comment stating that invariant";
+                    source.fail("E0863", message, decl.interface_span);
+                }
+                if (decl.statement || !decl.owner) {
+                    std::string message = "a conformance statement for '";
+                    message += path;
+                    message += "' (conditional marker, D-H4.2) is not implemented yet; list "
+                               "`impl unsafe ";
+                    message += path;
+                    message += "` on the declaration";
+                    source.fail("E0901", message, decl.span);
+                }
+                Span owner_span;
+                bool* flag = nullptr;
+                if (decl.owner_enumeration) {
+                    auto& e = module.enumerations[*decl.owner];
+                    owner_span = e.span;
+                    flag = path == "Share" ? &e.unsafe_share : &e.unsafe_transfer;
+                } else {
+                    auto& s = module.structures[*decl.owner];
+                    owner_span = s.span;
+                    flag = path == "Share" ? &s.unsafe_share : &s.unsafe_transfer;
+                }
+                if (!doc_comment_above(source.text, owner_span.start)) {
+                    std::string message = "`impl unsafe ";
+                    message += path;
+                    message += "` on '";
+                    message += decl.target.name.str();
+                    message += "' needs a `///` comment directly above the declaration stating "
+                               "the invariant that makes it ";
+                    message += path;
+                    source.fail("E0863", message, decl.span);
+                }
+                *flag = true;
+            });
+        }
+    }
     void desugar_statements(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
@@ -14784,12 +15049,8 @@ class Phases {
             }
             each(source, decl, [&] {
                 const std::string path = decl.interface_type.name;
-                if (decl.unsafe_marker) {
-                    if (path == "Share" || path == "Transfer") {
-                        source.fail("E0901",
-                                    "'unsafe " + path + "' lands with atomics (not implemented)",
-                                    decl.span);
-                    }
+                if ((path == "Share" || path == "Transfer") && !decl.interface_type.args) {
+                    return; // H4.1: a marker override (register_marker_overrides)
                 }
                 if (path == "Plain" && !written_interface(unit, decl.interface_type)) {
                     // D575: the same refusal as the list form, before placement rules.
@@ -15301,12 +15562,8 @@ class Phases {
             };
             each(source, decl, [&] {
                 const std::string path = decl.interface_type.name;
-                if (decl.unsafe_marker) {
-                    if (path == "Share" || path == "Transfer") {
-                        source.fail("E0901",
-                                    "'unsafe " + path + "' lands with atomics (not implemented)",
-                                    decl.span);
-                    }
+                if ((path == "Share" || path == "Transfer") && !decl.interface_type.args) {
+                    return; // H4.1: a marker override (register_marker_overrides)
                 }
                 resolving = true;
                 // is1-c3b: `struct Wrap<T> impl Tag<T>` / `enum E<T> impl I<T>` -> the

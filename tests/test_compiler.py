@@ -5331,8 +5331,8 @@ fn main():i32{
     def test_interface_is1_forms_parse(self):
         # IS1 A1: every new conformance form parses. A2 checks lists + `type T.Name` (here:
         # missing methods E0412, no such associated type E0413, unknown interface E0102); the
-        # A3 checks statements (u32 impl Score: missing method E0412); `unsafe Share` stays
-        # E0901 (atomics); A6 checks qualified receivers (unknown interface -> E0003).
+        # A3 checks statements (u32 impl Score: missing method E0412); `unsafe Share` without a
+        # `///` invariant is E0863 (H4.1); A6 checks qualified receivers (unknown interface -> E0003).
         spans = self._is1_spans(
             "module tests::is1;\n"
             "interface Score { fn score(self: &Self): i32; }\n"
@@ -5345,7 +5345,7 @@ fn main():i32{
             "fn q::Sq.m(self: i32) {}\n"
             "fn main() {}\n")
         self.assertEqual(sorted(spans, key=lambda s: (s[1], s[2])),
-                         [("E0412", 3, 30), ("E0901", 3, 37), ("E0412", 4, 17),
+                         [("E0412", 3, 30), ("E0863", 3, 37), ("E0412", 4, 17),
                           ("E0412", 5, 10), ("E0413", 6, 1), ("E0102", 7, 1),
                           ("E0003", 8, 1), ("E0003", 9, 1)])  # A6: Mul unknown -> E0003
         # A method's own generics stay generics (`<C>` is followed by `(`, not `.`).
@@ -12198,6 +12198,110 @@ fn main():i32{
         # Deref of the raw pointer still needs unsafe.
         self.reject(prelude + "fn main(){ let m = InteriorMut<i32>.new(1); *m.get_ptr() = 2; }",
                     "E0830")
+
+    MARKER_PRELUDE = (
+        "module main; import std::cell::Cell; import std::memory::InteriorMut; "
+        "fn need_share<T: Share>(x: &T) {} fn need_transfer<T: Transfer>(x: &T) {} "
+        "fn share_ref<ref T: Share>(x: &T) {} fn transfer_ref<ref T: Transfer>(x: &T) {} "
+        "struct Job { id: i32; counter: Cell<i32>; } struct Raw { p: const i32*; } "
+        "struct Wrap<T> { v: T; } struct Deep { w: Wrap<Wrap<Job>>; } "
+        "enum E { a, b { c: Cell<i32> } } enum Tag { x, y } "
+        "struct Good { a: i32; b: f64; c: bool; d: i32[4]; e: i32?; f: fn(i32): i32; t: Tag; } "
+        "struct Node { v: i32; next: own Node?; } "
+        "struct BadNode { next: own BadNode?; c: Cell<i32>; } "
+        "ref struct ByRef { r: &i32; } ref struct CRef { c: &Cell<i32>; } "
+        "fn twice(x: i32): i32 => x * 2;\n"
+        "/// Invariant: `p` points to immutable static data, so threads may read it.\n"
+        "struct Doc impl unsafe Share, unsafe Transfer { p: const i32*; }\n")
+
+    def test_share_transfer_markers(self):
+        # H4.1 (spec 12 rules 6-7, memory-model.md E): structural Share / Transfer bounds.
+        prelude = self.MARKER_PRELUDE
+        accepts = [
+            "let g = Good { a: 1, b: 2.0, c: true, d: [1, 2, 3, 4], e: null, f: twice, t: Tag.x };"
+            " need_share(&g); need_transfer(&g);",
+            "let w = Wrap<i32> { v: 1 }; need_share(&w); need_transfer(&w);",
+            "var n = 1; let d = Doc { p: &raw n }; need_share(&d); need_transfer(&d);",
+            "let k = 3; let b = ByRef { r: &k }; share_ref(&b); transfer_ref(&b);",
+            "let n = Node { v: 1, next: null }; need_share(&n); need_transfer(&n);",
+        ]
+        for body in accepts:
+            with self.subTest(accept=body):
+                self.accept(prelude + "fn main() {" + body + "}")
+        rejects = [
+            ("let c = Cell.new(1); need_share(&c);", "InteriorMut"),
+            ("let c = Cell.new(1); need_transfer(&c);", "InteriorMut"),
+            ("let j = Job { id: 1, counter: Cell.new(0) }; need_share(&j);",
+             "Job.counter"),
+            ("var n = 1; let r = Raw { p: &raw n }; need_share(&r);", "raw pointer"),
+            ("var n = 1; let r = Raw { p: &raw n }; need_transfer(&r);", "raw pointer"),
+            ("let w = Wrap<Cell<i32>> { v: Cell.new(1) }; need_share(&w);", "Wrap<"),
+            ("let e = E.a; need_share(&e);", "E.b.c"),
+            ("let o: Cell<i32>? = null; need_share(&o);", "InteriorMut"),
+            ("let a: Cell<i32>[1] = [Cell.new(1)]; need_transfer(&a);", "InteriorMut"),
+            ("let b = BadNode { next: null, c: Cell.new(1) }; need_share(&b);", "BadNode.c"),
+            ("let m = InteriorMut<i32>.new(1); need_share(&m);", "InteriorMut"),
+            # `&Cell` is neither: a shared reference to a non-Share referent moves no safer.
+            ("let c = Cell.new(1); let r = CRef { c: &c }; transfer_ref(&r);", "referent"),
+            # a closure is the struct of its captures (`&Cell<i32>` here).
+            ("let c = Cell.new(1); let f = fn(): i32 => c.get(); share_ref(&f);",
+             "InteriorMut"),
+            ("let c = Cell.new(1); let f = fn [move c](): i32 => c.get(); need_transfer(&f);",
+             "InteriorMut"),
+        ]
+        for body, part in rejects:
+            with self.subTest(reject=body):
+                data = self.reject(prelude + "fn main() {" + body + "}", "E0863")
+                self.assertTrue(any(part in d["message"] for d in data["diagnostics"]), data)
+        # Generic code: a parameter meets the bound only by declaring it; nested instances
+        # check after substitution.
+        self.accept(prelude + "fn fwd<T: Share>(x: &T) { need_share(x); } "
+                    "fn main() { let k = 1; fwd(&k); }")
+        self.reject(prelude + "fn fwd<T>(x: &T) { need_share(x); } fn main() {}", "E0863")
+        self.reject(prelude + "fn fwd<T: Share>(x: &T) {} fn main() {"
+                    " let d = Deep { w: Wrap { v: Wrap { v: Job { id: 1, counter: Cell.new(0) } } } };"
+                    " fwd(&d); }", "E0863")
+        # A struct bound carries too.
+        self.accept(prelude + "struct Box2<T: Transfer> { v: T; } fn main() {"
+                    " let b = Box2<i32> { v: 1 }; }")
+        self.reject(prelude + "struct Box2<T: Transfer> { v: T; } fn main() {"
+                    " let b = Box2<Cell<i32>> { v: Cell.new(1) }; }", "E0863")
+        self.accept(prelude + "fn main() { let k = 1; fwd(&k); } fn fwd<T: Share>(x: &T) { need_share(x); }",
+                    env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+
+    def test_impl_unsafe_marker_rules(self):
+        # H4.1 E0863: `impl unsafe Share` needs a `///` invariant above the declaration; the
+        # safe spelling is refused (inferred property); the statement form is E0901 (D-H4.2).
+        self.accept("module main;\n/// Invariant: read-only after construction.\n"
+                    "struct P impl unsafe Share { p: const u8*; }\n"
+                    "/// Invariant: the payload pointer is never aliased.\n"
+                    "enum Q impl unsafe Transfer { a { p: u8* }, b }\n"
+                    "/// Invariant: generic list form covers every instance.\n"
+                    "struct G<T> impl unsafe Share { p: const T*; }\n"
+                    "fn s<T: Share>(x: &T) {} fn t<T: Transfer>(x: &T) {}\n"
+                    "fn main() { let x: u8 = 1; let p = P { p: &raw x }; s(&p);"
+                    " let q = Q.b; t(&q); let g = G<u8> { p: &raw x }; s(&g); }\n")
+        data = self.reject("module main;\nstruct P impl unsafe Share { p: const u8*; }\n"
+                           "fn main() {}\n", "E0863")
+        self.assertTrue(any("needs a `///` comment" in d["message"]
+                            for d in data["diagnostics"]), data)
+        # A plain `//` comment or a blank line between does not count.
+        self.reject("module main;\n// not a doc comment\nstruct P impl unsafe Share { p: u8*; }\n"
+                    "fn main() {}\n", "E0863")
+        self.reject("module main;\n/// Invariant.\n\nstruct P impl unsafe Share { p: u8*; }\n"
+                    "fn main() {}\n", "E0863")
+        self.reject("module main;\nstruct P impl Share { a: i32; }\nfn main() {}\n", "E0863")
+        self.reject("module main;\nstruct P impl Transfer { a: i32; }\nfn main() {}\n", "E0863")
+        self.reject("module main;\n/// Invariant.\nu8 impl unsafe Share;\nfn main() {}\n",
+                    "E0901", status="unsupported")
+        # `unsafe` stays refused on an ordinary safe interface (D703 / D840).
+        self.reject("module main;\ninterface I { }\nstruct P impl unsafe I { a: i32; }\n"
+                    "fn main() {}\n", "E0102")
+        # A only-Share override does not grant Transfer.
+        self.reject("module main;\n/// Invariant: read-only.\n"
+                    "struct P impl unsafe Share { p: const u8*; }\n"
+                    "fn t<T: Transfer>(x: &T) {}\n"
+                    "fn main() { let x: u8 = 1; let p = P { p: &raw x }; t(&p); }\n", "E0863")
 
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,

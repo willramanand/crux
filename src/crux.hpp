@@ -783,6 +783,8 @@ struct GenericParam {
     bool copy_bound = false, linear_bound = false;
     // H2.3b (D575): the builtin marker bound `Plain` (spec section 15 Raw memory rule 7).
     bool plain_bound = false;
+    // H4.1: the builtin marker bounds `Share` / `Transfer` (spec 12 rule 7), structural.
+    bool share_bound = false, transfer_bound = false;
     // c7 slice 5 (D737): a bound's written interface args (`T: ops::Mul<f32>`), parallel to
     // `bounds` (null = none written); the checker's resolved ones parallel `interfaces`
     // (leading written args only; the rest take the interface defaults, `Self` = the type).
@@ -1337,6 +1339,9 @@ struct Structure {
     // R6a.7 slice 3 (spec 14 incomplete types): `c opaque N;` = no size, fields or value; only
     // `N*` / `const N*` (E0607 elsewhere).
     bool c_opaque = false;
+    // H4.1 (spec 12 rule 7, memory-model.md E): `impl unsafe Share` / `impl unsafe Transfer` in
+    // the declaration's list: every instance has the marker whatever its fields hold.
+    bool unsafe_share = false, unsafe_transfer = false;
 };
 struct Variant {
     std::string name;
@@ -1378,6 +1383,8 @@ struct Enumeration {
     bool reclaim = false;
     bool root_seen = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    // H4.1: as Structure (`enum E impl unsafe Share { .. }`).
+    bool unsafe_share = false, unsafe_transfer = false;
 };
 struct GlobalDeclaration {
     std::string name;
