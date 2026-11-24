@@ -234,13 +234,20 @@ fn hidden_or_unowned(name: Slice<u8>): bool {
     if (name.len() > 0 && name[0] == 46) {
         return true;
     }
-    return slice::eq<u8>(name, "third_party".bytes()) || slice::eq<u8>(name, "vendor".bytes()) || slice::eq<u8>(
-        name,
-        "build".bytes()
-    ) || slice::eq<u8>(name, "build-release".bytes()) || slice::eq<u8>(name, "build-linux".bytes()) || slice::eq<u8>(
-        name,
-        "build-linux-release".bytes()
-    );
+    let unowned = is(name, "third_party") || is(name, "vendor");
+    let build = is(name, "build") || is(name, "build-release");
+    let build_linux = is(name, "build-linux") || is(name, "build-linux-release");
+    return unowned || build || build_linux;
+}
+
+/// `bytes` spells exactly `text`.
+fn is(bytes: Slice<u8>, text: StringView): bool {
+    return slice::eq<u8>(bytes, text.bytes());
+}
+
+/// The flags that take the next argument as their value.
+fn takes_value(arg: Slice<u8>): bool {
+    return is(arg, "--stdin-filepath") || is(arg, "--config") || is(arg, "--format");
 }
 
 fn is_source(name: Slice<u8>): bool {
@@ -468,8 +475,8 @@ fn setting(
     line: usize
 ): void fails Stop {
     var bit: u32 = 0;
-    if (slice::eq<u8>(key, "indent_width".bytes()) || slice::eq<u8>(key, "line_width".bytes())) {
-        let indent = slice::eq<u8>(key, "indent_width".bytes());
+    if (is(key, "indent_width") || is(key, "line_width")) {
+        let indent = is(key, "indent_width");
         var low: u64 = 40;
         var high: u64 = 240;
         bit = 2;
@@ -491,48 +498,48 @@ fn setting(
         } else {
             o.line_width = n as usize;
         }
-    } else if (slice::eq<u8>(key, "use_tabs".bytes())) {
+    } else if (is(key, "use_tabs")) {
         bit = 4;
-        if (quoted || !(slice::eq<u8>(value, "true".bytes()) || slice::eq<u8>(value, "false".bytes()))) {
+        if (quoted || !(is(value, "true") || is(value, "false"))) {
             try invalid_setting(key, config);
         }
-        o.use_tabs = slice::eq<u8>(value, "true".bytes());
-    } else if (slice::eq<u8>(key, "brace_style".bytes())) {
+        o.use_tabs = is(value, "true");
+    } else if (is(key, "brace_style")) {
         bit = 8;
-        if (quoted && slice::eq<u8>(value, "attached".bytes())) {
+        if (quoted && is(value, "attached")) {
             o.braces = .attached;
-        } else if (quoted && slice::eq<u8>(value, "next_line".bytes())) {
+        } else if (quoted && is(value, "next_line")) {
             o.braces = .next_line;
         } else {
             try invalid_setting(key, config);
         }
-    } else if (slice::eq<u8>(key, "wrap".bytes())) {
+    } else if (is(key, "wrap")) {
         bit = 16;
-        if (quoted && slice::eq<u8>(value, "width".bytes())) {
+        if (quoted && is(value, "width")) {
             o.wrapping = .width;
-        } else if (quoted && slice::eq<u8>(value, "preserve".bytes())) {
+        } else if (quoted && is(value, "preserve")) {
             o.wrapping = .preserve;
-        } else if (quoted && slice::eq<u8>(value, "always".bytes())) {
+        } else if (quoted && is(value, "always")) {
             o.wrapping = .always;
         } else {
             try invalid_setting(key, config);
         }
-    } else if (slice::eq<u8>(key, "trailing_commas".bytes())) {
+    } else if (is(key, "trailing_commas")) {
         bit = 32;
-        if (quoted && slice::eq<u8>(value, "preserve".bytes())) {
+        if (quoted && is(value, "preserve")) {
             o.commas = .keep;
-        } else if (quoted && slice::eq<u8>(value, "multiline".bytes())) {
+        } else if (quoted && is(value, "multiline")) {
             o.commas = .multiline;
         } else {
             try invalid_setting(key, config);
         }
-    } else if (slice::eq<u8>(key, "newline".bytes())) {
+    } else if (is(key, "newline")) {
         bit = 64;
-        if (quoted && slice::eq<u8>(value, "auto".bytes())) {
+        if (quoted && is(value, "auto")) {
             o.newline = .auto;
-        } else if (quoted && slice::eq<u8>(value, "lf".bytes())) {
+        } else if (quoted && is(value, "lf")) {
             o.newline = .lf;
-        } else if (quoted && slice::eq<u8>(value, "crlf".bytes())) {
+        } else if (quoted && is(value, "crlf")) {
             o.newline = .crlf;
         } else {
             try invalid_setting(key, config);
@@ -737,9 +744,7 @@ fn run_files(
     while (i < tool.entries.len()) {
         let e = tool.entries[i];
         if (!e.dropped) {
-            let path = PathView.new(
-                tool.names.as_slice()[e.name_start..e.name_end]
-            ).to_path();
+            let path = PathView.new(tool.names.as_slice()[e.name_start..e.name_end]).to_path();
             let regular = match fs::metadata(path.view()) {
                 ok(m) => m.is_file(),
                 err(x) => false,
@@ -780,11 +785,18 @@ fn run_files(
                     tool.names.as_slice()[e.name_start..e.name_end]
                 ).to_path();
                 let same_bytes = match fs::read_file(path.view(), AllocRef.heap()) {
-                    ok(now) => slice::eq<u8>(now.as_slice(), tool.ins.as_slice()[e.in_start..e.in_end]),
+                    ok(now) => slice::eq<u8>(
+                        now.as_slice(),
+                        tool.ins.as_slice()[e.in_start..e.in_end]
+                    ),
                     err(x) => false,
                 };
                 if (!same_bytes) {
-                    try fail("FMT0002", "source changed during formatting; retry: ", path.as_bytes());
+                    try fail(
+                        "FMT0002",
+                        "source changed during formatting; retry: ",
+                        path.as_bytes()
+                    );
                 }
             }
             i += 1;
@@ -840,30 +852,26 @@ fn run(args: &ArrayList<OsString>): i32 fails Stop {
     var i: usize = 1;
     while (i < args.len()) {
         let a = args[i].as_bytes();
-        let takes_value = slice::eq<u8>(a, "--stdin-filepath".bytes()) || slice::eq<u8>(a, "--config".bytes()) || slice::eq<u8>(
-            a,
-            "--format".bytes()
-        );
-        if (takes_value && i + 1 == args.len()) {
+        if (takes_value(a) && i + 1 == args.len()) {
             try fail("FMT0001", "missing value after ", a);
         }
-        if (slice::eq<u8>(a, "--check".bytes())) {
+        if (is(a, "--check")) {
             tool.check = true;
-        } else if (slice::eq<u8>(a, "--stdin".bytes()) || slice::eq<u8>(a, "-".bytes())) {
+        } else if (is(a, "--stdin") || is(a, "-")) {
             stdin_mode = true;
-        } else if (slice::eq<u8>(a, "--stdin-filepath".bytes())) {
+        } else if (is(a, "--stdin-filepath")) {
             i += 1;
             stdin_at = i;
-        } else if (slice::eq<u8>(a, "--config".bytes())) {
+        } else if (is(a, "--config")) {
             i += 1;
             config_at = i;
-        } else if (slice::eq<u8>(a, "--format".bytes())) {
+        } else if (is(a, "--format")) {
             i += 1;
-            if (!slice::eq<u8>(args[i].as_bytes(), "human".bytes())) {
+            if (!is(args[i].as_bytes(), "human")) {
                 try io::eprintln("FMT0001: fmt-cx supports --format human only");
                 return err(.reported);
             }
-        } else if (slice::eq<u8>(a, "--help".bytes()) || slice::eq<u8>(a, "-h".bytes())) {
+        } else if (is(a, "--help") || is(a, "-h")) {
             try io::println(help_text());
             return ok(0);
         } else if (a.len() > 0 && a[0] == 45) {
@@ -914,10 +922,7 @@ fn run(args: &ArrayList<OsString>): i32 fails Stop {
     i = 1;
     while (i < args.len()) {
         let a = args[i].as_bytes();
-        if (slice::eq<u8>(a, "--stdin-filepath".bytes()) || slice::eq<u8>(a, "--config".bytes()) || slice::eq<u8>(
-            a,
-            "--format".bytes()
-        )) {
+        if (takes_value(a)) {
             i += 1;
         } else if (a.len() > 0 && a[0] == 64) {
             try response_file(&mut tool, a[1..a.len()]);
