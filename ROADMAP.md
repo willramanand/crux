@@ -1026,7 +1026,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
       (soundness: safe `Allocator` impl hole D840 closed in R5.7b, row above)
-- [ ] Map/Set, formatting into writers, binary primitives
+- [ ] Map/Set, formatting into writers, binary primitives (user 2026-11-23 "when maps / sets / data structures?":
+      lane C after S1 slice 9b: L1 range-for -> R5.10a Hash -> R5.10b Map -> R5.10c Set, before H4.3 / H5; new
+      phase R5c general collections (sort, Deque, BinaryHeap, OrderedMap / Set, BitSet, InlineList, slice algos)
+      doc in planning; all before G1 Rhift)
 - [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
       (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /
       linear `T` rejected (D113); `Weak<T>` via `.downgrade()` / `.upgrade(): Shared<T>?` (cycle story; leaks
