@@ -264,3 +264,65 @@ pub fn find<T: ops::Eq>(view: Slice<T>, value: T): usize? {
     }
     return null;
 }
+
+/// True when the view has no elements (Rust `[T]::is_empty`). A sealed method (D-R5c.10):
+/// `view.is_empty()` once `std::slice` is loaded.
+/// @example run expect-exit=0
+/// module ex::slice_is_empty;
+/// import std::slice;
+/// fn main(): i32 {
+///     let xs: u32[2] = [1, 2];
+///     let s: Slice<u32> = &xs;
+///     if (s.is_empty() || !s[0..0].is_empty()) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn Slice.is_empty(self: Self): bool {
+    return self.len() == 0;
+}
+
+/// The first element, or `null` when the view is empty (Rust `[T]::first`).
+pub fn Slice.first(self: Self): &T? from self {
+    if (self.len() == 0) {
+        return null;
+    }
+    return &self[0];
+}
+
+/// The last element, or `null` when the view is empty (Rust `[T]::last`).
+pub fn Slice.last(self: Self): &T? from self {
+    let n = self.len();
+    if (n == 0) {
+        return null;
+    }
+    return &self[n - 1];
+}
+
+/// Exchanges elements `i` and `j` (Rust `[T]::swap`); panics (index out of bounds) unless both
+/// are below `len()`. Same as the free `slice::swap`.
+pub fn SliceMut.swap(self: Self, i: usize, j: usize) {
+    swap<T>(self, i, j);
+}
+
+/// Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise.
+/// @example run expect-exit=0
+/// module ex::slice_reverse;
+/// import std::slice;
+/// fn main(): i32 {
+///     var xs: u32[3] = [1, 2, 3];
+///     let s: SliceMut<u32> = &mut xs;
+///     s.reverse();
+///     if (xs[0] != 3 || xs[2] != 1) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn SliceMut.reverse(self: Self) {
+    let n = self.len();
+    var i: usize = 0;
+    while (i < n / 2) {
+        swap<T>(self, i, n - 1 - i);
+        i = i + 1;
+    }
+}

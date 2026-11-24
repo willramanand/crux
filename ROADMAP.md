@@ -1103,6 +1103,8 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
 - [ ] R5c.1 language seam: sealed std methods on built-in types, bounded members + conditional conformance, misuse hints
       (+ flip S1.9b free fns `slice::eq / starts_with / ends_with / find`, `string::starts_with / ends_with /
       find`, `std::ascii::*` to methods, D-C284; friction-log 2026-11-24)
+  - [x] slice a: sealed std methods (`fn Slice.first`, `fn SliceMut.reverse`; user -> E0415), r5c-1
+  - [ ] slice 2: (b) bounded members + conditional conformance, (c) X2 notes / hints, S1.9b flip, LSP, rekey check
 - [ ] R5c.2 slice + Order basics, ArrayList retain / dedup / drain, ArrayList perf bench debt
 - [ ] R5c.3 sort family (driftsort / ipnsort ports, `sort_by(_key)`, `select_nth_unstable`)
 - [ ] R5c.4 `Deque<T>` ring

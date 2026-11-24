@@ -29,7 +29,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (16 items, `stdlib/std/slice.cx`)
+- `std::slice` (21 items, `stdlib/std/slice.cx`)
 - `std::string` (28 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
@@ -602,6 +602,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `starts_with` | fn | `pub fn starts_with<T: ops::Eq>(view: Slice<T>, prefix: Slice<T>): bool` | True when the first `prefix.len()` elements of `view` equal `prefix` (Rust `[T]::starts_with`); an empty prefix always matches. |
 | `ends_with` | fn | `pub fn ends_with<T: ops::Eq>(view: Slice<T>, suffix: Slice<T>): bool` | True when the last `suffix.len()` elements of `view` equal `suffix` (Rust `[T]::ends_with`); an empty suffix always matches. |
 | `find` | fn | `pub fn find<T: ops::Eq>(view: Slice<T>, value: T): usize?` | The index of the first element of `view` equal to `value`, or `null` (Rust `iter().position(\|x\| *x == value)`). |
+| `Slice.is_empty` | fn | `pub fn Slice.is_empty(self: Self): bool` | True when the view has no elements (Rust `[T]::is_empty`). |
+| `Slice.first` | fn | `pub fn Slice.first(self: Self): &T? from self` | The first element, or `null` when the view is empty (Rust `[T]::first`). |
+| `Slice.last` | fn | `pub fn Slice.last(self: Self): &T? from self` | The last element, or `null` when the view is empty (Rust `[T]::last`). |
+| `SliceMut.swap` | fn | `pub fn SliceMut.swap(self: Self, i: usize, j: usize)` | Exchanges elements `i` and `j` (Rust `[T]::swap`); panics (index out of bounds) unless both are below `len()`. |
+| `SliceMut.reverse` | fn | `pub fn SliceMut.reverse(self: Self)` | Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise. |
 
 ## `std::string`
 

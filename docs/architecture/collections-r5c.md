@@ -311,3 +311,19 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
   Alt: everything before G1 (ROADMAP wording; about 8 more steps ahead of G1).
 - D-R5c.20 Proposal (R5c.8 decides): shrink `AllocRef` to 1 word (vtable in the `Shared` block header; Heap =
   null), so ArrayList goes from 40 B to 32 B (P4 gap to `Vec`'s 24 B named). Alt: keep 2 words (D950 as is).
+
+## Implementation notes
+
+### R5c.1 slice a (branch r5c-1, D-C292)
+- Sealed std methods on built-in types: `adopt_owner_generics` gives `fn Slice.m` / `fn SliceMut.m` the
+  element param `T` and replaces `Self` by the parser's view spelling (reference to `T[]`); scalar owners
+  (ints, floats, `StringView`) replace `Self` by the type. The signature pass sets `Function::sealed_builtin`
+  + `method_type` = self's type with references stripped; a non-std unit -> E0415, a built-in accessor name
+  (`len`, `slice`, `as_ptr`, `as_mut_ptr`, `bytes`, `byte_len`) -> E0101. `Checker::sealed_method` answers
+  `v.m()` before the struct lookup; `generic_call` binds `T` from the receiver (D476 path).
+- D-C292 (planner default, user may overrule): sealed methods answer from any loaded std unit (the module
+  holding them must be imported somewhere, e.g. `import std::slice`), not an always-on prelude; `Slice` and
+  `SliceMut` owners share one name space (first match wins; mutability is checked as the receiver argument).
+- First methods: `Slice.is_empty` / `first` / `last`, `SliceMut.swap` / `reverse` (`stdlib/std/slice.cx`).
+- Not done (slice 2): (b) bounded members + conditional conformance, (c) X2 notes / hints, sized-array receiver
+  auto-view (friction-log 2026-11-24 R5c.1), S1.9b free fn flip, LSP sealed listing, rekey + recheck checks, C2.

@@ -606,3 +606,14 @@ Entry format:
 - Proposal: identical redeclarations of one C symbol are allowed (same signature), and a std clock
   (`std::time::Instant`); ROADMAP R5.10 carry.
 - Outcome:
+
+## 2026-11-24 R5c.1 slice a severity medium: sealed view methods need a view, not an array
+
+- Context: `fn Slice.is_empty` / `first` / `last`, `fn SliceMut.reverse` / `swap` answer a
+  `Slice<T>` / `SliceMut<T>` receiver only.
+- Repro: `module main; import std::slice; fn main(): i32 { let xs: u32[2] = [1, 2];
+  if (xs.is_empty()) { return 1; } return 0; }` -> E0102 "type 'u32[2]' has no methods".
+- Workaround: `let s: Slice<u32> = &xs; s.is_empty()` (or `xs[0..2]`).
+- Proposal: a sized-array receiver auto-views (`&xs` / `&mut xs` by the method's owner) for sealed
+  view methods, like Rust's unsized coercion; ROADMAP R5c.1 slice 2.
+- Outcome:

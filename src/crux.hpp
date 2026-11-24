@@ -1185,6 +1185,9 @@ struct Function {
     // body moves bitwise, so every call is checked as the store `*dest = value` (same-loan
     // store, D758) and the result carries the loans `*dest` held.
     bool store_through = false;
+    // R5c.1 (D-R5c.10): `fn Slice.m` / `fn u32.m` in a shipped std unit, a sealed method on a
+    // built-in type (method_type = the receiver with references stripped).
+    bool sealed_builtin = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled

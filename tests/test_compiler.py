@@ -17724,6 +17724,39 @@ fn main():i32{
         self.reject(head + "fn main() { var m = Map<u32, u32>.new(); var d = m.drain();"
                     " let n = m.len(); let x = d.next(); }", "E0202")
 
+    def test_sealed_builtin_methods(self):
+        # R5c.1 slice a (D-R5c.10): std::slice defines sealed methods on the built-in views
+        # (`fn Slice.first`, `fn SliceMut.reverse`); user code cannot (E0415), O0 + O2.
+        program = textwrap.dedent("""\
+        module main;
+        import std::slice;
+        fn main(): i32 {
+            var xs: u32[4] = [1, 2, 3, 4];
+            {
+                let s: Slice<u32> = &xs;
+                if (s.is_empty() || !s[0..0].is_empty()) { return 1; }
+                if let f = s.first() { if (*f != 1) { return 2; } } else { return 3; }
+                if let l = s.last() { if (*l != 4) { return 4; } } else { return 5; }
+                if let e = s[0..0].first() { return 6; }
+            }
+            {
+                let m: SliceMut<u32> = &mut xs;
+                m.reverse();
+                m.swap(0, 1);
+            }
+            if (xs[0] != 3 || xs[1] != 4 || xs[2] != 2 || xs[3] != 1) { return 7; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        for owner, text in (("u32", "fn u32.double(self: u32): u32 { return self * 2; }"),
+                            ("Slice", "fn Slice.second(self: Self): bool { return self.len() > 1; }")):
+            data = self.reject("module m; " + text, "E0415")
+            self.assertIn("methods on the built-in type " + owner + " are sealed (only std defines them)",
+                          data["diagnostics"][0]["message"])
+
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
         # take / for / is_subset / is_superset / is_disjoint / intersection / difference /

@@ -3762,6 +3762,20 @@ static bool impl_target(const Program& program, const Type& t) {
     return program.enumerations->contains(t.name) || t.numeric() || t.name == "bool" ||
            t.character();
 }
+// R5c.1 (D-R5c.10): the built-in owners of sealed std methods. `View` owners (`Slice`,
+// `SliceMut`) take one element param `T`; scalar owners (ints, floats, `StringView`) none.
+enum class SealedOwner : uint8_t { None, Scalar, View };
+static SealedOwner sealed_owner(const std::string& owner) {
+    if (owner == "Slice" || owner == "SliceMut") {
+        return SealedOwner::View;
+    }
+    const Type named{owner};
+    return named.numeric() || named.string_view() ? SealedOwner::Scalar : SealedOwner::None;
+}
+static const std::vector<GenericParam>& sealed_view_params() {
+    static const std::vector<GenericParam> params{GenericParam{.name = "T"}};
+    return params;
+}
 class Checker {
     Source& s;
     Module& module;
@@ -6242,12 +6256,39 @@ class Checker {
         }
         return distinct[0];
     }
+    // R5c.1 (D-R5c.10): a sealed std method of a built-in receiver (`type` with references
+    // stripped): a view (`Slice` / `SliceMut` methods both answer, the receiver's mutability
+    // is checked as an argument), an int / float or StringView. Any loaded std unit counts.
+    Function* sealed_method(const Type& type, const std::string& name) {
+        const bool view = type.form == Type::Array && type.length == Type::unsized;
+        if (!view && !(type.form == Type::Named && (type.numeric() || type.string_view()))) {
+            return nullptr;
+        }
+        for (const auto& target : program.units) {
+            if (!target->shipped_std) {
+                continue;
+            }
+            for (auto& f : target->module.functions) {
+                if (!f.sealed_builtin || !f.method_type ||
+                    f.name.substr(f.name.find('.') + 1) != name) {
+                    continue;
+                }
+                if (view ? f.method_type->form == Type::Array : *f.method_type == type) {
+                    return &f;
+                }
+            }
+        }
+        return nullptr;
+    }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
         }
         if (type.form == Type::Parameter) {
             return bound_method(type, name, span);
+        }
+        if (auto* f = sealed_method(type, name)) {
+            return usable(f);
         }
         auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
@@ -13445,6 +13486,16 @@ class Phases {
                 owner_params = &e.generics; // c5 slice 4: methods on `enum Opt<T>`
             }
         }
+        // R5c.1 (D-R5c.10): `fn Slice.m` takes the view's element param `T`; `Self` in
+        // `fn u32.m` is u32. Only shipped std may define them (E0415 in the signature pass).
+        const SealedOwner sealed =
+            local_owner || !f.destructor_target.empty() || f.conformance_statement
+                ? SealedOwner::None
+                : sealed_owner(owner);
+        if (sealed == SealedOwner::View) {
+            owner_params = &sealed_view_params();
+        }
+        local_owner = local_owner || sealed == SealedOwner::Scalar;
         // IS1 A2: `Self.Name` in any `fn T.m` is T's module-scope `type T.Name = X;` (short
         // form, one definition of Name for T; an ambiguous or unknown one stays `Self.Name`
         // and fails to resolve).
@@ -13555,6 +13606,11 @@ class Phases {
         f.generics = std::move(generics);
         Type with{owner};
         with.args = std::move(self);
+        if (sealed == SealedOwner::View) {
+            // The parser's spelling of `Slice<T>` / `SliceMut<T>`: a reference to `T[]`.
+            with = Type::compose(owner == "Slice" ? Type::SharedReference : Type::MutableReference,
+                                 Type::array(Type{"T"}, Type::unsized));
+        }
         for (auto& parameter : f.parameters) {
             replace_self(parameter.type, with);
         }
@@ -14392,7 +14448,59 @@ class Phases {
                                 enumeration = e->second;
                             }
                         }
-                        if (f.conformance_statement) {
+                        const SealedOwner sealed =
+                            f.conformance_statement || found != program.structures->end() ||
+                                    enumeration || method.find('.') != std::string::npos
+                                ? SealedOwner::None
+                                : sealed_owner(owner);
+                        if (sealed != SealedOwner::None) {
+                            // R5c.1 (D-R5c.10): sealed std methods on built-in types, only
+                            // from shipped std; the built-in accessors are not redefinable.
+                            if (!unit->shipped_std) {
+                                std::string message = "methods on the built-in type ";
+                                message += owner;
+                                message += " are sealed (only std defines them); write a free "
+                                           "function `fn ";
+                                message += method;
+                                message += "(..)` instead";
+                                unit->source->fail("E0415", message, f.span);
+                            }
+                            // The receiver is `self`'s type (references stripped): `T[]` for a
+                            // view owner, the scalar itself otherwise.
+                            Type receiver{owner};
+                            if (!f.parameters.empty() && f.parameters[0].name == "self") {
+                                receiver = f.parameters[0].type;
+                            }
+                            while (receiver.reference()) {
+                                receiver = *receiver.element;
+                            }
+                            const bool fits = sealed == SealedOwner::View
+                                                  ? receiver.form == Type::Array &&
+                                                        receiver.length == Type::unsized
+                                                  : receiver == Type{owner};
+                            if (!fits) {
+                                std::string message = "a sealed method takes self: Self (the "
+                                                      "built-in ";
+                                message += owner;
+                                message += ')';
+                                unit->source->fail("E0102", message, f.span);
+                            }
+                            static const std::set<std::string> view_builtins{
+                                "len", "slice", "as_ptr", "as_mut_ptr"};
+                            static const std::set<std::string> text_builtins{"bytes", "byte_len"};
+                            if ((sealed == SealedOwner::View ? view_builtins : text_builtins)
+                                    .contains(method) &&
+                                (sealed == SealedOwner::View || Type{owner}.string_view())) {
+                                std::string message = "'";
+                                message += method;
+                                message += "' is a built-in method of ";
+                                message += owner;
+                                message += " and cannot be redefined";
+                                unit->source->fail("E0101", message, f.span);
+                            }
+                            f.method_type = receiver;
+                            f.sealed_builtin = true;
+                        } else if (f.conformance_statement) {
                             if (auto target = statement_method_type(*unit, f, method)) {
                                 f.method_type = *target;
                             } else {
