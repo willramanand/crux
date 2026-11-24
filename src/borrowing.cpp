@@ -5356,7 +5356,7 @@ class BorrowChecker {
                 // stays borrowed (writing it while a view lives is E0202) and a view never
                 // outlives the anchor's loans (E0204). Disjointness is the unsafe obligation.
                 auto anchor = expression(*e.args[0], state, true);
-                result.references = std::move(anchor.references);
+                result.references = anchor.references;
                 result.moves.insert(anchor.moves.begin(), anchor.moves.end());
                 for (size_t i = 1; i < e.args.size(); ++i) {
                     auto value = expression(*e.args[i], state);
