@@ -1066,6 +1066,10 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
     if (spells(src, t, "let") || spells(src, t, "var")) {
         return to_static | to_plain_static;
     }
+    if (spells(src, t, "static") ||
+        (spells(src, t, "thread_local") && spells(src, second, "static"))) {
+        return to_static; // H4.3: `@layout::align` is allowed here, not on a let / var
+    }
     if (spells(src, t, "fn") ||
         (spells(src, t, "unsafe") && spells(src, second, "fn"))) {
         return to_function;
@@ -1690,7 +1694,12 @@ fn declaration(src: StringView, p: &mut Layout) {
         interface_declaration(src, p);
         return;
     }
-    if (eat(src, p, "var") || eat(src, p, "let")) {
+    // H4.3 / R8.5 (C++ parser): `[pub] [thread_local] static NAME: T = init;`.
+    if (spells(src, p.tok, "thread_local") &&
+        spells(src, lex::next(src, p.tok.end), "static")) {
+        eat(src, p, "thread_local");
+    }
+    if (eat(src, p, "static") || eat(src, p, "var") || eat(src, p, "let")) {
         identifier(src, p);
         if (eat(src, p, ":")) {
             parse_type(src, p);
