@@ -12493,6 +12493,44 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject(prelude + "fn main() {" + body + "}", "E0202")
 
+    def test_std_slice_text_ascii(self):
+        # S1.9b (D-C284): slice::eq / starts_with / ends_with / find (T: Eq), string::starts_with /
+        # ends_with / find on StringView, ascii:: byte classes + case maps; Rust `[T]` / `str` /
+        # `u8::is_ascii_*` parity values (vertical tab is not whitespace, 0x80.. in no class).
+        # Old: E0102 (no such std function).
+        program = (
+            "module main;"
+            " import std::ascii;"
+            " import std::slice;"
+            " import std::string;"
+            " fn at(x: usize?): i64 {"
+            " if let v = x {"
+            " return v as i64;"
+            " }"
+            " return -1;"
+            " }"
+            " fn main(): i32 {"
+            " let xs: i32[4] = [1, 2, 3, 2];"
+            " if (!slice::eq(\"ab\".bytes(), b\"ab\") || slice::eq(b\"ab\", b\"abc\") || slice::eq(b\"ab\", b\"ac\")) { return 1; }"
+            " if (!slice::eq<i32>(&xs, &xs) || !slice::eq(b\"\", b\"\")) { return 2; }"
+            " if (!slice::starts_with(b\"hello\", b\"he\") || !slice::starts_with(b\"hello\", b\"\") || slice::starts_with(b\"he\", b\"hello\")) { return 3; }"
+            " if (!slice::ends_with(b\"hello\", b\"llo\") || !slice::ends_with(b\"hello\", b\"\") || slice::ends_with(b\"lo\", b\"hello\") || slice::ends_with(b\"hello\", b\"he\")) { return 4; }"
+            " if (at(slice::find<i32>(&xs, 2)) != 1 || at(slice::find<i32>(&xs, 9)) != -1 || at(slice::find(b\"\", b'a')) != -1) { return 5; }"
+            " if (!string::starts_with(\"crux fmt\", \"crux\") || string::starts_with(\"cr\", \"crux\") || !string::ends_with(\"main.cx\", \".cx\") || string::ends_with(\"main.cx\", \".c\")) { return 6; }"
+            " if (at(string::find(\"a::b::c\", \"::\")) != 1 || at(string::find(\"abc\", \"\")) != 0 || at(string::find(\"abc\", \"abcd\")) != -1 || at(string::find(\"aab\", \"ab\")) != 1 || at(string::find(\"h\\u{e9}llo\", \"llo\")) != 3) { return 7; }"
+            " if (!ascii::is_alpha(b'a') || !ascii::is_alpha(b'Z') || ascii::is_alpha(b'0') || ascii::is_alpha(b'@') || ascii::is_alpha(b'[') || ascii::is_alpha(b'\\xC3')) { return 8; }"
+            " if (!ascii::is_digit(b'0') || !ascii::is_digit(b'9') || ascii::is_digit(b'a') || ascii::is_digit(b'/')) { return 9; }"
+            " if (!ascii::is_hexdigit(b'f') || !ascii::is_hexdigit(b'F') || !ascii::is_hexdigit(b'7') || ascii::is_hexdigit(b'g') || ascii::is_hexdigit(b'G')) { return 10; }"
+            " if (!ascii::is_alphanumeric(b'q') || !ascii::is_alphanumeric(b'5') || ascii::is_alphanumeric(b'_')) { return 11; }"
+            " if (!ascii::is_whitespace(b' ') || !ascii::is_whitespace(b'\\t') || !ascii::is_whitespace(b'\\n') || !ascii::is_whitespace(b'\\x0C') || !ascii::is_whitespace(b'\\r') || ascii::is_whitespace(b'\\x0B') || ascii::is_whitespace(b'\\xA0')) { return 12; }"
+            " if (ascii::to_lower(b'A') != b'a' || ascii::to_lower(b'z') != b'z' || ascii::to_lower(b'@') != b'@' || ascii::to_lower(b'\\xC9') != b'\\xC9') { return 13; }"
+            " if (ascii::to_upper(b'a') != b'A' || ascii::to_upper(b'Z') != b'Z' || ascii::to_upper(b'`') != b'`' || ascii::to_upper(b'{') != b'{') { return 14; }"
+            " return 42;"
+            " }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_std_slice_copy(self):
         # R5.3c (D827, user ask: safe memcpy): slice::copy_from / fill / copy_within. Runs O0 +
         # O2 incl. the GPU-upload shape (bytes_of(&verts) into a SliceMut<u8>); the O2 bodies

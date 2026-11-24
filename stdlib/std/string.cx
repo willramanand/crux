@@ -14,6 +14,7 @@ import std::memory::AllocRef;
 import std::collection;
 import std::collection::ArrayList;
 import std::ops::Eq;
+import std::slice;
 import std::string::StringView;
 import std::string::utf8;
 import std::string::utf8::Utf8Error;
@@ -198,7 +199,7 @@ pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool {
 
 /// `s == view`: byte equality with a view or literal (`s == "text"`).
 pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool {
-    return slice_equal(self.bytes.as_slice(), other.bytes());
+    return slice::eq<u8>(self.bytes.as_slice(), other.bytes());
 }
 
 // Stops the program when a growing operation's `try_` twin failed (D830).
@@ -223,16 +224,32 @@ fn lossy_len(bytes: Slice<u8>): usize {
     return total;
 }
 
-fn slice_equal(a: Slice<u8>, b: Slice<u8>): bool {
-    if (a.len() != b.len()) {
-        return false;
+/// True when `text` begins with `prefix` (Rust `str::starts_with`, byte compare). Free
+/// functions on `StringView` until std can declare methods on built-in types (R5c.1, D-C284).
+pub fn starts_with(text: StringView, prefix: StringView): bool {
+    return slice::starts_with<u8>(text.bytes(), prefix.bytes());
+}
+
+/// True when `text` ends with `suffix` (Rust `str::ends_with`, byte compare).
+pub fn ends_with(text: StringView, suffix: StringView): bool {
+    return slice::ends_with<u8>(text.bytes(), suffix.bytes());
+}
+
+/// The byte offset of the first occurrence of `needle` in `text`, or `null` (Rust `str::find`
+/// with a `&str` pattern); an empty needle is found at 0. Both are well-formed UTF-8, so a
+/// match always starts on a scalar boundary.
+pub fn find(text: StringView, needle: StringView): usize? {
+    let hay = text.bytes();
+    let want = needle.bytes();
+    if (want.len() > hay.len()) {
+        return null;
     }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
-            return false;
+    var at: usize = 0;
+    while (at <= hay.len() - want.len()) {
+        if (slice::eq<u8>(hay[at..at + want.len()], want)) {
+            return at;
         }
-        i = i + 1;
+        at = at + 1;
     }
-    return true;
+    return null;
 }

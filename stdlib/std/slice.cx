@@ -5,6 +5,7 @@
 module std::slice;
 
 import std::memory::core as memory;
+import std::ops;
 
 /// A byte pointer spelling for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).
@@ -76,4 +77,52 @@ pub fn copy_within<T: Copy>(view: SliceMut<T>, start: usize, end: usize, dest: u
         let base = view.as_mut_ptr();
         memory::copy(base.add(start).cast_const(), base.add(dest), count);
     }
+}
+
+/// True when `a` and `b` hold equal elements in the same order (Rust `a == b` on `[T]`). A
+/// free function with `T: ops::Eq` until std can declare methods on built-in views (R5c.1,
+/// D-C284): `slice::eq("ab".bytes(), b"ab")` is true.
+pub fn eq<T: ops::Eq>(a: Slice<T>, b: Slice<T>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (!a[i].eq(&b[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// True when the first `prefix.len()` elements of `view` equal `prefix` (Rust
+/// `[T]::starts_with`); an empty prefix always matches.
+pub fn starts_with<T: ops::Eq>(view: Slice<T>, prefix: Slice<T>): bool {
+    if (prefix.len() > view.len()) {
+        return false;
+    }
+    return eq<T>(view[0..prefix.len()], prefix);
+}
+
+/// True when the last `suffix.len()` elements of `view` equal `suffix` (Rust
+/// `[T]::ends_with`); an empty suffix always matches.
+pub fn ends_with<T: ops::Eq>(view: Slice<T>, suffix: Slice<T>): bool {
+    if (suffix.len() > view.len()) {
+        return false;
+    }
+    return eq<T>(view[view.len() - suffix.len()..view.len()], suffix);
+}
+
+/// The index of the first element of `view` equal to `value`, or `null` (Rust
+/// `iter().position(|x| *x == value)`).
+pub fn find<T: ops::Eq>(view: Slice<T>, value: T): usize? {
+    var i: usize = 0;
+    while (i < view.len()) {
+        if (view[i].eq(&value)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
 }

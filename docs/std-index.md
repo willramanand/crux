@@ -8,6 +8,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 ## Modules
 
 - `std::arena` (6 items, `stdlib/std/arena.cx`)
+- `std::ascii` (7 items, `stdlib/std/ascii.cx`)
 - `std::atomic` (5 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (27 items, `stdlib/std/collection.cx`)
@@ -25,8 +26,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (4 items, `stdlib/std/slice.cx`)
-- `std::string` (25 items, `stdlib/std/string.cx`)
+- `std::slice` (8 items, `stdlib/std/slice.cx`)
+- `std::string` (28 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
@@ -43,6 +44,18 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Arena.try_create` | fn | `pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
 | `Arena.reset` | fn | `pub fn Arena.reset(self: &mut Arena)` | Clears the arena: every value created so far is gone. |
 | `Arena.chunk_bytes` | fn | `pub fn Arena.chunk_bytes(self: &Arena): usize` | Bytes held in chunks (bump chunks and own chunks), for tests and tuning. |
+
+## `std::ascii`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `is_alpha` | fn | `pub fn is_alpha(b: u8): bool` | `A`..=`Z` or `a`..=`z` (Rust `is_ascii_alphabetic`). |
+| `is_digit` | fn | `pub fn is_digit(b: u8): bool` | `0`..=`9` (Rust `is_ascii_digit`). |
+| `is_hexdigit` | fn | `pub fn is_hexdigit(b: u8): bool` | `0`..=`9`, `A`..=`F` or `a`..=`f` (Rust `is_ascii_hexdigit`). |
+| `is_alphanumeric` | fn | `pub fn is_alphanumeric(b: u8): bool` | A letter or a digit (Rust `is_ascii_alphanumeric`). |
+| `is_whitespace` | fn | `pub fn is_whitespace(b: u8): bool` | Space, tab, line feed, form feed or carriage return (Rust `is_ascii_whitespace`, the WhatWG set: vertical tab 0x0B is not whitespace). |
+| `to_lower` | fn | `pub fn to_lower(b: u8): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged (Rust `to_ascii_lowercase`). |
+| `to_upper` | fn | `pub fn to_upper(b: u8): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged (Rust `to_ascii_uppercase`). |
 
 ## `std::atomic`
 
@@ -431,6 +444,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `copy_from` | fn | `pub fn copy_from<T: Copy>(dest: SliceMut<T>, source: Slice<T>)` | Copies every element of `source` into `dest` (one `memcpy`). |
 | `fill` | fn | `pub fn fill<T: Copy>(dest: SliceMut<T>, value: T)` | Stores `value` in every element of `dest`. |
 | `copy_within` | fn | `pub fn copy_within<T: Copy>(view: SliceMut<T>, start: usize, end: usize, dest: usize)` | Copies elements `start..end` of `view` to the elements starting at `dest` in the same view (one `memmove`; the ranges may overlap). |
+| `eq` | fn | `pub fn eq<T: ops::Eq>(a: Slice<T>, b: Slice<T>): bool` | True when `a` and `b` hold equal elements in the same order (Rust `a == b` on `[T]`). |
+| `starts_with` | fn | `pub fn starts_with<T: ops::Eq>(view: Slice<T>, prefix: Slice<T>): bool` | True when the first `prefix.len()` elements of `view` equal `prefix` (Rust `[T]::starts_with`); an empty prefix always matches. |
+| `ends_with` | fn | `pub fn ends_with<T: ops::Eq>(view: Slice<T>, suffix: Slice<T>): bool` | True when the last `suffix.len()` elements of `view` equal `suffix` (Rust `[T]::ends_with`); an empty suffix always matches. |
+| `find` | fn | `pub fn find<T: ops::Eq>(view: Slice<T>, value: T): usize?` | The index of the first element of `view` equal to `value`, or `null` (Rust `iter().position(\|x\| *x == value)`). |
 
 ## `std::string`
 
@@ -461,6 +478,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `String.view` | fn | `pub fn String.view(self: &Self): StringView` | The text as a read-only view, borrowing the string (no copy). |
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
 | `String.Eq` | fn | `pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool` | `s == view`: byte equality with a view or literal (`s == "text"`). |
+| `starts_with` | fn | `pub fn starts_with(text: StringView, prefix: StringView): bool` | True when `text` begins with `prefix` (Rust `str::starts_with`, byte compare). |
+| `ends_with` | fn | `pub fn ends_with(text: StringView, suffix: StringView): bool` | True when `text` ends with `suffix` (Rust `str::ends_with`, byte compare). |
+| `find` | fn | `pub fn find(text: StringView, needle: StringView): usize?` | The byte offset of the first occurrence of `needle` in `text`, or `null` (Rust `str::find` with a `&str` pattern); an empty needle is found at 0. |
 
 ## `std::string::utf16`
 
