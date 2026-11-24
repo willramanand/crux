@@ -559,11 +559,13 @@ fn char_end(at: usize, n: usize): usize {
 }
 
 // `scan_hole`: the hole from its `{` at `at`; `end` = index of its closing `}`. Nested literals,
-// brackets and comments are skipped; `:` at depth 0 starts format text that runs to the `}`.
+// brackets and comments are skipped; `:` at depth 0 starts format text that runs to the `}`
+// (`from` = that `:`, or 0 when the hole has none).
 fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
     let n = src.len();
     var i = at + 1;
     var depth: usize = 0;
+    var split: usize = 0;
     while (true) {
         if (i >= n) {
             return fail(7, at, i);
@@ -610,13 +612,14 @@ fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
             i += 1;
         } else if (c == b'}') {
             if (depth == 0) {
-                return ok(i);
+                return Scan { end: i, error: 0, from: split, to: 0 };
             }
             depth -= 1;
             i += 1;
         } else if (c == b':' && byte(src, i + 1) == b':') {
             i += 2;
         } else if (depth == 0 && c == b':') {
+            split = i;
             while (i < n && src[i] != b'}' && src[i] != b'\n' && src[i] != b'"') {
                 i += 1;
             }
@@ -628,6 +631,25 @@ fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
         }
     }
     return fail(7, at, i);
+}
+
+/// The hole of a lexed `$"` literal opening at `open` (its `{`): the index of its closing `}`
+/// and where its expression ends (the depth-0 `:` of a format suffix, else that `}`).
+pub fn hole_close(src: Slice<u8>, open: usize): usize {
+    return hole(src, open, 0).end;
+}
+
+pub fn hole_limit(src: Slice<u8>, open: usize): usize {
+    let scan = hole(src, open, 0);
+    if (scan.from != 0) {
+        return scan.from;
+    }
+    return scan.end;
+}
+
+/// C++ `decode_raw` shape rules on the raw literal `text` (from its first quote to the end).
+pub fn raw_shape_ok(text: Slice<u8>): bool {
+    return raw_shape(text, 0, text.len()).error == 0;
 }
 
 /// Deepest `$"` nesting the lexer accepts (D-C48): a fixed cap, so hostile input cannot overflow

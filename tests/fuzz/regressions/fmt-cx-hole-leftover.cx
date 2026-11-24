@@ -1,0 +1,12 @@
+module seeds;
+fn main() {
+    let a = $"x{"y"}z {{}} \u{41}";
+    let b = $"<{$"{"in" + "ner"}!"}>";
+    let c = $"""
+        q{"r"}
+          {{s}}
+        """;
+    let d = $"{"a" /* } */ + let "b" // }"
+    }";
+    let e = ("a" + "b") + ("c" + "d");
+}

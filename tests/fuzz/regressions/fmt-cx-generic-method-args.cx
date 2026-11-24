@@ -1,0 +1,10 @@
+module seed;
+interface I { fn m(self: &Self): i32; }
+interface G<A> { type Out; fn g(self: &Self, a: A): i32; }
+struct S impl I { v: i32; }
+struct H<T> impl G<i32> { v: T; }
+type H.G<i32>.Out = T;
+fn H.G<i32>.g(self: &H<T>, a: i32): i32 { return a; }
+fn u32.G<u8>.g(self: &u32, a: u8): i32 { return 0; }
+fn q::S.I.m(self: &q::S): i32 { return 1; }
+fn main(): i32 { let h = H<u8> { v: 1 }; return H.G<i3.G<i32>.g(&h, 3); }

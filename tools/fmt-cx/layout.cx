@@ -1952,10 +1952,13 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
         initializer(src, p);
         return shape_other;
     }
-    // Literals: number, float, text (incl. `$"` holes: the C++ hole parser has no layout sink),
-    // char.
+    // Literals: number, float, text (incl. `$"` holes: parsed, but the C++ hole parser has no
+    // layout sink), char.
     if (kind == 1 || kind == 2 || kind == 5 || kind == 6 || at(src, p, "true".bytes()) ||
         at(src, p, "false".bytes()) || at(src, p, "null".bytes())) {
+        if (kind == 5 && src[p.tok.start] == b'$') {
+            interpolation(src, p);
+        }
         take(src, p);
         return shape_other;
     }
@@ -1970,12 +1973,159 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
     return shape_name;
 }
 
+// C++ `Parser::interpolated` on the current `$"` token: each hole of this level parses as one
+// expression, and a `$"""` literal keeps the raw shape rules (`decode_raw`) with each hole read
+// as one U+0001 byte. Nested `$"` literals are checked when their hole's parse reaches them.
+fn interpolation(src: Slice<u8>, p: &mut Layout) {
+    let t = p.tok;
+    var i = t.start + 1;
+    var quotes: usize = 0;
+    while (i < t.end && src[i] == b'"') {
+        i += 1;
+        quotes += 1;
+    }
+    if (quotes == 2) {
+        return; // `$""`
+    }
+    let raw = quotes >= 3;
+    let body_end = t.end - quotes;
+    var masked = ArrayList<u8>.new();
+    var holes: usize = 0;
+    var copied = t.start + 1;
+    while (p.failed == 0 && i < body_end) {
+        let c = src[i];
+        if (raw == false && c == b'\\') {
+            i += 1;
+            if (src[i] == b'u' && src[i + 1] == b'{') {
+                while (src[i] != b'}') {
+                    i += 1;
+                }
+            }
+            i += 1;
+        } else if ((c == b'{' || c == b'}') && src[i + 1] == c) {
+            i += 2;
+        } else if (c == b'{') {
+            let close = lex::hole_close(src, i);
+            if (raw) {
+                masked_append(&mut masked, src, copied, i);
+                masked.push(1);
+                copied = close + 1;
+            }
+            hole_expression(src, p, i, lex::hole_limit(src, i), close);
+            holes += 1;
+            i = close + 1;
+        } else {
+            i += 1;
+        }
+    }
+    p.tok = t;
+    if (raw && p.failed == 0) {
+        masked_append(&mut masked, src, copied, t.end);
+        var ones: usize = 0;
+        var k: usize = 0;
+        while (k < masked.len()) {
+            if (masked[k] == 1) {
+                ones += 1;
+            }
+            k += 1;
+        }
+        // C++ E0007: a U+0001 in the text itself, or a raw shape error.
+        if (ones != holes || lex::raw_shape_ok(masked.as_slice()) == false) {
+            fail(p);
+        }
+    }
+}
+
+fn masked_append(masked: &mut ArrayList<u8>, src: Slice<u8>, from: usize, to: usize) {
+    var i = from;
+    while (i < to) {
+        masked.push(src[i]);
+        i += 1;
+    }
+}
+
+// One hole `{` at `open`: tokens up to `limit` parse as exactly one expression (C++ E0007 when
+// empty, E0003 on a leftover token) in a fresh parser (no enclosing locals or type parameters),
+// and leave no layout marks, splits or statement ends behind.
+fn hole_expression(src: Slice<u8>, p: &mut Layout, open: usize, limit: usize, close: usize) {
+    let last_end = p.last_end;
+    let params_start = p.params_start;
+    let params_end = p.params_end;
+    var outer = ArrayList<lex::Token>.new();
+    var k: usize = 0;
+    while (k < p.locals.len()) {
+        outer.push(p.locals[k]);
+        k += 1;
+    }
+    p.locals.clear();
+    p.params_start = 0;
+    p.params_end = 0;
+    p.tok = lex::next(src, open + 1);
+    if (lex::code(p.tok.kind) == 7) {
+        lex_fail(p);
+    }
+    if (p.tok.start >= limit) {
+        fail(p);
+    } else {
+        expression(src, p, 1, true, false);
+        if (p.tok.start != limit) {
+            fail(p);
+        }
+    }
+    p.locals.clear();
+    k = 0;
+    while (k < outer.len()) {
+        p.locals.push(outer[k]);
+        k += 1;
+    }
+    p.params_start = params_start;
+    p.params_end = params_end;
+    p.last_end = last_end;
+    drop_hole_layout(p, open, close);
+}
+
+// Removes the marks, splits and statement ends a hole parse recorded inside (open, close].
+fn drop_hole_layout(p: &mut Layout, open: usize, close: usize) {
+    var kept: usize = 0;
+    var i: usize = 0;
+    while (i < p.mark_count) {
+        if (p.marks[i].at <= open || p.marks[i].at > close) {
+            p.marks[kept] = p.marks[i];
+            kept += 1;
+        }
+        i += 1;
+    }
+    p.mark_count = kept;
+    kept = 0;
+    i = 0;
+    while (i < p.split_count) {
+        if (p.splits[i] <= open || p.splits[i] > close) {
+            p.splits[kept] = p.splits[i];
+            kept += 1;
+        }
+        i += 1;
+    }
+    p.split_count = kept;
+    kept = 0;
+    i = 0;
+    while (i < p.end_count) {
+        if (p.ends[i] <= open || p.ends[i] > close) {
+            p.ends[kept] = p.ends[i];
+            kept += 1;
+        }
+        i += 1;
+    }
+    p.end_count = kept;
+}
+
 /// `Parser::expr(lowest, named_initializer, statement_match)`; returns the result's shape.
 fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statement_match: bool): u32 {
     if (p.failed != 0 || enter(p) == false) {
         return shape_other;
     }
     var shape = primary(src, p, named, statement_match);
+    // A name path that took `<..>` (`Type<T>.m`) keeps them on the type: no method args after.
+    var name_args = shape == shape_name && p.last_end > 0 && src[p.last_end - 1] == b'>';
     if (shape == shape_statement_match) {
         p.depth -= 1;
         return shape_match;
@@ -2035,7 +2185,16 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
         }
         if (eat(src, p, ".".bytes())) {
             member_name(src, p); // a name path stays a name (C++ folds `a.b` into the Name)
-            if (shape != shape_name) {
+            // D468 / H2.2a: a generic method's explicit args (`value.m<T>(..)`, `f().cast<U>()`).
+            if (shape == shape_name) {
+                if (name_args == false && type_arguments_follow(src, p)) {
+                    type_arguments(src, p);
+                    name_args = true;
+                }
+            } else {
+                if (type_arguments_follow(src, p)) {
+                    type_arguments(src, p);
+                }
                 shape = shape_member;
             }
             continue;

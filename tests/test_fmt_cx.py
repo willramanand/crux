@@ -850,10 +850,17 @@ def mutate(data, rng):
 
 
 def fuzz_inputs():
-    seeds = sorted(p for d in FUZZ_DIRS for p in (ROOT / d).rglob("*") if p.is_file())
-    # Formatter-only seeds go after the shared set, so they do not reshuffle its mutants (a
-    # reroll finds the hole-parse gap in docs/hardening-debt.md).
-    seeds += sorted(p for p in (ROOT / FUZZ_FMT_DIR).rglob("*") if p.is_file())
+    # Git-tracked seeds only (as `corpus`): ignored build output under a seed dir (a package's
+    # `.coval/` cache in the main tree) reshuffled every mutant after it, so the run differed
+    # between a clean worktree and the main tree.
+    def tracked(dirs):
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *dirs],
+                                capture_output=True, check=True).stdout.decode("utf-8")
+        return sorted(ROOT / name for name in filter(None, listed.split("\0"))
+                      if (ROOT / name).is_file())
+    seeds = tracked(FUZZ_DIRS)
+    # Formatter-only seeds go after the shared set, so they do not reshuffle its mutants.
+    seeds += tracked([FUZZ_FMT_DIR])
     rng = random.Random(8)
     inputs = []
     for seed in seeds:
