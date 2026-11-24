@@ -8627,6 +8627,16 @@ fn main():i32{
                     "fn g<T: P>(): i32 { let r = T.mk(); return r.n; }\nfn main() {}\n", "E0902",
                     status="unsupported")
 
+    def test_requirement_ref_struct_result_borrows_self(self):
+        # SA.7: a requirement returning a ref struct (`StringView`) borrows from `self` like the
+        # impl's method; the written requirement type was read unresolved (no borrow), so every
+        # impl failed E0413. Old code: E0413.
+        self.accept("module main;\nimport std::string::StringView;\n"
+                    "interface D { fn d(self: &Self): StringView; }\n"
+                    "struct A impl D { x: i32; }\n"
+                    "fn A.d(self: &Self): StringView { return \"ab\"; }\n"
+                    "fn main(): i32 { let a = A { x: 1 }; return a.d().bytes().len() as i32; }\n")
+
     def test_requirement_call_keeps_from_loans(self):
         # R4-14 fix round: a call through an interface requirement (generic bound `t.m(..)` or an
         # `&I` reference) keeps a loan on each input the requirement's `from` names, not just on

@@ -16461,20 +16461,31 @@ class Phases {
                                        r.parameters[i].span);
         }
         // The returned borrow's source, explicit `from` or implicit (receiver, else
-        // the one borrowed input), on the written types (Self never borrows).
-        auto from = [](const Function& g) -> std::optional<size_t> {
+        // the one borrowed input), on the written types (Self never borrows). A requirement's
+        // named parts borrow as resolved: a written `StringView` is a ref struct only once
+        // resolved (SA.7: `fmt::Describe.description` returns one).
+        const auto borrows = [&](const Function& g, const Type& t) {
+            if (&g != &r || t.contains_borrow() || mentions_self(*c.interface, t)) {
+                return t.contains_borrow();
+            }
+            const auto found = requirement_parts.find(&t);
+            return (found != requirement_parts.end() ? found->second
+                                                     : resolve_type(program, *c.owner, t, r.span))
+                .contains_borrow();
+        };
+        auto from = [&](const Function& g) -> std::optional<size_t> {
             std::optional<size_t> found;
             for (size_t i = 0; i < g.parameters.size(); ++i) {
                 const auto& p = g.parameters[i];
                 if (!g.borrow_from.empty() ? p.name == g.borrow_from
-                                           : p.type.contains_borrow() && !found) {
+                                           : borrows(g, p.type) && !found) {
                     found = i;
                 }
                 if (g.borrow_from.empty() && i == 0 && found && p.name == "self") {
                     break;
                 }
             }
-            return g.result.contains_borrow() ? found : std::nullopt;
+            return borrows(g, g.result) ? found : std::nullopt;
         };
         // R4-14 (D949): `from a, b` sets match in any order.
         auto more = [](const Function& g) {
