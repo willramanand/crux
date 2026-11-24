@@ -826,6 +826,8 @@ Rules:
    - `Atomic<T>` is both `Share` and `Transfer`. [T1, T4]
 8. `static NAME: T = const_expr;` (section 4) lands with atomics.
    - `T` must be `Share` and the initializer constant (E0862).
+   - `T` holds no loans: a ref struct (`StringView`, `CStr`, `WStr`, a user `ref struct`) is E0207, so
+     `static G: CStr = c"x";` is rejected (D786); static text waits for a `&'static`-style form.
    - `Atomic.new` is a compiler-known constant initializer until `const fn` exists.
    - Statics are emitted as initialized data, with no constructors and no exit-time destructors. Gate:
      `.init_array` and `.CRT$XC*` are empty. [T11]

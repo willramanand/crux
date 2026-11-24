@@ -6647,12 +6647,15 @@ class Checker {
         for (auto at = text.find(head); at != std::string::npos; at = text.find(head, at + 1)) {
             auto rest = std::string_view(text).substr(at + head.size());
             if (rest.starts_with('<')) {
-                // Skip the owner's generics, nested bounds included (`<T: Foo<U>>`).
+                // Skip the owner's generics, nested bounds included (`<T: Foo<U>>`); the '>'
+                // of a `->` inside a bound (`<F: Fn(T) -> U>`) closes nothing.
                 size_t depth = 0;
                 size_t at_close = 0;
                 for (; at_close < rest.size(); ++at_close) {
                     if (rest[at_close] == '<') {
                         ++depth;
+                    } else if (rest[at_close] == '>' && at_close > 0 && rest[at_close - 1] == '-') {
+                        continue;
                     } else if (rest[at_close] == '>' && --depth == 0) {
                         break;
                     }

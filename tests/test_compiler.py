@@ -13491,6 +13491,11 @@ fn main():i32{
              " fn get(): &Atomic<u32> { return &A; } fn main(){}","E0204","borrowed input"),
             ("@layout::align(8) let X: i32 = 1; fn main(){}","E0801","attaches to a `static`"),
             ("struct P { a: i32; } static X: P = P { a: 1 }; fn main(){}","E0901","aggregate static"),
+            # D786: ref structs hold loans, a static none (the literal views included).
+            ('import std::ffi::CStr; static G: CStr = c"x"; fn main(){}',"E0207",
+             "cannot be stored in a static"),
+            ('import std::string::StringView; static G: StringView = "x"; fn main(){}',"E0207",
+             "cannot be stored in a static"),
         ]
         for text,code,message in cases:
             with self.subTest(text=text):

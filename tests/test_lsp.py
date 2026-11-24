@@ -1407,6 +1407,26 @@ class LspTests(unittest.TestCase):
                       published[0]['message'])
         self.assertEqual(client.stop(),0)
 
+    def test_slice_method_hint_arrow_in_bound(self):
+        # s1-9b4 (sa-5 review nit): the '>' of a `->` inside an owner bound (`<F: Fn(T) -> U>`,
+        # text mid-edit or Rust-style) closes no generics, so the member still gets the hint.
+        stdlib=Path(__file__).resolve().parents[1]/'stdlib'
+        std_slice=stdlib/'std'/'slice.cx'
+        overlay=(std_slice.read_text(encoding='utf-8').replace('\r\n','\n')+
+                 '\npub fn Slice<T, F: Fn(T) -> bool>.zap_arrow(self: Self): bool {\n'
+                 '    return true;\n}\n')
+        client=self.client()
+        client.open(std_slice,overlay)
+        text=('module main;\n\nfn main(): i32 {\n    let xs: u32[1] = [1];\n'
+              '    let s: Slice<u32> = &xs;\n    return s.zap_arrow() as i32;\n}\n')
+        main=self.write('arrow.cx',text)
+        client.open(main,text)
+        published=errors(client.diagnostics(main))
+        self.assertEqual([d['code'] for d in published],['E0102'],published)
+        self.assertIn("has no method 'zap_arrow' here; its std methods live in std::slice",
+                      published[0]['message'])
+        self.assertEqual(client.stop(),0)
+
     def test_non_ascii_path(self):
         path=self.root/'数é'/'main.cx'
         path.parent.mkdir()

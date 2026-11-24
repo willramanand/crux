@@ -84,6 +84,8 @@ section 4 `static` (line 115). Roadmap: `ROADMAP.md` `## H4`. Threads on top: do
 - E0862: T not Share, initializer not constant, or `NAME = v` (hint: mutate through T's API). Constant = literals,
   const items, aggregates of constants, compiler-known constructors `Atomic.new`, `InteriorMut.new` (std only); R8 adds
   `Mutex.new`, `Once.new`, `MainThread.new` until `const fn` (D-H4.6).
+- T a ref struct (StringView, CStr, WStr, user `ref struct`): E0207, a static holds no loans (D786; a literal
+  view in a static waits for a static-text form).
 - T with a destructor: allowed, never dropped (Rust; D-H4.7). `&NAME` loans never expire inside a function; returning
   `&NAME` = E0204 until a `from static` contract exists.
 - Emission (`src/lowering/module.cpp`, `src/codegen/cgu.cpp`): one LLVM global in the defining module's CGU; no

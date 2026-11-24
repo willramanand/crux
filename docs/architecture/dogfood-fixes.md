@@ -398,6 +398,11 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   model R6a.9f slice 3 `CString.as_cstr()` needs anyway (debt: D-C271 revisit). User-visible change:
   the R6a.9f test's `id<T>(c"xyz")` is now `id<ref T>`, as for StringView. Why not one leaf per type:
   two tiny types, one C-boundary topic, one auto-load.
+- D786 (s1-9b4, lead preference): a static of a ref struct type stays E0207, `static G: CStr = c"x";`
+  included (since D785 it is no longer a plain value). Why not allow `'static` literal views: a
+  static's type would then need a loan set the static check does not model (no `from static`
+  contract yet, memory-model.md F); static text waits for a `&'static [u8]`-style form. Spec section
+  15 statics rule 8 and memory-model.md F name it.
 - D784 (slice 3, builder default): the D779 import hint covers every sealed owner whose std module is
   unloaded (`sealed_method_modules`: std.string, std.slice): `s.is_empty()` on a `Slice<u32>` without
   `import std::slice` is E0102 "type 'Slice<u32>' has no method 'is_empty' here; ... add `import
