@@ -16,6 +16,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::io` (46 items, `stdlib/std/io.cx`)
+- `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::memory` (9 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (24 items, `stdlib/std/memory/core.cx`)
@@ -242,6 +243,12 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Stdin.read_line` | fn | `pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error` | Reads one line from standard input and appends it to `out`, the `\n` (or `\r\n`) kept, as in Rust. |
 | `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and what `main(): .. |
 | `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
+
+## `std::iter`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Iterator` | interface | `pub interface Iterator` | A source of items, one per `next` call until it returns `null`. |
 
 ## `std::memory`
 

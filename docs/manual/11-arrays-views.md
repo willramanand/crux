@@ -231,6 +231,52 @@ fn main(): i32 {
 }
 ```
 
+`for (x in &mut xs)` binds `x: &mut T`, so the body can write each element. A list (`ArrayList`)
+loops the same way, by `&T` or `&mut T`, and the same loan rule holds: pushing to the list inside
+its own loop is E0202, with a note naming the loop's borrow. Any type implementing
+`std::iter::Iterator` (`next(self: &mut Self): Self.Item?`) works too: the loop calls `next` until
+it returns `null`. `for (x in it)` takes `it` by value: a copyable iterator is copied (the original
+stays as it was), a non-copyable one is written `for (x in move it)` (without `move`, E0205).
+`for (x in &mut it)` borrows it, so it can be inspected after the loop:
+
+```crux run expect-exit=42
+module arrays::iterate;
+
+import std::collection::ArrayList;
+import std::iter;
+
+struct Countdown impl iter::Iterator {
+    n: i32;
+}
+type Countdown.Item = i32;
+
+fn Countdown.next(self: &mut Self): i32? {
+    if (self.n == 0) {
+        return null;
+    }
+    self.n -= 1;
+    return self.n + 1;
+}
+
+fn main(): i32 {
+    var list = ArrayList<i32>.new();
+    list.push(10);
+    list.push(20);
+    for (x in &mut list) {
+        *x += 1;
+    }
+    var total = 0;
+    for (x in list) {
+        total += *x;
+    }
+    var down = Countdown { n: 3 };
+    for (n in &mut down) {
+        total -= n;
+    }
+    return total + down.n + 16;
+}
+```
+
 ## Variadic `params`
 
 A last parameter written `params name: Slice<T>` takes any number of trailing arguments. The caller packs

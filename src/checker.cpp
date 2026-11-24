@@ -11851,6 +11851,141 @@ class Checker {
         st = std::move(block);
         return true;
     }
+    // L1 slice 2: whether a struct type (an instance answers by its template) declares method
+    // `name`, without the lookup's diagnostics.
+    bool has_method(Type type, const std::string& name) {
+        while (type.reference() || type.form == Type::Owner) {
+            type = *type.element;
+        }
+        auto structure = program.structures->find(type.name);
+        if (structure == program.structures->end()) {
+            return false;
+        }
+        const auto* named =
+            structure->second->instance_of ? structure->second->instance_of : structure->second;
+        const auto qualified = named->name + '.' + name;
+        for (const auto& target : program.units) {
+            if (target->module.name != structure->second->module_name) {
+                continue;
+            }
+            for (const auto& f : target->module.functions) {
+                if (f.name == qualified) {
+                    return true;
+                }
+            }
+        }
+        const auto* methods = structure->second->interface_methods.get();
+        return methods && methods->contains(name);
+    }
+    static E method_call(E receiver, const std::string& method, Span span) {
+        auto call = std::make_unique<Expr>();
+        call->span = span;
+        if (receiver->kind == Expr::Name) {
+            call->kind = Expr::Call;
+            call->text = receiver->text + "." + method;
+        } else {
+            call->kind = Expr::MethodCall;
+            call->text = method;
+            call->args.push_back(std::move(receiver));
+        }
+        return call;
+    }
+    // L1 slice 2 (D631, D-C265): the parser wrote `for (x in xs)` as the view index loop
+    // `{ [let $aN = v;] let $sN = &xs[..]; var $iN: usize = 0; for (; $iN < $sN.len(); $iN += 1)
+    // { let x = &$sN[$iN]; body } }`. `told` = the iterable's type. Arrays / views keep it. A
+    // container with `as_slice()` (`as_mut_slice()` for `&mut xs`) keeps the index loop over
+    // that view. Anything with `next()` (std::iter::Iterator), or with `iter()` / `iter_mut()`
+    // giving one, becomes `{ .. var $sN = it; for (; true;) { if let x = $sN.next() { body }
+    // else { break; } } }`, so labels / `continue` still target the loop.
+    void for_in_form(Stmt& st, size_t at, const std::optional<Type>& told) {
+        st.for_in = false;
+        if (!told) {
+            return;
+        }
+        Type base = *told;
+        while (base.reference() || base.form == Type::Owner) {
+            base = *base.element;
+        }
+        if (base.form == Type::Array || base.form == Type::Parameter ||
+            !program.structures->contains(base.name)) {
+            return; // views, arrays and anything else keep the index form (its errors)
+        }
+        auto& view = *st.statements[at];
+        auto& receiver = view.expr->args[0]->args[0];
+        const Span head = view.span;
+        const bool exclusive = st.for_exclusive;
+        E iterator;
+        E place; // `&mut w` over a ref-struct iterator: `w.next()` runs on the place itself
+        if (has_method(base, "next")) {
+            iterator = std::move(receiver);
+            if (exclusive && base.ref_struct()) {
+                // A reference to a ref struct cannot be bound (E0902), so no `$sN = &mut w`;
+                // each step borrows `w` for its `next()` call only.
+                place = std::move(iterator);
+            } else if (exclusive) {
+                auto borrow = std::make_unique<Expr>();
+                borrow->kind = Expr::Borrow;
+                borrow->text = "&mut";
+                borrow->span = head;
+                borrow->args.push_back(std::move(iterator));
+                iterator = std::move(borrow);
+            }
+        } else if (const char* slice = exclusive ? "as_mut_slice" : "as_slice";
+                   has_method(base, slice)) {
+            view.expr = method_call(std::move(receiver), slice, head);
+            return;
+        } else if (const char* iter = exclusive ? "iter_mut" : "iter"; has_method(base, iter)) {
+            iterator = method_call(std::move(receiver), iter, head);
+        } else {
+            s.fail("E0102",
+                   "cannot iterate over " + display_type(*told) +
+                       ": a `for` takes a range, an array, a view, a container with `" +
+                       (exclusive ? "as_mut_slice" : "as_slice") +
+                       "()` or a std::iter::Iterator (`next(self: &mut Self): Self.Item?`)",
+                   head);
+        }
+        const std::string view_name = view.name;
+        if (place) {
+            // Drop the view and index bindings; the loop statement slides into `at`.
+            const auto first = st.statements.begin() + static_cast<std::ptrdiff_t>(at);
+            st.statements.erase(first, first + 2);
+        } else {
+            view.mutable_binding = true;
+            view.expr = std::move(iterator);
+            st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+        }
+        auto& loop = *st.statements.back();
+        auto truth = std::make_unique<Expr>();
+        truth->kind = Expr::Boolean;
+        truth->text = "true";
+        truth->span = head;
+        loop.condition = std::move(truth);
+        loop.increment = nullptr;
+        auto& body = *loop.body;
+        auto element = std::move(body.statements[0]);
+        auto user = std::move(body.statements[1]);
+        auto step = std::make_unique<Stmt>();
+        step->kind = Stmt::IfLet;
+        step->name = element->name;
+        step->span = {element->span.start, user->span.end};
+        auto name = std::make_unique<Expr>();
+        name->kind = Expr::Name;
+        name->text = view_name;
+        name->span = element->span;
+        step->condition =
+            method_call(place ? std::move(place) : std::move(name), "next", element->span);
+        step->body = std::move(user);
+        auto brk = std::make_unique<Stmt>();
+        brk->kind = Stmt::Break;
+        brk->span = head;
+        auto stop = std::make_unique<Stmt>();
+        stop->kind = Stmt::Block;
+        stop->span = head;
+        stop->statements.push_back(std::move(brk));
+        step->otherwise = std::move(stop);
+        body.statements.clear();
+        body.statements.push_back(std::move(step));
+    }
     bool statement(Stmt& st, bool own_scope = true) {
         if (print_statement(st)) {
             return statement(st, own_scope);
@@ -11864,6 +11999,11 @@ class Checker {
             const DepthRestore depth(unsafe_depth, unsafe_depth + (st.unsafe_block ? 1 : 0));
             bool returned = false;
             for (size_t i = 0; i < st.statements.size(); ++i) {
+                if (st.for_in && i == 0 && !st.statements[0]->name.starts_with("$a")) {
+                    for_in_form(st, 0, hint(st.statements[0]->expr->args[0]->args[0]));
+                } else if (st.for_in && i == 1) {
+                    for_in_form(st, 1, st.statements[0]->type);
+                }
                 auto& child = st.statements[i];
                 bool r = statement(*child);
                 returned = returned || r;

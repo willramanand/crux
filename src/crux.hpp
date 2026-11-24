@@ -1076,6 +1076,10 @@ struct Stmt {
     // L1: the Block a range `for` became (parser range_for): its second hidden binding takes
     // the first one's type, so `0..n` counts in n's type.
     bool range_for = false;
+    // L1 slice 2: the Block a `for (x in xs)` became (view form); `for_exclusive` = written
+    // `&mut xs`. The checker swaps in the Iterator protocol form for a non-view iterable.
+    bool for_in = false;
+    bool for_exclusive = false;
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;

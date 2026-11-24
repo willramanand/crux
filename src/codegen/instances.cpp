@@ -909,6 +909,8 @@ class Instantiator {
         c->mutable_binding = s.mutable_binding;
         c->unsafe_block = s.unsafe_block;
         c->range_for = s.range_for;
+        c->for_in = s.for_in;
+        c->for_exclusive = s.for_exclusive;
         c->value_first = s.value_first;
         if (s.annotation) {
             c->annotation = substitute(*s.annotation);

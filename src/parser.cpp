@@ -1748,14 +1748,26 @@ class Parser {
             element->expr = synthetic(Expr::Name, index, name.span);
         } else {
             const auto view = "$s" + tag;
+            // L1 slice 2 (D630): `for (x in &mut xs)` binds `x: &mut T` through an exclusive
+            // view. The checker (`for_in_form`) turns the Block into the Iterator protocol
+            // form when the iterable is not an array / view (D631, D-C265).
+            wrapper->for_in = true;
+            const bool exclusive =
+                first->kind == Expr::Borrow && first->text == "&mut" && !first->parenthesized;
+            if (exclusive) {
+                first = std::move(first->args[0]);
+            }
+            wrapper->for_exclusive = exclusive;
             // A value that is not a place (`for (x in mk())`) is bound first: a view cannot
-            // borrow a temporary.
+            // borrow a temporary. `&mut mk()` binds a `var`: the exclusive borrow needs a
+            // mutable place.
             if (first->kind == Expr::Call || first->kind == Expr::MethodCall ||
                 first->kind == Expr::ArrayLiteral || first->kind == Expr::ArrayRepeat ||
                 first->kind == Expr::Try || first->kind == Expr::Match ||
                 first->kind == Expr::Initializer) {
                 const auto owner = "$a" + tag;
-                wrapper->statements.push_back(hidden_binding(owner, false, std::move(first), head));
+                wrapper->statements.push_back(
+                    hidden_binding(owner, exclusive, std::move(first), head));
                 first = synthetic(Expr::Name, owner, head);
             }
             auto all = synthetic(Expr::Index, "", head);
@@ -1764,7 +1776,7 @@ class Parser {
             all->args.push_back(synthetic(Expr::Integer, "0", head));
             // `&xs[..]`: a shared view, so the body may still read `xs` (a `SliceMut` / `&mut`
             // operand would otherwise keep its exclusive access).
-            auto shared = synthetic(Expr::Borrow, "&", head);
+            auto shared = synthetic(Expr::Borrow, exclusive ? "&mut" : "&", head);
             shared->args.push_back(std::move(all));
             wrapper->statements.push_back(hidden_binding(view, false, std::move(shared), head));
             auto start = hidden_binding(index, true, synthetic(Expr::Integer, "0", head), head);
@@ -1777,7 +1789,7 @@ class Parser {
             auto at_index = synthetic(Expr::Index, "", name.span);
             at_index->args.push_back(synthetic(Expr::Name, view, name.span));
             at_index->args.push_back(synthetic(Expr::Name, index, name.span));
-            element->expr = synthetic(Expr::Borrow, "&", name.span);
+            element->expr = synthetic(Expr::Borrow, exclusive ? "&mut" : "&", name.span);
             element->expr->args.push_back(std::move(at_index));
         }
         auto step = std::make_unique<Stmt>();

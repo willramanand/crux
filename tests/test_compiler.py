@@ -4322,6 +4322,98 @@ fn main():i32{
             with self.subTest(case=label):
                 self.reject("module m; " + body + " fn main() {}", code)
 
+    def test_l1_for_iterator_protocol_and_containers(self):
+        # L1 slice 2 (D631, D-C265): `for (x in it)` over a std::iter::Iterator (owned items and
+        # a ref-struct iterator whose items borrow a view), `&mut it` borrows it instead of
+        # moving it, labels / `continue`; ArrayList `for` by `&T` / `&mut T` through
+        # as_slice / as_mut_slice; `for (x in &mut array)`.
+        program = (
+            "module main; import std::iter; import std::collection::ArrayList;\n"
+            "struct Countdown impl iter::Iterator { n: i32; }\n"
+            "type Countdown.Item = i32;\n"
+            "fn Countdown.next(self: &mut Self): i32? { if (self.n == 0) { return null; }"
+            " self.n -= 1; return self.n + 1; }\n"
+            "ref struct Walk impl iter::Iterator { items: Slice<i32>; at: usize; }\n"
+            "type Walk.Item = &i32;\n"
+            "fn Walk.next(self: &mut Self): &i32? from self.items {"
+            " if (self.at >= self.items.len()) { return null; } self.at += 1;"
+            " return &self.items[self.at - 1]; }\n"
+            "fn walk(s: Slice<i32>): Walk from s { return Walk { items: s, at: 0 }; }\n"
+            "fn count<T>(l: &ArrayList<T>): i32 { var n = 0; for (x in l) { n += 1; } return n; }\n"
+            "fn main(): i32 {\n"
+            "var t = 0; for (x in Countdown { n: 4 }) { t += x; }\n"
+            "if (t != 10) { return 1; }\n"
+            "var c = Countdown { n: 3 };\n"
+            "outer: for (x in &mut c) { if (x == 2) { continue outer; } t += x; }\n"
+            "if (t != 14 || c.n != 0) { return 2; }\n"
+            "let a: i32[3] = [1, 2, 3]; for (x in Walk { items: a[..], at: 0 }) { t += *x; }\n"
+            "if (t != 20) { return 3; }\n"
+            "var list = ArrayList<i32>.new(); list.push(5); list.push(6);\n"
+            "for (x in list) { t += *x; } if (t != 31) { return 4; }\n"
+            "for (x in &mut list) { *x += 1; }\n"
+            "var b: i32[2] = [1, 1]; for (x in &mut b) { *x *= 2; }\n"
+            # A call result is bound before the loop; a generic body iterates ArrayList<T>.
+            "var w = 0; for (x in walk(a[..])) { w += *x; }\n"
+            "if (w != 6 || count(&list) != 2) { return 5; }\n"
+            "return t + *list.index(0) + *list.index(1) - b[0] - b[1] + 2; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        rejects = {
+            # The loop's loan on the container: E0202 with a note naming the `for` borrow.
+            "grow in loop": ("import std::collection::ArrayList; fn f() { var l = ArrayList<i32>.new();"
+                             " for (x in l) { l.push(*x); } }", "E0202"),
+            "not iterable": ("struct P { a: i32; } fn f(p: P) { for (x in p) { } }", "E0102"),
+            "mut of let array": ("fn f() { let a: i32[2] = [1, 2]; for (x in &mut a) { } }", "E0104"),
+        }
+        for label, (body, code) in rejects.items():
+            with self.subTest(case=label):
+                self.reject("module m; " + body + " fn main() {}", code)
+        data = self.reject("module m; import std::collection::ArrayList; fn f() {"
+                           " var l = ArrayList<i32>.new(); for (x in l) { l.clear(); } }"
+                           " fn main() {}", "E0202")
+        self.assertIn("the `for` loop borrows this", json.dumps(data))
+
+    def test_l1_for_iterator_borrow_and_move_forms(self):
+        # L1 slice 2 fix round 1: `for (x in &mut mk())` over an iterator a call returned,
+        # `for (x in &mut w)` over a ref-struct iterator (iterated in place, `w` inspected
+        # after), a copyable iterator is copied by `for (x in c)`, a non-copyable one needs
+        # `move` (E0205 without).
+        decls = (
+            "module main; import std::iter; import std::collection::ArrayList;\n"
+            "struct Countdown impl iter::Iterator { n: i32; }\n"
+            "type Countdown.Item = i32;\n"
+            "fn Countdown.next(self: &mut Self): i32? { if (self.n == 0) { return null; }"
+            " self.n -= 1; return self.n + 1; }\n"
+            "fn mk(n: i32): Countdown { return Countdown { n: n }; }\n"
+            "ref struct Walk impl iter::Iterator { items: Slice<i32>; at: usize; }\n"
+            "type Walk.Item = &i32;\n"
+            "fn Walk.next(self: &mut Self): &i32? from self.items {"
+            " if (self.at >= self.items.len()) { return null; } self.at += 1;"
+            " return &self.items[self.at - 1]; }\n"
+            "struct Drain impl iter::Iterator { l: ArrayList<i32>; at: usize; }\n"
+            "type Drain.Item = i32;\n"
+            "fn Drain.next(self: &mut Self): i32? { if (self.at >= self.l.len()) { return null; }"
+            " self.at += 1; return *self.l.index(self.at - 1); }\n")
+        program = (
+            decls + "fn main(): i32 {\n"
+            "var t = 0; for (x in &mut mk(3)) { t += x; }\n"
+            "let a: i32[3] = [1, 2, 3]; var w = Walk { items: a[..], at: 0 };\n"
+            "for (x in &mut w) { t += *x; if (*x == 2) { break; } }\n"
+            "if (w.at != 2) { return 1; }\n"
+            "for (x in &mut w) { t += *x; }\n"
+            "var c = Countdown { n: 2 }; for (x in c) { t += x; }\n"
+            "if (c.n != 2) { return 2; }\n"
+            "var d = Drain { l: ArrayList<i32>.new(), at: 0 }; d.l.push(4); d.l.push(5);\n"
+            "for (x in move d) { t += x; }\n"
+            "return t + 18; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        self.reject(
+            decls + "fn f() { var d = Drain { l: ArrayList<i32>.new(), at: 0 };"
+            " for (x in d) { } } fn main() {}", "E0205")
+
     def test_l8_half_open_ranges_and_if_let_patterns(self):
         # L8 slice 1: half-open `a..b` range patterns (D-C220) fold to `a..=b-1` for coverage,
         # overlap and lowering; `if let PATTERN = v` (D-C221) is a statement match with a `_`

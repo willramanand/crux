@@ -2918,6 +2918,8 @@ class BorrowChecker {
         return {};
     }
     // Loan ids are `int` (a representation bound: one function cannot hold 2^31 borrow sites).
+    // L1 slice 2: spans of `for` loop view / iterator bindings, for the E0202 note.
+    std::vector<Span> for_heads;
     int next_loan(Span span) const {
         if (loans.size() >= static_cast<size_t>(INT32_MAX)) {
             source.fail("E0002", "a function exceeds 2^31 - 1 loans (32-bit loan ids)", span);
@@ -3560,6 +3562,16 @@ class BorrowChecker {
                                             " loan live on a path through " + at,
                               span, source.locate(span)};
         diagnostic.related.push_back({source.locate(loan.span), kind + " loan taken here"});
+        for (const auto& head : for_heads) {
+            if (loan.span.start >= head.start && loan.span.start < head.end) {
+                // L1 slice 2: name the live borrow the loop holds and the way out.
+                diagnostic.related.push_back(
+                    {source.locate(head),
+                     "the `for` loop borrows this until the loop ends; change the sequence "
+                     "after the loop, or loop over indices (`for (i in 0..xs.len())`)"});
+                break;
+            }
+        }
         source.fail(std::move(diagnostic));
     }
     // `check` = false takes the loan without the conflict query: a guard's freeze loan (D649)
@@ -5250,6 +5262,9 @@ class BorrowChecker {
     void simple(const Stmt& st, State& state) {
         switch (st.kind) {
         case Stmt::Binding: {
+            if (st.name.starts_with("$s")) {
+                for_heads.push_back(st.span); // L1 slice 2: a `for` loop's view / iterator
+            }
             auto value = expression(*st.expr, state);
             if (!state.reachable()) {
                 return;

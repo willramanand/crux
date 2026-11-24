@@ -1,0 +1,14 @@
+/// Iteration protocol (L1, core-ergonomics.md section 1, D631). `for (x in it)` over any value
+/// whose type implements `Iterator` lowers to `while let x = it.next() { }`; a type with
+/// `iter()` / `iter_mut()` returning one is iterated through that. Arrays, views, ranges and
+/// containers with `as_slice()` take the compiler's index-loop fast path instead.
+///
+/// Iterators over a container are `ref struct`s holding a loan on it; their items borrow the
+/// container (`&T from self.<field>`), so mutating the container while one lives is E0202.
+module std::iter;
+
+/// A source of items, one per `next` call until it returns `null`.
+pub interface Iterator {
+    ref type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
