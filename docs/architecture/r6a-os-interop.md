@@ -766,6 +766,72 @@ Estimate: 11 steps / 27 slices
   (`[c-import.vk]` / `[c-import.win]`), completion `detail` package id, hostile header seeds,
   libclang crash -> named error, pre-open VFS.
 
+### R6a.9e slice 3 (branch `r6a-9e3`, implementation notes)
+
+- `crux.lock` `[[c_import]]` rows (`src/project.cpp` `read_c_import_lock` / `record_c_import_lock`,
+  `src/project_main.cpp` `c_import_lock_row`): one row per table and target: `name`, `target`,
+  `generator` (bind-c generator version), `headers` (BLAKE3 over the package-local files bind-c
+  opened, from the bind-c manifest's inputs: `len:path=digest` lines, sorted), `output` (BLAKE3 of
+  the `.cx`). Build / run / test / fuzz rewrite the rows after generation; `--locked` instead
+  compares and fails with PKG0007 "[c-import.X] drifted from crux.lock (generator|headers|output)"
+  or "has no crux.lock row for target T". Lock rewrites (stale lock, `crux add`) carry the rows.
+- `crux bind-c --vendor` (project mode, `--manifest-path`): generates every table, copies the
+  `.cx` + its bind-c manifest under `vendor/c-import/<module path>.cx` (links refused). A module
+  root whose `vendor/c-import/<root>` directory exists is vendored: build / check / LSP read it,
+  never generate, never load libclang; a missing table file there is PKG0002 "run crux bind-c
+  --vendor". Lock rows of vendored tables come from the vendored files.
+- Keys: `system_include = [...]` (`-isystem`, declarations not bound) and `clang_builtins = true`
+  (bind-c `--clang-builtins`: libclang's `lib/clang/<v>/include`, found beside the configured
+  libclang by path arithmetic only). `include` / `system_include` entries may be `${NAME}` or
+  `${NAME}/sub` (SDK roots outside the package, D-C287 revisit).
+- bind-c `--timeout SECONDS` (default 600): a watchdog thread around the libclang section exits 1
+  with "libclang did not finish within N s" before anything is written.
+- r6a-9ef nits: one banner constant (`bind_c::banner` / `banner_from` / `banner_end`, generator +
+  LSP hover); the D788 `public_symbol` gate measured, no loss (dogfood-fixes notes); debt fix: a
+  static call through `import std::ffi::CStr` (a builtin-type alias, not a symbol) resolves via
+  the lang item's module (`module_member`) instead of E0110.
+- Tests: ctest `c-import` (lock row, `--locked` pass / header-edit drift / update / missing row,
+  8 hostile rows, vendor without libclang + output drift + missing file, env root run / unset /
+  junction escape, 5 new manifest rejects, `clang_builtins` size_t); ctest `bind-c` (hostile
+  seeds `tests/fuzz/bind_c/*.h`: each names its error on line 1, exit 1, nothing written
+  anywhere; `--timeout 0` refused); ctest `bind-c-sdk` (the SDK sample project `tests/bind_c/sdk`:
+  Vulkan core + Win32 through env roots, cold LSP -> one PKG0002, `crux run` exit 0, `--locked`,
+  LSP no diagnostics / completion / hover marker / go-to-def into `.crux/c-import/c/vk.cx`; cold
+  build 40-50 s, mostly windows.h).
+- Security review (lock = persistence format, headers = untrusted input):
+  - Lock rows: read with the lock's size bound (`metadata_size_limit`); <= 1024 rows, exactly five
+    keys, string fields, generator 1..2^31, name = C identifier, target `[a-z0-9_-]` <= 64,
+    digests 64 lower hex, no repeated name + target; any violation is PKG0007 naming the row
+    number, never echoing the value (hostile-row tests incl. an ANSI escape target). Checked on
+    every load, not only `--locked`.
+  - Env roots: name a C identifier <= 64; sub-path relative without `..`; value absolute; the
+    weakly-canonical root must stay under the canonical value (a link out, or another drive /
+    UNC root, is PKG0001; tested with a same-drive junction); an unset name is PKG0002 naming only the variable.
+  - Vendor: copies refuse links (`require_no_links`); output paths come from validated module
+    path segments only.
+  - Headers: bind-c's root check (D985) covers includes by `..`, absolute path and directory
+    link (seeds); recursion depth is clang's; a never-ending parse is bounded by the watchdog.
+  - Not covered (debt): a libclang crash still kills `crux` (no out-of-process parse); reads of
+    vendored files through links are not checked.
+- Calls:
+  - D791 lock rows: digests cover package-local headers only (SDK / system roots vary per machine
+    and would make `--locked` fail across hosts; the generator version + output digest still
+    catch an SDK change that alters the output); invalid rows fail every build, not only
+    `--locked`; `crux check` never verifies the lock (it never generates). Alt: hash every opened
+    file; verify in check. Header / output digests read CRLF as LF (`bind_c::text_digest`): a
+    Windows `core.autocrlf` checkout and a Linux one give the same row.
+  - D792 `--vendor` vendors a whole module root (all tables under `c::`), one target per vendored
+    file (the manifest target must match, else PKG0001 "generated for another target"). Alt:
+    per-table opt-in key; per-target vendor dirs.
+  - D793 env roots accept any variable name (the user wrote it in their own `crux.toml`). Alt:
+    an allowlist (`VULKAN_SDK`, `WindowsSdkDir`, ...).
+  - D794 bind-c parse budget = wall clock 600 s, process exit (libclang cannot be cancelled).
+    Alt: parse in a child process (also isolates crashes; heavier, needs IPC).
+  - D795 `clang_builtins` is opt-in (Linux libclang layouts vary; a project that needs
+    `stddef.h` says so). Alt: always on when found.
+- Left: completion `detail` spells the synthetic package id, libclang crash -> named error,
+  pre-open VFS (debt rows `R6a.9e`).
+
 ### R6a.9f slice 1 (branch `r6a-9f-cstr`, implementation notes)
 
 - Lexer (`src/parser.cpp` `lex_range`, `tools/fmt-cx/lex.cx` `piece`): `c"` / `w"` at a token start

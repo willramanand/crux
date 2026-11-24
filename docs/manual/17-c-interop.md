@@ -451,6 +451,39 @@ record whose clang layout needs `__declspec(align)` / `#pragma pack` gets `@layo
 aligned member) is skipped, never bound with a wrong layout. Each binding module owns its copy of a
 shared C type: `vk::HWND__` and `win::HWND__` are different Crux types.
 
+### From `crux.toml`: `[c-import.<name>]`
+
+A project can name its headers in `crux.toml` instead of committing bind-c output:
+
+```toml
+[c-import.vk]
+header = "c/vk.h"                      # inside the package
+include = ["${VULKAN_SDK}/Include"]    # bound roots
+system_include = []                    # trusted, not bound
+define = ["VK_NO_PROTOTYPES"]
+clang_builtins = true                  # libclang's own stddef.h / stdint.h
+```
+
+Source imports it as `import c::vk;` (`module = "vk::raw"` picks another path). `crux build` /
+`run` / `test` run bind-c into `.crux/c-import/` when an input changed and leave libclang unloaded
+otherwise; `crux check` and the editor only read that cache and report `run crux build` when it is
+empty. An `include` or `system_include` entry is a package path, `${NAME}` or `${NAME}/sub`: the
+environment variable must hold an absolute path, `sub` may not contain `..`, and the resolved
+directory (links followed) must stay inside the variable's value.
+
+Each build records the table in `crux.lock` (`[[c_import]]`: generator version, digest of the
+package's own headers, digest of the generated `.cx`, per target). `crux build --locked` fails
+with `PKG0007 [c-import.vk] drifted from crux.lock (headers)` (or `generator` / `output`) instead of
+updating it, so CI catches a header edit nobody rebuilt.
+
+`crux bind-c --vendor` generates every table and copies each `.cx` and its manifest under
+`vendor/c-import/`. From then on that module root is read from `vendor/`: builds, checks and the
+editor never run bind-c and need no libclang. Re-run `crux bind-c --vendor` after a header change;
+`--locked` reports an edited vendored file as drifted output.
+
+bind-c gives libclang 600 s per header (`--timeout SECONDS` on the command line); a header that
+never finishes parsing is an error, not a hang.
+
 ## C scalar types
 
 | Crux | C | Width |

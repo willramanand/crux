@@ -745,6 +745,10 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   9), test_projection_inline_reuses_scratch (16 inlined two-struct-arg calls in one statement:
   <= 2 `%agg` allocas; both pass on the old code too: the enclosing `expression()` already
   released the copies). fmt-cx-cli `non-utf8-entry`.
+- D788 gate measured (r6a-9e3): temporary counters in `projection_callee` (reverted) over an
+  ArrayList / Map / String program, benchmarks/collections/map/crux/main.cx and the fmt-cx build:
+  zero imported projections skipped for being private (std's accessors are all `pub`), so the
+  `public_symbol` gate costs no D787 inlining on std-heavy code; no change.
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
