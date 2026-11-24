@@ -38,6 +38,9 @@ struct Entry {
     changed: bool;
     out_start: usize;
     out_end: usize;
+    // The bytes read (in `Tool.ins`), re-checked before any write (C++ `unchanged`).
+    in_start: usize;
+    in_end: usize;
 }
 
 struct Tool {
@@ -46,6 +49,7 @@ struct Tool {
     keys: ArrayList<u8>;
     entries: ArrayList<Entry>;
     outs: ArrayList<u8>;
+    ins: ArrayList<u8>;
     // `--config PATH`: one set of options for every file.
     fixed: bool;
     fixed_options: writer::Options;
@@ -191,6 +195,13 @@ fn read_all(path: &Path, what: StringView): ArrayList<u8> fails Stop {
     return err(.reported);
 }
 
+// C++ `source_size_limit` (`INT32_MAX - 1`: line and column are 32-bit).
+const source_limit: usize = 2147483646;
+
+fn too_large(): StringView {
+    return "exceeds the per-file source limit of 2147483646 bytes (line and column are 32-bit)";
+}
+
 fn add(tool: &mut Tool, path: &Path, explicit: bool) {
     let start = tool.names.len();
     collection::extend_from_slice(&mut tool.names, path.as_bytes());
@@ -219,6 +230,8 @@ fn add(tool: &mut Tool, path: &Path, explicit: bool) {
             changed: false,
             out_start: 0,
             out_end: 0,
+            in_start: 0,
+            in_end: 0,
         }
     );
 }
@@ -656,6 +669,11 @@ fn run_stdin(
             return err(.reported);
         },
     }
+    if (data.len() > source_limit) {
+        let t = too_large();
+        try io::eprintln($"FMT0001: standard input {t}");
+        return err(.reported);
+    }
     try format_one(data.as_slice(), options, path.as_bytes(), p, f, c);
     let formatted = f.out.as_slice().slice(0, f.len);
     if (tool.check) {
@@ -737,7 +755,17 @@ fn run_files(
             }
             let options = try options_for(tool, path.view());
             let data = try read_all(&path, "cannot read source: ");
+            if (data.len() > source_limit) {
+                let t = too_large();
+                let n = shown(path.as_bytes());
+                try io::eprintln($"FMT0001: source {t}: {n}");
+                return err(.reported);
+            }
             try format_one(data.as_slice(), options, path.as_bytes(), p, f, c);
+            let in_start = tool.ins.len();
+            collection::extend_from_slice(&mut tool.ins, data.as_slice());
+            tool.entries[i].in_start = in_start;
+            tool.entries[i].in_end = tool.ins.len();
             let formatted = f.out.as_slice().slice(0, f.len);
             let start = tool.outs.len();
             collection::extend_from_slice(&mut tool.outs, formatted);
@@ -747,6 +775,26 @@ fn run_files(
             changed = changed || tool.entries[i].changed;
         }
         i += 1;
+    }
+    // C++ `unchanged`: every input still holds the bytes formatted, before any write.
+    if (!tool.check) {
+        i = 0;
+        while (i < tool.entries.len()) {
+            let e = tool.entries[i];
+            if (!e.dropped) {
+                let path = PathView.new(
+                    tool.names.as_slice().slice(e.name_start, e.name_end)
+                ).to_path();
+                let same_bytes = match fs::read_file(path.view(), AllocRef.heap()) {
+                    ok(now) => same(now.as_slice(), tool.ins.as_slice().slice(e.in_start, e.in_end)),
+                    err(x) => false,
+                };
+                if (!same_bytes) {
+                    try fail("FMT0002", "source changed during formatting; retry: ", path.as_bytes());
+                }
+            }
+            i += 1;
+        }
     }
     i = 0;
     while (i < tool.entries.len()) {
@@ -784,6 +832,7 @@ fn run(args: &ArrayList<OsString>): i32 fails Stop {
         keys: ArrayList<u8>.new(),
         entries: ArrayList<Entry>.new(),
         outs: ArrayList<u8>.new(),
+        ins: ArrayList<u8>.new(),
         fixed: false,
         fixed_options: writer::defaults(),
         cached: false,
