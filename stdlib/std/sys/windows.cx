@@ -1344,3 +1344,61 @@ pub fn processor_count(): usize {
     }
     return count as usize;
 }
+
+// Futex words (R8.4, concurrency.md section 6, D-R8.4): WaitOnAddress / WakeByAddress* from
+// Synchronization.lib (the panic runtime names it as a default library; a program that never
+// waits imports nothing from it).
+extern C fn WaitOnAddress(address: const u32*, compare: const u32*, size: c_size, millis: u32):
+    c_int;
+extern C fn WakeByAddressSingle(address: const u32*);
+extern C fn WakeByAddressAll(address: const u32*);
+
+const ERROR_TIMEOUT: u32 = 1460;
+
+/// `futex_wait`'s "no time limit".
+pub const FUTEX_FOREVER: u64 = 18446744073709551615;
+
+/// Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit).
+/// Wakes may be spurious: the caller re-checks its condition. False only when the time ran out.
+/// The OS reads the word atomically; `word` must stay valid for the call.
+pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool {
+    var millis: u32 = INFINITE;
+    if (nanos != FUTEX_FOREVER) {
+        // Rounded up, so a short wait never becomes a busy loop; capped below INFINITE.
+        var wanted = nanos / 1000000;
+        if (nanos % 1000000 != 0) {
+            wanted += 1;
+        }
+        millis = INFINITE - 1;
+        if (wanted < (INFINITE as u64)) {
+            millis = wanted as u32;
+        }
+    }
+    var woke: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `word` is valid for the call (caller contract); `expected` is a live local.
+    unsafe {
+        woke = WaitOnAddress(word, &raw expected, 4, millis);
+        if (woke == 0) {
+            code = GetLastError();
+        }
+    }
+    return woke != 0 || code != ERROR_TIMEOUT;
+}
+
+/// Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). The address
+/// is only a key: it may already be freed (a waiter that saw its condition may have returned).
+pub fn futex_wake(word: const u32*) {
+    // SAFETY: the OS never dereferences the address on a wake.
+    unsafe {
+        WakeByAddressSingle(word);
+    }
+}
+
+/// Wakes every thread blocked in `futex_wait` on `word`.
+pub fn futex_wake_all(word: const u32*) {
+    // SAFETY: the OS never dereferences the address on a wake.
+    unsafe {
+        WakeByAddressAll(word);
+    }
+}

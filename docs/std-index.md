@@ -35,9 +35,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
+- `std::sync` (24 items, `stdlib/std/sync.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (43 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (41 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (53 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (45 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (19 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
 
@@ -765,6 +766,35 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `StringView.bytes` | fn | `pub fn StringView.bytes(self: Self): Slice<u8>` | The text's UTF-8 bytes, borrowing what the view borrows. |
 | `StringView.byte_len` | fn | `pub fn StringView.byte_len(self: Self): usize` | The text's length in bytes (not scalars). |
 
+## `std::sync`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Mutex` | struct | `pub struct Mutex<T>` | A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access. |
+| `Mutex.new` | fn | `pub fn Mutex.new(value: T): Self` | An unlocked mutex holding `value`. |
+| `Mutex.lock` | fn | `pub fn Mutex.lock(self: &Self): MutexGuard<T> from self` | Blocks until this thread holds the lock; the guard gives the `T` and unlocks when it drops. |
+| `Mutex.try_lock` | fn | `pub fn Mutex.try_lock(self: &Self): MutexGuard<T>? from self` | The lock when it is free right now, else `null` (never blocks). |
+| `Mutex.with` | fn | `pub fn Mutex.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with the locked `T` and returns what it returned; unlocks after. |
+| `Mutex.get_mut` | fn | `pub fn Mutex.get_mut(self: &mut Self): &mut T from self` | The `T`, mutably, without locking: the `&mut` proves no other thread can reach the mutex. |
+| `Mutex.into_inner` | fn | `pub fn Mutex.into_inner(self: Self): T` | Unwraps the `T` (the owner has the mutex exclusively). |
+| `MutexGuard` | ref struct | `pub ref struct MutexGuard<T>` | A held `Mutex` lock: `get` / `get_mut` reach the `T`; dropping the guard unlocks. |
+| `MutexGuard.get` | fn | `pub fn MutexGuard.get(self: &Self): &T from self` | The locked `T`. |
+| `MutexGuard.get_mut` | fn | `pub fn MutexGuard.get_mut(self: &mut Self): &mut T from self` | The locked `T`, mutably. |
+| `Condvar` | struct | `pub struct Condvar` | A condition variable: `wait` unlocks a guard's mutex and sleeps until `notify_one` / `notify_all` (or a spurious wake), then locks again. |
+| `Condvar.new` | fn | `pub fn Condvar.new(): Condvar` | A condvar nobody waits on. |
+| `Condvar.wait` | fn | `pub fn Condvar.wait<T>(self: &Self, guard: &mut MutexGuard<T>)` | Unlocks `guard`'s mutex, sleeps until notified (or a spurious wake), then locks it again (the guard stays valid throughout, D874). |
+| `Condvar.wait_while` | fn | `pub fn Condvar.wait_while<T, F: FnMut(&mut T): bool>(self: &Self, guard: &mut MutexGuard<T>, condition: F )` | Waits (as `wait`) while `condition(&mut T)` holds; returns with the lock held and the condition false. |
+| `Condvar.wait_timeout` | fn | `pub fn Condvar.wait_timeout<T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool` | Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a spurious wake. |
+| `Condvar.notify_one` | fn | `pub fn Condvar.notify_one(self: &Self)` | Wakes one waiting thread, if any. |
+| `Condvar.notify_all` | fn | `pub fn Condvar.notify_all(self: &Self)` | Wakes every waiting thread. |
+| `Once` | struct | `pub struct Once<T>` | A value initialized once, by the first `get_or_init` call; racing callers wait for it and all get the same `&T`. |
+| `Once.new` | fn | `pub fn Once.new(): Once<T>` | An empty once cell. |
+| `Once.is_completed` | fn | `pub fn Once.is_completed(self: &Self): bool` | True once a `get_or_init` has finished. |
+| `Once.get_or_init` | fn | `pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self` | The value: runs `f` to make it when no call has yet (other callers block meanwhile), else returns the stored one (`f` is dropped unrun). |
+| `Barrier` | struct | `pub struct Barrier` | Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it can be used again for the next round (frame sync). |
+| `Barrier.new` | fn | `pub fn Barrier.new(n: usize): Barrier` | A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks). |
+| `Barrier.wait` | fn | `pub fn Barrier.wait(self: &Self): bool` | Blocks until `n` threads have called `wait` in this round. |
+
 ## `std::sys::cmdline`
 
 | Item | Kind | Signature | Doc |
@@ -818,6 +848,16 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `thread_name_into` | fn | `pub fn thread_name_into(out: u8*, capacity: usize): usize` | Writes the calling thread's name to `out`, at most `capacity` bytes and never a cut character; the byte count, 0 when it has none. |
 | `thread_name` | fn | `pub fn thread_name(out: &mut ArrayList<u8>): bool` | Appends the calling thread's name to `out`; false when it has none. |
 | `processor_count` | fn | `pub fn processor_count(): usize` | The online processors, at least 1. |
+| `FUTEX_FOREVER:` | const | `pub const FUTEX_FOREVER: u64 = 18446744073709551615` | `futex_wait`'s "no time limit". |
+| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit). |
+| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` |  |
+| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Windows stub of `futex_wait` (never called). |
+| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). |
+| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` |  |
+| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Windows stub of `futex_wake` (never called). |
+| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
+| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` |  |
+| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Windows stub of `futex_wake_all` (never called). |
 
 ## `std::sys::windows`
 
@@ -864,6 +904,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `thread_name` | fn | `pub fn thread_name(out: &mut ArrayList<u8>): bool` | Appends the calling thread's name (its description, WTF-8) to `out`; false when it has none. |
 | `current_thread_id` | fn | `pub fn current_thread_id(): u64` | The calling thread's id (unique among live threads). |
 | `processor_count` | fn | `pub fn processor_count(): usize` | The processors this process may run on (every group), at least 1. |
+| `FUTEX_FOREVER:` | const | `pub const FUTEX_FOREVER: u64 = 18446744073709551615` | `futex_wait`'s "no time limit". |
+| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit). |
+| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). |
+| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
 
 ## `std::thread`
 

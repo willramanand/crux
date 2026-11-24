@@ -1,0 +1,400 @@
+/// Locks and one-time initialization (R8.4, docs/architecture/concurrency.md section 3).
+///
+/// - `Mutex<T>` owns a `T` and hands it out to one thread at a time through a `MutexGuard<T>`
+///   (`lock`, unlocked when the guard drops) or a closure (`with`). No poisoning (D-R8.5): a
+///   panic stops the whole program.
+/// - `Condvar` blocks a thread until another notifies it; it waits with a locked guard.
+/// - `Once<T>` runs an initializer once, however many threads race to it.
+/// - `Barrier` holds a fixed number of threads until all of them arrive.
+///
+/// All four are futex words (D-R8.4): one 32-bit atomic each on top of the data, waits through
+/// the OS address-wait call (Windows `WaitOnAddress`, Linux `futex`, macOS `__ulock_wait`),
+/// nothing allocated, movable while no thread uses them. Locks use acquire / release atomics,
+/// so `--sanitize=thread` sees their edges without annotations.
+module std::sync;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::memory;
+import std::memory::InteriorMut;
+import std::memory::Uninit;
+import std::time::Duration;
+
+// Mutex states.
+const UNLOCKED: u32 = 0;
+const LOCKED: u32 = 1;
+const CONTENDED: u32 = 2;
+// Relaxed re-reads of a held lock before sleeping (Rust's std uses the same bound).
+const SPINS: u32 = 100;
+
+/// `word`'s address as the OS wait / wake key.
+fn key(word: &Atomic<u32>): const u32* {
+    return word.as_ptr().cast_const();
+}
+
+/// Nanoseconds in `span`, saturating (`sys::FUTEX_FOREVER` stays "no limit" only for the max).
+fn nanos_of(span: Duration): u64 {
+    let limit: u64 = 18446744072;
+    if (span.as_secs() >= limit) {
+        return sys::FUTEX_FOREVER - 1;
+    }
+    return span.as_secs() * 1000000000 + (span.subsec_nanos() as u64);
+}
+
+/// A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access.
+/// 4 bytes on top of `T`; uncontended lock + unlock = two atomic operations, no OS call.
+pub struct Mutex<T> {
+    state: Atomic<u32>;
+    value: InteriorMut<T>;
+}
+
+/// Invariant: `value` is reached only through a `MutexGuard`, made only while this thread
+/// holds `state` (acquired with acquire ordering, released with release), so at most one
+/// thread touches the `T` at a time and its writes happen before the next holder's reads;
+/// the `T` itself moves between threads, hence `T: Transfer` (not `Share`).
+Mutex<T: Transfer> impl unsafe Share;
+/// Invariant: the mutex owns its `T` outright (no thread-bound state, the futex word is a
+/// plain atomic), so moving it moves a `Transfer` `T`.
+Mutex<T: Transfer> impl unsafe Transfer;
+
+/// An unlocked mutex holding `value`.
+pub fn Mutex.new(value: T): Self {
+    return Mutex<T> {
+        state: Atomic<u32>.new(UNLOCKED),
+        value: InteriorMut<T>.new(move value)
+    };
+}
+
+/// Blocks until this thread holds the lock; the guard gives the `T` and unlocks when it drops.
+/// Locking again on the same thread while the guard lives deadlocks.
+pub fn Mutex.lock(self: &Self): MutexGuard<T> from self {
+    self.acquire();
+    return MutexGuard<T> { mutex: self };
+}
+
+/// The lock when it is free right now, else `null` (never blocks).
+pub fn Mutex.try_lock(self: &Self): MutexGuard<T>? from self {
+    match self.state.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
+        ok(old) => {
+            return MutexGuard<T> { mutex: self };
+        },
+        err(current) => {
+            return null;
+        },
+    }
+}
+
+/// Runs `f` with the locked `T` and returns what it returned; unlocks after.
+pub fn Mutex.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R {
+    var guard = self.lock();
+    let result = f(guard.get_mut());
+    return move result;
+}
+
+/// The `T`, mutably, without locking: the `&mut` proves no other thread can reach the mutex.
+pub fn Mutex.get_mut(self: &mut Self): &mut T from self {
+    unsafe {
+        return &mut *self.value.get_ptr();
+    }
+}
+
+/// Unwraps the `T` (the owner has the mutex exclusively).
+pub fn Mutex.into_inner(self: Self): T {
+    unsafe {
+        let value = (&raw self.value).read().into_inner();
+        memory::forget(move self);
+        return move value;
+    }
+}
+
+/// Takes the lock (no guard): CAS 0 -> 1, else the contended path.
+fn Mutex.acquire(self: &Self) {
+    match self.state.compare_exchange_weak_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
+        ok(old) => {},
+        err(current) => {
+            self.acquire_contended();
+        },
+    }
+}
+
+/// Spins a little while another thread holds the lock, then marks it contended and sleeps
+/// until an unlock wakes this thread. Returns holding the lock.
+fn Mutex.acquire_contended(self: &Self) {
+    var state = self.spin();
+    if (state == UNLOCKED) {
+        match self.state.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
+            ok(old) => {
+                return;
+            },
+            err(current) => {
+                state = current;
+            },
+        }
+    }
+    while (true) {
+        // Taking it as CONTENDED (not LOCKED) is conservative: this thread cannot know whether
+        // others still sleep, so its unlock wakes one.
+        if (state != CONTENDED && self.state.swap_explicit(CONTENDED, .acquire) == UNLOCKED) {
+            return;
+        }
+        sys::futex_wait(key(&self.state), CONTENDED, sys::FUTEX_FOREVER);
+        state = self.spin();
+    }
+}
+
+/// Re-reads the state while it is plainly LOCKED (a short critical section may end soon);
+/// returns the first other state, or LOCKED after SPINS reads.
+fn Mutex.spin(self: &Self): u32 {
+    var left = SPINS;
+    while (true) {
+        let state = self.state.load_explicit(.relaxed);
+        if (state != LOCKED || left == 0) {
+            return state;
+        }
+        left -= 1;
+    }
+    return LOCKED;
+}
+
+/// Releases the lock; wakes one sleeper when there may be one. The mutex may be freed by
+/// another thread as soon as the swap lands; the wake only uses its address as a key.
+fn Mutex.release(self: &Self) {
+    let word = key(&self.state);
+    if (self.state.swap_explicit(UNLOCKED, .release) == CONTENDED) {
+        sys::futex_wake(word);
+    }
+}
+
+/// A held `Mutex` lock: `get` / `get_mut` reach the `T`; dropping the guard unlocks.
+pub ref struct MutexGuard<T> {
+    mutex: &Mutex<T>;
+}
+
+/// Invariant: a shared guard hands out only `&T` (`get`), so several threads read the `T` at
+/// once; that is sound only when the `T` itself is `Share`. Without this opt-in the guard would
+/// be `Share` structurally (through `&Mutex<T>`, whose `Share` needs only `T: Transfer`).
+MutexGuard<T: Share> impl unsafe Share;
+
+/// The locked `T`.
+pub fn MutexGuard.get(self: &Self): &T from self {
+    unsafe {
+        return &*self.mutex.value.get_ptr();
+    }
+}
+
+/// The locked `T`, mutably.
+pub fn MutexGuard.get_mut(self: &mut Self): &mut T from self {
+    unsafe {
+        return &mut *self.mutex.value.get_ptr();
+    }
+}
+
+/// Unlocks.
+drop fn MutexGuard(self: &mut Self) {
+    self.mutex.release();
+}
+
+/// A condition variable: `wait` unlocks a guard's mutex and sleeps until `notify_one` /
+/// `notify_all` (or a spurious wake), then locks again. Always re-check the condition in a
+/// loop, or use `wait_while`. 4 bytes; one condvar may serve several mutexes over time.
+pub struct Condvar {
+    seq: Atomic<u32>;
+}
+
+/// A condvar nobody waits on.
+pub fn Condvar.new(): Condvar {
+    return Condvar { seq: Atomic<u32>.new(0) };
+}
+
+/// Unlocks `guard`'s mutex, sleeps until notified (or a spurious wake), then locks it again
+/// (the guard stays valid throughout, D874). A notify between the unlock and the sleep is not
+/// lost.
+pub fn Condvar.wait<T>(self: &Self, guard: &mut MutexGuard<T>) {
+    self.sleep(guard, sys::FUTEX_FOREVER);
+}
+
+/// Waits (as `wait`) while `condition(&mut T)` holds; returns with the lock held and the
+/// condition false.
+pub fn Condvar.wait_while<T, F: FnMut(&mut T): bool>(
+    self: &Self,
+    guard: &mut MutexGuard<T>,
+    condition: F
+) {
+    var check = move condition;
+    while (check(guard.get_mut())) {
+        self.sleep(guard, sys::FUTEX_FOREVER);
+    }
+}
+
+/// Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a
+/// spurious wake. The lock is held again either way.
+pub fn Condvar.wait_timeout<T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool {
+    return self.sleep(guard, nanos_of(span));
+}
+
+/// The wait: read the sequence, unlock, sleep while the sequence is unchanged, lock.
+fn Condvar.sleep<T>(self: &Self, guard: &mut MutexGuard<T>, nanos: u64): bool {
+    let mutex = guard.mutex;
+    let seen = self.seq.load_explicit(.relaxed);
+    mutex.release();
+    let woke = sys::futex_wait(key(&self.seq), seen, nanos);
+    mutex.acquire();
+    return woke;
+}
+
+/// Wakes one waiting thread, if any.
+pub fn Condvar.notify_one(self: &Self) {
+    self.seq.fetch_add_wrapping_explicit(1, .relaxed);
+    sys::futex_wake(key(&self.seq));
+}
+
+/// Wakes every waiting thread.
+pub fn Condvar.notify_all(self: &Self) {
+    self.seq.fetch_add_wrapping_explicit(1, .relaxed);
+    sys::futex_wake_all(key(&self.seq));
+}
+
+// Once states.
+const INCOMPLETE: u32 = 0;
+const RUNNING: u32 = 1;
+const QUEUED: u32 = 2;
+const COMPLETE: u32 = 3;
+
+/// A value initialized once, by the first `get_or_init` call; racing callers wait for it and
+/// all get the same `&T`. The initializer runs exactly once.
+pub struct Once<T> {
+    state: Atomic<u32>;
+    value: InteriorMut<Uninit<T>>;
+}
+
+/// Invariant: `value` is written once, by the one thread that moved `state` INCOMPLETE ->
+/// RUNNING, before its release store of COMPLETE; it is read only after an acquire load of
+/// COMPLETE and never written again, so readers on any thread see the whole value. Shared
+/// `&T` reach every thread (`T: Share`) and the value may be made on one thread and dropped
+/// on another (`T: Transfer`).
+Once<T: Share + Transfer> impl unsafe Share;
+/// Invariant: the cell owns its (maybe made) `T` outright, so moving it moves a `Transfer` `T`.
+Once<T: Transfer> impl unsafe Transfer;
+
+/// An empty once cell.
+pub fn Once.new(): Once<T> {
+    return Once<T> {
+        state: Atomic<u32>.new(INCOMPLETE),
+        value: InteriorMut<Uninit<T>>.new(Uninit<T>.new())
+    };
+}
+
+/// True once a `get_or_init` has finished.
+pub fn Once.is_completed(self: &Self): bool {
+    return self.state.load_explicit(.acquire) == COMPLETE;
+}
+
+/// The value: runs `f` to make it when no call has yet (other callers block meanwhile), else
+/// returns the stored one (`f` is dropped unrun). `f` calling `get_or_init` on the same cell
+/// deadlocks.
+pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self {
+    if (self.state.load_explicit(.acquire) != COMPLETE) {
+        self.initialize(move f);
+    }
+    unsafe {
+        return &*(*self.value.get_ptr()).as_ptr();
+    }
+}
+
+/// The slow path: claim the cell and run `f`, or wait for the claimer.
+fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
+    var held: F? = move f;
+    while (true) {
+        let state = self.state.load_explicit(.acquire);
+        if (state == COMPLETE) {
+            return;
+        }
+        if (state == INCOMPLETE) {
+            match self.state.compare_exchange_explicit(
+                INCOMPLETE,
+                RUNNING,
+                .acquire,
+                .acquire
+            ) {
+                ok(old) => {
+                    if let run = move held {
+                        let made = run();
+                        unsafe {
+                            (*self.value.get_ptr()).write(move made);
+                        }
+                    }
+                    let word = key(&self.state);
+                    if (self.state.swap_explicit(COMPLETE, .release) == QUEUED) {
+                        sys::futex_wake_all(word);
+                    }
+                    return;
+                },
+                err(current) => {},
+            }
+        } else {
+            if (state == RUNNING) {
+                match self.state.compare_exchange_explicit(
+                    RUNNING,
+                    QUEUED,
+                    .relaxed,
+                    .relaxed
+                ) {
+                    ok(old) => {},
+                    err(current) => {
+                        continue;
+                    },
+                }
+            }
+            sys::futex_wait(key(&self.state), QUEUED, sys::FUTEX_FOREVER);
+        }
+    }
+}
+
+/// Drops the value when one was made.
+drop fn Once(self: &mut Self) {
+    if (self.state.load_explicit(.relaxed) == COMPLETE) {
+        unsafe {
+            let value = (*self.value.get_ptr()).assume_init();
+        }
+    }
+}
+
+/// Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it
+/// can be used again for the next round (frame sync).
+pub struct Barrier {
+    round: Mutex<BarrierRound>;
+    arrived: Condvar;
+    total: usize;
+}
+
+struct BarrierRound {
+    count: usize;
+    generation: u64;
+}
+
+/// A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks).
+pub fn Barrier.new(n: usize): Barrier {
+    let round = Mutex<BarrierRound>.new(BarrierRound { count: 0, generation: 0 });
+    return Barrier { round: move round, arrived: Condvar.new(), total: n };
+}
+
+/// Blocks until `n` threads have called `wait` in this round. True for exactly one of them
+/// (the last to arrive, the leader), false for the others.
+pub fn Barrier.wait(self: &Self): bool {
+    var guard = self.round.lock();
+    let generation = guard.get().generation;
+    guard.get_mut().count += 1;
+    if (guard.get().count < self.total) {
+        while (guard.get().generation == generation) {
+            self.arrived.wait(&mut guard);
+        }
+        return false;
+    }
+    guard.get_mut().count = 0;
+    guard.get_mut().generation = generation + 1;
+    self.arrived.notify_all();
+    return true;
+}

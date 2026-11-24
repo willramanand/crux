@@ -40,6 +40,9 @@ static void crux_hex(const unsigned char* bytes, size_t size) {
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+// std::sync / std::thread futex waits (R8.4): WaitOnAddress / WakeByAddress* live in
+// Synchronization.lib. An import library adds nothing to a program that never calls them.
+#pragma comment(lib, "synchronization.lib")
 extern IMAGE_DOS_HEADER __ImageBase;
 __attribute__((noinline)) static void crux_trace(void) {
     const unsigned char* base = (const unsigned char*)&__ImageBase;

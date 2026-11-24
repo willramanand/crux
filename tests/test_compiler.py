@@ -14149,6 +14149,128 @@ fn main():i32{
             with self.subTest(escape=text):
                 self.reject(prelude + text + "\n", "E0901", status="unsupported")
 
+    def test_std_sync(self):
+        # R8.4 (concurrency.md section 3, D-R8.4, D874-D876): futex-word Mutex / Condvar / Once /
+        # Barrier. 8 x 10^6 locked increments exact; condvar ping-pong; Once with 64 racers runs
+        # its initializer once; Barrier leader once per round; try_lock / timed wait / get_mut.
+        program = """module main;
+import std::sync::Mutex; import std::sync::Condvar; import std::sync::Once;
+import std::sync::Barrier; import std::thread; import std::time::Duration;
+fn bump(m: &Mutex<u64>, n: u32) {
+    var i: u32 = 0;
+    while (i < n) { var g = m.lock(); *g.get_mut() += 1; i += 1; } }
+fn main(): i32 {
+    let m = Mutex<u64>.new(0);
+    thread::scope(fn(s: &thread::Scope) {
+        var k: u32 = 0;
+        while (k < 8) { let h = s.start(fn(): u32 { bump(&m, 1000000); return 0; }); k += 1; }
+    });
+    if (m.with(fn(v: &mut u64): u64 { return *v; }) != 8000000) { return 1; }
+    let turn = Mutex<u32>.new(0);
+    let cv = Condvar.new();
+    thread::scope(fn(s: &thread::Scope) {
+        let pong = s.start(fn(): u32 {
+            var i: u32 = 0;
+            while (i < 1000) {
+                var t = turn.lock();
+                cv.wait_while(&mut t, fn(v: &mut u32): bool { return *v % 2 == 0; });
+                *t.get_mut() += 1; cv.notify_one(); i += 1; }
+            return 0; });
+        var j: u32 = 0;
+        while (j < 1000) {
+            var t = turn.lock();
+            cv.wait_while(&mut t, fn(v: &mut u32): bool { return *v % 2 == 1; });
+            *t.get_mut() += 1; cv.notify_all(); j += 1; }
+    });
+    if ((move turn).into_inner() != 2000) { return 2; }
+    let once = Once<u64>.new();
+    let runs = Mutex<u32>.new(0);
+    let gate = Barrier.new(64);
+    let leaders = Mutex<u32>.new(0);
+    var round: u32 = 0;
+    while (round < 3) {
+        thread::scope(fn(s: &thread::Scope) {
+            var k: u32 = 0;
+            while (k < 64) {
+                let h = s.start(fn(): u64 {
+                    if (gate.wait()) { leaders.with(fn(c: &mut u32) { *c += 1; }); }
+                    return *once.get_or_init(fn(): u64 {
+                        runs.with(fn(c: &mut u32) { *c += 1; }); return 7; }); });
+                k += 1; }
+        });
+        round += 1;
+    }
+    if ((move runs).into_inner() != 1 || (move leaders).into_inner() != 3) { return 3; }
+    if (!once.is_completed() || *once.get_or_init(fn(): u64 { return 9; }) != 7) { return 4; }
+    var solo = Mutex<i32>.new(5);
+    {
+        let held = solo.lock();
+        if (solo.try_lock() != null) { return 5; }
+    }
+    if let g = solo.try_lock() { if (*g.get() != 5) { return 6; } } else { return 7; }
+    *solo.get_mut() = 9;
+    let quiet = Condvar.new();
+    var w = solo.lock();
+    // Nothing notifies: the wait times out (a spurious wake may end one early).
+    if (quiet.wait_timeout(&mut w, Duration.from_millis(2))
+        && quiet.wait_timeout(&mut w, Duration.from_millis(2))) { return 8; }
+    if (*w.get() != 9) { return 9; }
+    let lone = Barrier.new(1);
+    if (!lone.wait()) { return 10; }
+    return 42; }
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                started = time.monotonic()
+                self.native(program, 42, mode=mode)
+                self.assertLess(time.monotonic() - started, 60 * CPU_FACTOR)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                other = self.invoke("check", self.fixture(program), "--target", target,
+                                    "--format", "json")
+                self.assertEqual(other.returncode, 0, self.envelope(other))
+        # Stress (<= 10 s, or until a `stop-sync-stress` file appears in the work dir): the
+        # release program again, at least 3 rounds; a lost wake hangs (timeout), a race miscounts.
+        source = self.fixture(program)
+        executable = source.parent / ("sync.exe" if os.name == "nt" else "sync")
+        result = self.invoke("build", source, "-o", executable, "--release", "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        started, rounds = time.monotonic(), 0
+        while (rounds < 3 or time.monotonic() - started < 3) and rounds < 100 \
+                and time.monotonic() - started < 10 and not (WORK / "stop-sync-stress").exists():
+            rounds += 1
+            run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                 timeout=20 * SCALE)
+            self.assertEqual(run.returncode, 42, run.stderr)
+        self.assertGreaterEqual(rounds, 3)
+        # Share / Transfer follow T (S3): a Mutex of a non-Transfer T, a Once of a non-Share T
+        # cannot be borrowed by another thread.
+        head = "module main; import std::thread; import std::sync;\n"
+        for text, needle in [
+            ("import std::shared::Shared;\nfn main() { let m = sync::Mutex.new(Shared.new(1));"
+             " thread::scope(fn(s: &thread::Scope) { let a = s.start(fn(): i32 {"
+             " let g = m.lock(); return 0; }); (move a).join(); }); }",
+             "opts in only when its parameter 'T' is Transfer"),
+            ("import std::cell::Cell;\nfn main() { let o = sync::Once<Cell<i32>>.new();"
+             " thread::scope(fn(s: &thread::Scope) { let a = s.start(fn(): i32 {"
+             " return o.get_or_init(fn(): Cell<i32> { return Cell.new(1); }).get(); });"
+             " (move a).join(); }); }", "opts in only when its parameter 'T' is Share"),
+            # A shared guard hands out `&T` to every thread: a Transfer-only `T` must not pass.
+            ("import std::cell::Cell;\n/// Invariant: owns its cell outright.\n"
+             "struct X impl unsafe Transfer { c: Cell<i32>; }\n"
+             "fn race(g: &sync::MutexGuard<X>) { thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): i32 { return g.get().c.get(); }); (move a).join(); }); }\n"
+             "fn main() {}", "opts in only when its parameter 'T' is Share"),
+        ]:
+            with self.subTest(reject=text):
+                data = self.reject(head + text + "\n", "E0863")
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+        # The guard borrows the mutex: it cannot outlive it.
+        self.reject("module main; import std::sync::Mutex; import std::sync::MutexGuard;\n"
+                    "fn leak(): MutexGuard<i32> { let m = Mutex<i32>.new(1);"
+                    " return m.lock(); }\nfn main() {}\n", "E0204")
+
     def test_std_thread_builder(self):
         # R8.1 slice 2: Builder (name, stack size, io::Error), current_name, ThreadId, sub-ms
         # sleep; a stress loop (8 threads x 50 named start-joins each, time-limited).
