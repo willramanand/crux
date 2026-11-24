@@ -11621,9 +11621,11 @@ fn main():i32{
                    "@layout::align(32) c union Ua{a:u8; @layout::align(16) b:u16;}"
                    "c union Ub{a:u8[5];b:u16;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
-                   "fn sz<T>():usize{return memory::size_of<T>();}"
-                   "fn al<T>():usize{return memory::align_of<T>();}"
-                   "fn st<T>():usize{unsafe{let z=memory::without_provenance<T>(4096);"
+                   # `<ref T>`: the twins include borrowed types (Slice<u8>, views), which a
+                   # plain `<T>` rejects since DF.3a (D760, E0204).
+                   "fn sz<ref T>():usize{return memory::size_of<T>();}"
+                   "fn al<ref T>():usize{return memory::align_of<T>();}"
+                   "fn st<ref T>():usize{unsafe{let z=memory::without_provenance<T>(4096);"
                    "let w=z.wrapping_add(1)??z;return w.addr()-4096;}}")
 
     def test_layout_queries_vs_clang(self):
