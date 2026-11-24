@@ -19,6 +19,7 @@ import std::path::PathView;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::utf8;
 
 /// A failure already reported on stderr (exit 2).
 enum Stop {
@@ -230,13 +231,13 @@ fn add(tool: &mut Tool, path: &Path, explicit: bool) {
     );
 }
 
-fn hidden_or_unowned(name: Slice<u8>): bool {
-    if (name.len() > 0 && name[0] == 46) {
+fn hidden_or_unowned(name: StringView): bool {
+    if (name.starts_with(".")) {
         return true;
     }
-    let unowned = is(name, "third_party") || is(name, "vendor");
-    let build = is(name, "build") || is(name, "build-release");
-    let build_linux = is(name, "build-linux") || is(name, "build-linux-release");
+    let unowned = same(name, "third_party") || same(name, "vendor");
+    let build = same(name, "build") || same(name, "build-release");
+    let build_linux = same(name, "build-linux") || same(name, "build-linux-release");
     return unowned || build || build_linux;
 }
 
@@ -245,14 +246,37 @@ fn is(bytes: Slice<u8>, text: StringView): bool {
     return slice::eq<u8>(bytes, text.bytes());
 }
 
+/// `a` and `b` spell the same text (no `==` on StringView yet: ROADMAP L1 carry).
+fn same(a: StringView, b: StringView): bool {
+    return slice::eq<u8>(a.bytes(), b.bytes());
+}
+
 /// The flags that take the next argument as their value.
 fn takes_value(arg: Slice<u8>): bool {
     return is(arg, "--stdin-filepath") || is(arg, "--config") || is(arg, "--format");
 }
 
-fn is_source(name: Slice<u8>): bool {
-    let n = name.len();
-    return n > 3 && name[n - 3] == 46 && name[n - 2] == 99 && name[n - 1] == 120;
+fn is_source(name: StringView): bool {
+    return name.byte_len() > 3 && name.ends_with(".cx");
+}
+
+/// One directory entry of `walk`: `name` is the entry's validated (or, for a name that is not
+/// UTF-8, lossy) text; the ASCII tests above match either the same.
+fn visit(tool: &mut Tool, child: &Path, kind: fs::FileKind, name: StringView): void fails Stop {
+    match kind {
+        .directory => {
+            if (!hidden_or_unowned(name)) {
+                try walk(tool, child);
+            }
+        },
+        .file => {
+            if (is_source(name)) {
+                add(tool, child, false);
+            }
+        },
+        _ => {},
+    }
+    return ok();
 }
 
 /// Regular `.cx` files below `dir` in sorted order; hidden / tool directories and links skipped
@@ -288,18 +312,14 @@ fn walk(tool: &mut Tool, dir: &Path): void fails Stop {
         let entry = &entries[order[j]];
         let name = entry.name.as_bytes();
         let child = dir.view().join(PathView.new(name));
-        match entry.kind {
-            .directory => {
-                if (!hidden_or_unowned(name)) {
-                    try walk(tool, &child);
-                }
+        match utf8::view(name) {
+            ok(text) => {
+                try visit(tool, &child, entry.kind, text);
             },
-            .file => {
-                if (is_source(name)) {
-                    add(tool, &child, false);
-                }
+            err(e) => {
+                let lossy = shown(name);
+                try visit(tool, &child, entry.kind, lossy.view());
             },
-            _ => {},
         }
         j += 1;
     }
@@ -313,26 +333,65 @@ fn response_file(tool: &mut Tool, list: Slice<u8>): void fails Stop {
         return err(.reported);
     }
     let path = PathView.new(list).to_path();
-    var text = try read_all(&path, "cannot read path list: @");
-    var at: usize = 0;
-    if (text.len() >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
-        at = 3;
+    let bytes = try read_all(&path, "cannot read path list: @");
+    let body = bytes.as_slice()[bom(bytes.as_slice())..bytes.len()];
+    // C++ checks each line for a NUL byte, then for UTF-8, before using any path.
+    var nul_line: usize = 0;
+    if let at = slice::find<u8>(body, 0) {
+        nul_line = line_at(body, at);
     }
-    while (at < text.len()) {
-        var end = at;
-        while (end < text.len() && text[end] != 10) {
-            end += 1;
-        }
-        var stop = end;
-        if (stop > at && text[stop - 1] == 13) {
-            stop -= 1;
-        }
-        if (stop > at) {
-            try operand(tool, text.as_slice()[at..stop]);
-        }
-        at = end + 1;
+    match utf8::view(body) {
+        ok(text) => {
+            if (nul_line != 0) {
+                try list_error(list, nul_line, "path contains a NUL byte");
+            }
+            for (row in text.split("\n")) {
+                var given = row.bytes();
+                if (row.ends_with("\r")) {
+                    given = given[0..given.len() - 1];
+                }
+                if (given.len() > 0) {
+                    try operand(tool, given);
+                }
+            }
+        },
+        err(e) => {
+            let bad = line_at(body, e.offset);
+            if (nul_line != 0 && nul_line <= bad) {
+                try list_error(list, nul_line, "path contains a NUL byte");
+            }
+            try list_error(list, bad, "path is not valid UTF-8");
+        },
     }
     return ok();
+}
+
+/// The length of a leading UTF-8 byte order mark (0 or 3).
+fn bom(bytes: Slice<u8>): usize {
+    if (bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191) {
+        return 3;
+    }
+    return 0;
+}
+
+/// The 1-based line holding byte `offset` of `bytes`.
+fn line_at(bytes: Slice<u8>, offset: usize): usize {
+    var line: usize = 1;
+    var i: usize = 0;
+    while (i < offset) {
+        if (bytes[i] == 10) {
+            line += 1;
+        }
+        i += 1;
+    }
+    return line;
+}
+
+/// C++ `@LIST:LINE: why` (FMT0001).
+fn list_error(list: Slice<u8>, line: usize, why: StringView): void fails Stop {
+    let l = shown(list);
+    try io::eprintln($"FMT0001: @{l}:{line}: {why}");
+    return err(.reported);
 }
 
 fn operand(tool: &mut Tool, given: Slice<u8>): void fails Stop {
@@ -357,10 +416,9 @@ fn bare_key(b: u8): bool {
     return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45;
 }
 
-fn invalid_setting(key: Slice<u8>, config: Slice<u8>): void fails Stop {
-    let k = shown(key);
+fn invalid_setting(key: StringView, config: Slice<u8>): void fails Stop {
     let c = shown(config);
-    try io::eprintln($"FMT0001: invalid formatter setting '{k}' in {c}");
+    try io::eprintln($"FMT0001: invalid formatter setting '{key}' in {c}");
     return err(.reported);
 }
 
@@ -372,50 +430,48 @@ fn toml_error(config: Slice<u8>, line: usize): void fails Stop {
 
 /// The `crux-fmt.toml` subset the C++ keys need: `key = value` lines, `#` comments, integers,
 /// booleans, basic / literal strings without escapes.
-fn parse_config(text: Slice<u8>, config: Slice<u8>, o: &mut writer::Options): void fails Stop {
+fn parse_config(text: StringView, config: Slice<u8>, o: &mut writer::Options): void fails Stop {
     *o = writer::defaults();
     var seen: u32 = 0;
-    var at: usize = 0;
-    var line: usize = 1;
-    if (text.len() >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
-        at = 3;
-    }
-    while (at < text.len()) {
-        var end = at;
-        while (end < text.len() && text[end] != 10) {
-            end += 1;
+    var line: usize = 0;
+    for (row in text.split("\n")) {
+        line += 1;
+        let b = row.bytes();
+        let end = b.len();
+        var i: usize = 0;
+        if (line == 1) {
+            i = bom(b);
         }
-        var i = at;
-        while (i < end && blank(text[i])) {
+        while (i < end && blank(b[i])) {
             i += 1;
         }
-        if (i < end && text[i] != 35) {
+        if (i < end && b[i] != 35) {
             let key_start = i;
-            while (i < end && bare_key(text[i])) {
+            while (i < end && bare_key(b[i])) {
                 i += 1;
             }
-            let key = text[key_start..i];
-            while (i < end && blank(text[i])) {
+            let key = piece(row, key_start, i);
+            while (i < end && blank(b[i])) {
                 i += 1;
             }
-            if (key.len() == 0 || i == end || text[i] != 61) {
+            if (key.byte_len() == 0 || i == end || b[i] != 61) {
                 try toml_error(config, line);
             }
             i += 1;
-            while (i < end && blank(text[i])) {
+            while (i < end && blank(b[i])) {
                 i += 1;
             }
             // Value: a quoted string, or a bare word up to a comment / blank.
             var quoted = false;
             var value_start = i;
             var value_end = i;
-            if (i < end && (text[i] == 34 || text[i] == 39)) {
-                let quote = text[i];
+            if (i < end && (b[i] == 34 || b[i] == 39)) {
+                let quote = b[i];
                 quoted = true;
                 value_start = i + 1;
                 value_end = value_start;
-                while (value_end < end && text[value_end] != quote) {
-                    if (text[value_end] == 92 && quote == 34) {
+                while (value_end < end && b[value_end] != quote) {
+                    if (b[value_end] == 92 && quote == 34) {
                         try invalid_setting(key, config);
                     }
                     value_end += 1;
@@ -425,27 +481,35 @@ fn parse_config(text: Slice<u8>, config: Slice<u8>, o: &mut writer::Options): vo
                 }
                 i = value_end + 1;
             } else {
-                while (value_end < end && !blank(text[value_end]) && text[value_end] != 35) {
+                while (value_end < end && !blank(b[value_end]) && b[value_end] != 35) {
                     value_end += 1;
                 }
                 i = value_end;
             }
-            while (i < end && blank(text[i])) {
+            while (i < end && blank(b[i])) {
                 i += 1;
             }
-            if (i < end && text[i] != 35 || value_end == value_start && !quoted) {
+            if (i < end && b[i] != 35 || value_end == value_start && !quoted) {
                 try toml_error(config, line);
             }
-            let value = text[value_start..value_end];
+            let value = piece(row, value_start, value_end);
             try setting(key, value, quoted, config, o, &mut seen, line);
         }
-        at = end + 1;
-        line += 1;
     }
     return ok();
 }
 
-fn number(value: Slice<u8>): u64? {
+/// `row[from..to]` as text. Both ends sit on an ASCII delimiter (or the row's ends).
+fn piece(row: StringView, from: usize, to: usize): StringView from row {
+    // SAFETY: `row` is well-formed UTF-8 and `from` / `to` sit on ASCII bytes or its ends:
+    // scalar boundaries, so the piece is well-formed too. It keeps `row`'s loan.
+    unsafe {
+        return StringView.from_utf8_unchecked(row.bytes()[from..to]);
+    }
+}
+
+fn number(text: StringView): u64? {
+    let value = text.bytes();
     var start: usize = 0;
     if (value.len() > 0 && value[0] == 43) {
         start = 1;
@@ -466,8 +530,8 @@ fn number(value: Slice<u8>): u64? {
 }
 
 fn setting(
-    key: Slice<u8>,
-    value: Slice<u8>,
+    key: StringView,
+    value: StringView,
     quoted: bool,
     config: Slice<u8>,
     o: &mut writer::Options,
@@ -475,8 +539,8 @@ fn setting(
     line: usize
 ): void fails Stop {
     var bit: u32 = 0;
-    if (is(key, "indent_width") || is(key, "line_width")) {
-        let indent = is(key, "indent_width");
+    if (same(key, "indent_width") || same(key, "line_width")) {
+        let indent = same(key, "indent_width");
         var low: u64 = 40;
         var high: u64 = 240;
         bit = 2;
@@ -488,7 +552,8 @@ fn setting(
         // A signed integer the C++ range check refuses all the same.
         let n = number(value) ?? 0;
         if (quoted || n < low || n > high) {
-            if (!quoted && value.len() > 0 && value[0] != 45 && n == 0 && number(value) == null) {
+            let word = value.byte_len() > 0 && !value.starts_with("-");
+            if (!quoted && word && n == 0 && number(value) == null) {
                 try toml_error(config, line);
             }
             try invalid_setting(key, config);
@@ -498,56 +563,55 @@ fn setting(
         } else {
             o.line_width = n as usize;
         }
-    } else if (is(key, "use_tabs")) {
+    } else if (same(key, "use_tabs")) {
         bit = 4;
-        if (quoted || !(is(value, "true") || is(value, "false"))) {
+        if (quoted || !(same(value, "true") || same(value, "false"))) {
             try invalid_setting(key, config);
         }
-        o.use_tabs = is(value, "true");
-    } else if (is(key, "brace_style")) {
+        o.use_tabs = same(value, "true");
+    } else if (same(key, "brace_style")) {
         bit = 8;
-        if (quoted && is(value, "attached")) {
+        if (quoted && same(value, "attached")) {
             o.braces = .attached;
-        } else if (quoted && is(value, "next_line")) {
+        } else if (quoted && same(value, "next_line")) {
             o.braces = .next_line;
         } else {
             try invalid_setting(key, config);
         }
-    } else if (is(key, "wrap")) {
+    } else if (same(key, "wrap")) {
         bit = 16;
-        if (quoted && is(value, "width")) {
+        if (quoted && same(value, "width")) {
             o.wrapping = .width;
-        } else if (quoted && is(value, "preserve")) {
+        } else if (quoted && same(value, "preserve")) {
             o.wrapping = .preserve;
-        } else if (quoted && is(value, "always")) {
+        } else if (quoted && same(value, "always")) {
             o.wrapping = .always;
         } else {
             try invalid_setting(key, config);
         }
-    } else if (is(key, "trailing_commas")) {
+    } else if (same(key, "trailing_commas")) {
         bit = 32;
-        if (quoted && is(value, "preserve")) {
+        if (quoted && same(value, "preserve")) {
             o.commas = .keep;
-        } else if (quoted && is(value, "multiline")) {
+        } else if (quoted && same(value, "multiline")) {
             o.commas = .multiline;
         } else {
             try invalid_setting(key, config);
         }
-    } else if (is(key, "newline")) {
+    } else if (same(key, "newline")) {
         bit = 64;
-        if (quoted && is(value, "auto")) {
+        if (quoted && same(value, "auto")) {
             o.newline = .auto;
-        } else if (quoted && is(value, "lf")) {
+        } else if (quoted && same(value, "lf")) {
             o.newline = .lf;
-        } else if (quoted && is(value, "crlf")) {
+        } else if (quoted && same(value, "crlf")) {
             o.newline = .crlf;
         } else {
             try invalid_setting(key, config);
         }
     } else {
-        let k = shown(key);
         let c = shown(config);
-        try io::eprintln($"FMT0001: unknown formatter setting '{k}' in {c}");
+        try io::eprintln($"FMT0001: unknown formatter setting '{key}' in {c}");
         return err(.reported);
     }
     if ((*seen & bit) != 0) {
@@ -562,7 +626,15 @@ fn load_config(path: &Path, o: &mut writer::Options): void fails Stop {
     if (text.len() > 65536) {
         try fail("FMT0001", "formatter configuration exceeds 64 KiB: ", path.as_bytes());
     }
-    try parse_config(text.as_slice(), path.as_bytes(), o);
+    match utf8::view(text.as_slice()) {
+        ok(view) => {
+            try parse_config(view, path.as_bytes(), o);
+        },
+        err(e) => {
+            // C++ (toml++) refuses the whole document: "Encountered invalid utf-8 sequence".
+            try toml_error(path.as_bytes(), line_at(text.as_slice(), e.offset));
+        },
+    }
     return ok();
 }
 

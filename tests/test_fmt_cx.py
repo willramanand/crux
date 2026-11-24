@@ -1032,6 +1032,27 @@ def check_cli(fmt_cx, crux, work):
     (root / "list.txt").write_bytes(b"\xef\xbb\xbfa.cx\r\n\r\n")
     r = run("@list.txt")
     expect("list", r.returncode == 0 and (root / "a.cx").read_bytes() == PRETTY, r.stderr)
+    # S1.9b slice 4: the list is validated before any path is used (C++ `response_file`): a
+    # NUL line / a non-UTF-8 line is FMT0001 `@LIST:LINE`, the earlier line first, nothing written.
+    (root / "a.cx").write_bytes(UGLY)
+    nul, utf8 = b"path contains a NUL byte", b"path is not valid UTF-8"
+    for label, data, want in (("list-nul", b"a.cx\n\nb\x00.cx\n\xff.cx\n", b"@nul.txt:3: " + nul),
+                              ("list-utf8", b"a.cx\n\xff.cx\nb\x00.cx\n", b"@nul.txt:2: " + utf8),
+                              ("list-same-line", b"\xff\x00.cx\n", b"@nul.txt:1: " + nul)):
+        (root / "nul.txt").write_bytes(data)
+        r = run("@nul.txt")
+        expect(label, r.returncode == 2 and r.stderr.startswith(b"FMT0001: " + want)
+               and (root / "a.cx").read_bytes() == UGLY, r.stderr)
+        oracle = subprocess.run([crux, "fmt", "@nul.txt"], capture_output=True, cwd=root)
+        expect(label + "-oracle", oracle.returncode == 2 and want in oracle.stderr, oracle.stderr)
+    # A config that is not UTF-8: refused as TOML (C++ toml++ "invalid utf-8 sequence").
+    (root / "bad.toml").write_bytes(b"# \xff\nindent_width = 2\n")
+    r = run("--config", "bad.toml", "a.cx")
+    expect("config-utf8", r.returncode == 2 and b"invalid formatter TOML" in r.stderr
+           and b"line 1" in r.stderr, r.stderr)
+    oracle = subprocess.run([crux, "fmt", "--config", "bad.toml", "a.cx"], capture_output=True, cwd=root)
+    expect("config-utf8-oracle", oracle.returncode == 2 and b"invalid formatter TOML" in oracle.stderr,
+           oracle.stderr)
     r = run("--bogus")
     expect("unknown-option", r.returncode == 2 and r.stderr.startswith(b"FMT0001"), r.stderr)
     (root / "bad.toml").write_bytes(b"tabs = true\n")
