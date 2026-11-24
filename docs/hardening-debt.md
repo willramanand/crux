@@ -1601,3 +1601,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | H4.1b review nit: `p.const_type` check only inside bounds loop in `marker_needs`; `W<const N: usize, T: Share>` untested | src/checker.cpp marker_needs | HX
 - [ ] std-set | R5.10c FAST MODE: no bench rows (P1-P6 / C1 vs hashbrown / absl / unordered_map) for Set or Map | scripts (bench project not created) | R5.10b slice 2
 - [ ] std-set | R5.10c FAST MODE: no E0202 reject for a live `intersection` / `difference` iterator + mutation of either set; no Linux / ASan run | tests/test_compiler.py test_std_set | HX
+- [ ] std-set | R5.10c review nit: `Set.insert` / `try_insert` hash + probe twice (`contains_key` then `Map.insert`); use one entry probe | stdlib/std/collection/hash_set.cx insert | R5.10b slice 2
+- [ ] std-set | R5.10c review nit: `Set.intersection` always walks `self`; Rust walks the smaller set | stdlib/std/collection/hash_set.cx intersection | R5.10b slice 2
