@@ -69,14 +69,21 @@ const ALIGN_SLOT: usize = 5;
 /// `ByShared<A>` is one pointer (vtable size 8, align 8: checked in `shared`), so the address of
 /// `word` is a valid `&ByShared<A>` for the vtable's methods and its drop glue.
 /// Unsafe impl: forwards to `Heap` or to `ByShared<A>`, both of which keep the contract.
+///
+/// Neither `Share` nor `Transfer` (D860): a shared `AllocRef` holds one strong reference of a
+/// `Shared<A>` whose count is not atomic, and other holders (the caller's own `Shared<A>`, other
+/// lists) may live on this thread; `A` may also count in a `Cell` (`Failing`, `Counting`). The
+/// zero-sized `thread_bound` field states that to the marker rule (its element is a raw
+/// pointer). A heap-only kind that is both lands once `AllocRef.shared` takes an atomic count.
 pub struct AllocRef impl unsafe Allocator {
     word: usize;
     table: usize;
+    thread_bound: u8*[0];
 }
 
 /// The global heap.
 pub fn AllocRef.heap(): AllocRef {
-    return AllocRef { word: 0, table: 0 };
+    return AllocRef { word: 0, table: 0, thread_bound: [] };
 }
 
 /// Takes one strong reference of `allocator` (moved in); requests go to the shared `A`.
@@ -90,7 +97,11 @@ pub fn AllocRef.shared<A: Allocator>(allocator: Shared<A>): AllocRef {
                "AllocRef: ByShared is not one pointer");
         // The bits move into `word`; `holder` itself ends without a drop (no count change).
         let bits: u8* = memory::transmute<BytePtr>(move holder);
-        return AllocRef { word: bits.expose_provenance(), table: table.expose_provenance() };
+        return AllocRef {
+            word: bits.expose_provenance(),
+            table: table.expose_provenance(),
+            thread_bound: [],
+        };
     }
 }
 

@@ -1642,6 +1642,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] R8.0 [O] Concurrency design doc (`docs/architecture/concurrency.md`, planner; before G1, user 2026-11-23):
       thread spawn / join API, scoped jobs + borrow rules, Mutex / Condvar / channels, thread-local, stdout lock,
       TSan plan, Win + Linux OS layer, step list for the rest of R8 (after G1, before G2)
+- [ ] D860 carry (R8.1): std buffers (`ArrayList` / `String` / `Path` / `Map` ...) are neither Share nor Transfer
+      because `AllocRef.shared` keeps a non-atomic `Shared` count -> after `AtomicShared` (R8.6) make
+      `AllocRef.shared` take an atomic count + `A: Share + Transfer`, AllocRef both, restore the ArrayList
+      opt-ins (memory-model.md D860; friction-log 2026-11-24 R8.1)
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
       happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share

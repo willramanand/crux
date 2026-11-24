@@ -170,6 +170,12 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   although `AllocRef.shared` (non-atomic Shared count) makes them unsound for shared-allocator lists; no API
   consumes Transfer yet. R8.1 first commit closes it before spawn lands: split AllocRef (heap-only vs shared)
   or allocator param on ArrayList; fallback = drop the opt-ins. Alt (A): drop opt-ins now, std loses markers.
+- D860 (R8.1, closes D859) Fallback taken: `AllocRef` = neither (zero-sized `thread_bound: u8*[0]` field), ArrayList
+  opt-ins dropped -> `ArrayList` / `String` / `OsString` / `CString` / `WString` / `Path` / `DirEntry` /
+  `BufWriter` / `Map` lose both markers. Why: split needs an allocator type param on every container (no default
+  type params -> every `ArrayList<T>` spelling changes) and shared stays unsound without an atomic count. Re-gain
+  path: R8.6 `AtomicShared` -> `AllocRef.shared` over an atomic count with `A: Share + Transfer` -> AllocRef both
+  -> restore the two statements. Alt: allocator type param (`ArrayList<T, A>`) once default type params exist.
 
 ## H4.2 implementation notes
 - Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /
@@ -197,17 +203,16 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   `## Share and Transfer` doctests.
 - Std today (slice 1): Share + Transfer = `FormatOverflow`, `OpenOptions`, `File`, `FileKind`, `Metadata`,
   `io::ErrorKind` / `Error` / `Stdin` / `Stdout` / `Stderr` / `Printer`, `Uninit<i32>`, `AllocError`, `Layout`,
-  `Heap`, `AllocRef`, `Ordering`, `path::Style` / `PrefixKind` / `ComponentKind` / `Component` / `Cursor`.
+  `Heap`, `AllocRef` (neither since D860), `Ordering`, `path::Style` / `PrefixKind` / `ComponentKind` / `Component` / `Cursor`.
   Neither (correct): `Cell`, `InteriorMut`, `Arena` (Cell inside), `Shared` / `Weak` (raw ptr, non-atomic count).
 - H4.1b (D858): parser `bounded_statement_head` -> `ConformanceDecl::statement_generics`;
   `register_marker_overrides` + `marker_needs` set `share_needs` / `transfer_needs` (MarkerNeed bits per
   parameter) beside the flags; `marker_rule` `override_holds` checks instance args; interface_text
   hashes the head's bounds. Std: `ArrayList<T: Share> impl unsafe Share;` + Transfer
   (`stdlib/std/collection.cx`) -> `String`, `OsString`, `CString`, `WString`, `Path`, `DirEntry`,
-  `BufWriter<W>` (W both) follow. Audit: no other std raw-pointer owner needs one (no Box / Map / Set;
+  `BufWriter<W>` (W both) followed; removed by D860 (AllocRef neither). Audit: no other std raw-pointer owner needs one (no Box / Map / Set;
   `own T` builtin structural; `RawParts` internal, neither; `Block` / `Shared` / `Weak` / `ByShared`
   neither (non-atomic count); `Failing` / `Counting` neither (Cell)). Tests:
   `test_conditional_marker_statement`, `test_marker_interface_hash`; manual 15 conditional doctest.
-- Left: `AllocRef` is both (two usize words) yet may erase a Cell-counting / `ByShared` allocator ->
-  soundness gap for Transfer of lists over such allocators (hardening-debt row); RECHECK_INSTANCES
+- Left: (closed by D860: `AllocRef` neither, std buffers neither until an atomic-count AllocRef); RECHECK_INSTANCES
   hash path for conditional heads; marker heads in another unit of a multi-file module.

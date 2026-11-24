@@ -621,3 +621,14 @@ Entry format:
 - Proposal: a sized-array receiver auto-views (`&xs` / `&mut xs` by the method's owner) for sealed
   view methods, like Rust's unsized coercion; ROADMAP R5c.1 slice 2.
 - Outcome:
+
+## 2026-11-24 R8.1 severity medium: std buffers cannot cross threads
+
+- Context: `thread::start` takes `Transfer` captures / results; `String`, `Path`, `ArrayList<T>`,
+  `Map` are not `Transfer` (D860: `AllocRef` may hold a non-atomic `Shared` allocator count).
+- Repro: `fn t<T: Transfer>(x: T) {} fn main() { t(String.new()); }` -> E0863 naming
+  `ArrayList<u8>.ptr: u8*` (no opt-in any more).
+- Workaround: pass scalars / plain structs to threads; build strings on the child thread.
+- Proposal: `AllocRef.shared` over an atomic count (after `AtomicShared`, R8.6), AllocRef both,
+  restore the ArrayList opt-ins; ROADMAP R8 D860 carry row.
+- Outcome:

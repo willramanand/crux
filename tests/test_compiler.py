@@ -13583,18 +13583,31 @@ fn main():i32{
         for text, code in rejects:
             with self.subTest(reject=text):
                 self.reject("module main;\n" + text + "fn main() {}\n", code)
-        # Std opt-ins: ArrayList<T> follows T, so the owned buffers built on it are both.
-        std = ("module main; import std::cell::Cell; import std::collection::ArrayList;"
+        # D860 (closes D859): AllocRef may hold a shared allocator (non-atomic Shared count), so
+        # AllocRef and every list / buffer over it is neither Share nor Transfer.
+        std = ("module main; import std::collection::ArrayList; import std::memory::AllocRef;"
                " import std::string::String; import std::ffi::OsString; import std::ffi::CString;"
                " import std::ffi::WString; import std::path::Path; import std::fs::DirEntry;\n"
-               "struct Both<T: Share + Transfer> { p: T*?; }\n")
-        for name in ["ArrayList<i32>", "ArrayList<ArrayList<u8>>", "String", "OsString",
-                     "CString", "WString", "Path", "DirEntry"]:
-            with self.subTest(std=name):
-                self.accept(std + "fn main() { let b = Both<" + name + "> { p: null }; }\n")
-        data = self.reject(std + "fn main() { let b = Both<ArrayList<Cell<i32>>> { p: null }; }\n",
+               "struct S<T: Share> { p: T*?; } struct X<T: Transfer> { p: T*?; }\n")
+        for name in ["AllocRef", "ArrayList<i32>", "String", "OsString", "CString", "WString",
+                     "Path", "DirEntry"]:
+            for holder in ["S", "X"]:
+                with self.subTest(std=name, marker=holder):
+                    data = self.reject(std + "fn main() { let b = " + holder + "<" + name +
+                                       "> { p: null }; }\n", "E0863")
+                    self.assertTrue(any("thread_bound" in d["message"]
+                                        or "ArrayList" in d["message"]
+                                        for d in data["diagnostics"]), data)
+        # The shared-allocator list D859 named: a list over AllocRef.shared moves nowhere.
+        data = self.reject("module main; import std::collection::ArrayList;"
+                           " import std::memory::AllocRef; import std::memory::Heap;"
+                           " import std::shared::Shared;\n"
+                           "fn t<T: Transfer>(x: T) {}\n"
+                           "fn main() { let h = Shared.new(Heap {});"
+                           " let l = ArrayList<u8>.using(AllocRef.shared(h.clone())); t(l); }\n",
                            "E0863")
-        self.assertTrue(any("InteriorMut" in d["message"] for d in data["diagnostics"]), data)
+        self.assertTrue(any("thread_bound" in d["message"] or "ptr" in d["message"]
+                            for d in data["diagnostics"]), data)
         # The required `///` above a statement documents it (no W0701 under --doc-check).
         data = self.envelope(self.invoke("check", self.fixture(prelude + "fn main() {}"),
                                          "--format", "json", "--doc-check"))

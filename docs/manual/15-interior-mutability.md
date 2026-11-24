@@ -203,9 +203,9 @@ fn main() {
 A generic type whose safety depends on its arguments opts in conditionally: a statement in the
 type's own module whose head names the type's parameters with the bounds an argument needs, again
 with a `///` invariant directly above it. `Lock<i32>` is then `Share`, `Lock<Cell<i32>>` is not (E0863
-at the use, naming the argument's failing part). Elsewhere the statement is E0415. Std does this for
-`ArrayList<T>` (`Share` iff `T: Share`, `Transfer` iff `T: Transfer`), so `String`, `OsString`,
-`CString`, `WString`, `Path` and `DirEntry` are both. Inside generic code an instance over parameters
+at the use, naming the argument's failing part). Elsewhere the statement is E0415. Std's owned
+buffers (`ArrayList<T>`, `String`, `Path`, ...) are neither for now: their `AllocRef` may hold a
+shared allocator whose count is not atomic. Inside generic code an instance over parameters
 is checked on its parts, so `Wrap<T>` is `Share` under a `T: Share` bound:
 
 ```crux run expect-exit=0

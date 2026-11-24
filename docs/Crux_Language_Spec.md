@@ -805,8 +805,8 @@ Rules:
      `Share` / `Transfer` only (E0863 otherwise; wrong count E0102); one opt-in per type and marker
      (list or statement, E0418). An instance whose argument misses a bound does not have the marker
      (E0863 at the use, naming the argument's failing part); the fields are not consulted. Std:
-     `ArrayList<T>` is `Share` iff `T: Share` and `Transfer` iff `T: Transfer`, so `String`, `OsString`,
-     `CString`, `WString`, `Path` and `DirEntry` have both.
+     `AllocRef` has neither (a shared allocator's `Shared` count is not atomic), so `ArrayList<T>`,
+     `String`, `OsString`, `CString`, `WString`, `Path` and `DirEntry` have neither yet.
    - Structure (H4.1): scalars, `bool`, `char`, floats, fn pointers and payload-free enums have both;
      interface references and `own` interface values have neither. `&T` is `Share` and `Transfer`
      iff `T: Share`; `&mut T` is `Share` iff `T: Share` and `Transfer` iff `T: Transfer`. `own T`,
