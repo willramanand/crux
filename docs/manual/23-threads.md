@@ -230,4 +230,89 @@ fn main(): i32 {
 }
 ```
 
-Not yet: scoped threads that borrow (`thread::scope`, R8.3), locks and channels (R8.4, R8.6).
+## Scoped threads: `thread::scope`
+
+`thread::scope(body)` runs the closure `body` with a `&thread::Scope`, then waits for every
+thread started on it before it returns what `body` returned. `s.start(f)` starts a scoped thread;
+unlike `thread::start`, `f` may borrow, because the scope outlives every thread it started:
+
+```crux run expect-exit=42
+module manual::threads_scope;
+
+import std::thread;
+
+fn sum(values: Slice<u64>): u64 {
+    var total: u64 = 0;
+    var i: usize = 0;
+    while (i < values.len()) {
+        total = total + values[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main(): i32 {
+    let data: u64[6] = [1, 2, 3, 4, 5, 27];
+    let left: Slice<u64> = data[0..3];
+    let right: Slice<u64> = data[3..6];
+    var calls: u64 = 0;
+    let total = thread::scope(fn(s: &thread::Scope): u64 {
+        let a = s.start(fn(): u64 { return sum(left); });
+        let b = s.start(fn(): u64 { return sum(right); });
+        // Never joined: the scope still waits for it before it returns.
+        let c = s.start(fn(): u64 { calls = calls + 1; return 0; });
+        return (move a).join() + (move b).join();
+    });
+    if (calls != 1) {
+        return 1;
+    }
+    return total as i32;
+}
+```
+
+The rules that keep it sound:
+
+- A scoped thread may borrow only what the closure given to `thread::scope` captured (places that
+  live outside the scope body) or globals. A local of the body dies before the scope waits, so
+  borrowing one is `E0204`; move it in with `fn [move x]`. Start borrowing threads in that closure
+  itself: a helper function, or a scoped thread that starts another one, may move values in but
+  not borrow (`E0204`).
+- What a scoped thread borrows stays borrowed until the scope body ends, joined or not: a second
+  thread or the body itself writing the same place is a borrow error (`E0202`). After
+  `thread::scope` returns, every place is free again.
+- The closure and its result must be `Transfer`, as for `thread::start`: a `&Cell` capture or a
+  `Cell` result is `E0863`.
+- `&thread::Scope` is a parameter of the body: it cannot be stored or returned past the scope.
+- `s.start` returns a plain `JoinHandle<R>`: `join` it, or drop it and let the scope wait. Over a
+  linear `R` the handle is linear (only `join` ends it). The result type must not be empty
+  (`fn(): u64`, not `fn()`), for now.
+
+```crux expect-error=E0204
+module manual::threads_scope_local;
+
+import std::thread;
+
+fn main() {
+    thread::scope(fn(s: &thread::Scope) {
+        let x: u64 = 5;
+        let a = s.start(fn(): u64 { return x; }); // x dies before the scope waits
+        let v = (move a).join();
+    });
+}
+```
+
+```crux expect-error=E0202
+module manual::threads_scope_twice;
+
+import std::thread;
+
+fn main() {
+    var n: u64 = 0;
+    thread::scope(fn(s: &thread::Scope) {
+        let a = s.start(fn(): u64 { n = n + 1; return 0; });
+        let b = s.start(fn(): u64 { n = n + 1; return 0; }); // n is still lent to the first
+    });
+}
+```
+
+Not yet: locks and channels (R8.4, R8.6).

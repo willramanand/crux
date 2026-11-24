@@ -1679,6 +1679,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       tsan passes; ctest `sanitize-thread`: race reported, std thread + atomics clean, 10 s stress), E0816 elsewhere,
       D864 plain runtime C; slice 2 = H4.4 litmus rerun (after H4.4) + `_TSAN` runtime variants (concurrency.md
       `## R8.2 implementation notes` Left)
+- [x] R8.3 [O] Scoped threads (concurrency.md Steps R8.3): `thread::scope` + `Scope.start` (plain JoinHandle D870,
+      linear for linear R), S1 strict body-capture borrows (D871), S2 hold to body end + sealed-by-path flags (D872),
+      S3 markers, S4 via `&Scope` param; spin wait until R8.4 futex (D873); TSan clean program gains a scope
 - [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
       cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists

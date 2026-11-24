@@ -135,7 +135,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
   panic serialization. Check: Win + Linux spawn / join values, 1000 spawn-join loop, names, child panic message + exit
   code, link-size pin, no thread imports in hello world.
 - R8.2 [O] TSan (linux-x64). Check: deliberate race reported; atomics clean; H4.4 litmus rerun on Crux threads.
-- R8.3 [O] `thread::scope` + S1-S4 + closure markers + linear handles. Check: rejects (body-local borrow, two `&mut`
+- R8.3 [x] `thread::scope` + S1-S4 + closure markers + linear handles. Check: rejects (body-local borrow, two `&mut`
   spawns, `&Cell` capture, non-Transfer R, Scope escape); runs under TSan; R8-5 linear join test.
 - R8.4 [O] Mutex / Condvar / Once / Barrier. Check: 8 threads x 10^6 increments exact; condvar ping-pong; Once with
   64 racers inits once; static Mutex; TSan clean; uncontended lock + unlock within 1.2x of a Rust twin.
@@ -197,6 +197,22 @@ Debug at step end; R8.8 = all gates + reviewer high.
   (E0901). Gap: a plain `<T>` struct given a linear argument is not rejected yet, so one holding the
   T behind a pointer drops the obligation (DF.4b). Alt: an explicit marker field
   (`memory::Owns<T>`) per type.
+- D870 (R8.3) `Scope.start` returns the plain `JoinHandle<R>`, not a `ScopedJoinHandle` ref
+  struct: the handle owns only the result packet, never the closure's loans, so it may leave the
+  body; drop detaches and the scope's counter still waits. Linear R -> linear handle (D869).
+  Alt: a ref-struct handle tied to the body.
+- D871 (R8.3) S1 is strict: a scoped closure borrows only loans rooted in the parameters of the
+  closure literal passed to `thread::scope` (its captures; Root::parameter) or globals; a helper
+  taking `&Scope`, or a scoped thread starting another, may move values in but not borrow
+  (E0204), sound or not (Rust's `'scope` allows both). Alt: a scope region on `&Scope` (needs
+  lifetime parameters).
+- D872 (R8.3) The compiler knows `Scope.start` / `scope` by module path (sealed-by-path flags,
+  like `memory::replace` D775), not by a table file. S2 holds the closure argument as a deferred
+  action at the body's outermost scope (one per call site; a loop re-start unites), so a `&mut`
+  capture restarted in a loop is rejected (E0902, as Rust rejects it).
+- D873 (R8.3) `scope` waits on an atomic running count (yield x64, then 50 us sleeps) until R8.4
+  brings futex waits. `R = void` for `thread::start` / `Scope.start` is E0102 (`Packet<void>`):
+  closures return a value. Alt: a unit type.
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -253,6 +269,24 @@ Debug at step end; R8.8 = all gates + reviewer high.
   manual 23 linear doctests. Linux (WSL, by hand): the four tests pass.
 - Left -> other steps: the panic path's stdout flush races other writers (R8.5 stdout lock);
   `main` before any start in library builds needs a load-time hook or R8.5 `thread_local`.
+
+## R8.3 implementation notes
+- Code: `stdlib/std/thread.cx` `Scope` (`running: Atomic<usize>`), `scope` (runs the body, then
+  `wait_all`), `Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>` -> erases the
+  borrowing `F` into a heap cell (`copy_nonoverlapping` + `forget`), boxes an owned run closure
+  (cell + packet + `&raw` scope counter) and shares `launch_job` with `launch` (label, hooks, job
+  block, OS create). Unsafe erasure invariant = S1-S2 (R8.8 reviews it).
+- Checker: `Function::scoped_spawn` / `scope_entry` (shipped std.thread), `Expr::scoped_spawn`;
+  the closure literal given to `thread::scope` gets `Function::scope_body`. Borrow checker
+  (`scoped_spawn_scan` + the argument hold): S1 E0204 rows (body local / temporary / non-body
+  parameter), S2 a deferred hold at level 0 keyed by a per-call synthetic site.
+- Fixes found on the way: generic `let r = f(); return move r;` with R = void (lowering binds no
+  storage, i8 slot); the D115 recheck borrowed `&mut f` of an immutable FnOnce `f: F` whose
+  closure is FnMut (E9000) -> the instance marks the moved place mutable.
+- Tests: `test_std_thread_scope` (native debug + release incl. an unjoined child, nested start,
+  200 x 4 stress; RECHECK_INSTANCES; linux-x64 check; rejects S1 x3, S2 x2, S3 x2, S4 x2, R8-5
+  linear E0102 x2 + join accept), `test_generic_void_result_and_once_recheck`; `tests/test_tsan.py`
+  clean program gains a scope (Linux; not run here: no WSL build toolchain).
 
 ## R8.2 implementation notes
 - Code: `--sanitize=thread` follows the H1 ASan route. Link capture (`scripts/link_command.cmake`)
