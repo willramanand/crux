@@ -424,6 +424,87 @@ The four are one 32-bit word each on top of their data, woken through the OS add
 (`WaitOnAddress`, Linux `futex`); they allocate nothing. An uncontended `lock` + unlock is two
 atomic operations.
 
+## Channels: `sync::channel`
+
+`sync::channel<T>(capacity)` makes a bounded queue and returns both ends in a `Channel<T>`
+(fields `sender`, `receiver`; move them out). Several threads send (`sender.clone()` gives each
+its own `Sender<T>`), one receives. `send(v)` blocks while the channel holds `capacity` values,
+so a fast producer waits for the consumer; `recv()` blocks while it is empty and returns `null`
+once it is empty and every sender is gone. Each sender's values arrive in the order it sent
+them.
+
+```crux run expect-exit=42
+module manual::threads_channel;
+
+import std::sync;
+import std::thread;
+
+fn main(): i32 {
+    let ch = sync::channel<u32>(4);
+    let rx = move ch.receiver;
+    let tx = move ch.sender;
+    let other = tx.clone();
+    let a = thread::start(fn [move tx](): u32 {
+        discard tx.send(10);
+        discard tx.send(20);
+        return 0;
+    });
+    let b = thread::start(fn [move other](): u32 {
+        discard other.send(12);
+        return 0;
+    });
+    var total: u32 = 0;
+    while (true) {
+        if let v = rx.recv() {
+            total += v;
+        } else {
+            break; // both senders dropped and everything was received
+        }
+    }
+    discard (move a).join() + (move b).join();
+    return total as i32;
+}
+```
+
+`send` fails with a `SendError<T>` holding the value when the receiver is gone (also while it
+waits on a full channel); `try_send` never blocks and fails with a `TrySendError<T>` (`value`,
+`disconnected`: false = full right now); `try_recv` fails with `TryRecvError.empty` or
+`.disconnected`. Values still queued drop with the last end. A capacity of 0 stops the
+program. The ends cross threads only when `T` is `Transfer`.
+
+## Shared ownership across threads: `AtomicShared`
+
+`sync::AtomicShared<T>` is `std::shared::Shared<T>` with atomic counts: the same `new`, `get`,
+`clone`, `downgrade`, `strong_count`, `weak_count`, `ptr_eq`, and `AtomicWeak<T>` with
+`upgrade`. Clones may live on different threads (it is `Share` and `Transfer` when `T` is both);
+the last one to drop, on whatever thread, drops the value. Reach the value by `&T` only: put a
+`Mutex` or an `Atomic` inside to change it.
+
+```crux run expect-exit=42
+module manual::threads_atomic_shared;
+
+import std::atomic::Atomic;
+import std::sync::AtomicShared;
+import std::thread;
+
+fn main(): i32 {
+    let hits = AtomicShared.new(Atomic<u32>.new(0));
+    let mine = hits.clone();
+    let worker = thread::start(fn [move mine](): u32 {
+        mine.get().fetch_add_wrapping(40);
+        return 0;
+    });
+    hits.get().fetch_add_wrapping(2);
+    discard (move worker).join(); // the worker's clone is gone now
+    if (hits.strong_count() != 1) {
+        return 1;
+    }
+    return hits.get().load() as i32;
+}
+```
+
+A `Shared<T>` (plain counts) never crosses threads: moving one into `thread::start` is E0863.
+
 ## Globals: lock statics, `thread_local`, `MainThread`
 
 A `static` may hold a lock: `Mutex.new(c)`, `Once.new()` and `Condvar.new()` are constant
@@ -489,9 +570,11 @@ fn main(): i32 {
 
 ## Printing from threads
 
-`print` / `println` share one buffered stdout behind a lock, so a line (up to 1 KiB) from one
-thread never mixes with another thread's; `eprint` flushes stdout first, under the same lock; it never waits for it, so while another
-thread holds stdout (a `stdout().lock()` waiting on this thread) stderr goes out without that flush.
+`print` / `println` share one buffered stdout behind a lock, so a line up to 1 KiB from one
+thread never mixes with another thread's (a longer line goes out in 1 KiB pieces, and another
+thread's line may land between two pieces). `eprint` first flushes stdout when the lock is free; it
+never waits for the lock, so while another thread holds stdout (a `stdout().lock()` waiting on
+this thread) stderr goes out without that flush.
 `io::stdout().lock()` holds stdout for a run of writes: no other thread's output lands between
 them, while `println` on the same thread still goes through. The lock stays on its thread (not
 `Transfer`) and unlocks when it drops.

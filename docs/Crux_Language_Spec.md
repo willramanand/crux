@@ -867,6 +867,10 @@ and `Barrier`, each one 32-bit futex word with acquire / release edges (concurre
 D874-D877). R8.5: `thread::MainThread<T>` (`with` on the main thread only; off-main and re-entry
 trap; `Share`, never `Transfer`), `thread_local static`, std lock statics, and std::io's stdout lock
 (`io::stdout().lock()`: a non-`Transfer` `StdoutLock`; `print` lines up to 1 KiB never tear, D880).
+R8.6: `sync::channel<T>(capacity)`, bounded MPSC (`Sender<T>` cloneable, `send` blocks while full and
+fails `SendError<T>` with the value once the receiver is gone; `recv(): T?`, `null` = empty and every
+sender gone; `try_send` / `try_recv`; capacity >= 1, D882), and `sync::AtomicShared<T>` / `AtomicWeak<T>`
+(`Shared` API, atomic counts; `Share` + `Transfer` iff `T: Share + Transfer`).
 Deferred: float atomics (std CAS loop), a loom-style model checker.
 
 ## 13. Reflection, compile-time work, and inlining

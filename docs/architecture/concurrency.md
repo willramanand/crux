@@ -66,7 +66,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
 - Channels: `sync::channel<T>(capacity): Channel<T>` (fields `sender`, `receiver`), bounded MPSC; `Sender` cloneable;
   `send(v) fails SendError<T>` (value back), blocks when full; `try_send`; `recv(): T?` (none = all senders gone);
   `try_recv`. v1 = Mutex + 2 Condvar ring; lock-free later behind perf A/B.
-- `AtomicShared<T>` / `AtomicWeak<T>`: `Shared` API, atomic counts (inc relaxed, dec release + acquire fence);
+- `AtomicShared<T>` / `AtomicWeak<T>`: `Shared` API, atomic counts (inc relaxed, dec release + acquire load);
   `AtomicShared<T: Share + Transfer> impl unsafe Share;` (+ Transfer, same bound).
 
 ### 4. Globals: thread_local, MainThread
@@ -79,7 +79,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
   Transfer: holds InteriorMut (D-H4.1), declares only `impl unsafe Share`; E0863 test pins it.
 
 ### 5. stdout / stderr
-- D852 storage moves into a `static` in `stdlib/std/io.cx` behind a re-entrant lock (owner = TLS address + count);
+- D852 storage moves into a `static` in `stdlib/std/io.cx` behind a re-entrant lock (built: owner = thread id + `StdoutLock` depth, D880);
   runtime keeps only hook + atexit (`runtime/stdout.c:43-48`). Re-entrant: `stdout().lock()` then `println` on one
   thread must not deadlock (Rust model).
 - `println`: format into the 1 KiB Printer array unlocked, lock only around `out_write`. `io::stdout().lock(): StdoutLock`
@@ -143,7 +143,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
 - R8.5 [x] stdout / stderr lock + `stdout().lock()` + static storage + `thread_local static` + MainThread. Check:
   8 x 10^5 println, every line parses (no tearing); TSan clean; 1M println <= 1.2x 26 ms; MainThread off-main +
   re-entry traps; E0863 non-Transfer test; per-thread TLS values.
-- R8.6 [O] Channels + AtomicShared / AtomicWeak. Check: 4 producers x 10^6, per-producer order kept; disconnect +
+- R8.6 [x] Channels + AtomicShared / AtomicWeak. Check: 4 producers x 10^6, per-producer order kept; disconnect +
   backpressure; AtomicShared differential vs `Shared`; clone / drop races under TSan.
 - R8.7 [O] `std::jobs` pool + `jobs::scope`. Check: nested scopes no deadlock; parallel sum = serial; TSan;
   speedup >= 0.7 x cores on the 8-core bench.
@@ -252,6 +252,15 @@ Debug at step end; R8.8 = all gates + reviewer high.
   elsewhere the first starter / `MainThread` claimer counts only when it may be the initial
   thread (Linux `gettid() == getpid()`, macOS `pthread_main_np`; Windows no query -> first
   one). Alt: Toolhelp snapshot for the oldest thread on Windows (heavy, racy).
+- D882 (R8.6) Channel surface: `sync::channel<T>(capacity)` returns a `Channel<T>` struct
+  (public `sender` / `receiver`, moved out) instead of a tuple; capacity 0 stops the program
+  (`assert`, no rendezvous channel); `send` fails `SendError<T> { value }`, `try_send` fails
+  `TrySendError<T> { value, disconnected }` (false = full), `try_recv(): T fails TryRecvError`
+  (`empty` / `disconnected`), `recv(): T?`. The receiver dropping wakes every blocked sender
+  (they fail with their value); the last sender dropping wakes the receiver. `AtomicShared`
+  / `AtomicWeak` live in `std::sync` (not `std::shared`) beside the other thread-safe types;
+  counts stop the program at `isize::MAX` (Rust's bound). Alt: rendezvous for 0, a
+  `TrySendError` enum with payloads, `std::shared::AtomicShared`.
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -409,3 +418,32 @@ Debug at step end; R8.8 = all gates + reviewer high.
   unchanged (hello links no thread runtime); a println program adds the futex import.
 - Left: none for R8.5. Debt rows: >1 KiB line interleave, quiet-host 26 ms re-measure, Windows
   library-build main thread, fmt / LSP on `thread_local`, macOS run.
+
+## R8.6 implementation notes
+- `stdlib/std/sync.cx`: `AtomicShared<T>` / `AtomicWeak<T>` copy `std::shared`'s block layout
+  (strong, weak + 1 for all strong, value) with `Atomic<usize>` counts: increments relaxed,
+  decrements release, the last one acquire-loads the count (not a fence: ThreadSanitizer misses
+  standalone fences and reported a race in `free`) then drops / frees; `upgrade` is
+  a CAS loop that never raises a 0 count. Conditional opt-ins `T: Share + Transfer` for both.
+- Channels (D-R8.6, D882): `ChannelState<T>` = `Mutex<Ring<T>>` + `filled` / `emptied` Condvars
+  in one `AtomicShared` both ends hold. `Ring<T>` = heap slot block (dangling for a zero-sized
+  T), head + count, `senders`, `receiving`; `Ring<T: Transfer> impl unsafe Transfer` is the
+  only opt-in, so Sender / Receiver are Share + Transfer structurally iff T is Transfer.
+  `full_waits` / `empty_waits` count sleepers: send / recv notify only when one waits (a Linux
+  futex wake is a system call even with nobody asleep).
+  The wait loops are spelled out (`while (..) { cv.wait(&mut guard); }`): a closure parameter
+  inside a method of a generic struct cannot name `T` (E0100, hardening-debt row).
+- Tests: `test_std_channel` (4 x 10^6 ordered release, 4 x 10^5 debug, backpressure, disconnect both
+  ways, try_send / try_recv, queued drops, capacity 0, E0863 for a non-Transfer T, 10 s stress),
+  `test_std_atomic_shared` (differential vs `Shared`, 8 x 10^5 clone / upgrade races, 200
+  last-drop-vs-upgrade rounds, E0863), `tests/test_tsan.py` clean program gains 4 producers
+  sending AtomicShared clones; manual 23 doctests (channel, AtomicShared). Linux (WSL2) by hand:
+  the 4 sync tests + `tests/test_tsan.py` clean.
+- Perf: 4 x 10^6 ordered, release, capacity 64: ~2 s Windows, ~17 s WSL2 (sys time: a full ring
+  costs a futex wake + wait per hand-off). Tried, not kept: yield backoff before sleeping
+  (Linux -27%, Windows +35%), notify after unlock (Linux +40%), Mutex SPINS 100 -> 2000
+  (Linux -15%, global tuning). Lock-free ring = debt row.
+- R8.5 carries: `crux lsp` document symbols now list `static` / `thread_local static` / module
+  `let` / `var` (Variable; old: missing); formatter test on `thread_local static`.
+- Left: quiet-host 26 ms println re-measure (R8.5 carry; host busy). Debt rows: closure `T` in
+  generic methods, lock-free channel (perf A/B vs Rust `sync_channel`), hover / go-to on module globals, `AllocRef.shared` atomic (D860 carry).

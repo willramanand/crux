@@ -1694,6 +1694,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       `thread_local static` (D879 TLS model), `thread::MainThread`, stdout lock in std::io statics +
       `io::stdout().lock()` (D880: 8 x 10^5 println untorn, TSan clean, 1.10x unlocked twin), `--test` / Linux /
       macOS main-thread id (D881)
+- [x] R8.6 [O] Channels + AtomicShared (concurrency.md Steps R8.6): `sync::channel` bounded MPSC (Mutex + 2
+      Condvar ring; 4 x 10^6 ordered, backpressure, disconnect both ways, D882 surface), `AtomicShared` /
+      `AtomicWeak` (differential vs `Shared`, clone / upgrade races, TSan clean); LSP lists statics
 - [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
       cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists
