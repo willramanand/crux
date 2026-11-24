@@ -11467,15 +11467,12 @@ fn main():i32{
             dr + "fn main(){var xs:u8[2]=[1,2];var v=xs[0..2];let p=&raw v;"
             "let s=dr(p);}",
         ]:
+            # DF.3a (D760): a plain `<T>` refuses the borrowed instance at the call (E0204),
+            # before the per-instance E0102 could run; a `<ref T>` form cannot return T from a
+            # raw pointer (no borrowed input, E0204), so the unsound copy has no spelling left.
             with self.subTest(generic=body):
-                source = self.fixture(prelude + body)
-                self.accept(source.read_text())
-                result = self.invoke("build", source, "-o", source.parent / "dr.exe",
-                                     "--format", "json")
-                data = self.envelope(result)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
-                self.assertIn("D667", data["diagnostics"][0]["message"])
+                data = self.reject(prelude + body, "E0204")
+                self.assertIn("does not admit borrowed types", data["diagnostics"][0]["message"])
         # Plain pointees, plain fields / elements of any pointee, writes of a borrow and
         # generic instances over plain types stay accepted.
         for body in [
