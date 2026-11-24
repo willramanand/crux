@@ -414,4 +414,15 @@ Entry format:
 - Workaround: none taken; split not shipped, fmt-cx keeps `Slice<u8>` text (D-C285).
 - Proposal: ROADMAP "StringView to std source" (`ref struct StringView { bytes: Slice<u8> }`, real
   loans), then S1.9b slice 3.
+
+## 2026-11-24 L1 slice 5 severity medium: no integer bound for generic bodies
+
+- Context: giving `std::ops::Range<T>` a `next()` so a range is a std::iter::Iterator.
+- Repro: `struct R<T: Copy> { start: T; end: T; } fn R.next(self: &mut R<T>): T? { if (self.start <
+  self.end) { let v = self.start; self.start += 1; return v; } return null; }` -> E0102 "operator
+  '<' needs T to implement ops::Order"; `+= 1` needs a `T` one as well.
+- Workaround: `for (i in r)` over a Range is a compiler counting loop (D-C268); Range has no `next()`,
+  so it cannot be passed where a generic `I: Iterator` is expected.
+- Proposal: a std integer bound (`T: num::Integer` with `Order` + `Add` + `T.one()`, or a
+  compiler-known `Integer` marker) and then `Range.next()`; ROADMAP L1 carry row.
 - Outcome:

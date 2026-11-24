@@ -957,9 +957,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] L1 slice 2: Iterator protocol + ArrayList / any Iterator `for`, `&mut` iteration (D-C265)
   - [x] L1 slice 3: D-C219 counting-loop lint W0920 + LSP quick fix (D-C266), O2 view-loop check
   - [x] L1 slice 4: StringView slicing `s[a..b]` (D-C267), tree-sitter / VS Code / Zed grammars for for-in heads, ranges, `while let`
-  - [ ] L1 slice 5: `Range<T>` values, `.scalars()` iterator, LSP hover / completion in for heads (core-ergonomics.md `### L1 slice 4` Not done); `enumerate` waits on L2 tuples
+  - [x] L1 slice 5: tree-sitter float_literal = compiler lexer (external scanner), `Range<T>` / `RangeInclusive<T>` values + `for` over them (D-C268)
+  - [ ] L1 slice 6: range values as call args / fields, `.scalars()` + by-value `.bytes()` iteration, LSP hover / completion in for heads, fmt-cx range values (core-ergonomics.md `### L1 slice 5` Not done); `enumerate` waits on L2 tuples
   - [ ] L1 carry: compiler-known `==` / `!=` on `StringView` (byte equality; friction-log 2026-11-24 L1 slice 4)
-- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691
+  - [ ] L1 carry: integer bound for generic bodies -> `Range.next()` so a range is a std::iter::Iterator (friction-log 2026-11-24 L1 slice 5)
+- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691; then L1 `enumerate` (`for ((i, x) in xs.enumerate())`, D627 fast path)
 - [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [x] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review) -> `@build::embed` / `embed_text` (D-C231); `align = N` = slice 2 (hardening-debt.md L4)
 - [x] L5 labeled `break` / `continue` (`outer: while`, E0910-E0913, D-C232)

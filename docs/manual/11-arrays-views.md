@@ -231,6 +231,34 @@ fn main(): i32 {
 }
 ```
 
+A range is also a value: `let r = 0..n;` is a `std::ops::Range<T>` (`0..=n` a
+`RangeInclusive<T>`) with public `start` and `end` fields, no import needed. A `for` over it
+counts a copy, so the range can be looped again or passed on:
+
+```crux run expect-exit=42
+module arrays::range_values;
+
+fn window(n: u32): std::ops::Range<u32> {
+    return 2..n;
+}
+
+fn main(): i32 {
+    let r = window(5);
+    var total: u32 = 0;
+    for (i in r) {
+        total += i;
+    }
+    for (i in r) {
+        total += i;
+    }
+    let digits: std::ops::RangeInclusive<u32> = 1..=4;
+    for (d in digits) {
+        total += d;
+    }
+    return (total + r.start + digits.end) as i32 + 8;
+}
+```
+
 `for (x in &mut xs)` binds `x: &mut T`, so the body can write each element. A list (`ArrayList`)
 loops the same way, by `&T` or `&mut T`, and the same loan rule holds: pushing to the list inside
 its own loop is E0202, with a note naming the loop's borrow. Any type implementing

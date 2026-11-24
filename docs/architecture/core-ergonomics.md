@@ -390,6 +390,41 @@ Calls:
   out-of-range or reversed bound (spec 10: slicing text validates range and scalar boundaries); one
   panic class for "bad slice bounds", no new code. Bounds are byte offsets (no scalar index, spec 10).
 
+### L1 slice 5 (`l1-5`: float_literal parity, `Range<T>` values)
+
+- Review carry: tree-sitter `float_literal` is an external token (editors/tree-sitter-crux
+  src/scanner.c) mirroring `lex()`: digits, then a `.` not followed by `.` makes a float (`1.`,
+  `1._0`, `1.foo` suffix), `e` exponent, alphanumeric suffix; `0x` / `0b` and plain digits fall
+  back to the `integer_literal` regex. A regex token cannot look past the `.`. Corpus "Float
+  literals match the compiler lexer"; Zed pinned to the scanner commit (lead re-pins after rebase).
+- std/ops.cx `pub struct Range<T: Copy> { pub start: T; pub end: T; }` + `RangeInclusive<T>`.
+  Parser `value_expr` (binding / `var` value, assignment value, `return` value): `a..b` ->
+  Initializer `$Range{start: a, end: b}` (`$RangeInclusive` for `..=`); module() then adds a
+  hidden symbol import `std.ops.Range as $Range` once, so no user import (like `$io` for
+  failing `main`). T comes from the bounds (`2..5` = `Range<i32>`) or the expected type.
+- Checker `for_in_form`: an iterable whose struct (template) is std.ops `Range` /
+  `RangeInclusive` goes to `range_value_form`: `{ var $sN = r; for (; $sN.start < $sN.end;
+  $sN.start += 1) { let x = $sN.start; body } }` (`<=` inclusive; the `$iN` binding dropped).
+  Non-integer T = E0102.
+- Tests: test_compiler.py `test_l1_range_values` (debug + release: let / var reassign / return /
+  inclusive / loop twice / fields; f64 range E0102); manual ch11 range-values doctest.
+- Not done (slice 6): `Range.next()` / passing a range as a generic `Iterator` (generic bodies
+  cannot do `start += 1` on a `T: Copy`; needs an integer bound, friction log 2026-11-24 L1 slice
+  5); range values as call arguments / field values (`f(0..n)` does not parse yet; `for (i in
+  f())` over a returned range works); `StringView.scalars()` iterator +
+  by-value `for (b in s.bytes())` (std cannot add methods to built-in `StringView`: friction log
+  S1.9b, so a compiler-known method or a std free fn); LSP hover / completion in `for` heads;
+  fmt-cx `layout.cx` for range values; `enumerate` (L2 tuples); std `iter()` ref-struct
+  iterators on containers (R5c).
+
+Calls:
+
+- **D-C268:** a range value is a std struct the compiler names through a hidden import, and
+  `for` over it is the compiler counting loop over a copy (D631 fast path), not `next()`: same
+  code as `for (i in a..b)`, and `r` stays usable after the loop. Value positions in slice 5 =
+  binding, assignment and `return` values only (for heads and index brackets keep their forms;
+  call arguments next slice). tree-sitter float lexing follows the compiler (`1.` is a float).
+
 ### L8 slice 1 (`l8-match`: half-open ranges + `if let` patterns)
 
 - Bug carry first: G2 `editor-grammars` failed on `test_operator_bound_args_run` #2/#3: not the grammar
