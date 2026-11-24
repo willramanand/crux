@@ -2439,9 +2439,11 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             }
             const auto name = spelled.substr(dot + 1);
             bool declared = false;
+            bool borrows = false;
             for (const auto& [_, interface] : parameter.interfaces) {
                 for (const auto& a : interface->types) {
                     declared = declared || a.name == name;
+                    borrows = borrows || (a.name == name && a.ref);
                 }
             }
             if (!declared || parameter.type.form != Type::Parameter) {
@@ -2458,7 +2460,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 })) {
                 return parameter.type; // D740: `T.Output` of an operator bound is T
             }
-            return projection_type(parameter.type, name);
+            return projection_type(parameter.type, name, borrows);
         }
     }
     Module* target = &unit.module;
@@ -2774,9 +2776,15 @@ Type substitute_instance_type(Program& program, const Type& parametric,
     }
     return make_instance(program, structure, enumeration, std::move(concrete));
 }
-Type projection_type(const Type& parameter, const std::string& name) {
+Type projection_type(const Type& parameter, const std::string& name, bool borrows) {
     Type projection{parameter.name.str() + "." + name};
     projection.form = Type::Parameter;
+    if (borrows) {
+        // D124 + D760: one opaque loan set, exclusive (a `&mut` may hide inside), not Copy.
+        projection.traits = std::make_shared<TypeTraits>();
+        projection.traits->borrows = true;
+        projection.traits->mutable_borrows = true;
+    }
     return projection;
 }
 std::optional<std::pair<std::string, std::string>> projection_parts(const Type& t) {
@@ -2797,7 +2805,7 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
         return projection;
     }
     if (argument.form == Type::Parameter) {
-        return projection_type(argument, parts->second);
+        return projection_type(argument, parts->second, projection.borrow_parameter());
     }
     // c7 slice 3 (D735): a builtin scalar's operator Output is the scalar itself.
     // With bound args naming another type (`f32 impl ops::Mul<V>;`, bound `Mul<V>`) the
@@ -4782,7 +4790,10 @@ class Checker {
             if (name == "Output" && output_is_self(bound)) {
                 return self; // D740: an operator bound's Output is T
             }
-            return projection_type(self, name);
+            const bool borrows = bound && std::ranges::any_of(bound->types, [&](const auto& a) {
+                                     return a.name == name && a.ref;
+                                 });
+            return projection_type(self, name, borrows);
         }
         if (want.form == Type::Named || !(want.element && mentions_self(want))) {
             return resolve_type(program, owner, want, span);
@@ -13349,6 +13360,7 @@ class Phases {
                         }
                         requirement_type(*unit, interface, r.result, r.span);
                         requirement_from(*unit, r);
+                        requirement_lends_fails(*unit->source, interface, r);
                     }
                 });
             }
@@ -14430,6 +14442,70 @@ class Phases {
     // (interface module.name, target) -> the type argument lists declared in the unit being
     // checked, by its impls and its list conformances alike (one conformance each, E0418).
     std::map<std::pair<std::string, std::string>, std::vector<std::vector<Type>>> declared;
+    // DF.3b (D124): a plain `type X;` is owned in every conformance (generic bodies store
+    // `T.X` freely); only `ref type X;` admits a borrowed type (reference, view, ref struct).
+    template <class Source>
+    static void associated_capability_fails(Source& source, const Interface& interface,
+                                            const std::string& name, const Type& resolved,
+                                            Span span) {
+        for (const auto& a : interface.types) {
+            if (a.name == name && !a.ref &&
+                (stores_borrow(resolved) || resolved.contains_ref_struct())) {
+                std::string message = "associated type '";
+                message += name;
+                message += "' is owned (`type ";
+                message += name;
+                message += ";`), so it cannot be borrowed; declare `ref type ";
+                message += name;
+                message += ";` in the interface";
+                source.fail("E0204", std::move(message), span);
+            }
+        }
+    }
+    // DF.3b (D124): whether `t` names `Self.X` for an associated type X declared `ref type`.
+    static bool mentions_ref_associated(const Interface& interface, const Type& t) {
+        if (t.form == Type::Named && t.name.starts_with("Self.")) {
+            const auto name = t.name.str().substr(5);
+            return std::ranges::any_of(interface.types,
+                                       [&](const auto& a) { return a.name == name && a.ref; });
+        }
+        return (t.element && mentions_ref_associated(interface, *t.element)) ||
+               (t.error && mentions_ref_associated(interface, *t.error));
+    }
+    // DF.3b (D124, K15): a result typed `Self.X` (X ref) depends on the loans the `self` value
+    // holds, never on the call's receiver borrow: the impl must name a field (`from
+    // self.rest`); `from self` (explicit or default) would lend the receiver (E0204).
+    template <class Source>
+    void lending_fails(Source& source, const Function& r, const Function& f, const Conformance& c) {
+        if (!mentions_ref_associated(*c.interface, r.result) || !f.result.contains_borrow()) {
+            return;
+        }
+        if (f.parameters.empty() || f.parameters[0].name != "self" || f.borrow_from != "self" ||
+            f.borrow_from_fields.empty() || !f.borrow_from_more.empty()) {
+            source.fail("E0204",
+                        "a `ref type` result borrows only the loans `self` holds, not `self` "
+                        "itself (a lending impl); write `from self.field` naming a borrowed field",
+                        f.span);
+        }
+    }
+    // DF.3b (D124): a generic body ties a bound call's `I.X` result (X ref) to the receiver, so the
+    // requirement itself must name the receiver as the source (default or `from self`, no `from
+    // a, b`); otherwise an impl `from self.m` would be called as if it borrowed a key (E0204).
+    template <class Source>
+    static void requirement_lends_fails(Source& source, const Interface& interface,
+                                        const Function& r) {
+        if (!mentions_ref_associated(interface, r.result)) {
+            return;
+        }
+        const bool receiver = !r.parameters.empty() && r.parameters[0].name == "self";
+        if (!receiver || (!r.borrow_from.empty() && r.borrow_from != "self") ||
+            !r.borrow_from_more.empty()) {
+            source.fail("E0204",
+                        "a requirement whose result names a `ref type` borrows the receiver: "
+                        "take `self` and write no `from` (or `from self`)",
+                        r.span);
+        }
+    }
     bool signature_matches(const Function& r, const Function& f, Conformance& c) {
         // A method's own type parameters (past the owner's, D476) must match the
         // requirement's: a generic `fn S.get<T>` cannot meet a non-generic requirement
@@ -14472,6 +14548,9 @@ class Phases {
             }
             return listed;
         };
+        if (mentions_ref_associated(*c.interface, r.result)) {
+            return same; // lending_fails checked the impl's contract (D124)
+        }
         if (!r.borrow_from_more.empty() || !f.borrow_from_more.empty()) {
             same = same && more(r) == more(f);
         } else {
@@ -14978,6 +15057,7 @@ class Phases {
                     if (!c.types.emplace(a.name, assoc_type).second) {
                         source.fail("E0101", "duplicate associated type '" + a.name + "'", a.span);
                     }
+                    associated_capability_fails(source, *interface, a.name, assoc_type, a.span);
                 }
                 for (const auto& r : interface->types) {
                     if (!c.types.contains(r.name)) {
@@ -15024,6 +15104,7 @@ class Phases {
                         source.fail("E0413", std::move(message), f.span);
                     }
                     operator_method_fails(source, *interface, f);
+                    lending_fails(source, *r, f, c);
                     bool same = signature_matches(*r, f, c);
                     if (!same) {
                         std::string message = "'" + method;
@@ -15281,6 +15362,9 @@ class Phases {
                     (partner && !partner->c.types.emplace(d.name, *d.resolved).second)) {
                     source.fail("E0101", "duplicate associated type '" + d.name + "'", d.span);
                 }
+                // After the emplace: a refused type still answers `Self.Name` (no cascade).
+                associated_capability_fails(source, *entry.interface.interface, d.name, *d.resolved,
+                                            d.span);
             });
             if (d.poisoned) {
                 failed_definitions.emplace(d.owner.name.str(), d.name);
@@ -15373,6 +15457,7 @@ class Phases {
                         throw Poisoned{}; // its own error is reported
                     }
                     operator_method_fails(source, interface, *f);
+                    lending_fails(source, r, *f, entry.c);
                     if (!signature_matches(r, *f, entry.c)) {
                         // Another conformance of T requiring the same name: one method can
                         // not meet both (spec 11, E0416).
@@ -16250,7 +16335,7 @@ std::string interface_text(const Module& module) {
         }
         out << (interface.generics.empty() ? "" : ">") << " {";
         for (const auto& a : interface.types) {
-            out << "type " << a.name << ';';
+            out << (a.ref ? "ref type " : "type ") << a.name << ';'; // DF.3b, crux-deep-9
         }
         for (const auto& r : interface.requirements) {
             out << "fn " << r.name << '(';

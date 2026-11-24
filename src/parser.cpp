@@ -2756,6 +2756,14 @@ class Parser {
                                 interface.types.push_back(associated_type(false));
                                 continue;
                             }
+                            // DF.3b (D124): `ref type X;` lets a conformance's X borrow.
+                            if (at("ref") && pos + 1 < ts.size() && ts[pos + 1].text == "type") {
+                                take();
+                                take();
+                                interface.types.push_back(associated_type(false));
+                                interface.types.back().ref = true;
+                                continue;
+                            }
                             Function requirement;
                             requirement.span = peek().span;
                             requirement.unsafe_function = eat("unsafe");

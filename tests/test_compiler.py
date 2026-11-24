@@ -7533,6 +7533,51 @@ fn main():i32{
             self.assertIn("`%s` does not apply to const parameters" % prefix,
                           data["diagnostics"][0]["message"])
 
+    REF_ITER = ("module m; interface Iter{{ {kind} Item; fn next(self:&mut Self):Self.Item?; }} "
+                "ref struct Items impl Iter{{s:Slice<u32>;at:usize;}} type Items.Item=&u32; "
+                "fn Items.next(self:&mut Items):&u32? {contract}{{if(self.at>=self.s.len()){{return null;}}"
+                "self.at+=1;return &self.s[self.at-1];}} ")
+
+    def test_ref_associated_type_runs(self):
+        # DF.3b (D124): `ref type Item;` lets an impl's Item borrow; `Self.Item` results lie in
+        # the loans `self` holds (`from self.s`). A `<ref I: Iter>` body sees `I.Item` as an
+        # opaque loan set tied to the receiver (conservative).
+        source = self.REF_ITER.format(kind="ref type", contract="from self.s") + (
+            "fn count<ref I: Iter>(var it: I):u32{var n:u32=0;while(true){if let x=it.next(){n+=1;}"
+            "else{break;}}return n;} "
+            "fn main():i32{let a:u32[3]=[1,2,3];var it=Items{s:a.slice(0,3),at:0};var sum:u32=0;"
+            "while(true){if let x=it.next(){sum+=*x;}else{break;}}"
+            "let c=count(Items{s:a.slice(0,3),at:0});return (sum+c) as i32+30;}")
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        self.native(source, exit_code=39)
+        self.native(source, exit_code=39, mode="release")
+
+    def test_ref_associated_type_rejects(self):
+        # Old compiler: `ref type` was E0003; plain `type Item = &u32` passed the impl check.
+        main = "fn main():i32{return 0;}"
+        data = self.reject(self.REF_ITER.format(kind="type", contract="from self.s") + main, "E0204")
+        self.assertIn("declare `ref type Item;`", data["diagnostics"][0]["message"])
+        # K15: a lending impl (result from the receiver borrow, written or default) -> E0204.
+        for contract in ("from self", ""):
+            data = self.reject(self.REF_ITER.format(kind="ref type", contract=contract) + main, "E0204")
+            self.assertIn("lending impl", data["diagnostics"][0]["message"])
+        # A generic body cannot return or store an item past the receiver (conservative).
+        head = "module m; interface Iter{ ref type Item; fn next(self:&mut Self):Self.Item?; } "
+        self.reject(head + "fn first<ref I: Iter>(var it: I):I.Item?{return it.next();} " + main, "E0204")
+        self.reject(head + "struct H<T>{t:T;} fn keep<ref I: Iter>(var it: I):void{"
+                    "if let x=it.next(){let h:H<I.Item>={t:move x};}} " + main, "E0204")
+        # DF.3b review: a requirement whose `ref type` result is `from key` (not the receiver)
+        # let two live `&mut` items alias; refuse it at the requirement (also on instance recheck).
+        probe = ("module m; interface Get{ ref type Item; fn get(self:&mut Self,key:&u32):Self.Item from key; } "
+                 "struct H impl Get{m:u32;} type H.Item=&mut u32; "
+                 "fn H.get(self:&mut H,key:&u32):&mut u32 from self.m{return &mut self.m;} "
+                 "fn H.pair(self:&H,a:&mut u32,b:&mut u32):u32{*a=2;*b=40;return *a;} "
+                 "fn two<ref G: Get>(var g:G):u32{let k:u32=1;let a=g.get(&k);let b=g.get(&k);"
+                 "return g.pair(move a,move b);} "
+                 "fn main():i32{var h=H{m:0};return two(h) as i32;}")
+        data = self.reject(probe, "E0204", env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        self.assertIn("borrows the receiver", data["diagnostics"][0]["message"])
+
     def test_multi_source_returned_borrow_runs(self):
         # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;
         # shared + exclusive sources give a `&mut` result (Rhift `core.map(&mut buf)`, U9).
