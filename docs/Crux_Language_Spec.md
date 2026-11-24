@@ -762,6 +762,13 @@ Rules:
    - The C11-style `*_explicit` forms take orderings: `load_explicit(.acquire)`,
      `compare_exchange_explicit(e, d, .acq_rel, .acquire)`.
    - Orderings are constant expressions; an invalid or non-constant one -> E0861. [T4]
+     A constant ordering is a `MemoryOrder` case written at the call (`.acquire`,
+     `MemoryOrder.acquire`). Invalid: a load with `release` / `acq_rel`, a store with `acquire` /
+     `acq_rel`, a compare-exchange failure order `release` / `acq_rel`, a `relaxed` fence.
+   - The operations are compiler-provided (no std bodies): each lowers to one atomic
+     instruction at every optimization level, with alignment equal to the size. Pointer `T` has
+     `load` / `store` / `swap` / compare-exchange only; `bool` has no arithmetic, `fetch_nand`,
+     `fetch_min` or `fetch_max` (E0102).
    - RMW arithmetic says `wrapping` because hardware wraps and section 5 forbids silent wrap. A checked atomic add is a std
      CAS loop. [T3, T5]
 5. `std::atomic::fence(order)` and `compiler_fence(order)` (an ISR/signal fence that emits no instruction).

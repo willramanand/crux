@@ -863,8 +863,10 @@ Lane C (tooling):
 - [ ] H4.1b [O] Conditional marker statement `Mutex<T: Transfer> impl unsafe Share;` (D-H4.2) + std opt-ins
       (`ArrayList<T>` -> `String` / `OsString` / `Path` / `DirEntry` follow) + generic-body instances over
       parameters (`Wrap<T>` with `T: Share`). memory-model.md `### H4.1 implementation notes` Left
-- [ ] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per
-      op x order; x86-64 + aarch64 asm spot checks (`lock`, `ldar` / `stlr`); C `_Atomic` twin
+- [x] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per
+      op x order; x86-64 asm spot checks (`lock xadd`, xchg store, full fence) (slice 1, D857)
+- [ ] H4.2b [O] H4.2 slice 2: aarch64 IR + object (`ldar` / `stlr`), C `_Atomic` twin, `T*?` atomics,
+      `is_lock_free` / `get_mut`, LSP detail, debugger test. memory-model.md `## H4.2 implementation notes` Left
 - [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
       Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests
 - [ ] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;

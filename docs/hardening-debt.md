@@ -5,6 +5,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 `- [ ] <area> | <what> | <file:line or doc section> | <step that deferred it>`.
 
 ## Skipped per-step checks (fast mode default, run at phase ends / HX)
+- [ ] atomics | H4.2 FAST: generic body `Atomic<T>` op with T a parameter skips E0860 / op-class checks (instances unchecked; a bad T reaches lowering as an internal error) | src/checker.cpp atomic_width | H4.2b
+- [ ] atomics | H4.2 FAST: no debugger script for atomic ops (debug-info rule); ops inherit the statement location | tests/test_debugger.py | H4.2b
+- [ ] atomics | H4.2 FAST: receiver must be a place or reference; temporaries go through `receiver` (not tested) | src/checker.cpp atomic_method | H4.2b
 - [ ] all | G8 tidy, G7 perf-gate, G3 full ctest, G4 Linux, G10 TSan per step -> phase end only | gates.ps1 | fast mode
 - [ ] all | RED / mutant proofs for feature guards, seeded oracles, fuzz harnesses for new features | brief.md | fast mode
 

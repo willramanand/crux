@@ -154,6 +154,29 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   property is a function of already-hashed inputs (field types incl. private, `conform unsafe` lines, deps'
   deep hashes). `///` = the line directly above the declaration's first token. Alt: TypeTraits bits + explicit
   `share=` text (needs Program in `interface_text`).
+- D857 (H4.2 slice 1) Ops = checker rewrite to `Expr::PointerMethod` `atomic.<op>` (receiver -> `&Atomic<T>`,
+  orders folded into `link_name`, order args dropped); `MemoryOrder` lives in std::atomic (std already has a
+  comparison `Ordering`); an order is constant only as a case written at the call (a `const` naming one = E0861
+  until `const` folding of enum values); `bool` atomics work on the i8 byte (zext / trunc); x86-64 seq_cst
+  `fence` = `lock or $0, (%rsp)` (LLVM generic tuning, a full barrier like `mfence`; clang C does the same);
+  u128 on windows-x64 also E0860 until H5.2 (D-H4.4). Alt: std bodies over raw intrinsics (D-H4.3 alt).
+
+## H4.2 implementation notes
+- Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /
+  `atomic_fence` / `atomic_order` (E0861) / `atomic_width` (E0860) beside `c_string_method`
+  (`src/checker.cpp`); lowering `Backend::atomic_operation` (`src/lowering/expressions.cpp`); builder
+  `atomic_load` / `atomic_store` / `atomic_rmw` / `cmpxchg` / `fence`; Sink + TextSink + LlvmSink mirrors
+  (`LLVMSetOrdering`, `LLVMBuildAtomicRMW`, `LLVMBuildAtomicCmpXchg`, `LLVMSetWeak`, `LLVMBuildFence`).
+  Std: `stdlib/std/atomic.cx` (`MemoryOrder`, `Atomic<T> impl unsafe Share, unsafe Transfer` over
+  `InteriorMut<T>`, `new` / `as_ptr` / `into_inner`). Manual 22.
+- Tests: `test_atomic_operations` (run debug + release, IR per op x order, x86-64 objdump `lock xadd` /
+  `xchg` / full fence), `test_atomic_rejections` (E0861 table, E0860 f32 / u128 windows / i128 linux-x64,
+  E0102 pointer / bool ops); manual 22 doctests.
+- Left (H4.2 slice 2): aarch64 IR + object (`ldar` / `stlr` / `ldaxr` / `stlxr`; vendored LLVM is X86 only ->
+  external clang / llc); C `_Atomic` twin (both sides fetch_add one object); `T*?` atomics (IR not a bare
+  ptr); `is_lock_free()`, `get_mut`; LSP completion detail from the table; bare `fence` via
+  `import std::atomic::fence`; scripted debugger test (debug-info rule); E0860 at the `Atomic<T>` type
+  mention (today at the op call).
 
 ## H4.1 implementation notes
 - Code: `marker_rule` / `marker_type` / `bound_failure_tail` beside `plain_rule` (`src/checker.cpp`);
