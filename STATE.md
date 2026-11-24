@@ -21,8 +21,8 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
   Done `df-3b-ref-type` DF.3b slice 1: DF.3a nits, `ref type X;` + D124 impl contracts + K15 E0204, generic `I.X` opaque loan (D761; notes `### DF.3`, debt DF.3b). Lane A next D762.
   User review lane A: D761, D760, D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls).
 **NEXT B:** H4.1 Share / Transfer inference + impl unsafe (E0863) (docs/architecture/memory-model.md section E + Steps H4.1).
-  Done `r6a-5-phase-end` R6a.5 R6a-I end (0.4.1): 4d nits; security review (D854: Win non-WTF-8 paths refused, `=` env names unset; test_os_boundary_security); perf read_file / write_atomic vs C++ / Rust; manual ch21 "OS and files" (notes `### R6a.5`, debt `R6a.5`). Lane B next free D855. Sign-off: ROADMAP R6a.5 console check.
-  User review lane B: D854-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
+  Done `fix-g3-main`: G3 green on main again (W1b constant GEP on a global spelled alike by both sinks; DF.1a-stale E0901 test rows; D855 env name WTF-8; symlink row not silent; notes r6a-os-interop.md `### fix-g3-main`). Lane B next free D856. Sign-off: ROADMAP R6a.5 console check.
+  User review lane B: D855-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
 **NEXT C:** S1 slice 9b swap-in: `crux fmt` spawns fmt-cx per D-C261 + cheap D-C258 flags (crux-fmt-s1.md `### slice 9a` Left + D-C261); then H4.3 statics (memory-model.md section F + Steps H4.3) once lane B lands H4.1, else H5.0 (build-config.md Steps H5.0), H5.1..
   Done `s1-fmt-9` S1 slice 9a: directive text decode (`lex::text_equals`, `$"` refuse, @target E0121), fuzz seed dir tests/fuzz/fmt (1350 inputs 0 mismatch), perf A/B O2 fmt-cx 0.55 / 0.62x C++ wall (PERFORMANCE.md S1 slice 9), CMake O2 in Release. Lane C next free D-C262.
   User review lane C: D-C261 (swap-in: spawn fmt-cx, C++ fallback json / discovery / exit 2, LSP stays C++), D-C260, D-C259 (crux-fmt-s1.md Calls); older ids in each doc's Calls.

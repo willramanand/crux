@@ -1162,6 +1162,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         perf read_file / write_atomic vs C++ / Rust (notes), manual ch21 "OS and files" + stdout-next-to-C
         section. Sign-off (manual): run a `println` program in a console window, then piped through
         `more`; lines show at once in the console, all text arrives through the pipe.
+  - [x] R6a.5 fix-g3 (`fix-g3-main`): G3 on main green again: W1b constant GEP on a global (std::io
+        out_flush) spelled alike by both sinks, DF.1a-stale E0901 rows, env name D855, symlink row not silent.
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,

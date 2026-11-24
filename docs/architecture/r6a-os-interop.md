@@ -249,6 +249,9 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D855 (fix-g3-main, R6a.5 review nit) `env::var_os` name bytes that are not WTF-8 (only reachable
+  through `unsafe` `StringView.from_utf8_unchecked`) = `invalid_input` on Windows, like
+  `fs::check_path` (D854), not unset: a refused input stays visible. POSIX passes the bytes.
 - D854 (R6a.5 security review) inputs the OS would misread are refused before the call: Windows
   path bytes that are not WTF-8 = `invalid_input` (U+FFFD substitution would alias two names; Rust
   cannot build such an OsStr, so no Rust rule), via `sys::os_bytes_ok` in `fs::check_path`;
@@ -956,3 +959,12 @@ Estimate: 11 steps / 27 slices
   stat + set_permissions + entropy call.
 - Manual: chapter 21 "OS and files" (env / path / fs sections moved from ch20 by script, intro on
   refused inputs, "Standard output next to C code" section, doctested). Version 0.4.1.
+
+### fix-g3-main (implementation notes)
+- Phase-end G3 found two failures on main: conformance `test_params_rejections` (DF.1a made arrays of
+  destructor elements storable, so `params xs: Slice<D>` is legal per spec §params "packs like an array
+  literal"; row was stale, as was `(own i32)[2]` in `test_unsupported_and_cli`) and ir-sink-equivalence
+  ICE "W1b" in `std.io$out_flush` (first field load from a global, R6a.4f; fix in the sinks, see
+  fast-builds-p1b-capi-audit.md W1b). New `test_params_noncopy_elements` (drops once, O0 + O2).
+- Review nits: D855 `var_os` WTF-8 check + `env` row in test_os_boundary_security; its symlink row
+  prints why it did not run instead of passing silently.
