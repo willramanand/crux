@@ -133,7 +133,9 @@ std::vector<std::string> sanitizer_link_arguments(std::string_view set) {
     const bool safe_icf = std::any_of(std::begin(base), std::end(base) - 1, [](const char* a) {
         return std::string_view(a) == "--icf=safe";
     });
-    if (captured && safe_icf) {
+    // Only when a runtime is actually linked: a set this toolchain did not capture (empty list)
+    // links unsanitized, so the base `--icf=safe` stays.
+    if (!arguments.empty() && safe_icf) {
         arguments.emplace_back("--icf=none");
     }
     return arguments;

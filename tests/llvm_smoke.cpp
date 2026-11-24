@@ -9,6 +9,7 @@
 #include "config.hpp"
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -231,6 +232,14 @@ int main(int argc, char** argv) {
         require(refused.object.empty() &&
                     refused.error == "no LLVM target for aarch64-unknown-linux-gnu",
                 "non-x86 triple: '" + refused.error + "'");
+        // H4.6 (h4-4 review): `--icf=none` follows linked sanitizer runtimes only; a set with no
+        // captured runtime adds nothing (the base `--icf=safe` stays).
+        for (const std::string_view set : {"", "bogus", "address", "fuzzer", "thread"}) {
+            const auto extra = crux::sanitizer_link_arguments(set);
+            const bool icf_none = std::ranges::find(extra, "--icf=none") != extra.end();
+            require(!icf_none || extra.size() > 1,
+                    "sanitizer set '" + std::string(set) + "' adds --icf=none without a runtime");
+        }
         std::puts("llvm-smoke ok");
         return 0;
     } catch (const std::exception& error) {
