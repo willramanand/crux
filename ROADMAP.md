@@ -1610,6 +1610,23 @@ step at a quiet point (no lanes mid-step), before any public release / package r
 - [ ] N1 Rename script (extend rename_to_crux.py -> rename_to_corax.py) + one commit; gates G1-G8 + G3; editor
       grammars + Zed pin re-check; old names -> clear error / alias only if user wants (default: no compat, early stage)
 
+## Nice to haves (user 2026-11-23: way down the road; no lane, no schedule; promote to a phase only on user word)
+
+- **Mobile: Android + iOS.** Needs H5 target conditions, H9 macOS (Mach-O + ObjC), R6a/R6b std, PK cross deps,
+  Rhift Metal backend. Pieces: (1) targets `aarch64-linux-android<api>`, `aarch64-apple-ios`, ios-sim arm64 /
+  x86_64; LLVM AArch64 backend; `--target` + sysroot + linker (NDK clang / lld, Apple ld64 via xcrun); cache key
+  carries target. (2) std: Bionic (Linux path minus glibc-isms, API-level gating, emulated TLS), Darwin (shares
+  macOS); iOS no fork/exec -> `std::process` cfg'd off, sandbox paths, no JIT / W^X; logcat / os_log.
+  (3) app model: Android `.so` + NativeActivity / GameActivity `android_main` + JNI bindings; iOS static lib /
+  xcframework + UIKit via ObjC runtime interop (`objc_msgSend`, selectors, blocks, ARC rules; also serves macOS
+  Metal / AppKit); lifecycle (suspend, memory warnings, surface loss, main thread). (4) Rhift: Vulkan on Android,
+  Metal on iOS; touch, audio (AAudio / CoreAudio), safe areas, DPI. (5) packaging: `crux build --target android`
+  -> per-ABI `.so` + Gradle template or own aapt2 / zipalign / apksigner; iOS Xcode project gen or xcodebuild,
+  Info.plist, entitlements, signing; iOS builds need a macOS host (Apple license). (6) debug / test: DWARF +
+  dSYM, lldb remote, ndk-stack, HWASan / sim ASan, emulator + simulator runners, device smoke.
+  Rough order: Android cross + std -> NativeActivity Vulkan triangle -> JNI -> ObjC interop -> Rhift Metal ->
+  iOS sim -> iOS device + signing -> mobile game-loop sample.
+
 
 ## Open design questions (do not invent; ask user / amend spec)
 
