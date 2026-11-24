@@ -1470,11 +1470,11 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [x] DF.2 [O] Same-loan store (D128, D758) + model `store_through`
 - [x] DF.2b [O] Exclusive view move-out + restore through `&mut self` (`self.rest = (move self.rest).slice(1, n)`)
 - [x] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
-- [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
+- [x] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
   (slice 1 done: nits, `ref type` + D124 impl contracts + K15, D761; slice 2: K20, K8 + refs, gen, replace)
   (slice 5 done: `Fn..` implies `ref` D766-D767; slice 6 done: move-while-borrowed for any type D768;
-  slice 7 done: `let rr = &r` locals D769; slice 8 done: `Self.X` loans D770; slice 9 OPEN: replace<ref T>, DF.3b stays
-  unticked until it lands; `&mut StringView` moved to "StringView to std source")
+  slice 7 done: `let rr = &r` locals D769; slice 8 done: `Self.X` loans D770; slice 9 done: `replace<ref T>` same-loan
+  store at the caller D775; `&mut StringView` moved to "StringView to std source")
 - [x] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
       (slice 1 done: shared split_first / split_at D771, P1 iterators.cx as written, K16 caller rejects; slice 2
       done: unsafe split anchor `SliceMut.from_raw_parts_split` + split_first_mut / split_at_mut D772; slice 3
@@ -1482,6 +1482,8 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
       done: split items at the caller + K16b/d E0204 at the impl D774, P1b `bump_pair`, model seeds K16b-d)
 - [ ] DF.3e [O] A field of a noncopyable rvalue moves out (`split_at_mut(v, 1).right`, today E0902;
       friction-log 2026-11-24 DF.3c slice 2)
+- [ ] DF.3f [O] A result hint `T?` (`return f(..)`, `x = f(..)` into an optional) infers a generic `T` result as the
+      payload: `return memory::replace(&mut self.v, null)` is E0102 (friction-log 2026-11-24 DF.3b slice 9)
 - [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
       types over type parameters (friction-log 2026-11-24 DF.3b slice 5)
 - [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10

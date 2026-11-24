@@ -8204,6 +8204,53 @@ fn main():i32{
             "if let p=r{let v:u32=*p;return v as i32;}return 0;}")
         self.reject(dangle, "E0204")
 
+    REPLACE_HEAD = ("module m; import std::memory; ref struct It{rest:&u32;} ref struct M{p:&mut u32;} "
+                    "ref struct Holder{it:It?;} ")
+
+    def test_replace_ref_t(self):
+        # DF.3b slice 9 (D775): `memory::replace<ref T>` of a borrow-carrying T = the store
+        # `*dest = value` at the caller (same-loan store) + an old value holding `*dest`'s loans.
+        # Old compiler: E0204 "declare `<ref T>`" for every borrow-carrying T.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        source = self.REPLACE_HEAD + (
+            "fn Holder.take(self:&mut Holder):It? from self.it{"
+            "let old=memory::replace(&mut self.it,null);return move old;} "
+            "fn main():i32{let a:u32=30;let b:u32=12;var it:It?=It{rest:&a};"
+            "let old=memory::replace(&mut it,null);var h=Holder{it:It{rest:&b}};let t=h.take();"
+            "var u:&u32?=&a;let w=memory::replace(&mut u,null);let s:It?=It{rest:&b};var v=s;"
+            "let same=memory::replace(&mut v,s);var x:u32=1;var m:M?=M{p:&mut x};"
+            "{let o=memory::replace(&mut m,null);if let q=move o{*q.p+=1;}}var n:u32=0;"
+            "if let o=old{n+=*o.rest;}if let p=t{n+=*p.rest;}if let y=w{n-=*y;}"
+            "if let z=same{n+=*z.rest-12;}let k:u32=memory::replace(&mut n,0)+28+x;return k as i32;}")
+        for env in (None, recheck):
+            self.accept(source, env=env)
+        self.native(source, exit_code=42)
+        self.native(source, exit_code=42, mode="release")
+        for name, (body, code) in {
+            "new loan": ("fn main():i32{let a:u32=30;var it=It{rest:&a};{let b:u32=12;"
+                         "let old=memory::replace(&mut it,It{rest:&b});}return (*it.rest) as i32;}", "E0204"),
+            "old escapes": ("fn main():i32{var keep:It?=null;{let c:u32=1;var it:It?=It{rest:&c};"
+                            "let o=memory::replace(&mut it,null);keep=move o;}"
+                            "if let k=keep{return (*k.rest) as i32;}return 0;}", "E0204"),
+            "owner while old lives": ("fn main():i32{var x:u32=1;var m:M?=M{p:&mut x};"
+                                      "let old=memory::replace(&mut m,null);x+=1;"
+                                      "if let o=move old{*o.p+=1;}return 0;}", "E0202"),
+            "param loan into self": ("fn Holder.put(self:&mut Holder,other:It?):It? from self.it{"
+                                     "let old=memory::replace(&mut self.it,move other);return move old;} "
+                                     "fn main():i32{return 0;}", "E0204"),
+            "deferred param": ("fn g(it:&mut It){let b:u32=12;defer memory::replace(it,It{rest:&b});} "
+                               "fn main():i32{return 0;}", "E0204"),
+            "deferred local": ("fn main():i32{let a:u32=30;var it=It{rest:&a};{let b:u32=12;"
+                               "defer memory::replace(&mut it,It{rest:&b});}return (*it.rest) as i32;}", "E0204"),
+            "generic forward": ("fn f<ref T>(d:&mut T,v:T):T from d{return memory::replace(d,move v);} "
+                                "fn main():i32{return 0;}", "E0204"),
+        }.items():
+            for env in (None, recheck):
+                with self.subTest(name, recheck=env is not None):
+                    data = self.reject(self.REPLACE_HEAD + body, code, env=env)
+                    if code == "E0204" and name != "old escapes":
+                        self.assertIn("same-loan store", data["diagnostics"][0]["message"])
+
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
         # dropped at its scope end, so its loans do not end early. Old compiler accepted every

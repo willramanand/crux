@@ -11493,6 +11493,7 @@ class Checker {
             e->borrow_carried = f.borrow_carried;
             e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
+            e->store_through = f.store_through;
             if (!f.parameters.empty() && f.parameters.back().params &&
                 e->args.size() + 1 >= f.parameters.size()) {
                 params_arguments(e, f);
@@ -14556,6 +14557,8 @@ class Phases {
                                    f.receiver && f.borrow_from.empty() &&
                                    (f.name == "Arena.create" || f.name == "Arena.try_create") &&
                                    f.parameters[0].type.form == Type::SharedReference;
+                    f.store_through = unit->shipped_std && unit->module.name == "std.memory.core" &&
+                                      !f.receiver && f.name == "replace";
                     // R4-14 (D949): with `from a, b`, any listed exclusive input will do.
                     bool exclusive_source =
                         f.parameters[*f.borrow_source].type.contains_mutable_borrow();

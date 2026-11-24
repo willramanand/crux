@@ -1025,6 +1025,8 @@ struct Expr {
     bool operands_first = false;
     // R5.6a (D838): a call to a sealed fresh-loan fn (Function::fresh_loan).
     bool fresh_loan = false;
+    // DF.3b slice 9 (D775): a call to the shipped std::memory replace (Function::store_through).
+    bool store_through = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
     // R5.9a: a hole the handler lowering already checked before placing it in a step call;
@@ -1179,6 +1181,10 @@ struct Function {
     // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped std::arena
     // only (sealed by path, no user annotation): `&self -> &mut T`, each result a fresh place.
     bool fresh_loan = false;
+    // DF.3b slice 9 (D775): the shipped `std::memory::replace<ref T>` (sealed by path): its
+    // body moves bitwise, so every call is checked as the store `*dest = value` (same-loan
+    // store, D758) and the result carries the loans `*dest` held.
+    bool store_through = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled

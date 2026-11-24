@@ -31,11 +31,15 @@ pub fn swap<T>(a: &mut T, b: &mut T) {
 /// Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise;
 /// nothing is dropped). It moves an element out of an array or view, which `move a[i]` cannot:
 /// `let old = memory::replace(&mut a[i], fresh);`. The caller owns `old` and drops it once.
-pub fn replace<T>(dest: &mut T, value: T): T {
+/// A `T` that borrows (a ref struct, a reference, a view) is checked as the store `*dest =
+/// value` at the call: `value` may carry only loans `*dest` already holds (`null` takes an
+/// item out: `memory::replace(&mut self.it, null)`), and `old` holds `*dest`'s loans.
+pub fn replace<ref T>(dest: &mut T, value: T): T from dest {
     unsafe {
-        let p = &raw mut *dest;
-        let old = p.read();
-        p.write(move value);
+        var old = uninit_value<T>();
+        copy_nonoverlapping(&raw *dest, &raw mut old, 1);
+        copy_nonoverlapping(&raw value, &raw mut *dest, 1);
+        forget(move value);
         return move old;
     }
 }

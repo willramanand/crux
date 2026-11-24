@@ -2515,6 +2515,45 @@ class BorrowChecker {
             }
         }
     }
+    // DF.3b slice 9 (D775): `memory::replace(dest, value)` of a borrow-carrying T is the store
+    // `*dest = value` at the caller (the std body moves bitwise, unseen by the checker). The
+    // caller keeps its view of what `*dest` carries, so as in same_loan_store (D758) every loan
+    // `value` carries must be one `*dest` already holds at the same position (or a split of
+    // it, returned_below); the result (the old value) takes those held loans (`from dest` as a
+    // carried path, see field_references), so it never outlives what `*dest` borrowed.
+    void replace_store(const Expr& e, const LoanSet& dest, const LoanSet& stored,
+                       const State& state) const {
+        if (!region_checks || stored.empty()) {
+            return;
+        }
+        constexpr const char* rule =
+            "`memory::replace` of a value that borrows may store only the loans `*dest` "
+            "already holds (same-loan store); assign a local directly (`r = value`) to "
+            "give it new loans";
+        for (const auto& target : dest) {
+            const auto& loan = loans.at(static_cast<size_t>(target.loan));
+            std::optional<std::vector<Reference>> carried;
+            if (auto found = borrowed_carried.find(target.loan); found != borrowed_carried.end()) {
+                carried = found->second;
+            } else if (loan.path.root.is_parameter()) {
+                carried = carried_references(state, loan.path, {}, e.type);
+            }
+            if (!carried) {
+                source.fail("E0204", rule, e.args[0]->span);
+            }
+            for (const auto& reference : stored) {
+                const bool held =
+                    std::any_of(carried->begin(), carried->end(), [&](const Reference& inner) {
+                        return inner.at == reference.at &&
+                               (inner.loan == reference.loan ||
+                                returned_below(reference.loan, inner.loan));
+                    });
+                if (!held) {
+                    source.fail("E0204", rule, e.args[1]->span);
+                }
+            }
+        }
+    }
     // DF.3c slice 3 (K16a): `loan` was taken by `from` calls directly on `held` itself (each
     // link a call result whose one input loan is the previous link, ending at `held`, e.g.
     // `split_first_mut(move self.rest).rest` on the moved-out view): a subplace of what the
@@ -5113,6 +5152,10 @@ class BorrowChecker {
             bool more_absences = false;
             // `&mut` arguments into result-bearing storage, reinstated once the call runs (D149).
             std::vector<std::pair<Path, const Type*>> replaced;
+            // DF.3b slice 9 (D775): `memory::replace(dest, value)` of a borrow-carrying T.
+            const bool replace_borrows =
+                e.store_through && e.args.size() == 2 && e.type.contains_borrow();
+            LoanSet replace_stored;
             for (size_t step = 0; step < e.args.size(); ++step) {
                 // c7 slice 4: `operands_first` evaluates the arguments after the first, then the
                 // first.
@@ -5202,6 +5245,9 @@ class BorrowChecker {
                 if (e.borrow_source == argument_index) {
                     returned_input = argument;
                 }
+                if (replace_borrows && argument_index == 1) {
+                    replace_stored = argument.references.check();
+                }
                 // R4-14 (D949): the result also carries every further listed input's loans.
                 if (e.borrow_sources_more &&
                     std::find(e.borrow_sources_more->begin(), e.borrow_sources_more->end(),
@@ -5242,7 +5288,13 @@ class BorrowChecker {
                     reinstate(path, *referent, state);
                 }
             }
-            if (e.borrow_source && !capture) {
+            // Position-independent: a deferred replace is checked at registration too, since
+            // the scope-exit run checks nothing (a loan on a scope local would dangle).
+            if (replace_borrows) {
+                replace_store(e, returned_input.references.def(), replace_stored, state);
+            }
+            // A plain T keeps the old result: no loans, no origin (`from dest` is for ref T).
+            if (e.borrow_source && !capture && (!e.store_through || replace_borrows)) {
                 if (!returned_origins.contains(&e) &&
                     returned_origins.size() >= split_origin_span) {
                     source.fail("E0002", "a function exceeds 2^61 returned-borrow origins", e.span);
@@ -5252,13 +5304,15 @@ class BorrowChecker {
                 const size_t projection = returned_projection - origin->second;
                 // DF.3c slice 4 (K16c): a `from p.field` result through a reference on an
                 // exclusive loan of the field takes a split origin (disjoint per call).
-                const bool split_call = (!e.borrow_field.empty() || e.borrow_carried) &&
-                                        !e.fresh_loan && e.args[*e.borrow_source]->type.reference();
+                const bool split_call =
+                    (!e.borrow_field.empty() || e.borrow_carried || replace_borrows) &&
+                    !e.fresh_loan && e.args[*e.borrow_source]->type.reference();
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
                 LoanSet returned_input_refs = returned_input.references.def();
                 // D770: a carried `Self.X` result is a `from self.field` with an empty field path.
-                const bool from_field = !e.borrow_field.empty() || e.borrow_carried;
+                const bool from_field =
+                    !e.borrow_field.empty() || e.borrow_carried || replace_borrows;
                 if (from_field) {
                     returned_input_refs = field_references(e, returned_input_refs, state);
                 }

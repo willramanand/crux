@@ -407,7 +407,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `swap` | fn | `pub fn swap<T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
-| `replace` | fn | `pub fn replace<T>(dest: &mut T, value: T): T` | Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise; nothing is dropped). |
+| `replace` | fn | `pub fn replace<ref T>(dest: &mut T, value: T): T from dest` | Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise; nothing is dropped). |
 | `Uninit` | struct | `pub struct Uninit<linear T>` | A slot with the size and alignment of `T` that may hold no value yet (spec section 15 Raw memory rule 8). |
 | `Uninit.new` | fn | `pub fn Uninit.new(): Self` | A fresh slot; nothing is stored. |
 | `Uninit.as_ptr` | fn | `pub fn Uninit.as_ptr(self: &Self): const T*` | A pointer to the (possibly uninitialized) contents; reading through it needs a write first. |

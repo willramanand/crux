@@ -661,6 +661,58 @@ fn main(): i32 {
 }
 ```
 
+`memory::replace` is `<ref T>`: for a `T` that borrows, the call is checked as the store `*dest = value`, so
+`value` may carry only loans `*dest` already holds (`null` takes an item out), and the old value holds those
+loans. To give a local new loans, assign it directly:
+
+```crux run expect-exit=42
+module borrowing::replace_ref;
+
+import std::memory;
+
+ref struct It {
+    rest: &u32;
+}
+
+ref struct Holder {
+    it: It?;
+}
+
+fn Holder.take(self: &mut Holder): It? from self.it {
+    let old = memory::replace(&mut self.it, null);
+    return move old;
+}
+
+fn main(): i32 {
+    let a: u32 = 42;
+    var h = Holder { it: It { rest: &a } };
+    if let it = h.take() {
+        return (*it.rest) as i32;
+    }
+    return 1;
+}
+```
+
+```crux expect-error=E0204
+module borrowing::replace_new_loan;
+
+import std::memory;
+
+ref struct It {
+    rest: &u32;
+}
+
+fn main(): i32 {
+    let a: u32 = 30;
+    var it = It { rest: &a };
+    {
+        let b: u32 = 12;
+        let old = memory::replace(&mut it, It { rest: &b });
+    }
+    return (*it.rest) as i32;
+}
+```
+
 ### Borrowing associated types: `ref type`
 
 An interface's associated type is owned unless it says `ref type`. Only then may a conformance give it a

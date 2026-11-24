@@ -520,3 +520,15 @@ Entry format:
 - Proposal: std `Clone` interface (explicit `.clone()`, rule 7) with built-in conformances; then owned
   set ops + a `union` iterator; ROADMAP R5.10 carry row.
 - Outcome:
+
+## 2026-11-24 DF.3b slice 9 severity medium: an optional result hint infers a generic `T` as the payload
+
+- Context: `fn Holder.take(self: &mut Holder): It? from self.it { return memory::replace(&mut self.it, null); }`.
+- Repro (old compiler too, plain `T`): `struct P<U> { v: U?; } fn P.take(self: &mut Self): U? { return
+  memory::replace(&mut self.v, null); }` -> E0102 "expected &mut U, found &mut U?"; with `replace<U?>` the
+  return (or `let r: U? = ..`, `keep = ..` into an optional) is E0102 "expected U, found U?". Also
+  `fn put<U>(slot: &mut U?)` called with `&mut o` (`o: u32?`) is E0102 "does not fit &mut U?".
+- Workaround: bind without a hint first: `let old = memory::replace(&mut self.it, null); return move old;`.
+- Proposal: the implicit optional wrap of a hint (`T` into `T?`) must not unify a generic result with the
+  payload when the call itself can produce `T?`; infer `U` from `u32?` against `U?`. ROADMAP DF.3f.
+- Outcome:

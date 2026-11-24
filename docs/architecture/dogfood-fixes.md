@@ -519,11 +519,23 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `test_ref_associated_type_rejects` "return past the receiver" now uses `from k` (the default `from it`
   return is sound: concrete twin `fn cfirst(var it: Items): &u32?` was already accepted); manual 06
   `ref_type_generic`. Time box: `&mut StringView` + `replace<ref T>` moved to slice 9.
-- Left (DF.3b slice 9): `&mut StringView`: means `&mut R` of a ref struct (D765 + DF.2 same-loan store), which
-  needs StringView loans (D557 lift; D558 E0901 stays until then); ROADMAP "StringView to std source" (`ref
-  struct StringView { bytes: Slice<u8> }`) gives them through the general ref struct rules, so build it there,
-  not as a second special case. `replace<ref T>` (design above: call-site same-loan store of `value` into
-  `*dest` + result `from dest`).
+- DF.3b slice 9: `replace<ref T>` (D775). Std body: `uninit_value<T>()` + two `copy_nonoverlapping` +
+  `forget` (a raw `read` of a borrow-carrying pointee is E0102, D665; the body moves bitwise, so the generic
+  and per-instance body checks see no loans). Checker: `Function::store_through` (sealed: shipped
+  `std.memory.core` `replace`) -> `Expr::store_through`. Caller (borrowing.cpp Call, `replace_store`): for a
+  borrow-carrying T every loan `value` carries must be one `*dest` holds at the same position (`borrowed_carried`
+  of the `&mut place` loan, or a parameter's carried loans; equal or `returned_below`), else E0204; the result is
+  a carried `from dest` (field_references, split origin for exclusive loans). A plain T keeps the old caller
+  path (no origin). Test `test_replace_ref_t` (O0 + O2 = 42, RECHECK; rejects x default / RECHECK: new loan,
+  old escapes, owner access while old lives E0202, param loan into `self.it`, generic forward); manual 06
+  `replace_ref`. Review carry first: DF.3c s4 nits (split rule docs = code, E0206 wording, comment).
+  `&mut StringView` (means `&mut R` of a ref struct, needs StringView loans: D557 lift, D558 E0901 until then)
+  moved to ROADMAP "StringView to std source" (general ref struct rules, no second special case).
+- D775 (DF.3b slice 9, lead call, user-overridable): `replace<ref T>` is the same-loan store, not a
+  reassignment: `memory::replace(&mut it, It { rest: &b })` with a local `it` is E0204 even when `b` outlives
+  `it` (assign the local directly). Design's "or shared and outliving dest's referent" relaxation not built
+  (DF.2 has none either). `dest` through a local `&mut` binding (`let d = &mut it; replace(d, ..)`) is E0902
+  (carried loans unknown), conservative.
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
