@@ -120,7 +120,9 @@ while (true) {
     `introduced the code where practical (fixup + autosquash, GIT_SEQUENCE_EDITOR=true), else a new focused commit. ` +
     `Finding unclear or needs design -> status blocked.\nFINDINGS:\n${JSON.stringify(real, null, 1)}\n` +
     `Then on the rebased tip rerun only the gates the fix touches (tidy -> G8; code -> G1 + targeted tests + G2), ` +
-    `not the whole set. Non-blocking extras you notice -> docs/hardening-debt.md line, not code.`,
+    `not the whole set. Non-blocking extras you notice -> docs/hardening-debt.md line, not code. LAST before ` +
+    `report: \`"C:/Program Files/LLVM/bin/clang-format.exe" -i\` on every C/C++ file the branch changes vs main, ` +
+    `fixup + autosquash if diff (lead merge fails on any clang-format diff).`,
     { label: `fix:${step}:${rounds}`, phase: 'Fix', agentType: 'builder-sonnet', schema: REPORT })
   fixes.push(fix)
   if (!fix || fix.status === 'blocked') return { step, stage: 'fix', built, fixes, review }
