@@ -12792,8 +12792,7 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
         self.accept(program, env=recheck)
         head = "module main; import std::slice; "
-        # A part of a parameter view returned through a fn boundary keeps the caller's loan; a
-        # view of a noncopyable T has a data pointer (as_mut_ptr was E0205 on generic T).
+        # A part of a parameter view returned through a fn boundary keeps the caller's loan.
         tail = (head + "fn tail(v: SliceMut<u32>): SliceMut<u32> { let s = slice::split_at_mut<u32>(v, 1);"
                 " return move s.right; }"
                 " fn main(): i32 { var xs: u32[3] = [1, 2, 3]; let t = tail(&mut xs); t[1] = 40;"

@@ -357,7 +357,8 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   own loans (anchor read, not moved, no new reborrow), so sibling views never conflict with each other,
   the owner stays blocked while any lives (E0202) and none outlives the anchor's loans (E0204). Unsafe
   obligation (`// Sound:` at each use): the views are disjoint and the anchor itself is not used while a
-  view lives (the checker does not see anchor reuse inside the block, as Rust's raw-parts split).
+  view lives, for the views' whole life, not only inside the `unsafe` block (the views escape it; the
+  checker does not see anchor reuse anywhere, as Rust's raw-parts split).
   General: chunks_mut / Map get_many_mut / swap can cut parts the same way. `slice::split_first_mut` /
   `split_at_mut` (`SplitFirstMut { first: &mut T, rest }`, `SplitAtMut { left, right }`) are written on
   it, traps as D771. Why (b): no compiler-known std fn, one general mechanism, the disjointness
