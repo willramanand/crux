@@ -29,7 +29,7 @@ const STACK_SIZE: usize = 2097152;
 
 /// What the child and its handle share: the result slot and two references (the child's and
 /// the handle's). Whoever lets go last drops the result left in the slot and frees the block.
-struct Packet<R> {
+struct Packet<linear R> {
     refs: Atomic<u32>;
     result: R?;
 }
@@ -115,7 +115,7 @@ export C fn crux_rt_thread_current(): u64 {
 
 /// A running (or finished, not yet joined) thread. `join` it for the result; dropping it
 /// detaches the thread.
-pub struct JoinHandle<R> {
+pub struct JoinHandle<linear R> {
     os: usize;
     packet: Packet<R>*;
 }
@@ -126,7 +126,7 @@ pub struct JoinHandle<R> {
 JoinHandle<R: Transfer> impl unsafe Transfer;
 
 /// Lets go of one reference; the last one drops an unclaimed result and frees the block.
-fn release<R>(packet: Packet<R>*) {
+fn release<linear R>(packet: Packet<R>*) {
     unsafe {
         let refs = &(*packet).refs;
         if (refs.fetch_sub_wrapping(1) != 1) {
@@ -173,7 +173,7 @@ export C fn crux_rt_thread_start(parameter: void*): void*? {
 }
 
 /// Stores the child's result and lets go of the child's reference.
-fn finish<R>(packet: Packet<R>*, value: R) {
+fn finish<linear R>(packet: Packet<R>*, value: R) {
     unsafe {
         (&raw mut (*packet).result).write(move value);
     }
@@ -191,7 +191,7 @@ fn block_of(size: usize, align: usize): u8* {
 }
 
 /// A packet with both references and no result, in `bytes` (a fresh block sized for it).
-fn new_packet<R>(bytes: u8*): Packet<R>* {
+fn new_packet<linear R>(bytes: u8*): Packet<R>* {
     unsafe {
         let packet = memory::transmute<PacketPtr<R>>(bytes);
         packet.write(Packet<R> { refs: Atomic<u32>.new(2), result: null });
@@ -201,7 +201,7 @@ fn new_packet<R>(bytes: u8*): Packet<R>* {
 
 /// Starts a thread running `f` with a `stack`-byte stack, named `name` (none when empty;
 /// NUL-free, checked by the caller); the OS error when it refuses (nothing leaks).
-fn launch<R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, stack: usize):
+fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, stack: usize):
     JoinHandle<R> fails i32 {
     let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
     let packet = new_packet<R>(bytes);
@@ -262,7 +262,7 @@ fn launch<R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, stack: 
 }
 
 /// Runs `f` on a new thread (unnamed, 2 MiB stack). Panics when the OS cannot start one.
-pub fn start<R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R> {
+pub fn start<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R> {
     match launch<R, F>(move f, "".bytes(), STACK_SIZE) {
         ok(handle) => {
             return move handle;
@@ -277,9 +277,12 @@ pub fn start<R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R> {
 pub fn JoinHandle.join(self: Self): R {
     sys::thread_join(self.os);
     let packet = self.packet;
-    memory::forget(move self);
+    // The handle ends here without its drop (no detach, no second release). A linear R makes
+    // the handle linear (D869), which `memory::forget` refuses; a never-dropped slot ends it.
+    var spent = memory::Uninit<JoinHandle<R>>.new();
     var taken: R? = null;
     unsafe {
+        spent.write(move self);
         taken = (&raw mut (*packet).result).read();
         (&raw mut (*packet).result).write(null);
     }
@@ -375,7 +378,7 @@ pub fn Builder.stack_size(self: Self, bytes: usize): Builder {
 }
 
 /// Runs `f` on a new thread with these settings; the OS error when it cannot start one.
-pub fn Builder.start<R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R>
+pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R>
     fails io::Error {
     let label = self.label.as_slice();
     var i: usize = 0;

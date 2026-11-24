@@ -3631,9 +3631,26 @@ bool holds_linear_parameter(const Program& program, const Type& type,
         type.traits->never_drops || !seen.insert(type.name.str()).second) {
         return false;
     }
+    // D869: a `<linear T>` argument makes the instance linear, field or no field.
+    const auto linear_argument = [&](const auto& instance) {
+        if (!instance.instance_of) {
+            return false;
+        }
+        const auto& declared = instance.instance_of->generics;
+        for (size_t i = 0; i < declared.size() && i < instance.instance_args.size(); ++i) {
+            if (declared[i].linear &&
+                holds_linear_parameter(program, instance.instance_args[i], seen)) {
+                return true;
+            }
+        }
+        return false;
+    };
     if (program.structures) {
         if (auto structure = program.structures->find(type.name);
             structure != program.structures->end()) {
+            if (linear_argument(*structure->second)) {
+                return true;
+            }
             for (const auto& field : structure->second->fields) {
                 if (holds_linear_parameter(program, field.type, seen)) {
                     return true;
@@ -3644,6 +3661,9 @@ bool holds_linear_parameter(const Program& program, const Type& type,
     if (program.enumerations) {
         if (auto enumeration = program.enumerations->find(type.name);
             enumeration != program.enumerations->end()) {
+            if (linear_argument(*enumeration->second)) {
+                return true;
+            }
             for (const auto& variant : enumeration->second->variants) {
                 for (const auto& field : variant.fields) {
                     if (holds_linear_parameter(program, field.type, seen)) {
@@ -8799,9 +8819,26 @@ class Checker {
                                 Type::array(element, Type::unsized));
         e->is_place = false;
     }
+    // D869: an instance of a struct / enum declared `<linear T>` is Linear when T's argument
+    // is, whether or not a field holds a T by value: the declaration says the type may own a T
+    // (a `T*` field owning a heap T: `thread::JoinHandle<R>`).
+    template <typename Declaration>
+    bool linear_argument(const Declaration& instance, std::unordered_set<std::string>& seen) const {
+        if (!instance.instance_of) {
+            return false;
+        }
+        const auto& declared = instance.instance_of->generics;
+        for (size_t i = 0; i < declared.size() && i < instance.instance_args.size(); ++i) {
+            if (declared[i].linear && holds_linear(instance.instance_args[i], seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
     // D584 / D659: whether a value of `t` owns a Linear value: a `<linear T>` parameter, or an
-    // aggregate (array, optional, result, `own`, struct field, enum payload) holding one.
-    // Pointers and references never own their referent. `seen` stops recursive instances.
+    // aggregate (array, optional, result, `own`, struct field, enum payload) holding one, or
+    // an instance whose `<linear T>` argument holds one (D869). Pointers and references never
+    // own their referent. `seen` stops recursive instances.
     bool holds_linear(const Type& t, std::unordered_set<std::string>& seen) const {
         if (t.pointer() || t.reference()) {
             return false;
@@ -8827,6 +8864,9 @@ class Checker {
         }
         if (auto structure = program.structures->find(t.name);
             structure != program.structures->end()) {
+            if (linear_argument(*structure->second, seen)) {
+                return true;
+            }
             for (const auto& field : structure->second->fields) {
                 if (holds_linear(field.type, seen)) {
                     return true;
@@ -8835,6 +8875,9 @@ class Checker {
         }
         if (auto enumeration = program.enumerations->find(t.name);
             enumeration != program.enumerations->end()) {
+            if (linear_argument(*enumeration->second, seen)) {
+                return true;
+            }
             for (const auto& variant : enumeration->second->variants) {
                 for (const auto& field : variant.fields) {
                     if (holds_linear(field.type, seen)) {

@@ -14053,6 +14053,49 @@ fn main():i32{
                 self.assertRegex(line, r"^crux-(trace|frame) ")
         self.assertGreaterEqual(rounds, 5)
 
+    def test_linear_through_parameter(self):
+        # D869 (R8.1 slice 4): a struct / enum declared `<linear T>` is linear when T's argument
+        # is, with or without a by-value T field (`JoinHandle<R>` holds `Packet<R>*`). Old
+        # compiler: every reject below was accepted (the pointer field hid the T).
+        head = ("module m; import std::thread; import std::thread::JoinHandle; "
+                "import std::memory;\nstruct Owner<linear T> { p: T*; }\n"
+                "enum Maybe<linear T> { some { p: T* }, none }\nfn sink<U>(u: U) {}\n")
+        rejects = [
+            ("fn f<linear T: Transfer>(h: JoinHandle<T>) { memory::forget(move h); }",
+             "E0102", "error", "forget cannot end a Linear"),
+            ("fn f<linear T: Transfer>(h: JoinHandle<T>) { sink(move h); }",
+             "E0102", "error", "JoinHandle<T> is linear"),
+            ("fn f<linear T>(o: Owner<T>) { memory::forget(move o); }", "E0102", "error",
+             "Linear"),
+            ("fn f<linear T>(o: Owner<Owner<T>>?) { memory::forget(move o); }", "E0102",
+             "error", "Linear"),
+            ("fn f<linear T>(o: Maybe<T>) { memory::forget(move o); }", "E0102", "error",
+             "Linear"),
+            ("fn f<linear T>(o: Owner<T>) { let a: Owner<T>[1] = [move o]; }", "E0901",
+             "unsupported", "linear"),
+        ]
+        for body, code, status, text in rejects:
+            with self.subTest(body=body):
+                data = self.reject(head + body + "\nfn main() {}\n", code, status=status)
+                self.assertIn(text, data["diagnostics"][0]["message"])
+        # Accepts: a non-linear argument keeps the type plain; `join` consumes a linear handle.
+        for body in [
+            "fn f(o: Owner<u8>) { memory::forget(move o); }",
+            "fn f(h: JoinHandle<u8>) { memory::forget(move h); }",
+            "fn f<T>(o: Owner<T>) { memory::forget(move o); }",
+            "fn f<linear T: Transfer>(h: JoinHandle<T>): T { return (move h).join(); }",
+        ]:
+            with self.subTest(body=body):
+                self.accept(head + body + "\nfn main() {}\n")
+        relay = ("module main; import std::thread; import std::thread::JoinHandle;\n"
+                 "fn wait<linear T: Transfer>(h: JoinHandle<T>): T { return (move h).join(); }\n"
+                 "fn main(): i32 { return wait(thread::start(fn (): i32 { return 40; })) + 2; }\n")
+        self.native(relay, 42)
+        self.accept(relay, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        other = self.invoke("check", self.fixture(relay), "--target", "linux-x64",
+                            "--format", "json")
+        self.assertEqual(other.returncode, 0, self.envelope(other))
+
     def test_inferred_result_shape(self):
         # A generic `R fails E` whose R a call binds names a result shape nothing spelled
         # (E9000 "invalid map<K, T> key" before R8.1 slice 2), at the call and in instances.
