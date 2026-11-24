@@ -45,7 +45,7 @@ here: R5.10a Hash, R5.10b Map, R5.10c Set, R5.11 Store, R5.12 bytes (the bar app
   - Inputs: sizes 8 / 64 / 10^3 / 10^5 / 10^7; element types u32, u64, 32 B struct, String.
   - Refs: `benchmarks/collections/` twins = Rust project with pinned `Cargo.lock` (std, hashbrown, bitvec, smallvec,
     arrayvec) and C++ twins (MSVC STL via clang++ Win, libstdc++ via g++ WSL). absl / pdqsort sources are fetched
-    pinned to `C:\repos\tmp\bench-ref\` (bench-only, no system install); libc++ only if the user installs it.
+    pinned to `C:\repos\tmp\bench-ref\` (bench-only, no system install); libc++ via clang 18 in WSL (`clang++ -stdlib=libc++`, user installed 2026-11-23).
   - Target <= 1.00x the best ref median. A miss = named cause in `docs/PERFORMANCE.md` + a follow-up ROADMAP row.
 - P2 O2 codegen (`scripts/ir_snapshot.py`):
   - Bounds checks hoisted out of `for` / iterator loops; no calls in hot loops except the allocator on growth paths.

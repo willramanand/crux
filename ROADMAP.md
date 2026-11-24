@@ -1241,7 +1241,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
 ## H8 Freestanding + bare metal (after R6, before H9 / G) — design: `docs/architecture/freestanding.md`, spec: amendment §1
 
 Doc saved 2026-11-23 (planner): steps H8.1, H8.2a / b, H8.3-H8.7. Needs H5.1-H5.2, H6.1, H6.3-H6.5, H7.0b; H8.2a
-may start early. aarch64 / riscv64 QEMU legs skip until user installs `qemu-system-arm qemu-system-misc` (WSL).
+may start early. aarch64 / riscv64 QEMU legs run in WSL (qemu-system-aarch64 / riscv64 installed 2026-11-23).
 D-H8.1..12 in doc.
 
 - [ ] H8.0 [O] Design doc + feasibility audit: triples, lld ELF / PE32+ EFI, QEMU + OVMF on Win + Linux,
