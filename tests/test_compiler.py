@@ -17524,6 +17524,66 @@ fn main():i32{
         self.reject(head + "fn main() { var m = Map<u32, u32>.new(); var e = m.entry(1);"
                     " let n = m.len(); let v = e.or_insert(2); }", "E0202")
 
+    def test_std_map_entry_after_failed_fill(self):
+        # R5.10b slice 3 soundness: a failed try_or_insert must leave the entry vacant and still
+        # owning its key. The old try_fill took the key out before try_reserve, so a later
+        # or_insert / insert / or_insert_with on the same entry skipped the insert and handed back
+        # an unset slot. Failing makes request 0 (the first table) fail, then allocates normally.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Map;
+        import std::collection::hash_map::Entry;
+        import std::memory::AllocRef;
+        import std::memory::AllocError;
+        import std::memory::Heap;
+        import std::memory::testing::Failing;
+        import std::shared::Shared;
+
+        // `match` on a generic `&mut V fails E` is E9000 today: `try` it inside a helper.
+        fn fill(en: &mut Entry<u64, u64>, v: u64): bool fails AllocError {
+            let r = try en.try_or_insert(v);
+            return ok(true);
+        }
+
+        fn failed(en: &mut Entry<u64, u64>): bool {
+            return match fill(en, 1) { ok(b) => false, err(e) => true, };
+        }
+
+        fn val(m: &Map<u64, u64>): u64 {
+            let k: u64 = 7;
+            if let g = m.get(&k) { return *g; }
+            return 0;
+        }
+
+        fn main(): i32 {
+            {
+                var m = Map<u64, u64>.using(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));
+                var e = m.entry(7);
+                if (!failed(&mut e) || !e.is_vacant()) { return 1; }
+                if (*e.or_insert(5) != 5) { return 2; }
+                if (m.len() != 1 || val(&m) != 5) { return 3; }
+            }
+            {
+                var m = Map<u64, u64>.using(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));
+                var e = m.entry(7);
+                if (!failed(&mut e)) { return 4; }
+                if (e.insert(6) != null) { return 5; }
+                if (m.len() != 1 || val(&m) != 6) { return 6; }
+            }
+            {
+                var m = Map<u64, u64>.using(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));
+                var e = m.entry(7);
+                if (!failed(&mut e)) { return 7; }
+                if (*e.or_insert_with(fn(): u64 => 8) != 8) { return 8; }
+                if (m.len() != 1 || val(&m) != 8) { return 9; }
+            }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
         # take / for / is_subset / is_superset / is_disjoint / intersection / difference /

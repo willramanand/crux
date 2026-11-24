@@ -660,17 +660,25 @@ pub fn Entry.is_vacant(self: &Self): bool {
     return !self.occupied;
 }
 
-/// The stored value of an occupied entry.
+/// The stored value of an occupied entry (stops the program on a vacant one: a bug in this file).
 fn Entry.stored(self: &mut Self): &mut V from self.map {
+    assert(self.occupied, "Map: entry is vacant");
     let at = self.at;
     let map = &mut *self.map;
     return &mut map.slot_mut(at).value;
 }
 
-/// Inserts the owned key with `value` when vacant; the entry is occupied afterwards.
+/// Inserts the owned key with `value` when vacant; the entry is occupied afterwards. Grows the
+/// table before taking the key out of `wanted`, so a failure leaves the entry vacant with its key.
 fn Entry.try_fill(self: &mut Self, value: V) fails AllocError {
     if (self.occupied) {
         return ok();
+    }
+    {
+        let map = &mut *self.map;
+        if (map.count + map.tombs >= limit(map.room)) {
+            try map.try_reserve(1);
+        }
     }
     if let key = memory::replace(&mut self.wanted, null) {
         let h = self.hash;
