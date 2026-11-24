@@ -12855,28 +12855,71 @@ fn main():i32{
                 self.reject(head + body, code)
                 self.reject(head + body, code, env=recheck)
 
-    def test_k16_items_mut_caller(self):
-        # K16 (generics-borrowing.md): an item from an exclusive `SliceMut` field `from self.rest`
-        # is a borrow of the iterator at the caller (DF.3c slice 1 probe), so K16d's
-        # `let p = it.peek(); if let a = it.next() { *a += 1; } read(p)` and two live `&mut`
-        # items never compile; DF.3c slice 2 moves K16b / K16d to E0204 at the impl.
+    def test_k16_split_items(self):
+        # K16b-d (DF.3c slice 4, D124): a `from self.rest` result through `&mut self` on an
+        # exclusive loan the field holds is a split item at the caller, disjoint per call, so two
+        # (three, generic) live items compile (K16c, P1b `bump_pair`). Sound because every impl
+        # of such a contract returns a value that left the field through move-out + split: a
+        # borrow of the field (`&mut self.rest[0]` K16b, shared `&self.rest[0]` K16d, a split of a
+        # reborrow, the whole reborrow) is E0204 at the impl. Old: E0202 at the caller.
         recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
-        head = ("module main; ref struct ItemsMut<T> { rest: SliceMut<T>; }"
-                " fn ItemsMut.peek(self: &ItemsMut<T>): &T? from self.rest {"
-                " if (self.rest.len() == 0) { return null; } return &self.rest[0]; }"
+        head = ("module main; import std::slice; import std::iter::Iterator;"
+                " ref struct ItemsMut<T> impl Iterator { rest: SliceMut<T>; } type ItemsMut.Item = &mut T;"
                 " fn ItemsMut.next(self: &mut ItemsMut<T>): &mut T? from self.rest {"
-                " if (self.rest.len() == 0) { return null; } return &mut self.rest[0]; }"
-                " fn main(): i32 { var xs: u32[2] = [1, 2]; var it: ItemsMut<u32> = { rest: &mut xs };")
-        for label, body in {
-            "peek then next": " let p = it.peek(); if let a = it.next() { *a += 1; }"
-                              " if let q = p { return (*q) as i32; } return 0; }",
-            "two items": " let a = it.next(); let b = it.next();"
-                         " if let x = a { if let y = b { *x += 1; *y += 1; } } return 0; }",
+                " if (self.rest.len() == 0) { return null; }"
+                " let s = slice::split_first_mut<T>(move self.rest); self.rest = move s.rest;"
+                " return move s.first; }"
+                " fn two<ref I: Iterator>(var it: I): i32 { let a = it.next(); let b = it.next();"
+                " if let x = move a { if let y = move b { return 2; } } return 0; }")
+        main = (" fn main(): i32 { var xs: u32[3] = [10, 20, 30];"
+                " var it: ItemsMut<u32> = { rest: &mut xs };")
+        accept = (head + main + " let a = it.next(); let b = it.next(); let c = it.next();"
+                  " if let x = move a { if let y = move b { if let z = move c { *x += *y; *z += 1; } } }"
+                  " var ys: u32[2] = [1, 2]; let n = two(ItemsMut<u32> { rest: &mut ys });"
+                  " return (xs[0] + xs[1] + xs[2]) as i32 - 39 + n; }")
+        for mode in ("debug", "release"):
+            self.native(accept, 44, mode=mode)
+        self.accept(accept, env=recheck)
+        # The items still borrow what the iterator borrows: the owner, or an escape, conflicts.
+        for label, (body, code) in {
+            "owner write": (" let a = it.next(); let b = it.next(); xs[0] = 5;"
+                            " if let x = move a { *x += 1; } return 0; }", "E0202"),
+            "owner read": (" let a = it.next(); let r = &xs[2];"
+                           " if let x = move a { *x += *r; } return 0; }", "E0202"),
+            "outlives the owner": (" var keep: &mut u32? = null; { var ys: u32[1] = [1];"
+                                   " var inner: ItemsMut<u32> = { rest: &mut ys }; keep = inner.next(); }"
+                                   " if let k = move keep { *k += 1; } return 0; }", "E0204"),
         }.items():
             with self.subTest(reject=label):
-                self.reject(head + body, "E0202")
-                self.reject(head + body, "E0202", env=recheck)
-        self.native(head + " if let a = it.next() { *a += 41; } return xs[0] as i32; }", 42)
+                self.reject(head + main + body, code)
+                self.reject(head + main + body, code, env=recheck)
+        leak = (head + " fn leak(): &mut u32? { var xs: u32[1] = [1];"
+                " var it: ItemsMut<u32> = { rest: &mut xs }; return it.next(); }"
+                " fn main(): i32 { return 0; }")
+        self.reject(leak, "E0204")
+        # Impls whose item stays reachable from `self` (overlapping items): E0204 at the impl.
+        impl = "module main; import std::slice; ref struct ItemsMut<T> { rest: SliceMut<T>; }"
+        for label, body in {
+            "K16b": " fn ItemsMut.next(self: &mut ItemsMut<T>): &mut T? from self.rest {"
+                    " if (self.rest.len() == 0) { return null; } return &mut self.rest[0]; }",
+            "K16d": " fn ItemsMut.peek(self: &ItemsMut<T>): &T? from self.rest {"
+                    " if (self.rest.len() == 0) { return null; } return &self.rest[0]; }",
+            "K16d through &mut": " fn ItemsMut.peek(self: &mut ItemsMut<T>): &T? from self.rest {"
+                                 " if (self.rest.len() == 0) { return null; } return &self.rest[0]; }",
+            "split of a reborrow": " fn ItemsMut.tail(self: &mut ItemsMut<T>): SliceMut<T> from self.rest {"
+                                   " let n = self.rest.len();"
+                                   " let s = slice::split_at_mut<T>(self.rest[0..n], 0); return move s.right; }",
+            "whole reborrow": " fn ItemsMut.all(self: &mut ItemsMut<T>): SliceMut<T> from self.rest {"
+                              " let n = self.rest.len(); return self.rest[0..n]; }",
+        }.items():
+            with self.subTest(reject=label):
+                self.reject(impl + body + " fn main(): i32 { return 0; }", "E0204")
+                self.reject(impl + body + " fn main(): i32 { return 0; }", "E0204", env=recheck)
+        # A shared field's items stay plain reborrows (`Items.next` of P1).
+        self.accept("module main; ref struct Items<T> { rest: Slice<T>; }"
+                    " fn Items.peek(self: &Items<T>): &T? from self.rest {"
+                    " if (self.rest.len() == 0) { return null; } return &self.rest[0]; }"
+                    " fn main(): i32 { return 0; }")
 
     def test_k16a_move_out_restore(self):
         # K16a (DF.3c slice 3, generics-borrowing.md): a view moves out of `self.rest` through

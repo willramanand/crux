@@ -504,6 +504,62 @@ fn ItemsMut.skip(self: &mut ItemsMut) {
 }
 ```
 
+Because `next` hands out a part split off the moved view, the item is no longer reachable from `self`, so the
+items of different calls never overlap: several live at once. Each still borrows the array the iterator borrows
+(writing `values` while one lives is `E0202`).
+
+```crux run expect-exit=42
+module borrowing::items_mut_pair;
+
+import std::slice;
+
+ref struct ItemsMut {
+    rest: SliceMut<u32>;
+}
+
+fn ItemsMut.next(self: &mut ItemsMut): &mut u32? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let s = slice::split_first_mut<u32>(move self.rest);
+    self.rest = move s.rest;
+    return move s.first;
+}
+
+fn main(): i32 {
+    var values: u32[2] = [1, 2];
+    var items = ItemsMut { rest: &mut values };
+    let a = items.next();
+    let b = items.next(); // a is still live
+    if let x = move a {
+        if let y = move b {
+            *x += *y + 37; // 40
+            *y = 2;
+        }
+    }
+    return (values[0] + values[1]) as i32;
+}
+```
+
+That is why such a result may not be a borrow of the field: `&mut self.rest[0]` (or a shared `&self.rest[0]`,
+also through `&ItemsMut`) stays reachable from `self`, so the next call could hand out the same element. With an
+exclusive field, `from self.rest` through a reference takes only the moved view or a part split from it (`E0204`).
+
+```crux expect-error=E0204
+module borrowing::items_mut_reborrow;
+
+ref struct ItemsMut {
+    rest: SliceMut<u32>;
+}
+
+fn ItemsMut.next(self: &mut ItemsMut): &mut u32? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    return &mut self.rest[0];
+}
+```
+
 A field reached through `&Window` is read-only even when it is `&mut` (`E0104`). Binding `&window` to a local,
 returning `&Window` and a field of type `&Window` (including a self-referential one, `E0207`) are rejected; pass
 `&window` straight to a call.

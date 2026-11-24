@@ -198,6 +198,34 @@ RAW = {
             "fn main() { }\n", "E0202 (D763)"),
 }
 
+# DF.3c slice 4 (K16, D124): items `from self.rest` of an exclusive `SliceMut` field. K16c: split
+# items (move-out + split) are disjoint, so two live items and an owner write after them; K16b /
+# K16d: an impl returning a borrow of the field (exclusive, or shared from `&ItemsMut`) = E0204.
+K16_HEAD = ("module {m};\nimport std::slice;\nref struct ItemsMut {{ rest: SliceMut<i32>; }}\n")
+K16_NEXT = ("fn ItemsMut.next(self: &mut ItemsMut): &mut i32? from self.rest {\n"
+            "    if (self.rest.len() == 0) { return null; }\n"
+            "    let s = slice::split_first_mut<i32>(move self.rest);\n"
+            "    self.rest = move s.rest;\n    return move s.first;\n}\n")
+RAW["K16b"] = (K16_HEAD.format(m="k16b") +
+               "fn ItemsMut.next(self: &mut ItemsMut): &mut i32? from self.rest {\n"
+               "    if (self.rest.len() == 0) { return null; }\n    return &mut self.rest[0];\n}\n"
+               "fn main() { }\n", "E0204 (D124)")
+RAW["K16c"] = (K16_HEAD.format(m="k16c") + K16_NEXT +
+               "fn main() { var xs: i32[2] = [1, 2]; var it: ItemsMut = { rest: &mut xs };\n"
+               "    let a = it.next(); let b = it.next();\n"
+               "    if let x = move a { if let y = move b { *x += 1; *y += 1; } }\n"
+               "    xs[0] = 3; }\n", "accept (D124)")
+RAW["K16c2"] = (K16_HEAD.format(m="k16c2") + K16_NEXT +
+                "fn main() { var xs: i32[2] = [1, 2]; var it: ItemsMut = { rest: &mut xs };\n"
+                "    let a = it.next(); xs[0] = 3;\n    if let x = move a { *x += 1; } }\n",
+                "E0202 (D124)")
+RAW["K16d"] = (K16_HEAD.format(m="k16d") + K16_NEXT +
+               "fn ItemsMut.peek(self: &ItemsMut): &i32? from self.rest {\n"
+               "    if (self.rest.len() == 0) { return null; }\n    return &self.rest[0];\n}\n"
+               "fn main() { var xs: i32[2] = [1, 2]; var it: ItemsMut = { rest: &mut xs };\n"
+               "    let p = it.peek(); if let a = it.next() { *a += 1; }\n"
+               "    if let q = p { discard *q; } }\n", "E0204 (D124)")
+
 # R5.6a (D838): sealed fresh loans. `Arena.create` (`&self -> &mut T`) results are disjoint places
 # under a shared loan on the arena that every result keeps live. id -> (main body, target).
 ARENA = {
@@ -340,6 +368,9 @@ RECORDED = {
     "S1": "accept", "S2": "E0204", "S3": "accept", "S4": "E0204", "S5": "E0204",
     # DF.2b (D759): move-restore through `&mut MView`; all agree with the model.
     "M1": "accept", "M2": "accept", "M3": "E0202", "M4": "accept",
+    # DF.3c slice 4 (D124): split items; K16b / K16d E0204 at the impl (old: accept, sound only
+    # because the caller conflicted), K16c two live items (old: E0202), K16c2 owner write.
+    "K16b": "E0204", "K16c": "accept", "K16c2": "E0202", "K16d": "E0204",
 }
 
 

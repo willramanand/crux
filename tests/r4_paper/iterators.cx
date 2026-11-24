@@ -9,8 +9,8 @@ module r4_paper::iterators;
 // P1b (IterMut, DF.3c slice 3): `next` moves the view out of `self.rest` through `&mut self`
 // (K16a), splits it and restores the rest before the exit. Spelling: `slice::split_first_mut<T>(
 // move self.rest)` (the paper's `(move self.rest).split_first()`), `return move s.first` (a field
-// of a noncopyable local moves). Not yet: `bump_pair` (two live items needs the caller relaxation,
-// DF.3c slice 4), so `bump_each` holds one item at a time.
+// of a noncopyable local moves). `bump_pair` (DF.3c slice 4): two live items on one exclusive
+// loan (D124; spelling `if let x = move a`, an optional `&mut` binding moves).
 
 import std::fmt::Buffer;
 import std::fmt::FormatOverflow;
@@ -59,6 +59,18 @@ fn bump_each(parts: SliceMut<u32>) {
             *x += 1;
         } else {
             break;
+        }
+    }
+}
+
+fn bump_pair(parts: SliceMut<u32>) {
+    var it: ItemsMut<u32> = { rest: move parts };
+    let a = it.next();
+    let b = it.next();
+    if let x = move a {
+        if let y = move b {
+            *x += 1;
+            *y += 1;
         }
     }
 }
@@ -114,6 +126,7 @@ fn report(out: &mut Buffer, parts: Slice<u32>) fails FormatOverflow {
 fn main(): i32 {
     var parts: u32[5] = [4, 17, 9, 30, 11];
     bump_each(&mut parts);
+    bump_pair(&mut parts);
     var storage: u8[128] = [0; 128];
     var out = Buffer.over(&mut storage);
     let r = match report(&mut out, &parts) {

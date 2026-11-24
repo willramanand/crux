@@ -361,6 +361,17 @@ constexpr size_t returned_origin_span = size_t{1} << 62;
 bool returned_origin(size_t field) {
     return field <= returned_projection && field > returned_projection - returned_origin_span;
 }
+// DF.3c slice 4 (D124, K16c): the lower half of the returned origins are split origins, the
+// result of a `from p.field` call through a reference on an exclusive loan the field holds.
+// Every impl of such a contract returns a value that left the field through a move-out and
+// split (K16b / K16d E0204 in verify_return), so results of different calls are disjoint by
+// construction: two split origins at one position never overlap (each still overlaps the
+// loaned place, its prefixes and every other origin, like any returned origin).
+constexpr size_t split_origin_span = returned_origin_span >> 1;
+constexpr size_t split_projection = returned_projection - split_origin_span;
+bool split_origin(size_t field) {
+    return returned_origin(field) && field <= split_projection;
+}
 // R4b b7 (D745): a `&R` parameter's carried loans (the loans its ref struct referent holds) root
 // at {parameter, [carried_loans, field..]}: below 2^62 origins, above every real field index.
 constexpr size_t carried_loans = size_t{1} << 40;
@@ -388,7 +399,7 @@ bool overlaps(const Path& a, const Path& b) {
     for (size_t i = 0; i < common; ++i) {
         if (returned_origin(a.fields[i]) || returned_origin(b.fields[i])) {
             if (a.fields[i] != b.fields[i]) {
-                return true;
+                return !split_origin(a.fields[i]) || !split_origin(b.fields[i]);
             }
             continue;
         }
@@ -2794,8 +2805,49 @@ class BorrowChecker {
                             span);
             }
         }
+        if (!function.borrow_field.empty() && parameter.type.reference()) {
+            verify_split_return(value, parameter, name, span);
+        }
         if (sparse) {
             throw std::logic_error("internal error: the replay of a return check raised nothing");
+        }
+    }
+    // DF.3c slice 4 (K16b / K16d, D124): a `from p.field` result through a reference on an
+    // exclusive-kind loan the field carries is a split item at every caller (disjoint per call,
+    // see split_origin), so it must be unreachable from `*p` after the return: the carried
+    // loan itself (the view moved out) or a call result chained on it (`split_first_mut(move
+    // self.rest).first`, returned_below). A borrow of the field (`&mut self.rest[0]`, a shared
+    // `&self.rest[0]` from `&ItemsMut`, a split of a reborrow) stays reachable: E0204.
+    void verify_split_return(const Value& value, const Parameter& parameter,
+                             const std::string& name, Span span) const {
+        const auto found = carried_parameters.find(parameter.symbol);
+        if (found == carried_parameters.end()) {
+            return;
+        }
+        std::vector<int> exclusive;
+        for (const auto& carried : found->second) {
+            if (within(carried.at, function.borrow_field) &&
+                reference_type(*parameter.type.element, carried.at).form ==
+                    Type::MutableReference) {
+                exclusive.push_back(carried.loan);
+            }
+        }
+        for (const auto& reference : value.references.check()) {
+            const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+            for (const int held : exclusive) {
+                const auto& base = loans.at(static_cast<size_t>(held)).path;
+                if (path.root != base.root || !within(path.fields, base.fields) ||
+                    reference.loan == held || returned_below(reference.loan, held)) {
+                    continue;
+                }
+                std::string message = "a result returned from '";
+                message += name;
+                message += "' reaches an exclusive loan the field still holds, so the next call "
+                           "could return it again; move the view out and split it "
+                           "(`slice::split_first_mut(move self.rest)`), restore the rest, and "
+                           "return the split part";
+                source.fail("E0204", message, span);
+            }
         }
     }
     bool match_arm_possible(const Expr& e, const MatchArm& arm, const Value& value) const {
@@ -5190,12 +5242,16 @@ class BorrowChecker {
             }
             if (e.borrow_source && !capture) {
                 if (!returned_origins.contains(&e) &&
-                    returned_origins.size() >= returned_origin_span) {
-                    source.fail("E0002", "a function exceeds 2^62 returned-borrow origins", e.span);
+                    returned_origins.size() >= split_origin_span) {
+                    source.fail("E0002", "a function exceeds 2^61 returned-borrow origins", e.span);
                 }
                 auto [origin, inserted] = returned_origins.try_emplace(&e, returned_origins.size());
                 (void)inserted;
                 const size_t projection = returned_projection - origin->second;
+                // DF.3c slice 4 (K16c): a `from p.field` result through a reference on an
+                // exclusive loan of the field takes a split origin (disjoint per call).
+                const bool split_call = (!e.borrow_field.empty() || e.borrow_carried) &&
+                                        !e.fresh_loan && e.args[*e.borrow_source]->type.reference();
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
                 LoanSet returned_input_refs = returned_input.references.def();
@@ -5212,7 +5268,9 @@ class BorrowChecker {
                                  returned_input_refs.size() == 1 &&
                                      returned_input.absences.empty() && !more_absences};
                     add_parent(place, reference.loan);
-                    if (std::find(place.path.fields.begin(), place.path.fields.end(), projection) !=
+                    const size_t at_origin =
+                        split_call && loan.mut ? split_projection - origin->second : projection;
+                    if (std::find(place.path.fields.begin(), place.path.fields.end(), at_origin) !=
                         place.path.fields.end()) {
                         source.fail(
                             "E0902",
@@ -5222,7 +5280,7 @@ class BorrowChecker {
                     // R5.6a (D838): a fresh-loan result is an exclusive place of its own below
                     // the shared input loan (which its permits keep live).
                     place.path.fields.push_back(e.fresh_loan ? fresh_origin + origin->second
-                                                             : projection);
+                                                             : at_origin);
                     if (e.fresh_loan) {
                         place.mut = true;
                     }
