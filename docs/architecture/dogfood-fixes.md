@@ -560,6 +560,12 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   rules; literal lowering must build the struct (LLVM `{{ptr, len}}` vs `{ptr, len}`).
   Perf (one run each, std-heavy split / find / starts_with program, fresh cache): O0 0.756 -> 0.736 s,
   O2 0.541 -> 0.534 s (noise).
+- D779 (ROADMAP "StringView to std source" slice 2b, builder default, user-overridable): sealed
+  StringView methods keep D-C292 (answer only once `std::string` is loaded; no prelude), but a method
+  call on a StringView with `std::string` unloaded is E0102 "type 'StringView' has no method 'm' here;
+  its std methods live in std::string: add `import std::string;`". `import std::string::StringView;`
+  alone does not load the module (built-in type import), so it gets the same hint. Simpler than a
+  prelude lookup and consistent with `Slice` sealed methods needing `import std::slice`.
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values

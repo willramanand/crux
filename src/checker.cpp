@@ -6411,6 +6411,10 @@ class Checker {
         }
         return nullptr;
     }
+    bool std_string_loaded() const {
+        return std::ranges::any_of(
+            program.units, [](const auto& unit) { return unit->module.name == "std.string"; });
+    }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
@@ -6443,6 +6447,14 @@ class Checker {
             }
             if (impl_target(program, type)) {
                 return impl_method(type, name, span);
+            }
+            if (type.string_view() && !std_string_loaded()) {
+                // D779: StringView's text methods are sealed std methods (D778); like other
+                // sealed methods (D-C292) they answer only once their module is loaded.
+                std::string message = "type 'StringView' has no method '";
+                message += name;
+                message += "' here; its std methods live in std::string: add `import std::string;`";
+                s.fail("E0102", message, span);
             }
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
         }

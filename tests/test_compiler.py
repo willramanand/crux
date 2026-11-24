@@ -18370,6 +18370,24 @@ fn main():i32{
         self.reject("module main; import std::slice; fn main() { let xs: u32[2] = [1, 2]; xs.reverse(); }",
                     "E0104")
 
+    def test_sealed_string_view_methods_need_import(self):
+        # D779: sealed StringView methods answer once std::string is loaded (D-C292); without it,
+        # E0102 names the import (old: "type 'std.string.StringView' has no methods").
+        body = ' fn main(): i32 { if ("abc".starts_with("a")) { return 0; } return 1; }'
+        for head in ("module main;", "module main; import std::string::StringView;"):
+            data = self.reject(head + body, "E0102")
+            self.assertIn("type 'StringView' has no method 'starts_with' here; its std methods live "
+                          "in std::string: add `import std::string;`", data["diagnostics"][0]["message"])
+        self.accept("module main; import std::string;" + body)
+        # Built-in type imports under an alias map to the internal owner (D778): a user method on
+        # `SV` is still sealed; CStr / WStr are not sealed owners (E0111 as before).
+        data = self.reject("module m; import std::string::StringView as SV;"
+                           " fn SV.shout(self: SV): i32 { return 1; }", "E0415")
+        self.assertIn("are sealed (only std defines them)", data["diagnostics"][0]["message"])
+        for name in ("CStr", "WStr"):
+            self.reject("module m; import std::ffi::" + name + "; fn " + name + ".m(self: " + name +
+                        "): i32 { return 1; }", "E0111")
+
     def test_bounded_members(self):
         # R5c.1 slice 2 (D-R5c.11): `fn Owner<T: B>.m` re-spells the owner's params to add bounds;
         # the member answers instances meeting them, others get E0414; any other re-spelling E0419.
