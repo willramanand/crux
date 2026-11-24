@@ -796,6 +796,26 @@ Estimate: 11 steps / 27 slices
   non-literal CStr must key on its origin, not the static root), `StringView.to_cstring()`,
   Failing-allocator sweep + ASan run of `try_from_in`.
 
+### R6a.9f slice 3 (branch `r6a-9ef`, implementation notes)
+
+- All Crux: `stdlib/std/ffi/cstr.cx` gains `unsafe CStr.from_bytes_with_nul_unchecked(Slice<u8>)` /
+  `WStr.from_units_with_nul_unchecked(Slice<u16>)` (`from` the slice; Rust names);
+  `stdlib/std/ffi.cx` `CString.as_cstr()` / `WString.as_wstr()` (`from self`) and
+  `StringView.to_cstring()` / `to_wstring()` (= `CString.from` / `WString.from`).
+- D-C271 revisit closed by D785: CStr / WStr are std `ref struct`s, so a CStr from `as_cstr` keys
+  its loans on the owner like any ref struct; `.bytes()` of it carries them on (no static-root
+  special case left). Rejects: view returned past its owner E0204, its bytes kept past the
+  owner's scope E0204, owner moved while the view lives E0202.
+- Tests: conformance `test_c_string_views` (strlen through `as_cstr().ptr()`, `to_cstring`,
+  `to_wstring` + `as_wstr` same pointer, NulError position, 3 borrow rejects, E0830 unchecked);
+  manual 17 doctest `interop::views`; spec section 10 C string paragraph.
+- Calls:
+  - D789 `to_cstring` / `to_wstring` are `StringView` methods declared in `std::ffi`, not in the
+    leaf `std::string::view` (which would then load collections for every string user). Alt: free
+    fns `ffi::to_cstring(text)`.
+- Left: Failing-allocator sweep + ASan of `try_from_in` (debt row); `CStr.from_bytes_with_nul`
+  checked constructor.
+
 ### R6a.9g byte literals (branch `r6a-9g-bytes`, implementation notes)
 
 - Lexer (`src/parser.cpp` `lex_range`, `tools/fmt-cx/lex.cx` `piece`): `b"` at a token start opens

@@ -1265,7 +1265,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         bind-c only, functions / scalars / structs / typedefs / pointers, include-root + name trust (`r6a-9a-bind-c`,
         D-C251 / D-C252, ctest `bind-c`); [x] 9b enums / unions / opaque / fn ptrs / macros / bit-fields / record arrays / handles as `distinct` (`r6a-9b-bind-c-kinds`, D-C253, per-target goldens + layout parity); [x] 9c manifest +
         skip report + cache key (`r6a-9c-bind-c-manifest`, D-C254 / D-C255, manifest / skip goldens, hit / miss, malformed-manifest table); [x] 9d real SDKs (`r6a-9d-bind-c-sdks`, D-C256 / D-C257, ctest `bind-c-sdk`: Vulkan + Windows.h 0 layout diffs, window + vkCreateInstance run); [ ] 9e `[c-import]` + trust seeds (slice 1 done `r6a-9e`: manifest tables -> build-time bind-c, check / LSP from cache, D985 manifest rejects, ctest `c-import`, D-C286 / D-C287; slice 2: lock + `--locked` + `--vendor`, SDK sample project, hover "C import" marker + go-to-def test, `system_include`, hostile header seeds)
-  - [ ] R6a.9f C string literals + owned C strings (user 2026-11-23: tests write `let app_name: c_char[5] =
+  - [x] R6a.9f C string literals + owned C strings (user 2026-11-23: tests write `let app_name: c_char[5] =
         [99, 114, 117, 120, 0]` - no way to pass a literal to `const c_char*`; wants a `_bstr_t("Test")`-like helper).
         Defaults (D-C262, user review): `c"crux"` literal -> `CStr` (static, NUL appended, interior `\0` = compile
         error), `.ptr(): const c_char*`, `.len()`, `.bytes()`; `w"crux"` -> `WStr` (UTF-16, NUL-terminated,
@@ -1278,7 +1278,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         manual 03-types + interop section. Lane D, first. [x] slice 1 literals: lexer (C++ + fmt-cx) `c""` /
         `w""` -> compiler-known CStr / WStr, `.ptr()` / `.len()` / `.bytes()` / `.units()`, E0010 interior NUL,
         bind_c tests on `c""` / `w""`, tree-sitter, spec + manual 03 / 17 (`r6a-9f-cstr`, D-C270..D-C273, conformance
-        `test_c_string_literals`); [x] slice 2 owned `CString` / `WString` (`from` fails NulError, `try_from_in`, `ptr` / `len` / `bytes` / `units`; `r6a-9f2-cstring`, D-C275 / D-C276, conformance `test_owned_c_strings`); [ ] slice 3 `as_cstr` / `to_cstring` (D-C271 revisit) + Failing sweep / ASan.
+        `test_c_string_literals`); [x] slice 2 owned `CString` / `WString` (`from` fails NulError, `try_from_in`, `ptr` / `len` / `bytes` / `units`; `r6a-9f2-cstring`, D-C275 / D-C276, conformance `test_owned_c_strings`); [x] slice 3 `as_cstr` / `as_wstr` / `to_cstring` / `to_wstring` (`r6a-9ef`, D789, D-C271 closed by D785, conformance `test_c_string_views`; Failing sweep / ASan = debt row).
   - [x] fix W0701 false positive (user 2026-11-23): `///` above `pub interface Eq` warns "not directly above an
         item": src/doc/doc_comment.cpp attach_doc_comments maps fns / consts / aliases / globals / structs / enums only,
         never interfaces + requirements (Interface has `doc`), likely also c union / opaque / extern / conformance

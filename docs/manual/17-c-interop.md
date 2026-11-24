@@ -77,6 +77,30 @@ fn main(): i32 {
 }
 ```
 
+`text.to_cstring()` (`to_wstring()`) is the same copy as a `StringView` method. An API that takes
+a `CStr` (the type of `c"..."`) also takes an owned string through `.as_cstr()` (`.as_wstr()`): a
+view that borrows the owner, so it cannot outlive it and the owner cannot move while it is used.
+
+```crux run expect-exit=3
+module interop::views;
+
+import std::ffi::CStr;
+import std::ffi::NulError;
+
+fn width(name: CStr): usize {
+    return name.len();
+}
+
+fn run(): usize fails NulError {
+    let owned = try "abc".to_cstring();
+    return ok(width(owned.as_cstr()));
+}
+
+fn main(): i32 {
+    return match run() { ok(n) => n as i32, err(e) => 1, };
+}
+```
+
 Both programs link against the C runtime, so `abs` and `strlen` resolve there. Libraries of your own reach
 the link line with `crux.toml` `libraries` (R6a.8, not landed yet).
 

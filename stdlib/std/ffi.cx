@@ -6,6 +6,8 @@ module std::ffi;
 
 import std::collection;
 import std::collection::ArrayList;
+import std::ffi::cstr::CStr;
+import std::ffi::cstr::WStr;
 import std::memory;
 import std::memory::AllocError;
 import std::memory::AllocRef;
@@ -180,6 +182,14 @@ pub fn CString.bytes(self: &Self): Slice<u8> from self {
     return self.data.as_slice()[0..self.data.len() - 1];
 }
 
+/// A borrowed `CStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`.
+pub fn CString.as_cstr(self: &Self): CStr from self {
+    // SAFETY: `data` ends in its only NUL (the CString invariant).
+    unsafe {
+        return CStr.from_bytes_with_nul_unchecked(self.data.as_slice());
+    }
+}
+
 /// An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop.
 /// Invariant: `data` ends in its only NUL.
 pub struct WString {
@@ -228,4 +238,23 @@ pub fn WString.len(self: &Self): usize {
 /// The units without the NUL.
 pub fn WString.units(self: &Self): Slice<u16> from self {
     return self.data.as_slice()[0..self.data.len() - 1];
+}
+
+/// A borrowed `WStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`.
+pub fn WString.as_wstr(self: &Self): WStr from self {
+    // SAFETY: `data` ends in its only NUL (the WString invariant).
+    unsafe {
+        return WStr.from_units_with_nul_unchecked(self.data.as_slice());
+    }
+}
+
+/// The text copied into an owned `CString` (`CString.from`): where the first NUL sits when the
+/// text holds one; stops the program when the allocator fails.
+pub fn StringView.to_cstring(self: Self): CString fails NulError {
+    return CString.from(self);
+}
+
+/// The text as an owned UTF-16 `WString` (`WString.from`).
+pub fn StringView.to_wstring(self: Self): WString fails NulError {
+    return WString.from(self);
 }

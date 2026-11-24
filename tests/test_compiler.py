@@ -4946,6 +4946,57 @@ fn main():i32{
                     "    return ok(s.bytes());\n"
                     "}\nfn main() {}", "E0204")
 
+    C_STRING_VIEW_PROGRAM = (
+        'module m;\nimport std::ffi::CString;\nimport std::ffi::NulError;\nimport std::ffi::CStr;\n'
+        'extern C fn strlen(s: const c_char*): usize;\n'
+        'fn width(s: CStr): usize {\n    return s.len();\n}\n'
+        'fn run(): i32 fails NulError {\n'
+        '    let owned = try CString.from("hello");\n'
+        '    let view = owned.as_cstr();\n'
+        '    if (view.len() != 5 || width(view) != 5 || view.bytes()[4] != 111) {\n'
+        '        return ok(1);\n    }\n'
+        '    unsafe {\n        if (strlen(view.ptr()) != 5) {\n            return ok(2);\n        }\n    }\n'
+        '    let made = try "abc".to_cstring();\n'
+        '    if (made.len() != 3 || made.as_cstr().bytes()[2] != 99) {\n        return ok(3);\n    }\n'
+        '    let wide = try "xy".to_wstring();\n'
+        '    let w = wide.as_wstr();\n'
+        '    if (w.len() != 2 || w.units()[1] != 121 || w.ptr() != wide.ptr()) {\n'
+        '        return ok(4);\n    }\n'
+        '    match "a\\0b".to_cstring() {\n'
+        '        ok(c) => {\n            return ok(5);\n        },\n'
+        '        err(e) => {\n            if (e.position != 1) {\n                return ok(6);\n'
+        '            }\n        },\n    }\n'
+        '    return ok(42);\n}\n'
+        'fn main(): i32 {\n    return match run() {\n        ok(code) => code,\n'
+        '        err(e) => 7,\n    };\n}\n')
+
+    def test_c_string_views(self):
+        # R6a.9f slice 3: `CString.as_cstr` / `WString.as_wstr` borrow the owner (D785 ref struct
+        # loans, D-C271 revisit), `StringView.to_cstring` / `to_wstring` copy.
+        self.native(self.C_STRING_VIEW_PROGRAM, exit_code=42)
+        head = ("module o; import std::ffi::CString; import std::ffi::NulError;"
+                " import std::ffi::CStr;\n")
+        rejects = {
+            "view-outlives": ("fn leak(): CStr fails NulError {\n"
+                              "    let s = try CString.from(\"abc\");\n"
+                              "    return ok(s.as_cstr());\n}\nfn main() {}", "E0204"),
+            "bytes-outlive-scope": ("fn f(): usize fails NulError {\n    var b = c\"zz\".bytes();\n"
+                                    "    if (true) {\n        let s = try CString.from(\"abc\");\n"
+                                    "        b = s.as_cstr().bytes();\n    }\n"
+                                    "    return ok(b.len());\n}\nfn main() {}", "E0204"),
+            "move-while-viewed": ("fn f(): i32 fails NulError {\n"
+                                  "    let s = try CString.from(\"abc\");\n"
+                                  "    let v = s.as_cstr();\n    let t = move s;\n"
+                                  "    return ok(v.len() as i32);\n}\nfn main() {}", "E0202"),
+        }
+        for name, (body, code) in rejects.items():
+            with self.subTest(case=name):
+                self.reject(head + body, code)
+        # The unchecked constructor is `unsafe` (named through the leaf module: debt row).
+        self.reject("module o; import std::ffi::cstr::CStr;\nfn f(b: Slice<u8>): usize {\n"
+                    "    return CStr.from_bytes_with_nul_unchecked(b).len();\n}\nfn main() {}",
+                    "E0830")
+
     RAW_TEXT_PROGRAM = (
         'module raw;\r\n'
         'fn main(): i32 {\n'

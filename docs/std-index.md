@@ -15,8 +15,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
-- `std::ffi` (28 items, `stdlib/std/ffi.cx`)
-- `std::ffi::cstr` (8 items, `stdlib/std/ffi/cstr.cx`)
+- `std::ffi` (32 items, `stdlib/std/ffi.cx`)
+- `std::ffi::cstr` (10 items, `stdlib/std/ffi/cstr.cx`)
 - `std::fmt` (19 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
@@ -272,22 +272,28 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `CString.ptr` | fn | `pub fn CString.ptr(self: &Self): const c_char*` | The bytes for a C `const char*` parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `CString.len` | fn | `pub fn CString.len(self: &Self): usize` | Length in bytes without the NUL. |
 | `CString.bytes` | fn | `pub fn CString.bytes(self: &Self): Slice<u8> from self` | The bytes without the NUL. |
+| `CString.as_cstr` | fn | `pub fn CString.as_cstr(self: &Self): CStr from self` | A borrowed `CStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`. |
 | `WString` | struct | `pub struct WString` | An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop. |
 | `WString.try_from_in` | fn | `pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
 | `WString.from` | fn | `pub fn WString.from(text: StringView): Self fails NulError` | `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
 | `WString.ptr` | fn | `pub fn WString.ptr(self: &Self): const u16*` | The units for a Windows `const u16*` (`LPCWSTR`) parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `WString.len` | fn | `pub fn WString.len(self: &Self): usize` | Length in UTF-16 units without the NUL. |
 | `WString.units` | fn | `pub fn WString.units(self: &Self): Slice<u16> from self` | The units without the NUL. |
+| `WString.as_wstr` | fn | `pub fn WString.as_wstr(self: &Self): WStr from self` | A borrowed `WStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`. |
+| `StringView.to_cstring` | fn | `pub fn StringView.to_cstring(self: Self): CString fails NulError` | The text copied into an owned `CString` (`CString.from`): where the first NUL sits when the text holds one; stops the program when the allocator fails. |
+| `StringView.to_wstring` | fn | `pub fn StringView.to_wstring(self: Self): WString fails NulError` | The text as an owned UTF-16 `WString` (`WString.from`). |
 
 ## `std::ffi::cstr`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `CStr` | ref struct | `pub ref struct CStr` | Borrowed NUL-terminated bytes for a C `const char*`: pointer + length, 16 bytes, Copy. |
+| `CStr.from_bytes_with_nul_unchecked` | fn | `pub unsafe fn CStr.from_bytes_with_nul_unchecked(bytes: Slice<u8>): CStr from bytes` | A `CStr` over `bytes`, whose last byte is the NUL (R6a.9f slice 3); it borrows what `bytes` borrows. |
 | `CStr.ptr` | fn | `pub fn CStr.ptr(self: Self): const c_char*` | The NUL-terminated bytes for a C `const char*` parameter; valid while the bytes live. |
 | `CStr.len` | fn | `pub fn CStr.len(self: Self): usize` | Length in bytes without the NUL. |
 | `CStr.bytes` | fn | `pub fn CStr.bytes(self: Self): Slice<u8>` | The bytes without the NUL, borrowing what the `CStr` borrows. |
 | `WStr` | ref struct | `pub ref struct WStr` | Borrowed NUL-terminated UTF-16 units for a Windows `const u16*` (`*W` calls): pointer + length, 16 bytes, Copy. |
+| `WStr.from_units_with_nul_unchecked` | fn | `pub unsafe fn WStr.from_units_with_nul_unchecked(units: Slice<u16>): WStr from units` | A `WStr` over `units`, whose last unit is the NUL (R6a.9f slice 3); it borrows what `units` borrows. |
 | `WStr.ptr` | fn | `pub fn WStr.ptr(self: Self): const u16*` | The NUL-terminated units for a `const u16*` parameter; valid while the units live. |
 | `WStr.len` | fn | `pub fn WStr.len(self: Self): usize` | Length in UTF-16 units without the NUL. |
 | `WStr.units` | fn | `pub fn WStr.units(self: Self): Slice<u16>` | The units without the NUL, borrowing what the `WStr` borrows. |

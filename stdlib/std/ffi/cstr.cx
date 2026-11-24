@@ -15,6 +15,12 @@ pub ref struct CStr {
     data: Slice<u8>;
 }
 
+/// A `CStr` over `bytes`, whose last byte is the NUL (R6a.9f slice 3); it borrows what `bytes`
+/// borrows. The caller ensures `bytes` is non-empty, ends in 0 and holds no other 0.
+pub unsafe fn CStr.from_bytes_with_nul_unchecked(bytes: Slice<u8>): CStr from bytes {
+    return CStr { data: bytes[0..bytes.len() - 1] };
+}
+
 /// The NUL-terminated bytes for a C `const char*` parameter; valid while the bytes live.
 pub fn CStr.ptr(self: Self): const c_char* {
     return self.data.as_ptr().cast<c_char>();
@@ -36,6 +42,12 @@ pub fn CStr.bytes(self: Self): Slice<u8> {
 @runtime::lang_item("WStr")
 pub ref struct WStr {
     data: Slice<u16>;
+}
+
+/// A `WStr` over `units`, whose last unit is the NUL (R6a.9f slice 3); it borrows what `units`
+/// borrows. The caller ensures `units` is non-empty, ends in 0 and holds no other 0.
+pub unsafe fn WStr.from_units_with_nul_unchecked(units: Slice<u16>): WStr from units {
+    return WStr { data: units[0..units.len() - 1] };
 }
 
 /// The NUL-terminated units for a `const u16*` parameter; valid while the units live.
