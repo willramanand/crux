@@ -525,7 +525,7 @@ let name = String.from("Will");
 ```
 
 - Length APIs distinguish byte count from Unicode scalar count. There is no misleading integer character-index operation.
-- `char` is one Unicode scalar value (0..=0x10FFFF except surrogates 0xD800..=0xDFFF), 4 bytes, represented as `u32`. Literals `'a'`, `'\n'`, `'\u{1F600}'` (escapes as in text literals, plus `\'`) hold exactly one scalar; `b'a'` is a `u8` byte literal (ASCII only). `char` compares (`==`, `<`, ...) but has no arithmetic; `c as T` converts to any integer `T` through the scalar (checked like `u32 as T`), and `char.from_u32(x): char?` is the only integer-to-`char` conversion (`null` for a non-scalar; a constant non-scalar is E0501).
+- `char` is one Unicode scalar value (0..=0x10FFFF except surrogates 0xD800..=0xDFFF), 4 bytes, represented as `u32`. Literals `'a'`, `'\n'`, `'\u{1F600}'` (escapes as in text literals, plus `\'`) hold exactly one scalar; `b'a'` is a `u8` byte literal (ASCII or `\xNN` for any byte, R6a.9g). `char` compares (`==`, `<`, ...) but has no arithmetic; `c as T` converts to any integer `T` through the scalar (checked like `u32 as T`), and `char.from_u32(x): char?` is the only integer-to-`char` conversion (`null` for a non-scalar; a constant non-scalar is E0501).
 - Byte access and scalar iteration are explicit. Grapheme segmentation, normalization, locale-aware comparison, and case mapping belong in versioned libraries; byte equality is not normalization-insensitive equality.
 - Arbitrary bytes use `ArrayList<u8>` or borrowed byte slices. Converting bytes to text validates UTF-8 or explicitly requests lossy replacement. String mutation cannot invalidate UTF-8 through safe byte writes.
 - Slicing text validates range and scalar boundaries, and retains the source loan. A mutable byte slice cannot be used to corrupt a live text value.
@@ -557,6 +557,8 @@ An array length is a compile-time integer constant expression of type `usize`: i
 - Explicit lossy replacement (`U+FFFD`) arrives with owned `String` and allocators. Until then, std provides checked validation and a decode-next operation that reports each invalid sequence, so callers can replace it themselves.
 
 String literals have type `std::string::StringView` without any import. Naming `StringView` or `String` in source requires an explicit import (`import std::string::StringView;`) or a qualified path. The only implicit names are primitive types and compiler-known views (`Slice<T>`, `SliceMut<T>`).
+
+Byte strings (R6a.9g, D-C274): `b"..."` is a static, read-only `Slice<u8>` of the bytes written: ASCII characters plus the escapes `\n \t \r \0 \\ \' \" \xNN` (any byte, exactly two hex digits); no NUL is added, there is no `\u{...}` and no raw form (D-C277). A non-ASCII source character in `b"..."` or `b'...'` is E0009, a bad escape E0007 (`b'...'`: E0008).
 
 C string literals (R6a.9f, D-C262): `c"..."` has type `std::ffi::CStr` and `w"..."` type `std::ffi::WStr`, both without an import; the prefix is part of the token. The body uses the `"..."` escapes (no raw form, D-C270); the value is static, NUL-terminated data (UTF-8 bytes / UTF-16 units), and a decoded NUL inside is E0010. Accessors: `ptr()` (`const c_char*` / `const u16*`, pointing at NUL-terminated data), `len()` (units without the NUL), `bytes()` (`CStr`, `Slice<u8>`) / `units()` (`WStr`, `Slice<u16>`). Neither converts implicitly to `StringView` or to a pointer (rule 11: the C boundary is spelled `.ptr()`).
 

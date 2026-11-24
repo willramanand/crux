@@ -413,7 +413,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0006` | unterminated block comment | |
 | `E0007` | malformed text literal (unterminated, raw newline) | |
 | `E0008` | malformed char or byte literal (empty, more than one scalar, bad escape, non-scalar `\u{..}`) | [3](03-types.md) |
-| `E0009` | byte literal outside ASCII | [3](03-types.md) |
+| `E0009` | byte literal or byte string outside ASCII (write other bytes as `\xNN`) | [3](03-types.md) |
 | `E0010` | C string literal (`c"..."` / `w"..."`) contains a NUL | [3](03-types.md) |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |

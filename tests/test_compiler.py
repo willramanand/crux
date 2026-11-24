@@ -4153,6 +4153,41 @@ fn main():i32{
         self.accept("module c; fn main() { let x: char? = char.from_u32(0x10FFFF);"
                     " let y = 'a' == 'b'; let z: u8 = b'\\n'; }")
 
+    # R6a.9g (D-C274 / D-C276): `b'x'` is a u8 (any `\xNN`), `b"..."` a static `Slice<u8>`:
+    # every escape, the \x7F / \xFF boundary, no NUL appended, len counts bytes.
+    BYTE_LITERAL_PROGRAM = (
+        "module bytes;\n"
+        "fn main(): i32 {\n"
+        "    let s = b\"a\\n\\t\\r\\0\\\\\\'\\\"\\x7F\\xff\\x00z\";\n"
+        "    let want: u8[12] = [97, 10, 9, 13, 0, 92, 39, 34, 0x7F, 0xFF, 0, 122];\n"
+        "    if (s.len() != 12) { return 1; }\n"
+        "    var i: usize = 0;\n"
+        "    while (i < 12) { if (s[i] != want[i]) { return 10 + i as i32; } i += 1; }\n"
+        "    if (b\"\".len() != 0) { return 2; }\n"
+        "    let c: u8 = s[0];\n"
+        "    if (c != b'a' || b'\\xFF' != 255 || b'\\x7f' != 127 || b'\\x00' != 0) { return 3; }\n"
+        "    if (b'\\n' != 10 || b'\\'' != 39 || b'\\\\' != 92 || b'\"' != 34) { return 4; }\n"
+        "    let hit = match c { b'a' => 42, b'\\xFF' => 5, _ => 6, };\n"
+        "    return hit;\n"
+        "}\n")
+
+    def test_byte_literals(self):
+        self.native(self.BYTE_LITERAL_PROGRAM, exit_code=42)
+        lexer = {"b'é'": "E0009", "b''": "E0008", "b'ab'": "E0008", "b'\\x4'": "E0008",
+                 "b'\\xZZ'": "E0008", "b'\\q'": "E0008", "'\\x41'": "E0008",
+                 'b"é"': "E0009", 'b"\\u{41}"': "E0007", 'b"\\x4"': "E0007",
+                 'b"\\xG0"': "E0007", 'b"\\q"': "E0007", 'b"""raw"""': "E0007",
+                 'b"open': "E0007"}
+        for literal, code in lexer.items():
+            with self.subTest(literal=literal):
+                self.reject(f"module c; fn main() {{ let x = {literal}; }}", code)
+        checker = {'let v: StringView = b"x";': "E0102", 'let n: char = b\'a\';': "E0102",
+                   'let p: const u8* = b"x";': "E0102"}
+        for statement, code in checker.items():
+            with self.subTest(statement=statement):
+                self.reject("module c; import std::string::StringView;\n"
+                            f"fn main() {{ {statement} }}", code)
+
     def test_char_cast_ir(self):
         # `c as u32` is the scalar itself: no zext / trunc / bitcast, the argument is returned.
         for ir in self.generated_ir("module chars_ir; fn code(c: char): u32 { return c as u32; }"

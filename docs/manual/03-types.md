@@ -216,7 +216,8 @@ Write `low < value && value < high`.
 
 `char` is one Unicode scalar value: `0..=0x10FFFF` minus the surrogates `0xD800..=0xDFFF`, 4 bytes, held
 as a `u32`. Literals are `'a'`, `'\n'`, `'\''` and `'\u{1F600}'` (the text-literal escapes plus `\'`); a
-literal holds exactly one scalar. `b'a'` is a byte literal: a `u8`, ASCII only.
+literal holds exactly one scalar. `b'a'` is a byte literal: a `u8`, ASCII only, plus `b'\xNN'` for any
+byte (see [Byte literals](#byte-literals-and-byte-strings)).
 
 `char` compares (`==`, `<`, ...) but has no arithmetic. `c as T` converts to any integer type through the
 scalar (checked like `u32 as T`); the only way back is `char.from_u32(x)`, which gives a `char?` that is
@@ -256,6 +257,49 @@ module types::char_bad;
 
 fn main(): i32 {
     let c = 'ab';
+    return 0;
+}
+```
+
+## Byte literals and byte strings
+
+`b'a'` is a `u8`: one ASCII character or one of the escapes `\n \t \r \0 \\ \' \"`, or `\xNN` (exactly two
+hex digits) for any byte `0x00..=0xFF`. `b"..."` is a static, read-only `Slice<u8>` with the same escapes:
+the bytes as written, no NUL added. Neither takes `\u{...}` (write UTF-8 bytes as `\xNN`), and a non-ASCII
+source character inside either is `E0009`. Byte literals read well where a `u8` meets ASCII, such as a lexer
+comparing `c == b'_'` instead of `c == 0x5F`.
+
+```crux run expect-exit=42
+module types::bytes;
+
+fn digit(c: u8): bool {
+    return c >= b'0' && c <= b'9';
+}
+
+fn main(): i32 {
+    let line = b"GET /\r\n\xFF";
+    if (line.len() != 8 || line[7] != 0xFF || !digit(b'7')) {
+        return 1;
+    }
+    var spaces = 0;
+    var i: usize = 0;
+    while (i < line.len()) {
+        if (line[i] == b' ') {
+            spaces += 1;
+        }
+        i += 1;
+    }
+    return match line[0] { b'G' => 41 + spaces, _ => 2, };
+}
+```
+
+A bad byte escape (`b"\x4"`, `b"\q"`, `b"\u{41}"`) is `E0007`, like a bad text escape; `b'\x4'` is `E0008`.
+
+```crux expect-error=E0009
+module types::bytes_bad;
+
+fn main(): i32 {
+    let s = b"café";
     return 0;
 }
 ```

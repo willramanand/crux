@@ -1,0 +1,11 @@
+module seeds;
+fn main(): i32 {
+    let a = b"GET /\r\n";
+    let b = b"\x00\x7F\xff\\\"\'";
+    let c = b"";
+    let d = b'\xFF';
+    let e = b"caf\u{e9}";
+    let f = b"\x4";
+    let g = b"é";
+    return a.len() as i32 + d as i32;
+}

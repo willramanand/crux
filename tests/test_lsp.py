@@ -5105,7 +5105,8 @@ class LspTests(unittest.TestCase):
     def test_literal_hover_char_and_text(self):
         # R2: char / byte literals show their scalar, text literals StringView + byte_len.
         text=('module main;\n\nfn main(): i32 {\n    let a = \'A\';\n    let e = \'\\u{1F600}\';\n'
-              '    let b: u8 = b\'z\';\n    let s = "h\\u{e9}!";\n    return 0;\n}\n')
+              '    let b: u8 = b\'z\';\n    let s = "h\\u{e9}!";\n    let r = b"G\\xFF";\n'
+              '    let x: u8 = b\'\\xFF\';\n    return 0;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
         client.open(main,text)
@@ -5120,6 +5121,9 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('std::string::',site['contents']['value'])
         self.assertIn('byte_len 4 ',site['contents']['value'])  # h + 2-byte U+00E9 + !
         self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],10)
+        # R6a.9g: byte string + `\xNN` byte literal.
+        self.assertEqual(value('b"G',inside=2),'```crux\nb"G\\xFF": Slice<u8>\n```\n\nlen 2 (bytes, static).')
+        self.assertIn('Byte value 255 (0xFF)',value("b'\\xFF'",inside=2))
         self.assertEqual(client.stop(),0)
 
     def test_stringview_type_name_hover(self):

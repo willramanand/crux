@@ -420,11 +420,13 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
             // `$"` / `$"""` interpolated text: decode_text does not read holes, so no byte
             // count; constant holes fold to one static literal (D607), runtime ones are E0901.
             const bool interpolated = at->text.front() == '$';
-            const size_t prefix = interpolated ? 1 : 0;
-            const auto bytes =
-                interpolated
-                    ? std::string()
-                    : decode_text(scratch, Token{at->text, {0, at->text.size()}, Token::Text});
+            // R6a.9g: `b"..."` byte strings hover as `Slice<u8>` with their byte count.
+            const bool byte_string = at->text.starts_with("b\"");
+            const size_t prefix = interpolated || byte_string ? 1 : 0;
+            const Token whole{at->text, {0, at->text.size()}, Token::Text};
+            const auto bytes = interpolated  ? std::string()
+                               : byte_string ? decode_byte_text(scratch, whole)
+                                             : decode_text(scratch, whole);
             // Long literals are cut (on a UTF-8 boundary, never inside an escape such as
             // `\u{1F600}`) so the hover stays one short line.
             // Raw `"""` text (D561) has no escapes: a `\` there is one plain byte
@@ -441,6 +443,9 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                         continue;
                     }
                     size_t end = i + 2; // `\n`, `\\`, `\"` ...
+                    if (i + 1 < at->text.size() && at->text[i + 1] == 'x') {
+                        end = i + 4; // `\xNN`
+                    }
                     if (i + 1 < at->text.size() && at->text[i + 1] == 'u') {
                         const auto close = at->text.find('}', i);
                         end = close == std::string::npos ? at->text.size() : close + 1;
@@ -468,7 +473,7 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
             } else {
                 code = cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text;
             }
-            code += ": StringView";
+            code += byte_string ? ": Slice<u8>" : ": StringView";
             const Expr* folded =
                 interpolated && analysis.program && !analysis.program->units.empty()
                     ? folded_text(analysis.program->units[0]->module, at->span)
@@ -483,6 +488,8 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                 note = std::string("Interpolated text") + (raw ? " (raw)" : "") +
                        ": constant holes fold to one static literal; runtime holes need R5 "
                        "`String` (E0901).";
+            } else if (byte_string) {
+                note = "len " + std::to_string(bytes.size()) + " (bytes, static).";
             } else {
                 note = "byte_len " + std::to_string(bytes.size()) +
                        (raw ? " (UTF-8, static, raw)." : " (UTF-8, static).");

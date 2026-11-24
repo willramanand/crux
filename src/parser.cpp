@@ -310,6 +310,16 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
             }
             i = scan_plain_text(s, start + 1);
             decode_c_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
+        } else if (c == 'b' && i + 1 < n && s.text[i + 1] == '"') {
+            // R6a.9g (D-C274): `b"..."` byte string, a static `Slice<u8>`; no raw form (D-C277).
+            kind = Token::Text;
+            if (s.text.compare(i + 1, 3, "\"\"\"") == 0) {
+                s.fail("E0007",
+                       "a byte string literal has no raw form; write b\"...\" with escapes",
+                       {start, i + 4});
+            }
+            i = scan_plain_text(s, start + 1);
+            decode_byte_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
         } else if (c == '\'' || (c == 'b' && s.text.compare(i, 2, "b'") == 0)) {
             kind = Token::Char;
             scan_char_literal(s, i);
@@ -2215,6 +2225,11 @@ class Parser {
                 left->kind = Expr::Integer;
                 left->literal = t.text.front() == 'c' ? Expr::Literal::CText : Expr::Literal::WText;
                 left->text = decode_c_text(s, t);
+            } else if (t.kind == Token::Text && t.text.front() == 'b') {
+                // R6a.9g: a byte string literal, a static `Slice<u8>` like `@build::embed`.
+                left->kind = Expr::Integer;
+                left->literal = Expr::Literal::Bytes;
+                left->text = decode_byte_text(s, t);
             } else if (t.kind == Token::Text) {
                 // A string literal: a static StringView over its decoded UTF-8 bytes (R2 step
                 // 3). An Integer node like char literals, so borrow analysis sees a constant.

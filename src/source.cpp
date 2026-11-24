@@ -560,6 +560,68 @@ std::string decode_c_text(Source& source, const Token& token) {
     }
     return result;
 }
+static uint32_t hex_digit(char d) {
+    return d >= '0' && d <= '9'   ? static_cast<uint32_t>(d - '0')
+           : d >= 'a' && d <= 'f' ? static_cast<uint32_t>(d - 'a' + 10)
+           : d >= 'A' && d <= 'F' ? static_cast<uint32_t>(d - 'A' + 10)
+                                  : 16;
+}
+std::string decode_byte_text(Source& source, const Token& token) {
+    const std::string_view text = token.text;
+    if (token.kind != Token::Text || text.size() < 3 || !text.starts_with("b\"") ||
+        text.back() != '"') {
+        source.fail("E0007", "expected a complete byte string literal", token.span);
+    }
+    const bool exact = token.span.end - token.span.start == text.size();
+    const auto where = [&](size_t from, size_t to) {
+        return exact ? Span{token.span.start + from, token.span.start + std::min(to, text.size())}
+                     : token.span;
+    };
+    std::string result;
+    for (size_t i = 2; i + 1 < text.size(); ++i) {
+        const char c = text[i];
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            source.fail("E0009", "byte string literal must be ASCII; write other bytes as \\xNN",
+                        where(i, i + 1));
+        }
+        if (c != '\\') {
+            result += c;
+            continue;
+        }
+        const size_t escape = i;
+        if (++i + 1 >= text.size()) {
+            source.fail("E0007", "incomplete byte string escape", where(escape, i + 1));
+        }
+        const char e = text[i];
+        if (e == 'n') {
+            result += '\n';
+        } else if (e == 'r') {
+            result += '\r';
+        } else if (e == 't') {
+            result += '\t';
+        } else if (e == '0') {
+            result += '\0';
+        } else if (e == '\\' || e == '"' || e == '\'') {
+            result += e;
+        } else if (e == 'x') {
+            const uint32_t high = i + 2 < text.size() ? hex_digit(text[i + 1]) : 16;
+            const uint32_t low = i + 3 < text.size() ? hex_digit(text[i + 2]) : 16;
+            if (high == 16 || low == 16) {
+                source.fail("E0007", "a byte escape is \\x and exactly two hex digits",
+                            where(escape, i + 3));
+            }
+            result += static_cast<char>(high * 16 + low);
+            i += 2;
+        } else if (e == 'u') {
+            source.fail("E0007",
+                        "a byte string literal has no \\u{...}; write UTF-8 bytes as \\xNN",
+                        where(escape, i + 1));
+        } else {
+            source.fail("E0007", "unknown escape in byte string literal", where(escape, i + 1));
+        }
+    }
+    return result;
+}
 uint32_t scan_char_literal(Source& source, size_t& at) {
     const std::string& text = source.text;
     const size_t start = at;
@@ -577,6 +639,7 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
     }
     uint32_t value = 0;
     bool escaped_scalar = false;
+    bool hex_byte = false;
     if (text[at] == '\\') {
         if (++at >= text.size()) {
             fail(std::string("unterminated ") + what);
@@ -592,6 +655,16 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
             value = 0;
         } else if (c == '\\' || c == '\'' || c == '"') {
             value = static_cast<unsigned char>(c);
+        } else if (c == 'x' && byte) {
+            // R6a.9g (D-C276): `b'\xNN'` names any byte, 0x00..=0xFF.
+            const uint32_t high = at < text.size() ? hex_digit(text[at]) : 16;
+            const uint32_t low = at + 1 < text.size() ? hex_digit(text[at + 1]) : 16;
+            if (high == 16 || low == 16) {
+                fail("a byte escape is \\x and exactly two hex digits");
+            }
+            value = high * 16 + low;
+            hex_byte = true;
+            at += 2;
         } else if (c == 'u') {
             escaped_scalar = true;
             if (at >= text.size() || text[at] != '{') {
@@ -654,8 +727,9 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
         fail(std::string(what) + " holds exactly one scalar; use a text literal for more");
     }
     ++at;
-    if (byte && (value > 0x7f || escaped_scalar)) {
-        source.fail("E0009", "byte literal must be ASCII (0..=0x7F); use a u8 number", {start, at});
+    if (byte && !hex_byte && (value > 0x7f || escaped_scalar)) {
+        source.fail("E0009", "byte literal must be ASCII (0..=0x7F); write other bytes as b'\\xNN'",
+                    {start, at});
     }
     return value;
 }

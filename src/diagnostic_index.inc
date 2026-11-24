@@ -151,7 +151,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0006", "unterminated block comment", 4, 0},
     {"E0007", "malformed text literal (unterminated, raw newline)", 4, 0},
     {"E0008", "malformed char or byte literal (empty, more than one scalar, bad escape, non-scalar `\\u{..}`)", 4, 1},
-    {"E0009", "byte literal outside ASCII", 5, 1},
+    {"E0009", "byte literal or byte string outside ASCII (write other bytes as `\\xNN`)", 5, 1},
     {"E0010", "C string literal (`c\"...\"` / `w\"...\"`) contains a NUL", 6, 1},
     {"E0100", "unknown name (or invalid character)", 7, 1},
     {"E0101", "duplicate name", 8, 1},
