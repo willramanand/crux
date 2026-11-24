@@ -828,7 +828,15 @@ Rules:
    - `T` must be `Share` and the initializer constant (E0862).
    - `T` holds no loans: a ref struct (`StringView`, `CStr`, `WStr`, a user `ref struct`) is E0207, so
      `static G: CStr = c"x";` is rejected (D786); static text waits for a `&'static`-style form.
-   - `Atomic.new` is a compiler-known constant initializer until `const fn` exists.
+   - `Atomic.new` is a compiler-known constant initializer until `const fn` exists. R8.5 (D878): so are
+     `InteriorMut.new(c)`, `Cell.new(c)`, `Mutex.new(c)`, `Once.new()`, `Condvar.new()` and
+     `MainThread.new(c)`, and struct / array literals (`[c; N]` too) of constant parts: every field once
+     (E0102), private fields of another module's struct E0111. Any other call stays E0901 until `const fn`.
+   - `thread_local static NAME: T = const_expr;` (R8.5, D879): one copy per thread, each starting from the
+     initializer image; `T` need not be `Share`, but must need no cleanup (E0862: no destructor runs at
+     thread exit). A borrow of it cannot leave the function (E0204) or reach another thread unless `T` is
+     `Share` (E0863). TLS model: local-exec in ELF / Mach-O executables, general-dynamic in library
+     builds and on Windows (COFF needs the `_tls_index` reference for its TLS directory).
    - Statics are emitted as initialized data, with no constructors and no exit-time destructors. Gate:
      `.init_array` and `.CRT$XC*` are empty. [T11]
    - `@layout::align` and the `@link::` directives apply. There is still no `static mut`.
@@ -856,8 +864,10 @@ R8.4 (library, no compiler rule): `std::sync` gives `Mutex<T>` (guard + `with`, 
 `Mutex<T: Transfer> impl unsafe Share;` + `Transfer`), `Condvar` (`wait(&mut guard)`, `wait_while`,
 `wait_timeout`, `notify_one` / `notify_all`), `Once<T>` (`get_or_init`, `Share` iff `T: Share + Transfer`)
 and `Barrier`, each one 32-bit futex word with acquire / release edges (concurrency.md section 3, D-R8.4,
-D874-D877). Deferred to R8: `MainThread<T>`, `thread_local static`, statics. Also deferred: float atomics
-(std CAS loop), a loom-style model checker.
+D874-D877). R8.5: `thread::MainThread<T>` (`with` on the main thread only; off-main and re-entry
+trap; `Share`, never `Transfer`), `thread_local static`, std lock statics, and std::io's stdout lock
+(`io::stdout().lock()`: a non-`Transfer` `StdoutLock`; `print` lines up to 1 KiB never tear, D880).
+Deferred: float atomics (std CAS loop), a loom-style model checker.
 
 ## 13. Reflection, compile-time work, and inlining
 
@@ -902,7 +912,7 @@ Closures are specified in section 11. Expression bodies (`=> expression`, sectio
 
 The approved `@target::` mechanism (sections 13 and 16) carries compiler directives. Keyword exceptions (user
 2026-11-22, D-C217 part 2): the modifier keywords `inline` / `noinline` (function optimization hints, this
-section), `reflect` (struct descriptors, this section) and `thread_local` (statics, section 12, reserved until R8)
+section), `reflect` (struct descriptors, this section) and `thread_local` (statics, section 12, R8.5)
 stay keywords. No other directive becomes a keyword; new directives use a built-in namespace.
 Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`. Each name declares its
 attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the std struct the

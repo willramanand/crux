@@ -422,6 +422,101 @@ fn main(): i32 {
 
 The four are one 32-bit word each on top of their data, woken through the OS address wait
 (`WaitOnAddress`, Linux `futex`); they allocate nothing. An uncontended `lock` + unlock is two
-atomic operations. Statics (`static LOCK: Mutex<T>`) come with R8.5.
+atomic operations.
+
+## Globals: lock statics, `thread_local`, `MainThread`
+
+A `static` may hold a lock: `Mutex.new(c)`, `Once.new()` and `Condvar.new()` are constant
+initializers, as are struct and array literals of constant parts. The value is in the program's
+data from the start; nothing runs before `main`.
+
+`thread_local static` gives each thread its own copy, starting from the initializer. Its type need
+not be shareable (a `Cell` works), but it must need no cleanup: no destructor runs when a thread
+ends.
+
+```crux run expect-exit=42
+module manual::threads_globals;
+
+import std::cell::Cell;
+import std::sync::Mutex;
+import std::thread;
+
+static TOTAL: Mutex<u64> = Mutex.new(0);
+thread_local static CALLS: Cell<u32> = Cell.new(0);
+
+fn work(): u32 {
+    var i: u32 = 0;
+    while (i < 10) {
+        CALLS.set(CALLS.get() + 1); // this thread's copy: no lock
+        i += 1;
+    }
+    TOTAL.with(fn(t: &mut u64) { *t += CALLS.get() as u64; });
+    return CALLS.get();
+}
+
+fn main(): i32 {
+    thread::scope(fn(s: &thread::Scope) {
+        let a = s.start(fn(): u32 { return work(); });
+        let b = s.start(fn(): u32 { return work(); });
+    });
+    // Each thread counted its own 10; main's copy is untouched.
+    let total = TOTAL.with(fn(t: &mut u64): u64 { return *t; });
+    return (total as i32) + 22 + (CALLS.get() as i32);
+}
+```
+
+`thread::MainThread<T>` holds state that only the main thread may touch (UI, a window, a
+single-threaded engine system) without a lock. `with` hands the closure `&mut T`; called on another
+thread, or again from inside its own closure, it panics. It is never `Transfer`, so it cannot be
+moved to another thread either.
+
+```crux run expect-exit=42
+module manual::threads_main;
+
+import std::thread::MainThread;
+
+struct Ui {
+    clicks: u32;
+}
+
+static UI: MainThread<Ui> = MainThread.new(Ui { clicks: 40 });
+
+fn main(): i32 {
+    UI.with(fn(ui: &mut Ui) { ui.clicks += 2; });
+    return UI.with(fn(ui: &mut Ui): u32 { return ui.clicks; }) as i32;
+}
+```
+
+## Printing from threads
+
+`print` / `println` share one buffered stdout behind a lock, so a line (up to 1 KiB) from one
+thread never mixes with another thread's; `eprint` flushes stdout first, under the same lock; it never waits for it, so while another
+thread holds stdout (a `stdout().lock()` waiting on this thread) stderr goes out without that flush.
+`io::stdout().lock()` holds stdout for a run of writes: no other thread's output lands between
+them, while `println` on the same thread still goes through. The lock stays on its thread (not
+`Transfer`) and unlocks when it drops.
+
+```crux run expect-exit=0
+module manual::threads_stdout;
+
+import std::io;
+import std::io::Write;
+import std::thread;
+
+fn main() fails io::Error {
+    thread::scope(fn(s: &thread::Scope) {
+        let other = s.start(fn(): u32 {
+            discard io::println("from a thread");
+            return 0;
+        });
+    });
+    var out = io::stdout();
+    var lock = out.lock();
+    try io::write_all(&mut lock, "table:\n".bytes());
+    try io::println("  row 1"); // same thread: goes through
+    try io::write_all(&mut lock, "  row 2\n".bytes());
+    return ok();
+}
+```
 
 Not yet: channels (R8.6).

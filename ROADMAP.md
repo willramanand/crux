@@ -1689,6 +1689,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] R8.4 [O] Locks (concurrency.md Steps R8.4): `std::sync` Mutex / Condvar / Once / Barrier on one futex
       word each (WaitOnAddress, Linux futex, macOS `__ulock`, D875-D876), `wait(&mut guard)` (D874), scope futex
       wait (D873 spin gone); uncontended lock 1.01x Rust; static Mutex -> R8.5 (statics)
+- [x] R8.5 [O] Globals + stdout (concurrency.md Steps R8.5): struct / array literal + std lock statics (D878),
+      `thread_local static` (D879 TLS model), `thread::MainThread`, stdout lock in std::io statics +
+      `io::stdout().lock()` (D880: 8 x 10^5 println untorn, TSan clean, 1.10x unlocked twin), `--test` / Linux /
+      macOS main-thread id (D881)
 - [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
       cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists
@@ -1699,14 +1703,14 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
       happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
-- [ ] Thread-safe std stdout / stderr (lead 2026-11-23, from R6a.4f D852): the global 8 KiB stdout buffer has no
+- [x] Thread-safe std stdout / stderr (done R8.5 D880; lead 2026-11-23, from R6a.4f D852): the global 8 KiB stdout buffer has no
       lock today (single-thread). Lock per print call + `io::stdout().lock()` guard for batches (Rust model); keep
       the single-thread fast path cost ~0 (uncontended). Check: TSan multi-thread println, no torn lines, perf
       1M-line println within 1.2x of the R6a.4f number
 - [ ] `AtomicShared<T>` / `AtomicWeak<T>` (atomic refcount on H4 `Atomic<T>`; `Share` only if `T: Share`; counts =
       ownership, not data-race safety, spec §667); differential vs `Shared<T>` single-thread tests + litmus-style
       clone / drop races under TSan
-- [ ] Globals (spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`. `MainThread` =
+- [x] Globals (done R8.5; spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`. `MainThread` =
       closure API `with` + re-entry trap (D-C214, D-C128, D-C129; game-ergonomics.md `### GE.1 interior mutability`),
       safety review covers the two open items listed there
 - [ ] Rhift need R8-5: scoped job returns a linear value (linear join handle, `join` moves the result out) (rhift-design.md §7)

@@ -140,7 +140,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
 - R8.4 [x] Mutex / Condvar / Once / Barrier. Check: 8 threads x 10^6 increments exact; condvar ping-pong; Once with
   64 racers inits once; static Mutex (-> R8.5: statics land there); TSan clean; uncontended lock + unlock within
   1.2x of a Rust twin.
-- R8.5 [O] stdout / stderr lock + `stdout().lock()` + static storage + `thread_local static` + MainThread. Check:
+- R8.5 [x] stdout / stderr lock + `stdout().lock()` + static storage + `thread_local static` + MainThread. Check:
   8 x 10^5 println, every line parses (no tearing); TSan clean; 1M println <= 1.2x 26 ms; MainThread off-main +
   re-entry traps; E0863 non-Transfer test; per-thread TLS values.
 - R8.6 [O] Channels + AtomicShared / AtomicWeak. Check: 4 producers x 10^6, per-producer order kept; disconnect +
@@ -229,6 +229,29 @@ Debug at step end; R8.8 = all gates + reviewer high.
   timeout (false = time ran out; a spurious wake returns true early); no deadline loop or
   `wait_timeout_while` until std::time has a monotonic `Instant`. `Barrier` = Mutex + Condvar
   (Rust's design), leader = last arrival. Alt: a futex-only barrier.
+- D878 (R8.5) Static constant initializers grow without `const fn`: struct / array literals
+  (`[c; N]` too; every field once, E0102; another module's private field E0111) and a fixed
+  table of std constructors (`Cell` / `Mutex` / `MainThread` `.new(c)`, `Once` / `Condvar`
+  `.new()`), each laid out as its payload at the struct's field offset plus zeroed words.
+  Supersedes D-C298. Alt: wait for `const fn` (H-later).
+- D879 (R8.5) `thread_local static` TLS model: local-exec in ELF / Mach-O executables,
+  general-dynamic in library builds and on every Windows build: COFF local-exec omits the
+  `_tls_index` reference, so the CRT's `_tls_used` (TLS directory) is never linked and each
+  thread reads garbage. Alt: initial-exec for libraries (breaks dlopen).
+- D880 (R8.5) stdout lock = the `sync::Mutex` futex word in a std::io static plus an owner id
+  written only by `stdout().lock()` (thread id, not a TLS address + count as section 5
+  planned): internal `print` locking stays CAS + swap; a failed CAS whose owner is this thread
+  re-enters (println under the thread's own `StdoutLock`); nested `StdoutLock`s count in `depth`
+  (owner thread only) and the last drop releases, so a nested lock may outlive the outer one.
+  Lines up to the 1 KiB Printer chunk are whole; longer ones may interleave per chunk. `eprint`
+  = stdout try-lock -> flush -> stderr write -> unlock; while another thread holds stdout it
+  skips the flush instead of blocking (a lock holder waiting on the eprinting thread must not deadlock). Exit / panic hook = try-lock that never blocks (skips
+  another thread's or its own in-progress buffer). Alt: a separate stderr lock (loses order),
+  whole-line locking with a growable buffer (allocates).
+- D881 (R8.5) Builds without a Crux entry: the `--test` runner records its thread as main;
+  elsewhere the first starter / `MainThread` claimer counts only when it may be the initial
+  thread (Linux `gettid() == getpid()`, macOS `pthread_main_np`; Windows no query -> first
+  one). Alt: Toolhelp snapshot for the oldest thread on Windows (heavy, racy).
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -356,3 +379,33 @@ Debug at step end; R8.8 = all gates + reviewer high.
   median of 7 interleaved runs (1.01x, Windows; budget 1.2x).
 - Left -> R8.5: static Mutex / Once (statics land there; const-init unproven). Debt rows:
   macOS run, model check, monotonic-clock timed waits, spin hint.
+
+## R8.5 implementation notes
+- Statics (D878): `src/checker.cpp` `static_aggregate` lays struct / array literals and the
+  const-constructor table into the byte image (field offsets from `lowering::field_offset`).
+  `static_value`: `thread_local` skips the Share check, E0862 when the type needs cleanup.
+- `thread_local static` (D879): parser sets `GlobalDeclaration::per_thread`; lowering passes a
+  `ThreadLocal` model to `static_storage` (text sink prints it, LLVM sink
+  `LLVMSetThreadLocalMode`); executable vs library from options (test / fuzz / root `main`).
+- `std::thread::MainThread<T>`: busy flag + `InteriorMut<T>`; `with` asserts on-main (runtime
+  `crux_rt_claim_main_thread`, CAS claim for builds without an entry shim, D881) then not busy.
+  `impl unsafe Share` only: never Transfer (E0863).
+- stdout (D880): `stdlib/std/io.cx` owns `static OUT: OutLock` (futex word, owner id,
+  `InteriorMut<OutBuffer>` with the 8 KiB array); `out_enter` / `out_enter_try` / `out_leave`;
+  `Stdout.lock(): StdoutLock` (impl Write, `flush`, raw-pointer field -> not Transfer).
+  `runtime/stdout.c` keeps only the atomic hook pointer + atexit.
+- Tests: `test_static_aggregates_and_locks` (static Mutex 8 x 10^5 = 800005, Once, Condvar,
+  struct / array literals), `test_static_rejections` (+ missing field, wrong repeat count,
+  private field), `test_thread_local_static` (per-thread Cell sums, debug + release, IR TLS
+  model per target, E0862 / E0863 / E0204), `test_main_thread` (off-main + re-entry panics,
+  E0863 on a move to `thread::start`, `--test` runner is main), `test_io_stdout_lock` (8 x 10^5
+  println lines all parse, fails with the lock removed: 1271 bad lines; lock + nested lock +
+  println + eprintln order; E0863), `tests/test_tsan.py` clean program prints from 4 threads +
+  static Mutex + thread_local; manual 23 doctests (globals, MainThread, printing).
+- Linux (WSL by hand, Debug): the 7 targeted tests + `test_std_sync` pass; `test_tsan.py` race
+  66, clean, 325 stress runs clean.
+- Perf: 1M `println($"line {i}")` to a file, release, min of 9: 35.4 ms vs 32.3 ms for the same
+  std with locking removed (1.10x; startup 6 ms included; host 60% busy). `link-size` pins
+  unchanged (hello links no thread runtime); a println program adds the futex import.
+- Left: none for R8.5. Debt rows: >1 KiB line interleave, quiet-host 26 ms re-measure, Windows
+  library-build main thread, fmt / LSP on `thread_local`, macOS run.

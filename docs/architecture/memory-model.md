@@ -203,7 +203,8 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   `llvm.global_ctors`), `test_static_rejections`; registry test: align effective on `static`.
 - D-C297: statics are always `hidden` (doc said private -> internal): a unit over 64 KB splits into bucket CGUs
   (D36) that share its private statics. Privacy stays a checker rule (E0111).
-- D-C298: aggregate initializers (struct / array literals) are E0901 in this slice; scalars, const items,
+- D-C298 (superseded R8.5 D878: struct / array literals and the std lock constructors are constant): aggregate
+  initializers (struct / array literals) are E0901 in this slice; scalars, const items,
   `Atomic.new(c)`, `InteriorMut.new(c)`. A call stays the constant evaluator's E0901 until `const fn` (D-H4.6).
 - D-C299: the compiler-known constructors match by struct identity (`std.atomic` Atomic, memory-module InteriorMut)
   plus a one-argument `.new`; the argument's image lands at offset 0 (both are laid out like `T`).
