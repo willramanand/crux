@@ -7342,6 +7342,46 @@ fn main():i32{
             with self.subTest(reject=name):
                 self.reject("module main;\n" + body + "fn main() {}\n", code)
 
+    def test_generic_move_while_borrowed_rejected(self):
+        # DF.3b slice 6 soundness fix: moving a value while a loan on it is live is E0202 also
+        # when its type is a type parameter or mentions one (T may be a drop type). Old code
+        # checked loans only for `needs_cleanup()` types, so the generic bodies were accepted
+        # (also with RECHECK_INSTANCES).
+        prelude = (
+            "module main;\n"
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "struct Box<T> { t: T; }\n"
+            "fn sink<T>(t: T) { }\n"
+            "fn look<T>(r: &T): i32 { return 1; }\n")
+        rejects = {
+            "param": "fn d<T>(t: T): i32 { let r = &t; sink(move t); return look(r); }\n",
+            "closure": ("fn d<T>(t: T): i32 {\n"
+                        "    let c = fn(): i32 => look(&t); sink(move t); return c(); }\n"),
+            "instance": ("fn d<T>(b: Box<T>): i32 {\n"
+                         "    let r = &b; sink(move b); return look(r); }\n"),
+            "mut": ("fn d<T>(t: T): i32 {\n"
+                    "    var u = move t; let r = &mut u; sink(move u); return look(&*r); }\n"),
+            # Concrete twin (already rejected): a drop type.
+            "concrete": ("fn d(t: Res): i32 {\n"
+                         "    let r = &t; sink(move t); return look(r); }\n"),
+        }
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for name, body in rejects.items():
+            source = prelude + body + "fn main() { let x = d"
+            source += ("(Res { id: 1 })" if name == "concrete" else
+                       "(Box<Res> { t: Res { id: 1 } })" if name == "instance" else
+                       "(Res { id: 1 })") + "; }\n"
+            for env in (None, recheck):
+                with self.subTest(reject=name, recheck=env is not None):
+                    self.reject(source, "E0202", env=env)
+        # Accept: the loan ends before the move.
+        accepted = prelude + (
+            "fn d<T>(t: T): i32 { let n = look(&t); sink(move t); return n; }\n"
+            "fn main(): i32 { if (d(Res { id: 1 }) != 1) { return 1; } return 42; }\n")
+        self.native(accepted, 42)
+        self.accept(accepted, env=recheck)
+
     def test_move_closure_nested_in_once_runs(self):
         # R4d d4 fix: a closure nested in an FnOnce closure (env by value) reads the outer
         # closure's capture. Old code: E0901 "enclosing closure does not capture" (the by-value

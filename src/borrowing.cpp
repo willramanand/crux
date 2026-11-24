@@ -4746,10 +4746,11 @@ class BorrowChecker {
                                 e.span);
                 }
                 int id = e.args[0]->symbol;
-                if (e.type.needs_cleanup()) {
-                    for (const auto& place : places(*e.args[0], state)) {
-                        access(place, true, state, e.span);
-                    }
+                // DF.3b slice 6: a move conflicts with every live loan on the place, whatever
+                // its type. Gating on `needs_cleanup()` let a generic body move a borrowed `T`
+                // (T may be a drop type) and a ref struct carry `&mut` loans past the move.
+                for (const auto& place : places(*e.args[0], state)) {
+                    access(place, true, state, e.span);
                 }
                 state.local_mut(id).status = Local::Moved;
                 state.local_mut(id).move_site = {e.span};
