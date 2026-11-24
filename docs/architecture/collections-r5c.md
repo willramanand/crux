@@ -352,3 +352,27 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
   + `a == b` on lists + grep 0 `collection::equal`; X2 iterator-invalidation note (E0202 naming the live
   `iter()` + fix method); LSP lists sealed / bounded methods (completion on a view); C2 bench (10k-call
   bounded-member project, checker time <= +2% vs main); scalar sealed method + test.
+
+### R5c.1 slice 3 (branch r5c-1c, D-C294)
+- Conditional conformance: `Box<T: ops::Eq> impl ops::Eq;` in Box's own module (`conditional_conformance`, from
+  register_marker_overrides) turns the bounded statement into a list item of Box (owner set, statement cleared);
+  `register_conditions` resolves the head bounds into `Program::conformance_conditions` ((interface, key) ->
+  per-param interfaces; root forget erases them). `satisfies_interface` checks an instance's args against them
+  (recursive: `ArrayList<ArrayList<i64>>`), so `==`, generic bounds and nested lists all follow.
+- `bounded_requirement_fails` now passes a bounded member whose added bounds the head names; else E0419 with
+  the conditional spelling ("make the conformance conditional: `Box<T: Copy> impl Show;`").
+- std: `ArrayList<T: ops::Eq> impl ops::Eq;` + `fn ArrayList<T: ops::Eq>.eq`; `collection::equal` removed
+  (String.eq uses `==`). Scalar sealed methods: `u8.is_ascii_*` / `to_ascii_*` (std::ascii, free fns stay).
+- X2: E0202 adds a note when the loan came from `xs.iter()` / `xs.iter_mut()` (`iterator_note`, by source text).
+- LSP: member completion on any array / view / scalar lists the sealed std methods (`sealed_members`).
+- D-C294 (planner default, user may overrule): a conditional head lives only in the type's own module, names
+  every param in order, interface bounds only (marker / closure conditions E0901); a foreign type's
+  conditional statement waits.
+- Fix on the way: `a == b` on a generic instance (`generic_call` from an operator, `generic_operator`) passes
+  `b` as `&b` like the plain operator path (was E0102 "expected &Box<u32>"); a conditional conformance's
+  instance missing the head bound is E0414 at the operator.
+- fmt agreement: the C++ parser (layout mode only) re-reads a plain `fn Owner<T>.m` owner head as type args
+  instead of skipping its tokens, so `crux fmt` keeps it as written, like fmt-cx (layout snippet
+  `plain-owner-args`, `conditional-conformance`).
+- Left (slice 4): C2 bench (10k-call bounded-member project, checker time <= +2% vs main, host_lease, paired
+  CPU time); then tick R5c.1.

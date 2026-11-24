@@ -296,7 +296,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] std | R5.4b: shrink_to_fit `err(e) => {}` drops realloc failure silently; comment assumes every allocator can shrink -> document contract on Allocator or keep block + test with a shrink-failing allocator | stdlib/std/collection.cx:264-275 | HX
 
-- [ ] std | R5.5a: String == StringView uses byte loop slice_equal while String == String uses collection::equal; neither memcmp -> one shared memory compare | stdlib/std/string.cx:112 | HX
+- [ ] std | R5.5a: String == StringView uses byte loop slice_equal while String == String uses ArrayList `==` (element loop); neither memcmp -> one shared memory compare | stdlib/std/string.cx:112 | HX
 - [ ] tests | R5.5a: self-aliasing `s.push_str(s.view())` correctly E0202 but untested -> add guard row | tests/test_compiler.py test_std_string_guards | HX
 
 - [ ] build | R6a.8: `libs=a,b` rides inside sanitize_key -> request.sanitize; sanitizer_runtime_missing substring-matches `address`, so a library named *address* makes every no-op check miss (rebuild each run, never wrong build) -> own request field or check raw sanitizer set | src/noop.cpp:255, src/main.cpp:725, src/project_main.cpp:1001 | HX
@@ -1386,7 +1386,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std | R5.3d slice 2 FAST: no Linux run of the facade split; facade test is O0 only | tests/test_compiler.py test_std_memory_facade_paths | HX
 - [ ] perf | R5.4b: ArrayList push/index/pop vs C++ vector + Rust Vec parity bench deferred to perf phase | scripts/benchmark_runtime.py | perf phase
 - [ ] tests | R5.4b FAST: ArrayList ops + differential not run on Linux (WSL) O0 / O2; differential covers i64 only (no owned-T model), no O2 IR check that insert / remove lower to one memmove | tests/test_compiler.py test_std_arraylist_differential | phase-end G4
-- [ ] std | R5.4b: list `==` is free fn `collection::equal` (D835, waits for conditional conformance); shrink_to_fit realloc failure silently keeps the block (no test, Failing sweep not run on shrink) | stdlib/std/collection.cx equal / shrink_to_fit | HX1
+- [ ] std | R5.4b: (list `==` done R5c.1 slice 3, D-C294) shrink_to_fit realloc failure silently keeps the block (no test, Failing sweep not run on shrink) | stdlib/std/collection.cx equal / shrink_to_fit | HX1
 - [ ] std | R5.3d slice 2: `std::memory` split into `core` <- `shared` <- `alloc_ref` + facade not done (D829 path stays) | stdlib/std/memory.cx | R5.3d slice 2
 - [x] closures | R4d d3 s1: `cruxc capabilities` keeps `closures` unsupported (stage partial); add an unsupported_details line | src/main.cpp:180 | done d3 slice 2
 - [x] closures | R4d d3 s2: no recheck-instances leg for Fn-bound calls (cloned call = direct closure call; recheck path untested) | src/codegen/instances.cpp closure_call | done d3 slice 7 (borrow_model closure shape L1-L9 + fuzz; recheck leg)
@@ -1677,3 +1677,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lang | R8.3: S4 escape tests ride E0901 (captured-borrow rebind, fn pointer returning a borrow); recheck the rows when R4d d3 lands borrow-returning fn pointers | tests/test_compiler.py test_std_thread_scope | R4d d3
 - [ ] diag | R8.3: a D115 recheck E9000 inside a shipped-std instance (thread::scope) printed no diagnostic (exit 1, JSON status success); seen before the instances.cpp FnOnce fix | src/codegen/instances.cpp recheck | HX
 - [ ] std-thread | R8.3 FAST: unsafe erasure in Scope.start (copy of a borrowing F into a heap cell, `&raw` scope counter) unreviewed beyond tests; void-R lowering fix covered by one native test only | stdlib/std/thread.cx Scope.start, src/lowering/statements.cpp | R8.8
+- [ ] lang-conform | R5c.1 slice 3 FAST: conditional conformance tested by example only (no enum owner, no generic interface args `Box<T: ops::Mul<f32>>`, no foreign-type head, no root-recheck / rekey row for a changed head bound) | src/checker.cpp conditional_conformance / register_conditions | HX
+- [ ] lang-conform | R5c.1 slice 3: `bounded_requirement_fails` spots marker bounds by name (`Copy`, `Share`, ..; a user interface so named would count as a marker) and counts the added interface bounds from the end | src/checker.cpp bounded_requirement_fails | HX
+- [ ] lang-x2 | R5c.1 slice 3: X2 iterator note matches the source text after the loan (`.iter(` / `.iter_mut(`); a renamed / wrapped iterator call gets no note; no `for`-over-`iter()` row | src/borrowing.cpp iterator_note | HX
+- [ ] lsp | R5c.1 slice 3: sealed completion lists SliceMut methods (swap / reverse) on a shared `Slice` too (probe strips references); no hover row for a bounded sealed call | src/lsp/features_completion.cpp sealed_members | HX
