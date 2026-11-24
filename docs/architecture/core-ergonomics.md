@@ -295,6 +295,42 @@ Calls:
 - **D-C264:** a range `for` counts in one integer type: the bound that is not a literal fixes it (both
   literals = `i32`); mixed non-literal types are a type error, no widening. `..=` slicing ends at `b + 1`.
 
+### L1 slice 2 (`l1-2-iter`: Iterator protocol, ArrayList `for`, `&mut` form, E0202 note)
+
+- `std::iter::Iterator` (stdlib/std/iter.cx): `ref type Item; fn next(self: &mut Self): Self.Item?` (`ref
+  type` so a ref-struct iterator's items can be `&T from self.<field>`; owned items still conform).
+- Parser `range_for` view form also sets `Stmt::for_in` (+ `for_exclusive` for a written `&mut xs`, which
+  views with `&mut xs[..]` and binds `&mut $sN[$iN]`). Checker `for_in_form` runs on the Block before its view
+  binding: type from `hint(xs)` (or the bound `$aN` call result). Arrays / views / params keep the index
+  loop. Struct with `next` -> protocol form `var $sN = xs` (or `&mut xs`), `$iN` dropped, the `for` gets
+  condition `true`, no increment, body `if let x = $sN.next() { body } else { break; }` (labels / `continue`
+  keep the loop). Else `as_slice()` / `as_mut_slice()` -> the view binding becomes that call (index loop, the
+  call's `from self` keeps the loan). Else `iter()` / `iter_mut()` -> protocol over that. Else E0102.
+- E0202 note: the borrow checker records `$sN` binding spans (`for_heads`); a conflict whose loan starts in
+  one adds "the `for` loop borrows this until the loop ends; ..." with the index-loop way out.
+- Fix round 1: `for (x in it)` takes `it` by value (copyable = copied, non-copyable needs `move it`, else
+  E0205; spec 7 / manual 11 reworded). `for (x in &mut mk())` binds the hidden `$aN` as a `var`; `for (x in
+  &mut w)` over a ref-struct iterator drops the `$sN` / `$iN` bindings and calls `w.next()` on the place
+  (a reference to a ref struct cannot be bound, E0902). Test `test_l1_for_iterator_borrow_and_move_forms`.
+  The debt row for the grammars / LSP / lint now targets L1 slice 3.
+- Tests: test_compiler.py `test_l1_for_iterator_protocol_and_containers` (debug + release; owned + ref-struct
+  iterators, `&mut it`, labels, ArrayList by `&` / `&mut`, `&mut` array, call-result iterator, generic body;
+  rejects grow-in-loop E0202 + note, non-iterable E0102, `&mut` of a `let` array E0104); manual ch11
+  iterate doctest.
+- Not done (slice 3): `enumerate` fast path (blocked on L2 tuples); `Range<T>` / `RangeInclusive<T>` values;
+  `StringView` slicing + `.scalars()` / `.bytes()`; D-C219 counting-loop lint + LSP quick fix; O2 IR snapshot
+  of the index loop (bounds check hoisted); tree-sitter grammar (+ Zed pin) / VS Code grammar for `for (x in
+  ..)`; LSP hover / completion in `for` heads; std `iter()` ref-struct iterators on containers (R5c).
+
+Calls:
+
+- **D-C265:** `for` picks its form from the iterable's type in the checker (the parser cannot type): array /
+  view index loop; `next()` -> Iterator protocol; `as_slice()` / `as_mut_slice()` -> index loop over that view
+  (the fast path for contiguous containers, no iterator struct); `iter()` / `iter_mut()` -> protocol. Method
+  presence decides, not a declared `impl iter::Iterator` (structural, like operator lookup by name would be;
+  tighten to the conformance when generic `T: Iterator` bounds iterate). `for (x in it)` moves `it`; `&mut it`
+  borrows it.
+
 ### L8 slice 1 (`l8-match`: half-open ranges + `if let` patterns)
 
 - Bug carry first: G2 `editor-grammars` failed on `test_operator_bound_args_run` #2/#3: not the grammar
