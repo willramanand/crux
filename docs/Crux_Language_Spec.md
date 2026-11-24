@@ -1555,10 +1555,14 @@ For the proposed filesystem read operation: return bytes without text conversion
 
 1. Combinators `@target::any(...)`, `@target::all(...)` and `@target::not(...)` take nested bare predicates, for
    example `@target::not(os("windows"))` and `@target::any(os("linux"), os("macos"))`. Stacked annotations still
-   AND.
+   AND. `any` and `all` take at least one argument, `not` exactly one (else E0122). Inside a combinator bare names
+   are target predicates; build predicates are spelled qualified: `@target::any(os("linux"),
+   build::feature("posix-backend"))`. `@build::feature` / `@build::profile` also stack alone.
 2. Predicates:
    - `os` gains `none` and `uefi`; `arch` gains `riscv64`; `family` gains `freestanding`.
-   - New: `abi`, `env`, `endian("little" | "big")`, `pointer_width("64")`.
+   - New: `abi`, `env`, `endian("little" | "big")`, `pointer_width("16" | "32" | "64")`.
+   - Values valid before any configured target has them (`none`, `uefi`, `riscv64`, `freestanding`, `big`, `16`,
+     `32`, `efiapi`) are accepted and evaluate false.
    - `feature("avx2")` tests the features the target configuration enables statically (Freestanding targets and runtime hooks rule 2). It is not
      runtime detection (section 5 SIMD and numeric hardware rule 8).
 3. `@build::profile("dev" | "release" | <custom>)` and `@build::feature("name")`. Profile-dependent code is the
@@ -1569,9 +1573,12 @@ For the proposed filesystem read operation: return bytes without text conversion
      sets enter cache keys.
    - Features are additive: a `pub` item gated by `not(feature(...))`, or an undeclared feature name -> E0804.
    - Feature tables are bounded at the manifest parse boundary. [T2, security]
-5. Conditions attach to imports, declarations and now block statements (`@target::os("windows") { ... }`).
-   Inactive blocks are parsed and then skipped before resolution (as above). Fields, variants and expressions
-   stay E0122.
+5. Conditions attach to imports, declarations, block statements (`@target::os("windows") { ... }`), variants of
+   closed enums and match arms. Inactive blocks, variants and arms are parsed and then skipped before resolution
+   (as above); a block has no `else` (write the `not(..)` block). Gated variants keep their implicit discriminant
+   in every configuration. A match arm naming a gated variant repeats the variant's conditions (else E0122), and
+   exhaustiveness is checked per configuration. Using an inactive variant is an unresolved name with a note that
+   names the condition. Fields, `let` statements and expressions stay E0122.
 6. E0120-E0123 cover the extended grammar.
 
 ### Freestanding targets and runtime hooks

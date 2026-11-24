@@ -26,11 +26,25 @@ fn operation() {}
 import platform::posix as backend;
 ```
 
-Conditions take one compile-time string literal. String escapes decode before value validation; formatting preserves their original spelling. Supported predicates are exactly `os`, `arch` and `family`, with values shown above. Stacked predicates combine with AND, in any order. Repeated terms remain AND terms; contradictory valid terms select no definition. There is no overload or precedence rule for overlapping active alternatives.
+Conditions take one compile-time string literal. String escapes decode before value validation; formatting preserves their original spelling. Stacked predicates combine with AND, in any order.
+
+| Predicate | Values | True on |
+| --- | --- | --- |
+| `os` | `windows` `linux` `macos` `none` `uefi` | the profile OS |
+| `arch` | `x86_64` `aarch64` `riscv64` | the profile architecture |
+| `family` | `posix` `windows` `freestanding` | the family membership above |
+| `abi` | `msvc` `sysv` `aapcs64` `darwin` `efiapi` | the ABI column |
+| `env` | `msvc` `gnu` `darwin` `none` | the environment column |
+| `endian` | `little` `big` | `little` on every profile |
+| `pointer_width` | `16` `32` `64` | the pointer bits column |
+| `any(..)` `all(..)` `not(..)` | nested predicates | or / and / not; `any` / `all` take at least one, `not` exactly one |
+| `build::profile(p)` `build::feature(f)` | names | build predicates (`@build::` alone, qualified inside combinators) |
+
+Values no profile has yet (`none`, `uefi`, `riscv64`, `freestanding`, `efiapi`, `big`, `16`, `32`) are valid and evaluate false. Repeated terms remain AND terms; contradictory valid terms select no definition. There is no overload or precedence rule for overlapping active alternatives.
 
 Imports, ordinary/member functions, structs, enums, constants and global-declaration syntax retain conditions in the shared parsed representation. All source in a loaded module is lexed/parsed, including inactive declarations. Selection then removes inactive declarations before import traversal, names, types, borrowing, interfaces and lowering. Missing SDK modules behind inactive imports are not opened. Syntax/unsupported-parser errors and invalid annotations still diagnose inside inactive code. General annotations/reflection/derivation remain unsupported.
 
-Active mutable/nonconstant global storage remains unsupported; an inactive global can be parsed and excluded, while a selected one reports E0901. This does not introduce global constructors, unchecked mutable globals, general text expressions, generic declarations or foreign bindings. Conditions on fields, enum variants, statements or expressions are not supported attachment forms.
+Active mutable/nonconstant global storage remains unsupported; an inactive global can be parsed and excluded, while a selected one reports E0901. This does not introduce global constructors, unchecked mutable globals, general text expressions, generic declarations or foreign bindings. Block statements, variants of closed enums and match arms take conditions too (H5.4); conditions on fields, `let` statements or expressions are not supported attachment forms (E0122).
 
 E0120 reports unknown target predicates, E0121 invalid values, E0122 invalid attachment/nonliteral arguments, and E0123 overlapping active definitions/aliases with a related origin. Ordinary unannotated duplicate declarations retain their existing diagnostics. Unsupported profiles/native build routes use E0901 (compiler) or PKG0901 (project tool). Parser-unsupported forms are not silently accepted because their condition is false.
 
