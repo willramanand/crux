@@ -716,6 +716,28 @@ Estimate: 11 steps / 27 slices
   `.as_cstr()`, `WString` (std::string::utf16 `to_wide_nul`), round-trip + NulError tests; spec +
   manual 17 owned-string text.
 
+### R6a.9f slice 2 (branch `r6a-9f2-cstring`, implementation notes)
+
+- All Crux, no compiler change: `stdlib/std/ffi.cx` `CString` (`ArrayList<u8>` ending in its only
+  NUL) and `WString` (`ArrayList<u16>` from `utf16::to_wide_nul`), each with `from(StringView)
+  fails NulError` (global heap, stops on allocator failure), `try_from_in(StringView, AllocRef)
+  fails CStringError`, `ptr()` (`const c_char*` / `const u16*`), `len()` (without the NUL),
+  `bytes()` / `units()` (`from self`: a real loan, so a slice outliving its owner is E0204).
+  `nul_position(Slice<u8>): usize?` is the shared NUL scan. Drop frees through the list.
+- Tests: conformance `test_owned_c_strings` (strlen round trip, UTF-8 / UTF-16, NUL slot, empty,
+  NulError position, `try_from_in` refusal, E0204 outlive); manual 17 doctest.
+- Calls:
+  - D-C275 slice 2 ships no `CString.as_cstr()` / `StringView.to_cstring()`: CStr carries no loans
+    (D-C271) and a CStr into an owner needs either the D557 transient-view rule (E0902 on bind /
+    return, like `String.view()`) or real view loans; plus `to_cstring` is a method on the
+    compiler-known StringView. Owner accessors cover the C call path now. Slice 3 adds both.
+  - D-C276 error shape: `from` fails `NulError { position }`; `try_from_in` fails
+    `CStringError { interior_nul, alloc_failed }` (no payload variants used; position via
+    `nul_position`). Alt: one enum with a position payload.
+- Left (slice 3): `as_cstr()` (`CStr` view into the owner, D-C271 revisit: `.bytes()` of a
+  non-literal CStr must key on its origin, not the static root), `StringView.to_cstring()`,
+  Failing-allocator sweep + ASan run of `try_from_in`.
+
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
   broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,

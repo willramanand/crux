@@ -11,7 +11,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (27 items, `stdlib/std/collection.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
-- `std::ffi` (13 items, `stdlib/std/ffi.cx`)
+- `std::ffi` (28 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::io` (46 items, `stdlib/std/io.cx`)
@@ -111,6 +111,21 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `OsStr.as_bytes` | fn | `pub fn OsStr.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
 | `OsStr.len` | fn | `pub fn OsStr.len(self: &Self): usize` | Length in bytes. |
 | `OsStr.to_str` | fn | `pub fn OsStr.to_str(self: &Self): StringView fails Utf8Error` | The text, or the first invalid sequence (see `OsString.to_str`). |
+| `NulError` | struct | `pub struct NulError` | Text with a NUL inside: a C string would end there. |
+| `CStringError` | enum | `pub enum CStringError` | Why a `try_` C string constructor failed. |
+| `nul_position` | fn | `pub fn nul_position(bytes: Slice<u8>): usize?` | The byte offset of the first NUL in `bytes`, or null when there is none. |
+| `CString` | struct | `pub struct CString` | An owned NUL-terminated byte string for C (`const char*`), freed on drop. |
+| `CString.try_from_in` | fn | `pub fn CString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | A copy of `text` plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
+| `CString.from` | fn | `pub fn CString.from(text: StringView): Self fails NulError` | A copy of `text` plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
+| `CString.ptr` | fn | `pub fn CString.ptr(self: &Self): const c_char*` | The bytes for a C `const char*` parameter, NUL-terminated; valid while `self` lives unchanged. |
+| `CString.len` | fn | `pub fn CString.len(self: &Self): usize` | Length in bytes without the NUL. |
+| `CString.bytes` | fn | `pub fn CString.bytes(self: &Self): Slice<u8> from self` | The bytes without the NUL. |
+| `WString` | struct | `pub struct WString` | An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop. |
+| `WString.try_from_in` | fn | `pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
+| `WString.from` | fn | `pub fn WString.from(text: StringView): Self fails NulError` | `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
+| `WString.ptr` | fn | `pub fn WString.ptr(self: &Self): const u16*` | The units for a Windows `const u16*` (`LPCWSTR`) parameter, NUL-terminated; valid while `self` lives unchanged. |
+| `WString.len` | fn | `pub fn WString.len(self: &Self): usize` | Length in UTF-16 units without the NUL. |
+| `WString.units` | fn | `pub fn WString.units(self: &Self): Slice<u16> from self` | The units without the NUL. |
 
 ## `std::fmt`
 

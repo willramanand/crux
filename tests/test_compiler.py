@@ -4527,6 +4527,59 @@ fn main():i32{
                 self.reject("module c; import std::ffi::CStr; import std::string::StringView;\n"
                             f"fn main() {{ {statement} }}", code)
 
+    # R6a.9f slice 2 (D-C275): owned `CString` / `WString` (std::ffi): round trip into C,
+    # NUL terminator, UTF-16, NulError position, `try_from_in` refusal, freed on drop.
+    OWNED_C_STRING_PROGRAM = (
+        'module owned;\n'
+        'import std::ffi::CString;\n'
+        'import std::ffi::CStringError;\n'
+        'import std::ffi::NulError;\n'
+        'import std::ffi::WString;\n'
+        'import std::memory::AllocRef;\n'
+        'extern C fn strlen(s: const c_char*): usize;\n'
+        'fn run(): i32 fails NulError {\n'
+        '    let s = try CString.from("crux \\u{e9}");\n'
+        '    if (s.len() != 7 || s.bytes()[0] != 99 || s.bytes()[6] != 0xA9) { return ok(2); }\n'
+        '    unsafe {\n'
+        '        if (strlen(s.ptr()) != 7) { return ok(3); }\n'
+        '    }\n'
+        '    let w = try WString.from("h\\u{1F600}");\n'
+        '    if (w.len() != 3 || w.units()[0] != 104 || w.units()[1] != 0xD83D) { return ok(4); }\n'
+        '    unsafe {\n'
+        '        if (w.ptr().offset(3).read() != 0) { return ok(5); }\n'
+        '    }\n'
+        '    let empty = try CString.from("");\n'
+        '    if (empty.len() != 0) { return ok(6); }\n'
+        '    return ok(0);\n'
+        '}\n'
+        'fn main(): i32 {\n'
+        '    let code = match run() { ok(c) => c, err(e) => 1, };\n'
+        '    if (code != 0) { return code; }\n'
+        '    let at: usize = match CString.from("a\\0b") { ok(v) => 99, err(e) => e.position, };\n'
+        '    if (at != 1) { return 7; }\n'
+        '    let wide: usize = match WString.from("xy\\0") { ok(v) => 99, err(e) => e.position, };\n'
+        '    if (wide != 2) { return 8; }\n'
+        '    let refused = match CString.try_from_in("a\\0", AllocRef.heap()) {\n'
+        '        ok(v) => false,\n'
+        '        err(e) => match e { .interior_nul => true, .alloc_failed => false, },\n'
+        '    };\n'
+        '    if (!refused) { return 9; }\n'
+        '    let kept = match WString.try_from_in("ok", AllocRef.heap()) {\n'
+        '        ok(v) => v.len(), err(e) => 0,\n'
+        '    };\n'
+        '    if (kept != 2) { return 10; }\n'
+        '    return 42;\n'
+        '}\n')
+
+    def test_owned_c_strings(self):
+        self.native(self.OWNED_C_STRING_PROGRAM, exit_code=42)
+        # The bytes borrow the CString: they cannot outlive it.
+        self.reject("module o; import std::ffi::CString; import std::ffi::NulError;\n"
+                    "fn leak(): Slice<u8> fails NulError {\n"
+                    "    let s = try CString.from(\"abc\");\n"
+                    "    return ok(s.bytes());\n"
+                    "}\nfn main() {}", "E0204")
+
     RAW_TEXT_PROGRAM = (
         'module raw;\r\n'
         'fn main(): i32 {\n'

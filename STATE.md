@@ -26,7 +26,8 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT C:** S1.9b fmt-cx dogfood cleanup (ROADMAP row S1.9b), then R6a.9f C string literals (ROADMAP row R6a.9f), then R6a.9e (r6a-os-interop.md 9e), then H4.3 / H5.0..
   Done `s1-fmt-9b` S1 slice 9b + S1 phase end: `crux fmt` spawns fmt-cx (C++ for json / discovery / exit 2, stdin via file, `CRUX_FMT_ENGINE=cxx` oracle), fmt-cx size cap + write recheck + closure-capture scope fix (notes `### slice 9b`). Lane C next free D-C264.
   User review lane C: D-C263 (fmt-cx test-trees only, not installed), D-C261, D-C260, D-C259 (crux-fmt-s1.md Calls); older ids in each doc's Calls.
-**NEXT D:** R6a.9f slice 2: owned `std::ffi::CString` / `WString` + `as_cstr` / `to_cstring` + NulError + round-trip test; R6a.9f stays open until it lands; must revisit D-C271 (CStr no borrow facts, `.bytes()` borrows static root: unsound once `as_cstr()` exists) (r6a-os-interop.md `### R6a.9f slice 1` Left + D-C271), then R6a.9e `[c-import]` + LSP check (r6a-os-interop.md 9e incl. Editor line); lane D ends after. Done `r6a-9f-cstr` slice 1 (D-C270..D-C273, user review). Next free D-C274.
+**NEXT D:** R6a.9g byte literals b'x' / b"..." (ROADMAP row R6a.9g, D-C274), then S1.9b (ROADMAP row S1.9b), then R6a.9e, then lane D ends; R6a.9f slice 3 `as_cstr` / `to_cstring` + D-C271 revisit open (r6a-os-interop.md `### R6a.9f slice 2` Left, debt c-strings slice 3).
+  Done `r6a-9f2-cstring`: owned CString / WString (D-C275 / D-C276) + W0701 fix (interfaces / requirements / assoc types; std 305 -> 0). Lane D next free D-C277.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

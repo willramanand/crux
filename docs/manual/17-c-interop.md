@@ -47,6 +47,36 @@ fn main(): i32 {
 }
 ```
 
+Text built at run time goes through an owned `std::ffi::CString` (or `WString`, UTF-16, for
+Windows `*W` calls): `CString.from(text)` copies the text and appends the NUL, or fails with a
+`NulError` (its `position` is the first NUL) when the text holds one; `try_from_in(text, allocator)`
+also reports allocator failure. `.ptr()` is valid while the `CString` lives unchanged; the memory
+is freed on drop.
+
+```crux run expect-exit=5
+module interop::owned;
+
+import std::ffi::CString;
+import std::ffi::NulError;
+import std::string::StringView;
+
+extern C fn strlen(s: const c_char*): usize;
+
+fn length(text: StringView): usize fails NulError {
+    let owned = try CString.from(text);
+    var n: usize = 0;
+    // SAFETY: a CString is NUL-terminated and outlives the call.
+    unsafe {
+        n = strlen(owned.ptr());
+    }
+    return ok(n);
+}
+
+fn main(): i32 {
+    return match length("hello") { ok(n) => n as i32, err(e) => 1, };
+}
+```
+
 Both programs link against the C runtime, so `abs` and `strlen` resolve there. Libraries of your own reach
 the link line with `crux.toml` `libraries` (R6a.8, not landed yet).
 

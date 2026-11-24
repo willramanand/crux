@@ -1223,12 +1223,12 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         manual 03-types + interop section. Lane D, first. [x] slice 1 literals: lexer (C++ + fmt-cx) `c""` /
         `w""` -> compiler-known CStr / WStr, `.ptr()` / `.len()` / `.bytes()` / `.units()`, E0010 interior NUL,
         bind_c tests on `c""` / `w""`, tree-sitter, spec + manual 03 / 17 (`r6a-9f-cstr`, D-C270..D-C273, conformance
-        `test_c_string_literals`); [ ] slice 2 owned `CString` / `WString` + `as_cstr` / `to_cstring` + NulError.
-  - [ ] fix W0701 false positive (user 2026-11-23): `///` above `pub interface Eq` warns "not directly above an
+        `test_c_string_literals`); [x] slice 2 owned `CString` / `WString` (`from` fails NulError, `try_from_in`, `ptr` / `len` / `bytes` / `units`; `r6a-9f2-cstring`, D-C275 / D-C276, conformance `test_owned_c_strings`); [ ] slice 3 `as_cstr` / `to_cstring` (D-C271 revisit) + Failing sweep / ASan.
+  - [x] fix W0701 false positive (user 2026-11-23): `///` above `pub interface Eq` warns "not directly above an
         item": src/doc/doc_comment.cpp attach_doc_comments maps fns / consts / aliases / globals / structs / enums only,
         never interfaces + requirements (Interface has `doc`), likely also c union / opaque / extern / conformance
         blocks. Map every documentable item kind. Check: RED test fails on old code; 0 W0701 over stdlib/std;
-        LSP hover + doc gen show interface + requirement docs. Lane D after R6a.9f.
+        LSP hover + doc gen show interface + requirement docs. Lane D after R6a.9f. Done `r6a-9f2-cstring`: interfaces / requirements / associated types mapped, stdlib 305 -> 0 W0701, doc JSON + HTML interface pages, requirement hover (interface-name hover = debt row).
   - [ ] R6a.9g byte literals (user 2026-11-23: tools/fmt-cx/lex.cx compares `c == 0x5F`; `'a'` is `char` (u32) so
         `u8` compares need `as u8`). Defaults (D-C274, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
         \xNN` only, non-ASCII = compile error; `b"..."` -> static `Slice<u8>` (any `\xNN`). C++ lexer + fmt-cx

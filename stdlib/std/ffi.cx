@@ -4,8 +4,13 @@
 /// round-trips. `to_str` gives a `StringView` only when the bytes are well-formed UTF-8.
 module std::ffi;
 
+import std::collection;
 import std::collection::ArrayList;
+import std::memory;
+import std::memory::AllocError;
+import std::memory::AllocRef;
 import std::string::String;
+import std::string::utf16;
 import std::string::StringView;
 import std::string::utf8;
 import std::string::utf8::Utf8Error;
@@ -87,4 +92,140 @@ pub fn OsStr.to_str(self: &Self): StringView fails Utf8Error {
     unsafe {
         return ok(StringView.from_utf8_unchecked(self.bytes));
     }
+}
+
+// ---- Owned C strings (R6a.9f slice 2, D-C262 / D-C275) ----
+
+/// Text with a NUL inside: a C string would end there.
+pub struct NulError {
+    /// The byte offset of the first NUL.
+    pub position: usize;
+}
+
+/// Why a `try_` C string constructor failed.
+pub enum CStringError {
+    /// The text holds a NUL (`nul_position` says where).
+    interior_nul,
+    /// The allocator failed.
+    alloc_failed,
+}
+
+/// The byte offset of the first NUL in `bytes`, or null when there is none.
+pub fn nul_position(bytes: Slice<u8>): usize? {
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        if (bytes[at] == 0) {
+            return at;
+        }
+        at += 1;
+    }
+    return null;
+}
+
+/// An owned NUL-terminated byte string for C (`const char*`), freed on drop. Invariant:
+/// `data` ends in its only NUL.
+pub struct CString {
+    data: ArrayList<u8>;
+}
+
+/// A copy of `text` plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a
+/// NUL, `alloc_failed` when the allocator fails.
+pub fn CString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError {
+    let bytes = text.bytes();
+    if let at = nul_position(bytes) {
+        return err(CStringError.interior_nul);
+    }
+    var list = ArrayList<u8>.using(move allocator);
+    return match nul_terminated(&mut list, bytes) {
+        ok() => ok(CString { data: move list }),
+        err(e) => err(CStringError.alloc_failed),
+    };
+}
+
+// Appends `bytes` and a NUL to `list`, or the allocator's error.
+fn nul_terminated(list: &mut ArrayList<u8>, bytes: Slice<u8>) fails AllocError {
+    try collection::try_extend_from_slice(list, bytes);
+    try list.try_push(0);
+    return ok();
+}
+
+/// A copy of `text` plus a NUL on the global heap, or where the first NUL in `text` sits;
+/// stops the program when the allocator fails.
+pub fn CString.from(text: StringView): Self fails NulError {
+    if let at = nul_position(text.bytes()) {
+        return err(NulError { position: at });
+    }
+    var list = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut list, text.bytes());
+    list.push(0);
+    return ok(CString { data: move list });
+}
+
+/// The bytes for a C `const char*` parameter, NUL-terminated; valid while `self` lives
+/// unchanged.
+pub fn CString.ptr(self: &Self): const c_char* {
+    // SAFETY: a u8 and a c_char share size and alignment; the pointer is never written.
+    unsafe {
+        return memory::transmute<const c_char*>(self.data.as_slice().as_ptr());
+    }
+}
+
+/// Length in bytes without the NUL.
+pub fn CString.len(self: &Self): usize {
+    return self.data.len() - 1;
+}
+
+/// The bytes without the NUL.
+pub fn CString.bytes(self: &Self): Slice<u8> from self {
+    return self.data.as_slice().slice(0, self.data.len() - 1);
+}
+
+/// An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop.
+/// Invariant: `data` ends in its only NUL.
+pub struct WString {
+    data: ArrayList<u16>;
+}
+
+/// `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a
+/// NUL, `alloc_failed` when the allocator fails.
+pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError {
+    if let at = nul_position(text.bytes()) {
+        return err(CStringError.interior_nul);
+    }
+    return match utf16::to_wide_nul(text.bytes(), move allocator) {
+        ok(units) => ok(WString { data: move units }),
+        err(e) => err(CStringError.alloc_failed),
+    };
+}
+
+/// `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits;
+/// stops the program when the allocator fails.
+pub fn WString.from(text: StringView): Self fails NulError {
+    if let at = nul_position(text.bytes()) {
+        return err(NulError { position: at });
+    }
+    var made = WString { data: ArrayList<u16>.new() };
+    match WString.try_from_in(text, AllocRef.heap()) {
+        ok(wide) => {
+            made = move wide;
+        },
+        err(e) => assert(false, "WString: allocation failed"),
+    }
+    return ok(move made);
+}
+
+/// The units for a Windows `const u16*` (`LPCWSTR`) parameter, NUL-terminated; valid while
+/// `self` lives unchanged.
+pub fn WString.ptr(self: &Self): const u16* {
+    return self.data.as_slice().as_ptr();
+}
+
+/// Length in UTF-16 units without the NUL.
+pub fn WString.len(self: &Self): usize {
+    return self.data.len() - 1;
+}
+
+/// The units without the NUL.
+pub fn WString.units(self: &Self): Slice<u16> from self {
+    return self.data.as_slice().slice(0, self.data.len() - 1);
 }
