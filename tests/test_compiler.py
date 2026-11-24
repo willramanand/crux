@@ -5753,6 +5753,9 @@ fn main():i32{
         self.accept("module tests::is1; struct Pair { a: i32; }\n"
                     "fn Pair.m<C>(self: &Pair, x: C): i32 { return self.a; }\n"
                     "fn main(): i32 { let p = Pair { a: 1 }; return p.m(2); }\n")
+        # H4.1b: a bounded statement head (conditional marker, D-H4.2) parses, `,` lists too.
+        self.accept("module tests::is1; struct W<T, U> { v: T; u: U; }\n/// Inv: owned.\n"
+                    "W<T: Share + Transfer, U: Transfer> impl unsafe Transfer;\nfn main() {}\n")
         # `pub` has no meaning on a statement or a module-scope associated type (spec 11).
         self.reject("module tests::is1; interface I {} pub u32 impl I; fn main() {}", "E0003")
         self.reject("module tests::is1; pub type T.N = u8; fn main() {}", "E0003")
@@ -9668,6 +9671,39 @@ fn main():i32{
         (source.parent / "api.cx").write_text(api.replace("QUAL", "Score."))
         self.assertNotEqual(build(), plain)
 
+    def test_marker_interface_hash(self):
+        # H4.1b (D856): Share / Transfer are a function of hashed inputs. A private field turning
+        # into a Cell changes the api fingerprint and a rebuild of main then refuses the bound;
+        # a conditional head's bounds are hashed too.
+        api = ("module api;import std::cell::Cell;pub struct S{n:FIELD;}"
+               "pub fn S.make():S{return S{n:FILL};}"
+               "pub struct W<T>{p:T*?;}\n/// Inv: locked.\nW<T:HEAD> impl unsafe Share;\n")
+        source = self.module_fixture({
+            "main.cx": "module main;import api;fn s<T:Share>(x:&T){}"
+                       "fn main():i32{let v=api::S.make();s(&v);return 7;}",
+            "api.cx": api.replace("FIELD", "i32").replace("FILL", "1").replace("HEAD", "Share"),
+        })
+        output = source.parent / ("marker-hash.exe" if os.name == "nt" else "marker-hash")
+        def fingerprint():
+            for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json"):
+                data = json.loads(path.read_text())
+                if data["output"] == str(output):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"] == "api")
+            self.fail("missing api interface")
+        result = self.invoke("build", source, "-o", output, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        plain = fingerprint()
+        (source.parent / "api.cx").write_text(
+            api.replace("FIELD", "i32").replace("FILL", "1").replace("HEAD", "Transfer"))
+        result = self.invoke("build", source, "-o", output, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertNotEqual(fingerprint(), plain)
+        (source.parent / "api.cx").write_text(
+            api.replace("FIELD", "Cell<i32>").replace("FILL", "Cell.new(1)").replace("HEAD", "Share"))
+        result = self.invoke("build", source, "-o", output, "--format", "json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E0863", [d["code"] for d in self.envelope(result)["diagnostics"]])
+
     def test_interface_is1_qualified_call_syntax(self):
         # IS1 A6 slice 2 (D720): `Vec3.Mul<f32>.mul(v, x)` calls the qualified member; the two
         # members of one interface link apart (is1-a6 review nit; native O0 + O2), and the
@@ -13312,8 +13348,9 @@ fn main():i32{
                     "fn main() {}\n", "E0863")
         self.reject("module main;\nstruct P impl Share { a: i32; }\nfn main() {}\n", "E0863")
         self.reject("module main;\nstruct P impl Transfer { a: i32; }\nfn main() {}\n", "E0863")
+        # H4.1b: a marker statement outside the type's own module is E0415 (D-H4.2).
         self.reject("module main;\n/// Invariant.\nu8 impl unsafe Share;\nfn main() {}\n",
-                    "E0901", status="unsupported")
+                    "E0415")
         # `unsafe` stays refused on an ordinary safe interface (D703 / D840).
         self.reject("module main;\ninterface I { }\nstruct P impl unsafe I { a: i32; }\n"
                     "fn main() {}\n", "E0102")
@@ -13322,6 +13359,79 @@ fn main():i32{
                     "struct P impl unsafe Share { p: const u8*; }\n"
                     "fn t<T: Transfer>(x: &T) {}\n"
                     "fn main() { let x: u8 = 1; let p = P { p: &raw x }; t(&p); }\n", "E0863")
+
+    def test_conditional_marker_statement(self):
+        # H4.1b (D-H4.2): `Mx<T: Transfer> impl unsafe Share;` in the type's own module grants
+        # Share to the instances whose argument is Transfer; generic bodies check parametric
+        # instances on their substituted fields.
+        prelude = ("module main; import std::cell::Cell;\n"
+                   "fn s<T: Share>(x: &T) {} fn t<T: Transfer>(x: &T) {}\n"
+                   "struct Mx<T> { p: T*?; }\n"
+                   "/// Invariant: every access to `p` goes through a lock.\n"
+                   "Mx<T: Transfer> impl unsafe Share;\n"
+                   "/// Invariant: `p` is owned; moving the Mx moves the value.\n"
+                   "Mx<T: Transfer> impl unsafe Transfer;\n"
+                   "struct Wrap<T> { v: T; }\n")
+        mx = "let m = Mx<i32> { p: null };"
+        for body in [mx + " s(&m); t(&m);",
+                     "let m = Mx<Wrap<f64>> { p: null }; s(&m);"]:
+            with self.subTest(accept=body):
+                self.accept(prelude + "fn main() {" + body + "}")
+        data = self.reject(prelude + "fn main() { let m = Mx<Cell<i32>> { p: null }; s(&m); }",
+                           "E0863")
+        self.assertTrue(any("'T' is Transfer" in d["message"] and "InteriorMut" in d["message"]
+                            for d in data["diagnostics"]), data)
+        # A field path through a struct argument.
+        data = self.reject(prelude + "struct J { c: Cell<i32>; }\n"
+                           "fn main() { let m = Mx<J> { p: null }; t(&m); }", "E0863")
+        self.assertTrue(any("J.c" in d["message"] for d in data["diagnostics"]), data)
+        # Generic bodies: `Wrap<T>` / `Mx<T>` hold the marker through T's bound.
+        self.accept(prelude + "fn g<T: Share>(x: &Wrap<T>) { s(x); }\n"
+                    "fn h<T: Transfer>(x: &Mx<T>) { s(x); t(x); }\n"
+                    "fn main() { let w = Wrap<i32> { v: 1 }; g(&w);"
+                    " let m = Mx<i32> { p: null }; h(&m); }")
+        self.reject(prelude + "fn g<T>(x: &Wrap<T>) { s(x); } fn main() {}", "E0863")
+        self.reject(prelude + "fn h<T: Share>(x: &Mx<T>) { t(x); } fn main() {}", "E0863")
+        self.accept(prelude + "fn main() { let w = Wrap<i32> { v: 1 }; g(&w); }\n"
+                    "fn g<T: Share>(x: &Wrap<T>) { s(x); }\n",
+                    env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        # Refusals: no `///` (E0863), outside the own module (E0415), non-marker bound (E0863),
+        # wrong arity (E0102), a second opt-in (E0418), a bounded head on another interface.
+        rejects = [
+            ("struct A<T> { p: T*?; }\nA<T: Share> impl unsafe Share;\n", "E0863"),
+            ("import std::cell::Cell;\n/// Inv.\nCell<T: Share> impl unsafe Share;\n", "E0415"),
+            ("struct A<T> { p: T*?; }\n/// Inv.\nA<i32> impl unsafe Share;\n", "E0863"),
+            ("struct A<T> { p: T*?; }\n/// Inv.\nA<T: Copy> impl unsafe Share;\n", "E0863"),
+            ("struct A<T, U> { p: T*?; q: U*?; }\n/// Inv.\nA<T: Share> impl unsafe Share;\n",
+             "E0102"),
+            ("/// Inv.\nstruct A<T> impl unsafe Share { p: T*?; }\n/// Inv.\n"
+             "A<T: Share> impl unsafe Share;\n", "E0418"),
+            ("interface I { }\nstruct A<T> { p: T*?; }\nA<T: Share> impl I;\n", "E0102"),
+            ("struct A<T> { p: T*?; }\n/// Inv.\nA<T: Share> impl Share;\n", "E0863"),
+        ]
+        for text, code in rejects:
+            with self.subTest(reject=text):
+                self.reject("module main;\n" + text + "fn main() {}\n", code)
+        # Std opt-ins: ArrayList<T> follows T, so the owned buffers built on it are both.
+        std = ("module main; import std::cell::Cell; import std::collection::ArrayList;"
+               " import std::string::String; import std::ffi::OsString; import std::ffi::CString;"
+               " import std::ffi::WString; import std::path::Path; import std::fs::DirEntry;\n"
+               "struct Both<T: Share + Transfer> { p: T*?; }\n")
+        for name in ["ArrayList<i32>", "ArrayList<ArrayList<u8>>", "String", "OsString",
+                     "CString", "WString", "Path", "DirEntry"]:
+            with self.subTest(std=name):
+                self.accept(std + "fn main() { let b = Both<" + name + "> { p: null }; }\n")
+        data = self.reject(std + "fn main() { let b = Both<ArrayList<Cell<i32>>> { p: null }; }\n",
+                           "E0863")
+        self.assertTrue(any("InteriorMut" in d["message"] for d in data["diagnostics"]), data)
+        # The required `///` above a statement documents it (no W0701 under --doc-check).
+        data = self.envelope(self.invoke("check", self.fixture(prelude + "fn main() {}"),
+                                         "--format", "json", "--doc-check"))
+        self.assertNotIn("W0701", [d["code"] for d in data["diagnostics"]], data)
+        # A plain head `A<T>` = every instance, like the list form.
+        self.accept("module main;\nstruct A<T> { p: T*?; }\n/// Inv: read-only.\n"
+                    "A<T> impl unsafe Share;\nfn s<T: Share>(x: &T) {}\n"
+                    "fn main() { let a = A<u8> { p: null }; s(&a); }\n")
 
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,

@@ -1361,6 +1361,10 @@ struct Structure {
     // H4.1 (spec 12 rule 7, memory-model.md E): `impl unsafe Share` / `impl unsafe Transfer` in
     // the declaration's list: every instance has the marker whatever its fields hold.
     bool unsafe_share = false, unsafe_transfer = false;
+    // H4.1b (D-H4.2): the conditional statement `S<T: Transfer> impl unsafe Share;` grants the
+    // marker to an instance whose argument i has the markers needs[i] names (MarkerNeed bits).
+    // Empty with the flag set = every instance (the list form).
+    std::vector<uint8_t> share_needs = {}, transfer_needs = {};
 };
 struct Variant {
     std::string name;
@@ -1402,9 +1406,12 @@ struct Enumeration {
     bool reclaim = false;
     bool root_seen = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
-    // H4.1: as Structure (`enum E impl unsafe Share { .. }`).
+    // H4.1: as Structure (`enum E impl unsafe Share { .. }`); H4.1b conditions too.
     bool unsafe_share = false, unsafe_transfer = false;
+    std::vector<uint8_t> share_needs = {}, transfer_needs = {};
 };
+// H4.1b: the markers a conditional override needs of one type argument.
+enum MarkerNeed : uint8_t { marker_need_share = 1, marker_need_transfer = 2 };
 struct GlobalDeclaration {
     std::string name;
     Span span;
@@ -1481,6 +1488,9 @@ struct ConformanceDecl {
     bool unsafe_marker = false;
     bool statement = false;
     std::vector<TargetPredicate> target_conditions = {};
+    // H4.1b (D-H4.2): a bounded statement head `Mutex<T: Transfer> impl ..;` (target = `Mutex`).
+    std::vector<GenericParam> statement_generics = {};
+    Span doc = {}; // a statement's `///` block (the marker invariant; doc::attach_doc_comments)
     std::optional<Type> resolved_target = {}; // checker (A2)
     // IS1 A3: a statement's Module::statement_records index (checker, once per parse).
     std::optional<size_t> statement_record = {};

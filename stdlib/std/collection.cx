@@ -46,6 +46,13 @@ pub struct ArrayList<T> impl ops::Index, ops::IndexMut {
     alloc: AllocRef;
 }
 
+/// Share invariant: through `&ArrayList<T>` the list only reads `ptr`, `count`, `room` and the
+/// first `count` elements (as `&T`); every write goes through `&mut ArrayList<T>`.
+ArrayList<T: Share> impl unsafe Share;
+/// Transfer invariant: the list owns its block alone (no other alias of `ptr`) and `alloc` is
+/// Transfer, so moving the list to another thread moves its elements with it.
+ArrayList<T: Transfer> impl unsafe Transfer;
+
 type ArrayList.Output = T;
 
 /// A dangling pointer aligned for `T` (no block; never read or written for a non-zero `T`).

@@ -654,6 +654,22 @@ class Parser {
         }
         return i < ts.size() && ts[i].text == "impl";
     }
+    // H4.1b: a statement head `Name<.. P: B ..>` (a `:` right after a word inside the group).
+    bool bounded_statement_head() const {
+        if (pos + 1 >= ts.size() || ts[pos + 1].text != "<") {
+            return false;
+        }
+        const long long close = angle_group(pos + 1).close;
+        if (close < 0) {
+            return false;
+        }
+        for (auto i = pos + 3; i < static_cast<size_t>(close); ++i) {
+            if (ts[i].text == ":" && statement_word(i - 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
     bool statement_word(size_t k) const {
         return k < ts.size() && ts[k].kind == Token::Word && !reserved_word(ts[k].text);
     }
@@ -3193,7 +3209,16 @@ class Parser {
                     // IS1 A1 (spec 20 `conformance_stmt`): `T impl I<..>;` at module scope.
                     // An item that starts with a type name: a type, then keyword `impl`.
                     const Span start = peek().span;
-                    Type target = type();
+                    // H4.1b (D-H4.2): `Name<T: B, ..>` = a bounded head (marker conditions);
+                    // the checker refuses it on any interface but Share / Transfer.
+                    std::vector<GenericParam> bounded;
+                    Type target;
+                    if (bounded_statement_head()) {
+                        target = Type{take().text};
+                        bounded = generic_params();
+                    } else {
+                        target = type();
+                    }
                     const Span target_span{start.start, ts[pos - 1].span.end};
                     if (!eat("impl")) {
                         s.fail("E0003", "expected function or constant declaration", start);
@@ -3201,7 +3226,11 @@ class Parser {
                     if (f.public_symbol) {
                         s.fail("E0003", "a conformance statement has no 'pub'", f.span);
                     }
+                    const size_t first = m.conformances.size();
                     conformance_list(m, target, target_span, true, f.target_conditions);
+                    for (size_t k = first; k < m.conformances.size(); ++k) {
+                        m.conformances[k].statement_generics = bounded;
+                    }
                     need(";");
                     continue;
                 }

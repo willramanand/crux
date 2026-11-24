@@ -160,6 +160,12 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   until `const` folding of enum values); `bool` atomics work on the i8 byte (zext / trunc); x86-64 seq_cst
   `fence` = `lock or $0, (%rsp)` (LLVM generic tuning, a full barrier like `mfence`; clang C does the same);
   u128 on windows-x64 also E0860 until H5.2 (D-H4.4). Alt: std bodies over raw intrinsics (D-H4.3 alt).
+- D858 (H4.1b) Conditional marker head names every type parameter by its declared name, in order
+  (`Mutex<T: Transfer>`; a plain `Wrap<T>` head = every instance), bounds `Share` / `Transfer` only;
+  an unmet head bound = no marker (no fallback to the fields, like an explicit impl); one opt-in per
+  (type, marker) across list + statement (E0418); a bounded head on any other interface = E0102.
+  Generic bodies check parametric instances on substituted fields (no "depends on a type parameter").
+  Alt: fresh head names (Rust `impl<T>`) -> `Wrap<i32>` reads as one instance; fallback to fields.
 
 ## H4.2 implementation notes
 - Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /
@@ -189,7 +195,15 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   `io::ErrorKind` / `Error` / `Stdin` / `Stdout` / `Stderr` / `Printer`, `Uninit<i32>`, `AllocError`, `Layout`,
   `Heap`, `AllocRef`, `Ordering`, `path::Style` / `PrefixKind` / `ComponentKind` / `Component` / `Cursor`.
   Neither (correct): `Cell`, `InteriorMut`, `Arena` (Cell inside), `Shared` / `Weak` (raw ptr, non-atomic count).
-  Neither (wrong until H4.1b): `ArrayList<T>` (raw ptr), so `String`, `OsString`, `Path`, `DirEntry`.
-- Left (H4.1b): conditional statement (D-H4.2); `ArrayList<T: Share> impl unsafe Share;` (+ Transfer);
-  parametric instances in generic bodies fail (`Wrap<T>` with `T: Share` -> "depends on a type parameter",
-  as Plain); interface hash test for a private Cell field (holds by construction, not tested).
+- H4.1b (D858): parser `bounded_statement_head` -> `ConformanceDecl::statement_generics`;
+  `register_marker_overrides` + `marker_needs` set `share_needs` / `transfer_needs` (MarkerNeed bits per
+  parameter) beside the flags; `marker_rule` `override_holds` checks instance args; interface_text
+  hashes the head's bounds. Std: `ArrayList<T: Share> impl unsafe Share;` + Transfer
+  (`stdlib/std/collection.cx`) -> `String`, `OsString`, `CString`, `WString`, `Path`, `DirEntry`,
+  `BufWriter<W>` (W both) follow. Audit: no other std raw-pointer owner needs one (no Box / Map / Set;
+  `own T` builtin structural; `RawParts` internal, neither; `Block` / `Shared` / `Weak` / `ByShared`
+  neither (non-atomic count); `Failing` / `Counting` neither (Cell)). Tests:
+  `test_conditional_marker_statement`, `test_marker_interface_hash`; manual 15 conditional doctest.
+- Left: `AllocRef` is both (two usize words) yet may erase a Cell-counting / `ByShared` allocator ->
+  soundness gap for Transfer of lists over such allocators (hardening-debt row); RECHECK_INSTANCES
+  hash path for conditional heads; marker heads in another unit of a multi-file module.

@@ -842,15 +842,40 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         }
         return true;
     };
+    // H4.1b: an opt-in holds for every instance (no needs) or for one whose arguments have the
+    // markers the conditional statement's head names; an unmet need fails, no field fallback.
+    const auto override_holds = [&](const std::vector<GenericParam>& generics,
+                                    const std::vector<uint8_t>& needs,
+                                    const std::vector<Type>& args) {
+        for (size_t i = 0; i < needs.size() && i < args.size(); ++i) {
+            for (const bool need_share : {true, false}) {
+                if (!(needs[i] & (need_share ? marker_need_share : marker_need_transfer))) {
+                    continue;
+                }
+                std::string inner;
+                if (!marker_rule(program, args[i], need_share, open, why ? &inner : nullptr)) {
+                    return fail([&] {
+                        std::string text = shown();
+                        text += " opts in only when its parameter '";
+                        text += i < generics.size() ? generics[i].name : std::string("?");
+                        text += need_share ? "' is Share" : "' is Transfer";
+                        text += "; its argument ";
+                        text += inner;
+                        return text;
+                    });
+                }
+            }
+        }
+        return true;
+    };
     if (program.structures) {
         if (auto found = program.structures->find(name); found != program.structures->end()) {
             const auto& s = *found->second;
             const auto* root = s.instance_of ? s.instance_of : &s;
             if (share ? root->unsafe_share : root->unsafe_transfer) {
-                return true;
-            }
-            if (t.traits && t.traits->parametric) {
-                return fail([&] { return shown() + " depends on a type parameter"; });
+                return override_holds(root->generics,
+                                      share ? root->share_needs : root->transfer_needs,
+                                      s.instance_args);
             }
             if (!open.insert({name, share}).second) {
                 return true;
@@ -865,10 +890,9 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
             const auto& e = *found->second;
             const auto* root = e.instance_of ? e.instance_of : &e;
             if (share ? root->unsafe_share : root->unsafe_transfer) {
-                return true;
-            }
-            if (t.traits && t.traits->parametric) {
-                return fail([&] { return shown() + " depends on a type parameter"; });
+                return override_holds(root->generics,
+                                      share ? root->share_needs : root->transfer_needs,
+                                      e.instance_args);
             }
             if (!open.insert({name, share}).second) {
                 return true;
@@ -15576,14 +15600,25 @@ class Phases {
     }
     // H4.1: `struct T impl unsafe Share { .. }` / `impl unsafe Transfer` sets the declaration's
     // override before any bound reads it; the declaration needs a `///` invariant comment
-    // (E0863). The safe spelling `impl Share` is E0863 too (the property is inferred). The
-    // statement form (D-H4.2 conditional markers) is not implemented yet (E0901).
+    // (E0863). The safe spelling `impl Share` is E0863 too (the property is inferred). H4.1b
+    // (D-H4.2): the statement form `Mutex<T: Transfer> impl unsafe Share;` (in the type's own
+    // module only, the marker exception to E0415; `///` above the statement) grants the marker
+    // to the instances whose arguments meet the head's bounds (marker_rule).
     void register_marker_overrides(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
+        std::set<std::pair<std::string, bool>> seen; // (type, share) already opted in
         for (auto& decl : module.conformances) {
             const std::string path = decl.interface_type.name;
             if (!marker_override(unit, decl)) {
+                if (!decl.statement_generics.empty()) {
+                    each(source, decl, [&] {
+                        source.fail("E0102",
+                                    "a bounded statement head (`Mutex<T: Transfer> impl ..;`) "
+                                    "is only for `impl unsafe Share` / `impl unsafe Transfer`",
+                                    decl.target_span);
+                    });
+                }
                 continue;
             }
             each(source, decl, [&] {
@@ -15596,39 +15631,140 @@ class Phases {
                     message += "` with a `///` comment stating that invariant";
                     source.fail("E0863", message, decl.interface_span);
                 }
-                if (decl.statement || !decl.owner) {
-                    std::string message = "a conformance statement for '";
-                    message += path;
-                    message += "' (conditional marker, D-H4.2) is not implemented yet; list "
-                               "`impl unsafe ";
-                    message += path;
-                    message += "` on the declaration";
-                    source.fail("E0901", message, decl.span);
-                }
+                const bool share = path == "Share";
+                const std::string target = decl.target.name.str();
+                Structure* structure = nullptr;
+                Enumeration* enumeration = nullptr;
                 Span owner_span;
-                bool* flag = nullptr;
-                if (decl.owner_enumeration) {
-                    auto& e = module.enumerations[*decl.owner];
-                    owner_span = e.span;
-                    flag = path == "Share" ? &e.unsafe_share : &e.unsafe_transfer;
+                if (decl.statement || !decl.owner) {
+                    for (auto& s : module.structures) {
+                        if (s.name == target) {
+                            structure = &s;
+                        }
+                    }
+                    for (auto& e : module.enumerations) {
+                        if (e.name == target) {
+                            enumeration = &e;
+                        }
+                    }
+                    if (decl.target.form != Type::Named || (!structure && !enumeration)) {
+                        // D-H4.2: the marker-only exception to E0415 is the type's own module.
+                        std::string message = "a marker statement `";
+                        message += qualifier_text(decl.target);
+                        message += " impl unsafe ";
+                        message += path;
+                        message += ";` belongs in the module that declares the type (D-H4.2)";
+                        source.fail("E0415", message, decl.target_span);
+                    }
+                    owner_span = decl.target_span;
+                } else if (decl.owner_enumeration) {
+                    enumeration = &module.enumerations[*decl.owner];
+                    owner_span = enumeration->span;
                 } else {
-                    auto& s = module.structures[*decl.owner];
-                    owner_span = s.span;
-                    flag = path == "Share" ? &s.unsafe_share : &s.unsafe_transfer;
+                    structure = &module.structures[*decl.owner];
+                    owner_span = structure->span;
+                }
+                if (!seen.insert({target, share}).second) {
+                    std::string message = "'";
+                    message += target;
+                    message += "' already opts in to ";
+                    message += path;
+                    message += "; one `impl unsafe ";
+                    message += path;
+                    message += "` per type (list or statement)";
+                    source.fail("E0418", message, decl.span);
                 }
                 if (!doc_comment_above(source.text, owner_span.start)) {
                     std::string message = "`impl unsafe ";
                     message += path;
                     message += "` on '";
-                    message += decl.target.name.str();
-                    message += "' needs a `///` comment directly above the declaration stating "
-                               "the invariant that makes it ";
+                    message += target;
+                    message += "' needs a `///` comment directly above the ";
+                    message += decl.statement ? "statement" : "declaration";
+                    message += " stating the invariant that makes it ";
                     message += path;
                     source.fail("E0863", message, decl.span);
                 }
-                *flag = true;
+                const auto& generics = structure ? structure->generics : enumeration->generics;
+                std::vector<uint8_t> needs;
+                if (decl.statement) {
+                    needs = marker_needs(unit, decl, generics);
+                }
+                if (structure) {
+                    (share ? structure->unsafe_share : structure->unsafe_transfer) = true;
+                    (share ? structure->share_needs : structure->transfer_needs) = std::move(needs);
+                } else {
+                    (share ? enumeration->unsafe_share : enumeration->unsafe_transfer) = true;
+                    (share ? enumeration->share_needs : enumeration->transfer_needs) =
+                        std::move(needs);
+                }
             });
         }
+    }
+    // H4.1b (D-H4.2): the statement head's per-parameter marker needs (MarkerNeed bits), all
+    // zero when no head parameter has a bound. The head names every type parameter of the type
+    // by its declared name, in order (`Mutex<T: Transfer>` or plain `Wrap<T>`, D858), so a head
+    // never reads as one instance (`Wrap<i32>`); bounds are Share / Transfer only.
+    std::vector<uint8_t> marker_needs(Unit& unit, const ConformanceDecl& decl,
+                                      const std::vector<GenericParam>& generics) {
+        auto& source = *unit.source;
+        std::vector<uint8_t> needs;
+        std::vector<std::pair<std::string, Span>> names;
+        bool any = false;
+        if (!decl.statement_generics.empty()) {
+            for (const auto& p : decl.statement_generics) {
+                names.emplace_back(p.name, p.span);
+                uint8_t need = 0;
+                for (const auto& bound : p.bounds) {
+                    if ((bound != "Share" && bound != "Transfer") || scope_item(unit, bound) ||
+                        p.const_type) {
+                        std::string message = "a marker statement bounds its parameters by "
+                                              "`Share` / `Transfer` only; '";
+                        message += p.name;
+                        message += ": ";
+                        message += bound;
+                        message += "' is not a marker condition";
+                        source.fail("E0863", message, p.span);
+                    }
+                    need |= bound == "Share" ? marker_need_share : marker_need_transfer;
+                }
+                any = any || need != 0;
+                needs.push_back(need);
+            }
+        } else if (decl.target.args) {
+            for (const auto& argument : *decl.target.args) {
+                if (argument.value || argument.type.form != Type::Named || argument.type.args ||
+                    argument.type.name.str().find("::") != std::string::npos) {
+                    source.fail("E0863",
+                                "a marker statement names the type's parameters "
+                                "(`Wrap<T: Share> impl unsafe Share;`), not type arguments",
+                                decl.target_span);
+                }
+                names.emplace_back(argument.type.name.str(), argument.span);
+                needs.push_back(0);
+            }
+        }
+        if (needs.size() != generics.size() && (!needs.empty() || !generics.empty())) {
+            std::string message = "'";
+            message += decl.target.name.str();
+            message += "' has ";
+            message += std::to_string(generics.size());
+            message += " type parameter(s); the marker statement names ";
+            message += std::to_string(needs.size());
+            source.fail("E0102", message, decl.target_span);
+        }
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (names[i].first != generics[i].name) {
+                std::string message = "a marker statement names the type's parameters as "
+                                      "declared: '";
+                message += generics[i].name;
+                message += "', not '";
+                message += names[i].first;
+                message += "' (a head is every instance, not one type argument)";
+                source.fail("E0863", message, names[i].second);
+            }
+        }
+        return any ? needs : std::vector<uint8_t>{};
     }
     void desugar_statements(Unit& unit) {
         auto& module = unit.module;
@@ -17329,6 +17465,13 @@ std::string interface_text(const Module& module) {
         written(out, c.interface_type);
         out << " for ";
         written(out, c.target);
+        // H4.1b: a conditional marker head's bounds decide which instances opt in.
+        for (const auto& p : c.statement_generics) {
+            out << ' ' << p.name << ':';
+            for (const auto& b : p.bounds) {
+                out << b << '+';
+            }
+        }
         if (c.statement) {
             out << " stmt";
             // D475: a generic instance elsewhere maps `T.Name` through a statement's resolved

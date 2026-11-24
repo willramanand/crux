@@ -860,7 +860,7 @@ Lane C (tooling):
       through InteriorMut. Check: IR scan test; rejection tests. InteriorMut core landed in GE.1b (trait +
       param gating + IR scan); H4.1 keeps Share / Transfer + Cell-not-Share rejection test (slice 1 done:
       inference, bounds, list-form `impl unsafe` + `///`, D856)
-- [ ] H4.1b [O] Conditional marker statement `Mutex<T: Transfer> impl unsafe Share;` (D-H4.2) + std opt-ins
+- [x] H4.1b [O] Conditional marker statement `Mutex<T: Transfer> impl unsafe Share;` (D-H4.2) + std opt-ins
       (`ArrayList<T>` -> `String` / `OsString` / `Path` / `DirEntry` follow) + generic-body instances over
       parameters (`Wrap<T>` with `T: Share`). memory-model.md `### H4.1 implementation notes` Left
 - [x] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per

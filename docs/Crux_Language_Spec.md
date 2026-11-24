@@ -619,7 +619,7 @@ For an externally exposed public type implementing a public interface, required 
 
 If interfaces implemented by one type require the same method name with incompatible signatures, conformance is rejected; Crux does not choose an implementation by declaration order or add overload resolution. Use distinct methods/interfaces or adapter types. Implementing the same interface (with the same type arguments) twice is an error.
 
-Unsafe interfaces (D840, staged R5.7b): `unsafe interface I { .. }` declares an interface whose callers rely on a contract the compiler cannot check in the implementations (`std::memory::Allocator`: a returned block has the requested size and alignment). Implementing it is the unsafe act: every conformance writes `impl unsafe I` (list item or statement; E0422 without), documented with the invariant it keeps; `impl unsafe` on a safe interface is E0102 (the `Share` / `Transfer` markers stay E0901 until atomics). Calls of its methods, bounds `T: I` and interface references are ordinary safe code. By contrast, `unsafe fn` requirements in a safe interface already mark caller obligations per method (section 15); the interface-level mark is the implementer's obligation.
+Unsafe interfaces (D840, staged R5.7b): `unsafe interface I { .. }` declares an interface whose callers rely on a contract the compiler cannot check in the implementations (`std::memory::Allocator`: a returned block has the requested size and alignment). Implementing it is the unsafe act: every conformance writes `impl unsafe I` (list item or statement; E0422 without), documented with the invariant it keeps; `impl unsafe` on a safe interface is E0102 (the `Share` / `Transfer` markers take it too, section 12 rule 7). Calls of its methods, bounds `T: I` and interface references are ordinary safe code. By contrast, `unsafe fn` requirements in a safe interface already mark caller obligations per method (section 15); the interface-level mark is the implementer's obligation.
 
 Conformance is not inheritance of fields or method bodies. Interface default method bodies: L7 (core-ergonomics.md D648, D-C224: two defaults for one method with no `fn T.m` -> E0416). There is no class inheritance.
 
@@ -792,9 +792,19 @@ Rules:
    published in interfaces.
    - Types containing raw pointers or `InteriorMut` have neither, unless they declare
      `struct T impl unsafe Share { .. }` with a `///` invariant comment (E0863 if missing). `unsafe` in a
-     conformance list is valid only before `Share` / `Transfer` (E0102 on any other interface), and
-     each marker writes its own (`impl unsafe Share, unsafe Transfer`). The safe spelling `impl Share`
-     is E0863 (the property is inferred). The list form covers every instance of a generic type.
+     conformance is valid before `Share` / `Transfer` and on a conformance to an `unsafe interface`
+     (section 11, D840, E0422 without it); on any other (safe) interface it is E0102. Each marker writes
+     its own (`impl unsafe Share, unsafe Transfer`). The safe spelling `impl Share` is E0863 (the
+     property is inferred). The list form covers every instance of a generic type.
+   - Conditional opt-in (H4.1b, D-H4.2): the statement `Mutex<T: Transfer> impl unsafe Share;` in the
+     type's own module (the marker-only exception to E0415; elsewhere E0415), with a `///` invariant
+     comment directly above the statement (E0863), grants the marker to the instances whose arguments
+     have the head's bounds. The head names every type parameter as declared, in order, bounded by
+     `Share` / `Transfer` only (E0863 otherwise; wrong count E0102); one opt-in per type and marker
+     (list or statement, E0418). An instance whose argument misses a bound does not have the marker
+     (E0863 at the use, naming the argument's failing part); the fields are not consulted. Std:
+     `ArrayList<T>` is `Share` iff `T: Share` and `Transfer` iff `T: Transfer`, so `String`, `OsString`,
+     `CString`, `WString`, `Path` and `DirEntry` have both.
    - Structure (H4.1): scalars, `bool`, `char`, floats, fn pointers and payload-free enums have both;
      interface references and `own` interface values have neither. `&T` is `Share` and `Transfer`
      iff `T: Share`; `&mut T` is `Share` iff `T: Share` and `Transfer` iff `T: Transfer`. `own T`,
@@ -802,7 +812,9 @@ Rules:
      closures (their captures) and generic instances after substitution need every part. A type met
      again inside its own fields counts as holding the property (the other parts decide).
    - Bounds `T: Share` / `T: Transfer` hold structurally (like `Plain`); an unmet one is E0863 naming
-     the failing field path. Inside a generic body a parameter has the property only through its bound.
+     the failing field path. Inside a generic body a parameter has the property only through its bound;
+     an instance over parameters (`Wrap<T>`) is checked on its substituted parts, so `Wrap<T>` is
+     `Share` under `T: Share`.
    - `Atomic<T>` is both `Share` and `Transfer`. [T1, T4]
 8. `static NAME: T = const_expr;` (section 4) lands with atomics.
    - `T` must be `Share` and the initializer constant (E0862).

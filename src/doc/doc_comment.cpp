@@ -166,6 +166,13 @@ std::vector<Diagnostic> attach_doc_comments(const Source& source, const std::vec
             items[type.head == std::string::npos ? type.span.start : type.head] = &type.doc;
         }
     }
+    // H4.1b: a conformance statement (`ArrayList<T: Share> impl unsafe Share;` states its
+    // invariant in the `///` above it, spec 12 rule 7).
+    for (auto& conformance : module.conformances) {
+        if (conformance.statement) {
+            items[conformance.target_span.start] = &conformance.doc;
+        }
+    }
     std::vector<Diagnostic> warnings;
     for (const auto& block : doc_blocks(source.text, trivia)) {
         auto item = block.target == std::string::npos ? items.end() : items.find(block.target);

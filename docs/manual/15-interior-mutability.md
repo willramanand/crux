@@ -162,7 +162,7 @@ kept by atomics) opts in with `impl unsafe Share` / `impl unsafe Transfer` on it
 conformance is E0863; so is the safe spelling `impl Share`, and a bound the type does not meet. The
 error names the path to the failing part (`Job.counter: Cell<i32>` -> `Cell<i32>.inner:
 InteriorMut<i32>`). The list form covers every instance of a generic type; a conditional opt-in
-(`Mutex<T: Transfer> impl unsafe Share;`) is not implemented yet (E0901).
+is shown below.
 
 ```crux run expect-exit=0
 module interior::opt_in;
@@ -197,5 +197,43 @@ struct Job {
 fn main() {
     let job = Job { id: 1, counter: Cell.new(0) };
     needs_share(&job);
+}
+```
+
+A generic type whose safety depends on its arguments opts in conditionally: a statement in the
+type's own module whose head names the type's parameters with the bounds an argument needs, again
+with a `///` invariant directly above it. `Lock<i32>` is then `Share`, `Lock<Cell<i32>>` is not (E0863
+at the use, naming the argument's failing part). Elsewhere the statement is E0415. Std does this for
+`ArrayList<T>` (`Share` iff `T: Share`, `Transfer` iff `T: Transfer`), so `String`, `OsString`,
+`CString`, `WString`, `Path` and `DirEntry` are both. Inside generic code an instance over parameters
+is checked on its parts, so `Wrap<T>` is `Share` under a `T: Share` bound:
+
+```crux run expect-exit=0
+module interior::conditional;
+
+fn needs_share<T: Share>(value: &T) {}
+
+struct Lock<T> {
+    value: T*?;
+}
+
+/// Invariant: every access to `value` holds the lock, so threads share a `Lock<T>` when a `T`
+/// may move between them.
+Lock<T: Transfer> impl unsafe Share;
+
+struct Wrap<T> {
+    inner: T;
+}
+
+fn share_wrapped<T: Share>(value: &Wrap<T>) {
+    needs_share(value);
+}
+
+fn main(): i32 {
+    let lock = Lock<i32> { value: null };
+    needs_share(&lock);
+    let wrapped = Wrap<i32> { inner: 3 };
+    share_wrapped(&wrapped);
+    return 0;
 }
 ```
