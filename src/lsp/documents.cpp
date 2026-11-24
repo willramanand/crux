@@ -106,7 +106,15 @@ std::shared_ptr<const CachedGraph> resolved_graph(const fs::path& root) {
             entry->stamps.push_back(stamp(package.root / candidate, true));
         }
         entry->stamps.push_back(stamp(package.entry, true));
+        // R6a.9e: a `crux build` that generates a c-import module refreshes the graph.
+        for (const auto& [name, import] : package.c_imports) {
+            (void)name;
+            entry->stamps.push_back(stamp(cp::c_import_output(package.root, import), true));
+        }
     }
+    // R6a.9e: c-import modules come from the build cache only (never libclang); a cold cache is
+    // one PKG0002 "run crux build" project diagnostic.
+    cp::attach_c_imports(entry->graph);
     std::lock_guard guard(cache.lock);
     cache.graphs[root] = entry;
     return entry;

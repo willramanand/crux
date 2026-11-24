@@ -112,6 +112,179 @@ fs::path contained(const fs::path& root, const std::string& relative) {
     }
     return path;
 }
+// R6a.9e (D985): `[c-import.<name>]` is untrusted input. Names and module segments are ASCII
+// identifiers that are not Crux reserved words; `std` / `crux` roots are reserved; paths are
+// relative, without `..`, and their canonical form (symlinks resolved) stays inside the package
+// root; counts and bytes are bounded. Values are never echoed (the table name is, once valid).
+// ASCII lower case: cache paths compare case-insensitively on Windows / macOS file systems.
+std::string c_import_folded(std::string_view text) {
+    std::string lower(text);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower;
+}
+bool c_import_identifier(std::string_view text) {
+    if (text.empty() || text.size() > 255 || reserved_word(text) ||
+        !((text[0] >= 'a' && text[0] <= 'z') || (text[0] >= 'A' && text[0] <= 'Z') ||
+          text[0] == '_')) {
+        return false;
+    }
+    if (!std::all_of(text.begin(), text.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '_';
+        })) {
+        return false;
+    }
+    // Segments become cache file names: a Windows device name (`nul.cx`, `com1.cx`) would
+    // write to the device, not a file.
+    static const std::set<std::string> devices = {
+        "con",  "prn",  "aux",  "nul",  "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+        "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"};
+    return !devices.contains(c_import_folded(text));
+}
+std::vector<std::string> c_import_segments(std::string_view path) {
+    std::vector<std::string> segments;
+    size_t start = 0;
+    while (true) {
+        const size_t end = path.find("::", start);
+        segments.emplace_back(
+            path.substr(start, end == std::string_view::npos ? end : end - start));
+        if (end == std::string_view::npos) {
+            return segments;
+        }
+        start = end + 2;
+    }
+}
+fs::path c_import_path(const fs::path& root, const std::string& relative, const std::string& where,
+                       bool directory) {
+    const fs::path given(relative);
+    const bool parent =
+        std::any_of(given.begin(), given.end(), [](const fs::path& part) { return part == ".."; });
+    if (relative.empty() || given.is_absolute() || given.has_root_name() ||
+        given.has_root_directory() || parent) {
+        fail("PKG0001", where + " paths must be relative to the package root, without '..'");
+    }
+    std::error_code error;
+    const auto path = fs::weakly_canonical(root / given, error);
+    const auto inside = path.lexically_relative(root);
+    if (error || inside.empty() || *inside.begin() == ".." || inside.is_absolute()) {
+        fail("PKG0001", where + " path resolves outside the package root");
+    }
+    if (directory ? !fs::is_directory(path, error) : !fs::is_regular_file(path, error)) {
+        fail("PKG0002", where + (directory ? " include is not a directory inside the package"
+                                           : " header is not a file inside the package"));
+    }
+    return path;
+}
+std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path& root) {
+    const auto* tables = node.as_table();
+    if (!tables) {
+        fail("PKG0001", "[c-import] must be a table of [c-import.<name>] tables");
+    }
+    if (tables->size() > max_c_imports) {
+        fail("PKG0001", "[c-import] holds at most " + std::to_string(max_c_imports) + " tables");
+    }
+    size_t total = 0;
+    const auto text_of = [&](const toml::node& value, const std::string& where) {
+        const auto* entry = value.as_string();
+        if (!entry || entry->get().empty()) {
+            fail("PKG0001", where + " must be a non-empty string");
+        }
+        total += entry->get().size();
+        if (total > max_c_import_total_bytes) {
+            fail("PKG0001", "[c-import] strings exceed " +
+                                std::to_string(max_c_import_total_bytes) + " bytes together");
+        }
+        return entry->get();
+    };
+    const auto list_of = [&](const toml::node& value, const std::string& where, size_t limit) {
+        const auto* list = value.as_array();
+        if (!list) {
+            fail("PKG0001", where + " must be an array of strings");
+        }
+        if (list->size() > limit) {
+            fail("PKG0001", where + " holds at most " + std::to_string(limit) + " entries");
+        }
+        return list;
+    };
+    std::map<std::string, CImport> result;
+    std::set<std::string> modules;
+    for (const auto& [key, value] : *tables) {
+        const std::string name(key.str());
+        if (!c_import_identifier(name)) {
+            fail("PKG0001", "[c-import.*] names are ASCII identifiers that are not Crux "
+                            "reserved words or device names");
+        }
+        const std::string where = "[c-import." + name + "]";
+        const auto* table = value.as_table();
+        if (!table) {
+            fail("PKG0001", where + " must be a table");
+        }
+        CImport import;
+        import.name = name;
+        import.module = "c::" + name;
+        bool has_header = false;
+        for (const auto& [field, entry] : *table) {
+            if (field.str() == "header") {
+                import.header =
+                    c_import_path(root, text_of(entry, where + " header"), where, false);
+                has_header = true;
+            } else if (field.str() == "include") {
+                const auto* list = list_of(entry, where + " include", max_c_import_includes);
+                for (const auto& item : *list) {
+                    import.includes.push_back(
+                        c_import_path(root, text_of(item, where + " include"), where, true));
+                }
+            } else if (field.str() == "define") {
+                const auto* list = list_of(entry, where + " define", max_c_import_defines);
+                for (const auto& item : *list) {
+                    const auto define = text_of(item, where + " define");
+                    const auto equals = define.find('=');
+                    const auto printable = std::all_of(define.begin(), define.end(),
+                                                       [](char c) { return c >= ' ' && c <= '~'; });
+                    const std::string_view macro = std::string_view(define).substr(0, equals);
+                    if (define.size() > max_c_import_define_bytes || !printable || macro.empty() ||
+                        (macro[0] >= '0' && macro[0] <= '9') ||
+                        !std::all_of(macro.begin(), macro.end(), [](char c) {
+                            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                   (c >= '0' && c <= '9') || c == '_';
+                        })) {
+                        fail("PKG0001", where +
+                                            " define entries are NAME or NAME=VALUE: an "
+                                            "ASCII C identifier, printable ASCII, at most " +
+                                            std::to_string(max_c_import_define_bytes) + " bytes");
+                    }
+                    import.defines.push_back(define);
+                }
+            } else if (field.str() == "module") {
+                import.module = text_of(entry, where + " module");
+                const auto segments = c_import_segments(import.module);
+                if (segments.size() < 2 ||
+                    !std::all_of(segments.begin(), segments.end(), c_import_identifier)) {
+                    fail("PKG0001", where + " module must be at least two identifiers joined "
+                                            "by :: (like vk::raw)");
+                }
+                if (segments.front() == "std" || segments.front() == "crux") {
+                    fail("PKG0001", where + " module must not start with the reserved root " +
+                                        segments.front());
+                }
+            } else {
+                fail("PKG0001", where + " supports only the header, include, define and module "
+                                        "keys");
+            }
+        }
+        if (!has_header) {
+            fail("PKG0001", where + " requires a header");
+        }
+        // Case-folded: `c::Demo` and `c::demo` would share one cache file on Windows.
+        if (!modules.insert(c_import_folded(import.module)).second) {
+            fail("PKG0001", where + " module is already used by another [c-import.*] table "
+                                    "(module paths compare ignoring ASCII case)");
+        }
+        result.emplace(name, std::move(import));
+    }
+    return result;
+}
 Package package_at(const fs::path& root, const fs::path& workspace,
                    const toml::table* replacement = nullptr, bool migration = false,
                    const std::string& migrated_extension = {}) {
@@ -128,7 +301,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
-            key.str() != "native" && key.str() != "profile" && key.str() != "target") {
+            key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
+            key.str() != "c-import") {
             fail("PKG0901", "unsupported manifest section: " + std::string(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
@@ -185,6 +359,17 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 }
             }
         }
+    }
+    if (data.contains("c-import")) {
+        // D-C288: only the root package builds c-imports (attach_c_imports / generate_c_imports
+        // act on the entry); a dependency that declared one would fail later as an unresolved
+        // import, so it is a config error here.
+        if (fs::canonical(root) != fs::canonical(workspace)) {
+            fail("PKG0001", "[c-import] is allowed only in the root package (slice 1); "
+                            "dependency at " +
+                                root.string() + " declares it");
+        }
+        package.c_imports = c_imports(*data["c-import"].node(), fs::canonical(root));
     }
     const auto* declaration = data["package"].as_table();
     if (!declaration) {
@@ -1103,6 +1288,49 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
         write_metadata(lock, text(locked_graph(graph)));
     }
     return graph;
+}
+fs::path c_import_output(const fs::path& root, const CImport& import) {
+    auto path = root / ".crux" / "c-import";
+    for (const auto& segment : c_import_segments(import.module)) {
+        path /= segment;
+    }
+    path += ".cx";
+    return path;
+}
+std::string c_import_module_declaration(const CImport& import) {
+    return import.module.substr(import.module.find("::") + 2);
+}
+void attach_c_imports(Graph& graph) {
+    auto& entry = graph.packages.at(graph.entry);
+    for (const auto& [name, import] : entry.c_imports) {
+        const auto alias = c_import_segments(import.module).front();
+        const auto id = "c_import_" + alias;
+        if (const auto found = entry.dependencies.find(alias);
+            found != entry.dependencies.end() && found->second != id) {
+            std::string message = "[c-import.";
+            message += name;
+            message += "] module root '";
+            message += alias;
+            message += "' is also the alias of [dependencies] ";
+            message += alias;
+            fail("PKG0001", message);
+        }
+        const auto output = c_import_output(entry.root, import);
+        std::error_code error;
+        if (!fs::is_regular_file(output, error)) {
+            fail("PKG0002", "[c-import." + name + "] is not generated yet; run crux build");
+        }
+        if (!graph.packages.contains(id)) {
+            Package synthetic;
+            synthetic.id = id;
+            synthetic.name = alias;
+            synthetic.version = "0.0.0";
+            synthetic.root = fs::canonical(entry.root / ".crux" / "c-import" / alias);
+            synthetic.source_root = synthetic.root;
+            graph.packages.emplace(id, std::move(synthetic));
+        }
+        graph.packages.at(graph.entry).dependencies.emplace(alias, id);
+    }
 }
 void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
                     bool locked) {

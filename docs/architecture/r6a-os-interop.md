@@ -688,6 +688,64 @@ Estimate: 11 steps / 27 slices
   layout + Crux anonymous field access); cross-binding identity (D-C256); xcb run on a Linux host;
   null in non-null `T*` struct fields needs `--unsafe-checks=off` (D-C255); debt rows `R6a.9d`; 9e.
 
+### R6a.9e slice 1 (branch `r6a-9e`, implementation notes)
+
+- Manifest (`src/project.cpp` `c_imports`, `cp::CImport`): `[c-import.<name>]` keys `header`
+  (required), `include = [..]`, `define = ["NAME", "NAME=VALUE"]`, `module = "a::b"` (default
+  `c::<name>`). Any other key, a non-table, a missing header -> PKG0001.
+- Trust boundary (D985, untrusted manifest): name + module segments = ASCII identifiers, not
+  Crux reserved words, not Windows device names (`nul`, `com1`: they become cache file names);
+  module >= 2 segments, root `std` / `crux` refused, two tables on one module (ASCII case folded:
+  one cache file on Windows) refused; paths relative, no `..` component, no root name / directory, `weakly_canonical`
+  (symlinks / junctions resolved) must stay under the canonical package root; header = file,
+  include = directory (PKG0002). Bounds: 64 tables, 64 includes, 256 defines, 1024 bytes per
+  define (printable ASCII, C identifier NAME), 64 KiB of c-import strings together. Values never
+  echoed. bind-c keeps its own D985 inclusion-root check (a header `#include` outside the roots
+  -> refusal, nothing written) and identifier / keyword escape of C names.
+- Build (`src/project_main.cpp` `generate_c_imports`): `crux build|run|test|fuzz` run bind-c in
+  process per table: `--header`, `--include` per root, `--define`, `--target` = build target,
+  `--module` = module path minus its first segment, `--out` = `.crux/c-import/<seg>/../<last>.cx`
+  (`cp::c_import_output`; segments are identifiers, so output stays under the cache;
+  `require_no_links` refuses a link anywhere from the package root down to the output and its
+  `.bind-c.toml` manifest first). The 9c manifest beside the
+  output is the cache (D-C254): an unchanged header = "is up to date", no libclang load. bind-c
+  stdout goes to stderr (JSON reports stay clean); skip report = build warnings.
+- Resolution (`cp::attach_c_imports`): one synthetic package per first module segment (id
+  `c_import_<seg>`, source root = its cache directory) + the alias on the entry package, after
+  `resolve` (lock unchanged). A dependency alias with the same root -> PKG0001 naming both; a
+  local module with that name -> E0113 (existing rule).
+- Check / LSP (`src/lsp/documents.cpp` `resolved_graph`): attach only, never libclang; a missing
+  generated module -> one PKG0002 "[c-import.<name>] is not generated yet; run crux build"
+  (LSP: project-context note, file analyzed standalone). Generated outputs are existence stamps
+  of the cached graph, so a later `crux build` refreshes it. Hover / completion / diagnostics on
+  imported names work through the ordinary dependency path.
+- Tests: ctest `c-import` (`tests/bind_c/test_c_import.py`, libclang hosts): cold check ->
+  PKG0002 with libclang unloadable, `crux run` exit 0 reading a bound macro, a `define`-driven
+  macro and a struct, warm check without libclang, hit, included-header edit -> regen,
+  `module = "vk::raw"` run, one LSP
+  session (no diagnostics, hover, completion), one cold-cache LSP session (one PKG0002 "run crux
+  build" project-context note, libclang never named), 17 manifest rejects + `[c-import]` in a
+  dependency (D-C288) + junction leaving the root +
+  header include outside roots + linked cache directory.
+- Calls:
+  - D-C286 c-import modules = synthetic packages over `.crux/c-import/<root>/` attached after
+    resolution (not lock entries, not files in `src/`). Alt: generate into `src/` (user edits /
+    VCS noise) or a real path dependency (lock churn per header edit).
+  - D-C287 include roots must sit inside the package root (SDK roots outside it, Vulkan /
+    Windows SDK, wait for slice 2 `system_include` with an explicit trust rule). Alt: allow
+    absolute include roots now (any manifest could point bind-c at any directory).
+  - D-C288 `[c-import]` is root-package only (slice 1): `package_at` refuses it in any package
+    that is not the graph root (PKG0001 "only in the root package"), because attach / generate
+    act on the entry package and a dependency's `import c::x` would fail later as an unresolved
+    import. Alt: per-dependency synthetic packages (needs per-package cache + id namespace;
+    revisit with slice 2 lock digests).
+- Left (slice 2): `crux.lock` header / output digests + `--locked` drift error, `crux bind-c
+  --vendor`, `system_include` / sysroot keys, `libraries`, SDK sample as a `crux.toml` project
+  (`[c-import.vk]` / `[c-import.win]`), hover "C import from <header>" marker + go-to-def test,
+  completion `detail` spells the synthetic package id (`c_import_c::demo`), hostile header seeds
+  (fuzz corpus, Steps 9e), libclang crash -> named error, pre-open VFS (debt R6a.9a); debt rows
+  `R6a.9e`.
+
 ### R6a.9f slice 1 (branch `r6a-9f-cstr`, implementation notes)
 
 - Lexer (`src/parser.cpp` `lex_range`, `tools/fmt-cx/lex.cx` `piece`): `c"` / `w"` at a token start

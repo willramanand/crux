@@ -16,8 +16,26 @@ struct Dependency {
     fs::path path;
     std::string version;
 };
+// R6a.9e (D-C236 / D-C237): one `[c-import.<name>]` table. `header` / `includes` are canonical
+// paths inside the package root; `module` is the import path (`c::<name>` by default) with
+// `::` segments; `defines` are bind-c `NAME` / `NAME=VALUE` texts.
+struct CImport {
+    std::string name, module;
+    fs::path header;
+    std::vector<fs::path> includes;
+    std::vector<std::string> defines;
+};
+// Bounds on `[c-import.*]` (untrusted manifest, D985): tables, include roots, defines, one
+// define's bytes, and every c-import string together.
+inline constexpr size_t max_c_imports = 64;
+inline constexpr size_t max_c_import_includes = 64;
+inline constexpr size_t max_c_import_defines = 256;
+inline constexpr size_t max_c_import_define_bytes = 1024;
+inline constexpr size_t max_c_import_total_bytes = size_t{64} * 1024;
 struct Package {
     std::string id, name, version, declaration;
+    // R6a.9e: `[c-import.<name>]` tables of this package, by name (root package only builds them).
+    std::map<std::string, CImport> c_imports;
     fs::path root, source_root, entry;
     std::map<std::string, Dependency> requirements;
     std::map<std::string, std::string> dependencies;
@@ -67,6 +85,14 @@ std::vector<fs::path> package_sources(const fs::path& root);
 std::vector<fs::path> module_sources(const Package& package);
 std::vector<fs::path> directory_sources(const fs::path& directory);
 Graph resolve(const fs::path& root, bool locked, bool prepare);
+// R6a.9e: where the build cache keeps the generated module of `import` of the package at `root`
+// (`<root>/.crux/c-import/<first segment>/<rest>.cx`), and its bind-c `--module` text.
+fs::path c_import_output(const fs::path& root, const CImport& import);
+std::string c_import_module_declaration(const CImport& import);
+// R6a.9e: adds one synthetic package per distinct first module segment of the entry package's
+// c-imports (source root = its cache directory) and the alias to the entry package. A missing
+// generated module -> PKG0002 "run crux build" (check / LSP never run libclang).
+void attach_c_imports(Graph& graph);
 void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
                     bool locked);
 std::string source_plan(const Graph& graph);

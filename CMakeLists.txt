@@ -744,6 +744,11 @@ if(BUILD_TESTING)
       "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c")
     set_tests_properties(bind-c PROPERTIES LABELS "fast;interop" TIMEOUT 300
       ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+    # R6a.9e: `crux.toml` `[c-import.*]` -> build-time bind-c into `.crux/c-import`, check / LSP
+    # from the cache only, and one reject per D985 manifest mitigation.
+    add_test(NAME c-import COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_c_import.py"
+      "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-import")
+    set_tests_properties(c-import PROPERTIES LABELS "fast;interop" TIMEOUT 300)
     # R6a.9d: real SDK headers found on the host (Vulkan via $VULKAN_SDK, Win32, xcb on
     # Linux), check + layout parity + Win32 / vkCreateInstance run; a missing SDK is a SKIP.
     add_test(NAME bind-c-sdk COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_c_sdk.py"

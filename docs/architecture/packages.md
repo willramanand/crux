@@ -8,7 +8,8 @@ C / C++ projects drown in build glue: CMake is a Turing-complete language, every
 `find_package` dialect, toolchain / triple / config flags thread by hand through each, configure checks + custom
 commands (shaders, assets) pile up. Vortex CMake = the cautionary example. Crux today: `crux.toml` `[package]` + path
 `[dependencies]`, `crux.lock` fingerprints, `src/project.cpp`; no Git deps, no workspaces, no user-level C deps
-(vendored C pipeline `docs/architecture/vendored-c.md` serves std only); `[c-import]` lands in R6a.9e (D-C236/D-C237).
+(vendored C pipeline `docs/architecture/vendored-c.md` serves std only); `[c-import.<name>]` (R6a.9e, D-C236/D-C237) = header + include + define + module -> build-time bind-c
+(r6a-os-interop.md `### R6a.9e slice 1`).
 
 ## Approach: compiler = build system, manifest declares, no scripts by default
 

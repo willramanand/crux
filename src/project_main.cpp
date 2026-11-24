@@ -1,4 +1,5 @@
 #include "bind_c/bind_c.hpp"
+#include "bind_c/manifest.hpp"
 #include "config.hpp"
 #include "diagnostic_index.hpp"
 #include "formatter.hpp"
@@ -49,6 +50,55 @@ constexpr const char* executable_suffix = "";
 // (Compiler output is captured whole; see capture_process.)
 constexpr size_t program_output_limit = size_t{4} * 1024 * 1024;
 const char* const host = crux::host_target().name;
+// R6a.9e (D-C236): runs `crux bind-c` in process for each `[c-import.*]` of the entry package
+// into the project build cache (`.crux/c-import/..`, links refused, cp::c_import_output). The
+// paths come validated from cp::package_at (inside the package root); bind-c re-checks every
+// file the header opens against the roots (D985). Its stdout notes go to stderr, so a JSON
+// report stays clean; a refusal stops the build naming the table.
+void generate_c_imports(const cp::Package& package, const crux::TargetDescription& target) {
+    for (const auto& [name, import] : package.c_imports) {
+        const auto output = cp::c_import_output(package.root, import);
+        // Every directory down to the output, the output and its manifest: none may be a link
+        // (a planted link would redirect bind-c's writes outside the cache).
+        for (const auto& written : {output, crux::bind_c::manifest_path(output)}) {
+            crux::require_no_links(package.root, written.lexically_relative(package.root),
+                                   "c-import cache path");
+        }
+        fs::create_directories(output.parent_path());
+        std::vector<std::string> arguments{"bind-c",
+                                           "--header",
+                                           import.header.string(),
+                                           "--module",
+                                           cp::c_import_module_declaration(import),
+                                           "--target",
+                                           target.name,
+                                           "--out",
+                                           output.string()};
+        for (const auto& include : import.includes) {
+            arguments.insert(arguments.end(), {"--include", include.string()});
+        }
+        for (const auto& define : import.defines) {
+            arguments.insert(arguments.end(), {"--define", define});
+        }
+        std::vector<char*> argv;
+        argv.reserve(arguments.size());
+        for (auto& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        auto* const saved = std::cout.rdbuf(std::cerr.rdbuf());
+        int code = 1;
+        try {
+            code = crux::bind_c::run_bind_c(static_cast<int>(argv.size()), argv.data());
+        } catch (...) {
+            std::cout.rdbuf(saved);
+            throw;
+        }
+        std::cout.rdbuf(saved);
+        if (code != 0) {
+            throw cp::Error("PKG0001", "[c-import." + name + "] crux bind-c failed (see above)");
+        }
+    }
+}
 #ifdef _WIN32
 BOOL WINAPI ignore_interrupt(DWORD event) {
     return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
@@ -885,6 +935,13 @@ int run_project(int argc, char** argv) {
             report.emit(0);
             return 0;
         }
+        // R6a.9e: build / run / test / fuzz run bind-c for each `[c-import.*]` (its manifest
+        // cache makes an unchanged header a no-op that never loads libclang); check / doc only
+        // read the cache.
+        if (prepare) {
+            generate_c_imports(report.graph->packages.at(report.graph->entry), *selected);
+        }
+        cp::attach_c_imports(*report.graph);
         auto compiler =
             crux::executable_path().parent_path() / (std::string("cruxc") + executable_suffix);
         if (!fs::is_regular_file(compiler)) {
