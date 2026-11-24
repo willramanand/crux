@@ -18577,6 +18577,18 @@ fn main():i32{
         self.native('module main; fn main(): i32 { return ("abcd".byte_len() + '
                     '"xy".bytes().len()) as i32; }', 6)
 
+    def test_user_ref_struct_result_without_input(self):
+        # sv-std3 (sv-std2d review): static_text_result keys on any shared ref struct, so a user
+        # `ref struct` result with no borrowed input gets ref struct wording, not StringView's.
+        head = "module main; ref struct R { r: &i32; } "
+        data = self.reject(head + "fn make(): R { let x = 1; return R { r: &x }; } "
+                           "fn main(): i32 { return 0; }", "E0204")
+        self.assertEqual("a returned borrow with no borrowed input may only hold static text; "
+                         "add a borrowed input", data["diagnostics"][0]["message"])
+        data = self.reject(head + "struct S { r: R; } fn main(): i32 { return 0; }", "E0207")
+        self.assertEqual("a ref struct can only be a field of another ref struct",
+                         data["diagnostics"][0]["message"])
+
     def test_bounded_members(self):
         # R5c.1 slice 2 (D-R5c.11): `fn Owner<T: B>.m` re-spells the owner's params to add bounds;
         # the member answers instances meeting them, others get E0414; any other re-spelling E0419.

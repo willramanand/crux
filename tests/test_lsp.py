@@ -1323,6 +1323,38 @@ class LspTests(unittest.TestCase):
         self.assertEqual(published,[])
         self.assertEqual(client.stop(),0)
 
+    def test_lang_item_rejects_wrong_struct_in_std(self):
+        # sv-std3 (sv-std2d debt row): inside shipped std, `@runtime::lang_item("StringView")` on
+        # any struct but the leaf's `ref struct StringView` is E0801 (an overlay, disk untouched).
+        stdlib=Path(__file__).resolve().parents[1]/'stdlib'
+        path=stdlib/'std'/'string'/'view.cx'
+        text=(path.read_text(encoding='utf-8').replace('\r\n','\n')+
+              '\n@runtime::lang_item("StringView")\npub ref struct Other {\n    data: Slice<u8>;\n}\n')
+        client=self.client(folders=[stdlib])
+        client.open(path,text)
+        published=errors(client.diagnostics(path))
+        self.assertEqual([d['code'] for d in published],['E0801'],published)
+        self.assertIn("lang item 'StringView' is the `ref struct StringView`",published[0]['message'])
+        self.assertEqual(client.stop(),0)
+
+    def test_text_method_hint_reads_open_std_string(self):
+        # sv-std3 (sv-std2d review): the D779 import hint asks the loader's SourceProvider, so an
+        # open std/string.cx defining a new StringView method answers before the disk file.
+        stdlib=Path(__file__).resolve().parents[1]/'stdlib'
+        std_string=stdlib/'std'/'string.cx'
+        overlay=(std_string.read_text(encoding='utf-8').replace('\r\n','\n')+
+                 '\npub fn StringView.zap_sv3(self: Self): bool {\n    return true;\n}\n')
+        text='module main;\n\nfn main(): i32 {\n    return "ab".zap_sv3() as i32;\n}\n'
+        main=self.write('hint.cx',text)
+        client=self.client()
+        client.open(std_string,overlay)
+        client.open(main,text)
+        published=errors(client.diagnostics(main))
+        self.assertEqual([d['code'] for d in published],['E0102'],published)
+        self.assertIn("has no method 'zap_sv3' here; its std methods live in std::string",
+                      published[0]['message'])
+        self.assertEqual(client.stop(),0)
+
     def test_non_ascii_path(self):
         path=self.root/'数é'/'main.cx'
         path.parent.mkdir()

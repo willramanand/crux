@@ -806,6 +806,14 @@ class Loader {
             for (auto& unit : program.units) {
                 unit->runtime_path = runtime_path(*unit);
             }
+            if (!std_root().empty() && std::ranges::none_of(program.units, [](const auto& unit) {
+                    return unit->module.name == "std.string";
+                })) {
+                // D779 hint: an open std/string.cx answers before the disk file (no load).
+                if (const auto* text = overlay(std_root() / "std" / "string.cx")) {
+                    program.std_string_overlay = *text;
+                }
+            }
         } catch (const Stop&) {
             merge(entry_start);
             if (partial) {

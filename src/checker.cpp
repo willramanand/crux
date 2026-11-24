@@ -6427,9 +6427,11 @@ class Checker {
             program.units, [](const auto& unit) { return unit->module.name == "std.string"; });
     }
     // D779 (sv-std2d nit): whether the shipped std::string declares `fn StringView.<name>`,
-    // read from its source on this error path only (the module is not loaded here).
-    static bool std_string_defines(const std::string& name) {
-        const auto text = shipped_std_text("std/string.cx");
+    // read from its source on this error path only (the module is not loaded here): the
+    // editor's open text first (the loader's SourceProvider overlay), else the disk file.
+    bool std_string_defines(const std::string& name) const {
+        const auto text = program.std_string_overlay ? *program.std_string_overlay
+                                                     : shipped_std_text("std/string.cx");
         std::string head = "fn StringView.";
         head += name;
         head += '(';

@@ -723,10 +723,11 @@ struct Type {
     bool character() const {
         return form == Named && name == "char";
     }
-    // `std::string::StringView` (R2 step 3; D780 lang item): `pub ref struct StringView { bytes:
-    // Slice<u8> }` in the leaf `std::string::view`, marked `@runtime::lang_item("StringView")`.
-    // The compiler names it as a text literal's type; its loans follow the generic ref struct
-    // rules. `string_view_path` is the spelling users import (`std::string::StringView`).
+    // `std::string::StringView` (R2 step 3; D780 lang item): `pub ref struct StringView { data:
+    // Slice<u8> }` (D781) in the leaf `std::string::view`, marked
+    // `@runtime::lang_item("StringView")`. The compiler names it as a text literal's type; its
+    // loans follow the generic ref struct rules. `string_view_path` is the spelling users import
+    // (`std::string::StringView`).
     static constexpr const char* string_view_name = "std.string.view.StringView";
     static constexpr const char* string_view_path = "std.string.StringView";
     bool string_view() const {
@@ -1754,6 +1755,9 @@ struct Program {
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;
+    // D779 hint (sv-std3): the editor's open text of the shipped std/string.cx (SourceProvider
+    // overlay) when the loader had one, read before the disk file by the hint's lookup.
+    std::optional<std::string> std_string_overlay;
     // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
     bool traits_final = false;
     // Per nominal type: exact storage, filled by the checker's layout pass before traits_final,

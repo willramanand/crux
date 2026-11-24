@@ -2813,7 +2813,9 @@ class BorrowChecker {
             for (const auto& reference : value.references.check()) {
                 if (!static_text_root(loans.at(static_cast<size_t>(reference.loan)).path.root)) {
                     source.fail("E0204",
-                                "a returned view with no borrowed input must be static text", span);
+                                "a returned borrow with no borrowed input may only hold static "
+                                "text; add a borrowed input",
+                                span);
                 }
             }
             return;
@@ -4815,7 +4817,7 @@ class BorrowChecker {
              (e.literal == Expr::Literal::Text && e.type.ref_struct()))) {
             // L4: `@build::embed` bytes: a shared loan on the static-text root (program
             // lifetime, never written); a text literal's StringView alike (D427, D776), the
-            // loan at its one field (`bytes`, D780: an ordinary ref struct value).
+            // loan at its one field (`data`, D781: an ordinary ref struct value).
             Value result;
             const Access text{{global_root(static_text_name), {}}, {}, false, true};
             auto reference = borrow(e, text, false, state);
@@ -5633,8 +5635,8 @@ class BorrowChecker {
             // bytes it views, so the retypes `view.bytes()` (StringView -> Slice<u8>) and
             // `StringView.from_utf8_unchecked(slice)` (Slice<u8> -> StringView) keep their
             // operand's loans: a literal's static-text loan, a param slice's caller loans.
-            // D780: the view is a ref struct `{ bytes: Slice<u8> }`, so the loans move between
-            // the slice's own path and the view's field 0.
+            // D780: the view is a ref struct `{ data: Slice<u8> }` (D781), so the loans move
+            // between the slice's own path and the view's field 0.
             if (e.kind == Expr::Cast && e.args.size() == 1 &&
                 (e.args[0]->type.string_view() || e.type.string_view()) &&
                 e.type.contains_borrow() && e.args[0]->type.contains_borrow()) {
