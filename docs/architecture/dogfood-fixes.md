@@ -566,6 +566,19 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   its std methods live in std::string: add `import std::string;`". `import std::string::StringView;`
   alone does not load the module (built-in type import), so it gets the same hint. Simpler than a
   prelude lookup and consistent with `Slice` sealed methods needing `import std::slice`.
+- Slice 2b status (sv-std2b): only the D779 hint + alias tests landed (time box). Left = the std
+  `ref struct StringView` itself, blocked on a lead call (open gap, audit 2026-11-24): a literal's type
+  must resolve with no import, but the compiler has no prelude / lang-item / implicit module load, and
+  `stdlib/std/string.cx` pulls memory, collection, ArrayList, iter, slice, utf8. Options: (a) implicit
+  load of `std::string` on the first literal (every literal-only program pays its parse + check; most
+  real programs already load it via `std::io`); (b) a tiny leaf module for the struct + a hook that
+  aliases `std::string::StringView` to it (needs re-export or the D778 built-in import path kept);
+  (c) a lang-item attribute on the struct + auto-load of only that leaf. Recommended: (b)/(c) leaf
+  (pay for what you use, compile speed). Then: literal lowering `{ptr,len}` -> `{{ptr,len}}` (lowering
+  expressions / types / debug_types, natvis, C ABI), `bytes()` / `byte_len()` as std methods, drop
+  `stores_borrow` / `static_text_result` StringView arms + borrowing.cpp D776 opaque loans, re-run
+  D555-D558 rejects. Compiler StringView sites now: checker 21, borrowing 4, crux.hpp 4, lowering 5,
+  lsp builtins 2, modules 1, resolution 1.
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
