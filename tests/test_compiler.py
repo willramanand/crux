@@ -4514,6 +4514,16 @@ fn main():i32{
                 self.native(program, exit_code=18 + 60 + 3 + 2 + 5 + 3 + 6, mode=mode)
         self.reject("module m; fn main() { let r = 0.5..2.5; for (x in r) { } }", "E0102")
 
+    def test_l1_range_value_borrowed_for(self):
+        # L1 slice 5 review carry: `for (i in &r)` and a `&Range<T>` parameter count a copy of
+        # the range (was E0104: the counter bound the reference and stepped `start` through it).
+        self.native(
+            "module main;\n"
+            "fn total(r: &std::ops::Range<i32>): i32 { var s = 0; for (i in r) { s += i; } return s; }\n"
+            "fn main(): i32 { let r: std::ops::Range<i32> = 1..4; var s = 0;\n"
+            "for (i in &r) { s += i; } for (i in &r) { s += i * 10; }\n"
+            "return s + total(&r) + r.start; }\n", exit_code=6 + 60 + 6 + 1)
+
     def test_l1_view_for_o2_drops_bounds_check(self):
         # L1 slice 3 (D631 filter (c)): `for (x in xs)` lowers to an index loop whose in-body
         # bounds check (P0006) the O2 pipeline removes: the emitted IR run through clang -O2

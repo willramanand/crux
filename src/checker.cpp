@@ -11950,7 +11950,7 @@ class Checker {
     // L1 slice 5 (D631, D-C268): `for (x in r)` over a std::ops::Range / RangeInclusive value
     // counts a copy: `{ var $sN = r; for (; $sN.start < $sN.end; $sN.start += 1) { let x =
     // $sN.start; body } }` (`<=` for RangeInclusive), the same counting loop as `a..b`.
-    void range_value_form(Stmt& st, size_t at, bool inclusive) {
+    void range_value_form(Stmt& st, size_t at, bool inclusive, bool borrowed) {
         auto& view = *st.statements[at];
         const Span head = view.span;
         const std::string counter = view.name;
@@ -11968,6 +11968,17 @@ class Checker {
         };
         view.mutable_binding = true;
         view.expr = std::move(view.expr->args[0]->args[0]);
+        // `for (i in &r)` / a `&Range<T>` value: the counter is a copy of the range itself, so
+        // `start` steps in the copy, never through the reference (E0104 otherwise).
+        if (view.expr->kind == Expr::Borrow && view.expr->text == "&") {
+            view.expr = std::move(view.expr->args[0]);
+        } else if (borrowed) {
+            auto dereference = std::make_unique<Expr>();
+            dereference->kind = Expr::Dereference;
+            dereference->span = view.expr->span;
+            dereference->args.push_back(std::move(view.expr));
+            view.expr = std::move(dereference);
+        }
         st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
         auto& loop = *st.statements.back();
         auto compare = std::make_unique<Expr>();
@@ -11998,7 +12009,7 @@ class Checker {
             range_type->module_name == "std.ops") {
             const auto& declared = range_type->instance_of ? *range_type->instance_of : *range_type;
             const std::string_view declared_name = declared.name;
-            if (declared_name.ends_with("Range") || declared_name.ends_with("RangeInclusive")) {
+            if (declared_name == "Range" || declared_name == "RangeInclusive") {
                 if (range_type->instance_args.size() != 1 ||
                     !range_type->instance_args[0].integer()) {
                     s.fail("E0102",
@@ -12006,7 +12017,7 @@ class Checker {
                                display_type(*told),
                            st.statements[at]->span);
                 }
-                range_value_form(st, at, declared_name.ends_with("RangeInclusive"));
+                range_value_form(st, at, declared_name == "RangeInclusive", told->reference());
                 return;
             }
         }
