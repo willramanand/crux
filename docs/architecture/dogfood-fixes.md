@@ -346,6 +346,11 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   items in a generic body stay E0202 (a `next` reborrowing one `&mut u32` would alias); moving `it` while an
   item lives stays E0202 (D768: the `ref I` value's opaque loan sits at `it`'s own path). P1 "two items" holds
   in concrete code (shared `Slice` field loan) already.
+- D771 (DF.3c slice 1) `slice::split_first<T>(view: Slice<T>): SplitFirst<T>` (`{ first: &T, rest:
+  Slice<T> }`) and `slice::split_at<T>(view, mid): SplitAt<T>` (`{ left, right }`) are free fns in
+  `std::slice` (std cannot declare methods on built-in views yet, like `slice::eq`), safe bodies, result
+  `from view` (one input). Empty `split_first` / `mid > len` trap (P0006) as Q9 says, not Rust's
+  `Option`: callers check `len()` first. Named ref structs, not tuples (no tuples before L2).
 
 ## Implementation notes
 
@@ -507,3 +512,24 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   struct StringView { bytes: Slice<u8> }`) gives them through the general ref struct rules, so build it there,
   not as a second special case. `replace<ref T>` (design above: call-site same-loan store of `value` into
   `*dest` + result `from dest`).
+
+### DF.3c
+- Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
+  O0 + O2, RECHECK; empty / `mid > len` trap P0006; rejects x default / RECHECK: write while a part lives
+  E0202 x2, part of a local returned E0204); manual 11 "Splitting"; spec 6 names them. P1 as written:
+  `tests/r4_paper/iterators.cx` now `Item = &T` (std `Iterator`, `ref type`), re-slices `self.rest` through
+  `&mut self` (DF.2), two live items, generic `count` over `Fn(&I.Item)` (O0 + O2 + RECHECK); spelling only
+  left (`xs[a..b]`, `& &u32`, `Items<u32>.over(&array)`).
+- Probed (today's checker): K16b (`&mut self.rest[0]` returned `from self.rest`) and K16d (shared `peek`
+  `from self.rest` of a `SliceMut` field) are accepted at the impl, but sound: the caller treats an item from
+  an exclusive field as a borrow of `it` (two live items E0202; `peek` then `next` E0202). They must become
+  E0204 in the same step that relaxes the caller (P1b).
+- Left (DF.3c slice 2), design gap first: `split_first_mut` / `split_at_mut` cannot be written in std. Two
+  exclusive parts of one `SliceMut` need either two anchored `from_raw_parts_mut(view, ..)` (second anchor
+  read = E0202 against the first) or a reference from a raw pointer that carries `view`'s loan
+  (`&mut *p` borrows `p` -> E0204; `memory::transmute<&mut T>(p)` -> E0902 liveness). D-DF6 assumed
+  `unsafe` could express it. Needs a call: (a) compiler-known split (Q9 original), or (b) an unsafe
+  "split anchor" primitive whose views reborrow the anchor's loans as disjoint siblings. Then P1b: K16a move
+  out of `self.rest` + restore before every exit (today E0902, same-statement store only; E0206 wanted),
+  caller relaxation for items that left through move-out + split (D124: one exclusive loan, two live items),
+  K16b / K16d E0204 at the impl, model generator K16d case, iterators.cx P1b `bump_pair`.

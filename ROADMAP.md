@@ -1464,6 +1464,9 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
   slice 7 done: `let rr = &r` locals D769; slice 8 done: `Self.X` loans D770; slice 9 OPEN: replace<ref T>, DF.3b stays
   unticked until it lands; `&mut StringView` moved to "StringView to std source")
 - [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
+      (slice 1 done: shared split_first / split_at D771, P1 iterators.cx as written, K16 caller rejects; slice 2
+      OPEN, design call first: `_mut` split has no std body (friction-log 2026-11-24 DF.3c), then P1b + K16a/b/d
+      E0204, dogfood-fixes.md `### DF.3c` Left)
 - [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
       types over type parameters (friction-log 2026-11-24 DF.3b slice 5)
 - [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10

@@ -182,7 +182,8 @@ Entry format:
   `fn count<ref I: Iterator>(var it: I): usize { return 0; }` -> `E0003: expected '>', found 'I'`.
 - Workaround: items are copies (`Item = T`, `T: Copy`); a borrowing iterator is not possible.
 - Proposal: build D122 / D124 (`<ref T>`, `ref type Item;`) before std iterators (R5); spec Q3 spelling.
-- Outcome: DF.3a built `<ref T>` (paper `count<ref I: Iterator, ..>` runs); `ref type` = DF.3b.
+- Outcome: DF.3a built `<ref T>` (paper `count<ref I: Iterator, ..>` runs); `ref type` = DF.3b; DF.3c
+  slice 1: `tests/r4_paper/iterators.cx` is P1 as written (`Item = &T`, re-sliced `rest`).
 
 ## 2026-11-23 R4d d5 (P1) severity high: re-slicing a view field through `&mut self` is E0902
 - Hurt: the core of a slice iterator:
@@ -464,4 +465,14 @@ Entry format:
   unary `*` binds tighter than the cast).
 - Workaround: `(*self) as u64` everywhere in `std::hash`.
 - Proposal: unary operators bind tighter than `as` (parser precedence table); ROADMAP row.
+- Outcome:
+
+## 2026-11-24 DF.3c severity high: std cannot split one `SliceMut` into two exclusive parts
+- Hurt: `slice::split_first_mut` (P1b IterMut, Q9) has no expressible body, safe or `unsafe`:
+  `let rest = SliceMut.from_raw_parts_mut(view, p.add(1), n - 1);`
+  `let one = SliceMut.from_raw_parts_mut(view, p, 1);` -> E0202 (second anchor read vs the first view);
+  `&mut *p` borrows the pointer local (returned -> E0204); `memory::transmute<&mut T>(p)` -> E0902.
+- Workaround: none; DF.3c slice 1 ships only the shared `split_first` / `split_at`; P1b stays unwritten.
+- Proposal: compiler-known `split_first_mut` / `split_at_mut` (Q9 original) or an unsafe split-anchor
+  primitive (dogfood-fixes.md `### DF.3c` Left); ROADMAP DF.3c slice 2.
 - Outcome:
