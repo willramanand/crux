@@ -1388,6 +1388,25 @@ class LspTests(unittest.TestCase):
                       published[0]['message'])
         self.assertEqual(client.stop(),0)
 
+    def test_slice_method_hint_nested_bound(self):
+        # sa-5 (sv-std3 review nit): an open std/slice.cx member with a nested owner bound
+        # (`<T: Foo<U>>`) still gets the hint (the generics skip balances angle brackets).
+        stdlib=Path(__file__).resolve().parents[1]/'stdlib'
+        std_slice=stdlib/'std'/'slice.cx'
+        overlay=(std_slice.read_text(encoding='utf-8').replace('\r\n','\n')+
+                 '\npub fn Slice<T: ops::Eq<T>>.zap_sa5(self: Self): bool {\n    return true;\n}\n')
+        client=self.client()
+        client.open(std_slice,overlay)
+        text=('module main;\n\nfn main(): i32 {\n    let xs: u32[1] = [1];\n'
+              '    let s: Slice<u32> = &xs;\n    return s.zap_sa5() as i32;\n}\n')
+        main=self.write('nested.cx',text)
+        client.open(main,text)
+        published=errors(client.diagnostics(main))
+        self.assertEqual([d['code'] for d in published],['E0102'],published)
+        self.assertIn("has no method 'zap_sa5' here; its std methods live in std::slice",
+                      published[0]['message'])
+        self.assertEqual(client.stop(),0)
+
     def test_non_ascii_path(self):
         path=self.root/'数é'/'main.cx'
         path.parent.mkdir()

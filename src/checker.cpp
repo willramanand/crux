@@ -6597,9 +6597,17 @@ class Checker {
         for (auto at = text.find(head); at != std::string::npos; at = text.find(head, at + 1)) {
             auto rest = std::string_view(text).substr(at + head.size());
             if (rest.starts_with('<')) {
-                const auto close = rest.find('>');
-                rest =
-                    close == std::string_view::npos ? std::string_view{} : rest.substr(close + 1);
+                // Skip the owner's generics, nested bounds included (`<T: Foo<U>>`).
+                size_t depth = 0;
+                size_t at_close = 0;
+                for (; at_close < rest.size(); ++at_close) {
+                    if (rest[at_close] == '<') {
+                        ++depth;
+                    } else if (rest[at_close] == '>' && --depth == 0) {
+                        break;
+                    }
+                }
+                rest = at_close < rest.size() ? rest.substr(at_close + 1) : std::string_view{};
             }
             if (rest.starts_with('.') && rest.substr(1).starts_with(name) &&
                 (rest.substr(1 + name.size()).starts_with('(') ||
@@ -6639,7 +6647,9 @@ class Checker {
         s.fail("E0102", message, span);
     }
     Function* find_method(Type type, const std::string& name, Span span) {
+        bool mutable_view = false; // the innermost reference was `&mut` (a SliceMut receiver)
         while (type.reference() || type.form == Type::Owner) {
+            mutable_view = type.form == Type::MutableReference;
             type = *type.element;
         }
         if (type.form == Type::Parameter) {
@@ -6676,7 +6686,7 @@ class Checker {
                 // std::slice (sealed, R5c.1): the same import hint as StringView's (D779).
                 std::string shown = display_type(type);
                 if (type.length == Type::unsized) {
-                    shown = "Slice<";
+                    shown = mutable_view ? "SliceMut<" : "Slice<";
                     shown += display_type(*type.element);
                     shown += '>';
                 }

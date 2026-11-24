@@ -18672,8 +18672,9 @@ fn main():i32{
                                  data["diagnostics"][0]["message"])
         data = self.reject("module main; fn main() { var xs: u32[2] = [1, 2]; let m: SliceMut<u32> = &mut xs; "
                            "m.reverse(); }", "E0102")
-        self.assertIn("has no method 'reverse' here; its std methods live in std::slice",
-                      data["diagnostics"][0]["message"])
+        # The hint names the real receiver: a SliceMut (was 'Slice<u32>', sv-std3 review).
+        self.assertEqual("type 'SliceMut<u32>' has no method 'reverse' here; its std methods live in"
+                         " std::slice: add `import std::slice;`", data["diagnostics"][0]["message"])
         data = self.reject(head + "if (s.shout()) { return 1; } return 0; }", "E0102")
         self.assertEqual("type 'Slice<u32>' has no method 'shout'", data["diagnostics"][0]["message"])
 

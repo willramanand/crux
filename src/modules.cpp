@@ -797,6 +797,24 @@ class Loader {
         }
         merge_diagnostics(entry, entry_start, loaded);
     }
+    // D779 hint: an open file of an unloaded sealed-method module answers before the disk
+    // file (no load). Captured on every exit, a partial load (Stop) included.
+    void capture_std_overlays() {
+        if (std_root().empty()) {
+            return;
+        }
+        for (const auto module : sealed_method_modules) {
+            if (std::ranges::any_of(
+                    program.units, [&](const auto& unit) { return unit->module.name == module; })) {
+                continue;
+            }
+            std::string relative(module);
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            if (const auto* text = overlay(std_root() / (relative + ".cx"))) {
+                program.std_overlays.emplace(module, *text);
+            }
+        }
+    }
     // `partial`: return what loaded even after errors (load_program_partial).
     Program run(bool keep_partial = false) {
         partial = keep_partial;
@@ -806,21 +824,9 @@ class Loader {
             for (auto& unit : program.units) {
                 unit->runtime_path = runtime_path(*unit);
             }
-            for (const auto module : sealed_method_modules) {
-                // D779 hint: an open file of an unloaded sealed-method module answers before
-                // the disk file (no load).
-                if (std_root().empty() || std::ranges::any_of(program.units, [&](const auto& unit) {
-                        return unit->module.name == module;
-                    })) {
-                    continue;
-                }
-                std::string relative(module);
-                std::replace(relative.begin(), relative.end(), '.', '/');
-                if (const auto* text = overlay(std_root() / (relative + ".cx"))) {
-                    program.std_overlays.emplace(module, *text);
-                }
-            }
+            capture_std_overlays();
         } catch (const Stop&) {
+            capture_std_overlays();
             merge(entry_start);
             if (partial) {
                 return std::move(program);
