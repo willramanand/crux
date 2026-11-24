@@ -18657,6 +18657,89 @@ fn main():i32{
                                    "fn f<S: Show>(s: &S): u32 { return s.show(); } "
                                    "fn main() { let b = Box<P> { v: P { x: 1 } }; let n = f(&b); }", "E0419")
                 self.assertIn("a bounded member cannot implement Show.show", data["diagnostics"][0]["message"])
+        self.assertIn("make the conformance conditional: `Box<T: Copy> impl Show;`",
+                      data["diagnostics"][0]["message"])
+
+    def test_iterator_invalidation_note(self):
+        # R5c.1 slice 3 (X2): a mutation while an `iter()` lives is E0202 with a note naming the live
+        # iterator and the way out; other loans keep the plain note.
+        head = "module m; import std::collection::Map; "
+        data = self.reject(head + "fn main() { var m = Map<u32, u32>.new(); var it = m.iter();"
+                           " m.clear(); let n = it.next(); }", "E0202")
+        self.assertIn("the iterator from `m.iter()` borrows `m` until its last use; finish iterating before "
+                      "changing `m`, or collect the changes first and apply them after (`retain` / indices)",
+                      json.dumps(data))
+        data = self.reject(head + "fn main() { var m = Map<u32, u32>.new(); let k: u32 = 1;"
+                           " if let v = m.get(&k) { m.clear(); let w = *v; } }", "E0202")
+        self.assertNotIn("the iterator from", json.dumps(data))
+
+    def test_sealed_scalar_methods(self):
+        # R5c.1 slice 3: sealed std methods on a scalar owner (`fn u8.is_ascii_digit`, std::ascii).
+        program = textwrap.dedent("""\
+        module main;
+        import std::ascii;
+        fn main(): i32 {
+            let d: u8 = b'7';
+            if (!d.is_ascii_digit() || d.is_ascii_alphabetic() || !b'f'.is_ascii_hexdigit()) { return 1; }
+            if (!b' '.is_ascii_whitespace() || !b'Q'.is_ascii_alphanumeric()) { return 2; }
+            if (b'A'.to_ascii_lowercase() != b'a' || b'z'.to_ascii_uppercase() != b'Z') { return 3; }
+            if (b'1'.to_ascii_uppercase() != b'1') { return 4; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        # Another scalar has no such method; a user unit cannot add one (E0415).
+        self.reject("module main; import std::ascii; fn main() { let x: u32 = 7; let b = x.is_ascii_digit(); }",
+                    "E0102")
+        self.reject("module main; fn u8.twice(self: Self): u8 { return self * 2; } fn main() {}", "E0415")
+
+    def test_conditional_conformance(self):
+        # R5c.1 slice 3 (D-C294): `Box<T: ops::Eq> impl ops::Eq;` in Box's module + a bounded member:
+        # only instances whose args meet the head conform (`==`, generic bounds, nested lists).
+        program = textwrap.dedent("""\
+        module main;
+        import std::ops;
+        import std::collection::ArrayList;
+        struct Box<T> { v: T; }
+        Box<T: ops::Eq> impl ops::Eq;
+        fn Box<T: ops::Eq>.eq(self: &Self, other: &Self): bool { return self.v.eq(&other.v); }
+        fn same<T: ops::Eq>(a: &T, b: &T): bool { return a.eq(b); }
+        fn main(): i32 {
+            let a = Box<u32> { v: 7 };
+            let b = Box<u32> { v: 7 };
+            if (!(a == b) || a != b || !same(&a, &b)) { return 1; }
+            var xs = ArrayList<i64>.new(); xs.push(1); xs.push(2);
+            var ys = ArrayList<i64>.new(); ys.push(1); ys.push(2);
+            if (xs != ys || !same(&xs, &ys)) { return 2; }
+            ys[1] = 5; if (xs == ys) { return 3; }
+            var nested = ArrayList<ArrayList<i64>>.new(); nested.push(move xs);
+            var other = ArrayList<ArrayList<i64>>.new(); other.push(move ys);
+            if (nested == other) { return 4; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        head = ("module main; import std::ops; import std::collection::ArrayList; struct P { x: u32; } "
+                "struct Box<T> { v: T; } Box<T: ops::Eq> impl ops::Eq; "
+                "fn Box<T: ops::Eq>.eq(self: &Self, other: &Self): bool { return self.v.eq(&other.v); } "
+                "fn same<T: ops::Eq>(a: &T, b: &T): bool { return a.eq(b); } ")
+        for body in ("let a = Box<P> { v: P { x: 1 } }; let b = same(&a, &a);",
+                     "var xs = ArrayList<P>.new(); let b = xs == xs;"):
+            with self.subTest(body=body):
+                self.reject(head + "fn main() { " + body + " }", "E0414")
+        # The head names a generic type of this module with all its params, in order.
+        for spelled in ("Box<U: ops::Eq>", "P<T: ops::Eq>", "u32<T: ops::Eq>"):
+            with self.subTest(spelled=spelled):
+                self.reject("module main; import std::ops; struct P { x: u32; } struct Box<T> { v: T; } "
+                            + spelled + " impl ops::Eq; fn main() {}", "E0102")
+        # A head bound the member does not name still covers it; a member bound the head lacks: E0419.
+        self.reject("module main; import std::ops; struct Box<T> { v: T; } Box<T: ops::Eq> impl ops::Eq; "
+                    "fn Box<T: ops::Eq + ops::Order>.eq(self: &Self, o: &Self): bool { return true; } "
+                    "fn main() {}", "E0419")
 
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
@@ -21011,7 +21094,7 @@ fn main():i32{
 
     def test_std_arraylist_ops(self):
         # R5.4b (D835): insert / remove / swap_remove / truncate / clear / shrink_to_fit,
-        # collection::extend_from_slice (T: Copy) and collection::equal (T: ops::Eq). Removed
+        # collection::extend_from_slice (T: Copy) and list == (T: ops::Eq, D-C294). Removed
         # owned elements move out (dropped by the caller), truncated ones drop once, first to
         # last; Failing sweep on try_insert / try_extend_from_slice: list unchanged, the
         # rejected value drops once, nothing leaks.
@@ -21028,9 +21111,9 @@ fn main():i32{
             "    xs.truncate(9); xs.truncate(2); if (xs.len() != 2 || xs.capacity() < 6) { return 5; }\n"
             "    xs.shrink_to_fit(); if (xs.capacity() != 2 || xs[1] != 2) { return 6; }\n"
             "    var ys = ArrayList<i64>.new(); ys.push(4); ys.push(2);\n"
-            "    if (!collection::equal(&xs, &ys)) { return 7; }\n"
-            "    ys[1] = 5; if (collection::equal(&xs, &ys)) { return 8; }\n"
-            "    ys.push(1); if (collection::equal(&xs, &ys)) { return 9; }\n"
+            "    if (xs != ys) { return 7; }\n"
+            "    ys[1] = 5; if (xs == ys) { return 8; }\n"
+            "    ys.push(1); if (xs == ys) { return 9; }\n"
             "    let c = Shared.new(Counting.new(Heap {}));\n"
             "    { var zs = ArrayList<i64>.using(AllocRef.shared(c.clone())); zs.push(1);\n"
             "      zs.clear(); zs.shrink_to_fit();\n"

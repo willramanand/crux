@@ -1976,8 +1976,36 @@ bool satisfies_interface(const Program& program, const Type& type, const Interfa
         }
         return false;
     }
-    return program.conformances.contains({interface, type.name}) ||
-           program.conformances.contains({interface, conformance_key(program, type)});
+    if (program.conformances.contains({interface, type.name})) {
+        return true;
+    }
+    const auto key = conformance_key(program, type);
+    if (!program.conformances.contains({interface, key})) {
+        return false;
+    }
+    // R5c.1 slice 3 (D-C294): a conditional conformance holds for the instances whose args
+    // meet its head's bounds.
+    const auto conditions = program.conformance_conditions.find({interface, key});
+    if (conditions == program.conformance_conditions.end()) {
+        return true;
+    }
+    const std::vector<Type>* args = nullptr;
+    if (auto s = program.structures->find(type.name); s != program.structures->end()) {
+        args = &s->second->instance_args;
+    } else if (auto e = program.enumerations->find(type.name); e != program.enumerations->end()) {
+        args = &e->second->instance_args;
+    }
+    if (!args) {
+        return false;
+    }
+    for (size_t i = 0; i < conditions->second.size(); ++i) {
+        for (const auto* bound : conditions->second[i]) {
+            if (i >= args->size() || !satisfies_interface(program, (*args)[i], bound)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 // c7 slice 5 (D737): a bound with interface args (`T: ops::Mul<f32>`; omitted ones take their
 // defaults, `Self` = the type) is met by the conformance with exactly those args (a
@@ -5993,6 +6021,7 @@ class Checker {
         return satisfies_interface(program, type, interface);
     }
     Type generic_call(E& e, const Function& f, const std::optional<Type>& expected, bool instance) {
+        const bool operands = std::exchange(generic_operator, false); // nested calls: plain
         Bindings bound(f.generics.size());
         if (e->type_args) {
             const auto& written = *e->type_args;
@@ -6222,6 +6251,15 @@ class Checker {
             if (checked[i]) {
                 coerce(e->args[i], want);
             } else if (instance && i == 0) {
+                receiver(e->args[i], want);
+            } else if (operands && want.reference()) {
+                // R5c.1 slice 3: `a == b` on a generic instance (`ArrayList<i32>`) passes `b`
+                // as `&b`, as the non-generic operator path does.
+                if (const auto given = hint(e->args[i]); given && given->reference()) {
+                    expression(e->args[i]);
+                } else {
+                    expression(e->args[i], *want.element);
+                }
                 receiver(e->args[i], want);
             } else {
                 expression(e->args[i], want);
@@ -9740,6 +9778,7 @@ class Checker {
     // R4c c7 (spec 11 Operators): MethodCall nodes made from an operator on a user type, each
     // with the std::ops conformance method the operand types chose.
     std::unordered_map<const Expr*, Function*> operator_methods;
+    bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
     const Interface* ops_interface(std::string_view name) const {
         for (const auto& u : program.units) {
             if (u->module.name != "std.ops") {
@@ -9882,6 +9921,19 @@ class Checker {
                 if (std::get<3>(it->first) == method) {
                     candidates.push_back(it->second.first);
                 }
+            }
+            // R5c.1 slice 3 (D-C294): a conditional conformance answers only the instances
+            // meeting its head.
+            if (!candidates.empty() && program.conformance_conditions.contains({interface, key}) &&
+                !satisfies_interface(program, *left, interface)) {
+                std::string message = "operator '";
+                message += op;
+                message += "' needs ";
+                message += display_type(*left);
+                message += " to implement ops::";
+                message += interface_name;
+                message += "; its conformance holds only when the type arguments meet its bounds";
+                s.fail("E0414", message, e->span);
             }
         }
         const std::string what = "ops::" + std::string(interface_name);
@@ -11793,7 +11845,10 @@ class Checker {
             if (!f.generics.empty()) {
                 // D115: the body checked once at its definition; the call binds each type
                 // parameter (explicit, expected type, arguments) and checks its bounds.
+                const bool outer_operator = generic_operator;
+                generic_operator = from_operator;
                 result_type = generic_call(e, f, expected, instance);
+                generic_operator = outer_operator;
                 // R8.3 (S1): the closure literal `thread::scope` runs is a scope body (a closure
                 // value from elsewhere is not: it may run under another scope).
                 if (f.scope_entry && e->args.size() == 1 && e->args[0]->kind == Expr::Initializer &&
@@ -15136,6 +15191,43 @@ class Phases {
                std::ranges::any_of(m.structures, named) ||
                std::ranges::any_of(m.enumerations, named);
     }
+    // R5c.1 slice 3 (D-R5c.11, D-C294): conditional conformance `Box<T: ops::Eq> impl ops::Eq;`
+    // in Box's own module (the one statement form a local type keeps: a declaration head has no
+    // place for conditions). It becomes a list item of Box (owner set, statement cleared) whose
+    // statement_generics are the conditions: only instances whose args meet them conform
+    // (satisfies_interface), and a bounded member `fn Box<T: ops::Eq>.eq` may serve it.
+    static bool conditional_conformance(Module& module, ConformanceDecl& decl) {
+        const std::string target = decl.target.name.str();
+        const auto same_params = [&](const std::vector<GenericParam>& generics) {
+            if (generics.size() != decl.statement_generics.size()) {
+                return false;
+            }
+            for (size_t i = 0; i < generics.size(); ++i) {
+                if (generics[i].name != decl.statement_generics[i].name || generics[i].const_type) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        for (size_t i = 0; i < module.structures.size(); ++i) {
+            if (module.structures[i].name == target && same_params(module.structures[i].generics)) {
+                decl.owner = i;
+                decl.owner_enumeration = false;
+                decl.statement = false;
+                return true;
+            }
+        }
+        for (size_t i = 0; i < module.enumerations.size(); ++i) {
+            if (module.enumerations[i].name == target &&
+                same_params(module.enumerations[i].generics)) {
+                decl.owner = i;
+                decl.owner_enumeration = true;
+                decl.statement = false;
+                return true;
+            }
+        }
+        return false;
+    }
     // H4.1: a conformance to the builtin marker `Share` / `Transfer` (not a user item so named).
     static bool marker_override(const Unit& unit, const ConformanceDecl& decl) {
         const std::string path = decl.interface_type.name;
@@ -16065,11 +16157,13 @@ class Phases {
         for (auto& decl : module.conformances) {
             const std::string path = decl.interface_type.name;
             if (!marker_override(unit, decl)) {
-                if (!decl.statement_generics.empty()) {
+                if (!decl.statement_generics.empty() && !conditional_conformance(module, decl)) {
                     each(source, decl, [&] {
                         source.fail("E0102",
-                                    "a bounded statement head (`Mutex<T: Transfer> impl ..;`) "
-                                    "is only for `impl unsafe Share` / `impl unsafe Transfer`",
+                                    "a bounded statement head (`Box<T: ops::Eq> impl ops::Eq;`) "
+                                    "names a generic struct / enum of this module and all its "
+                                    "parameters in order, or is `impl unsafe Share` / "
+                                    "`impl unsafe Transfer`",
                                     decl.target_span);
                     });
                 }
@@ -16682,20 +16776,94 @@ class Phases {
             });
         }
     }
-    // R5c.1 slice 2 review: a bounded member `fn Owner<T: B>.m` answers only instances meeting
-    // its bounds, but a conformance's method serves every instance of the owner and a bound
-    // dispatch skips the added bounds. Conditional conformance is slice 3; until then a bounded
-    // member cannot implement a requirement (E0419).
-    static void bounded_requirement_fails(Source& source, const std::string& path,
-                                          const Function& f) {
-        if (std::ranges::none_of(f.owner_bounds,
-                                 [](const GenericParam& p) { return !p.bounds.empty(); })) {
+    // R5c.1 slice 3 (D-C294): resolve a conditional conformance's head bounds and record them
+    // per template parameter; interface bounds only (a marker / closure condition is E0901).
+    void register_conditions(Unit& unit, ConformanceDecl& decl, const Interface* interface,
+                             const std::string& key) {
+        const std::pair<const Interface*, std::string> slot{interface, key};
+        if (decl.statement_generics.empty()) {
+            program.conformance_conditions.erase(slot);
             return;
         }
-        const auto method = f.name.substr(f.name.rfind('.') + 1);
-        std::string message = "a bounded member cannot implement " + path + '.' + method;
-        message += "; conditional conformance is R5c.1 slice 3";
-        source.fail("E0419", std::move(message), f.span);
+        resolve_bounds(unit, decl.statement_generics);
+        std::vector<std::vector<const Interface*>> conditions;
+        conditions.reserve(decl.statement_generics.size());
+        for (const auto& p : decl.statement_generics) {
+            if (p.copy_bound || p.plain_bound || p.share_bound || p.transfer_bound ||
+                p.fn_signature || (p.linear_bound && !p.linear)) {
+                unit.source->fail("E0901",
+                                  "a conditional conformance bound is an interface; marker and "
+                                  "closure bounds are not implemented here",
+                                  p.span);
+            }
+            std::vector<const Interface*> bounds;
+            bounds.reserve(p.interfaces.size());
+            for (const auto& [_, b] : p.interfaces) {
+                bounds.push_back(b);
+            }
+            conditions.push_back(std::move(bounds));
+        }
+        program.conformance_conditions[slot] = std::move(conditions);
+    }
+    // R5c.1 slice 2 review: a bounded member `fn Owner<T: B>.m` answers only instances meeting
+    // its bounds, but a conformance's method serves every instance of the owner and a bound
+    // dispatch skips the added bounds. Slice 3 (D-C294): it may serve a conditional conformance
+    // whose head names each of its bounds (`Box<T: ops::Eq> impl ops::Eq;`), as then only
+    // instances meeting them conform; otherwise E0419 with that spelling.
+    static void bounded_requirement_fails(Source& source, const std::string& path,
+                                          const Function& f, const ConformanceDecl& decl) {
+        for (size_t i = 0; i < f.owner_bounds.size() && i < f.generics.size(); ++i) {
+            if (f.owner_bounds[i].bounds.empty()) {
+                continue;
+            }
+            const auto& condition = i < decl.statement_generics.size()
+                                        ? decl.statement_generics[i].interfaces
+                                        : std::vector<std::pair<Unit*, const Interface*>>{};
+            // merge_owner_bounds appends the member's bounds after the template's own; a builtin
+            // marker / closure bound is never a condition (register_conditions).
+            size_t added = 0;
+            bool covered = true;
+            for (const auto& b : f.owner_bounds[i].bounds) {
+                if (b == "Copy" || b == "Linear" || b == "Plain" || b == "Share" ||
+                    b == "Transfer" || b == "Fn" || b == "FnMut" || b == "FnOnce") {
+                    covered = false;
+                } else {
+                    ++added;
+                }
+            }
+            const auto& all = f.generics[i].interfaces;
+            added = std::min(all.size(), added);
+            covered = covered &&
+                      std::all_of(all.end() - static_cast<std::ptrdiff_t>(added), all.end(),
+                                  [&](const auto& b) {
+                                      return std::ranges::any_of(condition, [&](const auto& c) {
+                                          return c.second == b.second;
+                                      });
+                                  });
+            if (covered) {
+                continue;
+            }
+            const auto dot = f.name.rfind('.');
+            std::string message = "a bounded member cannot implement ";
+            message += path;
+            message += '.';
+            message += f.name.substr(dot + 1);
+            message += " for every instance; make the conformance conditional: `";
+            message += f.name.substr(0, dot);
+            message += '<';
+            for (size_t k = 0; k < f.owner_bounds.size(); ++k) {
+                message += k ? ", " : "";
+                message += f.owner_bounds[k].name;
+                for (size_t b = 0; b < f.owner_bounds[k].bounds.size(); ++b) {
+                    message += b ? " + " : ": ";
+                    message += f.owner_bounds[k].bounds[b];
+                }
+            }
+            message += "> impl ";
+            message += path;
+            message += ";`";
+            source.fail("E0419", std::move(message), f.span);
+        }
     }
     // c7 slice 5 (spec 11 Operators, D737): an operator method cannot declare `fails` (it may
     // trap like built-in arithmetic); E0413 with that reason instead of the bare signature
@@ -16816,6 +16984,7 @@ class Phases {
                     &unit == program.units[0].get()) {
                     program.root_conformances.emplace(resolved.interface, key);
                 }
+                register_conditions(unit, decl, resolved.interface, key);
                 std::string arguments;
                 for (const auto& a : resolved.instance_arguments) {
                     arguments += display_type(a) + ',';
@@ -17014,7 +17183,7 @@ class Phases {
                         throw Poisoned{}; // its own error is reported
                     }
                     operator_method_fails(source, interface, *f);
-                    bounded_requirement_fails(source, path, *f);
+                    bounded_requirement_fails(source, path, *f, decl);
                     lending_fails(source, r, *f, entry.c);
                     if (!signature_matches(r, *f, entry.c)) {
                         // Another conformance of T requiring the same name: one method can
@@ -17692,6 +17861,7 @@ void forget_root_checking(Program& program) {
     }
     for (const auto& key : program.root_conformances) {
         program.conformances.erase(key);
+        program.conformance_conditions.erase(key);
     }
     program.root_conformances.clear();
     for (const auto& key : program.root_associated_types) {

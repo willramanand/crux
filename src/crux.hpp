@@ -1811,6 +1811,10 @@ struct Program {
     // bound satisfaction at a generic call; and whether this check builds an executable (a
     // generic call then stays E0901 until c4 lowers instances).
     std::set<std::pair<const Interface*, std::string>> conformances;
+    // R5c.1 slice 3 (D-C294): a conditional conformance's per-parameter bounds (index = the
+    // template's parameter); an instance conforms only when each arg meets them.
+    std::map<std::pair<const Interface*, std::string>, std::vector<std::vector<const Interface*>>>
+        conformance_conditions;
     // The conformance / associated-type keys units[0]'s impls added: a root recheck takes
     // them back first (forget_root_checking), as it does the root impls' methods.
     std::set<std::pair<const Interface*, std::string>> root_conformances, root_associated_types;

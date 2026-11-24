@@ -3753,7 +3753,49 @@ class BorrowChecker {
                 break;
             }
         }
+        if (auto note = iterator_note(loan.span)) {
+            diagnostic.related.push_back({source.locate(loan.span), std::move(*note)});
+        }
         source.fail(std::move(diagnostic));
+    }
+    // R5c.1 slice 3 (X2): a loan taken by `xs.iter()` / `xs.iter_mut()` (the receiver's span, or
+    // the call's) names the live iterator and the way out.
+    [[nodiscard]] std::optional<std::string> iterator_note(Span span) const {
+        const std::string_view text = source.text;
+        if (span.end > text.size() || span.start >= span.end) {
+            return std::nullopt;
+        }
+        const std::string_view loaned = text.substr(span.start, span.end - span.start);
+        const std::string_view after = text.substr(span.end);
+        std::string_view receiver;
+        std::string_view method;
+        for (const std::string_view m : {"iter_mut", "iter"}) {
+            const std::string call = '.' + std::string(m) + "()";
+            if (after.starts_with(call.substr(0, call.size() - 1))) {
+                receiver = loaned;
+                method = m;
+                break;
+            }
+            if (loaned.ends_with(call)) {
+                receiver = loaned.substr(0, loaned.size() - call.size());
+                method = m;
+                break;
+            }
+        }
+        if (method.empty() || receiver.empty() ||
+            receiver.find_first_of("\n;{}") != std::string_view::npos) {
+            return std::nullopt;
+        }
+        std::string note = "the iterator from `";
+        note += receiver;
+        note += '.';
+        note += method;
+        note += "()` borrows `";
+        note += receiver;
+        note += "` until its last use; finish iterating before changing `";
+        note += receiver;
+        note += "`, or collect the changes first and apply them after (`retain` / indices)";
+        return note;
     }
     // `check` = false takes the loan without the conflict query: a guard's freeze loan (D649)
     // is made after the arm's payload bindings, whose loans it must not conflict with.

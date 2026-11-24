@@ -16,7 +16,7 @@ its block without checking what the allocator returned, which is why your own al
 | take out | `pop(): T?`, `remove(i): T`, `swap_remove(i): T`, `truncate(n)`, `clear()` |
 | read / write | `list[i]`, `list[i] = v`, `&mut list[i]` (bounds-checked, `P0006`) |
 | views, bulk | `list.as_slice()`, `list.as_mut_slice()` (any `T`), `extend_from_slice(&mut list, view)` (`T: Copy`) |
-| compare | `collection::equal(&a, &b)` (`T: ops::Eq`) |
+| compare | `a == b`, `a != b` (`T: ops::Eq`) |
 
 The operations that grow the block come in pairs: the plain form stops the program when the allocator
 fails, the `try_` form returns the `AllocError` and leaves the list as it was ([When allocation
@@ -85,8 +85,8 @@ fn main(): i32 {
 - `truncate(n)` drops every element from `n` on, first to last; `clear()` drops them all. Both keep
   the capacity; `shrink_to_fit()` then gives the unused part back (an empty list frees its block).
 - For `Copy` elements, `collection::extend_from_slice(&mut list, view)` appends a copy of a whole
-  view with one copy (`try_extend_from_slice` too). `collection::equal(&a, &b)` compares two lists
-  element by element (`T: ops::Eq`); `a == b` on lists waits for conditional conformance.
+  view with one copy (`try_extend_from_slice` too). `a == b` compares two lists element by element
+  when the element type is `ops::Eq` (a list of such lists too).
 
 ```crux run expect-exit=42
 module arrays::edits;
@@ -106,7 +106,7 @@ fn main(): i32 {
     var want = ArrayList<i32>.new();
     want.push(5);
     want.push(3);
-    if (!collection::equal(&xs, &want) || xs.capacity() != 2) {
+    if (xs != want || xs.capacity() != 2) {
         return 1;
     }
     return first + moved * 10 + 21;
@@ -220,10 +220,38 @@ fn main(): i32 {
 
 ## Views, equality and the free functions
 
-`list.as_slice()` / `list.as_mut_slice()` are methods for any `T`. `extend_from_slice` and `equal` are
-functions in `std::collection`, not methods, because each needs more of `T` than the list itself does:
-the bulk copy needs `T: Copy`, `equal` needs `T: ops::Eq`. A method would put the same bound on every
-list. `import std::collection;` and call `collection::equal(&a, &b)`.
+`list.as_slice()` / `list.as_mut_slice()` are methods for any `T`. `extend_from_slice` is a function
+in `std::collection`, not a method, because it needs more of `T` than the list itself does (`T: Copy`).
+Equality is a conditional conformance instead: `ArrayList<T: ops::Eq> impl ops::Eq;` says a list is
+`ops::Eq` exactly when its element is, so `a == b` works on `ArrayList<i32>` and on a list of lists,
+and an `ArrayList<P>` whose `P` has no `eq` is `E0414` where it is compared. Your own generic type
+writes the same statement in its module, with a bounded member as the method:
+
+```crux run expect-exit=42
+module arrays::pairs;
+
+import std::ops;
+
+struct Pair<T> {
+    a: T;
+    b: T;
+}
+
+Pair<T: ops::Eq> impl ops::Eq;
+
+fn Pair<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
+    return self.a == other.a && self.b == other.b;
+}
+
+fn main(): i32 {
+    let p = Pair<i32> { a: 1, b: 2 };
+    let q = Pair<i32> { a: 1, b: 2 };
+    if (p != q) {
+        return 1;
+    }
+    return 42;
+}
+```
 
 A view borrows the list (see the `E0202` rule above), so it must be gone before the next push or
 insert. A view of owners (`Slice<String>`) follows the array element rules of chapter 11: an element is

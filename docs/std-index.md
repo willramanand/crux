@@ -8,7 +8,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 ## Modules
 
 - `std::arena` (6 items, `stdlib/std/arena.cx`)
-- `std::ascii` (7 items, `stdlib/std/ascii.cx`)
+- `std::ascii` (14 items, `stdlib/std/ascii.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (38 items, `stdlib/std/collection.cx`)
@@ -62,6 +62,13 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `is_whitespace` | fn | `pub fn is_whitespace(b: u8): bool` | Space, tab, line feed, form feed or carriage return (Rust `is_ascii_whitespace`, the WhatWG set: vertical tab 0x0B is not whitespace). |
 | `to_lower` | fn | `pub fn to_lower(b: u8): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged (Rust `to_ascii_lowercase`). |
 | `to_upper` | fn | `pub fn to_upper(b: u8): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged (Rust `to_ascii_uppercase`). |
+| `u8.is_ascii_alphabetic` | fn | `pub fn u8.is_ascii_alphabetic(self: Self): bool` | `A`..=`Z` or `a`..=`z`. |
+| `u8.is_ascii_digit` | fn | `pub fn u8.is_ascii_digit(self: Self): bool` | `0`..=`9`. |
+| `u8.is_ascii_hexdigit` | fn | `pub fn u8.is_ascii_hexdigit(self: Self): bool` | `0`..=`9`, `A`..=`F` or `a`..=`f`. |
+| `u8.is_ascii_alphanumeric` | fn | `pub fn u8.is_ascii_alphanumeric(self: Self): bool` | A letter or a digit. |
+| `u8.is_ascii_whitespace` | fn | `pub fn u8.is_ascii_whitespace(self: Self): bool` | Space, tab, line feed, form feed or carriage return (not vertical tab). |
+| `u8.to_ascii_lowercase` | fn | `pub fn u8.to_ascii_lowercase(self: Self): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged. |
+| `u8.to_ascii_uppercase` | fn | `pub fn u8.to_ascii_uppercase(self: Self): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged. |
 
 ## `std::atomic`
 
@@ -124,7 +131,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `ArrayList.shrink_to_fit` | fn | `pub fn ArrayList.shrink_to_fit(self: &mut Self)` | Gives back unused capacity: an empty list frees its block, otherwise the block shrinks to `len()` elements. |
 | `try_extend_from_slice` | fn | `pub fn try_extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) fails AllocError` | Appends a copy of every element of `items` (one `memcpy`), growing once; on failure the list is unchanged. |
 | `extend_from_slice` | fn | `pub fn extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>)` | `try_extend_from_slice`; stops the program when the allocator fails (D830). |
-| `equal` | fn | `pub fn equal<T: ops::Eq>(a: &ArrayList<T>, b: &ArrayList<T>): bool` | True when both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
+| `ArrayList.eq` | fn | `pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | `a == b`: both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
 | `ArrayList.as_slice` | fn | `pub fn ArrayList.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any `T`): `list.as_slice()`. |
 | `ArrayList.as_mut_slice` | fn | `pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any `T`). |
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |

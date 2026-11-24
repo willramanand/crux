@@ -331,16 +331,18 @@ pub fn extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) {
     list.count = list.count + n;
 }
 
-/// True when both lists hold equal elements in the same order (`ops::Eq` per element; the
-/// allocators and capacities are not compared). Free function with `T: ops::Eq` (D835): a
-/// conformance of `ArrayList<T>` to `ops::Eq` waits for conditional conformance.
-pub fn equal<T: ops::Eq>(a: &ArrayList<T>, b: &ArrayList<T>): bool {
-    if (a.count != b.count) {
+// `a == b` on lists of an `ops::Eq` element (conditional conformance, D-C294).
+ArrayList<T: ops::Eq> impl ops::Eq;
+
+/// `a == b`: both lists hold equal elements in the same order (`ops::Eq` per element; the
+/// allocators and capacities are not compared).
+pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
+    if (self.count != other.count) {
         return false;
     }
     var i: usize = 0;
-    while (i < a.count) {
-        if (!a[i].eq(&b[i])) {
+    while (i < self.count) {
+        if (!self[i].eq(&other[i])) {
             return false;
         }
         i = i + 1;
