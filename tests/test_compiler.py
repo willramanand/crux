@@ -16667,6 +16667,68 @@ fn main():i32{
         data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0003',data)
 
+    def test_target_combinators_and_new_predicates(self):
+        # H5.1: any / all / not + abi / env / endian / pointer_width; each predicate true on its
+        # profile and false elsewhere, so exactly one `pick` stays active per profile.
+        targets=json.loads(self.invoke('capabilities').stdout)['targets']
+        for target in targets:
+            name=target['name']
+            with self.subTest(target=name):
+                source=self.fixture(f'''module combinators;
+                    @target::all(os("{target["os"]}"), abi("{target["abi"]}"), env("{target["environment"]}"), endian("little"), pointer_width("64"))
+                    fn pick(x:bool){{}}
+                    @target::not(all(os("{target["os"]}"), abi("{target["abi"]}"), env("{target["environment"]}"), endian("little"), pointer_width("64")))
+                    fn pick(x:i32){{}}
+                    @target::any(endian("big"), pointer_width("32"), os("uefi"), arch("riscv64"), family("freestanding"), abi("efiapi"), env("none"), os("none"))
+                    fn never(x:u8){{}}
+                    @target::not(any(endian("big"), pointer_width("16")))
+                    fn always(x:bool){{}}
+                    fn check(){{pick(true);always(true);}}''')
+                data=self.envelope(self.invoke('check',source,'--target',name,'--format','json'))
+                self.assertEqual(data['status'],'success',data)
+        for annotation,code in [('@target::all()','E0122'),('@target::any()','E0122'),
+                                ('@target::not(os("linux"), os("macos"))','E0122'),
+                                ('@target::any(os("linux"), cpu("x"))','E0120'),
+                                ('@target::not(any(arch("mips")))','E0121'),
+                                ('@target::pointer_width("128")','E0121'),
+                                ('@target::any(build::profile("Bench"))','E0121'),
+                                ('@build::feature("")','E0121'),
+                                ('@target::any(os(1))','E0122')]:
+            with self.subTest(annotation=annotation):
+                source=self.fixture('module invalid;'+annotation+' fn missing(){}')
+                data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
+
+    def test_build_profile_and_feature_conditions(self):
+        # H5.3b: `@build::profile` follows --release / --profile (custom names inherit the
+        # optimization level's profile, D-C302); `@build::feature` follows --feature.
+        source=self.fixture('''module build_conditions;
+            @build::profile("release") fn mode():i32{return 1;}
+            @target::not(build::profile("release")) fn mode():i32{return 2;}
+            @build::profile("bench") fn bench():i32{return 10;}
+            @target::not(build::profile("bench")) fn bench():i32{return 20;}
+            @build::feature("fast") fn speed():i32{return 100;}
+            @target::not(build::feature("fast")) fn speed():i32{return 200;}
+            fn main():i32{return mode()+bench()+speed();}''')
+        for flags,expected in [((),222),(('--release',),221),(('--profile=release',),221),
+                               (('--profile=bench','--release'),211),(('--feature=fast',),122),
+                               (('--profile=bench',),212)]:
+            with self.subTest(flags=flags):
+                result=self.invoke('run',source,*flags)
+                self.assertEqual(result.returncode,expected,result.stderr)
+        # E0804: an undeclared feature (once --feature declares the set) and a `pub` item a
+        # feature removes (features are additive).
+        undeclared=self.fixture('module undeclared;@build::feature("slow") fn f(){} fn main(){}')
+        data=self.envelope(self.invoke('check',undeclared,'--feature=fast','--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0804',data)
+        removed=self.fixture('module removed;@target::not(any(build::feature("slow"))) pub fn f(){} fn main(){}')
+        data=self.envelope(self.invoke('check',removed,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0804',data)
+        for flag in ('--profile=Bench','--feature=a b'):
+            with self.subTest(flag=flag):
+                data=self.envelope(self.invoke('check',undeclared,flag,'--format','json'))
+                self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
+
     def test_runtime_builtin_std_only(self):
         # SA.6 slice 3 (D-C296): std::memory intrinsics bind by their `@runtime::builtin`
         # declaration (memory::size_of reaches std::memory::core through the facade); user code

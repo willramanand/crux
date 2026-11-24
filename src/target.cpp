@@ -166,31 +166,199 @@ std::string target_description_json(const TargetDescription& target) {
     output << "]}";
     return output.str();
 }
+namespace {
+// H5.1 (D-H5.2): every value a predicate accepts, including ones no profile has yet (they
+// evaluate false).
+struct PredicateValues {
+    std::string_view predicate;
+    std::array<std::string_view, 5> values;
+};
+constexpr PredicateValues predicate_values[] = {
+    {"os", {"windows", "linux", "macos", "none", "uefi"}},
+    {"arch", {"x86_64", "aarch64", "riscv64"}},
+    {"family", {"posix", "windows", "freestanding"}},
+    {"abi", {"msvc", "sysv", "aapcs64", "darwin", "efiapi"}},
+    {"env", {"msvc", "gnu", "darwin", "none"}},
+    {"endian", {"little", "big"}},
+    {"pointer_width", {"16", "32", "64"}}};
+} // namespace
 bool target_predicate_value(std::string_view predicate, std::string_view value) {
-    if (predicate == "os") {
-        return value == "windows" || value == "linux" || value == "macos";
+    if (predicate == "build::profile" || predicate == "build::feature") {
+        return valid_build_name(value);
     }
-    if (predicate == "arch") {
-        return value == "x86_64" || value == "aarch64";
-    }
-    if (predicate == "family") {
-        return value == "posix" || value == "windows";
+    for (const auto& row : predicate_values) {
+        if (row.predicate == predicate) {
+            return !value.empty() &&
+                   std::find(row.values.begin(), row.values.end(), value) != row.values.end();
+        }
     }
     return false;
 }
+bool condition_predicate(std::string_view name) {
+    return name == "build::profile" || name == "build::feature" ||
+           std::any_of(std::begin(predicate_values), std::end(predicate_values),
+                       [&](const PredicateValues& row) { return row.predicate == name; });
+}
+bool valid_build_name(std::string_view name) {
+    if (name.empty() || name.size() > max_build_name) {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+bool BuildConfig::profile(std::string_view name) const {
+    return std::find(profiles.begin(), profiles.end(), name) != profiles.end();
+}
+bool BuildConfig::feature(std::string_view name) const {
+    return std::find(features.begin(), features.end(), name) != features.end();
+}
+BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
+                         std::vector<std::string> features) {
+    BuildConfig build{&target};
+    const std::string base = release ? "release" : "dev";
+    build.profiles = {profile.empty() ? base : profile};
+    if (!profile.empty() && profile != "dev" && profile != "release") {
+        build.profiles.push_back(base);
+    }
+    std::sort(features.begin(), features.end());
+    if (!features.empty()) {
+        build.features_declared = true;
+        build.declared_features = features;
+    }
+    build.features = std::move(features);
+    return build;
+}
+std::string build_conditions_key(const BuildConfig& build) {
+    const bool default_profile = build.profiles.size() == 1 &&
+                                 (build.profiles[0] == "dev" || build.profiles[0] == "release");
+    if (default_profile && build.features.empty() && build.declared_features.empty()) {
+        return {};
+    }
+    std::string key = "build=profile:";
+    for (size_t i = 0; i < build.profiles.size(); ++i) {
+        key += (i ? ">" : "") + build.profiles[i];
+    }
+    key += ";features:";
+    for (size_t i = 0; i < build.features.size(); ++i) {
+        key += (i ? "," : "") + build.features[i];
+    }
+    if (build.features_declared) {
+        key += ";declared:";
+        for (size_t i = 0; i < build.declared_features.size(); ++i) {
+            key += (i ? "," : "") + build.declared_features[i];
+        }
+    }
+    return key;
+}
+bool evaluate(const TargetPredicate& condition, const BuildConfig& build) {
+    const auto& target = *build.target;
+    switch (condition.kind) {
+    case TargetPredicate::Any:
+        return std::any_of(condition.children.begin(), condition.children.end(),
+                           [&](const TargetPredicate& child) { return evaluate(child, build); });
+    case TargetPredicate::All:
+        return evaluate(condition.children, build);
+    case TargetPredicate::Not:
+        return !condition.children.empty() && !evaluate(condition.children.front(), build);
+    case TargetPredicate::Leaf:
+        break;
+    }
+    const std::string_view predicate = condition.predicate, value = condition.value;
+    if (predicate == "os") {
+        return value == target.os;
+    }
+    if (predicate == "arch") {
+        return value == target.arch;
+    }
+    if (predicate == "family") {
+        return target.family(value);
+    }
+    if (predicate == "abi") {
+        return value == target.abi;
+    }
+    if (predicate == "env") {
+        return value == target.environment;
+    }
+    if (predicate == "endian") {
+        return value == "little"; // every configured profile is little-endian
+    }
+    if (predicate == "pointer_width") {
+        return value == std::to_string(target.pointer_bits);
+    }
+    if (predicate == "build::profile") {
+        return build.profile(value);
+    }
+    if (predicate == "build::feature") {
+        return build.feature(value);
+    }
+    return false;
+}
+bool evaluate(const std::vector<TargetPredicate>& conditions, const BuildConfig& build) {
+    return std::all_of(conditions.begin(), conditions.end(), [&](const TargetPredicate& condition) {
+        return evaluate(condition, build);
+    });
+}
+std::string condition_text(const TargetPredicate& condition) {
+    if (condition.kind == TargetPredicate::Leaf) {
+        return condition.predicate + "(" + json_string(condition.value) + ")";
+    }
+    std::string text = condition.kind == TargetPredicate::Any   ? "any("
+                       : condition.kind == TargetPredicate::All ? "all("
+                                                                : "not(";
+    for (size_t i = 0; i < condition.children.size(); ++i) {
+        text += (i ? ", " : "") + condition_text(condition.children[i]);
+    }
+    return text + ")";
+}
+std::string annotation_text(const TargetPredicate& condition) {
+    return (condition.predicate.starts_with("build::") ? "@" : "@target::") +
+           condition_text(condition);
+}
 void select_target(Source& source, Module& module, const TargetDescription& target,
                    std::vector<Span>& inactive_spans) {
+    select_target(source, module, BuildConfig{&target}, inactive_spans);
+}
+void select_target(Source& source, Module& module, const BuildConfig& build,
+                   std::vector<Span>& inactive_spans) {
+    const auto& target = *build.target;
+    // H5.3b E0804 (spec 16 rule 4): an undeclared feature name; a `pub` item a feature can
+    // switch off (feature under an odd number of `not`s: features are additive). Checked on
+    // every item, active or not, so the verdict is the same in every configuration.
+    auto features = [&](const auto& self, const TargetPredicate& condition, bool negated,
+                        bool visible) -> void {
+        if (condition.kind != TargetPredicate::Leaf) {
+            for (const auto& child : condition.children) {
+                self(self, child, negated != (condition.kind == TargetPredicate::Not), visible);
+            }
+            return;
+        }
+        if (condition.predicate != "build::feature") {
+            return;
+        }
+        if (build.features_declared &&
+            std::find(build.declared_features.begin(), build.declared_features.end(),
+                      condition.value) == build.declared_features.end()) {
+            source.fail("E0804",
+                        "feature '" + condition.value + "' is not declared by this package",
+                        condition.span);
+        }
+        if (negated && visible) {
+            source.fail("E0804",
+                        "a `pub` item may not be removed by enabling feature '" + condition.value +
+                            "' (features are additive)",
+                        condition.span);
+        }
+    };
     auto matches = [&](const auto& declaration) {
-        return std::all_of(declaration.target_conditions.begin(),
-                           declaration.target_conditions.end(), [&](const auto& condition) {
-                               if (condition.predicate == "os") {
-                                   return condition.value == target.os;
-                               }
-                               if (condition.predicate == "arch") {
-                                   return condition.value == target.arch;
-                               }
-                               return target.family(condition.value);
-                           });
+        bool visible = false;
+        if constexpr (requires { declaration.public_symbol; }) {
+            visible = declaration.public_symbol;
+        }
+        for (const auto& condition : declaration.target_conditions) {
+            features(features, condition, false, visible);
+        }
+        return evaluate(declaration.target_conditions, build);
     };
     std::vector<Span> removed;
     auto filter = [&](auto& declarations) {

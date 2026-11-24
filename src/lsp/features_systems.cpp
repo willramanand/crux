@@ -66,8 +66,7 @@ std::string conditions(const std::vector<TargetPredicate>& list, const std::stri
     }
     std::string text;
     for (const auto& condition : list) {
-        text += std::string(text.empty() ? "`" : " + `") + "@target::" + condition.predicate +
-                "(\"" + condition.value + "\")`";
+        text += std::string(text.empty() ? "`" : " + `") + annotation_text(condition) + "`";
     }
     return text + ": active for target '" + target + "'";
 }

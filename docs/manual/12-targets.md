@@ -125,6 +125,8 @@ fn main(): i32 {
 ```
 
 `E0122` is a condition in a place that cannot carry one, or with an argument that is not a string literal.
+`E0804` is a `@build::feature("name")` whose name the package's `[features]` table does not declare, or a
+`pub` item that only exists when a feature is off (`not(feature)`).
 
 ## `--target` and `capabilities`
 

@@ -24,6 +24,41 @@ const TargetDescription& host_target() noexcept;
 bool native_target_available(const TargetDescription& target);
 std::string target_description_json(const TargetDescription& target);
 bool target_predicate_value(std::string_view predicate, std::string_view value);
+// H5.1 (spec 16 "Build conditions"): whether `name` is a leaf predicate (`os` .. `pointer_width`,
+// `build::profile`, `build::feature`).
+bool condition_predicate(std::string_view name);
+// H5.3b: a profile or package feature name: `[a-z0-9_-]`, 1..64 bytes (D-H5.5).
+inline constexpr size_t max_build_name = 64;
+bool valid_build_name(std::string_view name);
+// H5.1 / H5.3b: what conditions evaluate against: the target, the active profile chain (own name
+// first, then what it inherits: `bench`, `release`) and the enabled package features. A set
+// `declared_features` makes `@build::feature` of any other name E0804; unset (a single file
+// without `--feature`) checks only the name's spelling.
+struct BuildConfig {
+    const TargetDescription* target = nullptr;
+    std::vector<std::string> profiles = {"dev"};
+    std::vector<std::string> features = {};
+    std::vector<std::string> declared_features = {};
+    bool features_declared = false;
+    bool profile(std::string_view name) const;
+    bool feature(std::string_view name) const;
+};
+// Bounds of a feature list (cruxc `--feature`, manifest `[features]`; D-H5.5).
+inline constexpr size_t max_build_features = 1024;
+// cruxc's configuration: `profile` empty = `release` / `dev` by `release`; a custom profile
+// inherits that one (D-C302). `features` are declared and enabled (single-file, D-H5.12).
+BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
+                         std::vector<std::string> features);
+// The cache-key part for a configuration: empty for the optimization level's default (keys
+// unchanged), else `build=profile:a>b;features:x,y`.
+std::string build_conditions_key(const BuildConfig& build);
+struct TargetPredicate;
+bool evaluate(const TargetPredicate& condition, const BuildConfig& build);
+bool evaluate(const std::vector<TargetPredicate>& conditions, const BuildConfig& build);
+// `any(os("linux"), build::feature("x"))`: a condition as written inside a combinator.
+std::string condition_text(const TargetPredicate& condition);
+// `@target::os("linux")` / `@build::feature("x")`: one stacked annotation.
+std::string annotation_text(const TargetPredicate& condition);
 // R6a.1 (spec 14): the fixed-width Crux type a target C scalar (`c_int`, `c_long`, ..) has on
 // `target` (LLP64 / LP64, plain-char sign), or null when `name` is no C scalar. `c_bool` -> bool.
 const char* c_scalar_type(const TargetDescription& target, std::string_view name);

@@ -1141,7 +1141,12 @@ class Parser {
             auto start = ts[pos - 1];
             mark(start, SyntaxLayout::Prefix);
             auto space = identifier();
-            if (space.text != "target") {
+            // H5.3b: `@build::feature("x")` / `@build::profile("x")` are conditions; other
+            // `@build::` directives stay built-in annotations.
+            const bool build_condition =
+                space.text == "build" && at("::") && pos + 1 < ts.size() &&
+                (ts[pos + 1].text == "feature" || ts[pos + 1].text == "profile");
+            if (space.text != "target" && !build_condition) {
                 if (!annotations::reserved_namespace(space.text)) {
                     s.fail("E0901",
                            "user-defined annotations remain unsupported; no annotation is ignored",
@@ -1151,26 +1156,74 @@ class Parser {
                 continue;
             }
             need("::");
-            auto predicate = identifier();
-            if (predicate.text != "os" && predicate.text != "arch" && predicate.text != "family") {
-                s.fail("E0120", "unknown built-in target predicate '" + predicate.text + "'",
-                       predicate.span);
+            if (build_condition) {
+                auto name = take();
+                result.push_back(condition_leaf(start, "build::" + name.text));
+            } else {
+                result.push_back(condition_term(start));
             }
-            mark(need("("), SyntaxLayout::Tight);
-            if (peek().kind != Token::Text) {
-                s.fail("E0122", "target predicates require one compile-time string literal",
-                       peek().span);
-            }
-            auto argument = take();
-            auto value = decode_text(s, argument);
-            auto end = need(")");
-            if (!target_predicate_value(predicate.text, value)) {
-                s.fail("E0121", "invalid value '" + value + "' for @target::" + predicate.text,
-                       argument.span);
-            }
-            result.push_back({predicate.text, std::move(value), {start.span.start, end.span.end}});
         }
         return result;
+    }
+    // H5.1: one condition after `@target::` or inside a combinator: a leaf `os("linux")`,
+    // `build::feature("x")` (qualified inside combinators, D-H5.1), or `any` / `all` / `not`
+    // of nested conditions.
+    TargetPredicate condition_term(const Token& start) {
+        Guard guard(*this);
+        auto name = identifier();
+        std::string predicate = name.text;
+        if (predicate == "build" && at("::")) {
+            need("::");
+            predicate += "::" + identifier().text;
+        }
+        if (predicate != "any" && predicate != "all" && predicate != "not") {
+            return condition_leaf(start, predicate, name.span);
+        }
+        TargetPredicate node;
+        node.kind = predicate == "any"   ? TargetPredicate::Any
+                    : predicate == "all" ? TargetPredicate::All
+                                         : TargetPredicate::Not;
+        node.predicate = predicate;
+        mark(need("("), SyntaxLayout::Tight);
+        if (!at(")")) {
+            do {
+                node.children.push_back(condition_term(peek()));
+            } while (eat(","));
+        }
+        auto end = need(")");
+        node.span = {start.span.start, end.span.end};
+        if (node.children.empty() ||
+            (node.kind == TargetPredicate::Not && node.children.size() != 1)) {
+            s.fail("E0122",
+                   node.kind == TargetPredicate::Not
+                       ? "@target::not takes exactly one condition"
+                       : "@target::" + predicate + " takes at least one condition",
+                   node.span);
+        }
+        return node;
+    }
+    // `predicate("value")` after its name; `name_span` = the predicate name for E0120.
+    TargetPredicate condition_leaf(const Token& start, const std::string& predicate,
+                                   std::optional<Span> name_span = std::nullopt) {
+        if (!condition_predicate(predicate)) {
+            s.fail("E0120", "unknown built-in target predicate '" + predicate + "'",
+                   name_span.value_or(start.span));
+        }
+        mark(need("("), SyntaxLayout::Tight);
+        if (peek().kind != Token::Text) {
+            s.fail("E0122", "target predicates require one compile-time string literal",
+                   peek().span);
+        }
+        auto argument = take();
+        auto value = decode_text(s, argument);
+        auto end = need(")");
+        if (!target_predicate_value(predicate, value)) {
+            s.fail("E0121",
+                   "invalid value '" + value + "' for " +
+                       (predicate.starts_with("build::") ? "@" : "@target::") + predicate,
+                   argument.span);
+        }
+        return {predicate, std::move(value), {start.span.start, end.span.end}};
     }
     std::string path(size_t* qualifiers = nullptr) {
         auto name = identifier().text;

@@ -53,8 +53,7 @@ std::string signature(std::string_view text, size_t start, std::string_view stop
 std::string targets(const std::vector<TargetPredicate>& conditions) {
     std::string out = "[";
     for (size_t i = 0; i < conditions.size(); ++i) {
-        out += (i ? "," : "") +
-               json_string(conditions[i].predicate + "(\"" + conditions[i].value + "\")");
+        out += (i ? "," : "") + json_string(condition_text(conditions[i]));
     }
     return out + "]";
 }

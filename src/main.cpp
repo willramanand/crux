@@ -64,6 +64,8 @@ void help() {
                  "[--fuzz-target=FN]\n"
                  "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
                  "default on, off with --release)\n"
+                 "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
+                 "(@build::profile / @build::feature conditions)\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -447,6 +449,10 @@ static int run_compiler(int argc, char** argv) {
     std::vector<std::string> test_modules;
     // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
     std::optional<bool> unsafe_checks_flag;
+    // H5.3b: `--profile=NAME` (custom names inherit release with --release, else dev) and
+    // `--feature=NAME` (single-file builds: declares + enables, D-H5.12).
+    std::string profile;
+    std::vector<std::string> features;
     std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
@@ -526,6 +532,30 @@ static int run_compiler(int argc, char** argv) {
                 if (link_libraries.size() > max_link_libraries) {
                     source.fail("E0005",
                                 "at most " + std::to_string(max_link_libraries) + " --link-lib",
+                                {0, 0});
+                }
+            } else if (arg.starts_with("--profile=")) {
+                profile = arg.substr(10);
+                if (!valid_build_name(profile)) {
+                    source.fail("E0005",
+                                "--profile takes a name of 1 to 64 lowercase ASCII letters, "
+                                "digits, '_' or '-'",
+                                {0, 0});
+                }
+            } else if (arg.starts_with("--feature=")) {
+                auto feature = arg.substr(10);
+                if (!valid_build_name(feature)) {
+                    source.fail("E0005",
+                                "--feature takes a name of 1 to 64 lowercase ASCII letters, "
+                                "digits, '_' or '-'",
+                                {0, 0});
+                }
+                if (std::find(features.begin(), features.end(), feature) == features.end()) {
+                    features.push_back(std::move(feature));
+                }
+                if (features.size() > max_build_features) {
+                    source.fail("E0005",
+                                "at most " + std::to_string(max_build_features) + " --feature",
                                 {0, 0});
                 }
             } else if (arg.starts_with("--unsafe-checks=")) {
@@ -670,6 +700,15 @@ static int run_compiler(int argc, char** argv) {
         if (!selected) {
             source.fail("E0901", "unknown target profile '" + target + "'", {0, 0});
         }
+        if (profile == "release") {
+            release = true;
+        }
+        const BuildConfig build = build_config(*selected, profile, release, features);
+        if (!features.empty() && !source_plan_path.empty()) {
+            source.fail("E0005",
+                        "--feature is for single-file builds; a source plan carries the features",
+                        {0, 0});
+        }
         if (command != "check" && !native_target_available(*selected)) {
             source.fail("E0901",
                         "native build backend for target '" + target +
@@ -735,6 +774,12 @@ static int run_compiler(int argc, char** argv) {
         // R6a.8 (D988): the libraries shape the link; keyed like the driver (project_main)
         // keys them for its in-process no-op check. None -> keys unchanged.
         if (const auto key = link_libraries_key(link_libraries); !key.empty()) {
+            sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
+        }
+        // H5.3b: a profile or feature set other than the optimization level's default changes
+        // what selection keeps, so it is keyed (CGU keys + no-op manifest); the default keeps
+        // the keys it always had.
+        if (const auto key = build_conditions_key(build); !key.empty()) {
             sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
         }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
@@ -908,7 +953,7 @@ static int run_compiler(int argc, char** argv) {
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
-                                source_plan ? &*source_plan : nullptr, *selected);
+                                source_plan ? &*source_plan : nullptr, build);
         });
         checks[active] = syntax_failed ? "failed" : "passed";
         const auto& entry_module = program.units[0]->module;

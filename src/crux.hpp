@@ -294,9 +294,16 @@ struct RawHoleMark {
 };
 std::string decode_raw_masked(Source& source, const Token& token,
                               const std::vector<RawHoleMark>& marks);
+// One build condition (spec 16 "Build conditions"). A leaf tests `predicate("value")`: a target
+// predicate (`os`, `arch`, `family`, `abi`, `env`, `endian`, `pointer_width`) or a build one
+// (`build::profile`, `build::feature`). H5.1: `any` / `all` / `not` nodes hold their operands in
+// `children`. A declaration's list of conditions = its stacked annotations, ANDed.
 struct TargetPredicate {
+    enum Kind : uint8_t { Leaf, Any, All, Not };
     std::string predicate, value;
     Span span;
+    std::vector<TargetPredicate> children = {};
+    Kind kind = Leaf;
 };
 // H3.1a: one non-target built-in directive (`@layout::align(16)`), checked against the
 // src/annotations.hpp registry at parse; number / text = its literal argument, if any.
@@ -1755,6 +1762,8 @@ struct ResolutionIndex;
 // NOLINTNEXTLINE(bugprone-exception-escape): std::set / std::map move allocates on MSVC
 struct Program {
     const TargetDescription* target = &host_target();
+    // H5.1: what conditions selected against (`build.target` == `target` after a load).
+    BuildConfig build = {};
     std::vector<std::unique_ptr<Unit>> units;
     std::vector<size_t> order;
     std::unique_ptr<std::map<std::string, Structure*>> structures;
@@ -1927,6 +1936,12 @@ bool valid_identifier(std::string_view word);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan = nullptr,
                      const TargetDescription& target = host_target());
+// H5.1: as above, conditions evaluated against `build` (profile chain, features) too.
+Program load_program(Source& entry, Module module, const std::filesystem::path& root,
+                     const SourcePlan* source_plan, const BuildConfig& build);
+void select_target(Source& source, Module& module, const BuildConfig& build,
+                   std::vector<Span>& inactive_spans);
+// The default configuration of `target`: profile `dev`, no features, names unchecked.
 void select_target(Source& source, Module& module, const TargetDescription& target,
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
