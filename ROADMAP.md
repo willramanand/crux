@@ -1226,7 +1226,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         blocks. Map every documentable item kind. Check: RED test fails on old code; 0 W0701 over stdlib/std;
         LSP hover + doc gen show interface + requirement docs. Lane D after R6a.9f.
   - [ ] R6a.9g byte literals (user 2026-11-23: tools/fmt-cx/lex.cx compares `c == 0x5F`; `'a'` is `char` (u32) so
-        `u8` compares need `as u8`). Defaults (D-C270, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
+        `u8` compares need `as u8`). Defaults (D-C274, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
         \xNN` only, non-ASCII = compile error; `b"..."` -> static `Slice<u8>` (any `\xNN`). C++ lexer + fmt-cx
         lexer + C++ fmt + LSP tokens + Zed grammar. Check: literal value tests, reject table, corpus diff 0, fuzz
         seeds, manual 03-types. Lane D after R6a.9f, before 9e; S1.9b then uses it.
