@@ -68,7 +68,7 @@ static const char* panic_text(const std::string& category) {
 }
 std::pair<size_t, size_t> Backend::locate_at(size_t at) {
     const auto saved = debug_position;
-    if (debug()) {
+    if (debug() && inlining == 0) {
         locate(source->position(at));
     }
     return saved;

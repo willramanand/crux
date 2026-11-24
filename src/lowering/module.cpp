@@ -404,6 +404,8 @@ void Backend::run() {
         }
         if (index != lowered_unit) {
             lowered_unit = index;
+            current_unit = index;
+            projections.clear();
             const auto& unit = *program.units[index];
             source = unit.source;
             const auto path = remap_path(

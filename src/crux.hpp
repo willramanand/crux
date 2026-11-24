@@ -2105,8 +2105,14 @@ std::string ir_error_excerpt(const std::string& diagnostics, const std::string& 
 std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
+// D787: the body expression lowering may inline at a call of `f` (a projection: one `return E;`
+// whose E only reads parameters, fields, view lengths / data pointers and pointer casts; no
+// call, check, cleanup or generics), else nullptr. Valid after check(). interface_text prints
+// a public one (projection_text), so a body edit rekeys importers.
+const Expr* inline_projection(const Function& f);
+std::string projection_text(const Function& f, const Expr& body);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-10\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-11\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).

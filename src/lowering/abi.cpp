@@ -271,7 +271,86 @@ std::vector<Arg> Backend::operands(const Expr& call) {
     }
     return out;
 }
+const Function* Backend::projection_callee(const std::string& link_name) {
+    if (current_unit >= program.units.size()) {
+        return nullptr;
+    }
+    if (const auto known = projections.find(link_name); known != projections.end()) {
+        return known->second;
+    }
+    const Function* found = nullptr;
+    if (const auto callee = partition.functions.find(link_name);
+        callee != partition.functions.end() && inline_projection(*callee->second)) {
+        // The callee's unit by address: the caller's own or a direct import (their interface,
+        // projection bodies included, is in the caller's CGU key).
+        const auto* target = callee->second;
+        const auto within = [&](size_t unit) {
+            const auto& fns = program.units[unit]->module.functions;
+            return !fns.empty() && target >= fns.data() && target < fns.data() + fns.size();
+        };
+        if (within(current_unit) ||
+            std::ranges::any_of(deep_import_order(program, current_unit), within)) {
+            found = target;
+        }
+    }
+    projections.emplace(link_name, found);
+    return found;
+}
+std::optional<Value> Backend::inline_call(const Expr& call) {
+    if (call.dyn_slot != -1 || call.link_name.empty() || call.operands_first || memory(call.type)) {
+        return std::nullopt;
+    }
+    const auto* f = projection_callee(call.link_name);
+    if (!f || f->parameters.size() != call.args.size()) {
+        return std::nullopt;
+    }
+    // Each argument once, in order, into a slot the body's parameter names read: a lone memory
+    // argument in place (the body only reads), else a copy taken at the argument's position
+    // (a later argument may write the place). A body name may share a symbol number with a
+    // caller local: the caller's entry is restored after.
+    std::vector<std::pair<int, std::optional<Local>>> saved;
+    saved.reserve(call.args.size());
+    std::vector<Addr> slots;
+    slots.reserve(call.args.size());
+    for (const auto& arg : call.args) {
+        if (memory(arg->type) && call.args.size() == 1) {
+            slots.push_back(view(*arg));
+        } else if (memory(arg->type)) {
+            auto slot = scratch(arg->type);
+            into(*arg, slot);
+            slots.push_back(slot);
+        } else {
+            auto slot = scratch(arg->type);
+            fn.store(expression(*arg), slot);
+            slots.push_back(slot);
+        }
+    }
+    for (const auto& arg : call.args) {
+        consume(*arg);
+    }
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const int symbol = f->parameters[i].symbol;
+        const auto old = locals.find(symbol);
+        saved.emplace_back(symbol,
+                           old == locals.end() ? std::nullopt : std::optional<Local>(old->second));
+        locals[symbol] = Local{slots[i], {}};
+    }
+    ++inlining;
+    auto value = expression(*inline_projection(*f));
+    --inlining;
+    for (auto& [symbol, old] : saved) {
+        if (old) {
+            locals[symbol] = *old;
+        } else {
+            locals.erase(symbol);
+        }
+    }
+    return value;
+}
 Value Backend::call_value(const Expr& call, const Addr& dest) {
+    if (auto inlined = inline_call(call)) {
+        return *inlined;
+    }
     auto args = operands(call);
     auto value = invoke(call, args, dest);
     if (const auto* c = c_callee(call)) {

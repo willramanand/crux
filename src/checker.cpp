@@ -18507,9 +18507,93 @@ std::string interface_text(const Module& module) {
                 out << replaces;
             }
             out << '\n';
+            // D787 (crux-deep-11): an importer's lowering inlines a projection body, so the
+            // body is interface: editing it rekeys every importer.
+            if (const auto* body = inline_projection(f)) {
+                out << "inline " << f.link_name << ' ' << projection_text(f, *body) << '\n';
+            }
         }
     }
     return out.str();
+}
+namespace {
+// D787: the whitelist of inline_projection: reads of parameters, fields, view lengths / data
+// pointers, pointer casts and StringView bytes. None calls, allocates, checks or panics, so the
+// value is the same wherever it is computed and lowering needs no source position for it.
+bool projection_expr(const Function& f, const Expr& e) {
+    if (e.constant || e.floating_constant) {
+        return false;
+    }
+    const auto operand = [&](size_t count) {
+        return e.args.size() == count && e.args[0] && projection_expr(f, *e.args[0]);
+    };
+    switch (e.kind) {
+    case Expr::Name:
+        return e.link_name.empty() && e.dyn_slot == -1 && e.args.empty() &&
+               std::ranges::any_of(f.parameters,
+                                   [&](const Parameter& p) { return p.symbol == e.symbol; });
+    case Expr::Member:
+        return !e.field_indices.empty() && operand(1);
+    case Expr::Dereference:
+        return e.args.size() == 1 && e.args[0] && !e.args[0]->type.pointer() && operand(1);
+    case Expr::Length:
+        return operand(1);
+    case Expr::PointerMethod:
+        return (e.text == "as_ptr" || e.text == "cast" || e.text == "cast_const") && operand(1);
+    case Expr::Cast:
+        return e.args.size() == 1 && e.args[0] && e.args[0]->type.string_view() && operand(1);
+    default:
+        return false;
+    }
+}
+void projection_spell(const Function& f, const Expr& e, std::string& out) {
+    out += std::to_string(static_cast<int>(e.kind));
+    out += ':';
+    out += e.text;
+    out += ':';
+    out += e.type.name.str();
+    for (const size_t index : e.field_indices) {
+        out += '.';
+        out += std::to_string(index);
+    }
+    if (e.kind == Expr::Name) {
+        for (size_t i = 0; i < f.parameters.size(); ++i) {
+            if (f.parameters[i].symbol == e.symbol) {
+                out += "#" + std::to_string(i);
+            }
+        }
+    }
+    out += '(';
+    for (const auto& arg : e.args) {
+        projection_spell(f, *arg, out);
+        out += ',';
+    }
+    out += ')';
+}
+} // namespace
+const Expr* inline_projection(const Function& f) {
+    if (f.test || f.builtin || f.placeholder || f.poisoned || f.partial_body || f.closure ||
+        f.instance || f.never_result || f.unsafe_function || f.c_abi != Function::CAbi::None ||
+        !f.generics.empty() || f.owner_generics != 0 || f.inline_hint == "noinline" || !f.body ||
+        f.body->kind != Stmt::Block || f.body->statements.size() != 1 || f.result.needs_cleanup() ||
+        f.result.name == "void") {
+        return nullptr;
+    }
+    const auto& only = *f.body->statements[0];
+    if (only.kind != Stmt::Return || !only.expr) {
+        return nullptr;
+    }
+    for (const auto& p : f.parameters) {
+        if (p.symbol < 0 || p.raw_address || p.params || p.type.needs_cleanup()) {
+            return nullptr;
+        }
+    }
+    return projection_expr(f, *only.expr) ? only.expr.get() : nullptr;
+}
+std::string projection_text(const Function& f, const Expr& body) {
+    std::string text;
+    projection_spell(f, body, text);
+    return text;
 }
 std::string imported_symbol_identities(const Program& program, size_t unit, bool reexported_only) {
     if (unit >= program.units.size()) {
@@ -18572,7 +18656,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-10\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-11\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

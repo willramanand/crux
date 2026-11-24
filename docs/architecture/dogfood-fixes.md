@@ -398,6 +398,14 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   model R6a.9f slice 3 `CString.as_cstr()` needs anyway (debt: D-C271 revisit). User-visible change:
   the R6a.9f test's `id<T>(c"xyz")` is now `id<ref T>`, as for StringView. Why not one leaf per type:
   two tiny types, one C-boundary topic, one auto-load.
+- D787 (s1-9b4, builder default): lowering inlines a call of a *projection* (`inline_projection`,
+  src/checker.cpp: non-generic, one `return E;`, E reads only parameters, fields, view lengths /
+  data pointers, pointer casts, StringView bytes; no call, check, cleanup) when the callee's unit
+  is the caller's or a direct import. The body is then interface: `interface_text` prints
+  `inline <link> <shape>` for a public projection (deep tag `crux-deep-11`), so a body edit
+  rekeys importers. Why not `alwaysinline` / leave it to LLVM: O2 spent the time in IPSCCP over
+  thousands of call sites, and O0 kept every call. Why not a lang-item fast path: the same rule
+  serves every user accessor (no name list in the compiler). `CStr.ptr` is one expression now.
 - D786 (s1-9b4, lead preference): a static of a ref struct type stays E0207, `static G: CStr = c"x";`
   included (since D785 it is no longer a plain value). Why not allow `'static` literal views: a
   static's type would then need a loan set the static check does not model (no `from static`
@@ -708,6 +716,19 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   hello and a `c"..."` hello `--release` 114688 B each (unchanged). Compile A/B (1500 fns with a
   `c"..."` + `w"..."` each, old = main build copy, paired, median of 7, fresh cache): O0 4.225 -> 4.228 s,
   O2 1.993 -> 3.273 s on a busy shared host (noise-prone); deterministic counters: IR instructions 69286 -> 97845 (+41%), borrow_work 285793 -> 364255 (+27%): each accessor is now a real std call (O0 keeps it), the per-call cost StringView methods already pay (same-shape StringView program equal old / new). Not within noise for C-string-heavy code: user call D785 (debt row: inline lang item accessors at O0 or a lowering fast path in a perf step).
+- SA.5 perf follow-up (s1-9b4, D787): re-measured on Release builds (old = main~3 3e5cdeb8, new =
+  main b55d2504, fix = s1-9b4), paired interleaved, fresh cache per run, median wall / main-process
+  CPU. C-string stress (1500 fns: one `c"..."` + one `w"..."`, 6 accessor calls each), 7 runs:
+  old O0 0.271 s / O2 0.355 s; new O0 0.311 s / O2 0.883 s (O2 CPU 0.281 -> 0.750 s): real. Cause
+  (clang `-ftime-report` on the slot IR): IPSCCP 0.28 s over 9000 call sites of six tiny internal
+  accessors. Fix D787 (projection inlining at lowering), 5 runs vs new: O0 0.276 -> 0.270 s, O2
+  0.833 -> 0.345 s (CPU 0.766 -> 0.281 s); vs old (7 runs) O2 0.326 -> 0.352 s. Counters: IR
+  instructions old 94521 / new 127580 / fix 112577 (a field read = GEP + whole-slice load +
+  extract); borrow_work 400639 / 485101 / 485085 (reference_loans ~24 -> ~42 ms: call checking,
+  debt row). StringView stress (1500 fns, 6 `byte_len` / `bytes` calls) gains too: O2 0.483 ->
+  0.332 s, O0 equal. Tests: test_projection_inline (no accessor call in `main`, exit value),
+  test_projection_inline_rekeys_importer (an edited body rebuilds the importer: fails without the
+  interface line).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values

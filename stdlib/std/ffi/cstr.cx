@@ -17,8 +17,7 @@ pub ref struct CStr {
 
 /// The NUL-terminated bytes for a C `const char*` parameter; valid while the bytes live.
 pub fn CStr.ptr(self: Self): const c_char* {
-    let bytes = self.data.as_ptr();
-    return bytes.cast<c_char>();
+    return self.data.as_ptr().cast<c_char>();
 }
 
 /// Length in bytes without the NUL.

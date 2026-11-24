@@ -9808,6 +9808,43 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertNotEqual(fingerprint(), eq)
 
+    def test_projection_inline(self):
+        # D787: a call of a projection (one `return E;` reading fields / view lengths / data
+        # pointers) is lowered in place: no call of the CStr / WStr / StringView accessors.
+        source = WORK / "projection_ir.cx"
+        source.write_text('module main;\nimport std::string::StringView;\n'
+                          'fn main(): i32 {\n    let c = c"abcd";\n    let w = w"xy";\n'
+                          '    let s = "hello";\n    let p = c.ptr();\n    let q = w.ptr();\n'
+                          '    return (c.len() + w.len() + c.bytes().len() + w.units().len()'
+                          ' + s.byte_len() + s.bytes().len()) as i32;\n}\n')
+        executable = WORK / ("projection_ir" + (".exe" if os.name == "nt" else ""))
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        main = function_body("".join(slot_ir(path.parent) for path in records), "crux_fn_main$main")
+        self.assertIsNone(re.search(r"call [^\n]*@crux_fn_", main), main[:400])
+        run = subprocess.run([str(executable)], timeout=60 * CPU_FACTOR)
+        self.assertEqual(run.returncode, 4 + 2 + 4 + 2 + 5 + 5)
+
+    def test_projection_inline_rekeys_importer(self):
+        # D787: an inlined projection body is interface text, so editing it rebuilds the importer
+        # (a stale CGU would keep the old field read).
+        api = "module api;pub struct P{pub a:i32;pub b:i32;}pub fn P.get(self:Self):i32{return self.FIELD;}\n"
+        source = self.module_fixture({
+            "main.cx": "module main;import api;fn main():i32{let p=api::P{a:3,b:9};return p.get();}",
+            "api.cx": api.replace("FIELD", "a"),
+        })
+        output = source.parent / ("projection-hash.exe" if os.name == "nt" else "projection-hash")
+        codes = []
+        for field in ("a", "b"):
+            (source.parent / "api.cx").write_text(api.replace("FIELD", field))
+            result = self.invoke("build", source, "-o", output, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            codes.append(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode)
+        self.assertEqual(codes, [3, 9])
+
     def test_marker_interface_hash(self):
         # H4.1b (D856): Share / Transfer are a function of hashed inputs. A private field turning
         # into a Cell changes the api fingerprint and a rebuild of main then refuses the bound;

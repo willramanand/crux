@@ -6,8 +6,10 @@
 #include "lowering/ir.hpp"
 #include "lowering/sink.hpp"
 
+#include <optional>
 #include <set>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace crux::lowering {
@@ -299,6 +301,17 @@ class Backend {
     // operands() + invoke() for a call expression; the Indirect argument copies, owned by the
     // callee and dead once it returns, become spare scratch.
     Value call_value(const Expr& call, const Addr& dest);
+    // D787: a call of a projection (inline_projection) whose callee unit is the caller's or one
+    // it imports (so the CGU key covers the body): the arguments in order, then the body read
+    // from them in place, no call. nullopt = an ordinary call.
+    std::optional<Value> inline_call(const Expr& call);
+    const Function* projection_callee(const std::string& link_name);
+    // The unit whose function is being lowered, the projections reachable from it by link
+    // name (nullptr = none; reset per unit) and the inline nesting (no debug locations inside:
+    // the body's spans index another file).
+    size_t current_unit = SIZE_MAX;
+    std::unordered_map<std::string, const Function*> projections;
+    int inlining = 0;
     // Flushes temporaries, runs every cleanup, and returns the value built in `result_slot`.
     void finish_return();
     // The value finish_return() returns from `%retslot` (Direct results only).
