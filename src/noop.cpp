@@ -302,6 +302,7 @@ std::vector<std::string> buildable_sanitizers(const TargetDescription& target) {
     static const char* const address[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
     static const char* const fuzzer[] = {CRUX_LINK_FUZZER_ARGUMENTS nullptr};
     static const char* const both[] = {CRUX_LINK_ASAN_FUZZER_ARGUMENTS nullptr};
+    static const char* const thread[] = {CRUX_LINK_TSAN_ARGUMENTS nullptr};
     const std::string_view os = target.os;
     // The link lines are the host's: a target this host cannot build natively has none.
     // Windows ASan sets also need the runtime DLL (D510); Linux links static runtimes (D512).
@@ -318,6 +319,10 @@ std::vector<std::string> buildable_sanitizers(const TargetDescription& target) {
     }
     if (both[0] != nullptr && dll) {
         sets.emplace_back("address,fuzzer");
+    }
+    // R8.2 (D-R8.11): TSan only on Linux (static runtime archive, like ASan's D512).
+    if (thread[0] != nullptr && os == "linux") {
+        sets.emplace_back("thread");
     }
     return sets;
 }

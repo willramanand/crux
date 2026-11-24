@@ -116,9 +116,11 @@ std::vector<std::string> sanitizer_link_arguments(std::string_view set) {
     static const char* const address[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
     static const char* const fuzzer[] = {CRUX_LINK_FUZZER_ARGUMENTS nullptr};
     static const char* const both[] = {CRUX_LINK_ASAN_FUZZER_ARGUMENTS nullptr};
+    static const char* const thread[] = {CRUX_LINK_TSAN_ARGUMENTS nullptr};
     const char* const* captured = set == "address"          ? address
                                   : set == "fuzzer"         ? fuzzer
                                   : set == "address,fuzzer" ? both
+                                  : set == "thread"         ? thread
                                                             : nullptr;
     std::vector<std::string> arguments;
     for (const auto* const* at = captured; at && *at; ++at) {

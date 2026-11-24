@@ -1133,8 +1133,10 @@ class ProjectTests(unittest.TestCase):
         self.assertNotEqual(run.returncode,0,run.stdout)
         self.assertIn('alloc.cx:8',json.loads(run.stdout)['tests'][0]['stderr'])
         # Unbuilt sets reach cruxc (E0816); bad values stop in crux (PKG0001, value not echoed).
-        failed=build('--sanitize=thread',expected=1)
-        self.assertIn('E0816',failed['compiler_report_json'])
+        # (`thread` builds on Linux hosts with the TSan runtime, R8.2.)
+        if 'thread' not in os.environ.get('CRUX_TEST_SANITIZERS','').split():
+            failed=build('--sanitize=thread',expected=1)
+            self.assertIn('E0816',failed['compiler_report_json'])
         for flag in ('--sanitize=memory','--sanitize=','--sanitize=Address'):
             with self.subTest(flag=flag):
                 failed=build(flag,expected=1)

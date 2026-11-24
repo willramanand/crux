@@ -313,6 +313,10 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
         // H1.5 (D81): the `asan` pass instruments only functions with `sanitize_address`.
         module.every_function.kinds.push_back(Attribute::SanitizeAddress);
     }
+    if (options.thread_sanitizer) {
+        // R8.2: the `tsan` pass instruments only functions with `sanitize_thread`.
+        module.every_function.kinds.push_back(Attribute::SanitizeThread);
+    }
     // A CGU declares only the named types it touches, each on first use.
     types.on_named = [this](IrType named) { define_named(named); };
     // A call into another CGU declares the callee from its signature (fast-builds-p1c 12a).

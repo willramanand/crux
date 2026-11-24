@@ -29,6 +29,8 @@ const char* text(Attribute attribute) {
         return "noreturn";
     case Attribute::SanitizeAddress:
         return "sanitize_address";
+    case Attribute::SanitizeThread:
+        return "sanitize_thread";
     }
     return "";
 }

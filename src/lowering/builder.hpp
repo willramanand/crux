@@ -263,7 +263,8 @@ enum class Attribute {
     InlineHint,
     NoInline,
     NoReturn,
-    SanitizeAddress
+    SanitizeAddress,
+    SanitizeThread
 };
 const char* text(Attribute attribute);
 

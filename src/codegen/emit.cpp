@@ -246,6 +246,11 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     if (options.address_sanitizer) {
         pipeline += ",asan";
     }
+    if (options.thread_sanitizer) {
+        // R8.2: the module pass adds the `tsan.module_ctor`; the function pass instruments
+        // accesses + atomics of functions carrying `sanitize_thread`.
+        pipeline += ",tsan-module,function(tsan)";
+    }
     if (LLVMErrorRef error =
             api.LLVMRunPasses(module, pipeline.c_str(), machine.handle, pass_options.handle)) {
         char* text = api.LLVMGetErrorMessage(error);
@@ -255,7 +260,7 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         }
         return result;
     }
-    if ((options.fuzzer_coverage || options.address_sanitizer) &&
+    if ((options.fuzzer_coverage || options.address_sanitizer || options.thread_sanitizer) &&
         options.triple.find("linux") != std::string::npos) {
         ctors_to_init_array(api, module);
     }

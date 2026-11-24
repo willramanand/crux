@@ -586,6 +586,11 @@ if(BUILD_TESTING)
   add_test(NAME sanitize-address COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sanitizers.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-address" "${CRUX_BAKED_SYMBOLIZER}")
   set_tests_properties(sanitize-address PROPERTIES LABELS fast TIMEOUT 300)
+  # R8.2 (D-R8.11): --sanitize=thread on Linux (race reported, std thread + atomics clean, 10 s
+  # stress, WORK/STOP ends it early); E0816 where the host has no TSan runtime.
+  add_test(NAME sanitize-thread COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tsan.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-thread")
+  set_tests_properties(sanitize-thread PROPERTIES LABELS fast TIMEOUT 300)
   # H1.5 slice 5d: fuzzer sets (D81 sancov, D83 shim, D516 target key; libFuzzer runs N).
   add_test(NAME sanitize-fuzzer COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fuzzer.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-fuzzer")

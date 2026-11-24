@@ -1,0 +1,179 @@
+"""R8.2 `--sanitize=thread` checks (docs/architecture/concurrency.md section 8, Steps R8.2).
+
+  test_tsan.py CRUXC WORK
+
+Where `capabilities` lists `thread` (Linux hosts with the TSan runtime archive, D-R8.11):
+  - a deliberate data race (two threads write one local through raw pointers, no ordering) makes
+    the TSan runtime report `data race` naming the Crux closure, exit 66;
+  - std::thread start / join (the Packet's atomic refcount) and an `Atomic<i64>` counter bumped
+    by two threads run clean (exit 42, no report): futex / atomic edges need no annotation;
+  - `--emit-llvm` keeps IR whose Crux functions carry `sanitize_thread`;
+  - a time-limited stress loop (<= STRESS_SECONDS, stops early when WORK/STOP exists) reruns the
+    clean program; every run stays clean.
+Elsewhere (Windows, macOS, a host without the archive): `--sanitize=thread` is E0816.
+The programs run with TSAN_OPTIONS pinned, never the caller's (G10 sets its own for cruxc).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STRESS_SECONDS = 10.0
+
+RACE = """module demo::race;
+import std::thread;
+
+/// Test only: points at a local of `main`, which joins the thread before it returns.
+struct Racy impl unsafe Transfer { p: i64*; }
+
+fn main(): i32 {
+    var x: i64 = 0;
+    let mine = Racy { p: &raw mut x };
+    let theirs = Racy { p: &raw mut x };
+    let h = thread::start(fn [move theirs](): i64 {
+        unsafe {
+            *theirs.p = *theirs.p + 1;
+        }
+        return 0;
+    });
+    unsafe {
+        *mine.p = *mine.p + 1;
+    }
+    let ignored = (move h).join();
+    return 0;
+}
+"""
+
+CLEAN = """module demo::clean;
+import std::thread;
+import std::atomic::Atomic;
+
+/// Test only: points at an atomic local of `main`, which joins every thread before it returns.
+struct Counter impl unsafe Transfer { p: Atomic<i64>*; }
+
+fn bump(c: Counter): i64 {
+    var i: i64 = 0;
+    while (i < 1000) {
+        unsafe {
+            let ignored = (*c.p).fetch_add_wrapping(1);
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    var total = Atomic<i64>.new(0);
+    let a = Counter { p: &raw mut total };
+    let b = Counter { p: &raw mut total };
+    let ha = thread::start(fn [move a](): i64 { return bump(a); });
+    let hb = thread::start(fn [move b](): i64 { return bump(b); });
+    let ra = (move ha).join();
+    let rb = (move hb).join();
+    var k: u64 = 0;
+    var acc: u64 = 0;
+    while (k < 50) {
+        let v = k;
+        let h = thread::start(fn [move v](): u64 { return v * 2; });
+        acc = acc + (move h).join();
+        k = k + 1;
+    }
+    let detached = thread::start(fn (): u64 { return 1; });
+    if (total.load() != 2000 || acc != 2450 || ra + rb != 0) {
+        return 1;
+    }
+    return 42;
+}
+"""
+
+
+class Failures:
+    def __init__(self):
+        self.count = 0
+
+    def check(self, ok: bool, message: str) -> None:
+        if not ok:
+            self.count += 1
+            print(f"test_tsan: FAIL: {message}", file=sys.stderr)
+
+
+def cruxc_run(cruxc: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([cruxc, *args], capture_output=True, text=True, timeout=300)
+
+
+def codes(result: subprocess.CompletedProcess) -> list[str]:
+    try:
+        return [d["code"] for d in json.loads(result.stdout)["diagnostics"]]
+    except (ValueError, KeyError):
+        return []
+
+
+def tail(text: str) -> str:
+    # Never echo a TSan banner into the ctest log (G10 fails on any `WARNING: ThreadSanitizer`).
+    return text[-1500:].replace("WARNING: ThreadSanitizer", "W: TSan")
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cruxc, work = sys.argv[1], Path(sys.argv[2])
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    f = Failures()
+    race_source, clean_source, cache = work / "race.cx", work / "clean.cx", work / "cache"
+    race_source.write_text(RACE, encoding="utf-8")
+    clean_source.write_text(CLEAN, encoding="utf-8")
+    caps = json.loads(cruxc_run(cruxc, "capabilities").stdout)
+    if "thread" not in caps["sanitizers"]:
+        result = cruxc_run(cruxc, "build", str(race_source), "-o", str(work / "race"), "--cache-root",
+                           str(cache), "--format", "json", "--sanitize=thread")
+        f.check(result.returncode != 0 and codes(result) == ["E0816"],
+                f"--sanitize=thread without a TSan runtime: want E0816: {result.stdout}")
+        if f.count == 0:
+            print("sanitize-thread: not buildable here (E0816)")
+        return f.count
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TSAN_")}
+    env["TSAN_OPTIONS"] = "exitcode=66 halt_on_error=0"
+
+    def build(source: Path, name: str, *flags: str) -> Path:
+        program = work / name
+        result = cruxc_run(cruxc, "build", str(source), "-o", str(program), "--cache-root", str(cache),
+                           "--format", "json", "--sanitize=thread", *flags)
+        f.check(result.returncode == 0, f"build {name}: {result.stdout}{tail(result.stderr)}")
+        return program
+
+    def run(program: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([str(program)], capture_output=True, text=True, timeout=60, env=env)
+
+    race = run(build(race_source, "race"))
+    f.check(race.returncode == 66 and "ThreadSanitizer: data race" in race.stderr
+            and "race$$closure0" in race.stderr,
+            f"race: want a data race report naming the closure, exit 66: exit {race.returncode}: "
+            f"{tail(race.stderr)}")
+    clean_program = build(clean_source, "clean")
+    clean = run(clean_program)
+    f.check(clean.returncode == 42 and "ThreadSanitizer" not in clean.stderr,
+            f"clean: want exit 42, no report: exit {clean.returncode}: {tail(clean.stderr)}")
+    build(clean_source, "clean_ir", "--emit-llvm")
+    kept = list((cache / "cache").rglob("*.ll"))
+    f.check(any("sanitize_thread" in p.read_text(encoding="utf-8") for p in kept),
+            f"--emit-llvm IR has no sanitize_thread: {kept}")
+    # Time-limited stress: rerun the clean program until the budget ends or WORK/STOP appears.
+    stop, deadline, runs = work / "STOP", time.monotonic() + STRESS_SECONDS, 0
+    while time.monotonic() < deadline and not stop.exists() and f.count == 0:
+        again = run(clean_program)
+        runs += 1
+        f.check(again.returncode == 42 and "ThreadSanitizer" not in again.stderr,
+                f"stress run {runs}: exit {again.returncode}: {tail(again.stderr)}")
+    if f.count == 0:
+        print(f"sanitize-thread: race reported (66), std thread + atomics clean, IR attr, "
+              f"{runs} stress runs clean")
+    return f.count
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1972,6 +1972,9 @@ struct LoweringOptions {
     // H1.5 (D81): `--sanitize=address`: `sanitize_address` on every defined Crux function (the
     // emit pipeline adds the `asan` pass). Off = no call at all, IR byte-identical.
     bool address_sanitizer = false;
+    // R8.2 (D-R8.11): `--sanitize=thread`: `sanitize_thread` on every defined Crux function (the
+    // emit pipeline adds `tsan-module` + `tsan`). Off = no call at all, IR byte-identical.
+    bool thread_sanitizer = false;
     // H1.5 slice 5d (D83): link name of the `fn(data: Slice<u8>)` fuzz target; set, the entry CGU
     // defines `LLVMFuzzerTestOneInput` calling it instead of `main` (libFuzzer brings its own).
     std::string fuzz_target = {};

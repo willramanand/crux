@@ -18,6 +18,8 @@
 // H1.5 slice 5d (D82, D516): the -fsanitize=fuzzer / -fsanitize=address,fuzzer lines' additions.
 #define CRUX_LINK_FUZZER_ARGUMENTS @CRUX_LINK_FUZZER_ARGUMENTS_CXX@
 #define CRUX_LINK_ASAN_FUZZER_ARGUMENTS @CRUX_LINK_ASAN_FUZZER_ARGUMENTS_CXX@
+// R8.2 (D-R8.11): the -fsanitize=thread line's additions (Linux hosts only; empty elsewhere).
+#define CRUX_LINK_TSAN_ARGUMENTS @CRUX_LINK_TSAN_ARGUMENTS_CXX@
 // clang-format on
 // H1.5 (D510): absolute path of the ASan runtime DLL copied beside a sanitized exe; "" if none.
 #define CRUX_ASAN_DLL R"(@CRUX_ASAN_DLL@)"

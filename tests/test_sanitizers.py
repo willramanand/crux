@@ -14,7 +14,7 @@ Slices 5a (Windows) + 5b (Linux), `--sanitize=address`:
     runtime). A deleted copy makes the next build a miss that restores it. Linux links the static
     runtime (D512): no file beside the exe.
   - D509: the sanitized build has its own cache slot; rebuilding the same set is a hit.
-  - D508: thread is E0816, an unknown set E0005, `check --sanitize` E0005; fuzzer sets without
+  - D508: an unknown set E0005 (thread: tests/test_tsan.py), `check --sanitize` E0005; fuzzer sets without
     `--fuzz-target` E0005 (slice 5d).
 LLVM_SYMBOLIZER (optional, empty or `*-NOTFOUND` = none): the absolute llvm-symbolizer path the
 ASan runtime variants bake in (D514). The programs run WITHOUT ASAN_SYMBOLIZER_PATH, so off
@@ -519,7 +519,8 @@ def main() -> int:
     f.check(clean.returncode == 0, f"owned_array: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
-    for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),
+    # `thread` builds where capabilities lists it (R8.2); tests/test_tsan.py covers both sides.
+    for flag, code in (("--sanitize=fuzzer", "E0005"),
                        ("--sanitize=address,fuzzer", "E0005"), ("--sanitize=memory", "E0005"),
                        ("--sanitize=", "E0005")):
         result = cruxc_run(cruxc, "build", str(source), "-o", str(work / f"x{suffix}"), "--cache-root", str(cache),

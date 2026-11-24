@@ -676,10 +676,6 @@ static int run_compiler(int argc, char** argv) {
                             "' is unavailable; use check for cross-target analysis",
                         {0, 0});
         }
-        // H1.5 (D508): sets whose slice has not landed, and thread (no TSan for Crux programs).
-        if (sanitize == "thread") {
-            source.fail("E0816", "--sanitize=thread is not supported for Crux programs", {0, 0});
-        }
         // H1.5 slice 5d (D516): a fuzzer build needs its target; only a fuzzer build takes one.
         const bool fuzzer = sanitize.find("fuzzer") != std::string::npos;
         if (fuzzer != !fuzz_target.empty()) {
@@ -690,6 +686,8 @@ static int run_compiler(int argc, char** argv) {
                         {0, 0});
         }
         const bool address_sanitizer = sanitize.find("address") != std::string::npos;
+        // R8.2 (D-R8.11): `thread` builds only where buildable_sanitizers lists it (Linux).
+        const bool thread_sanitizer = sanitize == "thread";
         // Windows links the ASan DLL (D510); Linux links the static runtime (slice 5b, D512).
         if (!sanitize.empty()) {
             const auto buildable = buildable_sanitizers(*selected);
@@ -1237,6 +1235,7 @@ static int run_compiler(int argc, char** argv) {
                 debug_level,
                 remap,
                 address_sanitizer,
+                thread_sanitizer,
                 fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string(),
                 unsafe_checks,
                 test_build};
@@ -1380,7 +1379,7 @@ static int run_compiler(int argc, char** argv) {
                         }
                     }
                     if (emit_llvm && outcome.parse_error.empty() && outcome.verify_error.empty()) {
-                        if (address_sanitizer) {
+                        if (address_sanitizer || thread_sanitizer) {
                             // H1.5 (D513): the kept IR is the module the asan pass gets, with
                             // its `sanitize_address` attributes (the TextSink prints them
                             // too, D689); sanitize off keeps the TextSink text (G5 snapshots).
@@ -1429,7 +1428,7 @@ static int run_compiler(int argc, char** argv) {
                 }
                 const auto emitted =
                     emit_object(built->module, {triple, release, true, check_sinks_enabled,
-                                                address_sanitizer, fuzzer});
+                                                address_sanitizer, fuzzer, thread_sanitizer});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);

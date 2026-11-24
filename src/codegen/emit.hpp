@@ -21,6 +21,8 @@ struct EmitOptions {
     // H1.5 slice 5d (D81): append `sancov-module` (before `asan`, clang's order); its options
     // come from initialize_fuzzer_coverage().
     bool fuzzer_coverage = false;
+    // R8.2 (D-R8.11): append `tsan-module,function(tsan)` (clang's ThreadSanitizer passes).
+    bool thread_sanitizer = false;
 };
 // The object file format LLVM picks for a triple (llvm::Triple's default: apple / darwin / macos
 // / ios -> Mach-O, windows / win32 / cygwin -> COFF, everything else ELF). Selects the per-function
