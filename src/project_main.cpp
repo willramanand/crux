@@ -219,24 +219,6 @@ class InterruptGuard {
 #endif
     }
 };
-// CRUX_INTERNAL_MIGRATE_FAULT (src/project.hpp): only the exact value `restore` injects a fault.
-// Unlike the driver's environment_value (src/main.cpp), an unreadable environment is not an
-// error here: the hook is test-only, so failing to read it must leave migrate uninjected.
-cp::MigrateFault migrate_fault() {
-#ifdef _WIN32
-    char* value = nullptr;
-    size_t size = 0;
-    const auto status = _dupenv_s(&value, &size, "CRUX_INTERNAL_MIGRATE_FAULT");
-    std::unique_ptr<char, decltype(&std::free)> storage(value, &std::free);
-    if (status) {
-        return cp::MigrateFault::None;
-    }
-#else
-    const char* value = std::getenv("CRUX_INTERNAL_MIGRATE_FAULT");
-#endif
-    return value && std::string_view(value) == "restore" ? cp::MigrateFault::Restore
-                                                         : cp::MigrateFault::None;
-}
 // `crux doc --open`: hands `target` to the desktop opener and returns at once. The opener is
 // never waited on (xdg-open may block until the browser exits); POSIX double-forks so no zombie
 // is left, Windows spawns detached. False = Windows could not spawn it, or the POSIX fork failed;
@@ -639,7 +621,6 @@ void help() {
            "  crux symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
            "stdin)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
-           "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
            "  crux fmt --stdin --stdin-filepath PATH\n"
            "  crux lsp [--stdio]  (language server over stdio; analysis only)\n"
@@ -930,7 +911,7 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"migrate\",\"fmt\","
+                   "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"fmt\","
                    "\"lsp\",\"symbolize\",\"bind-c\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
@@ -1011,17 +992,6 @@ int run_project(int argc, char** argv) {
                 throw cp::Error("PKG0001", "new requires one destination and cannot use --locked");
             }
             cp::create(fs::absolute(positional[0]).lexically_normal(), library);
-            report.emit(0);
-            return 0;
-        }
-        if (report.command == "migrate") {
-            if (positional.size() > 1 || report.locked) {
-                throw cp::Error("PKG0007", "migrate takes at most one root and explicitly writes "
-                                           "formats; --locked is not applicable");
-            }
-            const auto root =
-                positional.empty() ? fs::current_path() : fs::absolute(positional.at(0));
-            cp::migrate(root, migrate_fault());
             report.emit(0);
             return 0;
         }
@@ -1128,14 +1098,8 @@ int run_project(int argc, char** argv) {
             auto guard_metadata = [&](const fs::path& written, const char* what) {
                 for (const auto& [id, package] : graph.packages) {
                     (void)id;
-                    bool metadata = crux::same_path(written, package.root / "crux.toml") ||
-                                    crux::same_path(written, package.root / "crux.lock");
-                    for (const auto& format : cp::legacy_formats) {
-                        metadata = metadata ||
-                                   crux::same_path(written, package.root / format.manifest) ||
-                                   crux::same_path(written, package.root / format.lock);
-                    }
-                    if (metadata) {
+                    if (crux::same_path(written, package.root / "crux.toml") ||
+                        crux::same_path(written, package.root / "crux.lock")) {
                         throw cp::Error("PKG0003",
                                         std::string(what) +
                                             " must not overwrite package metadata or a linked "
@@ -1443,9 +1407,6 @@ int run_project(int argc, char** argv) {
             std::vector<fs::path> files;
             if (fs::is_directory(root / "tests")) {
                 for (const auto& file : fs::directory_iterator(root / "tests")) {
-                    if (file.is_regular_file() && cp::legacy_source(file.path())) {
-                        throw cp::Error("PKG0003", "legacy test sources require crux migrate");
-                    }
                     if (file.is_regular_file() && file.path().extension() == ".cx") {
                         files.push_back(file.path());
                     }

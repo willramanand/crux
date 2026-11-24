@@ -1764,7 +1764,6 @@ crux symbols --format json
 crux api --format json
 crux abi --format json
 crux bind-c
-crux migrate
 ```
 
 The project tool may dispatch checking, semantic queries, binding generation and formatting to their owning component. Reserved commands/routes are reported unsupported, not implemented by placeholder success. Direct compiler commands are documented separately, for example `cruxc check src/main.cx` and `cruxc build src/main.cx -o app`. Arguments/response files are structured; paths are not assembled into shell command strings, and human diagnostic prose is not an internal protocol. Machine interfaces are versioned independently from the language. A branding change preserves stable diagnostic codes and protocol meaning.
@@ -1856,7 +1855,7 @@ Mapping (roadmap phase -> spec rules):
 
 Keep checkout paths and working remotes intact unless separately changed. Update owned current targets/docs/scripts/templates/examples/namespaces without rewriting third-party sources, external identities, supplied original design artifacts or historical measurements. Original language/syntax/ownership/C/performance requirements remain in force.
 
-`crux migrate` explicitly migrates existing `cairn.toml`, `cairn.lock` and `.crn` sources where present. Preserve manifest settings and locked identities; a file rename must not silently re-resolve dependencies. Conflicting old/new manifests/locks or duplicate migrated source paths are errors before mutation. Unsupported legacy lock formats require an explicit remedy, not guessed conversion. Temporary legacy support is documented and distinguishes compiler/project-tool roles. Incompatible cache formats use versioned identities; unrelated caches are not deleted.
+Pre-rename project formats (`cairn.toml`, `cairn.lock`, `.crn` sources) are not read and there is no migration command (SA.11, D-C305: the project is pre-release, no compatibility path). The project tool reads only `crux.toml` / `crux.lock`; the compiler loads only `.cx` modules.
 
 After securing the current compiler milestone, verify manifest/local graph parsing, portable package identities, cycles/aliases, versioned locking/offline policy and two local Crux packages through the normal CLI. Then compile one declared C-source library with bindings and link a real Crux-to-C call when the C ABI permits it. Exercise unchanged builds, Crux edits, C/header edits, target/definition changes, native conflicts, missing tools, host/target separation and path spaces. If C ABI execution is unavailable, complete independent graph/cache work and mark that integration unsupported. Pinned Git, larger workspaces, adapters, prebuilt distribution, registry hosting and publishing can follow; unsupported routes remain visible through capabilities. No placeholder package or weakened safety substitutes for an executed integration test.
 

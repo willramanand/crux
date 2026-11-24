@@ -12,8 +12,8 @@ namespace {
 }
 // Whether any entry occupies `path`. Unlike fs::exists this does not follow symlinks, so a
 // dangling one counts. A status that cannot be read (say, a directory without search
-// permission) is an error, never an answer: either answer would let migration skip sources or
-// misreport a conflict.
+// permission) is an error, never an answer: either answer would let a source walk skip a
+// package boundary.
 bool occupied(const fs::path& path) {
     std::error_code error;
     const auto status = fs::symlink_status(path, error);
@@ -25,58 +25,26 @@ bool occupied(const fs::path& path) {
     }
     return true;
 }
-// The pre-rename manifest (or lock) in a directory; two legacy generations at once conflict.
-// Any entry counts, a dangling symlink included: it is a conflict to resolve, not an absence.
-std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
-    std::optional<fs::path> found;
-    for (const auto& format : legacy_formats) {
-        auto path = directory / (lock ? format.lock : format.manifest);
-        if (occupied(path)) {
-            if (found) {
-                fail("PKG0003", "multiple legacy " + std::string(lock ? "lockfiles" : "manifests") +
-                                    " at " + directory.string() + "; keep one and migrate it");
-            }
-            found = std::move(path);
-        }
-    }
-    return found;
-}
-// Migration's project boundary: a directory holding any manifest entry, a dangling symlink
-// included, is its own project, so its sources are never migrated as the parent's.
+// A directory holding a manifest entry, a dangling symlink included, is its own package.
 bool has_manifest(const fs::path& directory) {
-    return occupied(directory / "crux.toml") ||
-           std::any_of(legacy_formats.begin(), legacy_formats.end(),
-                       [&](const auto& format) { return occupied(directory / format.manifest); });
+    return occupied(directory / "crux.toml");
 }
 std::string text(const toml::table& table) {
     std::ostringstream out;
     out << table;
     return out.str() + '\n';
 }
-// Legacy manifest and lock inputs of a migration (prototype bound, unchanged; current metadata
-// uses metadata_size_limit()).
-constexpr size_t migrate_metadata_limit = size_t{1024} * 1024;
-// Per-file bound of a migration read (kept from the prototype: migration rewrites legacy trees
-// in place, so its bounds stay fixed independent of the compiler's source_size_limit()).
-constexpr size_t migrate_file_limit = size_t{4} * 1024 * 1024;
-// Sources one migration reads and holds (each at most migrate_file_limit) before writing any.
-constexpr size_t migrate_source_limit = 10000;
-// Total source bytes one migration holds in memory (twice, for edited sources) before writing.
-constexpr size_t migrate_bytes_limit = size_t{256} * 1024 * 1024;
-// `legacy`: a migration input, held to the unchanged prototype bound.
-toml::table document(const fs::path& path, bool legacy = false) {
+toml::table document(const fs::path& path) {
     if (!fs::is_regular_file(path)) {
         fail("PKG0002",
              "missing input: " + path.string() + "; prepare declared dependencies with crux fetch");
     }
     // The limit is enforced on the bytes read, not the stat size, which can understate a
     // growing file or a /proc-style file that reports 0.
-    auto input = read_bounded(path, legacy ? migrate_metadata_limit : metadata_size_limit());
+    auto input = read_bounded(path, metadata_size_limit());
     if (input.status == BoundedRead::TooLarge) {
-        fail("PKG0001", "manifest/lock input exceeds " +
-                            (legacy ? std::string("the 1 MiB legacy migration limit")
-                                    : metadata_size_limit_text()) +
-                            ": " + path.string());
+        fail("PKG0001",
+             "manifest/lock input exceeds " + metadata_size_limit_text() + ": " + path.string());
     }
     if (input.status != BoundedRead::Ok) {
         fail("PKG0002", "cannot read input: " + path.string());
@@ -348,18 +316,8 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
     return result;
 }
 Package package_at(const fs::path& root, const fs::path& workspace,
-                   const toml::table* replacement = nullptr, bool migration = false,
-                   const std::string& migrated_extension = {}) {
-    const auto legacy = legacy_file(root, false);
-    if (!migration && legacy) {
-        fail("PKG0003", "legacy or conflicting manifest at " + root.string() +
-                            "; run crux migrate explicitly");
-    }
-    if (migration && legacy && occupied(root / "crux.toml")) {
-        fail("PKG0003", "both old and new manifests exist: " + root.string());
-    }
-    auto data =
-        replacement ? *replacement : document(migration && legacy ? *legacy : root / "crux.toml");
+                   const toml::table* replacement = nullptr) {
+    auto data = replacement ? *replacement : document(root / "crux.toml");
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
@@ -564,46 +522,18 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     if (entry.empty()) {
         entry = "src/lib.cx";
         for (const std::string stem : {"src/main", "src/lib"}) {
-            std::vector<std::string> candidates{stem + ".cx"};
-            for (const auto& format : legacy_formats) {
-                if (migration) {
-                    candidates.push_back(stem + std::string(format.extension));
-                }
-            }
-            const auto found =
-                std::find_if(candidates.begin(), candidates.end(),
-                             [&](const auto& c) { return fs::is_regular_file(root / c); });
-            if (found != candidates.end()) {
-                entry = *found;
+            if (fs::is_regular_file(root / (stem + ".cx"))) {
+                entry = stem + ".cx";
                 break;
             }
         }
     }
-    if (!migrated_extension.empty()) {
-        auto selected = fs::path(entry);
-        selected.replace_extension(migrated_extension);
-        entry = selected.generic_string();
-    }
     package.entry = contained(root, entry);
-    // The same entry under the current or another legacy extension.
-    bool counterpart = false;
-    std::vector<std::string_view> extensions{".cx"};
-    for (const auto& format : legacy_formats) {
-        extensions.push_back(format.extension);
-    }
-    for (const auto extension : extensions) {
-        auto other = package.entry;
-        other.replace_extension(extension);
-        counterpart = counterpart || (other != package.entry && fs::is_regular_file(other));
-    }
-    if (migration && occupied(package.entry) && counterpart) {
-        fail("PKG0003", "duplicate old/new entry sources: " + package.entry.string());
-    }
-    if (!fs::is_regular_file(package.entry) && !(migration && counterpart)) {
+    if (!fs::is_regular_file(package.entry)) {
         fail("PKG0002", "missing package entry: " + package.entry.string());
     }
-    if (package.entry.extension() != ".cx" && !(migration && legacy_source(package.entry))) {
-        fail("PKG0003", "package entries require .cx sources; run crux migrate explicitly");
+    if (package.entry.extension() != ".cx") {
+        fail("PKG0003", "package entries require .cx sources");
     }
     if (data.contains("native")) {
         fail("PKG0901", "native recipes are being integrated; foreign-call/binding execution "
@@ -762,198 +692,6 @@ void write_metadata(const fs::path& path, const std::string& value) {
     check_metadata_size(path, value);
     write_changed(path, value);
 }
-std::string migrate_visibility(const std::string& input) {
-    std::string output;
-    auto word = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-               c == '_';
-    };
-    for (size_t i = 0; i < input.size();) {
-        const size_t start = i;
-        if (input.compare(i, 2, "//") == 0) {
-            const auto end = input.find('\n', i);
-            i = end == std::string::npos ? input.size() : end;
-        } else if (input.compare(i, 2, "/*") == 0) {
-            const auto end = input.find("*/", i + 2);
-            if (end == std::string::npos) {
-                fail("PKG0003", "unterminated source comment; fix it before migration");
-            }
-            i = end + 2;
-        } else if (input[i] == '"' || input[i] == '\'') {
-            const char quote = input[i++];
-            bool closed = false;
-            while (i < input.size()) {
-                if (input[i] == '\\') {
-                    i += std::min(size_t{2}, input.size() - i);
-                } else if (input[i++] == quote) {
-                    closed = true;
-                    break;
-                }
-            }
-            if (!closed) {
-                fail("PKG0003", "unterminated source literal; fix it before migration");
-            }
-        } else if (word(input[i])) {
-            while (i < input.size() && word(input[i])) {
-                ++i;
-            }
-            if (input.compare(start, i - start, "public") == 0) {
-                output += "pub";
-                continue;
-            }
-        } else {
-            ++i;
-        }
-        output.append(input, start, i - start);
-    }
-    return output;
-}
-std::string migrate_module_paths(const std::string& input, const fs::path& path) {
-    Source masked{path.string(), input, {}};
-    for (size_t i = 0; i < input.size();) {
-        if (input.compare(i, 2, "//") == 0) {
-            const auto end = input.find('\n', i);
-            i = end == std::string::npos ? input.size() : end;
-        } else if (input.compare(i, 2, "/*") == 0) {
-            const auto end = input.find("*/", i + 2);
-            if (end == std::string::npos) {
-                fail("PKG0003", "unterminated source comment before module migration");
-            }
-            i = end + 2;
-        } else if (input[i] == '"' || input[i] == '\'') {
-            const auto start = i;
-            const char quote = input[i++];
-            while (i < input.size()) {
-                if (input[i] == '\\') {
-                    i += std::min(size_t{2}, input.size() - i);
-                } else if (input[i++] == quote) {
-                    break;
-                }
-            }
-            std::fill(masked.text.begin() + static_cast<std::ptrdiff_t>(start),
-                      masked.text.begin() + static_cast<std::ptrdiff_t>(i), ' ');
-        } else {
-            ++i;
-        }
-    }
-    std::vector<Token> tokens;
-    try {
-        tokens = lex(masked);
-    } catch (const Stop&) {
-        fail("PKG0003", "cannot safely tokenize source for migration: " + path.string() +
-                            "; migrate unsupported syntax manually");
-    }
-    std::set<std::vector<std::string>> prefixes;
-    std::set<size_t> declarations;
-    std::map<size_t, size_t> replacements;
-    auto separator = [](const Token& token) { return token.text == "." || token.text == "::"; };
-    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
-        if (tokens[i].text != "module" && tokens[i].text != "import") {
-            continue;
-        }
-        const auto start = i;
-        const bool imported = tokens[i].text == "import";
-        size_t at = i + 1;
-        std::vector<std::string> parts;
-        if (tokens[at].kind != Token::Word) {
-            fail("PKG0003", "invalid module/import path before migration: " + path.string());
-        }
-        parts.push_back(tokens[at++].text);
-        while (at + 1 < tokens.size() && separator(tokens[at]) &&
-               tokens[at + 1].kind == Token::Word) {
-            if (tokens[at].text == ".") {
-                replacements[tokens[at].span.start] = tokens[at].span.end;
-            }
-            parts.push_back(tokens[at + 1].text);
-            at += 2;
-        }
-        auto alias = parts.back();
-        if (tokens[at].text == "as" && at + 2 < tokens.size() &&
-            tokens[at + 1].kind == Token::Word) {
-            alias = tokens[at + 1].text;
-            at += 2;
-        }
-        if (at >= tokens.size() || tokens[at].text != ";") {
-            fail("PKG0003", "invalid module/import declaration before migration: " + path.string());
-        }
-        prefixes.insert(parts);
-        if (imported) {
-            prefixes.insert({alias});
-        }
-        for (size_t index = start; index <= at; ++index) {
-            declarations.insert(index);
-        }
-        i = at;
-    }
-    std::set<std::string> shadowed;
-    std::set<std::string> local_types;
-    size_t parentheses = 0;
-    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
-        if (tokens[i].text == "(") {
-            ++parentheses;
-        } else if (tokens[i].text == ")" && parentheses) {
-            --parentheses;
-        }
-        if ((tokens[i].text == "let" || tokens[i].text == "var") &&
-            tokens[i + 1].kind == Token::Word) {
-            shadowed.insert(tokens[i + 1].text);
-        }
-        if ((tokens[i].text == "struct" || tokens[i].text == "enum") &&
-            tokens[i + 1].kind == Token::Word) {
-            local_types.insert(tokens[i + 1].text);
-        }
-        if (parentheses && tokens[i].kind == Token::Word && tokens[i + 1].text == ":" && i &&
-            (tokens[i - 1].text == "(" || tokens[i - 1].text == ",")) {
-            shadowed.insert(tokens[i].text);
-        }
-    }
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (declarations.contains(i) || tokens[i].kind != Token::Word ||
-            (i && (separator(tokens[i - 1]) || tokens[i - 1].text == "fn"))) {
-            continue;
-        }
-        for (const auto& prefix : prefixes) {
-            if (prefix.size() == 1 && local_types.contains(prefix.front())) {
-                continue;
-            }
-            size_t at = i;
-            std::vector<size_t> dots;
-            bool match = true;
-            for (size_t part = 0; part < prefix.size(); ++part) {
-                if (at >= tokens.size() || tokens[at].text != prefix[part]) {
-                    match = false;
-                    break;
-                }
-                ++at;
-                if (at + 1 >= tokens.size() || !separator(tokens[at]) ||
-                    tokens[at + 1].kind != Token::Word) {
-                    match = false;
-                    break;
-                }
-                if (tokens[at].text == ".") {
-                    dots.push_back(at);
-                }
-                ++at;
-            }
-            if (!match || dots.empty()) {
-                continue;
-            }
-            if (shadowed.contains(prefix.front())) {
-                fail("PKG0003", "ambiguous dotted qualification of shadowed name '" +
-                                    prefix.front() + "' in " + path.string() +
-                                    "; migrate that access explicitly before retrying");
-            }
-            for (auto dot : dots) {
-                replacements[tokens[dot].span.start] = tokens[dot].span.end;
-            }
-        }
-    }
-    auto result = input;
-    for (auto at = replacements.rbegin(); at != replacements.rend(); ++at) {
-        result.replace(at->first, at->second - at->first, "::");
-    }
-    return result;
-}
 // Depth-first with an explicit stack (no native recursion), so a dependency chain may be as long
 // as the graph.
 void validate_cycle(const Graph& graph) {
@@ -1066,15 +804,6 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
     validate_cycle(graph);
     return graph;
 }
-// A lock recorded before a rename fingerprints the entry under a legacy extension; a package
-// migrated since then still matches its recorded selection.
-bool legacy_declaration(const fs::path& root, const fs::path& workspace,
-                        const std::string& declaration) {
-    return std::any_of(legacy_formats.begin(), legacy_formats.end(), [&](const auto& format) {
-        return package_at(root, workspace, nullptr, true, std::string(format.extension))
-                   .declaration == declaration;
-    });
-}
 // One `[[packages]]` row of crux.lock, checked without touching the package it names.
 struct LockedEntry {
     std::string id, name, version, declaration, path;
@@ -1137,24 +866,18 @@ fs::path locked_path(const fs::path& root, const std::string& path) {
 // over the lock's own edges before any package is loaded. Loading then walks from the root and
 // opens a package only when a loaded manifest declares its path, so a lock can never make the
 // tool read a directory the manifests do not name; any mismatch is a stale lock.
-std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
-                                      bool migration = false) {
+std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data) {
     const auto* nodes = data["packages"].as_array();
     // No count cap for current locks: the lock is bounded by metadata_size_limit() bytes (on
-    // read and write), and the package graph it records has no size limit. Migration keeps its
-    // prototype bound: a legacy lock was written by a tool that refused more than 128 packages.
+    // read and write), and the package graph it records has no size limit.
     if (!nodes || nodes->empty()) {
         fail("PKG0007", "lock requires at least one package selection");
-    }
-    if (migration && nodes->size() > 128) {
-        fail("PKG0007", "legacy lock requires 1..128 package selections");
     }
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "format_version" && key.str() != "root" && key.str() != "packages" &&
-            (migration || key.str() != "c_import")) {
-            fail("PKG0007", "unsupported lock metadata must be migrated explicitly: " +
-                                std::string(key.str()));
+            key.str() != "c_import") {
+            fail("PKG0007", "unsupported lock metadata: " + std::string(key.str()));
         }
     }
     const auto entry = required(data, "root");
@@ -1170,8 +893,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         for (const auto& [key, unused] : *selection) {
             (void)unused;
             if (!fields.contains(key.str())) {
-                fail("PKG0007",
-                     "unsupported locked package metadata requires an explicit migration");
+                fail("PKG0007", "unsupported locked package metadata");
             }
         }
         // Filled in place: a moved LockedEntry would instantiate its implicit move constructor,
@@ -1243,11 +965,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         const auto id = work.back();
         work.pop_back();
         const auto& row = entries.at(id);
-        auto package = package_at(row.selected, root, nullptr, migration);
-        if (migration && (row.declaration == package.declaration ||
-                          legacy_declaration(row.selected, root, row.declaration))) {
-            package.declaration = row.declaration;
-        }
+        auto package = package_at(row.selected, root);
         if (package.id != id || package.name != row.name || package.version != row.version ||
             package.declaration != row.declaration ||
             package.requirements.size() != row.edges.size()) {
@@ -1306,18 +1024,12 @@ fs::path discover(const fs::path& start) {
     }
     if (fs::is_regular_file(root)) {
         const auto name = root.filename().string();
-        if (name != "crux.toml" &&
-            std::none_of(legacy_formats.begin(), legacy_formats.end(),
-                         [&](const auto& format) { return format.manifest == name; })) {
+        if (name != "crux.toml") {
             fail("PKG0001", "--manifest-path must name crux.toml or its containing directory");
         }
         root = root.parent_path();
     }
     for (;;) {
-        if (legacy_file(root, false)) {
-            fail("PKG0003", "legacy/conflicting project manifest at " + root.string() +
-                                "; run crux migrate explicitly");
-        }
         if (fs::is_regular_file(root / "crux.toml")) {
             return fs::canonical(root);
         }
@@ -1395,14 +1107,10 @@ std::vector<fs::path> directory_sources(const fs::path& directory) {
 }
 Graph resolve(const fs::path& root, bool locked, bool prepare) {
     const auto lock = root / "crux.lock";
-    if (legacy_file(root, true)) {
-        fail("PKG0003", "legacy/conflicting lockfile; run crux migrate explicitly");
-    }
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);
         if (data["format_version"].value_or(int64_t{0}) != 1) {
-            fail("PKG0007", "unsupported lock format; preserve the lock and use a compatible "
-                            "explicit migration");
+            fail("PKG0007", "unsupported lock format; preserve the lock");
         }
         if (auto graph = locked_selection(root, data)) {
             return *graph;
@@ -1656,13 +1364,9 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
         fail("PKG0007",
              "add would change dependency resolution under --locked; no files were modified");
     }
-    if (legacy_file(root, true)) {
-        fail("PKG0003",
-             "legacy/conflicting lockfile; migrate it explicitly before adding dependencies");
-    }
     if (fs::is_regular_file(root / "crux.lock") &&
         document(root / "crux.lock")["format_version"].value_or(int64_t{0}) != 1) {
-        fail("PKG0007", "unsupported lock format; a compatible explicit migration is required");
+        fail("PKG0007", "unsupported lock format");
     }
     dependencies->insert_or_assign(alias, toml::table{{"path", portable(selected, root)}});
     auto candidate = fresh_graph(root, &manifest);
@@ -1738,273 +1442,5 @@ void create(const fs::path& destination, bool library) {
                                             : "module main;\n\nfn main(): i32 { return 0; }\n");
     write_file(destination / ".gitignore", "/.crux/\n");
     resolve(fs::canonical(destination), false, true);
-}
-size_t migrate(const fs::path& root, MigrateFault fault) {
-    auto directory = fs::canonical(root);
-    for (auto parent = directory;; parent = parent.parent_path()) {
-        if (has_manifest(parent)) {
-            directory = parent;
-            break;
-        }
-        if (parent == parent.parent_path()) {
-            break;
-        }
-    }
-    const auto old_manifest = legacy_file(directory, false),
-               old_lock = legacy_file(directory, true);
-    const auto new_manifest = directory / "crux.toml", new_lock = directory / "crux.lock";
-    if ((old_manifest && occupied(new_manifest)) || (old_lock && occupied(new_lock))) {
-        fail("PKG0003",
-             "both legacy and Crux manifest/lock paths exist; resolve conflicts before migration");
-    }
-    const auto manifest_path = old_manifest.value_or(new_manifest);
-    const auto lock_path = old_lock.value_or(new_lock);
-    writable_metadata(manifest_path);
-    writable_metadata(lock_path);
-    std::optional<toml::table> manifest;
-    std::string manifest_before, manifest_after, lock_before, lock_after;
-    std::set<fs::path> sources;
-    std::vector<fs::path> roots;
-    if (fs::is_regular_file(manifest_path)) {
-        manifest = document(manifest_path, true);
-        manifest_before = read_file(manifest_path, migrate_metadata_limit);
-        auto package = package_at(directory, directory, &*manifest, true);
-        roots = {package.source_root, directory / "tests", directory / "examples"};
-        if (fs::is_regular_file(package.entry)) {
-            sources.insert(package.entry);
-        }
-        auto* declaration = (*manifest)["package"].as_table();
-        const auto entry = (*declaration)["entry"].value<std::string>();
-        if (entry && legacy_source(fs::path(*entry))) {
-            auto converted = fs::path(*entry);
-            converted.replace_extension(".cx");
-            declaration->insert_or_assign("entry", converted.generic_string());
-            manifest_after = text(*manifest);
-        } else {
-            manifest_after = manifest_before;
-        }
-    } else {
-        if (occupied(lock_path)) {
-            fail("PKG0007", "a lockfile without its manifest cannot be migrated safely");
-        }
-        roots = {directory};
-    }
-    std::set<std::string> ignored = {".git",          ".crux",       ".codex-attachments",
-                                     "third_party",   "vendor",      "build",
-                                     "build-release", "build-linux", "build-linux-release"};
-    for (const auto& format : legacy_formats) {
-        ignored.insert("." + fs::path(format.manifest).stem().string()); // legacy cache directory
-    }
-    for (const auto& source_root : roots) {
-        if (!fs::is_directory(source_root)) {
-            continue;
-        }
-        for (auto iterator = fs::recursive_directory_iterator(source_root);
-             iterator != fs::recursive_directory_iterator(); ++iterator) {
-            const auto& entry = *iterator;
-            if (entry.is_directory() &&
-                (entry.is_symlink() || ignored.contains(entry.path().filename().string()) ||
-                 (entry.path() != directory && has_manifest(entry.path())))) {
-                iterator.disable_recursion_pending();
-                continue;
-            }
-            if (legacy_source(entry.path()) || entry.path().extension() == ".cx") {
-                // Checked on the entry itself, before the followed file type: a dangling
-                // symlink, or a Windows junction (not a symlink to the standard library), must
-                // not be skipped as if absent. Only plain files and directories pass.
-                const auto own = entry.symlink_status().type();
-                if (entry.is_symlink()) {
-                    fail("PKG0003", "symlinked source requires explicit manual migration: " +
-                                        entry.path().string());
-                }
-                if (own != fs::file_type::regular && own != fs::file_type::directory) {
-                    fail("PKG0003", "linked or special source requires explicit manual "
-                                    "migration: " +
-                                        entry.path().string());
-                }
-                if (own != fs::file_type::regular) {
-                    continue;
-                }
-                sources.insert(entry.path());
-                if (sources.size() > migrate_source_limit) {
-                    fail("PKG0001", "migration found more than " +
-                                        std::to_string(migrate_source_limit) +
-                                        " source files (prototype limit); no files were changed");
-                }
-            }
-        }
-    }
-    std::vector<std::pair<fs::path, fs::path>> moves;
-    struct SourceEdit {
-        fs::path path;
-        std::string before, after;
-    };
-    std::vector<SourceEdit> edits;
-    // Destinations compare case-folded: on a case-insensitive filesystem `A.crn` and `a.cx` name
-    // one file, and a project must stay portable to such filesystems anyway.
-    std::set<std::string> destinations;
-    size_t total_bytes = 0;
-    for (const auto& source : sources) {
-        auto destination = source;
-        const bool rename = legacy_source(source);
-        if (rename) {
-            destination.replace_extension(".cx");
-        }
-        contained(directory, portable(source, directory));
-        contained(directory, portable(destination, directory));
-        writable_metadata(source);
-        auto folded = destination.generic_string();
-        std::transform(folded.begin(), folded.end(), folded.begin(), [](char c) {
-            return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-        });
-        if ((rename && occupied(destination)) || !destinations.insert(folded).second) {
-            fail("PKG0003", "duplicate migrated source: " + destination.string());
-        }
-        if (rename) {
-            moves.emplace_back(source, destination);
-        }
-        auto input = read_bounded(source, migrate_file_limit);
-        if (input.status == BoundedRead::TooLarge) {
-            fail("PKG0001", "source exceeds the 4 MiB source limit: " + source.string());
-        }
-        if (input.status != BoundedRead::Ok) {
-            fail("PKG0003", "cannot read source: " + source.string());
-        }
-        total_bytes += input.text.size();
-        if (total_bytes > migrate_bytes_limit) {
-            fail("PKG0001", "migration sources exceed the 256 MiB total limit (prototype limit); "
-                            "no files were changed");
-        }
-        const auto before = std::move(input.text);
-        const auto after = migrate_module_paths(migrate_visibility(before), source);
-        if (before != after) {
-            edits.push_back({destination, before, after});
-        }
-    }
-    if (fs::is_regular_file(lock_path)) {
-        auto data = document(lock_path, true);
-        lock_before = read_file(lock_path, migrate_metadata_limit);
-        if (data["format_version"].value_or(int64_t{0}) != 1 || !data["packages"].is_array()) {
-            fail("PKG0007", "unsupported legacy lock format; preserve it and use a compatible "
-                            "explicit migration");
-        }
-        // Validate every selection, edge and root before mutating any project file.
-        if (!locked_selection(directory, data, true)) {
-            fail("PKG0007", "legacy lock is stale; migration will not re-resolve selections");
-        }
-        auto* nodes = data["packages"].as_array();
-        for (auto& node : *nodes) {
-            auto* selected = node.as_table();
-            if (!selected || (*selected)["source"].value_or(std::string{}) != "path") {
-                fail("PKG0007", "migration supports only the declared local-path lock format 1");
-            }
-            const auto selected_root = fs::canonical(directory / required(*selected, "path"));
-            auto old_package = package_at(selected_root, directory, nullptr, true);
-            auto new_package = package_at(selected_root, directory, nullptr, true, ".cx");
-            if (required(*selected, "id") != old_package.id ||
-                required(*selected, "name") != old_package.name ||
-                required(*selected, "version") != old_package.version ||
-                (required(*selected, "declaration") != old_package.declaration &&
-                 !legacy_declaration(selected_root, directory,
-                                     required(*selected, "declaration")))) {
-                fail("PKG0007", "legacy lock selections do not match their declarations; migration "
-                                "will not re-resolve them");
-            }
-            // Record every selection as it reads once migrated: a dependency still in a legacy
-            // format is rejected (PKG0003) until its own `crux migrate`, after which it matches.
-            selected->insert_or_assign("declaration", new_package.declaration);
-        }
-        lock_after = text(data);
-    }
-    if (old_manifest && fs::is_regular_file(*old_manifest)) {
-        moves.emplace_back(*old_manifest, new_manifest);
-    }
-    if (old_lock && fs::is_regular_file(*old_lock)) {
-        moves.emplace_back(*old_lock, new_lock);
-    }
-    // Rollback undoes only what this run did: each rewrite is recorded before it starts (so a
-    // partial write is restored) and each rename once it completed. Paths are never chosen by
-    // what happens to exist afterwards.
-    size_t completed = 0;
-    std::vector<std::pair<fs::path, const std::string*>> written;
-    auto rewrite = [&](const fs::path& path, const std::string& before, const std::string& after) {
-        written.emplace_back(path, &before);
-        write_changed(path, after);
-    };
-    try {
-        for (const auto& [from, to] : moves) {
-            if (occupied(to)) {
-                fail("PKG0003", "migration destination appeared during preflight: " + to.string());
-            }
-            fs::rename(from, to);
-            ++completed;
-        }
-        if (manifest) {
-            rewrite(new_manifest, manifest_before, manifest_after);
-        }
-        if (!lock_before.empty()) {
-            rewrite(new_lock, lock_before, lock_after);
-        }
-        for (const auto& edit : edits) {
-            rewrite(edit.path, edit.before, edit.after);
-        }
-        if (fault == MigrateFault::Restore) {
-            fail("PKG0003", "injected migration fault");
-        }
-    } catch (...) {
-        // Per-file moves are reversible; this is not a crash-atomic filesystem transaction.
-        // Every step is attempted even when an earlier one fails, and failures are reported.
-        const auto original = std::current_exception();
-        // A file whose contents could not be restored is still renamed back, so it is reported
-        // under the name it ends up with, not the one it had when the restore failed.
-        std::vector<fs::path> unwritten;
-        std::vector<std::string> unrestored;
-        bool inject_restore_fault = fault == MigrateFault::Restore;
-        for (auto step = written.rbegin(); step != written.rend(); ++step) {
-            try {
-                if (std::exchange(inject_restore_fault, false)) {
-                    throw std::runtime_error("injected restore fault");
-                }
-                write_changed(step->first, *step->second);
-            } catch (const std::exception&) {
-                unwritten.push_back(step->first);
-            }
-        }
-        while (completed) {
-            const auto& [from, to] = moves[--completed];
-            std::error_code error;
-            fs::rename(to, from, error);
-            if (error) {
-                unrestored.push_back(to.string() + ": not renamed back; rename it to " +
-                                     from.string());
-            } else {
-                std::replace(unwritten.begin(), unwritten.end(), to, from);
-            }
-        }
-        for (const auto& path : unwritten) {
-            unrestored.push_back(path.string() +
-                                 ": contents not restored (it may hold the migrated text or be "
-                                 "partly written); "
-                                 "restore its original contents, e.g. from version control");
-        }
-        if (unrestored.empty()) {
-            std::rethrow_exception(original);
-        }
-        std::string reason;
-        try {
-            std::rethrow_exception(original);
-        } catch (const std::exception& error) {
-            reason = error.what();
-        } catch (...) {
-            reason = "unknown error";
-        }
-        std::string list;
-        for (const auto& item : unrestored) {
-            list += (list.empty() ? "" : "; ") + item;
-        }
-        fail("PKG0003", "migration failed (" + reason +
-                            ") and its rollback is incomplete; fix by hand: " + list);
-    }
-    return moves.size() + edits.size();
 }
 } // namespace crux::project

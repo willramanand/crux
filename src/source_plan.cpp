@@ -129,8 +129,7 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
             auto source_root = (*table)["source_root"].value_or(std::string{"src"});
             const auto entry = (*table)["entry"].value_or(std::string{});
             if (!entry.empty() && fs::path(entry).extension() != ".cx") {
-                throw std::runtime_error(
-                    "resolved entry sources must use .cx; run crux migrate explicitly");
+                throw std::runtime_error("resolved entry sources must use .cx");
             }
             if (fs::path(source_root).is_absolute() || fs::path(entry).is_absolute()) {
                 throw std::runtime_error(

@@ -24,7 +24,7 @@ struct Stamp {
     bool operator==(const Stamp&) const = default;
 };
 // `existence_only`: resolution checks whether the file is there, never what it holds (the
-// package entry, the default entry candidates, legacy metadata), so editing it keeps the cache.
+// package entry, the default entry candidates), so editing it keeps the cache.
 Stamp stamp(const fs::path& path, bool existence_only = false) {
     Stamp result;
     result.path = path;
@@ -43,15 +43,9 @@ Stamp stamp(const fs::path& path, bool existence_only = false) {
     }
     return result;
 }
-// The manifest root's manifest and lock (current and legacy names: a legacy file changes how
-// resolution fails), then every package manifest the graph read.
+// The manifest root's manifest and lock, then every package manifest the graph read.
 std::vector<Stamp> root_stamps(const fs::path& root) {
-    std::vector<Stamp> stamps{stamp(root / "crux.toml"), stamp(root / "crux.lock")};
-    for (const auto& format : cp::legacy_formats) {
-        stamps.push_back(stamp(root / format.manifest));
-        stamps.push_back(stamp(root / format.lock));
-    }
-    return stamps;
+    return {stamp(root / "crux.toml"), stamp(root / "crux.lock")};
 }
 struct CachedGraph {
     cp::Graph graph;
@@ -92,16 +86,12 @@ std::shared_ptr<const CachedGraph> resolved_graph(const fs::path& root) {
     if (entry->stamps != before) {
         return entry; // the manifest or lock changed while resolving: use it once, never cache
     }
-    // What cp::package_at reads besides the manifest: legacy metadata (PKG0003), the entry
+    // What cp::package_at reads besides the manifest: the entry
     // (PKG0002) and, without an explicit entry, which of src/main.cx and src/lib.cx exists
     // (the lock's declaration fingerprint includes the entry). No watcher is needed for these.
     for (const auto& [id, package] : entry->graph.packages) {
         (void)id;
         entry->stamps.push_back(stamp(package.root / "crux.toml"));
-        for (const auto& format : cp::legacy_formats) {
-            entry->stamps.push_back(stamp(package.root / format.manifest, true));
-            entry->stamps.push_back(stamp(package.root / format.lock, true));
-        }
         for (const auto* candidate : {"src/main.cx", "src/lib.cx"}) {
             entry->stamps.push_back(stamp(package.root / candidate, true));
         }

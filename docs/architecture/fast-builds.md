@@ -212,7 +212,7 @@ archive copy. Kept here: the rules code comments cite.
 
 Step 1b (program-size limits): rule = no arbitrary caps on a source tree (trusted input; OOM / Ctrl-C acceptable).
 Keep only representation limits (checked, diagnosed), recursion-depth guards (crash protection) and bounds on
-external metadata / `crux migrate`.
+external metadata.
 (limit table: archive copy).
 
 Step 1c (language + tool caps, large-stack frontend): same rule as 1b. Each removal has a test above the old cap

@@ -96,7 +96,7 @@ fn main(): i32 {
 
 `crux.toml` declares local dependencies; versioned `crux.lock` records identities and edges with relative paths. Body edits invalidate compiler artifacts without rewriting locks. `fetch` prepares local resolution without compiling; `check`/`plan` require prepared metadata and never fetch or execute project code. `test` executes sorted standalone `tests/*.cx` programs; zero means success. Git/registry sources, native recipes, binding generation and C-call execution remain explicitly unsupported.
 
-Legacy projects require `crux migrate DIRECTORY`. It preflights conflicts, preserves TOML settings and recognized lock selections, and renames owned `.crn` and `.coval` sources (with `cairn.*` or `coval.*` metadata). Unknown/stale locks fail without re-resolution or file changes. Direct `cruxc` temporarily accepts `.crn` inputs; duplicate old/new module files are diagnosed. <!-- rename-crux:keep -->
+Pre-rename project formats (`cairn.*`, `.crn`) are not read; there is no migration command.
 
 ## C++ quality and validation
 

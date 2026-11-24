@@ -66,14 +66,15 @@
  "Crux_Rename_Update.md#§2.10": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); earlier rename doc is history, archived with this one",
  "Crux_Rename_Update.md#§2.11": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); editor grammars / associations carry the new names (section 19 editor services)",
  "Crux_Rename_Update.md#§3.1": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); migration notes",
- "Crux_Rename_Update.md#§3.2": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); `.coval/` caches never shipped in a release; `crux migrate` covers released `cairn` names only",
+ "Crux_Rename_Update.md#§3.2": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); `.coval/` caches never shipped in a release; `crux migrate` cut too (D-C305 update): no legacy format is read",
  "Crux_Rename_Update.md#§4.1": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); applying the rename to other branches is repo process (scripts/rename_to_crux.py)",
  "Crux_Rename_Update.md#§4.2": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); keep-lines = third-party / original artifacts / historical measurements not rewritten",
  "Crux_Rename_and_Toolchain_Update.md#§0.1": "§17 Compiler architecture and build performance: rename history (names only, applied repo-wide 2026-11); compiler / project tool separation stated in section 17",
  "Crux_Rename_and_Toolchain_Update.md#§2.1": "§17 Compiler architecture and build performance: rename history (names only, applied repo-wide 2026-11); responsibility boundaries = section 17 opening paragraph",
  "Crux_Rename_and_Toolchain_Update.md#§2.6": "§17 Compiler architecture and build performance: rename history (names only, applied repo-wide 2026-11); 'dispatch must not duplicate semantic checking or weaken read-only/network rules'",
  "Crux_Rename_and_Toolchain_Update.md#§3.1": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); naming migration",
- "Crux_Rename_and_Toolchain_Update.md#§3.2": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); legacy support = explicit `crux migrate`, documented in section 18",
+ "Crux_Rename_and_Toolchain_Update.md#§3.2": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); legacy support cut (D-C305 update: no `crux migrate`, pre-rename formats not read), stated in section 18",
  "Crux_Rename_and_Toolchain_Update.md#§5.1": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); verification and handoff = the section 18 staged acceptance paragraph",
+ "Crux_Language_Spec_v0.md#§18.15": "§18.30 Migration and staged acceptance: pre-rename formats not read; `crux migrate` cut (D-C305 update), so no migration preserves manifest settings / locked identities; only `crux.toml` / `crux.lock` are read",
  "Crux_Rename_and_Toolchain_Update.md#§5.3": "§17 Compiler architecture and build performance: rename history (names only, applied repo-wide 2026-11); 'It must not acquire packages, resolve registry versions or execute native recipes'"
 }
