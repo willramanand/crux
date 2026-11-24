@@ -1554,7 +1554,8 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
   Order (user 2026-11-24 "do all of the recommendations"): SA.5 lane A right after StringView slice 3;
   SA.6-SA.9 + SA.11 lane C after R5c.1 slice 3 (one lane after Thu: lane A order, before G1); SA.12 design
   first; SA.10 decided at R5d step 0.
-- [ ] SA.5 `CStr` / `WStr` to std source after "StringView to std source" (same template, SA.2 #2)
+- [x] SA.5 `CStr` / `WStr` to std source after "StringView to std source" (same template, SA.2 #2)
+  (done sa-5, D785: leaf std::ffi::cstr, ref structs; dogfood-fixes.md "SA.5 done")
 - [ ] SA.6 Name checks -> declarations: `fn Cell<T: Copy>.get`, `@builtin` marker for `std::memory` intrinsics +
       `Uninit` rule, handler-typed `print` rewrite (SA.2 #6, #8-#10)
 - [ ] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)

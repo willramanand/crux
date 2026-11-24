@@ -404,6 +404,8 @@ Escapes are those of `"..."`; there is no raw form. A NUL inside (`\0`, `\u{0}`)
 C would stop there. Neither converts on its own: `.ptr()` gives the C pointer (`const c_char*` /
 `const u16*`), `.len()` the length without the NUL, `.bytes()` (CStr) / `.units()` (WStr) the view
 without the NUL. A `CStr` is not a `StringView` (`E0102`). `import std::ffi::CStr;` names the type.
+Like `StringView`, both are std `ref struct`s that borrow the data they view: a generic function takes
+one as `<ref T>`, and a plain struct field cannot hold one.
 
 ```crux run expect-exit=7
 module types::c_text;

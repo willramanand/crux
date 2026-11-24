@@ -387,6 +387,17 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   (`import std::string::StringView as Text;`) links like any symbol import (`import alias Text =`),
   and a spelled `std::string::StringView` with no std.string import hovers too: the checker accepts
   that path (spec section 5), so the c-debt-batch11 "no hover without import" pin is superseded.
+- D785 (SA.5, builder default): `CStr` / `WStr` follow the StringView template (D780): one leaf
+  `std::ffi::cstr` (file ffi/cstr.cx under stdlib/std) holds both, `@runtime::lang_item("CStr")` /
+  `("WStr")` on `ref struct CStr { data: Slice<u8> }` / `ref struct WStr { data: Slice<u16> }`
+  (len without the NUL), accessors `ptr` / `len` / `bytes` / `units` as std methods. Auto-load by a
+  hidden `$ctext` import when a unit has a `c"..."` / `w"..."` literal or the word `CStr` / `WStr`;
+  `import std::ffi::CStr` maps to the leaf without loading std::ffi (allocator + collections). Ref
+  struct, not a plain struct: the generic ref struct rules now apply (a literal = static-root loan at
+  field 0; `fn id<T>` refuses a CStr with E0204, a plain struct field E0207), which is the borrow
+  model R6a.9f slice 3 `CString.as_cstr()` needs anyway (debt: D-C271 revisit). User-visible change:
+  the R6a.9f test's `id<T>(c"xyz")` is now `id<ref T>`, as for StringView. Why not one leaf per type:
+  two tiny types, one C-boundary topic, one auto-load.
 - D784 (slice 3, builder default): the D779 import hint covers every sealed owner whose std module is
   unloaded (`sealed_method_modules`: std.string, std.slice): `s.is_empty()` on a `Slice<u32>` without
   `import std::slice` is E0102 "type 'Slice<u32>' has no method 'is_empty' here; ... add `import
@@ -678,6 +689,20 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   of 7, fresh cache dir each): hello `return 0` and literal hello `--release` 114688 B both (unchanged;
   the 156160 B hello variant was not recorded); split / find / starts_with program O0 0.569 -> 0.537 s,
   O2 0.468 -> 0.466 s (noise).
+- SA.5 done (sa-5): sv-std3 review fixes first (SliceMut hint names the real receiver, nested owner
+  bounds in `std_module_defines`, overlay capture on a partial load, three stale debt rows). Then
+  CStr / WStr to std source (D785): leaf stdlib/std/ffi/cstr.cx, lang items CStr / WStr
+  (annotations.cpp table, declare-pass E0801 keyed per item), `lang_item_type` replaces
+  `canonical_type` for literal / path / import types. Gone: `c_string_result` / `c_string_method` /
+  `c_string_cast`, layout arms (measure / layout_with), lowering types.cpp + debug_types.cpp arms,
+  the `Backend::cast` accessor arm and the borrowing accessor arm. Survivors (`grep -n
+  "cstr_name\|wstr_name\|cstr_path\|wstr_path\|c_string()\|CText\|WText" src`): literal typing
+  (hint + expression), path / import mapping (resolve_type, loader), declare-pass E0801, display
+  name, the unknown-method E0102 text (no hint: the leaf is always loaded), the literal lowering
+  (field 0 store in `construct`) and the literal's static loan. Size: hello `return 0`, literal
+  hello and a `c"..."` hello `--release` 114688 B each (unchanged). Compile A/B (1500 fns with a
+  `c"..."` + `w"..."` each, old = main build copy, paired, median of 7, fresh cache): O0 4.225 -> 4.228 s,
+  O2 1.993 -> 3.273 s on a busy shared host (noise-prone); deterministic counters: IR instructions 69286 -> 97845 (+41%), borrow_work 285793 -> 364255 (+27%): each accessor is now a real std call (O0 keeps it), the per-call cost StringView methods already pay (same-shape StringView program equal old / new). Not within noise for C-string-heavy code: user call D785 (debt row: inline lang item accessors at O0 or a lowering fast path in a perf step).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
