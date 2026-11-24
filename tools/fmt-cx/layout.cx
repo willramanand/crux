@@ -398,6 +398,30 @@ fn statement_start(src: Slice<u8>, p: &mut Layout): bool {
     return spells(src, t, "impl".bytes());
 }
 
+// H4.1b (C++ `bounded_statement_head`): `Name<.. P: B ..> impl` = a bounded head (conditional
+// marker): a `:` right after a word inside the angle group. Linear token scan, no recursion.
+fn bounded_head(src: Slice<u8>, p: &mut Layout): bool {
+    var t = lex::next(src, p.tok.end);
+    if (spells(src, t, "<".bytes()) == false) {
+        return false;
+    }
+    var previous = t;
+    t = lex::next(src, t.end);
+    while (true) {
+        let k = lex::code(t.kind);
+        if (k == 4 || k == 7 || spells(src, t, ";".bytes()) || spells(src, t, "{".bytes()) ||
+            spells(src, t, "impl".bytes())) {
+            return false;
+        }
+        if (spells(src, t, ":".bytes()) && plain_word(src, previous)) {
+            return true;
+        }
+        previous = t;
+        t = lex::next(src, t.end);
+    }
+    return false;
+}
+
 // C++ `split_first`: consumes the first byte of a multi-byte token (`>>`, `>=`, `*=`) with
 // `role`; the rest stays the current token (a logical split at its start).
 fn split_first(p: &mut Layout, role: u32) {
@@ -1466,7 +1490,12 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     }
     if (inlined == false && statement_start(src, p)) {
         // IS1 C2 (C++ `conformance_stmt`): `u32 impl Hash;`, `q::Sq impl Shape, Debug;`.
-        parse_type(src, p);
+        if (bounded_head(src, p)) {
+            take(src, p);
+            generic_params(src, p);
+        } else {
+            parse_type(src, p);
+        }
         need(src, p, "impl".bytes());
         conformance_list(src, p);
         need(src, p, ";".bytes());
