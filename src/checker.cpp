@@ -6242,9 +6242,10 @@ class Checker {
         e->instance_call = std::move(call);
         Type made = substitute(f, f.result, bound);
         // R8.1: `R fails E` with R bound here names a result shape nothing spelled yet
-        // (`Result<i32, i32>`); register it so a match on the call finds its enum.
-        if (made.form == Type::Result && !mentions_parameter(made) &&
-            !program.enumerations->contains(made.name)) {
+        // (`Result<i32, i32>`); register it so a match on the call finds its enum. Also when it
+        // names the caller's own parameters (`JoinHandle<T> fails io::Error` in a generic body:
+        // E9000 "invalid map<K, T> key" at the match before r8-3).
+        if (made.form == Type::Result && !program.enumerations->contains(made.name)) {
             made = result_shape(program, unit, made, e->span);
         }
         // H4.2: `Atomic<f32>.new(..)` makes its instance here, with no written `Atomic<f32>`

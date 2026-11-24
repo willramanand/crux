@@ -14094,6 +14094,21 @@ fn main():i32{
              "Linear"),
             ("fn f<linear T>(o: Owner<T>) { let a: Owner<T>[1] = [move o]; }", "E0901",
              "unsupported", "linear"),
+            # r8-1d nit: the handle `thread::start` / `Builder.start` hand back over a linear
+            # R is linear itself, so only `join` ends it.
+            ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
+             " memory::forget(thread::start<T, F>(move g)); }", "E0102", "error",
+             "forget cannot end a Linear"),
+            ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
+             " sink(thread::start<T, F>(move g)); }", "E0102", "error", "JoinHandle<T> is linear"),
+            ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
+             " match thread::Builder.new().start<T, F>(move g) {"
+             " ok(h) => { memory::forget(move h); }, err(e) => {}, } }", "E0102", "error",
+             "forget cannot end a Linear"),
+            ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
+             " match thread::Builder.new().start<T, F>(move g) {"
+             " ok(h) => { sink(move h); }, err(e) => {}, } }", "E0102", "error",
+             "JoinHandle<T> is linear"),
         ]
         for body, code, status, text in rejects:
             with self.subTest(body=body):

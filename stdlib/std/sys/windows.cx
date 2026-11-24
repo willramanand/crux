@@ -1246,21 +1246,26 @@ pub fn thread_name_into(out: u8*, capacity: usize): usize {
             var at: usize = 0;
             var bytes: u8[4] = [0; 4];
             while (at < units.len()) {
+                // `decode_next` is null only at or past the end, which the loop bound rules
+                // out; should that change, a unit it cannot decode becomes U+FFFD and the
+                // name goes on (never a silently cut label).
+                var value: u32 = 0xFFFD;
+                var length: usize = 1;
                 if let point = utf16::decode_next(units, at) {
-                    let count = wtf8_bytes(point.value, &mut bytes);
-                    if (count > capacity - size) {
-                        break;
-                    }
-                    var i: usize = 0;
-                    while (i < count) {
-                        out.add(size + i).write(bytes[i]);
-                        i += 1;
-                    }
-                    size += count;
-                    at += point.length;
-                } else {
+                    value = point.value;
+                    length = point.length;
+                }
+                let count = wtf8_bytes(value, &mut bytes);
+                if (count > capacity - size) {
                     break;
                 }
+                var i: usize = 0;
+                while (i < count) {
+                    out.add(size + i).write(bytes[i]);
+                    i += 1;
+                }
+                size += count;
+                at += length;
             }
         }
     }
