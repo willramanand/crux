@@ -327,3 +327,28 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
 - First methods: `Slice.is_empty` / `first` / `last`, `SliceMut.swap` / `reverse` (`stdlib/std/slice.cx`).
 - Not done (slice 2): (b) bounded members + conditional conformance, (c) X2 notes / hints, sized-array receiver
   auto-view (friction-log 2026-11-24 R5c.1), S1.9b free fn flip, LSP sealed listing, rekey + recheck checks, C2.
+
+### R5c.1 slice 2 (branch r5c-1b, D-C293)
+- Slice a nits: `Program::sealed_methods` (name -> sealed fns, filled by the signature pass) replaces the
+  per-call scan; precedence = sealed before conformance / enum methods, a scalar sealed method sharing a
+  conformance method's name is E0416 at the call; receiver / loan refusals pinned in `test_sealed_builtin_methods`.
+- Bounded members (D-R5c.11): the parser reads `fn Owner<T: B>.m` (a `:` at depth 1 of the owner args) into
+  `Function::owner_bounds`; `merge_owner_bounds` (in `adopt_owner_generics`) checks all params, in order, same
+  names (else E0419) and appends the bounds to the method's owner params, so `generic_call`'s bound loop gives
+  E0414 for an instance that misses them. Works on generic structs / enums and sealed views.
+- X2 missing-bound hint: `missing_bound_hint` ends E0414 for a struct / enum with
+  "; add `struct P impl ops::Eq` and `fn P.eq(..)`" (call bounds and instance bounds).
+- S1.9b flip: `Slice<T: ops::Eq>.eq / contains / starts_with / ends_with / find` (value by `&T`, Rust shape).
+- Sized-array auto-view: `sealed_method` answers any array; `generic_call` unifies it as its view;
+  `receiver()` borrows the array (`&` / `&mut` by owner) and `consume_view`s it.
+- Review fix: a bounded member that serves an interface requirement (`struct Box<T> impl I`; a statement cannot name a generic owner) is
+  E0419 "a bounded member cannot implement I.m; conditional conformance is R5c.1 slice 3" (`bounded_requirement_fails`):
+  a bound dispatch skipped the added bounds (silent accept, late E0901 / E9000 ICE on the body).
+- Rekey: `interface_text` prints each pub fn's generic bounds; tag `crux-deep-10` (test fails on old printer).
+  `CRUX_INTERNAL_RECHECK_INSTANCES=1` clean on the bounded-member + auto-view probes (manual run, no ctest row).
+- D-C293 (planner default, user may overrule): a re-spelled owner head with no bound stays E0419 (one
+  spelling, D727); the S1.9b free fns stay beside the methods (fmt-cx + `std::string` call them).
+- Left (slice 3): conditional conformance `ArrayList<T: ops::Eq> impl ops::Eq;` (only markers today, H4.1b)
+  + `a == b` on lists + grep 0 `collection::equal`; X2 iterator-invalidation note (E0202 naming the live
+  `iter()` + fix method); LSP lists sealed / bounded methods (completion on a view); C2 bench (10k-call
+  bounded-member project, checker time <= +2% vs main); scalar sealed method + test.
