@@ -833,7 +833,7 @@ pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots {
     return null;
 }
 
-// Drops every entry (slot order), then frees both blocks.
+/// Drops every entry (slot order), then frees both blocks.
 drop fn Map(self: &mut Self) {
     var i: usize = 0;
     while (i < self.room) {
