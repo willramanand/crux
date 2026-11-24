@@ -285,6 +285,14 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   may hide inside; conservative). It counts as a ref struct for storage (`Type::ref_struct()`), so an aggregate
   with a `T` field is the existing E0207 (not E0204), `T[N]` E0901. Admission uses `stores_borrow`: a
   `StringView` arg (D555) also needs `<ref T>`. `Fn..` bounded params stay admitted (D122 implication, DF.3b).
+- D761 (DF.3b) D124's "E04xx" = E0204 for both: a plain `type X;` given a borrowed type (reference, view, ref
+  struct) and a lending impl of a `Self.X` (X `ref`) result (`from self` written or default; K15). The impl
+  contract must be `from self.field` (one field list, no `from a, b`). In a generic body `I.X` (X `ref`) is a
+  projection with `borrows` + `mutable_borrows` traits (D760 storage) and a bound call's `I.X` result borrows
+  the receiver: conservative, so two live items from one `it` (P1) wait for slice 2 (loans `self` holds).
+  Review fix: the requirement itself must name the receiver (`self` first, no `from` or `from self`, no
+  `from a, b`): E0204 at the requirement (`requirement_lends_fails`). Else `fn get(self: &mut Self, key: &u32):
+  Self.X from key` met by `from self.m` let a generic body hold two `&mut` items from one `g` (alias).
 
 ## Implementation notes
 
@@ -389,3 +397,21 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - Tests: test_compiler.py `test_ref_generic_param_runs` (nested ref call, `from x, y`, generic ref struct,
   `&mut` through `ref T`; O0 + O2 = 42; RECHECK accept), `..._rejects`; test_fmt_cx.py `ref-params`; manual 06
   `ref_param` doctests.
+- DF.3b slice 1: review nits (enum payload E0207 names `ref T`; `<ref const N>` / `<linear const N>` E0003);
+  `test_ref_generic_param_paths` covers `T?`, `[move x]` capture, method `<ref U>` (needs `from u`: the shared
+  receiver is the default source), explicit `f<&u32>`; `new fn [move x]` of a `ref T` = E0207 (K13 verdict, odd
+  wording, debt). `ref type X;`: `AssociatedType::ref`, parser beside `type`, interface text spells it
+  (crux-deep-9 covers it, no bump). Checker: `associated_capability_fails` (impl + list paths, after the
+  emplace so `Self.X` still resolves), `lending_fails` before `signature_matches` (which skips the `from`
+  compare for a `ref` result), `projection_type(.., borrows)` at the three projection sites (D761).
+  Tests: `test_ref_associated_type_runs` (O0 + O2 = 39, RECHECK), `..._rejects`; manual 06 `ref_type`.
+- `replace<ref T>` (DF.3a debt) design, not built: a checked store primitive = the body form
+  `return move_replace(dest, move value)` whose instance check is DF.2's same-loan store (D758) on `*dest = value`
+  per instance (value's loans must be the ones `*dest` already carries, or shared and outliving dest's referent),
+  plus a result `from dest` (old value = dest's loans). Needs: a compiler-known intrinsic in std::memory, the
+  same-loan check in the generic body for `ref T` (DF.3a closed the plain case), and RECHECK per instance.
+  Left for slice 2 with its accept + reject tests (debt row).
+- Left (DF.3b slice 2): dropck K20 (`ref T` / `I.X` value dropped at scope end uses its loans; `[move t]`
+  closure), references to borrow-carrying values (E0902 checker.cpp ref-containing storage, E0901 `&mut` view)
+  + K8, `Fn..` bounds imply `ref`, borrow_model gen `ref` instances, `replace<ref T>`, fmt-cx + tree-sitter
+  `ref type`, `Self.X` results in the loans `self` holds (P1 two live items).

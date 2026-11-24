@@ -1392,6 +1392,7 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [x] DF.2b [O] Exclusive view move-out + restore through `&mut self` (`self.rest = (move self.rest).slice(1, n)`)
 - [x] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
 - [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
+  (slice 1 done: nits, `ref type` + D124 impl contracts + K15, D761; slice 2: K20, K8 + refs, gen, replace)
 - [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
 - [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10
 - [ ] DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer / errdefer

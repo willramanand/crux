@@ -465,5 +465,52 @@ fn main(): i32 {
 }
 ```
 
+### Borrowing associated types: `ref type`
+
+An interface's associated type is owned unless it says `ref type`. Only then may a conformance give it a
+borrowed type, and a method result typed `Self.Item` must come from the loans the value already holds
+(`from self.s`), never from the `&mut self` borrow itself, so items outlive the `next` call:
+
+```crux run expect-exit=6
+module borrowing::ref_type;
+
+interface Iter {
+    ref type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+ref struct Items impl Iter {
+    s: Slice<u32>;
+    at: usize;
+}
+
+type Items.Item = &u32;
+
+fn Items.next(self: &mut Items): &u32? from self.s {
+    if (self.at >= self.s.len()) {
+        return null;
+    }
+    self.at += 1;
+    return &self.s[self.at - 1];
+}
+
+fn main(): i32 {
+    let a: u32[3] = [1, 2, 3];
+    var it = Items { s: a.slice(0, 3), at: 0 };
+    var sum: u32 = 0;
+    while (true) {
+        if let x = it.next() {
+            sum += *x;
+        } else {
+            break;
+        }
+    }
+    return sum as i32;
+}
+```
+
+A plain `type Item;` given `&u32` is `E0204` ("declare `ref type Item;`"), and so is a lending `next` that
+returns from `self` instead of a field.
+
 An element of an array of noncopyable values is borrowed like a field: `&a[i]` is a loan on `a`, and
 `&mut a[i]` an exclusive one. Moving it out (`move a[i]`) is `E0206` (chapter 11).
