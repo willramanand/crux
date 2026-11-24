@@ -1522,7 +1522,11 @@ Json Server::hover(Document& document, const Json& params) {
                              "` (crux bind-c).";
                 }
             }
-            documentation = marker + (documentation.empty() ? "" : "\n\n" + documentation);
+            if (!documentation.empty()) {
+                marker += "\n\n";
+                marker += documentation;
+            }
+            documentation = std::move(marker);
             break;
         }
     }
