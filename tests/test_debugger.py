@@ -10,7 +10,8 @@ MODE:
   remap     the same module built from two directories with --remap-path-prefix gives byte-equal
             objects.
   lldb-vars DEBUGGER = lldb: tests/debugger/vars.cx at --debug=full O0 prints each H1.2a kind
-            (scalars, struct, alias, reference, params, shadowed local) as expected (D295).
+            (scalars, struct, alias, reference, params, shadowed local) as expected (D295);
+            tests/debugger/atomics.cx prints Atomic<T> values around an atomic RMW (H4.2b).
   lldb-enums DEBUGGER = lldb: tests/debugger/enums.cx at --debug=full O0 prints C-like + payload
             enums, optionals, results, a recursive `own` list node, if-let / arm bindings (D296).
   lldb-arrays DEBUGGER = lldb: tests/debugger/arrays.cx at --debug=full O0 prints fixed arrays
@@ -346,9 +347,27 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
             failures += fail(f"lldb vars line {line}: missing {missing} in:\n{output[-4000:]}")
         else:
             print(f"lldb vars line {line}: {len(expected)} values")
+    # H4.2b: an `Atomic<T>` (in a struct field and as a local) prints its value (InteriorMut
+    # inside) before and after an atomic RMW, and a breakpoint on an atomic-op line binds.
+    exe = work / f"atomics{EXE}"
+    build(cruxc, ATOMICS, exe, work / "cache-atomics", "--debug=full")
+    for line, expressions, expected in [
+        (ATOMICS_RMW_LINE, ["c"], ["(atomics::Counter) c", "value = (value = 40)"]),
+        (ATOMICS_RETURN_LINE, ["seen", "c", "flag"],
+         ["seen = 42", "value = (value = 42)", "Atomic<bool>) flag", "value = (value = true)"]),
+    ]:
+        output = lldb_at(debugger, exe, "atomics.cx", line, expressions)
+        missing = [e for e in expected if e not in output]
+        if missing:
+            failures += fail(f"lldb atomics line {line}: missing {missing} in:\n{output[-4000:]}")
+        else:
+            print(f"lldb atomics line {line}: {len(expected)} values")
     return failures
 
 
+ATOMICS = HERE / "debugger" / "atomics.cx"
+# atomics.cx: the `fetch_add_wrapping` statement and the `if (!flag.load())` after the load.
+ATOMICS_RMW_LINE, ATOMICS_RETURN_LINE = 13, 16
 ENUMS = HERE / "debugger" / "enums.cx"
 # enums.cx: the `if let` body, the `.circle` arm's match, and the final return.
 ENUMS_IF_LET_LINE, ENUMS_RETURN_LINE = 37, 57

@@ -1,0 +1,20 @@
+module atomics;
+
+import std::atomic;
+import std::atomic::Atomic;
+
+struct Counter {
+    hits: Atomic<u32>;
+}
+
+fn main(): i32 {
+    let flag = Atomic<bool>.new(true);
+    let c = Counter { hits: Atomic<u32>.new(40) };
+    c.hits.fetch_add_wrapping(2);
+    atomic::fence(.seq_cst);
+    let seen = c.hits.load();
+    if (!flag.load()) {
+        return 1;
+    }
+    return seen as i32;
+}
