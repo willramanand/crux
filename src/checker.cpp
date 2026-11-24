@@ -3806,7 +3806,11 @@ static SealedOwner sealed_owner(const std::string& owner) {
     return named.numeric() || named.string_view() ? SealedOwner::Scalar : SealedOwner::None;
 }
 static const std::vector<GenericParam>& sealed_view_params() {
-    static const std::vector<GenericParam> params{GenericParam{.name = "T", .span = {}}};
+    static const std::vector<GenericParam> params = [] {
+        GenericParam t;
+        t.name = "T";
+        return std::vector<GenericParam>{t};
+    }();
     return params;
 }
 class Checker {
