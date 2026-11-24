@@ -3842,6 +3842,12 @@ static SealedOwner sealed_owner(const std::string& owner) {
     const Type named{owner};
     return named.numeric() || named.string_view() ? SealedOwner::Scalar : SealedOwner::None;
 }
+// The internal name of an owner the unit spells through a built-in type import (`fn
+// StringView.m` in std after `import std::string::StringView;`), else the owner as written.
+static std::string builtin_owner(const Unit& unit, const std::string& owner) {
+    const auto alias = unit.builtin_types.find(owner);
+    return alias == unit.builtin_types.end() ? owner : alias->second;
+}
 static const std::vector<GenericParam>& sealed_view_params() {
     static const std::vector<GenericParam> params = [] {
         GenericParam t;
@@ -13660,7 +13666,8 @@ class Phases {
             }
         }
     }
-    static void adopt_owner_generics(Module& module, Function& f, Source* source = nullptr) {
+    static void adopt_owner_generics(Unit& unit, Function& f, Source* source = nullptr) {
+        Module& module = unit.module;
         const auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
         // c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct takes its params too.
         if (dot == std::string::npos && f.destructor_target.empty()) {
@@ -13687,7 +13694,7 @@ class Phases {
         const SealedOwner sealed = local_owner || !f.destructor_target.empty() ||
                                            f.conformance_statement || f.conformance_qualifier
                                        ? SealedOwner::None
-                                       : sealed_owner(owner);
+                                       : sealed_owner(builtin_owner(unit, owner));
         if (sealed == SealedOwner::View) {
             owner_params = &sealed_view_params();
         }
@@ -14243,7 +14250,7 @@ class Phases {
                                         f.span);
                         }
                         declare(qualified_member_name(f), f.span, f.placeholder);
-                        adopt_owner_generics(unit->module, f, &source);
+                        adopt_owner_generics(*unit, f, &source);
                         declare_generics(source, f, unit->imports);
                     });
                     continue;
@@ -14270,7 +14277,7 @@ class Phases {
                 }
                 enter(source, f, [&] {
                     declare(f.name, f.span, f.placeholder);
-                    adopt_owner_generics(unit->module, f, &source);
+                    adopt_owner_generics(*unit, f, &source);
                     declare_generics(source, f, unit->imports);
                 });
             }
@@ -14294,7 +14301,7 @@ class Phases {
                     refuse_generics(source, f.generics);
                     // D479: a method of a statement for Holder takes Holder's params like `fn
                     // Holder.m`.
-                    adopt_owner_generics(unit->module, f, &source);
+                    adopt_owner_generics(*unit, f, &source);
                     if (f.owner_generics) {
                         declare_generics(source, f, unit->imports);
                     }
@@ -14658,7 +14665,7 @@ class Phases {
                                     found != program.structures->end() || enumeration ||
                                     method.find('.') != std::string::npos
                                 ? SealedOwner::None
-                                : sealed_owner(owner);
+                                : sealed_owner(builtin_owner(*unit, owner));
                         if (sealed != SealedOwner::None) {
                             // R5c.1 (D-R5c.10): sealed std methods on built-in types, only
                             // from shipped std; the built-in accessors are not redefinable.
@@ -14683,7 +14690,7 @@ class Phases {
                             const bool fits = sealed == SealedOwner::View
                                                   ? receiver.form == Type::Array &&
                                                         receiver.length == Type::unsized
-                                                  : receiver == Type{owner};
+                                                  : receiver == Type{builtin_owner(*unit, owner)};
                             if (!fits) {
                                 std::string message = "a sealed method takes self: Self (the "
                                                       "built-in ";
@@ -14696,7 +14703,8 @@ class Phases {
                             static const std::set<std::string> text_builtins{"bytes", "byte_len"};
                             if ((sealed == SealedOwner::View ? view_builtins : text_builtins)
                                     .contains(method) &&
-                                (sealed == SealedOwner::View || Type{owner}.string_view())) {
+                                (sealed == SealedOwner::View ||
+                                 Type{builtin_owner(*unit, owner)}.string_view())) {
                                 std::string message = "'";
                                 message += method;
                                 message += "' is a built-in method of ";

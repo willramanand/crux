@@ -646,11 +646,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `String.view` | fn | `pub fn String.view(self: &Self): StringView` | The text as a read-only view, borrowing the string (no copy). |
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
 | `String.Eq` | fn | `pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool` | `s == view`: byte equality with a view or literal (`s == "text"`). |
-| `starts_with` | fn | `pub fn starts_with(text: StringView, prefix: StringView): bool` | True when `text` begins with `prefix` (Rust `str::starts_with`, byte compare). |
-| `ends_with` | fn | `pub fn ends_with(text: StringView, suffix: StringView): bool` | True when `text` ends with `suffix` (Rust `str::ends_with`, byte compare). |
-| `find` | fn | `pub fn find(text: StringView, needle: StringView): usize?` | The byte offset of the first occurrence of `needle` in `text`, or `null` (Rust `str::find` with a `&str` pattern); an empty needle is found at 0. |
+| `StringView.starts_with` | fn | `pub fn StringView.starts_with(self: Self, prefix: StringView): bool` | True when `self` begins with `prefix` (Rust `str::starts_with`, byte compare). |
+| `StringView.ends_with` | fn | `pub fn StringView.ends_with(self: Self, suffix: StringView): bool` | True when `self` ends with `suffix` (Rust `str::ends_with`, byte compare). |
+| `StringView.find` | fn | `pub fn StringView.find(self: Self, needle: StringView): usize?` | The byte offset of the first occurrence of `needle` in `self`, or `null` (Rust `str::find` with a `&str` pattern); an empty needle is found at 0. |
 | `Split` | ref struct | `pub ref struct Split impl iter::Iterator` | Iterator over the pieces of a text between separators (`split`); pieces borrow the text. |
-| `split` | fn | `pub fn split(text: StringView, sep: StringView): Split from text, sep` | The pieces of `text` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
+| `StringView.split` | fn | `pub fn StringView.split(self: Self, sep: StringView): Split from self, sep` | The pieces of `self` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
 | `Split.next` | fn | `pub fn Split.next(self: &mut Self): StringView? from self.rest` | The next piece, or `null` after the last one. |
 
 ## `std::string::utf16`

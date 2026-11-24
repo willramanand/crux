@@ -13135,8 +13135,8 @@ fn main():i32{
             " if (!slice::starts_with(b\"hello\", b\"he\") || !slice::starts_with(b\"hello\", b\"\") || slice::starts_with(b\"he\", b\"hello\")) { return 3; }"
             " if (!slice::ends_with(b\"hello\", b\"llo\") || !slice::ends_with(b\"hello\", b\"\") || slice::ends_with(b\"lo\", b\"hello\") || slice::ends_with(b\"hello\", b\"he\")) { return 4; }"
             " if (at(slice::find<i32>(&xs, 2)) != 1 || at(slice::find<i32>(&xs, 9)) != -1 || at(slice::find(b\"\", b'a')) != -1) { return 5; }"
-            " if (!string::starts_with(\"crux fmt\", \"crux\") || string::starts_with(\"cr\", \"crux\") || !string::ends_with(\"main.cx\", \".cx\") || string::ends_with(\"main.cx\", \".c\")) { return 6; }"
-            " if (at(string::find(\"a::b::c\", \"::\")) != 1 || at(string::find(\"abc\", \"\")) != 0 || at(string::find(\"abc\", \"abcd\")) != -1 || at(string::find(\"aab\", \"ab\")) != 1 || at(string::find(\"h\\u{e9}llo\", \"llo\")) != 3) { return 7; }"
+            " if (!\"crux fmt\".starts_with(\"crux\") || \"cr\".starts_with(\"crux\") || !\"main.cx\".ends_with(\".cx\") || \"main.cx\".ends_with(\".c\")) { return 6; }"
+            " if (at(\"a::b::c\".find(\"::\")) != 1 || at(\"abc\".find(\"\")) != 0 || at(\"abc\".find(\"abcd\")) != -1 || at(\"aab\".find(\"ab\")) != 1 || at(\"h\\u{e9}llo\".find(\"llo\")) != 3) { return 7; }"
             " if (!ascii::is_alpha(b'a') || !ascii::is_alpha(b'Z') || ascii::is_alpha(b'0') || ascii::is_alpha(b'@') || ascii::is_alpha(b'[') || ascii::is_alpha(b'\\xC3')) { return 8; }"
             " if (!ascii::is_digit(b'0') || !ascii::is_digit(b'9') || ascii::is_digit(b'a') || ascii::is_digit(b'/')) { return 9; }"
             " if (!ascii::is_hexdigit(b'f') || !ascii::is_hexdigit(b'F') || !ascii::is_hexdigit(b'7') || ascii::is_hexdigit(b'g') || ascii::is_hexdigit(b'G')) { return 10; }"
@@ -13161,7 +13161,7 @@ fn main():i32{
                 " import std::string::StringView;"
                 " fn pieces(text: StringView, sep: StringView): String {"
                 " var out = String.new(); var first = true;"
-                " for (piece in string::split(text, sep)) {"
+                " for (piece in text.split(sep)) {"
                 " if (!first) { out.push('|'); } first = false; out.push_str(piece); }"
                 " return move out; }")
         program = (head +
@@ -13173,7 +13173,7 @@ fn main():i32{
                    " if (pieces(\"a::b::c::\", \"::\") != \"a|b|c|\") { return 5; }"
                    " if (pieces(\"h\\u{e9}llo\\u{e9}w\", \"\\u{e9}\") != \"h|llo|w\") { return 6; }"
                    " if (pieces(\"aaa\", \"aa\") != \"|a\") { return 7; }"
-                   " var it = string::split(\"x y\", \" \");"
+                   " var it = \"x y\".split(\" \");"
                    " let a = it.next(); let b = it.next(); let c = it.next();"
                    " if (c != null) { return 8; }"
                    " if let p = a { if let q = b {"
@@ -13185,7 +13185,7 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
         self.accept(program, env=recheck)
         source = self.fixture(head + " fn main(): i32 { var n = 0;"
-                              " for (p in string::split(\"a\", \"\")) { n = n + 1; } return n; }")
+                              " for (p in \"a\".split(\"\")) { n = n + 1; } return n; }")
         executable = source.parent / ("program.exe" if os.name == "nt" else "program")
         result = self.invoke("build", source, "-o", executable, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
@@ -13194,11 +13194,11 @@ fn main():i32{
         self.assertIn("split: empty separator", run.stderr)
         cases = {
             "write": ("fn main(): i32 { var s = String.from(\"a,b\");"
-                      " var it = string::split(s.view(), \",\"); let p = it.next();"
+                      " var it = s.view().split(\",\"); let p = it.next();"
                       " s.push('c'); if let x = p { return x.bytes().len() as i32; } return 0; }",
                       "E0202"),
             "dangle": ("fn bad(): StringView { let s = String.from(\"a,b\");"
-                       " var it = string::split(s.view(), \",\"); if let x = it.next() { return x; }"
+                       " var it = s.view().split(\",\"); if let x = it.next() { return x; }"
                        " return \"\"; } fn main() {}", "E0204"),
         }
         for label, (body, code) in cases.items():

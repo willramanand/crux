@@ -225,22 +225,22 @@ fn lossy_len(bytes: Slice<u8>): usize {
     return total;
 }
 
-/// True when `text` begins with `prefix` (Rust `str::starts_with`, byte compare). Free
-/// functions on `StringView` until std can declare methods on built-in types (R5c.1, D-C284).
-pub fn starts_with(text: StringView, prefix: StringView): bool {
-    return slice::starts_with<u8>(text.bytes(), prefix.bytes());
+/// True when `self` begins with `prefix` (Rust `str::starts_with`, byte compare). A sealed std
+/// method on the built-in view (R5c.1, StringView to std source slice 2).
+pub fn StringView.starts_with(self: Self, prefix: StringView): bool {
+    return slice::starts_with<u8>(self.bytes(), prefix.bytes());
 }
 
-/// True when `text` ends with `suffix` (Rust `str::ends_with`, byte compare).
-pub fn ends_with(text: StringView, suffix: StringView): bool {
-    return slice::ends_with<u8>(text.bytes(), suffix.bytes());
+/// True when `self` ends with `suffix` (Rust `str::ends_with`, byte compare).
+pub fn StringView.ends_with(self: Self, suffix: StringView): bool {
+    return slice::ends_with<u8>(self.bytes(), suffix.bytes());
 }
 
-/// The byte offset of the first occurrence of `needle` in `text`, or `null` (Rust `str::find`
+/// The byte offset of the first occurrence of `needle` in `self`, or `null` (Rust `str::find`
 /// with a `&str` pattern); an empty needle is found at 0. Both are well-formed UTF-8, so a
 /// match always starts on a scalar boundary.
-pub fn find(text: StringView, needle: StringView): usize? {
-    let hay = text.bytes();
+pub fn StringView.find(self: Self, needle: StringView): usize? {
+    let hay = self.bytes();
     let want = needle.bytes();
     if (want.len() > hay.len()) {
         return null;
@@ -264,13 +264,15 @@ pub ref struct Split impl iter::Iterator {
 
 type Split.Item = StringView;
 
-/// The pieces of `text` between non-overlapping occurrences of `sep`, left to right (Rust
+/// The pieces of `self` between non-overlapping occurrences of `sep`, left to right (Rust
 /// `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`;
 /// text without `sep` is one piece; empty text is one empty piece. An empty `sep` stops the
-/// program (Rust splits between scalars there, D777). Pieces borrow `text`, not `sep`.
-pub fn split(text: StringView, sep: StringView): Split from text, sep {
+/// program (Rust splits between scalars there, D777). Pieces borrow only the text (`next` is
+/// `from self.rest`); the iterator itself also holds `sep`, so it is `from self, sep` (one
+/// loan set per ref struct, no per-field lifetimes, D778).
+pub fn StringView.split(self: Self, sep: StringView): Split from self, sep {
     assert(sep.bytes().len() != 0, "split: empty separator");
-    return Split { rest: text, sep: sep, done: false };
+    return Split { rest: self, sep: sep, done: false };
 }
 
 /// The next piece, or `null` after the last one.
@@ -279,7 +281,7 @@ pub fn Split.next(self: &mut Self): StringView? from self.rest {
         return null;
     }
     let bytes = self.rest.bytes();
-    if let at = find(self.rest, self.sep) {
+    if let at = self.rest.find(self.sep) {
         let after = at + self.sep.bytes().len();
         // SAFETY: `find` matched `sep` (well-formed UTF-8) at `at`, a scalar boundary of the
         // well-formed `rest`, so both sides are well-formed; both keep `rest`'s loan.
