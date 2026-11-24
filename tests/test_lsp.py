@@ -1053,6 +1053,24 @@ class LspTests(unittest.TestCase):
         self.assertEqual(children['Point']['selectionRange']['start'],{'line':4,'character':7})
         self.assertEqual(client.stop(),0)
 
+    def test_static_document_symbols(self):
+        # R8.5 carry: `static` / `thread_local static` items are document symbols (Variable, with
+        # their type); old: only functions, types and constants were listed.
+        text=('module main;\n\nimport std::cell::Cell;\n\nthread_local static COUNT: Cell<u32> = Cell.new(0);\n\n'
+              'static LIMIT: u32 = 3;\n\nfn main(): i32 {\n    COUNT.set(LIMIT);\n    return COUNT.get() as i32;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
+        names={s['name'] for s in symbols[0]['children']}
+        self.assertTrue({'COUNT','LIMIT','main'}<=names,names)
+        count=next(s for s in symbols[0]['children'] if s['name']=='COUNT')
+        self.assertEqual(count['kind'],13)
+        self.assertIn('Cell',count.get('detail',''))  # display_type drops generic arguments
+        self.assertEqual(count['selectionRange']['start'],{'line':4,'character':20})
+        self.assertEqual(client.stop(),0)
+
     def test_formatting(self):
         self.write('crux-fmt.toml','')
         text='module main;\nfn main(): i32 {\n  return 0;\n}\n\nfn other(): i32 {\n    return 1;\n}\n'

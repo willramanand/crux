@@ -132,6 +132,14 @@ Json Server::document_symbols(Document& document) const {
         symbols.push(symbol(constant.name, 14, display_type(constant.type), lines, constant.span,
                             names.empty() ? Span{} : names.front(), utf8));
     }
+    // Module storage (`static`, `thread_local static`, module / extern `let` / `var`): Variable.
+    for (const auto& global : module.globals) {
+        const char* keyword = global.is_static ? "static" : global.mutable_binding ? "var" : "let";
+        const auto names = keyword_path(text, global.span, keyword);
+        const auto& shown = global.annotation ? *global.annotation : global.type;
+        symbols.push(symbol(global.name, 13, display_type(shown), lines, global.span,
+                            names.empty() ? Span{} : names.front(), utf8));
+    }
     // IS1 C3: conformance statements (`u32 impl Hash;`, kind Interface, named by the line) and
     // associated definitions (`type T.Name = X;`, kind TypeParameter, named `T.Name`).
     for (const auto& c : module.conformances) {
