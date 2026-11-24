@@ -6,7 +6,9 @@ then checks, against the staged copies only:
   `fmt-cx` next to `crux`, so a package without it formats with the C++ path);
 - staged `fmt-cx --help` exits 0 and names itself;
 - staged `crux fmt --stdin --stdin-filepath` output (Crux engine) equals the
-  `CRUX_FMT_ENGINE=cxx` output (C++ oracle) on an unformatted sample, and `--check` on it exits 1.
+  `CRUX_FMT_ENGINE=cxx` output (C++ oracle) on an unformatted sample, and `--check` on it exits 1;
+  the Crux-engine runs set `CRUX_FMT_ENGINE=crux`, so a silent fallback to C++ fails them;
+- with the staged fmt-cx removed, `CRUX_FMT_ENGINE=crux` exits 2 (the guard itself works).
 Usage: stage_install.py CMAKE BUILD_DIR PREFIX [--config CONFIG]
 Exit 0 pass, 1 check failed, 2 usage / install failure."""
 import argparse
@@ -53,8 +55,8 @@ def main():
             failures.append(f"staged fmt-cx --help: exit {help_run.returncode}")
         stdin_args = [str(crux), "fmt", "--stdin", "--stdin-filepath", str(prefix / "sample.cx")]
         engine = dict(os.environ)
-        engine.pop("CRUX_FMT_ENGINE", None)
         oracle = dict(engine, CRUX_FMT_ENGINE="cxx")
+        engine["CRUX_FMT_ENGINE"] = "crux"
         crux_out = run(stdin_args, engine, SAMPLE)
         cxx_out = run(stdin_args, oracle, SAMPLE)
         if crux_out.returncode != 0 or cxx_out.returncode != 0 or crux_out.stdout != cxx_out.stdout:
@@ -66,6 +68,10 @@ def main():
         check = run(stdin_args + ["--check"], engine, SAMPLE)
         if check.returncode != 1:
             failures.append(f"staged crux fmt --check: exit {check.returncode}, want 1")
+        fmt_cx.unlink()
+        fallback = run(stdin_args, engine, SAMPLE)
+        if fallback.returncode != 2:
+            failures.append(f"CRUX_FMT_ENGINE=crux without fmt-cx: exit {fallback.returncode}, want 2")
     for failure in failures:
         print(f"FAIL: {failure}")
     print(f"stage-install: {len(failures)} failed ({prefix})")

@@ -229,7 +229,8 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   package discovery, and every fmt-cx exit 2 (re-run under C++ so refusals keep C++ line:col
   diagnostics; fmt-cx applies no edits before a refusal). Stdin mode: `crux` reads stdin once and
   hands it to fmt-cx through a file, so the C++ re-run sees the same bytes. Oracle switch:
-  `CRUX_FMT_ENGINE=cxx` (tests / harness). Missing `fmt-cx` beside `crux` -> C++ path silently.
+  `CRUX_FMT_ENGINE=cxx` (tests / harness). Missing `fmt-cx` beside `crux` -> C++ path silently;
+  `CRUX_FMT_ENGINE=crux` turns any fallback into FMT0002 exit 2 (stage-install proves the engine).
   LSP format-on-save keeps the in-process C++ `format_source` (no spawn per keystroke-save;
   output identical by the differential). Alternative (user call): remove the C++ CLI path now
   and port json / discovery / diagnostics to fmt-cx first.

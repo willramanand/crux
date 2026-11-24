@@ -300,6 +300,11 @@ int run_formatter(int argc, char** argv) {
             if (auto code = run_fmt_cx(argc, argv, standard_input ? &*standard_input : nullptr)) {
                 return *code;
             }
+            // CRUX_FMT_ENGINE=crux (stage-install): a fallback to the C++ path is an error, so a
+            // missing or failing fmt-cx cannot pass for the Crux engine.
+            if (environment_value("CRUX_FMT_ENGINE") == "crux") {
+                throw FormatError("FMT0002", "CRUX_FMT_ENGINE=crux: fmt-cx did not run or refused");
+            }
         }
         // Operands: a file is formatted as given (twice is an error); a directory, or no operand
         // at all (the current package), expands to its .cx sources, which may overlap others.
