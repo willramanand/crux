@@ -363,6 +363,18 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `split_at_mut` (`SplitFirstMut { first: &mut T, rest }`, `SplitAtMut { left, right }`) are written on
   it, traps as D771. Why (b): no compiler-known std fn, one general mechanism, the disjointness
   promise stays explicit in `unsafe`; smallest checker change (one PointerMethod form, no new loan kind).
+- D780 (ROADMAP "StringView to std source" slice 2b, lead call, user-overridable): option (c) of the
+  slice 2b audit. `ref struct StringView { bytes: Slice<u8> }` lives in a tiny std leaf module, no
+  allocator / collection imports, marked with a lang-item annotation; the compiler auto-loads only that
+  leaf when a unit has a text literal or names StringView. `std::string` re-exports it (`pub import`,
+  R5.3d) and keeps the methods that allocate. Leaf name (builder default): `std::string::view`
+  (file string/view.cx under stdlib/std, slice 2c): text stays in the `std::string` family as `std::string::utf8`
+  does, a submodule loads without its parent, and `std::string::StringView` keeps its path through the
+  re-export. Lang item spelled in an existing reserved namespace, `@runtime::lang_item("StringView")`
+  (shipped std only, else E0901): no spec namespace change. Why not (a) implicit load of
+  `std::string`: drags allocator + collection modules into every literal-only program (pay for what
+  you use, compile speed). Why not (b) plain leaf + alias hook: still needs an implicit load, so (c)
+  only adds the annotation that makes the lookup explicit instead of name-based.
 
 ## Implementation notes
 
@@ -579,6 +591,25 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `stores_borrow` / `static_text_result` StringView arms + borrowing.cpp D776 opaque loans, re-run
   D555-D558 rejects. Compiler StringView sites now: checker 21, borrowing 4, crux.hpp 4, lowering 5,
   lsp builtins 2, modules 1, resolution 1.
+- Slice 2b core status (sv-std2c): D780 taken (option (c), see Calls); review BUG fixed (typo method on
+  a view with std::string loaded: "type 'StringView' has no method 'm'", was "has no methods"; the
+  checker has no did-you-mean helper). Core not started (time box): one atomic switch, too big for one
+  step. Sites (`grep -n "string_view()\|string_view_name" src`): checker 25, borrowing 5, crux.hpp 6,
+  lowering 5 (types.cpp:26 layout, expressions.cpp:152/160 retypes, debug_types.cpp:129), lsp
+  builtins 2, modules 1 (modules.cpp:590 built-in import), resolution 1. Order for slice 2c:
+  (1) `@runtime::lang_item` row (annotations.cpp table, Struct target, shipped std only) + leaf file;
+  (2) auto-load: parser flags a unit with a text literal / `StringView` name, Loader::visit queues a
+  hidden import of `std.string.view` (no alias introduced, no E0101 clash); `import
+  std::string::StringView` maps to the leaf without loading `std::string`; (3) identity:
+  `Type::string_view_name` = `std.string.view.StringView`, literal / retype types carry the struct's
+  traits (`borrows`), so `ref_struct()` / `contains_borrow()` answer generically; (4) lowering: drop
+  the types.cpp:26 arm (named_body gives `{{ptr, len}}`), literal + retypes build / take field 0,
+  debug_types + natvis show `bytes`; (5) `bytes()` / `byte_len()` as leaf methods, drop the
+  array_method hook (checker.cpp:7711 / 8276); (6) borrowing: drop `stores_borrow` /
+  `static_text_result` StringView arms and the D776 opaque-loan arms (borrowing.cpp:2653 / 2703 /
+  2726 / 2813 / 5573), static text = shared loan on the static root for the literal only; (7) re-run
+  D555-D558 rejects + D776 tests unchanged. Baseline (one run, std-heavy split / find / starts_with
+  program, warm cache): O0 0.88 s, O2 0.85 s; hello world `--release` 156160 B (must not grow).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
