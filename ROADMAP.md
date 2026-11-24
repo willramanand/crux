@@ -865,10 +865,10 @@ Lane C (tooling):
       parameters (`Wrap<T>` with `T: Share`). memory-model.md `### H4.1 implementation notes` Left
 - [x] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per
       op x order; x86-64 asm spot checks (`lock xadd`, xchg store, full fence) (slice 1, D857)
-- [ ] H4.2b [O] H4.2 slice 2: aarch64 IR + object (`ldar` / `stlr`), C `_Atomic` twin, `T*?` atomics,
-      `is_lock_free` / `get_mut`, LSP detail, debugger test. memory-model.md `## H4.2 implementation notes` Left
-      (slice 1 done: aarch64 object check, get_mut / is_lock_free D865, T*? E0860 D866, LSP; left: C twin,
-      bare `fence` import, debugger test)
+- [x] H4.2b [O] H4.2 slice 2: aarch64 IR + object (`ldar` / `stlr`), C `_Atomic` twin, `T*?` atomics,
+      `is_lock_free` / `get_mut`, LSP detail, debugger test. memory-model.md `## H4.2 implementation notes`
+      (slice 1: aarch64 object check, get_mut / is_lock_free D865, T*? E0860 D866, LSP; slice 2: LSP per-T
+      ops, ctest c-atomic-twins, bare `fence` import D867, lldb atomics)
 - [ ] H4.2c [O] `T*?` null-niche storage layout (one word, as at the C boundary) -> `Atomic<T*?>` (D866;
       friction-log 2026-11-24). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
 - [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.

@@ -206,10 +206,14 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   ops + `_explicit` forms (MemoryOrder params in detail), `atomic::` lists the fences
   (`features_completion.cpp` `atomic_members`); E0860 at the type mention was already done (H4.2,
   `make_instance`). Tests: `test_atomic_rejections` T*? row, lsp `test_atomic_completion`, manual 22.
-- Left (H4.2b slice 2): C `_Atomic` twin (both sides fetch_add one object; needs a C-object link path in
-  tests, shares H4.4's C-twin harness); bare `fence` via `import std::atomic::fence` (compiler fns have no
-  declaration -> symbol import fails; needs a symbol-import hook like memory ops); scripted debugger test
-  (debug-info rule); native aarch64 codegen (vendored LLVM X86-only) stays with cross-compilation.
+- H4.2b slice 2 done: LSP `a.` lists only the ops T has (`atomic_method_allowed`, one rule with checker
+  E0102), `_explicit` detail built from the table's parameters / result; aarch64 check = own test
+  `test_atomic_aarch64_object` (skipTest with reason); bare `import std::atomic::fence` (D867 import hook,
+  test `test_atomic_fence_symbol_import`, manual 22 Fences); ctest `c-atomic-twins`
+  (tests/interop_twins/test_c_atomics.py: Crux fetch_add + C `_Atomic` CAS thread on one object, size /
+  align pinned; H4.4 litmus twins reuse its `build_and_run`); debugger: tests/debugger/atomics.cx in
+  `debug-info-lldb-vars`. Native aarch64 codegen (vendored LLVM X86-only) stays with cross-compilation.
+- Left: none (D867 hook -> `@runtime::builtin` decls when D-C296 lands, debt row).
 
 ## H4.1 implementation notes
 - Code: `marker_rule` / `marker_type` / `bound_failure_tail` beside `plain_rule` (`src/checker.cpp`);
