@@ -11416,22 +11416,17 @@ fn main():i32{
         ]:
             with self.subTest(body=body):
                 self.reject(prelude + body + " fn main(){}", "E0102")
-        # Through a generic: `check` accepts the generic body (T is not a borrow); the instance
-        # with T = &u32 / SliceMut<u8> is E0102 at build.
+        # Through a generic: DF.3a (D760) refuses the borrowed instance (T = &u32 / a view) at
+        # the call (E0204) before the per-instance E0102 could run; a `<ref T>` form cannot
+        # return T from a raw pointer (no borrowed input).
         for body in [
             rd + "fn main(){var x:u32=1;var r=&x;let p=&raw r;let s=rd<&u32>(p);}",
             rd + "fn main(){var xs:u8[2]=[1,2];var v=xs[0..2];let p=&raw v;"
             "let s=rd(p);}",
         ]:
             with self.subTest(generic=body):
-                source = self.fixture(prelude + body)
-                self.accept(source.read_text())
-                result = self.invoke("build", source, "-o", source.parent / "rd.exe",
-                                     "--format", "json")
-                data = self.envelope(result)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
-                self.assertIn("D665", data["diagnostics"][0]["message"])
+                data = self.reject(prelude + body, "E0204")
+                self.assertIn("does not admit borrowed types", data["diagnostics"][0]["message"])
         # Plain pointees (scalars, structs, generic instances, pointers to borrows' targets)
         # and writes of a borrow stay accepted.
         for body in [
