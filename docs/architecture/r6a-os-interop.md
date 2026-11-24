@@ -134,6 +134,10 @@ gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (
      needed). LSP / `crux check` never run libclang: read cache, on miss one diagnostic "run crux build" (or
      background build). Skip report shown as build warnings. Check: fresh clone build, header edit -> regen,
      no-edit build = no libclang load, `--locked` drift error, vendored project builds without libclang.
+     Editor (user 2026-11-23: sdk_main.cx `import vk` / `import win` unresolved, no completion): tests/bind_c SDK
+     sample becomes a `crux.toml` project with `[c-import.vk]` / `[c-import.win]`; LSP test on it: import resolves
+     (no diagnostic), completion lists bound fns / structs / consts, hover shows C signature + header, go-to-def
+     opens the generated `.cx` in the cache; cold cache -> one "run crux build" diagnostic, never libclang.
    - 9e trust boundary (D985): inclusion-root check, identifier validation + keyword escape, output confined to `--out`,
      hostile seeds `tests/fuzz/bind_c/`, libclang crash -> named error. Check: each seed -> named error, no write outside.
 10. **R6a.10 [O] G1 WaitHandle + spawn** (B). Dep: R6a.4.
