@@ -1185,6 +1185,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         `w""`. Check: literal bytes test (NUL, escapes, UTF-8, interior NUL E-code), printf / vkCreateInstance
         run with `c""`, CString round trip + NulError, conformance rejects (`c""` to `StringView` no coercion),
         manual 03-types + interop section. Lane C, before 9e.
+  - [ ] R6a.9g byte literals (user 2026-11-23: tools/fmt-cx/lex.cx compares `c == 0x5F`; `'a'` is `char` (u32) so
+        `u8` compares need `as u8`). Defaults (D-C270, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
+        \xNN` only, non-ASCII = compile error; `b"..."` -> static `Slice<u8>` (any `\xNN`). C++ lexer + fmt-cx
+        lexer + C++ fmt + LSP tokens + Zed grammar. Check: literal value tests, reject table, corpus diff 0, fuzz
+        seeds, manual 03-types. Lane D after R6a.9f, before 9e; S1.9b then uses it.
   - [x] R6a.8 link inputs: `crux.toml [target.<name>] libraries` -> link line (bare names, D988) + `@link::name` on extern / export C items (`r6a-8-link-inputs`, D-C242 / D-C243, user32 `MessageBeep` twin, rejected-name table + mutant, cache key)
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
@@ -1357,7 +1362,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       unvalidated file contents + paths (may be non-UTF-8); after `check_utf8` use `StringView` for source, token text,
       names. Std first (SX): `StringView` starts_with / ends_with / find / split / byte_at / bytes, `Slice<T: Eq>` eq /
       starts_with / find (Rust `str` / `[T]` parity tests); then drop hand-rolled `starts` / `same` / `text_equals`
-      loops. Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
+      loops. Std `u8` ASCII methods (Rust parity: is_ascii_alpha / digit / hexdigit / alphanumeric / whitespace,
+      to_ascii_lower / upper) + R6a.9g `b'x'` literals -> no magic hex byte compares left in tools/fmt-cx.
+      Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux
