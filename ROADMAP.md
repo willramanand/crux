@@ -954,7 +954,9 @@ Placement (lead D627 note): needs R4c generics + R4d interfaces / closures; befo
 Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, manual section, conformance cases.
 - [ ] L1 range `for (x in xs)` + `a..b` / `a..=b` ranges + slicing `xs[a..b]` (resolves r4-foundations D103 range-for)
   - [x] L1 slice 1: range `for`, `for` over arrays / views, `xs[a..b]` slicing (`.slice` gone, D-C205), `while let` (D-C221), D-C264
-  - [ ] L1 slice 2: Iterator protocol + ArrayList / any Iterator `for`, `&mut` iteration, `enumerate`, Range values, D-C219 lint, tree-sitter / VS Code / LSP (core-ergonomics.md `### L1 slice 1` Not done)
+  - [x] L1 slice 2: Iterator protocol + ArrayList / any Iterator `for`, `&mut` iteration (D-C265)
+  - [x] L1 slice 3: D-C219 counting-loop lint W0920 + LSP quick fix (D-C266), O2 view-loop check
+  - [ ] L1 slice 4: Range values, StringView slicing + `.bytes()` / `.scalars()`, tree-sitter / VS Code / LSP for-heads (core-ergonomics.md `### L1 slice 3` Not done); `enumerate` waits on L2 tuples
 - [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691
 - [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [x] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review) -> `@build::embed` / `embed_text` (D-C231); `align = N` = slice 2 (hardening-debt.md L4)

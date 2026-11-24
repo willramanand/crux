@@ -181,9 +181,8 @@ struct Linter {
                 return;
             }
             const auto& root_type = root->type;
-            if (root_type.pointer() ||
-                (touched.calls &&
-                 (root_type.contains_mutable_borrow() || root_type.contains_ref_struct()))) {
+            if (root_type.pointer() || (touched.calls && (root_type.contains_mutable_borrow() ||
+                                                          root_type.contains_ref_struct()))) {
                 return;
             }
         }

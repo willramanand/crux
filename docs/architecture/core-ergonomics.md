@@ -331,6 +331,34 @@ Calls:
   tighten to the conformance when generic `T: Iterator` bounds iterate). `for (x in it)` moves `it`; `&mut it`
   borrows it.
 
+### L1 slice 3 (`l1-3`: D-C219 counting-loop lint + LSP quick fix, O2 IR check)
+
+- W0920 (src/lint.cpp `lint`, after a clean check, entry package only, `only` = one unit for the
+  editor): a C-style `for` with `var i = A` (no `$` hidden name), `i < B` / `i <= B`, step `i += 1` /
+  `i = i + 1` (the checker keeps `+=` with value `<place> + 1`), bounds literal / local / field /
+  `x.len()`, body never assigns / `&mut`-borrows / method-calls on `i` or `B`'s root local, and the
+  range keeps `i`'s type (D-C264: non-literal bounds already of `i`'s type; two literals = `i32`).
+  Span = the head's parentheses; `Diagnostic::fix` holds `(i in A..B)` / `..=`.
+- CLI: `cruxc check FILE --lint` (E0005 on build / run). LSP: documents.cpp adds the open file's lints
+  to `source.warnings` before the doc checks; features_actions.cpp offers "Rewrite as a range `for`".
+- O2 check: test_compiler.py `test_l1_view_for_o2_drops_bounds_check` runs the `--release --emit-llvm`
+  IR through `CRUX_CLANG -O2` (the compiler has no post-pipeline dump): the `noinline` view-loop fn
+  keeps P0006 before, has no `crux_panic` and a `<4 x i32>` vector body after.
+- Tests: `test_l1_counting_for_lint` (3 hits incl. labeled `<=` + `j = j + 1`; stepped counter,
+  `u8` literal bounds, mutated bound, step 2 stay quiet; plain check quiet; `build --lint` E0005),
+  test_lsp.py `test_code_action_counting_for_to_range`; manual ch11 counting example (doctested).
+- Not done (slice 4): `Range<T>` / `RangeInclusive<T>` values; `StringView` slicing (char-boundary
+  check) + `.scalars()` / `.bytes()` iterators; tree-sitter grammar (+ Zed pin) / VS Code grammar for
+  `for (x in ..)`; LSP hover / completion in `for` heads; `enumerate` (L2 tuples); std `iter()`
+  ref-struct iterators on containers (R5c).
+
+Calls:
+
+- **D-C266:** the lint is opt-in on the command line (`--lint`) and always on in the editor: many
+  existing programs and tests use counting C-style loops, and plain `check` / `build` output stays
+  unchanged. JSON `fixes` stays empty for W0920 until the compiler can fill the schema's
+  `original_sha256`; the fix lives in the message and the LSP quick fix.
+
 ### L8 slice 1 (`l8-match`: half-open ranges + `if let` patterns)
 
 - Bug carry first: G2 `editor-grammars` failed on `test_operator_bound_args_run` #2/#3: not the grammar
