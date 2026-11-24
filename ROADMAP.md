@@ -907,9 +907,10 @@ edits + TARGETS.md table. Needs only H4.3 statics. D-H5.1..12 in doc.
 - [x] H5.2 [O] Profile `cpu` / `features` keys (replace hard-coded `src/codegen/emit.cpp:65-66`), `@target::feature`.
       Check: IR `target-cpu` / `target-features`; avx2 branch selected with `cpu = "x86-64-v3"`; cache key test
       (done sa-8, D-C308: `--cpu` / `--target-feature`, root `[target.*] cpu` / `features`; build-config.md notes)
-- [ ] H5.3 [O] `@build::profile` / `@build::feature`, manifest `[features]`, unification, lock record, E0804, bounded
+- [x] H5.3 [O] `@build::profile` / `@build::feature`, manifest `[features]`, unification, lock record, E0804, bounded
       parsing. Check: 2-package graph tests; lock diff; cache invalidation. Slice 1 done (`h5`: root features,
-      custom profiles, cruxc flags, E0804); slice 2 left (build-config.md `## Implementation notes` Left)
+      custom profiles, cruxc flags, E0804); slice 2 done (`h5-3a2`: `dep/feat`, per-package sets, lock 2, plan 2,
+      per-unit `condition_inputs`, D-C309..D-C313; build-config.md `### H5.3a slice 2`)
 - [x] H5.4 [O] Conditions on block statements. Check: inactive block's missing SDK import never opened; E0122 tests
 - [ ] H5.5 [O] Phase end: security review (manifest parsing) + formatter / grammars / LSP + gates
 - [x] Rhift need H5-2 (H5.4b): gated enum variants (conditions on closed-enum variants, gated arms, exhaustiveness per configuration; U9) (rhift-design.md §7)

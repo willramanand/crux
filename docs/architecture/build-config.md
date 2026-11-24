@@ -165,6 +165,16 @@ Roadmap `ROADMAP.md` `## H5`. Consumers: Rhift H5-1 / H5-2 (`C:/repos/rhift-wt/g
 - D-C308 `@target::feature("x")`: spelling check only (`[a-z0-9._-]`, 1..64 bytes; else E0121); a name the
   table does not know evaluates false (like D-H5.2 future values). Flag / manifest names must be known
   (cruxc E0005, crux PKG0001). Bounds: 256 changes per flag set / manifest list (not D-H5.5's 1024).
+- D-C309 crux.lock format 2 only: a format-1 lock is PKG0007 "delete crux.lock and run crux fetch" (no reader,
+  no auto-rewrite); a package with no enabled default feature has no `features` row.
+- D-C310 Plan schema 2 only; with a plan cruxc refuses `--profile` / `--feature` / `--declare-feature` (E0005):
+  the plan carries profile chain + per-package sets (supersedes D-C303's flag forwarding for crux builds).
+- D-C311 CGU keys hash per-unit `condition_inputs` instead of the profile / feature key; the cache slot is shared
+  across feature sets (a toggle back hits the store); plan-less cruxc keeps the key in the no-op record only.
+- D-C312 Custom profile output dir `.crux/build/<profile>` for `crux build` / `run`; `crux test` / fuzz dirs keep
+  dev / release (debt).
+- D-C313 Undeclared feature names (manifest request, `dep/feature`, CLI) are echoed after the spelling check;
+  only bound / shape failures stay silent.
 
 ## Implementation notes (branch `h5`, 2026-11-24)
 - Done H5.0 (spec 16 rules 1/2/5, TARGETS.md table), H5.1, H5.3b compiler side, H5.4, H5.4b, H5.3a slice 1.
@@ -192,7 +202,34 @@ Roadmap `ROADMAP.md` `## H5`. Consumers: Rhift H5-1 / H5-2 (`C:/repos/rhift-wt/g
   `target-cpu` / `target-features` (both sinks; sink check covers it). Errors: cruxc `E0005`, crux `PKG0001`
   (design said E0816 = sanitizer code). `[target.<alias>]` values never echoed; not lock inputs (build only).
   Not done: `native` (D-H5.4 host query) -> hardening-debt.
-- Left: H5.3a slice 2
-  (dependency `dep/feat`, per-package feature sets, lock `format_version` 2, plan `schema_version` 2,
-  per-unit `condition_inputs` + `crux-cgu-4` / `crux-input-4`, custom-profile build dir); `c enum` gated
-  members; H5.5.
+
+### H5.3a slice 2 (branch `h5-3a2`, 2026-11-24)
+- Manifest: `[features]` entries `feature` | `dep/feature` (dep = `[dependencies]` key, `valid_alias`; one `/`);
+  requirement `features = [..]` (<= 1024 names) + `default_features = <bool>`. `Dependency` gained both.
+  Declaration digest gains `features` (table) / requirement `features` + `default_features` only when set.
+- `resolve_features(graph, FeatureRequest)` (`src/project.hpp`): worklist of (package, feature) over sets;
+  defaults requested once per package (root unless `--no-default-features`, each requirement unless
+  `default_features = false`); `default` entries resolve like feature entries. Undeclared name -> PKG0001 naming
+  the package + the (spelling-checked) name.
+- Lock 2: `lock_format_version` + `check_lock_format` (`src/project.cpp`); `locked_graph` writes `features`
+  (sorted default resolution) per package with any; `locked_selection` accepts the field, bounds it (array,
+  <= 1024, `valid_build_name`; PKG0007, no echo) and the existing `data != locked_graph(graph)` check rejects a
+  hand-edited set. Lane A (r6a-9e3) adds `[[c_import]]` rows to the same file without a bump: merge keeps
+  both (one bump = this one). `examples/packages/vortex-packer/crux.lock` bumped by hand (no features).
+- Plan 2 (`source_plan(graph, sets, profiles)`): per package `declared_features` + `features`, top-level
+  `profiles` (custom chain only). cruxc (`src/source_plan.cpp`): schema 2 only, `profiles` 1..2 names ending in
+  dev / release, per-package lists <= 1024 sorted unique spellings, `features` subset of declared.
+  `BuildConfig::packages` + `for_package(id)`: the loader selects each module with its package's sets (a
+  package the plan lacks, e.g. std: none, all checked).
+- Keys: `target_config_key` (cpu / target features: option key, slot, every CGU) split from
+  `build_conditions_key` (profile / features: plan-less cruxc no-op only, `request.conditions`). `select_target`
+  records `Module::condition_inputs` in the E0804 walk; `cgu_keys` hashes them per unit when non-empty.
+  Domains `crux-cgu-4`, `crux-input-4` (+ `conditions=`).
+- Test graph (app -> lib, app -> mid -> lib): root-only `gpu` toggle -> 1 CGU built, 2 reused.
+- Size: hello `--release` 155136 B before (sa-8 build) and after (Windows x64).
+- Security review (manifest + lock + plan = untrusted / persisted): every new count bounded at parse
+  (features / requirement list / lock row / plan list 1024; profile chain 2), names spelling-checked before
+  use (64 bytes, one `/` level), bound + shape errors never echo the value (tests: 9 manifest, 4 lock rows,
+  format 1), lock values cross-checked against the manifest resolution, resolution terminates on cycles (sets),
+  no new path / file access. Plan fields come from crux but are re-checked by cruxc (same bounds).
+- Left: `c enum` gated members; H5.5 (phase end). H5.3a done (slice 2 below).

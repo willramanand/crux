@@ -128,6 +128,35 @@ fn main(): i32 {
 `E0804` is a `@build::feature("name")` whose name the package's `[features]` table does not declare, or a
 `pub` item that only exists when a feature is off (`not(feature)`).
 
+## Package features and profiles
+
+A package declares features in `crux.toml`; `@build::feature("name")` tests them in that package's
+code only. A dependency gets the union of what every dependent asks for: its own `default` (unless
+that dependent sets `default_features = false`), the dependent's `features = [..]`, and any
+`"dep/feature"` entry of an enabled feature.
+
+```toml
+[dependencies]
+gfx = { path = "../gfx", features = ["vulkan"], default_features = false }
+
+[features]
+default = ["fast"]
+fast = ["gfx/simd"]
+debug_draw = []
+
+[profile.bench]
+inherits = "release"
+```
+
+- `crux build --features debug_draw`, `--no-default-features`, `--all-features` choose the root's
+  features; `--profile bench` builds into `.crux/build/bench` and `@build::profile("release")` is
+  true there too.
+- `crux.lock` (format 2) records each package's default feature set; CLI choices never rewrite it,
+  and `--locked` fails when a manifest change would. A format-1 lock is refused: delete it and run
+  `crux fetch`.
+- Toggling a feature rebuilds only the modules whose conditions read it (and their importers when
+  an interface changes).
+
 ## `--target` and `capabilities`
 
 ```text

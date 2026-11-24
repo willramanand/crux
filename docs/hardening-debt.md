@@ -429,9 +429,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lang | DF.1b: linear-element view check covers fn signatures + bodies; methods of generic structs (`fn Box.m(v: Slice<T>)` with the struct's `<linear T>`) not probed | src/checker.cpp bodies() signature loop | HX
 
 ## Tooling (lane C)
-- [ ] build-config | H5.3a slice 1: crux applies the root feature set to every package; a dependency with `@build::feature` sites gets E0804 (no `dep/feat`, per-package sets) | src/project_main.cpp | H5.3a slice 2
-- [ ] build-config | H5.3a slice 1: no lock `format_version` 2 / plan `schema_version` 2 feature records; conditions key coarse (whole option key, no per-unit `condition_inputs`, `crux-cgu-4`) | build-config.md Implementation notes | H5.3a slice 2
-- [ ] build-config | custom profile output dir shares `release` / `debug` per inherits (no `target/<profile>`) | src/project_main.cpp | H5.3a slice 2
+- [x] build-config | H5.3a slice 1: root feature set applied to every package (done slice 2: per-package sets, `dep/feat`) | src/project_main.cpp | H5.3a slice 2
+- [x] build-config | H5.3a slice 1: no lock 2 / plan 2 records, coarse conditions key (done slice 2: `condition_inputs`, `crux-cgu-4`) | build-config.md Implementation notes | H5.3a slice 2
+- [ ] build-config | custom profile dir only for `crux build|run` output; `crux test` binaries + fuzz dirs still `dev` / `release` | src/project_main.cpp:353, :1018 | HX
+- [ ] build-config | H5.3a slice 2: LSP / analysis plans carry no feature sets (conditions see no features, no E0804 in the editor) | src/lsp/documents.cpp plan_for | R3 / H5.5
+- [ ] build-config | H5.3a slice 2 FAST: no fuzz corpus for `[features]` / dependency requests / lock `features` rows / plan 2 fields (example rejection tests only) | src/project.cpp, src/source_plan.cpp | H5.5
+- [ ] build-config | H5.3a slice 2: `condition_inputs` per module, not per CGU bucket or per function (a toggle rebuilds the whole module of each reader) | src/build_cache.cpp unit_input | P2
+- [ ] build-config | H5.3a slice 2: `crux plan` JSON does not list feature sets (only the cruxc plan file) | src/project_main.cpp report | HX
 - [ ] build-config | H5.2 FAST: no `native` CPU (D-H5.4 LLVMGetHostCPUName / HostCPUFeatures, resolved key) | src/target.cpp cpu_rows | H7.4 / HX
 - [ ] build-config | H5.2 FAST: CPU / feature table hand-written, not diffed vs `clang -march=x86-64-vN -dM -E` / LLVM's x86 implication graph (approximate; aarch64 two CPUs only) | src/target.cpp feature_rows | HX
 - [ ] build-config | H5.2: LSP + `crux doc` sessions use the default CPU (manifest `[target.*] cpu` ignored -> avx2 branches shown inactive); `crux` CLI has no `--cpu` flag (manifest only) | src/lsp, src/project_main.cpp | H5.3a slice 2

@@ -1590,9 +1590,11 @@ For the proposed filesystem read operation: return bytes without text conversion
 3. `@build::profile("dev" | "release" | <custom>)` and `@build::feature("name")`. Profile-dependent code is the
    user's explicit choice; the compiler changes no semantics, so section 1 rule 4 holds. [T3]
 4. Package features:
-   - Manifest `[features]` has `default = [...]` and entries like `name = ["dep/feature", ...]`.
-   - The project tool unifies features per package across the graph, records the set in `crux.lock`, and feature
-     sets enter cache keys.
+   - Manifest `[features]` has `default = [...]` and entries like `name = ["dep/feature", ...]`; a dependency
+     entry may request `features = [...]` and opt out of its defaults with `default_features = false`.
+   - The project tool unifies features per package across the graph (each package's conditions see its own
+     set), records the default sets in `crux.lock`, and each module's cache key holds the feature values its
+     conditions read.
    - Features are additive: a `pub` item gated by `not(feature(...))`, or an undeclared feature name -> E0804.
    - Feature tables are bounded at the manifest parse boundary. [T2, security]
 5. Conditions attach to imports, declarations, block statements (`@target::os("windows") { ... }`), variants of
