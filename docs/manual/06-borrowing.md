@@ -465,6 +465,29 @@ fn main() {
 }
 ```
 
+Moving a value while a loan on it is live is `E0202` whatever its type. In a generic body that includes a
+plain `T`, since an instance may give it a destructor:
+
+```crux expect-error=E0202
+module borrowing::move_generic;
+
+fn sink<T>(t: T) {
+}
+
+fn look<T>(r: &T): i32 {
+    return 1;
+}
+
+fn d<T>(t: T): i32 {
+    let r = &t;
+    sink(move t); // r still reads t below
+    return look(r);
+}
+
+fn main() {
+}
+```
+
 ### Borrowed type arguments: `<ref T>`
 
 A plain type parameter `T` never holds a borrow: `id(&a)` with `fn id<T>(x: T): T` is `E0204`, and the message

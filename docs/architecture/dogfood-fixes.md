@@ -325,6 +325,11 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   children of the field's carried loan, exclusive only if both levels are (`carried_nested`); carried_references
   answers paths that start with one `carried_loans`. Deeper levels stay E0902 (user code cannot write them: a ref
   struct field referencing a ref struct is E0207).
+- D768 (DF.3b slice 6) `move x` conflicts with every live loan on x whatever x's type (borrowing.cpp
+  Expr::Move: was gated on `needs_cleanup()`). Closes an unsound accept: a generic body moved a borrowed `T` /
+  `Box<T>` (T may be a drop type), also with RECHECK. Concrete non-drop noncopyable locals that can be
+  borrowed today (ref structs need `let rr = &r`, still E0902) were not reachable; the rule is needed once
+  `let rr = &r` lands (a moved ref struct's `&mut` loan would otherwise alias rr).
 
 ## Implementation notes
 
@@ -470,5 +475,9 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   param type" now reports the general `<ref T>` E0204 message. Found: generic-body move of a `T` value while a
   loan on it is live is accepted (borrowing.cpp Move checks loans only for `needs_cleanup()` types; a type
   parameter is not), also with RECHECK: debt row, BUG.
-- Left (DF.3b slice 6): `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two
-  live items), a local `let rr = &r` of a borrow-carrying value, `&mut StringView` (needs StringView loans).
+- DF.3b slice 6: soundness fix only (D768), time box. Test `test_generic_move_while_borrowed_rejected`
+  (rejects `T`, closure capturing `&t`, `Box<T>`, `&mut` loan, concrete drop twin; each also with RECHECK;
+  accept: loan ends before the move, O0 = 42); manual 06 `move_generic`.
+- Left (DF.3b slice 7): `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two
+  live items), a local `let rr = &r` of a borrow-carrying value (liveness: uses of rr read r's loans; D768
+  already rejects moving r while rr lives), `&mut StringView` (needs StringView loans).
