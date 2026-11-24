@@ -1628,3 +1628,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std-map | R5.10b s3: bench = P1 u64 rows only (n 8..10^6); no P2-P4 / C1 / n = 0 / 1 / 10^7 / String keys / absl; Crux 3-6x behind hashbrown on lookups (SipHash-1-3 vs foldhash, PERFORMANCE.md R5.10b) | scripts/bench_collections.py | R5.10b slice 4
 - [ ] std-map | R5.10b s3: X3 LSP row, X4 natvis / lldb / gdb views, X5 names test not done | tests/test_lsp.py, runtime/debug | R5.10b slice 4
 - [ ] lang-sealed | R5c.1 slice a FAST: scalar-owner sealed path (`fn u32.m` in std) has no std method / test; E0101 built-in-name refusal untested; no CRUX_INTERNAL_RECHECK_INSTANCES run, no module-interface rekey check, no C2 bench | src/checker.cpp sealed_method | R5c.1 slice 2
+- [ ] std-thread | R8.1 review nit: `JoinHandle<R>` holds `Packet<R>*` with no opt-in -> neither Share nor Transfer; cannot join on another thread (Rust JoinHandle is Send) | stdlib/std/thread.cx JoinHandle | R8.1 slice 2
+- [ ] std-thread | R8.1 review nit: `thread::start` OS refusal leaks Packet + Job + boxed closure before the assert (fine while it panics, D-R8.3) | stdlib/std/thread.cx start | R8.3
