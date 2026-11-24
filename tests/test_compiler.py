@@ -17249,7 +17249,7 @@ fn main(): i32 {
                                     'link::dllimport','link::name',  # R6a.7 slice 4 (D-C241), R6a.8
                                     'runtime::lang_item',  # D780: shipped std's StringView
                                     'runtime::builtin','runtime::print'})  # SA.6 slice 3 (D-C296), slice 2 (D-C295)
-        self.assertEqual(rows['runtime::lang_item']['choices'],['StringView'])
+        self.assertEqual(rows['runtime::lang_item']['choices'],['StringView','CStr','WStr'])  # D785
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
