@@ -12877,6 +12877,62 @@ fn main():i32{
                 self.reject(head + body, "E0202", env=recheck)
         self.native(head + " if let a = it.next() { *a += 41; } return xs[0] as i32; }", 42)
 
+    def test_k16a_move_out_restore(self):
+        # K16a (DF.3c slice 3, generics-borrowing.md): a view moves out of `self.rest` through
+        # `&mut self` across statements (P1b `next` shape) and must be restored before every exit;
+        # the store may carry a split of the moved-out view (call results on it), not a reborrow
+        # of the field or a foreign loan. Old: E0902 (same-statement restore only).
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module main; import std::slice; enum E { bad }"
+                " ref struct ItemsMut<T> { rest: SliceMut<T>; other: u32; }"
+                " fn fail(): void fails E { return err(E.bad); }"
+                " fn ItemsMut.next(self: &mut ItemsMut<T>, flag: bool): &mut T? from self.rest {"
+                " if (self.rest.len() == 0) { return null; }")
+        main = (" fn main(): i32 { var xs: u32[3] = [1, 2, 3];"
+                " var it: ItemsMut<u32> = { rest: &mut xs, other: 0 };"
+                " if let a = it.next(true) { *a += 40; } if let b = it.next(false) { *b += 0; }"
+                " let n = it.rest.len() as u32; return (xs[0] + xs[1] - 1 + n - 1) as i32; }")
+        split = " let s = slice::split_first_mut<T>(move self.rest);"
+        for label, body in {
+            "next": split + " self.other = 1; self.rest = move s.rest; return move s.first; }",
+            "split again": split + " let t = slice::split_at_mut<T>(move s.rest, 0);"
+                           " self.rest = move t.right; return move s.first; }",
+            "loop": " var k: usize = 0; while (k < 0) {" + split + " self.rest = move s.rest; k += 1; }"
+                    " let n = self.rest.len(); let s = slice::split_first_mut<T>(move self.rest);"
+                    " self.rest = move s.rest; return move s.first; }",
+        }.items():
+            with self.subTest(accept=label):
+                for mode in ("debug", "release"):
+                    self.native(head + body + main, 42, mode=mode)
+                self.accept(head + body + main, env=recheck)
+        for label, (body, code) in {
+            "exit early": (split + " if (flag) { return null; } self.rest = move s.rest;"
+                           " return move s.first; }", "E0206"),
+            "restored on one branch": (split + " if (flag) { self.rest = move s.rest; } return null; }",
+                                       "E0206"),
+            "try exit": (" return null; } fn ItemsMut.step(self: &mut ItemsMut<T>) fails E {" + split +
+                         " try fail(); self.rest = move s.rest; return ok(); }", "E0206"),
+            "hole read": (split + " let n = self.rest.len(); self.rest = move s.rest;"
+                          " return move s.first; }", "E0201"),
+            "moved twice": (split + " let t = move self.rest; self.rest = move s.rest;"
+                            " return move s.first; }", "E0201"),
+            "loop hole": (" var k: usize = 0; while (k < 1) {" + split + " k += 1; } return null; }",
+                          "E0203"),
+            "foreign store": (split + " var ys: T[0] = []; self.rest = &mut ys; return move s.first; }",
+                              "E0204"),
+            "reborrow store": (" let n = self.rest.len(); let s = slice::split_at_mut<T>(self.rest[0..n], 1);"
+                               " self.rest = move s.right; return null; }", "E0204"),
+        }.items():
+            with self.subTest(reject=label):
+                self.reject(head + body + main, code)
+                self.reject(head + body + main, code, env=recheck)
+        # Only a `&mut` parameter's referent (a local reference keeps the same-statement rule).
+        local = ("module main; import std::slice; ref struct ItemsMut<T> { rest: SliceMut<T>; }"
+                 " fn main(): i32 { var xs: u32[2] = [1, 2]; var it: ItemsMut<u32> = { rest: &mut xs };"
+                 " let r = &mut it; let s = slice::split_first_mut<u32>(move r.rest);"
+                 " r.rest = move s.rest; return 0; }")
+        self.reject(local, "E0902", status="unsupported")
+
     def test_std_slice_text_ascii(self):
         # S1.9b (D-C284): slice::eq / starts_with / ends_with / find (T: Eq), string::starts_with /
         # ends_with / find on StringView, ascii:: byte classes + case maps; Rust `[T]` / `str` /

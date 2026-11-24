@@ -2087,6 +2087,9 @@ class BorrowChecker {
     std::unordered_map<int, std::vector<std::pair<Projection, Reference>>> carried_nested;
     // R4b b7: per loan of a `&t` borrow of a ref struct local, the references t carried then.
     std::unordered_map<int, std::vector<Reference>> borrowed_carried;
+    // DF.3c slice 3 (K16a): per call-result loan, the input loan it was taken below (-1 when
+    // more than one), so a store can tell a split of the moved-out view from a reborrow.
+    std::unordered_map<int, int> returned_input_of;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
     // Holders prune() dropped while the right operand of `&&` / `||` / `??` ran (null otherwise).
@@ -2491,13 +2494,40 @@ class BorrowChecker {
             for (const auto& reference : stored) {
                 const bool held =
                     std::any_of(carried->begin(), carried->end(), [&](const Reference& inner) {
-                        return inner.loan == reference.loan && inner.at == reference.at;
+                        return inner.at == reference.at &&
+                               (inner.loan == reference.loan ||
+                                returned_below(reference.loan, inner.loan));
                     });
                 if (!held) {
                     source.fail("E0204", rule, span);
                 }
             }
         }
+    }
+    // DF.3c slice 3 (K16a): `loan` was taken by `from` calls directly on `held` itself (each
+    // link a call result whose one input loan is the previous link, ending at `held`, e.g.
+    // `split_first_mut(move self.rest).rest` on the moved-out view): a subplace of what the
+    // field already holds, so the caller's view of the referent's loans does not grow. Not a
+    // fresh-loan origin (an exclusive place of its own), not a call on a reborrow of the field
+    // (`split_at_mut(self.rest[0..n], 1)`: its input is the reborrow's loan, not `held`).
+    bool returned_below(int loan, int held) const {
+        const auto& base = loans.at(static_cast<size_t>(held)).path;
+        for (size_t step = 0; step < loans.size(); ++step) {
+            const auto found = returned_input_of.find(loan);
+            if (found == returned_input_of.end() || found->second < 0) {
+                return false;
+            }
+            const auto& path = loans.at(static_cast<size_t>(loan)).path;
+            if (path.root != base.root || path.fields.size() <= base.fields.size() ||
+                !prefix_of(base.fields, path.fields) || !returned_origin(path.fields.back())) {
+                return false;
+            }
+            loan = found->second;
+            if (loan == held) {
+                return true;
+            }
+        }
+        return false;
     }
     LoanSet field_references(const Expr& e, const LoanSet& input, const State& state) const {
         const Type* type = &e.args[*e.borrow_source]->type;
@@ -2800,6 +2830,20 @@ class BorrowChecker {
             return nullptr;
         }
         return state.local(path.root.symbol());
+    }
+    // DF.3c slice 3 (K16a): the moved fields a place is checked against. A local's own fields;
+    // a `&mut` parameter's referent (root parameter) keeps its holes, the fields moved out
+    // through it, in the parameter local's list (a reference has no fields of its own, so the
+    // reference local itself is never checked against them).
+    static const Local* moved_owner(const State& state, const Path& path) {
+        if (!path.root.is_local() && !path.root.is_parameter()) {
+            return nullptr;
+        }
+        const auto* local = state.local(path.root.symbol());
+        if (!local || path.root.is_local() == local->type.reference()) {
+            return nullptr;
+        }
+        return local;
     }
     // A copy or move out of `e` takes the obligations below it along. Only locals hold
     // obligations: a referent reached through a reference parameter is the caller's (D148).
@@ -4064,7 +4108,7 @@ class BorrowChecker {
     // `overwrite` (`place = value`) reinitialises exactly a moved field or an aggregate above
     // one; writing into a moved field stays E0201 / E0203.
     void check_moved(const Path& path, const State& state, bool overwrite, Span span) const {
-        const auto* local = local_find(state, path);
+        const auto* local = moved_owner(state, path);
         if (!local || local->moved_fields.empty()) {
             return;
         }
@@ -4113,7 +4157,7 @@ class BorrowChecker {
     // `a.b` for a field path below a value of `type` (struct fields only).
     std::string field_name(const Type& type, const Projection& path) const {
         std::string out;
-        const Type* current = &type;
+        const Type* current = type.reference() ? &*type.element : &type; // a referent's holes
         for (size_t index : path) {
             auto found = program.structures->find(current->name);
             if (found == program.structures->end() || index >= found->second->fields.size()) {
@@ -4362,6 +4406,7 @@ class BorrowChecker {
         Projection path;
         const Expr* at = e.args[0].get();
         bool through = false;
+        size_t hops = 0;
         for (; at->kind == Expr::Member || at->kind == Expr::Dereference; at = at->args[0].get()) {
             const auto& base = at->args[0]->type;
             if (at->kind == Expr::Dereference || base.reference()) {
@@ -4371,10 +4416,11 @@ class BorrowChecker {
                 if (base.form != Type::MutableReference) {
                     source.fail("E0206",
                                 "cannot move a field out through a shared reference (only a "
-                                "`&mut` place restored by the same statement may move)",
+                                "`&mut` place restored before every exit may move)",
                                 e.span);
                 }
                 through = true;
+                ++hops;
                 if (at->kind == Expr::Dereference) {
                     continue;
                 }
@@ -4399,13 +4445,18 @@ class BorrowChecker {
         if (at->kind != Expr::Name || !at->link_name.empty()) {
             source.fail("E0902", "partial moves of noncopyable places are not implemented", e.span);
         }
-        if (through) {
+        std::reverse(path.begin(), path.end());
+        if (through && restore_place != nullptr && same_place(*e.args[0], *restore_place)) {
             move_restore(e, *at, moved_value, state);
             return;
         }
-        std::reverse(path.begin(), path.end());
-        for (const auto& place : places(*e.args[0], state)) {
-            access(place, true, state, e.span);
+        if (through) {
+            // K16a: the hole is recorded below, in the `&mut` parameter local's moved fields.
+            move_out(e, *at, hops, path, moved_value, state);
+        } else {
+            for (const auto& place : places(*e.args[0], state)) {
+                access(place, true, state, e.span);
+            }
         }
         if (!state.reachable() || !state.has_local(at->symbol)) {
             return;
@@ -4468,6 +4519,85 @@ class BorrowChecker {
             access(place, loan.mut, state, e.span);
         }
         restore_moved = true;
+    }
+    // DF.3c slice 3 (K16a, D110 through `&mut`): `let s = (move self.rest).split()` leaves a hole
+    // in the caller's referent, kept in the parameter local's moved fields (see moved_owner).
+    // Sound because `self` is the only path to the referent while the call runs: every use of
+    // the hole or of an aggregate above it is E0201 / E0203 / E0206 (check_moved), a store of
+    // the whole field restores it, and every exit (return, `try`, the end) with a hole left is
+    // E0206 (check_holes). A panic aborts without unwinding (spec §7), so no caller sees it.
+    // Only one `&mut` hop from a parameter, and only a field without cleanup (the store into
+    // the hole drops nothing).
+    void move_out(const Expr& e, const Expr& root, size_t hops, const Projection& path,
+                  const Value& moved, State& state) {
+        const bool parameter = root.kind == Expr::Name && root.link_name.empty() &&
+                               root.type.form == Type::MutableReference &&
+                               std::any_of(function.parameters.begin(), function.parameters.end(),
+                                           [&](const auto& p) { return p.symbol == root.symbol; });
+        if (!parameter || hops != 1 || path.empty()) {
+            source.fail("E0902",
+                        "a field moves out through a reference only from a `&mut` parameter's "
+                        "referent (one reference deep), or when the same statement stores it "
+                        "back (`self.f = (move self.f).slice(1, n)`)",
+                        e.span);
+        }
+        if (borrow_cfg::may_need_cleanup(e.type)) {
+            source.fail("E0206",
+                        "cannot move a field that needs cleanup out through a reference (take "
+                        "it with `memory::replace`)",
+                        e.span);
+        }
+        const auto accessed = places(*e.args[0], state);
+        for (const auto& place : accessed) {
+            if (place.path.root != Root::parameter(root.symbol) || place.path.fields != path) {
+                source.fail("E0902", "moved place provenance could not be established", e.span);
+            }
+            access(place, true, state, e.span);
+        }
+        // As move_restore: a live reborrow through the field's references conflicts.
+        const LoanSet moved_refs = moved.references.def();
+        for (const auto& reference : moved_refs) {
+            const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+            Access place{loan.path, reference.permits, loan.mut, moved_refs.size() == 1};
+            add_parent(place, reference.loan);
+            access(place, loan.mut, state, e.span);
+        }
+    }
+    // K16a: a store of a hole (or an aggregate above it) through the parameter fills it.
+    void restore_hole(State& state, const Path& target) {
+        if (!target.root.is_parameter() || !moved_owner(state, target)) {
+            return;
+        }
+        auto& holes = state.local_mut(target.root.symbol()).moved_fields;
+        const auto first = moved_at(holes, target.fields);
+        auto last = first;
+        while (last != holes.end() && prefix_of(target.fields, last->path)) {
+            ++last;
+        }
+        if (first != last) {
+            charge(static_cast<uint64_t>(holes.end() - first));
+            holes.erase(first, last);
+        }
+    }
+    // K16a: an exit with a field still moved out of a `&mut` parameter's referent.
+    void check_holes(const State& state, Span span) {
+        for (const auto& parameter : function.parameters) {
+            if (parameter.type.form != Type::MutableReference) {
+                continue;
+            }
+            const auto* local = state.local(parameter.symbol);
+            if (!local || local->moved_fields.empty()) {
+                continue;
+            }
+            const auto& hole = local->moved_fields.front();
+            std::string message = "field '";
+            message += field_name(local->type, hole.path);
+            message += "' of '*";
+            message += parameter.name;
+            message += hole.certain ? "' was" : "' may have been";
+            message += " moved out and is not restored before this exit (store it back first)";
+            fail_moved("E0206", message, span, hole.span);
+        }
     }
     static bool same_place(const Expr& a, const Expr& b) {
         if (a.kind != b.kind) {
@@ -5097,6 +5227,13 @@ class BorrowChecker {
                         auto output =
                             borrow(e, place, kind == Type::MutableReference, state, !from_field);
                         output.at = at;
+                        if (!e.fresh_loan) {
+                            auto [slot, added] =
+                                returned_input_of.try_emplace(output.loan, reference.loan);
+                            if (!added && slot->second != reference.loan) {
+                                slot->second = -1;
+                            }
+                        }
                         result.references.add(output);
                     }
                 }
@@ -5462,6 +5599,7 @@ class BorrowChecker {
                 for (const auto& target : targets) {
                     auto* local = local_at(state, target.path);
                     if (!local) {
+                        restore_hole(state, target.path);
                         continue;
                     }
                     // A returned borrow designates some subplace of `prefix`: a result written
@@ -5633,6 +5771,7 @@ class BorrowChecker {
                         defs_check(); // the expression's writes before it diverged
                         return;
                     }
+                    check_holes(state, st.span); // K16a: before the result's loans are read
                     verify_return(value, st.span);
                 }
                 state.set_held_results(0);
@@ -6154,6 +6293,7 @@ class BorrowChecker {
         addressed_misses = 1;
     }
     void check_results(const State& state, Span span) {
+        check_holes(state, span);
         if (state.held_results()) {
             source.fail("E0301",
                         "error propagation would discard an earlier unhandled result argument",
@@ -6324,6 +6464,7 @@ class BorrowChecker {
         carried_parameters.clear();
         carried_nested.clear();
         borrowed_carried.clear();
+        returned_input_of.clear();
         for (size_t index = 0; index < function.parameters.size(); ++index) {
             const auto& parameter = function.parameters[index];
             parameter_roots[Root::parameter(parameter.symbol)] = index;
