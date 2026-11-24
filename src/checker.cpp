@@ -177,6 +177,20 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
         }
         boundary = boundary == 0 ? std::string::npos : name.find_last_of('.', boundary - 1);
     }
+    // A built-in type import (`import std::ffi::CStr;`, D780 / D785) binds no symbol: its
+    // static members (`CStr.from_bytes_with_nul_unchecked`) live in the lang item's leaf module.
+    const auto root = name.find('.');
+    if (const auto builtin = unit.builtin_types.find(name.substr(0, root));
+        root != std::string::npos && builtin != unit.builtin_types.end()) {
+        const std::string_view internal = builtin->second;
+        const auto dot = internal.rfind('.');
+        for (auto& candidate : program.units) {
+            if (candidate->module.name == internal.substr(0, dot)) {
+                return std::pair{&candidate->module,
+                                 std::string(internal.substr(dot + 1)) + name.substr(root)};
+            }
+        }
+    }
     return {};
 }
 // R4d d1: the interface a written `&X` / `&mut X` referent names (`I`, `m::I`, an imported
@@ -5150,7 +5164,8 @@ class Checker {
             }
         } else if (!local && !program.structures->contains(module.name + '.' + root) &&
                    !program.enumerations->contains(module.name + '.' + root) &&
-                   !imported_type(unit, root) && module_import(e->text)) {
+                   !imported_type(unit, root) && !unit.builtin_types.contains(root) &&
+                   module_import(e->text)) {
             s.fail("E0003", "module access uses '::', not '.'; migrate this qualified expression",
                    e->span);
         }

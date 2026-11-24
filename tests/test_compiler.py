@@ -4992,10 +4992,13 @@ fn main():i32{
         for name, (body, code) in rejects.items():
             with self.subTest(case=name):
                 self.reject(head + body, code)
-        # The unchecked constructor is `unsafe` (named through the leaf module: debt row).
-        self.reject("module o; import std::ffi::cstr::CStr;\nfn f(b: Slice<u8>): usize {\n"
-                    "    return CStr.from_bytes_with_nul_unchecked(b).len();\n}\nfn main() {}",
-                    "E0830")
+        # The unchecked constructor is `unsafe`, named through the leaf module or the
+        # `std::ffi::CStr` built-in import (r6a-9e3: that import was E0110 on static calls).
+        for path in ("std::ffi::cstr::CStr", "std::ffi::CStr"):
+            with self.subTest(path=path):
+                self.reject(f"module o; import {path};\nfn f(b: Slice<u8>): usize {{\n"
+                            "    return CStr.from_bytes_with_nul_unchecked(b).len();\n}\n"
+                            "fn main() {}", "E0830")
 
     RAW_TEXT_PROGRAM = (
         'module raw;\r\n'
