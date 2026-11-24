@@ -1058,8 +1058,11 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
             fail(p); // C++ E0122: one string literal
             return;
         }
-        // C++ `decode_text` (E0007 on `$"`) + `target_predicate_value` (E0121).
+        // C++ order: take, `decode_text` (E0007 on `$"`), need(")"), then
+        // `target_predicate_value` (E0121).
         let value = p.tok;
+        take(src, p);
+        need(src, p, ")".bytes());
         var known = false;
         if (is(src, predicate, "os".bytes())) {
             known = lex::text_equals(src, value, "windows".bytes()) ||
@@ -1076,8 +1079,6 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
             fail(p);
             return;
         }
-        take(src, p);
-        need(src, p, ")".bytes());
         add_end(p); // `target_conditions` span end
     }
 }
