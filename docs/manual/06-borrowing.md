@@ -246,8 +246,27 @@ fn put(slot: &mut &u32, value: &u32) {
 fn main() {}
 ```
 
-Not yet: borrowed `match` on enums (`E0902`), a local holding such a reference (`let rr = &r;`, `E0902`) and
-`&mut StringView` (`E0901`). Patterns the analysis cannot prove safe report `E0902` ("unsupported") rather than
+A local may hold such a reference too. Each use of `rr`, and each read through it, also uses `r`, so the loans
+`r` holds last while `rr` does:
+
+```crux expect-error=E0202
+module borrowing::local_ref_to_ref;
+
+ref struct View { at: &i32; }
+
+fn read(v: &View): i32 { return *v.at; }
+
+fn main(): i32 {
+    var x: i32 = 1;
+    let v = View { at: &x };
+    let rv = &v;
+    x = 2; // v still holds its loan on x: rv reads through it below
+    return read(rv);
+}
+```
+
+Not yet: borrowed `match` on enums (`E0902`), a reference to a ref struct nested in a local's type (`(&R)?`,
+`E0902`) and `&mut StringView` (`E0901`). Patterns the analysis cannot prove safe report `E0902` ("unsupported") rather than
 guessing.
 
 ## Borrowed structs (`ref struct`)

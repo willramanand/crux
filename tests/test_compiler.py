@@ -8238,6 +8238,56 @@ fn main():i32{
                 status = "unsupported" if code == "E0901" else "error"
                 self.reject(head + body, code, status, env=recheck)
 
+    def test_local_ref_to_ref_struct(self):
+        # DF.3b slice 7 (D769): a local may hold a reference to a borrow-carrying local
+        # (`let rr = &r`); each use of rr (and every read through it) also reads r, so the loans
+        # r holds stay live while rr can reach them. Old compiler: E0902 on every accept.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        dense = dict(os.environ, CRUX_INTERNAL_BORROW_DENSE="1")
+        head = ("module main;\nref struct R { a: &mut i32; }\nref struct S { a: &i32; }\n"
+                "fn get(r: &R): i32 { return *r.a; }\nfn gs(s: &S): i32 { return *s.a; }\n"
+                "fn sink(r: R) { }\nfn hold<ref T>(t: T): i32 { let rt = &t; let q = rt; return 1; }\n")
+        runs = head + (
+            "fn main(): i32 {\n"
+            "    var x: i32 = 40; var y: i32 = 1;\n"
+            "    let r = R { a: &mut x }; let rr = &r; let k = get(rr); x += 1;\n"
+            "    let s = S { a: &x }; let t = S { a: &y }; var sr = &s; let v = *sr.a;\n"
+            "    if (v > 1) { sr = &t; } let w = gs(sr); x += w; y = 0;\n"
+            "    var m = R { a: &mut y }; let mr = &mut m; *mr.a = 2; let z = get(&*mr); y += 1;\n"
+            "    return k - 40 + x - v + z + hold(S { a: &y }) - 1 + y - 3 + 39;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(runs, exit_code=42, mode=mode)
+        for env in (recheck, dense):
+            self.accept(runs, env=env)
+        main = "fn main(): i32 { var x: i32 = 40; var y: i32 = 1; "
+        cases = {
+            "write while rr lives": "let r = R { a: &mut x }; let rr = &r; x = 5; return get(rr); }",
+            "read through copy": "let s = S { a: &x }; let rr = &s; let r2 = rr; x = 5; return gs(r2); }",
+            "field copy keeps loan": "let s = S { a: &x }; let rr = &s; let p: &i32 = rr.a; x = 5; return *p; }",
+            "reassign referent": ("var r = R { a: &mut x }; let rr = &r; r = R { a: &mut y }; "
+                                  "return get(rr); }"),
+            "move referent": "let r = R { a: &mut x }; let rr = &r; sink(move r); return get(rr); }",
+            "alias of mut ref": ("var r = R { a: &mut x }; let rr = &mut r; let k = get(&r); "
+                                 "return get(&*rr) + k; }"),
+            "branch target": ("let s = S { a: &x }; let t = S { a: &y }; var rr = &s; "
+                              "if (x > 1) { rr = &t; } y = 6; return gs(rr); }"),
+            "loop carried": ("let s0 = S { a: &y }; let s1 = S { a: &x }; var rr = &s0; var i = 0; "
+                             "var o = 0; while (i < 2) { o += gs(rr); x = 3; rr = &s1; i += 1; } "
+                             "return o; }"),
+        }
+        for label, body in cases.items():
+            for env in (None, recheck, dense):
+                with self.subTest(rule=label, env=env and next(k for k in env if k not in os.environ)):
+                    self.reject(head + main + body + "\n", "E0202", env=env)
+        # Escape: a reference to a block-local ref struct outlives it (E0204); nested forms stay
+        # E0902.
+        self.reject(head + main + "let s0 = S { a: &y }; var rr = &s0; "
+                    "{ let s = S { a: &x }; rr = &s; } return gs(rr); }\n", "E0204")
+        self.reject(head + main + "let s = S { a: &x }; let o: (&S)? = &s; return 1; }\n",
+                    "E0902", "unsupported")
+
     def test_multi_source_returned_borrow_runs(self):
         # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;
         # shared + exclusive sources give a `&mut` result (Rhift `core.map(&mut buf)`, U9).

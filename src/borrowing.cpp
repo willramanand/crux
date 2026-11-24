@@ -4055,6 +4055,8 @@ class BorrowChecker {
                 check_moved(place.path, state, overwrite, e.span);
             }
         }
+        // D769: a place through rr (`*rr.a = v`) also reads r; after the operand prunes above.
+        touch_referents(state, borrow_cfg::chain_root(e));
         return result;
     }
     // D110: a moved field, or anything under it, is gone: E0201 (moved on every incoming path)
@@ -4135,6 +4137,7 @@ class BorrowChecker {
                 }
             }
             state.touch(e.symbol); // a read can be the holder's last (prune)
+            touch_referents(state, e.symbol);
             return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
         case Expr::Member: {
             auto result = place_paths(*e.args[0], state);
@@ -4514,8 +4517,19 @@ class BorrowChecker {
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
+        touch_referents(state, borrow_cfg::chain_root(e));
         prune(state, liveness->after(&e));
         return value;
+    }
+    // D769: a read through rr (`let rr = &r`) also reads r (borrow_cfg referents, used at each
+    // level of a chain rooted at rr): r is a prune candidate wherever rr's chain is.
+    void touch_referents(State& state, int root) const {
+        if (root < 0 || static_cast<size_t>(root) >= cfg.referents.size()) {
+            return;
+        }
+        for (const int symbol : cfg.referents[static_cast<size_t>(root)]) {
+            state.touch(symbol);
+        }
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
         charge(1);

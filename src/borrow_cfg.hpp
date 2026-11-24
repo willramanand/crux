@@ -45,9 +45,16 @@ struct Graph {
     // roots under `&` through Member / Index / Dereference, every Expr::Temporary, borrowed
     // `if let` / `match` scrutinee roots). Loan-path reads only reach these.
     std::vector<int> addressed;
+    // DF.3b slice 7 (D769): per borrow-carrying local, the borrow-carrying locals it may refer
+    // to (`let rr = &r`); a use of the local is also a use of each (indexed by symbol).
+    std::vector<std::vector<int>> referents;
 };
 
 Graph build(Stmt& body);
+
+// D769: the local a place chain (Name through Member / Dereference / Index) starts at, or -1.
+// A chain rooted at rr also uses rr's referents (Graph::referents) where it is evaluated.
+int chain_root(const Expr& e);
 
 // Forward graph of the loan pass (r4-foundations.md R4a a4, D105): statement-granular, since
 // expressions hold no loops (their `match` arms and `try` exits stay inside the transfer).

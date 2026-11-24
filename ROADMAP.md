@@ -1453,7 +1453,7 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
   (slice 1 done: nits, `ref type` + D124 impl contracts + K15, D761; slice 2: K20, K8 + refs, gen, replace)
   (slice 5 done: `Fn..` implies `ref` D766-D767; slice 6 done: move-while-borrowed for any type D768;
-  slice 7: replace, `Self.X` loans, `let rr = &r`, `&mut StringView`)
+  slice 7 done: `let rr = &r` locals D769; slice 8: `&mut StringView`, `Self.X` loans, replace)
 - [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
 - [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
       types over type parameters (friction-log 2026-11-24 DF.3b slice 5)

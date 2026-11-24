@@ -12082,10 +12082,12 @@ class Checker {
             }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;
-            // R4b b7 slice 1 (D745): a local referent's loans are pruned at its last direct
-            // use, so `&t` of a ref struct goes straight to a call; no local holds it.
-            if (references_borrowing(st.type)) {
-                s.fail("E0902", "a reference to a ref struct can only be passed straight to a call",
+            // DF.3b slice 7 (D769): a local may hold a reference to a borrow-carrying value
+            // (`let rr = &r`); each use of rr reads r's loans (borrow_cfg referents). Nested
+            // forms (`(&R)?`, `&R[2]`, `& &R`) stay E0902 (D745: two-level loans at the top).
+            if (references_borrowing(st.type) && !(st.type.reference() && st.type.element &&
+                                                   !references_borrowing(*st.type.element))) {
+                s.fail("E0902", "a reference to a ref struct can only be held at the top level",
                        st.span);
             }
             st.symbol = bind(st.name, st.type, st.mutable_binding, st.span);

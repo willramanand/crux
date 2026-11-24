@@ -29,6 +29,15 @@ bool may_need_cleanup(const Type& t) {
     }
 }
 
+int chain_root(const Expr& e) {
+    const Expr* at = &e;
+    while ((at->kind == Expr::Member || at->kind == Expr::Index || at->kind == Expr::Dereference) &&
+           !at->args.empty() && at->args[0]) {
+        at = at->args[0].get();
+    }
+    return at->kind == Expr::Name && at->link_name.empty() ? at->symbol : -1;
+}
+
 namespace {
 constexpr uint32_t entry_block = 0;
 constexpr uint32_t exit_block = 1;
@@ -48,6 +57,7 @@ class Builder {
         graph.blocks.resize(2);
     }
     void body(Stmt& st) {
+        collect_referents(st);
         statement(st);
         edge(current, exit_block);
         auto& a = graph.addressed;
@@ -71,6 +81,94 @@ class Builder {
     size_t temp_level = 0;
     // D765: the root local of the current assignment's place (written, not read, under `&`).
     const Expr* assign_root = nullptr;
+    // DF.3b slice 7 (D769): per borrow-carrying local, the borrow-carrying locals it may refer to
+    // (`let rr = &r`, also through copies `let r2 = rr`): each use of it also uses them, so the
+    // loans r holds stay live while rr can reach them. Collected before the walk (loops).
+    std::vector<std::vector<int>>& referents = graph.referents;
+
+    // Adds to `out` the locals a value of `e` may refer to: the borrow-carrying roots of its `&`
+    // operands and the referents of every local it reads.
+    void referent_roots(const Expr& e, std::vector<int>& out) const {
+        const auto add = [&out](int symbol) {
+            if (std::find(out.begin(), out.end(), symbol) == out.end()) {
+                out.push_back(symbol);
+            }
+        };
+        if (e.kind == Expr::Borrow && !e.args.empty() && e.args[0]) {
+            const Expr* root = e.args[0].get();
+            while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+                   !root->args.empty() && root->args[0]) {
+                root = root->args[0].get();
+            }
+            if (root->kind == Expr::Name && root->link_name.empty() && root->symbol >= 0 &&
+                root->type.contains_borrow()) {
+                add(root->symbol);
+            }
+        }
+        if (e.kind == Expr::Name && e.link_name.empty() && e.symbol >= 0 &&
+            static_cast<size_t>(e.symbol) < referents.size()) {
+            for (const int symbol : referents[static_cast<size_t>(e.symbol)]) {
+                add(symbol);
+            }
+        }
+        for (const auto& arg : e.args) {
+            if (arg) {
+                referent_roots(*arg, out);
+            }
+        }
+        for (const auto& arm : e.arms) {
+            if (arm && arm->expr) {
+                referent_roots(*arm->expr, out);
+            }
+        }
+    }
+    // The (target, value) pairs of borrow-carrying bindings and assignments to a local, in `st`.
+    static void referent_sources(Stmt& st, std::vector<std::pair<int, const Expr*>>& out) {
+        if (st.kind == Stmt::Binding && st.symbol >= 0 && st.expr && st.type.contains_borrow()) {
+            out.emplace_back(st.symbol, st.expr.get());
+        } else if (st.kind == Stmt::Assign && st.place && st.place->kind == Expr::Name &&
+                   st.place->symbol >= 0 && st.expr && st.place->type.contains_borrow()) {
+            out.emplace_back(st.place->symbol, st.expr.get());
+        }
+        for (auto& inner : st.statements) {
+            referent_sources(*inner, out);
+        }
+        for (Stmt* child : {st.body.get(), st.otherwise.get(), st.init.get(), st.increment.get()}) {
+            if (child) {
+                referent_sources(*child, out);
+            }
+        }
+        if (st.expr) {
+            for (auto& arm : st.expr->arms) {
+                if (arm && arm->body) {
+                    referent_sources(*arm->body, out);
+                }
+            }
+        }
+    }
+    void collect_referents(Stmt& body) {
+        std::vector<std::pair<int, const Expr*>> sources;
+        referent_sources(body, sources);
+        bool changed = !sources.empty();
+        while (changed) { // a fixpoint: a loop body may copy rr before its later `rr = &r`
+            changed = false;
+            for (const auto& [target, value] : sources) {
+                std::vector<int> found;
+                referent_roots(*value, found);
+                if (referents.size() <= static_cast<size_t>(target)) {
+                    referents.resize(static_cast<size_t>(target) + 1);
+                }
+                auto& slot = referents[static_cast<size_t>(target)];
+                for (const int symbol : found) {
+                    if (symbol != target &&
+                        std::find(slot.begin(), slot.end(), symbol) == slot.end()) {
+                        slot.push_back(symbol);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
 
     // Opens a drop level holding `symbols` (those whose drop reads loans), runs `code`, then uses
     // them at the level's end.
@@ -217,6 +315,19 @@ class Builder {
         const bool reads = e.kind == Expr::Name && e.link_name.empty() &&
                            e.type.contains_borrow() &&
                            (!address || e.type.ref_struct() || &e != assign_root);
+        // D769: a read of rr, and every level of a place chain rooted at it (`(*rr).a`), reads
+        // r's loans; used before the level's record point, where the forward pass touches r, so
+        // r is pruned at the chain's outermost level when that was its last use.
+        const int root =
+            e.kind == Expr::Name ? (reads ? e.symbol : -1)
+            : e.kind == Expr::Member || e.kind == Expr::Dereference || e.kind == Expr::Index
+                ? chain_root(e)
+                : -1;
+        if (root >= 0 && static_cast<size_t>(root) < referents.size()) {
+            for (const int symbol : referents[static_cast<size_t>(root)]) {
+                emit({Instruction::Evaluate, symbol});
+            }
+        }
         emit({Instruction::Evaluate, reads ? e.symbol : -1, &e});
         if (e.kind == Expr::Try) { // the failure edge returns; nothing is live at the exit
             const uint32_t next = block();

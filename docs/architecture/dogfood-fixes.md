@@ -330,6 +330,14 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `Box<T>` (T may be a drop type), also with RECHECK. Concrete non-drop noncopyable locals that can be
   borrowed today (ref structs need `let rr = &r`, still E0902) were not reachable; the rule is needed once
   `let rr = &r` lands (a moved ref struct's `&mut` loan would otherwise alias rr).
+- D769 (DF.3b slice 7) locals holding a reference to a borrow-carrying local (`let rr = &r`, `var rr` then
+  `rr = &t`): borrow_cfg `Graph::referents` (per target local: the borrow-carrying `&` roots of its bindings /
+  assignments plus the referents of locals they read, fixpoint before the walk, so loops see later `rr = &t`).
+  Each read of rr and each level of a place chain rooted at rr (`(*rr).a`, `*rr.a = v`) emits a use of every
+  referent before its own record point; the forward pass touches them at the same spots (`expression`,
+  `places`) so a referent's last use prunes it there. Over-approximate (all assignments' referents at every
+  use) = stricter, never looser. Only a top-level `&R` / `&mut R` local (checker Binding); `(&R)?`, `& &R`
+  locals stay E0902.
 
 ## Implementation notes
 
@@ -478,6 +486,8 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - DF.3b slice 6: soundness fix only (D768), time box. Test `test_generic_move_while_borrowed_rejected`
   (rejects `T`, closure capturing `&t`, `Box<T>`, `&mut` loan, concrete drop twin; each also with RECHECK;
   accept: loan ends before the move, O0 = 42); manual 06 `move_generic`.
-- Left (DF.3b slice 7): `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two
-  live items), a local `let rr = &r` of a borrow-carrying value (liveness: uses of rr read r's loans; D768
-  already rejects moving r while rr lives), `&mut StringView` (needs StringView loans).
+- DF.3b slice 7: `let rr = &r` (D769). Test `test_local_ref_to_ref_struct` (O0 + O2 = 42, RECHECK + dense
+  accept; 8 E0202 rejects x default / RECHECK / dense: write / copy / field copy / reassign / move referent,
+  `&mut` alias, branch and loop-carried targets; escape E0204; `(&R)?` E0902); manual 06 `local_ref_to_ref`.
+- Left (DF.3b slice 8): `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two
+  live items), `&mut StringView` (needs StringView loans).
