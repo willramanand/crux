@@ -582,3 +582,27 @@ Entry format:
   else `get_mut` per key.
 - Proposal: per-field loans for ref struct items (lane A, DF.3c); ROADMAP R5.10 carry row.
 - Outcome:
+
+## 2026-11-24 R5.10b s3 severity medium: no bound on an iterator's `Item` type
+
+- Context: Rust `map.extend(iter)` takes `IntoIterator<Item = (K, V)>`; `Map.extend` wants any
+  iterator of `KeyValue<K, V>`.
+- Repro (`cruxc check`): `fn fill<T, I: iter::Iterator>(list: &mut ArrayList<T>, var items: I) {
+  if let x = items.next() { list.push(move x); } }` -> E0102 "expected T, found I.Item"; there is no
+  spelling for `I.Item = T` in a bound.
+- Workaround: `Map.extend(other: Map<K, V>)` / `Set.extend(other: Set<T>)` take a whole collection
+  (D-C291).
+- Proposal: associated-type equality in bounds (`I: Iterator<Item = T>` shape); ROADMAP R5.10 carry.
+- Outcome:
+
+## 2026-11-24 R5.10b s3 severity low: one C symbol cannot be declared twice; no std clock
+
+- Context: the bench twin needs a monotonic clock; std has none, and `std::sys::windows` declares
+  `QueryPerformanceCounter` privately.
+- Repro: `module main; extern C fn QueryPerformanceCounter(c: i64*): c_int; fn main(): i32 {
+  var t: i64 = 0; unsafe { QueryPerformanceCounter(&raw mut t); } return 0; }` + any std import that
+  loads `std::sys::windows` -> E0611 "duplicate C symbol 'QueryPerformanceCounter'".
+- Workaround: `GetSystemTimePreciseAsFileTime` (100 ns ticks), each row times a whole phase.
+- Proposal: identical redeclarations of one C symbol are allowed (same signature), and a std clock
+  (`std::time::Instant`); ROADMAP R5.10 carry.
+- Outcome:

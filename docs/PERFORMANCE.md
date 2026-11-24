@@ -217,6 +217,33 @@ formatter vs the general front end: algorithm + memory design, NOT a Crux-vs-C++
 O2 fmt-cx beats C++ by ~1.6-1.8x (budget >= C++ met); an O0 fmt-cx is 2.2x slower, so CMake builds `fmt-cx`
 with `--release` in Release configs (slice 9).
 
+## R5.10b: Map / Set vs Rust + C++ (2026-11-24)
+
+`python scripts/bench_collections.py --crux <cruxc> --lease C:/repos/tmp/host-lease.json` (twins in
+`benchmarks/collections/map/`; u64 keys `i * 0x9E3779B97F4A7C15`, misses on `i + n`; ~4 * 10^6 ops
+per row; O2 / Release; interleaved, median of 5; shared host under the lease). ns / op:
+
+| row | n | Crux | Rust std | hashbrown | unordered_map | Crux / best |
+|---|---|---|---|---|---|---|
+| map_insert | 8 | 23.3 | 26.9 | 22.2 | 52.8 | 1.05x |
+| map_insert | 10^3 | 26.6 | 27.9 | 19.1 | 40.8 | 1.39x |
+| map_insert | 10^6 | 38.2 | 43.9 | 32.5 | 219.2 | 1.18x |
+| map_get_hit | 8 | 6.5 | 5.4 | 1.2 | 3.0 | 5.42x |
+| map_get_hit | 10^3 | 6.7 | 5.5 | 1.3 | 3.2 | 5.15x |
+| map_get_hit | 10^6 | 49.6 | 40.5 | 11.2 | 42.7 | 4.43x |
+| map_get_miss | 10^5 | 12.8 | 9.0 | 4.3 | 12.7 | 2.98x |
+| map_remove_insert | 10^3 | 16.4 | 13.9 | 6.0 | 43.6 | 2.73x |
+| map_remove_insert | 10^6 | 75.7 | 54.2 | 24.7 | 193.1 | 3.06x |
+| set_insert | 10^3 | 19.1 | 19.7 | 12.3 | 32.9 | 1.55x |
+| set_contains | 10^6 | 43.2 | 27.0 | 7.0 | 43.0 | 6.17x |
+
+(Full 30-row table: script output.) Named cause of the miss (bar target <= 1.00x best ref): the
+hash. Crux `Map` and Rust std both hash with SipHash-1-3 (~5 ns per u64 key) and run within 1.0-1.4x
+of each other (lookups 1.2x: scalar SWAR groups vs SSE2, D963 / H7); hashbrown's default foldhash
+costs ~1 ns, so it is 3-6x faster on lookups. C++ `std::unordered_map` (node based) loses on every
+insert / remove row. Follow-up: ROADMAP R5.10b slice 4 (fast hasher option, D962 revisit; absl twin;
+P2-P4 / C1 rows).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

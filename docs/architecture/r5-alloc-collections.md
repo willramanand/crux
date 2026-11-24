@@ -349,6 +349,12 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   loan yet (E0204, friction-log 2026-11-24 R5.10b s2). `iter_mut` yields `KeyValueMut { key: &K,
   value: &mut V }` (no tuples before L2). Alt: Rust's enum + consuming methods once the checker
   takes a by-value ref struct as an exclusive input.
+- D-C291 (R5.10b slice 3 builder) `Map.extend` / `Set.extend` take a whole `Map` / `Set` by value
+  instead of Rust's `IntoIterator<Item = (K, V)>`: a generic bound on an iterator's `Item` type
+  cannot be written (friction-log 2026-11-24 R5.10b s3). `try_extend` reserves `other.len()` first
+  (may over-reserve when keys overlap) so it never fails midway. `drain` items are owned
+  `KeyValue<K, V>` (no tuples before L2). Alt: `extend<I: Iterator<Item = KeyValue<K, V>>>` once
+  the bound exists.
 
 Estimate: 13 steps / 30 slices
 
@@ -783,10 +789,35 @@ ops on a constant-hash key vs a model (one run across groups + tombstones), valu
 `try_or_insert` Failing sweep k < 12 + Counting no leak, O0 + O2, E0202 for a live entry). Manual
 ch19 "Hash maps" entry example (doctested). Perf: no A/B (FAST MODE; bench = slice 3).
 
-Left (slice 3, debt R5.10b s2): `drain` / `extend`; bench project P1-P6 vs hashbrown / absl
-`flat_hash_map` / `std::unordered_map` + C1 code size (Map + Set rows, `### R5.10c` Left); X3 LSP
-row, X4 natvis / lldb / gdb views, X5 names test; SIMD groups at H7; `char` keys (no `ops::Eq`);
-Linux + ASan + fuzz (FAST MODE).
+Slice 3 (branch r5-10b3, D-C291). First the r5-10b2 review soundness finding: `Entry.try_fill`
+took the key out of `wanted` before `try_add` grew the table, so after a failed `try_or_insert` the
+entry was vacant with no key and a later `or_insert` / `insert` / `or_insert_with` returned an unset
+slot (`test_std_map_entry_after_failed_fill`, P0006 on the old code). Now `try_fill` reserves first
+and only then takes the key; `Entry.stored` asserts the entry is occupied. Other entry methods never
+take then fail.
+
+API added: `Map.drain(): MapDrain` / `Set.drain(): SetDrain` (owned `KeyValue` / `T` items in slot
+order; each taken slot becomes `EMPTY`; the drain's `drop fn` runs `clear`, so the collection is
+empty even when the loop stops early; blocks kept), `Map.extend(other: Map)` / `try_extend` and
+`Set.extend` / `try_extend` (D-C291: `try_reserve(other.len())` first, then infallible `insert`s, so
+failure leaves the map unchanged). Tests: `test_std_map_drain_extend` (owned drain, early-stopped
+drain drop log, reuse after drain, extend overlap + later value wins, Set drain / extend, try_extend
+Failing at request k < 6 unchanged + Counting no leak, O0 + O2, E0202 live drain). Manual ch19
+drain / extend example (doctested).
+
+Bench (P1 + P6 small rows): `scripts/bench_collections.py` + twins in `benchmarks/collections/map/`
+(Crux, Rust std `HashMap` + hashbrown 0.15 pinned by `Cargo.lock`, C++ `std::unordered_map` via
+clang++ + MSVC STL); u64 keys, n = 8 / 64 / 10^3 / 10^5 / 10^6, interleaved, median of 5. Numbers +
+named cause in `docs/PERFORMANCE.md` "R5.10b: Map / Set vs Rust + C++": parity with Rust std (same
+SipHash-1-3) on insert, 1.2-1.4x on hits, 1.3-1.4x on remove; 3-6x behind hashbrown, whose
+foldhash costs ~1 ns where SipHash-1-3 costs ~5 ns. Not a gate (bar: a miss = named cause + ROADMAP
+row). absl not on the host (never installed): noted by the script.
+
+Left (slice 4, debt R5.10b s3): fast default hasher option (foldhash-class, D962 revisit) + rerun;
+P2 O2 codegen, P3 allocations, P4 bytes / entry, C1 code size rows; n = 0 / 1 rows, 32 B / String
+keys, 10^7; absl twin (fetch to bench-ref); Set rows beyond insert / contains; X3 LSP row, X4 natvis /
+lldb / gdb views, X5 names test; `extend` from any iterator (needs an `Item` bound); SIMD groups at
+H7; `char` keys (no `ops::Eq`); Linux + ASan + fuzz (FAST MODE).
 
 ### R5.10c
 Slice 1 (branch r5-10c, D-C289). First the R5.10b review shoulds: `Map.rebuild` computes both layouts

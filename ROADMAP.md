@@ -1053,8 +1053,14 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] R5.10b slice 1 `std::collection::Map<K: Hash + Eq, V>` (branch r5-10b; r5-alloc-collections.md `### R5.10b`)
   - [x] R5.10b slice 2: SWAR group probe (D963), entry API, `retain` / `iter_mut` / `values_mut`, R5.10c review nits
         (branch r5-10b2; r5-alloc-collections.md `### R5.10b` slice 2, D-C290)
-  - [ ] R5.10b slice 3: `drain` / `extend`, bench vs hashbrown / absl / unordered_map (P1-P6, C1, Map + Set rows),
-        X3 LSP + X4 debugger views + X5 names test (r5-alloc-collections.md `### R5.10b` Left)
+  - [x] R5.10b slice 3: Entry soundness fix, `drain` / `extend` (Map + Set), `scripts/bench_collections.py` P1
+        rows vs Rust std / hashbrown / unordered_map (branch r5-10b3; r5-alloc-collections.md `### R5.10b` slice 3)
+  - [ ] R5.10b slice 4: fast hasher option + bench rerun, P2-P4 / C1 rows, absl twin, X3 LSP + X4 debugger views +
+        X5 names test (r5-alloc-collections.md `### R5.10b` Left (slice 4); PERFORMANCE.md R5.10b)
+  - [ ] R5.10 carry: generic bound on an associated type (`I: Iterator` with `I.Item = KeyValue<K, V>`) -> `extend`
+        from any iterator (friction-log 2026-11-24 R5.10b s3)
+  - [ ] R5.10 carry: user code cannot declare a C symbol std already declares (E0611, `QueryPerformanceCounter`);
+        std clock API (`std::time::Instant`) (friction-log 2026-11-24 R5.10b s3)
   - [ ] R5.10 carry: by-value ref struct with a `&mut` field = exclusive input (E0204) + `&mut` ref struct results
         (E0902) -> consuming `Entry` methods, chained `and_modify` (friction-log 2026-11-24 R5.10b s2; lane A DF.3c)
   - [ ] R5.10 carry: `iter_mut` item `kv.key` read (per-field loans, E0202) + `for` over a non-Copy rvalue iterator
