@@ -14116,12 +14116,15 @@ fn main(): i32 {
              "E0102"),
             ("/// Inv.\nstruct A<T> impl unsafe Share { p: T*?; }\n/// Inv.\n"
              "A<T: Share> impl unsafe Share;\n", "E0418"),
-            ("interface I { }\nstruct A<T> { p: T*?; }\nA<T: Share> impl I;\n", "E0102"),
+            # D-C294: a bounded head on an interface is a conditional conformance; a marker
+            # condition there is not implemented (E0901), was E0102 before conditional heads.
+            ("interface I { }\nstruct A<T> { p: T*?; }\nA<T: Share> impl I;\n", "E0901",
+             "unsupported"),
             ("struct A<T> { p: T*?; }\n/// Inv.\nA<T: Share> impl Share;\n", "E0863"),
         ]
-        for text, code in rejects:
+        for text, code, *status in rejects:
             with self.subTest(reject=text):
-                self.reject("module main;\n" + text + "fn main() {}\n", code)
+                self.reject("module main;\n" + text + "fn main() {}\n", code, *status)
         # D860 (closes D859): AllocRef may hold a shared allocator (non-atomic Shared count), so
         # AllocRef and every list / buffer over it is neither Share nor Transfer.
         std = ("module main; import std::collection::ArrayList; import std::memory::AllocRef;"
