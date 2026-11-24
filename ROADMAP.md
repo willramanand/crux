@@ -1632,6 +1632,10 @@ step at a quiet point (no lanes mid-step), before any public release / package r
   dSYM, lldb remote, ndk-stack, HWASan / sim ASan, emulator + simulator runners, device smoke.
   Rough order: Android cross + std -> NativeActivity Vulkan triangle -> JNI -> ObjC interop -> Rhift Metal ->
   iOS sim -> iOS device + signing -> mobile game-loop sample.
+- **`std::mem::DropGuard<T, F>`** (Rust-style: value + cleanup closure, runs on drop, `dismiss()` disarms + returns
+  value; movable / storable unlike `defer`). Low need: `defer` / `errdefer` / `drop` cover most uses. Trigger:
+  friction-log shows >= 3 hand-rolled one-off guard structs (likely Rhift / Vortex), or panics ever unwind.
+  Needs R4d d4 move closures + generic `drop` + `own T` Fn bounds.
 
 
 ## Open design questions (do not invent; ask user / amend spec)
