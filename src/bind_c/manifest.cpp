@@ -1,6 +1,7 @@
 #include "bind_c/manifest.hpp"
 
 #include "crux.hpp"
+#include "hash.hpp"
 #include "toml_include.hpp"
 
 #include <cstdint>
@@ -82,6 +83,21 @@ std::string toml_quote(std::string_view text) {
     }
     result += '"';
     return result;
+}
+
+std::string text_digest(std::string_view bytes) {
+    if (bytes.find("\r\n") == std::string_view::npos) {
+        return hash_hex(bytes);
+    }
+    std::string folded;
+    folded.reserve(bytes.size());
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        if (bytes[i] == '\r' && i + 1 < bytes.size() && bytes[i + 1] == '\n') {
+            continue;
+        }
+        folded += bytes[i];
+    }
+    return hash_hex(folded);
 }
 
 bool hex_digest(std::string_view text) {

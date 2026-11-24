@@ -7,9 +7,11 @@
 #include "hash.hpp"
 #include "target.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -36,6 +38,9 @@ struct Options {
     // R6a.9d: trusted `-isystem` roots whose declarations are not bound (clang's builtin
     // headers, a C runtime / SDK's support headers).
     std::vector<fs::path> system_includes;
+    // R6a.9e slice 3 (D795): add libclang's own builtin headers (stddef.h, stdint.h) as the
+    // last system root, found beside the configured libclang without loading it.
+    bool clang_builtins = false;
     fs::path out;
 };
 
@@ -134,6 +139,8 @@ Options parse_options(int argc, char** argv) {
             options.sysroot = fs::path(take());
         } else if (arg == "--system-include") {
             options.system_includes.emplace_back(take());
+        } else if (arg == "--clang-builtins" && !has_value) {
+            options.clang_builtins = true;
         } else if (arg == "--out") {
             options.out = take();
         } else {
@@ -1472,10 +1479,46 @@ void evaluate_macros(const LibClang& clang, CXIndex index, const fs::path& heade
 void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
-           "                   [--system-include DIR]..\n"
+           "                   [--system-include DIR].. [--clang-builtins]\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
-           "  paths). Declarations under the sysroot or a --system-include are not bound.\n";
+           "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
+           "  --clang-builtins adds libclang's lib/clang/<version>/include as a system root.\n";
+}
+
+// D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
+// (lib/libclang.so) holding stddef.h; the highest version wins. Path arithmetic only.
+std::optional<fs::path> clang_builtin_include() {
+    const fs::path library = libclang_path();
+    if (library.empty() || !library.is_absolute()) {
+        return std::nullopt;
+    }
+    std::error_code error;
+    std::vector<fs::path> found;
+    for (const fs::path& base :
+         {library.parent_path().parent_path() / "lib" / "clang", library.parent_path() / "clang"}) {
+        if (!fs::is_directory(base, error)) {
+            continue;
+        }
+        for (fs::directory_iterator it(base, error), end; !error && it != end;
+             it.increment(error)) {
+            if (fs::is_regular_file(it->path() / "include" / "stddef.h", error)) {
+                found.push_back(it->path() / "include");
+            }
+        }
+    }
+    if (found.empty()) {
+        return std::nullopt;
+    }
+    return *std::max_element(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) {
+        const auto version = [](const fs::path& p) {
+            const std::string name = p.parent_path().filename().string();
+            int number = 0;
+            const auto parsed = std::from_chars(name.data(), name.data() + name.size(), number);
+            return parsed.ec == std::errc() ? number : 0;
+        };
+        return version(a) < version(b);
+    });
 }
 
 // Bound on one header read for the cache digests (the parse itself is clang's).
@@ -1547,13 +1590,13 @@ bool up_to_date(const Manifest& old, const Options& options, const std::vector<f
         if (bytes.status != BoundedRead::Ok) {
             return false;
         }
-        current.push_back({input.root, input.path, hash_hex(bytes.text)});
+        current.push_back({input.root, input.path, text_digest(bytes.text)});
     }
     if (cache_key(options, roots, current) != old.key) {
         return false;
     }
     const BoundedRead output = read_bounded(out, header_max_bytes);
-    return output.status == BoundedRead::Ok && hash_hex(output.text) == old.output;
+    return output.status == BoundedRead::Ok && text_digest(output.text) == old.output;
 }
 
 // The skip report: every declaration not bound, with its reason (E0606 for macros).
@@ -1602,6 +1645,17 @@ int generate(const Options& options) {
             throw Failure("--system-include is not a directory: " + include.string());
         }
         const fs::path root = canonical_or_empty(include);
+        roots.push_back(root);
+        arguments.push_back("-isystem");
+        arguments.push_back(root.string());
+    }
+    if (options.clang_builtins) {
+        const auto builtins = clang_builtin_include();
+        if (!builtins) {
+            throw Failure("--clang-builtins: no lib/clang/<version>/include with stddef.h beside "
+                          "the configured libclang");
+        }
+        const fs::path root = canonical_or_empty(*builtins);
         roots.push_back(root);
         arguments.push_back("-isystem");
         arguments.push_back(root.string());
@@ -1728,7 +1782,7 @@ int generate(const Options& options) {
             cacheable = false;
             continue;
         }
-        inputs.push_back({root, relative, hash_hex(bytes.text)});
+        inputs.push_back({root, relative, text_digest(bytes.text)});
     }
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
     file << output;
@@ -1747,7 +1801,7 @@ int generate(const Options& options) {
              << "key = "
              << toml_quote(cacheable ? cache_key(options, roots, inputs) : std::string(64, '0'))
              << "\n"
-             << "output = " << toml_quote(hash_hex(output)) << "\n";
+             << "output = " << toml_quote(text_digest(output)) << "\n";
     for (const ManifestInput& input : inputs) {
         manifest << "\n[[input]]\nroot = " << input.root << "\npath = " << toml_quote(input.path)
                  << "\ndigest = " << toml_quote(input.digest) << "\n";

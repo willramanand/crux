@@ -11,6 +11,10 @@ Windows device name, module paths equal ignoring case, module root `std`, one-se
 count, table count, total bytes, `[c-import]` in a dependency (D-C288), a header `#include` outside the roots (bind-c refusal, nothing
 written), a linked cache directory.
 
+Slice 3: crux.lock `[[c_import]]` rows + `--locked` drift (headers / output) + 8 hostile rows
+(D791), `crux bind-c --vendor` builds and checks without libclang (D792), `${NAME}/sub` include
+roots + 5 env rejects (D793), `clang_builtins = true` (D795).
+
 Usage: python -I tests/bind_c/test_c_import.py <crux> <work_dir>
 """
 import json
@@ -76,8 +80,9 @@ def project(work, name, manifest=MANIFEST, header=HEADER, main=MAIN):
     (root / "src").mkdir(parents=True)
     (root / "c" / "inc").mkdir(parents=True)
     (root / "crux.toml").write_text(manifest, encoding="utf-8")
-    (root / "c" / "demo.h").write_text(header, encoding="utf-8")
-    (root / "c" / "inc" / "extra.h").write_text(EXTRA, encoding="utf-8")
+    # LF on every host: the CRLF cases below start from a known line end.
+    (root / "c" / "demo.h").write_text(header, encoding="utf-8", newline="\n")
+    (root / "c" / "inc" / "extra.h").write_text(EXTRA, encoding="utf-8", newline="\n")
     (root / "src" / "main.cx").write_text(main, encoding="utf-8")
     return root
 
@@ -263,6 +268,17 @@ REJECTS = [
      ", ".join([f'"X{i}=' + "1" * 1000 + '"' for i in range(70)]) + ']\n', "bytes together"),
     ("unknown key", '[c-import.demo]\nheader = "c/demo.h"\nscript = "x"\n', "supports only"),
     ("missing header", '[c-import.demo]\ninclude = ["c/inc"]\n', "requires a header"),
+    # Slice 3 (D793): env-rooted include roots.
+    ("env root name", '[c-import.demo]\nheader = "c/demo.h"\ninclude = ["${1X}/inc"]\n',
+     "environment roots"),
+    ("env root text after }", '[c-import.demo]\nheader = "c/demo.h"\n'
+     'include = ["${CIMP_SDK}inc"]\n', "environment roots"),
+    ("env sub-path ..", '[c-import.demo]\nheader = "c/demo.h"\n'
+     'system_include = ["${CIMP_SDK}/../x"]\n', "without '..'"),
+    ("env relative value", '[c-import.demo]\nheader = "c/demo.h"\ninclude = ["${CIMP_REL}"]\n',
+     "absolute path"),
+    ("clang_builtins type", '[c-import.demo]\nheader = "c/demo.h"\nclang_builtins = "yes"\n',
+     "true or false"),
 ]
 
 
@@ -323,11 +339,169 @@ def reject_cases(crux, work):
         print("skip linked cache directory (no junction / symlink support)")
 
 
+def crlf(path):
+    """Rewrite `path` with CRLF line ends (a Windows core.autocrlf checkout), bytes exact."""
+    data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    path.write_bytes(data)
+
+
+def lock_text(root):
+    return (root / "crux.lock").read_text(encoding="utf-8")
+
+
+def set_lock(root, text):
+    (root / "crux.lock").write_text(text, encoding="utf-8")
+
+
+def locked_build(crux, root, env=None):
+    return subprocess.run([str(crux), "build", "--locked", "--manifest-path",
+                           str(root / "crux.toml")], capture_output=True, text=True, timeout=300,
+                          env=env)
+
+
+def lock_cases(crux, work):
+    """D791: crux.lock [[c_import]] rows + --locked drift; hostile rows refused (PKG0007)."""
+    root = project(work, "locked")
+    built = crux_run(crux, "build", root)
+    text = lock_text(root) if (root / "crux.lock").is_file() else ""
+    expect("build records a [[c_import]] row (name, target, generator, headers, output)",
+           built.returncode == 0 and "[[c_import]]" in text and "name = 'demo'" in text
+           and "headers = '" in text and "output = '" in text, built.stderr + text)
+    again = locked_build(crux, root)
+    expect("--locked build with an unchanged header passes", again.returncode == 0,
+           again.stdout + again.stderr)
+    crlf(root / "c" / "demo.h")
+    crlf(root / "c" / "inc" / "extra.h")
+    folded = locked_build(crux, root)
+    expect("--locked build with the headers checked out as CRLF passes (same row as LF)",
+           folded.returncode == 0 and lock_text(root) == text, folded.stdout + folded.stderr)
+    (root / "c" / "inc" / "extra.h").write_text(EXTRA + "#define DEMO_MORE 9\n", encoding="utf-8")
+    drift = locked_build(crux, root)
+    output = drift.stdout + drift.stderr
+    expect("--locked after a header edit -> PKG0007 drifted (headers), lock unchanged",
+           drift.returncode != 0 and "PKG0007" in output and "drifted from crux.lock (headers)"
+           in output and lock_text(root) == text, output)
+    updated = crux_run(crux, "build", root)
+    new_text = lock_text(root)
+    expect("build without --locked updates the row; --locked passes again",
+           updated.returncode == 0 and new_text != text and locked_build(crux, root).returncode
+           == 0, updated.stdout + updated.stderr)
+    rows = new_text[new_text.index("[[c_import]]"):new_text.index("[[packages]]")]
+    without = new_text.replace(rows, "")
+    set_lock(root, without)
+    missing = locked_build(crux, root)
+    expect("--locked with no row for the table -> PKG0007 'has no crux.lock row'",
+           missing.returncode != 0 and "has no crux.lock row" in missing.stdout + missing.stderr,
+           missing.stdout + missing.stderr)
+    hostile = [
+        ("bad digest", rows.replace("headers = '", "headers = 'ZZ", 1), "64 lower-case hex"),
+        ("extra key", rows + "script = 'x'\n", "must be a table of"),
+        ("bad name", rows.replace("name = 'demo'", "name = 'fn'"), "table name"),
+        ("bad target", rows.replace("target = '", "target = '\\u001b[2J", 1), "target name"),
+        ("negative generator", rows.replace("generator = 2", "generator = -1"),
+         "positive integer"),
+        ("repeated row", rows + rows, "repeats a name and target"),
+        ("too many rows", "".join(rows.replace("name = 'demo'", f"name = 'd{i}'")
+                                  for i in range(1025)), "at most 1024"),
+        ("not an array", "c_import = 3\n", "array of tables"),
+    ]
+    for name, body, message in hostile:
+        if body.startswith("c_import"):
+            text = body + without
+        else:
+            text = without.replace("[[packages]]", body + "[[packages]]", 1)
+        set_lock(root, text)
+        result = crux_run(crux, "build", root)
+        output = result.stdout + result.stderr
+        expect(f"hostile lock row ({name}) -> PKG0007 '{message}', not echoed",
+               result.returncode != 0 and "PKG0007" in output and message in output
+               and "\x1b" not in output, output)
+    set_lock(root, new_text)
+
+
+def vendor_case(crux, work):
+    """D792: crux bind-c --vendor commits outputs; later builds / checks need no libclang."""
+    root = project(work, "vendored")
+    vendored = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                               str(root / "crux.toml")], capture_output=True, text=True,
+                              timeout=300)
+    target = root / "vendor" / "c-import" / "c" / "demo.cx"
+    expect("crux bind-c --vendor writes vendor/c-import/c/demo.cx + its manifest",
+           vendored.returncode == 0 and target.is_file()
+           and (target.parent / "demo.bind-c.toml").is_file(),
+           vendored.stdout + vendored.stderr)
+    shutil.rmtree(root / ".crux", ignore_errors=True)
+    ran = crux_run(crux, "run", root, no_libclang(work))
+    expect("vendored project runs with libclang unavailable, nothing generated in .crux",
+           ran.returncode == 0 and not (root / ".crux" / "c-import" / "c" / "demo.cx").exists(),
+           ran.stdout + ran.stderr)
+    checked = locked_build(crux, root, no_libclang(work))
+    expect("vendored project: --locked build passes without libclang", checked.returncode == 0,
+           checked.stdout + checked.stderr)
+    crlf(target)
+    folded = locked_build(crux, root, no_libclang(work))
+    expect("vendored output checked out as CRLF: --locked build still passes",
+           folded.returncode == 0, folded.stdout + folded.stderr)
+    target.write_text(target.read_text(encoding="utf-8") + "\n// edited\n", encoding="utf-8")
+    drift = locked_build(crux, root, no_libclang(work))
+    expect("hand-edited vendored output -> --locked PKG0007 drifted (output)",
+           drift.returncode != 0 and "drifted from crux.lock (output)" in drift.stdout
+           + drift.stderr, drift.stdout + drift.stderr)
+    target.unlink()
+    gone = crux_run(crux, "check", root, no_libclang(work))
+    expect("vendored root with a table file missing -> PKG0002 'run crux bind-c --vendor'",
+           gone.returncode != 0 and "run crux bind-c --vendor" in gone.stdout + gone.stderr,
+           gone.stdout + gone.stderr)
+
+
+def env_root_cases(crux, work):
+    """D793: `${NAME}/sub` include roots outside the package; D795 clang builtins."""
+    sdk = work / "fake-sdk"
+    (sdk / "inc").mkdir(parents=True, exist_ok=True)
+    (sdk / "inc" / "extra.h").write_text(EXTRA, encoding="utf-8")
+    manifest = MANIFEST.replace('include = ["c/inc"]', 'include = ["${CIMP_SDK}/inc"]')
+    root = project(work, "envroot", manifest=manifest)
+    (root / "c" / "inc" / "extra.h").unlink()
+    env = dict(os.environ, CIMP_SDK=str(sdk))
+    ran = crux_run(crux, "run", root, env)
+    expect("include = [\"${CIMP_SDK}/inc\"] resolves outside the package, program exit 0",
+           ran.returncode == 0, ran.stdout + ran.stderr)
+    unset = dict(os.environ)
+    unset.pop("CIMP_SDK", None)
+    missing = crux_run(crux, "check", root, unset)
+    expect("unset environment root -> PKG0002 'is not set', no value echoed",
+           missing.returncode != 0 and "PKG0002" in missing.stdout + missing.stderr
+           and "CIMP_SDK is not set" in missing.stdout + missing.stderr,
+           missing.stdout + missing.stderr)
+    outside = work / "outside-sdk"
+    outside.mkdir(exist_ok=True)
+    if link_dir(sdk / "escape", outside):
+        manifest = MANIFEST.replace('include = ["c/inc"]', 'include = ["${CIMP_SDK}/escape"]')
+        root = project(work, "envescape", manifest=manifest)
+        result = crux_run(crux, "check", root, env)
+        expect("link under the env root leaving it -> PKG0001 'resolves outside CIMP_SDK'",
+               result.returncode != 0 and "resolves outside CIMP_SDK" in result.stdout
+               + result.stderr, result.stdout + result.stderr)
+    builtins = MANIFEST + "clang_builtins = true\n"
+    header = HEADER + "#include <stddef.h>\ntypedef struct demo_span { size_t len; } demo_span;\n"
+    main = MAIN.replace("    return 0;\n}", "    let s = demo::demo_span { len: 3 };\n"
+                        "    if (s.len != 3) {\n        return 4;\n    }\n    return 0;\n}")
+    root = project(work, "builtins", manifest=builtins, header=header, main=main)
+    ran = crux_run(crux, "run", root)
+    expect("clang_builtins = true -> <stddef.h> resolves, size_t field bound, exit 0",
+           ran.returncode == 0, ran.stdout + ran.stderr)
+
+
 def main():
     crux, work = (Path(arg).resolve() for arg in sys.argv[1:3])
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    os.environ["CIMP_SDK"] = str(work)
+    os.environ["CIMP_REL"] = "relative/dir"
     root = build_cases(crux, work)
+    lock_cases(crux, work)
+    vendor_case(crux, work)
+    env_root_cases(crux, work)
     lsp_case(crux, root)
     lsp_cold_case(crux, work)
     module_case(crux, work)

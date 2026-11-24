@@ -176,6 +176,56 @@ fs::path c_import_path(const fs::path& root, const std::string& relative, const 
     }
     return path;
 }
+// Slice 3 (D793): an include root `${NAME}` or `${NAME}/rel/dir` outside the package. Trust
+// rule: the root manifest (D-C288) may name only directories the user's environment points at
+// (an SDK variable such as VULKAN_SDK), never a literal absolute path; NAME is a C identifier,
+// its value an absolute path, `rel` has no `..` / root, and the canonical result (links
+// resolved) stays under the canonical value. Values are never echoed.
+fs::path c_import_env_root(const std::string& text, const std::string& where) {
+    const auto close = text.find('}');
+    const auto name = close == std::string::npos ? std::string{} : text.substr(2, close - 2);
+    const bool identifier = !name.empty() && name.size() <= 64 &&
+                            !(name[0] >= '0' && name[0] <= '9') &&
+                            std::all_of(name.begin(), name.end(), [](char c) {
+                                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                       (c >= '0' && c <= '9') || c == '_';
+                            });
+    const auto rest = close == std::string::npos ? std::string{} : text.substr(close + 1);
+    if (!identifier || (!rest.empty() && rest[0] != '/')) {
+        fail("PKG0001", where + " environment roots are ${NAME} or ${NAME}/relative/dir with an "
+                                "ASCII C identifier NAME");
+    }
+    const fs::path relative(rest.empty() ? std::string{} : rest.substr(1));
+    if (relative.has_root_name() || relative.has_root_directory() ||
+        std::any_of(relative.begin(), relative.end(),
+                    [](const fs::path& part) { return part == ".."; })) {
+        fail("PKG0001", where + " ${" + name + "} sub-path must be relative, without '..'");
+    }
+    const auto value = crux::environment_value(name.c_str());
+    if (!value || value->empty()) {
+        fail("PKG0002", where + " environment variable " + name + " is not set");
+    }
+    std::error_code error;
+    const fs::path base_given(*value);
+    if (!base_given.is_absolute()) {
+        fail("PKG0001", where + " environment variable " + name + " must hold an absolute path");
+    }
+    const auto base = fs::weakly_canonical(base_given, error);
+    const auto path = error ? fs::path{} : fs::weakly_canonical(base / relative, error);
+    // An empty relative result = no lexical path (another drive / UNC root): outside too.
+    const auto inside = path.lexically_relative(base);
+    if (error || path.empty() || inside.empty() || *inside.begin() == "..") {
+        fail("PKG0001", where + " ${" + name + "} sub-path resolves outside " + name);
+    }
+    if (!fs::is_directory(path, error)) {
+        fail("PKG0002", where + " ${" + name + "} include is not a directory");
+    }
+    return path;
+}
+fs::path c_import_root(const fs::path& root, const std::string& text, const std::string& where) {
+    return text.starts_with("${") ? c_import_env_root(text, where)
+                                  : c_import_path(root, text, where, true);
+}
 std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path& root) {
     const auto* tables = node.as_table();
     if (!tables) {
@@ -233,8 +283,20 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
                 const auto* list = list_of(entry, where + " include", max_c_import_includes);
                 for (const auto& item : *list) {
                     import.includes.push_back(
-                        c_import_path(root, text_of(item, where + " include"), where, true));
+                        c_import_root(root, text_of(item, where + " include"), where));
                 }
+            } else if (field.str() == "system_include") {
+                const auto* list = list_of(entry, where + " system_include", max_c_import_includes);
+                for (const auto& item : *list) {
+                    import.system_includes.push_back(
+                        c_import_root(root, text_of(item, where + " system_include"), where));
+                }
+            } else if (field.str() == "clang_builtins") {
+                const auto* flag = entry.as_boolean();
+                if (!flag) {
+                    fail("PKG0001", where + " clang_builtins must be true or false");
+                }
+                import.clang_builtins = flag->get();
             } else if (field.str() == "define") {
                 const auto* list = list_of(entry, where + " define", max_c_import_defines);
                 for (const auto& item : *list) {
@@ -269,8 +331,8 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
                                         segments.front());
                 }
             } else {
-                fail("PKG0001", where + " supports only the header, include, define and module "
-                                        "keys");
+                fail("PKG0001", where + " supports only the header, include, system_include, "
+                                        "clang_builtins, define and module keys");
             }
         }
         if (!has_header) {
@@ -616,6 +678,14 @@ toml::table locked_graph(const Graph& graph) {
     }
     return toml::table{
         {"format_version", 1}, {"root", graph.entry}, {"packages", std::move(nodes)}};
+}
+// D791: a rewritten lock keeps the build-recorded `[[c_import]]` rows of the old one (checked
+// again when the next build reads them).
+toml::table with_c_import_rows(toml::table fresh, const toml::table& old) {
+    if (const auto* rows = old.get("c_import")) {
+        fresh.insert("c_import", *rows);
+    }
+    return fresh;
 }
 void writable_metadata(const fs::path& path) {
     if (fs::is_symlink(path) || (fs::is_regular_file(path) && fs::hard_link_count(path) > 1)) {
@@ -1081,7 +1151,8 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     }
     for (const auto& [key, unused] : data) {
         (void)unused;
-        if (key.str() != "format_version" && key.str() != "root" && key.str() != "packages") {
+        if (key.str() != "format_version" && key.str() != "root" && key.str() != "packages" &&
+            (migration || key.str() != "c_import")) {
             fail("PKG0007", "unsupported lock metadata must be migrated explicitly: " +
                                 std::string(key.str()));
         }
@@ -1201,7 +1272,10 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         graph.packages.emplace(id, std::move(package));
     }
     validate_cycle(graph);
-    if (data != locked_graph(graph)) {
+    // D791: `[[c_import]]` rows are build outputs (record_c_import_lock), not selections.
+    auto selections = data;
+    selections.erase("c_import");
+    if (selections != locked_graph(graph)) {
         fail("PKG0007", "locked metadata is inconsistent with its declared selections");
     }
     graph.reused_lock = true;
@@ -1338,7 +1412,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
                             "declaration change");
         }
         auto graph = fresh_graph(root);
-        write_metadata(lock, text(locked_graph(graph)));
+        write_metadata(lock, text(with_c_import_rows(locked_graph(graph), data)));
         return graph;
     }
     if (locked) {
@@ -1364,6 +1438,160 @@ fs::path c_import_output(const fs::path& root, const CImport& import) {
 std::string c_import_module_declaration(const CImport& import) {
     return import.module.substr(import.module.find("::") + 2);
 }
+fs::path c_import_vendored(const fs::path& root, const CImport& import) {
+    auto path = root / "vendor" / "c-import";
+    for (const auto& segment : c_import_segments(import.module)) {
+        path /= segment;
+    }
+    path += ".cx";
+    return path;
+}
+bool c_import_is_vendored(const fs::path& root, const CImport& import) {
+    std::error_code error;
+    return fs::is_directory(root / "vendor" / "c-import" / c_import_segments(import.module).front(),
+                            error);
+}
+namespace {
+constexpr std::string_view c_import_lock_key = "c_import";
+bool lower_hex64(std::string_view text) {
+    return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+// D791 trust boundary: crux.lock is checked in and may be hand edited or hostile.
+std::vector<CImportLock> c_import_rows(const toml::table& data) {
+    std::vector<CImportLock> rows;
+    const auto* node = data.get(c_import_lock_key);
+    if (!node) {
+        return rows;
+    }
+    const auto* list = node->as_array();
+    if (!list) {
+        fail("PKG0007", "crux.lock c_import must be an array of tables");
+    }
+    if (list->size() > max_c_import_lock_entries) {
+        fail("PKG0007", "crux.lock holds at most " + std::to_string(max_c_import_lock_entries) +
+                            " c_import rows");
+    }
+    std::set<std::pair<std::string, std::string>> seen;
+    for (size_t i = 0; i < list->size(); ++i) {
+        const auto bad = [&](const char* what) {
+            std::string message = "crux.lock c_import row ";
+            message += std::to_string(i + 1);
+            message += ": ";
+            message += what;
+            fail("PKG0007", message);
+        };
+        const auto* row = list->get(i)->as_table();
+        if (!row || row->size() != 5) {
+            bad("must be a table of name, target, generator, headers and output");
+        }
+        CImportLock entry;
+        const auto text = [&](const char* key) {
+            const auto* value = row->get(key);
+            const auto* string = value ? value->as_string() : nullptr;
+            if (!string) {
+                bad("name, target, headers and output must be strings");
+            }
+            return string->get();
+        };
+        entry.name = text("name");
+        entry.target = text("target");
+        entry.headers = text("headers");
+        entry.output = text("output");
+        const auto* generator = row->get("generator");
+        if (!generator || !generator->as_integer() || generator->as_integer()->get() < 1 ||
+            generator->as_integer()->get() > (int64_t{1} << 31)) {
+            bad("generator must be a positive integer");
+        }
+        entry.generator = generator->as_integer()->get();
+        if (!c_import_identifier(entry.name)) {
+            bad("name must be a c-import table name");
+        }
+        if (entry.target.empty() || entry.target.size() > max_c_import_target_bytes ||
+            !std::all_of(entry.target.begin(), entry.target.end(), [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+            })) {
+            bad("target must be a target name");
+        }
+        if (!lower_hex64(entry.headers) || !lower_hex64(entry.output)) {
+            bad("headers and output must be 64 lower-case hex digits");
+        }
+        if (!seen.emplace(entry.name, entry.target).second) {
+            bad("repeats a name and target");
+        }
+        rows.push_back(std::move(entry));
+    }
+    return rows;
+}
+} // namespace
+std::vector<CImportLock> read_c_import_lock(const fs::path& root) {
+    const auto lock = root / "crux.lock";
+    if (!fs::is_regular_file(lock)) {
+        return {};
+    }
+    return c_import_rows(document(lock));
+}
+void record_c_import_lock(const fs::path& root, const Package& package, const std::string& target,
+                          const std::vector<CImportLock>& current, bool locked) {
+    const auto lock = root / "crux.lock";
+    if (!fs::is_regular_file(lock)) {
+        if (locked) {
+            fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
+        }
+        return; // resolve writes the lock first; nothing to record into
+    }
+    auto data = document(lock);
+    const auto old = c_import_rows(data);
+    if (locked) {
+        for (const auto& row : current) {
+            const auto found = std::find_if(old.begin(), old.end(), [&](const CImportLock& o) {
+                return o.name == row.name && o.target == row.target;
+            });
+            std::string message = "[c-import.";
+            message += row.name;
+            if (found == old.end()) {
+                message += "] has no crux.lock row for target ";
+                message += target;
+            } else if (found->generator != row.generator || found->headers != row.headers ||
+                       found->output != row.output) {
+                message += "] drifted from crux.lock (";
+                message += found->generator != row.generator ? "generator"
+                           : found->headers != row.headers   ? "headers"
+                                                             : "output";
+                message += ')';
+            } else {
+                continue;
+            }
+            message += "; run crux build without --locked to update the lock";
+            fail("PKG0007", message);
+        }
+        return;
+    }
+    std::vector<CImportLock> rows;
+    for (const auto& row : old) {
+        if (row.target != target && package.c_imports.contains(row.name)) {
+            rows.push_back(row);
+        }
+    }
+    rows.insert(rows.end(), current.begin(), current.end());
+    std::sort(rows.begin(), rows.end(), [](const CImportLock& a, const CImportLock& b) {
+        return std::tie(a.name, a.target) < std::tie(b.name, b.target);
+    });
+    data.erase(c_import_lock_key);
+    if (!rows.empty()) {
+        toml::array list;
+        for (const auto& row : rows) {
+            list.push_back(toml::table{{"name", row.name},
+                                       {"target", row.target},
+                                       {"generator", row.generator},
+                                       {"headers", row.headers},
+                                       {"output", row.output}});
+        }
+        data.insert(c_import_lock_key, std::move(list));
+    }
+    write_metadata(lock, text(data));
+}
 void attach_c_imports(Graph& graph) {
     auto& entry = graph.packages.at(graph.entry);
     for (const auto& [name, import] : entry.c_imports) {
@@ -1379,17 +1607,23 @@ void attach_c_imports(Graph& graph) {
             message += alias;
             fail("PKG0001", message);
         }
-        const auto output = c_import_output(entry.root, import);
+        // D792: a vendored module root reads every table under it from vendor/c-import.
+        const bool vendored = c_import_is_vendored(entry.root, import);
+        const auto output =
+            vendored ? c_import_vendored(entry.root, import) : c_import_output(entry.root, import);
         std::error_code error;
         if (!fs::is_regular_file(output, error)) {
-            fail("PKG0002", "[c-import." + name + "] is not generated yet; run crux build");
+            fail("PKG0002", "[c-import." + name +
+                                (vendored ? "] is not vendored; run crux bind-c --vendor"
+                                          : "] is not generated yet; run crux build"));
         }
         if (!graph.packages.contains(id)) {
             Package synthetic;
             synthetic.id = id;
             synthetic.name = alias;
             synthetic.version = "0.0.0";
-            synthetic.root = fs::canonical(entry.root / ".crux" / "c-import" / alias);
+            synthetic.root =
+                fs::canonical(entry.root / (vendored ? "vendor" : ".crux") / "c-import" / alias);
             synthetic.source_root = synthetic.root;
             graph.packages.emplace(id, std::move(synthetic));
         }
@@ -1436,7 +1670,11 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     writable_metadata(root / "crux.lock");
     // Check both sizes before writing either, so a refusal leaves the pair consistent.
     const auto manifest_text = text(manifest);
-    const auto lock_text = text(locked_graph(candidate));
+    auto fresh_lock = locked_graph(candidate);
+    if (fs::is_regular_file(root / "crux.lock")) {
+        fresh_lock = with_c_import_rows(std::move(fresh_lock), document(root / "crux.lock"));
+    }
+    const auto lock_text = text(fresh_lock);
     check_metadata_size(root / "crux.toml", manifest_text);
     check_metadata_size(root / "crux.lock", lock_text);
     // Both are staged before either is published; lock first, so a failed second rename leaves

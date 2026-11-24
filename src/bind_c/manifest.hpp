@@ -54,6 +54,9 @@ std::optional<Manifest> parse_manifest(std::string_view text, std::string& error
 std::string toml_quote(std::string_view text);
 // 64 lower-case hex digits (a BLAKE3 digest).
 bool hex_digest(std::string_view text);
+// BLAKE3 hex of `bytes` with every CRLF read as LF: a header or vendored output checks out as CRLF
+// on Windows (core.autocrlf) and LF on Linux; a lock row / cache digest must not tell them apart.
+std::string text_digest(std::string_view bytes);
 // Non-empty printable ASCII path of `/`-separated components, none empty, `.` or `..`; no
 // leading `/`, no backslash, no drive colon.
 bool safe_relative_path(std::string_view path);

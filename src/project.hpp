@@ -23,8 +23,22 @@ struct CImport {
     std::string name, module;
     fs::path header;
     std::vector<fs::path> includes;
+    // Slice 3 (D793): read-only roots (`-isystem`: declarations there are not bound) and
+    // libclang's builtin headers (stddef.h, D795). `includes` / `system_includes` entries are
+    // package-relative or env-rooted (`${NAME}/sub`, canonical, never above $NAME).
+    std::vector<fs::path> system_includes;
+    bool clang_builtins = false;
     std::vector<std::string> defines;
 };
+// Slice 3 (D791): one `[[c_import]]` row of crux.lock: a table's generated output for one
+// target. `headers` = BLAKE3 over the package-local inputs bind-c opened (root-relative path +
+// digest; SDK / system roots excluded: they differ per machine), `output` = BLAKE3 of the `.cx`.
+struct CImportLock {
+    std::string name, target, headers, output;
+    int64_t generator = 0;
+};
+inline constexpr size_t max_c_import_lock_entries = 1024;
+inline constexpr size_t max_c_import_target_bytes = 64;
 // Bounds on `[c-import.*]` (untrusted manifest, D985): tables, include roots, defines, one
 // define's bytes, and every c-import string together.
 inline constexpr size_t max_c_imports = 64;
@@ -95,6 +109,19 @@ Graph resolve(const fs::path& root, bool locked, bool prepare);
 // (`<root>/.crux/c-import/<first segment>/<rest>.cx`), and its bind-c `--module` text.
 fs::path c_import_output(const fs::path& root, const CImport& import);
 std::string c_import_module_declaration(const CImport& import);
+// `<root>/vendor/c-import/<segments>.cx`: where `crux bind-c --vendor` commits a table's output
+// (D792). A module root whose `vendor/c-import/<root>` directory exists is read from there (no
+// libclang, no generation), never from the cache.
+fs::path c_import_vendored(const fs::path& root, const CImport& import);
+bool c_import_is_vendored(const fs::path& root, const CImport& import);
+// Reads crux.lock's `[[c_import]]` rows (untrusted: count, keys, spellings bounded; PKG0007
+// names the row index, never echoes its bytes). No lock / no array -> empty.
+std::vector<CImportLock> read_c_import_lock(const fs::path& root);
+// Records `current` (this build's rows for `target`) in crux.lock. `locked`: nothing written; a
+// missing or different row -> PKG0007 drift naming the table. Else this target's rows are
+// replaced, rows of tables no longer declared dropped, other targets' rows kept.
+void record_c_import_lock(const fs::path& root, const Package& package, const std::string& target,
+                          const std::vector<CImportLock>& current, bool locked);
 // R6a.9e: adds one synthetic package per distinct first module segment of the entry package's
 // c-imports (source root = its cache directory) and the alias to the entry package. A missing
 // generated module -> PKG0002 "run crux build" (check / LSP never run libclang).

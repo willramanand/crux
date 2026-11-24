@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "diagnostic_index.hpp"
 #include "formatter.hpp"
+#include "hash.hpp"
 #include "lsp.hpp"
 #include "noop.hpp"
 #include "project.hpp"
@@ -50,13 +51,71 @@ constexpr const char* executable_suffix = "";
 // (Compiler output is captured whole; see capture_process.)
 constexpr size_t program_output_limit = size_t{4} * 1024 * 1024;
 const char* const host = crux::host_target().name;
+// R6a.9e slice 3 (D791): the crux.lock row of one generated (or vendored) output: its bind-c
+// manifest (untrusted, bounded reader) names every header opened; only inputs under the package
+// root count toward `headers` (SDK / system roots differ per machine), `output` = BLAKE3 of the
+// `.cx` bytes as read now.
+cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string& name,
+                                  const cp::CImport& import, const crux::TargetDescription& target,
+                                  const fs::path& output) {
+    std::string why;
+    const auto manifest = crux::bind_c::read_manifest(crux::bind_c::manifest_path(output), why);
+    if (!manifest) {
+        throw cp::Error("PKG0001", "[c-import." + name + "] bind-c manifest is unusable: " + why);
+    }
+    if (manifest->target != target.name) {
+        throw cp::Error("PKG0001", "[c-import." + name +
+                                       "] output was generated for another target; run crux "
+                                       "bind-c --vendor --target " +
+                                       std::string(target.name));
+    }
+    std::vector<fs::path> roots{import.header.parent_path()};
+    roots.insert(roots.end(), import.includes.begin(), import.includes.end());
+    roots.insert(roots.end(), import.system_includes.begin(), import.system_includes.end());
+    std::string local;
+    for (const auto& input : manifest->inputs) {
+        if (input.root >= roots.size()) {
+            continue; // the clang builtins root (last) or a root this table no longer names
+        }
+        const auto relative = (roots[input.root] / input.path).lexically_relative(package.root);
+        if (relative.empty() || *relative.begin() == "..") {
+            continue;
+        }
+        const auto spelled = relative.generic_string();
+        local += std::to_string(spelled.size());
+        local += ':';
+        local += spelled;
+        local += '=';
+        local += input.digest;
+        local += '\n';
+    }
+    const auto bytes = crux::read_bounded(output, crux::bind_c::manifest_max_bytes);
+    if (bytes.status != crux::BoundedRead::Ok) {
+        throw cp::Error("PKG0001", "[c-import." + name + "] output is unreadable or too large");
+    }
+    return {name, target.name, crux::hash_hex(local), crux::bind_c::text_digest(bytes.text),
+            manifest->generator};
+}
 // R6a.9e (D-C236): runs `crux bind-c` in process for each `[c-import.*]` of the entry package
 // into the project build cache (`.crux/c-import/..`, links refused, cp::c_import_output). The
-// paths come validated from cp::package_at (inside the package root); bind-c re-checks every
-// file the header opens against the roots (D985). Its stdout notes go to stderr, so a JSON
-// report stays clean; a refusal stops the build naming the table.
-void generate_c_imports(const cp::Package& package, const crux::TargetDescription& target) {
+// paths come validated from cp::package_at (inside the package root or under an env root,
+// D793); bind-c re-checks every file the header opens against the roots (D985). Its stdout
+// notes go to stderr, so a JSON report stays clean; a refusal stops the build naming the table.
+// A vendored module root (D792) is never generated (no libclang) unless `vendor` re-vendors.
+// Each output's lock row is recorded / checked (`locked`, D791) once all are generated.
+void generate_c_imports(const cp::Package& package, const crux::TargetDescription& target,
+                        bool locked, bool vendor = false) {
+    std::vector<cp::CImportLock> rows;
     for (const auto& [name, import] : package.c_imports) {
+        if (!vendor && cp::c_import_is_vendored(package.root, import)) {
+            const auto vendored = cp::c_import_vendored(package.root, import);
+            if (!fs::is_regular_file(vendored)) {
+                throw cp::Error("PKG0002", "[c-import." + name +
+                                               "] is not vendored; run crux bind-c --vendor");
+            }
+            rows.push_back(c_import_lock_row(package, name, import, target, vendored));
+            continue;
+        }
         const auto output = cp::c_import_output(package.root, import);
         // Every directory down to the output, the output and its manifest: none may be a link
         // (a planted link would redirect bind-c's writes outside the cache).
@@ -76,6 +135,12 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
                                            output.string()};
         for (const auto& include : import.includes) {
             arguments.insert(arguments.end(), {"--include", include.string()});
+        }
+        for (const auto& include : import.system_includes) {
+            arguments.insert(arguments.end(), {"--system-include", include.string()});
+        }
+        if (import.clang_builtins) {
+            arguments.emplace_back("--clang-builtins");
         }
         for (const auto& define : import.defines) {
             arguments.insert(arguments.end(), {"--define", define});
@@ -97,7 +162,25 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
         if (code != 0) {
             throw cp::Error("PKG0001", "[c-import." + name + "] crux bind-c failed (see above)");
         }
+        rows.push_back(c_import_lock_row(package, name, import, target, output));
+        if (vendor) {
+            // D792: the output and its manifest (lock row inputs) are committed under
+            // vendor/c-import; no link anywhere from the package root down to them.
+            const auto vendored = cp::c_import_vendored(package.root, import);
+            for (const auto& written : {vendored, crux::bind_c::manifest_path(vendored)}) {
+                crux::require_no_links(package.root, written.lexically_relative(package.root),
+                                       "c-import vendor path");
+            }
+            fs::create_directories(vendored.parent_path());
+            fs::copy_file(output, vendored, fs::copy_options::overwrite_existing);
+            fs::copy_file(crux::bind_c::manifest_path(output),
+                          crux::bind_c::manifest_path(vendored),
+                          fs::copy_options::overwrite_existing);
+            std::cerr << "bind-c: vendored [c-import." << name << "] into "
+                      << vendored.lexically_relative(package.root).generic_string() << "\n";
+        }
     }
+    cp::record_c_import_lock(package.root, package, target.name, rows, locked);
 }
 #ifdef _WIN32
 BOOL WINAPI ignore_interrupt(DWORD event) {
@@ -551,6 +634,8 @@ void help() {
            "(default address,fuzzer; corpus target/fuzz/MODULE.FN/corpus)\n"
            "  crux bind-c --header H --module M --target T --out F  (C header -> Crux "
            "bindings; crux bind-c --help)\n"
+           "  crux bind-c --vendor [--manifest-path PATH] [--target T]  ([c-import.*] outputs "
+           "-> vendor/c-import, builds then need no libclang)\n"
            "  crux symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
            "stdin)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
@@ -647,8 +732,9 @@ int run_project(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "lsp") {
         return crux::lsp::run_language_server(argc - 1, argv + 1);
     }
-    if (argc > 1 && std::string_view(argv[1]) == "bind-c") {
-        // R6a.9 (D984): the only path that loads libclang.
+    if (argc > 1 && std::string_view(argv[1]) == "bind-c" &&
+        (argc < 3 || std::string_view(argv[2]) != "--vendor")) {
+        // R6a.9 (D984): the only path that loads libclang (`--vendor` is a project command).
         return crux::bind_c::run_bind_c(argc - 1, argv + 1);
     }
     if (argc > 1 && std::string_view(argv[1]) == "symbolize") {
@@ -705,6 +791,9 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional, fuzz_arguments;
         bool release = false, library = false, open_site = false, passthrough = false;
+        // R6a.9e slice 3 (D792): `crux bind-c --vendor` generates every [c-import.*] of the
+        // root package and commits the outputs under vendor/c-import.
+        bool vendor = false;
         // H5.3a slice 1: build profile + root package feature selection.
         std::string profile;
         std::vector<std::string> requested_features;
@@ -782,6 +871,8 @@ int run_project(int argc, char** argv) {
                                     "--sanitize takes " + crux::sanitizer_choices(true, false));
                 }
                 sanitize = set ? *set : std::string("none");
+            } else if (arg == "--vendor" && report.command == "bind-c" && i == 2) {
+                vendor = true;
             } else if (arg == "--lib") {
                 library = true;
             } else if (arg == "--target") {
@@ -946,18 +1037,21 @@ int run_project(int argc, char** argv) {
         }
         static const std::set<std::string> graph_commands = {"fetch", "check", "build", "run",
                                                              "test",  "plan",  "doc",   "fuzz"};
+        if (report.command == "bind-c" && !vendor) {
+            throw cp::Error("PKG0001", "crux bind-c project mode is crux bind-c --vendor");
+        }
         // L3 (D639): `crux test [FILTER]` runs the tests whose name contains FILTER.
         std::string test_filter;
         if (report.command == "test" && positional.size() == 1) {
             test_filter = positional[0];
             positional.clear();
         }
-        if (!graph_commands.contains(report.command) || !positional.empty()) {
+        if ((!graph_commands.contains(report.command) && !vendor) || !positional.empty()) {
             throw cp::Error("PKG0901", "command is not implemented; consult crux capabilities");
         }
         const auto root = cp::discover(manifest);
         const bool prepare = report.command == "fetch" || report.command == "build" ||
-                             report.command == "run" || report.command == "test" || fuzz;
+                             report.command == "run" || report.command == "test" || fuzz || vendor;
         auto start = std::chrono::steady_clock::now();
         report.graph = cp::resolve(root, report.locked, prepare);
         // H5.3a slice 1: the root package's profile chain and features. Custom profiles inherit
@@ -1008,7 +1102,12 @@ int run_project(int argc, char** argv) {
         // cache makes an unchanged header a no-op that never loads libclang); check / doc only
         // read the cache.
         if (prepare) {
-            generate_c_imports(report.graph->packages.at(report.graph->entry), *selected);
+            generate_c_imports(report.graph->packages.at(report.graph->entry), *selected,
+                               report.locked, vendor);
+        }
+        if (vendor) {
+            report.emit(0);
+            return 0;
         }
         cp::attach_c_imports(*report.graph);
         auto compiler =
