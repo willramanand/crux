@@ -136,18 +136,55 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     }
     return result;
 }
+// Saves fd 0 and points it at `file` for the child; restored on scope exit.
+class InputRedirect {
+    int saved = -1;
+
+  public:
+    explicit InputRedirect(FILE* file) {
+        if (!file) {
+            return;
+        }
+        saved = duplicate(0);
+        if (saved < 0 || redirect(descriptor(file), 0) < 0) {
+            if (saved >= 0) {
+                close_descriptor(saved);
+            }
+            throw std::runtime_error("cannot redirect tool input");
+        }
+    }
+    InputRedirect(const InputRedirect&) = delete;
+    InputRedirect& operator=(const InputRedirect&) = delete;
+    InputRedirect(InputRedirect&&) = delete;
+    InputRedirect& operator=(InputRedirect&&) = delete;
+    ~InputRedirect() {
+        if (saved >= 0) {
+            redirect(saved, 0);
+            close_descriptor(saved);
+        }
+    }
+};
 } // namespace
 ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
-                              unsigned timeout_ms) {
+                              unsigned timeout_ms, const std::string* input) {
     // The project driver is serial. Parallel scheduling needs child-local redirection,
     // rather than changing this process's descriptors while other threads may write.
     auto output = temporary(), error = temporary();
+    File source(nullptr, &std::fclose);
+    if (input) {
+        source = temporary();
+        if (std::fwrite(input->data(), 1, input->size(), source.get()) != input->size() ||
+            std::fflush(source.get()) != 0 || std::fseek(source.get(), 0, SEEK_SET) != 0) {
+            throw std::runtime_error("cannot prepare tool input");
+        }
+    }
     std::cout.flush();
     std::cerr.flush();
     std::fflush(nullptr);
     int status;
     {
         Restore restore;
+        InputRedirect redirect_input(source.get());
         if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
             throw std::runtime_error("cannot redirect tool output");
         }

@@ -34,6 +34,9 @@ LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
 LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
 WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
+# D-C261: `crux fmt` runs fmt-cx when it sits beside crux; this harness compares fmt-cx against the
+# C++ formatter, so every `crux fmt` it spawns takes the C++ oracle path.
+os.environ["CRUX_FMT_ENGINE"] = "cxx"
 
 
 def corpus(goldens=False):
@@ -971,6 +974,73 @@ def check_cli(fmt_cx, crux, work):
     r = run("many", "many/f007.cx", "many")
     expect("many", r.returncode == 0 and all((many / f"f{n:03}.cx").read_bytes() == PRETTY
                                               for n in range(300)), r.stderr)
+    # S1 slice 9b: the `fmt-cx` CLI limits added from D-C258.
+    (root / "a.cx").write_bytes(UGLY)
+    r = run("--format", "human", "--check", "a.cx")
+    expect("format-human", r.returncode == 1, r.stderr)
+    r = run("--help")
+    expect("help", r.returncode == 0 and b"--check" in r.stdout, r.stderr)
+    r = run("-", "--stdin-filepath", "in.cx", data=UGLY)
+    expect("dash-stdin", (r.returncode, r.stdout) == (0, PRETTY), r.stderr)
+    failures += check_swap(crux, work)
+    return failures
+
+
+def check_swap(crux, work):
+    """D-C261: `crux fmt` runs the `fmt-cx` beside it (output + exit 0 / 1 pass through), C++ for
+    `--format json`, no operand, any fmt-cx exit 2 (C++ line:col diagnostics), or
+    `CRUX_FMT_ENGINE=cxx`; standard input is read once and reaches both engines."""
+    failures = []
+    root = work / "swap"
+    root.mkdir()
+
+    def expect(label, condition, detail=""):
+        if not condition:
+            failures.append(f"FAIL swap {label} {detail}".rstrip())
+
+    env = {k: v for k, v in os.environ.items() if k != "CRUX_FMT_ENGINE"}
+
+    def fmt(*args, data=None, cxx=False, exe=crux):
+        run_env = dict(env, CRUX_FMT_ENGINE="cxx") if cxx else env
+        return subprocess.run([str(exe), "fmt", *map(str, args)], input=data, capture_output=True,
+                              cwd=root, env=run_env, timeout=60)
+
+    (root / "a.cx").write_bytes(UGLY)
+    (root / "bad.cx").write_bytes(b"module m;\nfn f( {\n")
+    # Real fmt-cx beside the build's crux: same results as the C++ path.
+    r = fmt("--stdin", "--stdin-filepath", "in.cx", data=UGLY)
+    expect("stdin", (r.returncode, r.stdout) == (0, PRETTY), r.stderr)
+    r = fmt("--check", "a.cx")
+    expect("check", r.returncode == 1 and b"needs formatting" in r.stderr, r.stderr)
+    # fmt-cx exit 2 -> C++ re-run: its line:col diagnostics, for files and the same stdin bytes.
+    r = fmt("bad.cx")
+    expect("refuse-cxx", r.returncode == 2 and b"bad.cx:2:" in r.stderr, r.stderr)
+    r = fmt("--stdin", "--stdin-filepath", "in.cx", data=b"module m;\nfn f( {\n")
+    expect("refuse-stdin-cxx", r.returncode == 2 and b"in.cx:2:" in r.stderr, r.stderr)
+    # A stub fmt-cx (prints "stub", exit 1) beside a copy of crux proves which engine ran.
+    cruxc = pathlib.Path(crux).with_name("cruxc" + pathlib.Path(crux).suffix)
+    alone = root / "bin"
+    alone.mkdir()
+    copy = alone / pathlib.Path(crux).name
+    shutil.copy(crux, copy)
+    r = fmt("--check", "a.cx", exe=copy)
+    expect("missing-fmt-cx", r.returncode == 1 and b"needs formatting" in r.stderr, r.stderr)
+    (root / "stub.cx").write_text("module stub;\nimport std::io;\nfn main(): i32 fails io::Error {\n"
+                                  "    try io::println(\"stub\");\n    return ok(1);\n}\n",
+                                  encoding="utf-8")
+    stub = alone / ("fmt-cx" + pathlib.Path(crux).suffix)
+    build = subprocess.run([str(cruxc), "build", str(root / "stub.cx"), "-o", str(stub)],
+                           capture_output=True, text=True)
+    expect("stub-build", build.returncode == 0, build.stdout + build.stderr)
+    if build.returncode == 0:
+        r = fmt("--check", "a.cx", exe=copy)
+        expect("spawn", (r.returncode, r.stdout.strip()) == (1, b"stub"), r.stderr)
+        r = fmt("--stdin", "--stdin-filepath", "in.cx", data=UGLY, exe=copy)
+        expect("spawn-stdin", (r.returncode, r.stdout.strip()) == (1, b"stub"), r.stderr)
+        r = fmt("--check", "a.cx", exe=copy, cxx=True)
+        expect("engine-cxx", r.returncode == 1 and b"needs formatting" in r.stderr, r.stdout)
+        r = fmt("--format", "json", "--check", "a.cx", exe=copy)
+        expect("json-cxx", r.returncode == 1 and r.stdout.startswith(b"{"), r.stdout)
     return failures
 
 

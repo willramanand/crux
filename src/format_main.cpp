@@ -5,6 +5,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <random>
 #include <string_view>
 #ifdef _WIN32
@@ -79,6 +80,39 @@ void replace(FileEdit& edit) {
         fs::remove(temporary, error);
         fs::remove(directory, error);
         throw;
+    }
+}
+// D-C261 (S1 slice 9b): the Crux formatter `fmt-cx` beside this executable serves the human
+// CLI; its output and exit code 0 / 1 pass through. Anything else (exit 2, a crash, a spawn
+// failure, no `fmt-cx`, or `CRUX_FMT_ENGINE=cxx`) returns nullopt and the C++ path runs on the
+// same arguments and the same standard input bytes, so refusals keep C++ line:col diagnostics
+// (fmt-cx applies no edits before a refusal).
+std::optional<int> run_fmt_cx(int argc, char** argv, const std::string* standard_input) {
+    if (environment_value("CRUX_FMT_ENGINE") == "cxx") {
+        return std::nullopt;
+    }
+    try {
+        auto tool = executable_path().parent_path() / "fmt-cx";
+#ifdef _WIN32
+        tool += ".exe";
+#endif
+        std::error_code error;
+        if (!fs::is_regular_file(tool, error)) {
+            return std::nullopt;
+        }
+        std::vector<std::string> arguments{tool.string()};
+        for (int i = 1; i < argc; ++i) {
+            arguments.emplace_back(argv[i]);
+        }
+        auto result = capture_process(arguments, SIZE_MAX, false, 0, standard_input);
+        if (result.exit_code != 0 && result.exit_code != 1) {
+            return std::nullopt;
+        }
+        std::cout << result.out << std::flush;
+        std::cerr << result.err << std::flush;
+        return result.exit_code;
+    } catch (const std::exception&) {
+        return std::nullopt;
     }
 }
 std::string input() {
@@ -255,6 +289,18 @@ int run_formatter(int argc, char** argv) {
             throw FormatError("FMT0001", "provide files, directories or @FILE lists, or --stdin "
                                          "--stdin-filepath PATH without file arguments");
         }
+        // Standard input is read once: fmt-cx gets it through a file, and the C++ re-run (after
+        // a fmt-cx refusal) formats the same bytes.
+        std::optional<std::string> standard_input;
+        if (stdin_mode) {
+            standard_input = input();
+        }
+        // fmt-cx lacks `--format json` and no-operand package discovery: C++ only (D-C261).
+        if (!json && (stdin_mode || !operands.empty())) {
+            if (auto code = run_fmt_cx(argc, argv, standard_input ? &*standard_input : nullptr)) {
+                return *code;
+            }
+        }
         // Operands: a file is formatted as given (twice is an error); a directory, or no operand
         // at all (the current package), expands to its .cx sources, which may overlap others.
         std::vector<std::pair<fs::path, bool>> paths;
@@ -304,7 +350,7 @@ int run_formatter(int argc, char** argv) {
             }
             auto configuration = format_configuration(edit.logical, config);
             edit.config = configuration.path;
-            edit.original = stdin_mode ? input() : source_text(edit);
+            edit.original = stdin_mode ? *standard_input : source_text(edit);
             Source source{edit.logical.string(), edit.original, {}};
             try {
                 edit.formatted = format_source(source, configuration.options);
