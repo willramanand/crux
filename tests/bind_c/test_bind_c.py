@@ -599,6 +599,49 @@ def libclang_absent_cases(crux, work):
            imports.returncode == 0 and "clang" not in imports.stdout.lower(), imports.stdout)
 
 
+def tree_state(root):
+    return sorted((str(p.relative_to(root)), p.stat().st_size, p.stat().st_mtime_ns)
+                  for p in root.rglob("*") if p.is_file())
+
+
+def hostile_seed_cases(crux, work):
+    """R6a.9e slice 3: tests/fuzz/bind_c seeds (headers are untrusted input). Each seed names
+    its expected error on line 1 (`// expect: <text>`); bind-c must exit 1 with that text and
+    write nothing anywhere (the output, its manifest, or beside the seed)."""
+    seeds = sorted((REPO / "tests" / "fuzz" / "bind_c").glob("*.h"))
+    result = bind(crux, FIXTURE / "shapes.h", work / "timeout.cx", extra=("--timeout", "0"))
+    expect("--timeout 0 -> named error, nothing written",
+           result.returncode != 0 and "whole seconds from 1 to 86400" in result.stderr
+           and not (work / "timeout.cx").exists(), result.stderr)
+    expect("hostile seeds: at least 6", len(seeds) >= 6, str(seeds))
+    for seed in seeds:
+        box = work / "seeds" / seed.stem
+        inner = box / "inner"
+        inner.mkdir(parents=True)
+        secret = box / "secret.h"
+        secret.write_text("int leaked(void);\n", encoding="utf-8")
+        text = seed.read_text(encoding="utf-8")
+        wanted = text.splitlines()[0].removeprefix("// expect: ").strip()
+        (inner / seed.name).write_text(text.replace("@SECRET@", secret.as_posix()),
+                                       encoding="utf-8")
+        if '"link/' in text:
+            if os.name == "nt":
+                made = subprocess.run(["cmd", "/c", "mklink", "/J", str(inner / "link"),
+                                       str(box)], capture_output=True, text=True)
+                if made.returncode != 0:
+                    print(f"SKIP seed {seed.name}: no junction")
+                    continue
+            else:
+                (inner / "link").symlink_to(box, target_is_directory=True)
+        before = tree_state(box)
+        out = work / "seeds" / f"{seed.stem}.cx"
+        result = bind(crux, inner / seed.name, out, extra=("--timeout", "5"))
+        expect(f"seed {seed.name}: exit 1, '{wanted}', nothing written",
+               result.returncode == 1 and wanted in result.stderr and not out.exists()
+               and not out.with_suffix(".bind-c.toml").exists()
+               and tree_state(box) == before, result.stderr[-2000:])
+
+
 def main():
     crux, cruxc, work = (Path(arg).resolve() for arg in sys.argv[1:4])
     shutil.rmtree(work, ignore_errors=True)
@@ -608,6 +651,7 @@ def main():
     malformed_manifest_cases(crux, work)
     run_case(crux, cruxc, work)
     refusal_cases(crux, work)
+    hostile_seed_cases(crux, work)
     idiom_cases(crux, work)
     sdk_idiom_cases(crux, cruxc, work)
     libclang_absent_cases(crux, work)

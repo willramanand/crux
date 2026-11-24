@@ -9,13 +9,16 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -23,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace crux::bind_c {
@@ -42,6 +46,8 @@ struct Options {
     // last system root, found beside the configured libclang without loading it.
     bool clang_builtins = false;
     fs::path out;
+    // R6a.9e slice 3 (D794): wall-clock budget for the libclang work (parse + collect).
+    unsigned timeout_seconds = 600;
 };
 
 struct Failure : std::runtime_error {
@@ -143,6 +149,16 @@ Options parse_options(int argc, char** argv) {
             options.clang_builtins = true;
         } else if (arg == "--out") {
             options.out = take();
+        } else if (arg == "--timeout") {
+            const std::string seconds = take();
+            unsigned parsed = 0;
+            const auto [end, error] =
+                std::from_chars(seconds.data(), seconds.data() + seconds.size(), parsed);
+            if (error != std::errc() || end != seconds.data() + seconds.size() || parsed == 0 ||
+                parsed > 86400) {
+                throw Failure("--timeout takes whole seconds from 1 to 86400");
+            }
+            options.timeout_seconds = parsed;
         } else {
             throw Failure("unknown bind-c option (see crux bind-c --help)");
         }
@@ -1479,11 +1495,13 @@ void evaluate_macros(const LibClang& clang, CXIndex index, const fs::path& heade
 void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
-           "                   [--system-include DIR].. [--clang-builtins]\n"
+           "                   [--system-include DIR].. [--clang-builtins] [--timeout SECONDS]\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
            "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
-           "  --clang-builtins adds libclang's lib/clang/<version>/include as a system root.\n";
+           "  --clang-builtins adds libclang's lib/clang/<version>/include as a system root.\n"
+           "  --timeout bounds the libclang work (default 600 s); past it bind-c exits 1 and\n"
+           "  writes nothing.\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -1607,6 +1625,42 @@ void report_skips(const std::vector<ManifestSkip>& skips) {
     }
 }
 
+// R6a.9e slice 3 (D794): libclang has no cancellation and some hostile headers never finish
+// parsing (tests/fuzz/bind_c/include_file_macro.h hangs clang itself). Past the budget the
+// process exits 1 with a named error; nothing has been written yet (outputs are written after
+// the watched section ends).
+class Watchdog {
+  public:
+    explicit Watchdog(unsigned seconds) {
+        thread_ = std::thread([this, seconds] {
+            std::unique_lock lock(mutex_);
+            if (!condition_.wait_for(lock, std::chrono::seconds(seconds),
+                                     [this] { return done_; })) {
+                std::cerr << "error: bind-c: libclang did not finish within " << seconds
+                          << " s (--timeout); nothing written\n";
+                std::cerr.flush();
+                std::_Exit(1);
+            }
+        });
+    }
+    Watchdog(const Watchdog&) = delete;
+    Watchdog& operator=(const Watchdog&) = delete;
+    ~Watchdog() {
+        {
+            std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        condition_.notify_all();
+        thread_.join();
+    }
+
+  private:
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::thread thread_;
+    bool done_ = false;
+};
+
 int generate(const Options& options) {
     const TargetDescription* target = find_target(options.target);
     if (!target) {
@@ -1695,6 +1749,7 @@ int generate(const Options& options) {
         argv.push_back(argument.c_str());
     }
     const std::string header_text = header.string();
+    std::optional<Watchdog> watchdog(std::in_place, options.timeout_seconds);
     CXIndex index = clang->clang_createIndex(0, 0);
     CXTranslationUnit unit = nullptr;
     const int code = clang->clang_parseTranslationUnit2(
@@ -1772,6 +1827,7 @@ int generate(const Options& options) {
         throw Failure("Crux name collisions; nothing written");
     }
     const std::string output = generator.render(options.module, options.header.filename().string());
+    watchdog.reset();
     // The include closure with digests (cache inputs); a path the manifest cannot carry safely
     // (non-ASCII, `:`) only disables caching for this output.
     std::vector<ManifestInput> inputs;
