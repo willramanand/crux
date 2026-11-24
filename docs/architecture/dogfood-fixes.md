@@ -418,8 +418,11 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   per instance (value's loans must be the ones `*dest` already carries, or shared and outliving dest's referent),
   plus a result `from dest` (old value = dest's loans). Needs: a compiler-known intrinsic in std::memory, the
   same-loan check in the generic body for `ref T` (DF.3a closed the plain case), and RECHECK per instance.
-  Left for slice 2 with its accept + reject tests (debt row).
-- Left (DF.3b slice 2): dropck K20 (`ref T` / `I.X` value dropped at scope end uses its loans; `[move t]`
-  closure), references to borrow-carrying values (E0902 checker.cpp ref-containing storage, E0901 `&mut` view)
+  Left for slice 3 with its accept + reject tests (debt row).
+- DF.3b slice 2: call-site E0414 before E0204 (D762). K20 dropck (D763): `Builder::drops` in borrow_cfg.cpp
+  emits a symbol use (Evaluate, no expr) per drop-reading `let` at block end / return / break / continue;
+  borrow_ssa skips the record point for it. Tests `test_dropck_k20`, manual 06 `dropck`.
+- Left (DF.3b slice 3): K20 for `if let` / `match` / `for` bindings, temporaries and `[move t]` closures,
+  references to borrow-carrying values (E0902 checker.cpp ref-containing storage, E0901 `&mut` view)
   + K8, `Fn..` bounds imply `ref`, borrow_model gen `ref` instances, `replace<ref T>`, fmt-cx + tree-sitter
   `ref type`, `Self.X` results in the loans `self` holds (P1 two live items).

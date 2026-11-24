@@ -17,9 +17,9 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** DF.3b slice 2: dropck K20, refs to borrow-carrying values + K8, `Fn..` implies `ref`, model gen `ref` instances, `replace<ref T>` (dogfood-fixes.md DF.3 notes "Left" + Steps DF.3b ~line 221); then DF.3c (Steps ~line 223).
-  Done `df-3b-ref-type` DF.3b slice 1: DF.3a nits, `ref type X;` + D124 impl contracts + K15 E0204, generic `I.X` opaque loan (D761; notes `### DF.3`, debt DF.3b). Lane A next D762.
-  User review lane A: D761, D760, D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls).
+**NEXT A:** DF.3b slice 3: refs to borrow-carrying values + K8, `Fn..` implies `ref` in bodies, model gen `ref` instances + K20 seed, `replace<ref T>`, fmt-cx + tree-sitter `ref type`, K20 for if-let / match / for / closure captures (dogfood-fixes.md DF.3 notes "Left (DF.3b slice 3)"); then DF.3c (Steps ~line 223).
+  Done `df-3b2` DF.3b slice 2: E0414 before ref admission (D762, G3 fix), K20 dropck for `let` bindings via liveness drop uses (D763; test_dropck_k20, manual 06 `dropck`). Lane A next D764.
+  User review lane A: D763, D762, D761, D760, D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls).
 **NEXT B:** H4.1 Share / Transfer inference + impl unsafe (E0863) (docs/architecture/memory-model.md section E + Steps H4.1).
   Done `fix-g3-main`: G3 green on main again (W1b constant GEP on a global spelled alike by both sinks; DF.1a-stale E0901 test rows; D855 env name WTF-8; symlink row not silent; notes r6a-os-interop.md `### fix-g3-main`). Lane B next free D856. Sign-off: ROADMAP R6a.5 console check.
   User review lane B: D855-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
