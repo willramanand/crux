@@ -308,7 +308,8 @@ def pm_text(sid, body):
 RECORDED = {
     "K1": "accept", "K2": "accept", "K3": "accept", "K4": "E0902", "K5": "E0902", "K6": "E0202",
     # K7: R4c c3 (D115) checks the generic body; `return a` of an opaque T needs `move`.
-    "K7": "E0205", "K8": "E0902",
+    # K8: DF.3b slice 3 (D765) drops the type-level `&mut &T` E0902; DF.2 same-loan store -> E0204.
+    "K7": "E0205", "K8": "E0204",
     # R4a.6 (D110): partial moves; every reject is the model's 'moved' or a dead loan.
     "P1": "accept", "P2": "E0206", "P3": "E0201", "P4": "E0203", "P5": "accept", "P6": "accept",
     "P7": "E0203", "P8": "accept", "P9": "E0202", "P10": "E0202", "P11": "accept", "P12": "E0206",
