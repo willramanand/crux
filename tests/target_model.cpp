@@ -44,8 +44,14 @@ void run() {
     require(!find_target("win64") && !target_predicate_value("os", "win64"),
             "OS identifiers must not encode pointer width");
     require(!target_predicate_value("os", "posix"), "POSIX is a family profile, not an OS");
-    require(!target_predicate_value("feature", "posix") && !target_predicate_value("arch", "guess"),
+    // H5.2: `feature` is a predicate now (D-C308: spelling-checked names), so the unknown
+    // predicate probe uses `cpu` (a flag / manifest key, never a condition).
+    require(!target_predicate_value("cpu", "posix") && !target_predicate_value("arch", "guess"),
             "unknown predicates and values must remain distinguishable from target profiles");
+    require(target_predicate_value("feature", "sse4.2") &&
+                !target_predicate_value("feature", "AVX2") &&
+                !target_predicate_value("feature", ""),
+            "feature names are checked by spelling only");
     Source source{"target-layout.cx",
                   R"(module targets;
         @target::os("\u{77}indows") fn selected(){}

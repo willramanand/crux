@@ -1197,9 +1197,29 @@ int run_project(int argc, char** argv) {
                     sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
                 }
             }
+            // H5.2 (D-H5.3): the root package's `[target.<selected>] cpu` / `features` only.
+            std::string cpu;
+            std::vector<std::string> target_features;
+            for (const auto& [id, package] : report.graph->packages) {
+                const bool root_package = id == report.graph->entry;
+                if (!root_package && (!package.cpus.empty() || !package.target_features.empty())) {
+                    throw cp::Error("PKG0001", "[target.*] cpu / features are root package only; "
+                                               "dependency " +
+                                                   package.name + " sets them");
+                }
+                if (const auto found = package.cpus.find(selected->name);
+                    root_package && found != package.cpus.end()) {
+                    cpu = found->second;
+                }
+                if (const auto found = package.target_features.find(selected->name);
+                    root_package && found != package.target_features.end()) {
+                    target_features = found->second;
+                }
+            }
             // H5.3b: keyed as cruxc keys it (its --profile / --feature flags below).
-            if (const auto key = crux::build_conditions_key(crux::build_config(
-                    *selected, profile, release, enabled_features, declared_features, true));
+            if (const auto key = crux::build_conditions_key(
+                    crux::build_config(*selected, profile, release, enabled_features,
+                                       declared_features, true, cpu, target_features));
                 !key.empty()) {
                 sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
             }
@@ -1240,6 +1260,12 @@ int run_project(int argc, char** argv) {
                 }
                 for (const auto& feature : declared_features) {
                     command.push_back("--declare-feature=" + feature);
+                }
+                if (!cpu.empty()) {
+                    command.push_back("--cpu=" + cpu); // H5.2
+                }
+                for (const auto& change : target_features) {
+                    command.push_back("--target-feature=" + change);
                 }
                 // Debug off forwards nothing: the cruxc command line stays as before H1.3.
                 // The option gate rejects `check --debug`, but a manifest `[profile.dev] debug`

@@ -207,12 +207,13 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         return result;
     }
     // The cc1 codegen flags of `clang -target <triple> -O0|-O2 -x ir -c`: -target-cpu x86-64, no
-    // feature list, -mrelocation-model pic (Windows and Linux; Linux links PIE). cc1's -faddrsig
-    // has no C API setter: no .llvm_addrsig section (p1b plan Calls D25).
+    // feature list (H5.2: the configured CPU / features), -mrelocation-model pic (Windows and
+    // Linux; Linux links PIE). cc1's -faddrsig has no C API setter: no .llvm_addrsig section (p1b
+    // plan Calls D25).
     const Owned machine_options(api.LLVMCreateTargetMachineOptions(),
                                 api.LLVMDisposeTargetMachineOptions);
-    api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, "x86-64");
-    api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, "");
+    api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, options.cpu.c_str());
+    api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, options.features.c_str());
     api.LLVMTargetMachineOptionsSetCodeGenOptLevel(
         machine_options.handle, options.optimize ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelNone);
     api.LLVMTargetMachineOptionsSetRelocMode(machine_options.handle,

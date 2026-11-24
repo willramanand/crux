@@ -1584,7 +1584,9 @@ For the proposed filesystem read operation: return bytes without text conversion
    - Values valid before any configured target has them (`none`, `uefi`, `riscv64`, `freestanding`, `big`, `16`,
      `32`, `efiapi`) are accepted and evaluate false.
    - `feature("avx2")` tests the features the target configuration enables statically (Freestanding targets and runtime hooks rule 2). It is not
-     runtime detection (section 5 SIMD and numeric hardware rule 8).
+     runtime detection (section 5 SIMD and numeric hardware rule 8). The configuration is the target's CPU
+     (`--cpu=x86-64-v3`, default `x86-64`) plus `--target-feature=+a,-b` changes; enabling a feature enables
+     what it implies (`avx2` => `avx` => `sse4.2`). Names are checked by spelling only; an unknown name is false.
 3. `@build::profile("dev" | "release" | <custom>)` and `@build::feature("name")`. Profile-dependent code is the
    user's explicit choice; the compiler changes no semantics, so section 1 rule 4 holds. [T3]
 4. Package features:

@@ -329,7 +329,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     }
     Package package;
     // R6a.8 (D988): `[target.<alias>] libraries = ["user32"]`. Untrusted input: known target
-    // names only, the one key, bare library names (valid_link_library: never a linker flag or a
+    // names only, the keys below, bare library names (valid_link_library: never a linker flag or a
     // path), at most max_link_libraries per target, no repeats. Values are never echoed.
     if (data.contains("target")) {
         const auto* targets = data["target"].as_table();
@@ -350,8 +350,48 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 fail("PKG0001", where + " must be a table");
             }
             for (const auto& [field, value] : *table) {
+                if (field.str() == "cpu") {
+                    // H5.2: a known CPU of that target; values are never echoed.
+                    const auto* cpu = value.as_string();
+                    const auto error =
+                        cpu ? target_config_error(*find_target(name.str()), cpu->get(), {})
+                            : std::string("must be a string");
+                    if (!error.empty()) {
+                        auto message = where;
+                        message.append(" cpu: ").append(error);
+                        fail("PKG0001", message);
+                    }
+                    package.cpus[std::string(name.str())] = cpu->get();
+                    continue;
+                }
+                if (field.str() == "features") {
+                    // H5.2: `+name` / `-name` changes of known features, bounded.
+                    const auto* list = value.as_array();
+                    if (!list || list->size() > max_target_feature_changes) {
+                        fail("PKG0001", where + " features must be an array of at most " +
+                                            std::to_string(max_target_feature_changes) +
+                                            " `+name` / `-name` strings");
+                    }
+                    std::vector<std::string> changes;
+                    for (const auto& entry : *list) {
+                        const auto* change = entry.as_string();
+                        if (!change) {
+                            fail("PKG0001", where + " features holds `+name` / `-name` strings");
+                        }
+                        changes.push_back(change->get());
+                    }
+                    if (const auto error =
+                            target_config_error(*find_target(name.str()), {}, changes);
+                        !error.empty()) {
+                        auto message = where;
+                        message.append(" features: ").append(error);
+                        fail("PKG0001", message);
+                    }
+                    package.target_features[std::string(name.str())] = std::move(changes);
+                    continue;
+                }
                 if (field.str() != "libraries") {
-                    fail("PKG0001", where + " supports only the libraries key");
+                    fail("PKG0001", where + " supports only the libraries, cpu and features keys");
                 }
                 const auto* list = value.as_array();
                 if (!list) {

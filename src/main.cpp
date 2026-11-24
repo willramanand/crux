@@ -66,6 +66,8 @@ void help() {
                  "default on, off with --release)\n"
                  "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
                  "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
+                 "  cruxc check|build|run FILE.cx [--cpu=x86-64-v3] [--target-feature=+a,-b]... "
+                 "(@target::feature; target-cpu / target-features)\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -455,6 +457,9 @@ static int run_compiler(int argc, char** argv) {
     std::vector<std::string> features;
     // `--declare-feature=NAME`: declared, off; any one makes undeclared names E0804 (D-C303).
     std::vector<std::string> declared_features;
+    // H5.2: `--cpu=NAME` and `--target-feature=+a,-b` (repeatable, in order).
+    std::string cpu;
+    std::vector<std::string> target_feature_changes;
     std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
@@ -535,6 +540,17 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005",
                                 "at most " + std::to_string(max_link_libraries) + " --link-lib",
                                 {0, 0});
+                }
+            } else if (arg.starts_with("--cpu=")) {
+                cpu = arg.substr(6);
+            } else if (arg.starts_with("--target-feature=")) {
+                for (size_t at = 17; at <= arg.size();) {
+                    const auto comma = std::min(arg.find(',', at), arg.size());
+                    target_feature_changes.push_back(arg.substr(at, comma - at));
+                    at = comma + 1;
+                    if (target_feature_changes.size() > max_target_feature_changes) {
+                        break; // reported by target_config_error
+                    }
                 }
             } else if (arg.starts_with("--profile=")) {
                 profile = arg.substr(10);
@@ -708,8 +724,13 @@ static int run_compiler(int argc, char** argv) {
             release = true;
         }
         // H5.3a slice 1: a plan build (crux) always checks names against the declared set.
-        const BuildConfig build = build_config(*selected, profile, release, features,
-                                               declared_features, !source_plan_path.empty());
+        if (const auto error = target_config_error(*selected, cpu, target_feature_changes);
+            !error.empty()) {
+            source.fail("E0005", "--cpu / --target-feature: " + error, {0, 0});
+        }
+        const BuildConfig build =
+            build_config(*selected, profile, release, features, declared_features,
+                         !source_plan_path.empty(), cpu, target_feature_changes);
         if (command != "check" && !native_target_available(*selected)) {
             source.fail("E0901",
                         "native build backend for target '" + target +
@@ -1472,9 +1493,10 @@ static int run_compiler(int argc, char** argv) {
                 if (fault == IrFault::LlvmAbort && cgu == crash_cgu) {
                     abort_for_test();
                 }
-                const auto emitted =
-                    emit_object(built->module, {triple, release, true, check_sinks_enabled,
-                                                address_sanitizer, fuzzer, thread_sanitizer});
+                const auto emitted = emit_object(
+                    built->module,
+                    {triple, release, true, check_sinks_enabled, address_sanitizer, fuzzer,
+                     thread_sanitizer, llvm_target_cpu(build), llvm_target_features(build)});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);

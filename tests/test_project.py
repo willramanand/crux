@@ -1004,6 +1004,53 @@ class ProjectTests(unittest.TestCase):
         self.invoke('fetch','--manifest-path',manifest,'--offline') # check never rewrites a lock
         self.invoke('check','--manifest-path',manifest,'--offline')
 
+    def test_target_cpu_manifest(self):
+        """H5.2: root `[target.<alias>] cpu` / `features` reach cruxc (@target::feature picks the
+        avx2 branch) and key the build (edit -> miss, same -> hit, revert -> rebuilt); a dependency
+        setting them, an unknown CPU / feature or a bad shape is PKG0001 before cruxc starts."""
+        app=self.new('cpu-app')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        alias='windows-x64' if os.name=='nt' else 'linux-x64'
+        (app/'src/main.cx').write_text('module main;\n'
+            '@target::feature("avx2") fn level(): i32 { return 3; }\n'
+            '@target::not(feature("avx2")) fn level(): i32 { return 1; }\n'
+            'fn main(): i32 { return level(); }\n')
+        hit=lambda report:any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
+        build=lambda expected=0:self.invoke('build','--manifest-path',manifest,'--offline',expected=expected)
+        exe=app/'.crux/build/dev'/('cpu-app'+('.exe' if os.name=='nt' else ''))
+        self.assertFalse(hit(build()))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,1)
+        manifest.write_text(base+'\n[target.'+alias+']\ncpu = "x86-64-v3"\nfeatures = ["-fma"]\n')
+        self.assertFalse(hit(build()))
+        if os.name=='nt':
+            import ctypes
+            avx2=bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+        else:
+            avx2='avx2' in Path('/proc/cpuinfo').read_text()
+        if avx2: # v3 code runs only on an AVX2 host
+            self.assertEqual(subprocess.run([str(exe)]).returncode,3)
+        self.assertTrue(hit(build()))
+        manifest.write_text(base)
+        self.assertFalse(hit(build())) # reverted: the no-op key changes again (one slot)
+        self.assertEqual(subprocess.run([str(exe)]).returncode,1)
+        for text in ('cpu = "pentium9"','cpu = 3','features = ["+avx9"]','features = ["avx2"]',
+                     'features = ["-sse2"]', # the ABI floor cannot be removed
+                     'features = "+avx2"','features = ['+','.join('"+avx"' for _ in range(257))+']'):
+            with self.subTest(text=text[:40]):
+                manifest.write_text(base+'\n[target.'+alias+']\n'+text+'\n')
+                failed=build(expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertNotIn('compiler_report_json',failed)
+        manifest.write_text(base)
+        library=self.new('cpu-lib',True)
+        (library/'crux.toml').write_text((library/'crux.toml').read_text()+
+                                         '\n[target.'+alias+']\ncpu = "x86-64-v2"\n')
+        self.invoke('add','cpu_lib','--path',library,'--manifest-path',manifest,'--offline')
+        failed=build(expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('root package only',failed['diagnostics'][0]['message'])
+
     def test_debug_manifest_profile(self):
         """H1.3a: `[profile.dev|release] debug` picks the level, the flag wins; bad profile
         shapes and values are PKG0001 before cruxc starts (bounded enum parse, value not echoed)."""

@@ -186,6 +186,9 @@ bool target_predicate_value(std::string_view predicate, std::string_view value) 
     if (predicate == "build::profile" || predicate == "build::feature") {
         return valid_build_name(value);
     }
+    if (predicate == "feature") {
+        return valid_target_feature_name(value); // H5.2 (D-C308)
+    }
     for (const auto& row : predicate_values) {
         if (row.predicate == predicate) {
             return !value.empty() &&
@@ -195,7 +198,7 @@ bool target_predicate_value(std::string_view predicate, std::string_view value) 
     return false;
 }
 bool condition_predicate(std::string_view name) {
-    return name == "build::profile" || name == "build::feature" ||
+    return name == "build::profile" || name == "build::feature" || name == "feature" ||
            std::any_of(std::begin(predicate_values), std::end(predicate_values),
                        [&](const PredicateValues& row) { return row.predicate == name; });
 }
@@ -207,6 +210,225 @@ bool valid_build_name(std::string_view name) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     });
 }
+namespace {
+// H5.2 (D-H5.4): one CPU of an architecture and the features it enables directly (implications
+// close over them). x86_64 levels follow the x86-64 psABI (`clang -march=x86-64-vN -dM -E`).
+struct CpuRow {
+    std::string_view arch, name;
+    std::array<std::string_view, 32> features;
+};
+constexpr CpuRow cpu_rows[] = {
+    {"x86_64", "x86-64", {"cmov", "cx8", "fxsr", "mmx", "sse", "sse2"}},
+    {"x86_64",
+     "x86-64-v2",
+     {"cmov", "cx8", "fxsr", "mmx", "sse", "sse2", "cx16", "sahf", "popcnt", "sse3", "sse4.1",
+      "sse4.2", "ssse3"}},
+    {"x86_64", "x86-64-v3", {"cmov",   "cx8",  "fxsr",   "mmx",    "sse",   "sse2", "cx16", "sahf",
+                             "popcnt", "sse3", "sse4.1", "sse4.2", "ssse3", "avx",  "avx2", "bmi",
+                             "bmi2",   "f16c", "fma",    "lzcnt",  "movbe", "xsave"}},
+    {"x86_64", "x86-64-v4", {"cmov",     "cx8",      "fxsr",    "mmx",   "sse",     "sse2",
+                             "cx16",     "sahf",     "popcnt",  "sse3",  "sse4.1",  "sse4.2",
+                             "ssse3",    "avx",      "avx2",    "bmi",   "bmi2",    "f16c",
+                             "fma",      "lzcnt",    "movbe",   "xsave", "avx512f", "avx512bw",
+                             "avx512cd", "avx512dq", "avx512vl"}},
+    {"aarch64", "generic", {"neon", "fp-armv8"}},
+    {"aarch64",
+     "apple-m1",
+     {"neon", "fp-armv8", "crc", "aes", "sha2", "lse", "rdm", "dotprod", "fullfp16", "rcpc"}},
+};
+// A known feature and what it implies (one step; the closure follows the chain).
+struct FeatureRow {
+    std::string_view arch, name;
+    std::array<std::string_view, 3> implies;
+};
+constexpr FeatureRow feature_rows[] = {
+    {"x86_64", "cmov", {}},
+    {"x86_64", "cx8", {}},
+    {"x86_64", "fxsr", {}},
+    {"x86_64", "mmx", {}},
+    {"x86_64", "sse", {}},
+    {"x86_64", "sse2", {"sse"}},
+    {"x86_64", "sse3", {"sse2"}},
+    {"x86_64", "ssse3", {"sse3"}},
+    {"x86_64", "sse4.1", {"ssse3"}},
+    {"x86_64", "sse4.2", {"sse4.1"}},
+    {"x86_64", "cx16", {"cx8"}},
+    {"x86_64", "sahf", {}},
+    {"x86_64", "popcnt", {}},
+    {"x86_64", "avx", {"sse4.2"}},
+    {"x86_64", "avx2", {"avx"}},
+    {"x86_64", "fma", {"avx"}},
+    {"x86_64", "f16c", {"avx"}},
+    {"x86_64", "bmi", {}},
+    {"x86_64", "bmi2", {}},
+    {"x86_64", "lzcnt", {}},
+    {"x86_64", "movbe", {}},
+    {"x86_64", "xsave", {}},
+    {"x86_64", "avx512f", {"avx2", "fma", "f16c"}},
+    {"x86_64", "avx512bw", {"avx512f"}},
+    {"x86_64", "avx512cd", {"avx512f"}},
+    {"x86_64", "avx512dq", {"avx512f"}},
+    {"x86_64", "avx512vl", {"avx512f"}},
+    {"x86_64", "avx512vnni", {"avx512f"}},
+    {"x86_64", "aes", {"sse2"}},
+    {"x86_64", "pclmul", {"sse2"}},
+    {"x86_64", "sha", {"sse2"}},
+    {"x86_64", "gfni", {"sse2"}},
+    {"x86_64", "vaes", {"avx", "aes"}},
+    {"x86_64", "vpclmulqdq", {"avx", "pclmul"}},
+    {"x86_64", "rdrnd", {}},
+    {"x86_64", "rdseed", {}},
+    {"x86_64", "adx", {}},
+    {"aarch64", "fp-armv8", {}},
+    {"aarch64", "neon", {"fp-armv8"}},
+    {"aarch64", "crc", {}},
+    {"aarch64", "aes", {"neon"}},
+    {"aarch64", "sha2", {"neon"}},
+    {"aarch64", "lse", {}},
+    {"aarch64", "rdm", {"neon"}},
+    {"aarch64", "dotprod", {"neon"}},
+    {"aarch64", "fullfp16", {"fp-armv8"}},
+    {"aarch64", "rcpc", {}},
+};
+const CpuRow* find_cpu(const TargetDescription& target, std::string_view cpu) {
+    for (const auto& row : cpu_rows) {
+        if (row.arch == target.arch && row.name == cpu) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+const FeatureRow* find_feature(const TargetDescription& target, std::string_view name) {
+    for (const auto& row : feature_rows) {
+        if (row.arch == target.arch && row.name == name) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+// Adds `name` and everything it implies.
+void enable_feature(const TargetDescription& target, std::string_view name,
+                    std::vector<std::string>& set) {
+    std::vector<std::string_view> work{name};
+    while (!work.empty()) {
+        const auto next = work.back();
+        work.pop_back();
+        if (next.empty() || std::find(set.begin(), set.end(), next) != set.end()) {
+            continue;
+        }
+        set.emplace_back(next);
+        if (const auto* row = find_feature(target, next)) {
+            work.insert(work.end(), row->implies.begin(), row->implies.end());
+        }
+    }
+}
+// Whether `feature` implies `name` (directly or through the chain).
+bool implies(const TargetDescription& target, std::string_view feature, std::string_view name) {
+    std::vector<std::string> closure;
+    enable_feature(target, feature, closure);
+    return feature != name && std::find(closure.begin(), closure.end(), name) != closure.end();
+}
+} // namespace
+const char* default_target_cpu(const TargetDescription& target) {
+    return std::string_view(target.arch) == "aarch64" ? "generic" : "x86-64";
+}
+bool valid_target_feature_name(std::string_view name) {
+    if (name.empty() || name.size() > max_build_name) {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+    });
+}
+std::string target_config_error(const TargetDescription& target, std::string_view cpu,
+                                const std::vector<std::string>& changes) {
+    if (!cpu.empty() && !find_cpu(target, cpu)) {
+        std::string known;
+        for (const auto& row : cpu_rows) {
+            if (row.arch == target.arch) {
+                known += (known.empty() ? "" : ", ") + std::string(row.name);
+            }
+        }
+        return "unknown CPU for target " + std::string(target.name) + "; CPUs are " + known;
+    }
+    if (changes.size() > max_target_feature_changes) {
+        return "at most " + std::to_string(max_target_feature_changes) + " target feature changes";
+    }
+    for (const auto& change : changes) {
+        if (change.size() < 2 || (change[0] != '+' && change[0] != '-')) {
+            return "a target feature change is `+name` or `-name`";
+        }
+        if (!find_feature(target, std::string_view(change).substr(1))) {
+            return "unknown target feature for target " + std::string(target.name) +
+                   " (names follow LLVM: avx2, sse4.2, neon, ..)";
+        }
+        // The psABI passes and returns floats in vector registers: dropping them would make
+        // LLVM fail codegen on any float function.
+        const auto name = std::string_view(change).substr(1);
+        const bool x86 = std::string_view(target.arch) == "x86_64";
+        if (change[0] == '-' &&
+            (x86 ? (name == "sse" || name == "sse2") : (name == "neon" || name == "fp-armv8"))) {
+            return "target feature `" + std::string(name) + "` cannot be removed: the " +
+                   std::string(target.arch) + " ABI passes floats in " +
+                   (x86 ? "SSE" : "NEON / FP") + " registers";
+        }
+    }
+    return {};
+}
+std::vector<std::string> static_target_features(const TargetDescription& target,
+                                                std::string_view cpu,
+                                                const std::vector<std::string>& changes) {
+    std::vector<std::string> set;
+    if (const auto* row = find_cpu(target, cpu.empty() ? default_target_cpu(target) : cpu)) {
+        for (const auto feature : row->features) {
+            enable_feature(target, feature, set);
+        }
+    }
+    for (const auto& change : changes) {
+        const auto name = std::string_view(change).substr(1);
+        if (change.front() == '+') {
+            enable_feature(target, name, set);
+        } else {
+            std::erase_if(set, [&](const std::string& feature) {
+                return feature == name || implies(target, feature, name);
+            });
+        }
+    }
+    std::sort(set.begin(), set.end());
+    return set;
+}
+std::string llvm_target_cpu(const BuildConfig& build) {
+    return build.cpu.empty() ? default_target_cpu(*build.target) : build.cpu;
+}
+std::string llvm_target_features(const BuildConfig& build) {
+    if (build.cpu.empty() && build.target_feature_changes.empty()) {
+        return {};
+    }
+    const auto set = static_target_features(*build.target, build.cpu, build.target_feature_changes);
+    std::string text;
+    for (const auto& feature : set) {
+        text += (text.empty() ? "+" : ",+") + feature;
+    }
+    // Removals stay explicit: LLVM's CPU model may enable more than the table lists.
+    for (const auto& row : feature_rows) {
+        if (row.arch == build.target->arch &&
+            std::find(set.begin(), set.end(), row.name) == set.end() &&
+            std::any_of(build.target_feature_changes.begin(), build.target_feature_changes.end(),
+                        [&](const std::string& change) {
+                            const auto removed = std::string_view(change).substr(1);
+                            return change.front() == '-' &&
+                                   (removed == row.name ||
+                                    implies(*build.target, row.name, removed));
+                        })) {
+            text += (text.empty() ? "-" : ",-") + std::string(row.name);
+        }
+    }
+    return text;
+}
+bool BuildConfig::target_feature(std::string_view name) const {
+    const auto set = static_target_features(*target, cpu, target_feature_changes);
+    return std::find(set.begin(), set.end(), name) != set.end();
+}
 bool BuildConfig::profile(std::string_view name) const {
     return std::find(profiles.begin(), profiles.end(), name) != profiles.end();
 }
@@ -215,8 +437,13 @@ bool BuildConfig::feature(std::string_view name) const {
 }
 BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
                          std::vector<std::string> features, std::vector<std::string> declared,
-                         bool check_declared) {
+                         bool check_declared, std::string cpu,
+                         std::vector<std::string> target_feature_changes) {
     BuildConfig build{&target};
+    if (cpu != default_target_cpu(target) || !target_feature_changes.empty()) {
+        build.cpu = std::move(cpu);
+    }
+    build.target_feature_changes = std::move(target_feature_changes);
     const std::string base = release ? "release" : "dev";
     build.profiles = {profile.empty() ? base : profile};
     if (!profile.empty() && profile != "dev" && profile != "release") {
@@ -236,8 +463,15 @@ BuildConfig build_config(const TargetDescription& target, const std::string& pro
 std::string build_conditions_key(const BuildConfig& build) {
     const bool default_profile = build.profiles.size() == 1 &&
                                  (build.profiles[0] == "dev" || build.profiles[0] == "release");
+    std::string target_key;
+    if (!build.cpu.empty() || !build.target_feature_changes.empty()) {
+        target_key = "cpu:" + llvm_target_cpu(build) + ";target-features:";
+        for (size_t i = 0; i < build.target_feature_changes.size(); ++i) {
+            target_key += (i ? "," : "") + build.target_feature_changes[i];
+        }
+    }
     if (default_profile && build.features.empty() && build.declared_features.empty()) {
-        return {};
+        return target_key.empty() ? std::string() : "build=" + target_key;
     }
     std::string key = "build=profile:";
     for (size_t i = 0; i < build.profiles.size(); ++i) {
@@ -252,6 +486,9 @@ std::string build_conditions_key(const BuildConfig& build) {
         for (size_t i = 0; i < build.declared_features.size(); ++i) {
             key += (i ? "," : "") + build.declared_features[i];
         }
+    }
+    if (!target_key.empty()) {
+        key += ";" + target_key;
     }
     return key;
 }
@@ -295,6 +532,9 @@ bool evaluate(const TargetPredicate& condition, const BuildConfig& build) {
     }
     if (predicate == "build::feature") {
         return build.feature(value);
+    }
+    if (predicate == "feature") {
+        return build.target_feature(value);
     }
     return false;
 }

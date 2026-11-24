@@ -39,20 +39,51 @@ struct BuildConfig {
     std::vector<std::string> profiles = {"dev"};
     std::vector<std::string> features = {};
     std::vector<std::string> declared_features = {};
+    // H5.2: the target CPU (empty = the architecture's default) and the `+name` / `-name`
+    // feature changes on top of it, in order. Both empty = the default configuration (keys
+    // and IR unchanged).
+    std::string cpu = {};
+    std::vector<std::string> target_feature_changes = {};
     bool features_declared = false;
     bool profile(std::string_view name) const;
     bool feature(std::string_view name) const;
+    // `@target::feature(name)`: membership in the static set the CPU and changes enable.
+    bool target_feature(std::string_view name) const;
 };
+// H5.2 (D-H5.4): own CPU / feature table (LLVM-C has no CPU -> feature query). x86_64 levels
+// `x86-64` .. `x86-64-v4` (psABI), aarch64 `generic` / `apple-m1`; implications close over
+// (`avx2` => `avx` => `sse4.2` ..), a `-name` change also drops what implies `name`.
+const char* default_target_cpu(const TargetDescription& target);
+// A `feature(..)` value / change name: `[a-z0-9._-]`, 1..64 bytes (D-C308: names no table
+// knows evaluate false, as D-H5.2 future values do).
+bool valid_target_feature_name(std::string_view name);
+// Bound of a `--target-feature` / manifest `features` change list.
+inline constexpr size_t max_target_feature_changes = 256;
+// Why `cpu` (empty = default) + `changes` (`+name` / `-name`) do not fit `target`, or empty.
+std::string target_config_error(const TargetDescription& target, std::string_view cpu,
+                                const std::vector<std::string>& changes);
+// The sorted static feature set of `target` with `cpu` (empty = default) and `changes`.
+std::vector<std::string> static_target_features(const TargetDescription& target,
+                                                std::string_view cpu,
+                                                const std::vector<std::string>& changes);
+// The LLVM `target-features` string (`+a,+b,-c`) of a non-default configuration; empty for
+// the default one (no per-function attributes, machine features "").
+std::string llvm_target_features(const BuildConfig& build);
+// The CPU LLVM targets: `build.cpu` or the architecture's default.
+std::string llvm_target_cpu(const BuildConfig& build);
 // Bounds of a feature list (cruxc `--feature`, manifest `[features]`; D-H5.5).
 inline constexpr size_t max_build_features = 1024;
 // cruxc's configuration: `profile` empty = `release` / `dev` by `release`; a custom profile
 // inherits that one (D-C302). `features` are enabled (single-file, D-H5.12); a non-empty
 // `declared` (plus `features`) is the whole declared set, checked by E0804 (D-C303).
+// H5.2: `cpu` / `target_feature_changes` are checked by the caller (target_config_error); a CPU
+// equal to the default with no changes normalizes to the default configuration.
 BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
                          std::vector<std::string> features, std::vector<std::string> declared,
-                         bool check_declared = false);
+                         bool check_declared = false, std::string cpu = {},
+                         std::vector<std::string> target_feature_changes = {});
 // The cache-key part for a configuration: empty for the optimization level's default (keys
-// unchanged), else `build=profile:a>b;features:x,y`.
+// unchanged), else `build=profile:a>b;features:x,y` and / or `cpu:c;target-features:+a,-b`.
 std::string build_conditions_key(const BuildConfig& build);
 struct TargetPredicate;
 bool evaluate(const TargetPredicate& condition, const BuildConfig& build);

@@ -37,6 +37,7 @@ Conditions take one compile-time string literal. String escapes decode before va
 | `env` | `msvc` `gnu` `darwin` `none` | the environment column |
 | `endian` | `little` `big` | `little` on every profile |
 | `pointer_width` | `16` `32` `64` | the pointer bits column |
+| `feature` | a feature name (`avx2`, `sse4.2`, `neon`) | the CPU's static set after `--cpu` / `--target-feature` (root manifest `[target.<alias>] cpu` / `features`); default `x86-64` = SSE2 baseline; unknown names false |
 | `any(..)` `all(..)` `not(..)` | nested predicates | or / and / not; `any` / `all` take at least one, `not` exactly one |
 | `build::profile(p)` `build::feature(f)` | names | build predicates (`@build::` alone, qualified inside combinators) |
 

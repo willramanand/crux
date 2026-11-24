@@ -1128,8 +1128,29 @@ fn build_name(src: StringView, t: lex::Token): bool {
     return true;
 }
 
+// C++ `valid_target_feature_name` (H5.2): `build_name` plus `.` (`sse4.2`).
+fn feature_name(src: StringView, t: lex::Token): bool {
+    let n = t.end - t.start;
+    if (n < 3 || n > 66 || src.bytes()[t.start] != b'"' || src.bytes()[t.end - 1] != b'"') {
+        return false;
+    }
+    var i = t.start + 1;
+    while (i + 1 < t.end) {
+        let c = src.bytes()[i];
+        if ((c >= b'a' && c <= b'z') == false && (c >= b'0' && c <= b'9') == false && c != b'_' &&
+            c != b'-' && c != b'.') {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
 // C++ `target_predicate_value` for a target predicate (not `build::`).
 fn predicate_value(src: StringView, predicate: lex::Token, value: lex::Token): bool {
+    if (is(src, predicate, "feature")) {
+        return feature_name(src, value);
+    }
     if (is(src, predicate, "os")) {
         return lex::text_equals(src, value, "windows") ||
                lex::text_equals(src, value, "linux") ||
@@ -1174,7 +1195,7 @@ fn target_predicate(src: StringView, t: lex::Token): bool {
     return is(src, t, "os") || is(src, t, "arch") ||
            is(src, t, "family") || is(src, t, "abi") ||
            is(src, t, "env") || is(src, t, "endian") ||
-           is(src, t, "pointer_width");
+           is(src, t, "pointer_width") || is(src, t, "feature");
 }
 
 // C++ `condition_leaf`: `("value")` after predicate `name` (`build` = a `build::` name).

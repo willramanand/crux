@@ -162,6 +162,9 @@ Roadmap `ROADMAP.md` `## H5`. Consumers: Rhift H5-1 / H5-2 (`C:/repos/rhift-wt/g
 - D-C303 cruxc `--feature` enables only; `--declare-feature=NAME` declares (off). The undeclared check
   (E0804) runs once any name is declared or a source plan is given (crux always passes the declared set).
   Supersedes D-H5.12's "with a plan -> error": slice 1 forwards root features as flags, not plan v2.
+- D-C308 `@target::feature("x")`: spelling check only (`[a-z0-9._-]`, 1..64 bytes; else E0121); a name the
+  table does not know evaluates false (like D-H5.2 future values). Flag / manifest names must be known
+  (cruxc E0005, crux PKG0001). Bounds: 256 changes per flag set / manifest list (not D-H5.5's 1024).
 
 ## Implementation notes (branch `h5`, 2026-11-24)
 - Done H5.0 (spec 16 rules 1/2/5, TARGETS.md table), H5.1, H5.3b compiler side, H5.4, H5.4b, H5.3a slice 1.
@@ -179,7 +182,17 @@ Roadmap `ROADMAP.md` `## H5`. Consumers: Rhift H5-1 / H5-2 (`C:/repos/rhift-wt/g
   exhaustiveness counts active variants; `gated_arm` compares sorted annotation texts (E0122).
 - Dogfood: `stdlib/std/sys/posix.cx` errno / clear_errno = one body each with os blocks (Windows twins gone).
 - Size: hello `--release` 158208 B before and after (Windows x64).
-- Left: H5.2 (TargetConfig cpu / features, feature table, per-fn attrs, `@target::feature`); H5.3a slice 2
+- H5.2 (branch `sa-8`): no `TargetConfig` struct; `BuildConfig` gained `cpu` + `target_feature_changes`
+  (one config object already on `Program::build`, keyed by `build_conditions_key` -> `cpu:..;target-features:..`).
+  Table = `cpu_rows` / `feature_rows` in `src/target.cpp` (no new file): x86-64 v1-v4, aarch64 `generic` /
+  `apple-m1`, 37 x86 + 9 aarch64 features, one-step implications closed transitively; `-x` also drops what
+  implies x. `static_target_features` = the set `@target::feature` tests; `llvm_target_features` = `+set`
+  then `-removed`. Default CPU + no changes normalizes to empty -> no attrs, `x86-64` / `""` target machine,
+  old keys (hello `--release` 156672 B, unchanged by H5.2). Non-default -> `every_function` strings
+  `target-cpu` / `target-features` (both sinks; sink check covers it). Errors: cruxc `E0005`, crux `PKG0001`
+  (design said E0816 = sanitizer code). `[target.<alias>]` values never echoed; not lock inputs (build only).
+  Not done: `native` (D-H5.4 host query) -> hardening-debt.
+- Left: H5.3a slice 2
   (dependency `dep/feat`, per-package feature sets, lock `format_version` 2, plan `schema_version` 2,
   per-unit `condition_inputs` + `crux-cgu-4` / `crux-input-4`, custom-profile build dir); `c enum` gated
   members; H5.5.

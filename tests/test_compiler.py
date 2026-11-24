@@ -17422,6 +17422,55 @@ fn main(): i32 {
                 data=self.envelope(self.invoke('check',undeclared,flag,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
 
+    def test_target_cpu_and_feature_conditions(self):
+        # H5.2: `@target::feature` tests the static set --cpu / --target-feature enable (a
+        # removal drops what implies it); a non-default set marks every function with
+        # target-cpu / target-features in both sinks; the default adds no attribute.
+        source=self.fixture('''module cpu_levels;
+            @target::feature("avx2") fn level():i32{return 3;}
+            @target::not(feature("avx2")) fn level():i32{return 1;}
+            @target::feature("sse2") fn base():i32{return 10;}
+            @target::feature("neon") fn other():i32{return 100;}
+            @target::not(feature("neon")) fn other():i32{return 0;}
+            fn main():i32{return level()+base()+other();}''')
+        if os.name=='nt':
+            import ctypes
+            avx2=bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+        else:
+            avx2='avx2' in Path('/proc/cpuinfo').read_text()
+        for flags,expected in [((),11),(('--cpu=x86-64-v3',),13),
+                               (('--cpu=x86-64-v3','--target-feature=-avx'),11),
+                               (('--target-feature=+avx2,-fma',),13),(('--cpu=x86-64',),11)]:
+            with self.subTest(flags=flags):
+                if expected==13 and not avx2:
+                    self.assertEqual(self.invoke('check',source,*flags).returncode,0)
+                    continue
+                result=self.invoke('run',source,*flags)
+                self.assertEqual(result.returncode,expected,result.stderr)
+        env=dict(os.environ);env['CRUX_INTERNAL_SINK_CHECK']='1'
+        def ir(*flags):
+            executable=WORK/('cpu_levels_ir'+('.exe' if os.name=='nt' else ''))
+            cache=source.parent/'cpu-cache'
+            result=self.invoke('build',source,'-o',executable,'--emit-llvm','--cache-root',cache,
+                               *flags,env=env)
+            self.assertEqual(result.returncode,0,result.stderr)
+            records=[path for path in cache.glob('**/metadata.json')
+                     if json.loads(path.read_text())['output']==str(executable)]
+            self.assertTrue(records)
+            return ''.join(slot_ir(path.parent) for path in records)
+        self.assertNotIn('target-cpu',ir())
+        text=ir('--cpu=x86-64-v3','--target-feature=-fma')
+        self.assertIn('"target-cpu"="x86-64-v3"',text)
+        self.assertRegex(text,r'"target-features"="[^"]*\+avx2[^"]*-fma')
+        for flag in ('--cpu=pentium9','--target-feature=+avx9','--target-feature=avx2',
+                     '--target-feature=-sse2','--target-feature=-sse'): # -sse*: the x86_64 ABI floor
+            with self.subTest(flag=flag):
+                data=self.envelope(self.invoke('check',source,flag,'--format','json'))
+                self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
+        bad=self.fixture('module bad_feature;@target::feature("AVX2") fn f(){} fn main(){}')
+        data=self.envelope(self.invoke('check',bad,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0121',data)
+
     def test_target_gated_variants_and_arms(self):
         # H5.4b (Rhift H5-2): gated variants + arms; a match without a catch-all is exhaustive
         # in each configuration; an inactive variant's payload type may be inactive too.

@@ -432,6 +432,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] build-config | H5.3a slice 1: crux applies the root feature set to every package; a dependency with `@build::feature` sites gets E0804 (no `dep/feat`, per-package sets) | src/project_main.cpp | H5.3a slice 2
 - [ ] build-config | H5.3a slice 1: no lock `format_version` 2 / plan `schema_version` 2 feature records; conditions key coarse (whole option key, no per-unit `condition_inputs`, `crux-cgu-4`) | build-config.md Implementation notes | H5.3a slice 2
 - [ ] build-config | custom profile output dir shares `release` / `debug` per inherits (no `target/<profile>`) | src/project_main.cpp | H5.3a slice 2
+- [ ] build-config | H5.2 FAST: no `native` CPU (D-H5.4 LLVMGetHostCPUName / HostCPUFeatures, resolved key) | src/target.cpp cpu_rows | H7.4 / HX
+- [ ] build-config | H5.2 FAST: CPU / feature table hand-written, not diffed vs `clang -march=x86-64-vN -dM -E` / LLVM's x86 implication graph (approximate; aarch64 two CPUs only) | src/target.cpp feature_rows | HX
+- [ ] build-config | H5.2: LSP + `crux doc` sessions use the default CPU (manifest `[target.*] cpu` ignored -> avx2 branches shown inactive); `crux` CLI has no `--cpu` flag (manifest only) | src/lsp, src/project_main.cpp | H5.3a slice 2
+- [ ] build-config | H5.2 FAST: no test that a cpu change misses every CGU (only no-op key + exe result); no aarch64 attr run | tests/test_compiler.py test_target_cpu_and_feature_conditions | HX
 - [ ] build-config | H5.4b: `c enum` members not gateable; no C-twin discriminant test for gated variants | src/parser.cpp variant loop | HX
 - [ ] build-config | LSP + doc sessions use the target-only overload (dev, no features): gated items for non-default profiles / features show as inactive | src/lsp | HX
 - [ ] build-config | no target_model.cpp rows for new predicates (abi / env / endian / pointer_width / any-all-not); manual 12-targets chapter not updated | tests/target_model.cpp, docs/manual/12-targets.md | HX
