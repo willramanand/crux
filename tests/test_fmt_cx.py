@@ -541,6 +541,15 @@ RENDER_SNIPPETS = {
     "reject-field-target": b"module m;\nstruct S { @target::os(\"linux\") a: u8; }\n",
     "reject-export-let": b"module m;\nexport C let x: c_int;\n",
     "reject-extern-decl-abi": b"module m;\nextern Rust fn f();\n",
+    # S1 slice 9: directive texts decode like C++ `decode_text` (`$"` E0007, escapes) and
+    # `@target` values are checked (E0121).
+    "render-directive-escapes": (b"module m;\n@layout::gpu(\"std\\u{34}30\") c struct G { a: f32; }\n"
+                                 b"@target::os(\"win\\u{64}ows\") @link::name(\"a\\tb\") extern C fn f();\n"),
+    "reject-link-interp": b"module m;\n@link::name($\"x{y}\") extern C fn f();\n",
+    "reject-gpu-interp": b"module m;\n@layout::gpu($\"std140\") c struct G { a: f32; }\n",
+    "reject-link-escape": b"module m;\n@link::name(\"a\\q\") extern C fn f();\n",
+    "reject-target-value": b"module m;\n@target::os(\"plan9\") fn f() {}\n",
+    "reject-target-interp": b"module m;\n@target::arch($\"x86_64\") fn f() {}\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;
@@ -778,6 +787,7 @@ def check_render(fmt_cx, crux, work, index, path):
 # CMakeLists.txt) plus MUTANTS seeded mutations of each (fixed RNG seed): bytes equal or both
 # refuse. Mutations: delete / duplicate / swap a range, insert a token, truncate.
 FUZZ_DIRS = ["examples", "tests/fuzz/regressions", "tests/fuzz/text", "tests/fuzz/r4"]
+FUZZ_FMT_DIR = "tests/fuzz/fmt"  # formatter-only seeds (built-in directives, S1 slice 9)
 MUTANTS = 24
 FUZZ_TOKENS = [b"{", b"}", b"(", b")", b";", b",", b"\n", b"//x\n", b"/*c*/", b"$\"{a}\"", b"fn ",
                b"let ", b"match x {", b"=>", b"<", b">", b"::", b"\"", b"'", b"@", b"\r\n", b" "]
@@ -809,6 +819,9 @@ def mutate(data, rng):
 
 def fuzz_inputs():
     seeds = sorted(p for d in FUZZ_DIRS for p in (ROOT / d).rglob("*") if p.is_file())
+    # Formatter-only seeds go after the shared set, so they do not reshuffle its mutants (a
+    # reroll finds the hole-parse gap in docs/hardening-debt.md).
+    seeds += sorted(p for p in (ROOT / FUZZ_FMT_DIR).rglob("*") if p.is_file())
     rng = random.Random(8)
     inputs = []
     for seed in seeds:

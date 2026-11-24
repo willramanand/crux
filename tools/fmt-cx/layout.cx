@@ -888,6 +888,9 @@ fn builtin_annotation(src: Slice<u8>, p: &mut Layout, space: lex::Token) {
                 }
             } else if (kind == 5) {
                 text = true;
+                if (src[arg.start] == 0x24) {
+                    fail(p); // C++ `decode_text` E0007: `$"..."` is not a complete text literal
+                }
             } else if (kind == 0) {
                 constant = true; // H3.1b3 (D702): a const name, `m::NAME` across modules
                 while (p.failed == 0 && eat(src, p, "::".bytes())) {
@@ -919,11 +922,11 @@ fn builtin_annotation(src: Slice<u8>, p: &mut Layout, space: lex::Token) {
     } else if (argument == arg_bit_width && number == false) {
         fail(p);
     } else if (argument == arg_choice) {
-        // `@layout::gpu`: "std140" / "std430" / "scalar" spelled plainly ("hlsl_cbuffer" is
-        // E0901 until H3.4b; escaped spellings: debt).
-        if (text == false || (is(src, arg, "\"std140\"".bytes()) == false &&
-                              is(src, arg, "\"std430\"".bytes()) == false &&
-                              is(src, arg, "\"scalar\"".bytes()) == false)) {
+        // `@layout::gpu`: decoded "std140" / "std430" / "scalar" ("hlsl_cbuffer" is E0901
+        // until H3.4b).
+        if (text == false || (lex::text_equals(src, arg, "std140".bytes()) == false &&
+                              lex::text_equals(src, arg, "std430".bytes()) == false &&
+                              lex::text_equals(src, arg, "scalar".bytes()) == false)) {
             fail(p);
         }
     } else if (argument == arg_embed_path) {
@@ -1048,10 +1051,29 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
             fail(p); // C++ E0120
             return;
         }
+        let predicate = p.tok;
         identifier(src, p);
         mark_need(src, p, "(".bytes(), tight);
         if (lex::code(p.tok.kind) != 5) {
             fail(p); // C++ E0122: one string literal
+            return;
+        }
+        // C++ `decode_text` (E0007 on `$"`) + `target_predicate_value` (E0121).
+        let value = p.tok;
+        var known = false;
+        if (is(src, predicate, "os".bytes())) {
+            known = lex::text_equals(src, value, "windows".bytes()) ||
+                    lex::text_equals(src, value, "linux".bytes()) ||
+                    lex::text_equals(src, value, "macos".bytes());
+        } else if (is(src, predicate, "arch".bytes())) {
+            known = lex::text_equals(src, value, "x86_64".bytes()) ||
+                    lex::text_equals(src, value, "aarch64".bytes());
+        } else {
+            known = lex::text_equals(src, value, "posix".bytes()) ||
+                    lex::text_equals(src, value, "windows".bytes());
+        }
+        if (known == false) {
+            fail(p);
             return;
         }
         take(src, p);

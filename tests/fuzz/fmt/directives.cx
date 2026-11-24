@@ -1,0 +1,18 @@
+module directives;
+
+// Fuzz seed (S1 slice 9): built-in directive stacks for the fmt-cx differential mutants.
+@link::name("type")
+pub extern C fn type_(x: c_int): c_int;
+@link::name("g") extern C let g: c_int;
+@link::name("h") export C fn h() {}
+@target::os("windows") @link::dllimport @link::name("w") pub extern C let w: c_int;
+@target::arch("x86_64") @target::family("posix") fn only() {}
+@layout::align(16) struct S { @layout::align(8) a: u8; b: u32; }
+@layout::packed c struct P { a: u8; @layout::bits(3) b: u32; @layout::bits(0x1_0) c: u32; }
+@layout::packed(2) struct Q { x: u8; }
+@layout::gpu("std\u{31}40") c struct G { @layout::vec a: f32; b: f32; }
+
+fn f() {
+    let a = @build::embed("x.bin");
+    let b = @build::embed_text("y.txt").len();
+}
