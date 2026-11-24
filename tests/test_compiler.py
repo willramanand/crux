@@ -8185,16 +8185,21 @@ fn main():i32{
         self.accept(source, env=recheck)
         self.native(source, exit_code=42)
         self.native(source, exit_code=42, mode="release")
-        # The item still holds the opaque, exclusive loan (D760): a second live item, or a
-        # moved `it` yielding one (D768), aliases a reborrowing impl's `&mut` (One.next); an
-        # item outliving the array it views dangles.
+        # The item still holds the opaque, exclusive loan (D760): a moved `it` yielding one
+        # (D768) could alias an impl's `&mut` (One.next); an item outliving the array it views
+        # dangles. Since D774 two live `it.next()` items are disjoint split items (each impl is
+        # checked at its own body: a reborrowing `&mut *self.r` is E0204 there), so One.next
+        # returns null and the two-items body is an accept.
         one = ("module m; interface Iter{ ref type Item; fn next(self:&mut Self):Self.Item?; } "
                "ref struct One impl Iter{r:&mut u32;} type One.Item=&mut u32; "
-               "fn One.next(self:&mut One):&mut u32? from self.r{return &mut *self.r;} "
+               "fn One.next(self:&mut One):&mut u32? from self.r{return null;} "
                "fn first<ref I: Iter>(var it: I):I.Item?{return it.next();} ")
         main = "fn main():i32{var x:u32=0;return two(One{r:&mut x}) as i32;}"
-        for body in ("if let a=it.next(){if let b=it.next(){let c=a;return 1;}}",
-                     "if let a=it.next(){if let b=first(move it){let c=a;return 1;}}"):
+        two_items = "if let a=it.next(){if let b=it.next(){let c=a;return 1;}}"
+        for env in (None, recheck):
+            self.accept(one + "fn two<ref I: Iter>(var it: I):u32{" + two_items + "return 0;} " + main,
+                        env=env)
+        for body in ("if let a=it.next(){if let b=first(move it){let c=a;return 1;}}",):
             for env in (None, recheck):
                 self.reject(one + "fn two<ref I: Iter>(var it: I):u32{" + body + "return 0;} " + main,
                             "E0202", env=env)
