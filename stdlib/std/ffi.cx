@@ -177,7 +177,7 @@ pub fn CString.len(self: &Self): usize {
 
 /// The bytes without the NUL.
 pub fn CString.bytes(self: &Self): Slice<u8> from self {
-    return self.data.as_slice().slice(0, self.data.len() - 1);
+    return self.data.as_slice()[0..self.data.len() - 1];
 }
 
 /// An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop.
@@ -227,5 +227,5 @@ pub fn WString.len(self: &Self): usize {
 
 /// The units without the NUL.
 pub fn WString.units(self: &Self): Slice<u16> from self {
-    return self.data.as_slice().slice(0, self.data.len() - 1);
+    return self.data.as_slice()[0..self.data.len() - 1];
 }
