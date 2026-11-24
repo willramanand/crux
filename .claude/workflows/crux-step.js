@@ -104,6 +104,7 @@ while (true) {
     `\`git -C ${wt} diff main...${branch}\` + touched functions only. Builder exit gate reported: ${built.gates}. ` +
     `FAST MODE (brief.md): blocker = real user-facing bug / unsound accept / security hole / feature not per spec; ` +
     `missing tests, edge cases, style, perf = should or nit (carried to docs/hardening-debt.md, no fix round). ` +
+    `Scope left for a later slice and written down (Left list + STATE NEXT) = nit, never should / blocker. ` +
     `pass = no blocker. Prefix the problem text of a should with "BUG: " when it is a user-visible bug in a normal ` +
     `case (lead carries those into the lane's next step). Time box ~10 min: diff + touched functions, no broad probing. Do not rerun gates the builder ` +
     `reported on the same tip sha; run only tests that check a specific suspicion.${prior}`,
