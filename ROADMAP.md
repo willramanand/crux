@@ -1401,6 +1401,8 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       starts_with / find (Rust `str` / `[T]` parity tests); then drop hand-rolled `starts` / `same` / `text_equals`
       loops. Std `u8` ASCII methods (Rust parity: is_ascii_alpha / digit / hexdigit / alphanumeric / whitespace,
       to_ascii_lower / upper) + R6a.9g `b'x'` literals -> no magic hex byte compares left in tools/fmt-cx.
+      Also D-C263 follow-up (lead default): build fmt-cx in every config + install / package it beside `crux`, so
+      shipped `crux fmt` runs the Crux engine (today only BUILD_TESTING trees have it -> C++ path).
       Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
