@@ -8145,7 +8145,7 @@ class Checker {
         }
         const bool pointer = value.pointer();
         const bool flag = value.form == Type::Named && value.name.str() == "bool";
-        if (op.integer_only && (pointer || flag) && !(flag && op.bitwise)) {
+        if (!atomic_method_allowed(op, pointer, flag)) {
             s.fail("E0102",
                    std::string(op.name)
                        .append(" needs an integer Atomic<T>; `")

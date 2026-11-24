@@ -6132,7 +6132,9 @@ class LspTests(unittest.TestCase):
         # H4.2b: `a.` on an Atomic<T> lists the compiler-provided ops (and `_explicit` forms with
         # their MemoryOrder parameters) from the checker's table; `atomic::` lists the fences.
         text=('module main;\nimport std::atomic;\nimport std::atomic::Atomic;\n\n'
-              'fn main(): i32 {\n    let a = Atomic<u32>.new(1);\n    return a.load() as i32;\n}\n')
+              'fn main(): i32 {\n    let a = Atomic<u32>.new(1);\n    let b = Atomic<bool>.new(false);\n'
+              '    var x: i32 = 1;\n    let p = Atomic<i32*>.new(&raw mut x);\n'
+              '    return a.load() as i32;\n}\n')
         path=self.write('main.cx',text)
         client=self.client()
         client.open(path,text)
@@ -6152,6 +6154,19 @@ class LspTests(unittest.TestCase):
             self.assertIn(label,listed)
         self.assertIn('order: MemoryOrder',listed['load_explicit'])
         self.assertIn('failure: MemoryOrder',listed['compare_exchange_explicit'])
+        self.assertEqual(listed['fetch_min_explicit'],
+                         'fn fetch_min_explicit(self: &Self, value: T, order: MemoryOrder): T')
+        # Only the ops T has (checker rule D-H4.5): bool = and / or / xor, pointer = none.
+        listed=complete('b.')
+        for label in ('load','swap','fetch_or','fetch_xor_explicit','compare_exchange'):
+            self.assertIn(label,listed)
+        for label in ('fetch_add_wrapping','fetch_nand','fetch_min_explicit','fetch_max'):
+            self.assertNotIn(label,listed)
+        listed=complete('p.')
+        for label in ('load','store_explicit','swap','compare_exchange_weak'):
+            self.assertIn(label,listed)
+        for label in ('fetch_and','fetch_add_wrapping','fetch_sub_wrapping_explicit','fetch_min'):
+            self.assertNotIn(label,listed)
         listed=complete('atomic::')
         for label in ('fence','compiler_fence','MemoryOrder'):
             self.assertIn(label,listed)

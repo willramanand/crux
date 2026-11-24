@@ -13456,39 +13456,6 @@ fn main():i32{
         for name, pattern in expected.items():
             with self.subTest(ir=name):
                 self.assertRegex(function_body(ir, "crux_fn_main$" + name), pattern)
-        # H4.2b aarch64 (memory-model.md B table): the same IR retargeted (vendored LLVM is
-        # X86-only, so the external clang compiles it) gives ldar / stlr / an ldaxr-stlxr loop
-        # inline (no outline atomics, D-H4.8) / `dmb ishld` for an acquire fence.
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import benchmark_compile
-        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
-        objdump_a64 = shutil.which("llvm-objdump") or next(
-            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
-            None)
-        if clang and objdump_a64:
-            atomic_cgu = next(path for path in (records[0].parent / "ir").glob("*.ll")
-                              if "crux_fn_main$ld(" in path.read_text())
-            retargeted = re.sub(r'target triple = "[^"]*"',
-                                'target triple = "aarch64-unknown-linux-gnu"',
-                                atomic_cgu.read_text())
-            retargeted = re.sub(r"(?m)^target datalayout.*$", "", retargeted)
-            a64_ir = source.parent / "atomic-a64.ll"
-            a64_ir.write_text(retargeted)
-            a64_object = source.parent / "atomic-a64.o"
-            compiled = subprocess.run([clang, "-c", "-O0", "-Wno-override-module",
-                                       "--target=aarch64-unknown-linux-gnu", str(a64_ir),
-                                       "-o", str(a64_object)], capture_output=True, text=True)
-            self.assertEqual(compiled.returncode, 0, compiled.stderr[-2000:])
-            listing = subprocess.run([objdump_a64, "-d", "--no-show-raw-insn", str(a64_object)],
-                                     capture_output=True, text=True).stdout
-            sections = dict(re.findall(r"<crux_fn_main\$(\w+)>:\n(.*?)(?=\n\n|\Z)", listing,
-                                       re.S))
-            a64 = {"ld": r"\tldar\tw", "rl": r"\tstlr\tw", "ad": r"\tldaxr\tx.*\tstlxr\t",
-                   "cx": r"\tldaxr\tx.*\tstlxr\t", "fe": r"\tdmb\tishld"}
-            for name, pattern in a64.items():
-                with self.subTest(aarch64=name):
-                    self.assertRegex(sections.get(name, ""), re.compile(pattern, re.S))
-            self.assertNotIn("__aarch64_", listing)  # no outline-atomic helper calls
         # x86-64 asm: RMW with a used result = `lock xadd`, a seq_cst store = `xchg`, a seq_cst
         # fence = `mfence`; a release store is a plain `mov` (no fence).
         objdump = shutil.which("llvm-objdump") or next(
@@ -13516,6 +13483,56 @@ fn main():i32{
             self.assertTrue(has(r"\txchgl\t"), "no xchg seq_cst store")
             self.assertTrue(has(r"\tmfence|lock\s*(?:\n[^\n]*\t)?orl\t\$0x0, \(%rsp\)"),
                             "no full fence")
+
+    def test_atomic_aarch64_object(self):
+        # H4.2b aarch64 (memory-model.md B table): host IR retargeted (vendored LLVM is X86-only,
+        # so the external clang compiles it) gives ldar / stlr / an ldaxr-stlxr loop inline (no
+        # outline atomics, D-H4.8) / `dmb ishld` for an acquire fence. Skipped (with the reason)
+        # without the CMake-cached CRUX_CLANG or llvm-objdump.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        objdump = shutil.which("llvm-objdump") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
+            None)
+        if not clang or not objdump:
+            self.skipTest("needs CRUX_CLANG (CMake cache) and llvm-objdump for the aarch64 object")
+        shapes = (self.ATOMIC_PRELUDE +
+                  "fn ld(a: &Atomic<u32>): u32 { return a.load_explicit(.acquire); }"
+                  "fn rl(a: &Atomic<u32>) { a.store_explicit(6, .release); }"
+                  "fn ad(a: &Atomic<u64>): u64 { return a.fetch_add_wrapping(1); }"
+                  "fn cx(a: &Atomic<usize>): bool {"
+                  " return match a.compare_exchange_weak_explicit(1, 2, .acq_rel, .relaxed) {"
+                  " ok(v) => true, err(v) => false, }; }"
+                  "fn fe() { atomic::fence(.acquire); }"
+                  "fn main() {}")
+        source = self.fixture(shapes)
+        executable = source.parent / ("atomic-a64.exe" if os.name == "nt" else "atomic-a64")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        atomic_cgu = next(path for path in (records[0].parent / "ir").glob("*.ll")
+                          if "crux_fn_main$ld(" in path.read_text())
+        retargeted = re.sub(r'target triple = "[^"]*"',
+                            'target triple = "aarch64-unknown-linux-gnu"', atomic_cgu.read_text())
+        retargeted = re.sub(r"(?m)^target datalayout.*$", "", retargeted)
+        a64_ir = source.parent / "atomic-a64.ll"
+        a64_ir.write_text(retargeted)
+        a64_object = source.parent / "atomic-a64.o"
+        compiled = subprocess.run([clang, "-c", "-O0", "-Wno-override-module",
+                                   "--target=aarch64-unknown-linux-gnu", str(a64_ir),
+                                   "-o", str(a64_object)], capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr[-2000:])
+        listing = subprocess.run([objdump, "-d", "--no-show-raw-insn", str(a64_object)],
+                                 capture_output=True, text=True).stdout
+        sections = dict(re.findall(r"<crux_fn_main\$(\w+)>:\n(.*?)(?=\n\n|\Z)", listing, re.S))
+        a64 = {"ld": r"\tldar\tw", "rl": r"\tstlr\tw", "ad": r"\tldaxr\tx.*\tstlxr\t",
+               "cx": r"\tldaxr\tx.*\tstlxr\t", "fe": r"\tdmb\tishld"}
+        for name, pattern in a64.items():
+            with self.subTest(aarch64=name):
+                self.assertRegex(sections.get(name, ""), re.compile(pattern, re.S))
+        self.assertNotIn("__aarch64_", listing)  # no outline-atomic helper calls
 
     def test_atomic_rejections(self):
         # E0861 table (memory-model.md B), E0860 widths, E0102 op / T mismatches.

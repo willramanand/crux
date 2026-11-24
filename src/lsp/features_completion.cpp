@@ -686,28 +686,36 @@ class Collector {
         }
         if (!static_only && structure.name == "Atomic" &&
             crux::is_atomic_module(structure.module_name)) {
-            atomic_members();
+            atomic_members(structure.instance_args.size() == 1 ? &structure.instance_args[0]
+                                                               : nullptr);
         }
     }
     // H4.2b: the compiler-provided Atomic<T> methods (no declaration in std/atomic.cx), from the
-    // checker's own table, each also as `<name>_explicit` with its MemoryOrder parameters.
-    void atomic_members() {
+    // checker's own table, each also as `<name>_explicit` with its MemoryOrder parameters. Only
+    // the ops `value` (the instance's T; null = unknown, all ops) has, by the checker's rule.
+    void atomic_members(const Type* value) {
+        const bool pointer = value && value->pointer();
+        const bool flag = value && value->form == Type::Named && value->name.str() == "bool";
         for (const auto& op : crux::atomic_methods) {
-            const std::string signature(op.signature);
-            add({std::string(op.name), MethodItem, Items, "fn " + signature, {}, {}});
-            const auto close = signature.find(')');
-            const std::string orders = op.orders == 2
-                                           ? ", success: MemoryOrder, failure: MemoryOrder"
-                                           : ", order: MemoryOrder";
-            std::string explicit_signature = signature;
-            explicit_signature.replace(0, op.name.size(), std::string(op.name) + "_explicit");
-            explicit_signature.insert(close + std::string_view("_explicit").size(), orders);
-            add({std::string(op.name) + "_explicit",
-                 MethodItem,
-                 Items,
-                 "fn " + explicit_signature,
-                 {},
-                 {}});
+            if (!crux::atomic_method_allowed(op, pointer, flag)) {
+                continue;
+            }
+            const std::string_view orders = op.orders == 2
+                                                ? ", success: MemoryOrder, failure: MemoryOrder"
+                                                : ", order: MemoryOrder";
+            for (const bool is_explicit : {false, true}) {
+                std::string name(op.name);
+                if (is_explicit) {
+                    name += "_explicit";
+                }
+                std::string detail = "fn ";
+                detail.append(name).append("(").append(op.parameters);
+                if (is_explicit) {
+                    detail.append(orders);
+                }
+                detail.append(")").append(op.result);
+                add({std::move(name), MethodItem, Items, std::move(detail), {}, {}});
+            }
         }
     }
     void variants(const std::string& key) {
