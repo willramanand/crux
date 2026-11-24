@@ -1,0 +1,316 @@
+/// Hashing (R5.10a, D962): the `Hash` / `Hasher` interfaces and `SipHash13`, keyed SipHash-1-3
+/// with a 64-bit output (Aumasson + Bernstein, "SipHash: a fast short-input PRF", 2012; the
+/// 1-3 round variant Rust's `HashMap` uses). Checked against the reference vectors in
+/// `tests/vectors/siphash.json`. A struct implements `Hash` field by field (see `hash_one`).
+///
+/// Rust parity: `Hash` / `Hasher` / `SipHash13` are Rust's `Hash` / `Hasher` / `SipHasher13`;
+/// `hash_one(k0, k1, &v)` is `BuildHasher::hash_one`. Differences: `Hash.hash` takes the
+/// concrete `&mut SipHash13` (Crux has no generic interface methods yet, so no
+/// `fn hash<H: Hasher>`); integers feed their little-endian bytes (Rust: native-endian, the same
+/// bytes on every Crux target); text / byte views have no `Hash` conformance yet (std cannot
+/// conform `StringView` / `Slice<u8>`), so feed them with `write_str` / `write`.
+module std::hash;
+
+import std::string::StringView;
+
+/// A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal
+/// bytes. Structs implement it field by field (no derive).
+pub interface Hash {
+    fn hash(self: &Self, state: &mut SipHash13);
+}
+
+/// A streaming 64-bit hash: `write` any number of times, then `finish` (which does not reset
+/// the state, so writing may continue).
+pub interface Hasher {
+    fn write(self: &mut Self, bytes: Slice<u8>);
+    fn finish(self: &Self): u64;
+}
+
+/// Keyed SipHash-1-3, 64-bit output (Rust `SipHasher13`). `with_keys` picks the 128-bit key as
+/// two little-endian halves; the same key and bytes always give the same hash, also across
+/// differently split `write` calls.
+pub struct SipHash13 impl Hasher {
+    v0: u64;
+    v1: u64;
+    v2: u64;
+    v3: u64;
+    // Bytes not yet compressed, little-endian in the low `ntail` bytes.
+    tail: u64;
+    ntail: usize;
+    length: usize;
+}
+
+/// A hasher with the all-zero key (Rust `SipHasher13::new`).
+pub fn SipHash13.new(): SipHash13 {
+    return SipHash13.with_keys(0, 0);
+}
+
+/// A hasher keyed by `k0` (key bytes 0..8, little-endian) and `k1` (bytes 8..16).
+pub fn SipHash13.with_keys(k0: u64, k1: u64): SipHash13 {
+    return SipHash13 {
+        v0: k0 ^ 0x736f6d6570736575,
+        v1: k1 ^ 0x646f72616e646f6d,
+        v2: k0 ^ 0x6c7967656e657261,
+        v3: k1 ^ 0x7465646279746573,
+        tail: 0,
+        ntail: 0,
+        length: 0,
+    };
+}
+
+fn rotl(x: u64, b: u64): u64 {
+    return (x << b) | (x >> (64 - b));
+}
+
+fn SipHash13.round(self: &mut Self) {
+    self.v0 = self.v0 +% self.v1;
+    self.v1 = rotl(self.v1, 13) ^ self.v0;
+    self.v0 = rotl(self.v0, 32);
+    self.v2 = self.v2 +% self.v3;
+    self.v3 = rotl(self.v3, 16) ^ self.v2;
+    self.v0 = self.v0 +% self.v3;
+    self.v3 = rotl(self.v3, 21) ^ self.v0;
+    self.v2 = self.v2 +% self.v1;
+    self.v1 = rotl(self.v1, 17) ^ self.v2;
+    self.v2 = rotl(self.v2, 32);
+}
+
+// One message word, c = 1 round.
+fn SipHash13.compress(self: &mut Self, m: u64) {
+    self.v3 = self.v3 ^ m;
+    self.round();
+    self.v0 = self.v0 ^ m;
+}
+
+/// Feeds the low `size` bytes (1..=8) of `x`, little-endian; the upper bytes of `x` are zero.
+fn SipHash13.short_write(self: &mut Self, x: u64, size: usize) {
+    self.length += size;
+    let filled = self.ntail;
+    self.tail = self.tail | (x << ((8 * filled) as u64));
+    if (filled + size < 8) {
+        self.ntail = filled + size;
+        return;
+    }
+    let word = self.tail; // no two-phase borrow yet (friction-log 2026-11-21 S1 slice 3)
+    self.compress(word);
+    if (filled == 0) {
+        self.tail = 0;
+    } else {
+        self.tail = x >> ((8 * (8 - filled)) as u64);
+    }
+    self.ntail = filled + size - 8;
+}
+
+// The little-endian u64 in bytes[at..at + 8].
+fn word_le(bytes: Slice<u8>, at: usize): u64 {
+    var m: u64 = 0;
+    var k: usize = 8;
+    while (k > 0) {
+        k -= 1;
+        m = (m << 8) | (bytes[at + k] as u64);
+    }
+    return m;
+}
+
+/// Feeds `bytes` in order.
+pub fn SipHash13.write(self: &mut Self, bytes: Slice<u8>) {
+    let n = bytes.len();
+    var i: usize = 0;
+    while (self.ntail != 0 && i < n) {
+        self.short_write(bytes[i] as u64, 1);
+        i += 1;
+    }
+    self.length += n - i;
+    while (i + 8 <= n) {
+        self.compress(word_le(bytes, i));
+        i += 8;
+    }
+    var shift: u64 = 0;
+    while (i < n) {
+        self.tail = self.tail | ((bytes[i] as u64) << shift);
+        self.ntail += 1;
+        shift += 8;
+        i += 1;
+    }
+}
+
+/// The 64-bit hash of everything written so far; the state is unchanged.
+pub fn SipHash13.finish(self: &Self): u64 {
+    var s = SipHash13 {
+        v0: self.v0,
+        v1: self.v1,
+        v2: self.v2,
+        v3: self.v3,
+        tail: 0,
+        ntail: 0,
+        length: 0,
+    };
+    let b = (((self.length as u64) & 0xff) << 56) | self.tail;
+    s.compress(b);
+    s.v2 = s.v2 ^ 0xff;
+    s.round();
+    s.round();
+    s.round();
+    return s.v0 ^ s.v1 ^ s.v2 ^ s.v3;
+}
+
+/// Feeds one byte (Rust `Hasher::write_u8`).
+pub fn SipHash13.write_u8(self: &mut Self, x: u8) {
+    self.short_write(x as u64, 1);
+}
+
+/// Feeds 2 little-endian bytes.
+pub fn SipHash13.write_u16(self: &mut Self, x: u16) {
+    self.short_write(x as u64, 2);
+}
+
+/// Feeds 4 little-endian bytes.
+pub fn SipHash13.write_u32(self: &mut Self, x: u32) {
+    self.short_write(x as u64, 4);
+}
+
+/// Feeds 8 little-endian bytes.
+pub fn SipHash13.write_u64(self: &mut Self, x: u64) {
+    self.short_write(x, 8);
+}
+
+/// Feeds 8 little-endian bytes (`usize` is 64-bit on every Crux target).
+pub fn SipHash13.write_usize(self: &mut Self, x: usize) {
+    self.short_write(x as u64, 8);
+}
+
+/// Feeds text the way Rust's `str` hashes: its UTF-8 bytes, then `0xff` (a byte no UTF-8 text
+/// contains, so `("ab", "c")` and `("a", "bc")` feed different bytes).
+pub fn SipHash13.write_str(self: &mut Self, text: StringView) {
+    self.write(text.bytes());
+    self.write_u8(0xff);
+}
+
+/// The SipHash-1-3 hash of `value` under key (`k0`, `k1`) (Rust `BuildHasher::hash_one`).
+///
+/// @example run expect-exit=0
+/// ```crux
+/// module demo;
+///
+/// import std::hash;
+/// import std::hash::Hash;
+/// import std::hash::SipHash13;
+///
+/// struct Point impl Hash {
+///     x: i32;
+///     y: i32;
+/// }
+///
+/// fn Point.hash(self: &Self, state: &mut SipHash13) {
+///     self.x.hash(state);
+///     self.y.hash(state);
+/// }
+///
+/// fn main(): i32 {
+///     let p = Point { x: 1, y: -2 };
+///     let q = Point { x: 1, y: -2 };
+///     if (hash::hash_one(7, 9, &p) != hash::hash_one(7, 9, &q)) {
+///         return 1;
+///     }
+///     var text = SipHash13.with_keys(7, 9);
+///     text.write_str("name");
+///     return 0;
+/// }
+/// ```
+pub fn hash_one<T: Hash>(k0: u64, k1: u64, value: &T): u64 {
+    var state = SipHash13.with_keys(k0, k1);
+    value.hash(&mut state);
+    return state.finish();
+}
+
+u8 impl Hash;
+u16 impl Hash;
+u32 impl Hash;
+u64 impl Hash;
+usize impl Hash;
+i8 impl Hash;
+i16 impl Hash;
+i32 impl Hash;
+i64 impl Hash;
+isize impl Hash;
+bool impl Hash;
+char impl Hash;
+
+/// Feeds 1 byte.
+pub fn u8.hash(self: &u8, state: &mut SipHash13) {
+    state.write_u8(*self);
+}
+
+/// Feeds 2 little-endian bytes.
+pub fn u16.hash(self: &u16, state: &mut SipHash13) {
+    state.write_u16(*self);
+}
+
+/// Feeds 4 little-endian bytes.
+pub fn u32.hash(self: &u32, state: &mut SipHash13) {
+    state.write_u32(*self);
+}
+
+/// Feeds 8 little-endian bytes.
+pub fn u64.hash(self: &u64, state: &mut SipHash13) {
+    state.write_u64(*self);
+}
+
+/// Feeds 8 little-endian bytes.
+pub fn usize.hash(self: &usize, state: &mut SipHash13) {
+    state.write_usize(*self);
+}
+
+// Two's-complement bits of `v` in the low `width` bits. `as` to unsigned traps on a negative
+// value and Crux has no bit-reinterpreting cast (friction-log 2026-11-24 R5.10a), so a negative
+// value is lifted by 2^63 into range, converted, and the sign bit put back.
+fn twos(v: i64, width: u64): u64 {
+    if (v >= 0) {
+        return v as u64;
+    }
+    let low = (v + 9223372036854775807 + 1) as u64; // v + 2^63, in 0..2^63
+    let bits = low | 0x8000000000000000;
+    if (width == 64) {
+        return bits;
+    }
+    return bits & (((1 as u64) << width) - 1);
+}
+
+/// Feeds the two's-complement byte.
+pub fn i8.hash(self: &i8, state: &mut SipHash13) {
+    state.short_write(twos(*self, 8), 1);
+}
+
+/// Feeds 2 two's-complement little-endian bytes.
+pub fn i16.hash(self: &i16, state: &mut SipHash13) {
+    state.short_write(twos(*self, 16), 2);
+}
+
+/// Feeds 4 two's-complement little-endian bytes.
+pub fn i32.hash(self: &i32, state: &mut SipHash13) {
+    state.short_write(twos(*self, 32), 4);
+}
+
+/// Feeds 8 two's-complement little-endian bytes.
+pub fn i64.hash(self: &i64, state: &mut SipHash13) {
+    state.short_write(twos(*self, 64), 8);
+}
+
+/// Feeds 8 two's-complement little-endian bytes.
+pub fn isize.hash(self: &isize, state: &mut SipHash13) {
+    state.short_write(twos((*self) as i64, 64), 8);
+}
+
+/// Feeds 1 byte: 1 for `true`, 0 for `false` (Rust parity).
+pub fn bool.hash(self: &bool, state: &mut SipHash13) {
+    if (*self) {
+        state.write_u8(1);
+    } else {
+        state.write_u8(0);
+    }
+}
+
+/// Feeds the scalar value as 4 little-endian bytes (Rust parity).
+pub fn char.hash(self: &char, state: &mut SipHash13) {
+    state.write_u32((*self) as u32);
+}

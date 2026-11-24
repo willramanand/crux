@@ -16553,6 +16553,69 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_siphash13_vectors(self):
+        # R5.10a: every SipHash-1-3 reference vector in tests/vectors/siphash.json (Rust core
+        # sip.rs, checked against a model by scripts/gen_siphash_vectors.py) through one `write`;
+        # then the same 63 bytes fed one by one, mixed write_u8..write_u64 + write, and signed
+        # integers hashing their two's-complement bytes. main returns the first failing check.
+        vectors = json.loads((ROOT / "tests/vectors/siphash.json").read_text(encoding="utf-8"))
+        sip13 = vectors["variants"]["siphash13"]
+        checks = "\n".join(
+            f"    {{ var s = SipHash13.with_keys(k0, k1); s.write(msg[..{n}]);"
+            f" if (s.finish() != 0x{h}) {{ return {n + 1}; }} }}" for n, h in enumerate(sip13))
+        program = (
+            "module main;\nimport std::hash;\nimport std::hash::SipHash13;\n"
+            "fn same<T: hash::Hash>(a: &T, b: &T): bool {"
+            " return hash::hash_one(1, 2, a) == hash::hash_one(1, 2, b); }\n"
+            "fn main(): i32 {\n"
+            "    let k0: u64 = 0x0706050403020100; let k1: u64 = 0x0f0e0d0c0b0a0908;\n"
+            "    var msg: u8[64] = [0; 64]; var i: usize = 0;"
+            " while (i < 64) { msg[i] = i as u8; i += 1; }\n" + checks + "\n"
+            "    var inc = SipHash13.with_keys(k0, k1); var t: usize = 0;\n"
+            "    while (t < 63) { inc.write(msg[t..t + 1]); t += 1; }\n"
+            f"    if (inc.finish() != 0x{sip13[63]}) {{ return 100; }}\n"
+            "    var w = SipHash13.with_keys(k0, k1); w.write_u8(0); w.write_u16(0x0201);"
+            " w.write_u32(0x06050403); w.write_u64(0x0e0d0c0b0a090807); w.write(msg[15..20]);\n"
+            f"    if (w.finish() != 0x{sip13[20]}) {{ return 101; }}\n"
+            "    let a: i32 = -1; let b: u32 = 0xffffffff;\n"
+            "    if (hash::hash_one(1, 2, &a) != hash::hash_one(1, 2, &b)) { return 102; }\n"
+            "    let c: i8 = -2; let d: u8 = 254;\n"
+            "    if (hash::hash_one(1, 2, &c) != hash::hash_one(1, 2, &d)) { return 103; }\n"
+            "    let e: i64 = -9223372036854775807 - 1; let f: u64 = 0x8000000000000000;\n"
+            "    if (hash::hash_one(1, 2, &e) != hash::hash_one(1, 2, &f)) { return 104; }\n"
+            "    if (hash::hash_one(1, 2, &a) == hash::hash_one(1, 3, &a)) { return 105; }\n"
+            "    let x = true; let y = false; let one: u8 = 1; let ch = 'A'; let code: u32 = 65;\n"
+            "    var tb = SipHash13.new(); tb.write_u8(1);\n"
+            "    if (hash::hash_one(0, 0, &x) != tb.finish() || same(&x, &y)) { return 106; }\n"
+            "    if (hash::hash_one(1, 2, &ch) != hash::hash_one(1, 2, &code)) { return 107; }\n"
+            "    var s1 = SipHash13.new(); s1.write_str(\"ab\"); s1.write_str(\"c\");\n"
+            "    var s2 = SipHash13.new(); s2.write_str(\"a\"); s2.write_str(\"bc\");\n"
+            "    if (s1.finish() == s2.finish()) { return 108; }\n"
+            "    return 0;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_hash_struct_conformance(self):
+        # R5.10a: a user struct implements `Hash` field by field and works through a
+        # `T: Hash` bound; a struct without the conformance is rejected at the bound.
+        program = (
+            "module main;\nimport std::hash;\nimport std::hash::Hash;\nimport std::hash::SipHash13;\n"
+            "struct Key impl Hash { id: u32; tag: char; }\n"
+            "fn Key.hash(self: &Self, state: &mut SipHash13) {"
+            " self.id.hash(state); self.tag.hash(state); }\n"
+            "fn main(): i32 {\n"
+            "    let a = Key { id: 7, tag: 'x' }; let b = Key { id: 7, tag: 'x' };\n"
+            "    let c = Key { id: 7, tag: 'y' };\n"
+            "    if (hash::hash_one(3, 4, &a) != hash::hash_one(3, 4, &b)) { return 1; }\n"
+            "    if (hash::hash_one(3, 4, &a) == hash::hash_one(3, 4, &c)) { return 2; }\n"
+            "    var manual = SipHash13.with_keys(3, 4); manual.write_u32(7); manual.write_u32(120);\n"
+            "    if (manual.finish() != hash::hash_one(3, 4, &a)) { return 3; }\n"
+            "    return 0;\n}\n")
+        self.native(program, exit_code=0)
+        self.reject("module m; import std::hash; struct P { x: i32; }\n"
+                    "fn main() { let p = P { x: 1 }; let h = hash::hash_one(0, 0, &p); }", "E0414")
+
     IO_ECHO = (
         "module main;\nimport std::io;\nimport std::process;\n"
         "import std::collection::ArrayList;\nimport std::collection;\n"

@@ -16,6 +16,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
+- `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::io` (46 items, `stdlib/std/io.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::memory` (9 items, `stdlib/std/memory.cx`)
@@ -205,6 +206,37 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `remove_dir` | fn | `pub fn remove_dir(path: PathView) fails io::Error` | Removes the empty directory `path` (`directory_not_empty` otherwise). |
 | `DirEntry` | struct | `pub struct DirEntry` | One entry of `read_dir`: its file name (no directory part) and kind (a symlink is `symlink`, not followed). |
 | `read_dir` | fn | `pub fn read_dir(path: PathView): ArrayList<DirEntry> fails io::Error` | The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). |
+
+## `std::hash`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Hash` | interface | `pub interface Hash` | A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal bytes. |
+| `Hasher` | interface | `pub interface Hasher` | A streaming 64-bit hash: `write` any number of times, then `finish` (which does not reset the state, so writing may continue). |
+| `SipHash13` | struct | `pub struct SipHash13 impl Hasher` | Keyed SipHash-1-3, 64-bit output (Rust `SipHasher13`). |
+| `SipHash13.new` | fn | `pub fn SipHash13.new(): SipHash13` | A hasher with the all-zero key (Rust `SipHasher13::new`). |
+| `SipHash13.with_keys` | fn | `pub fn SipHash13.with_keys(k0: u64, k1: u64): SipHash13` | A hasher keyed by `k0` (key bytes 0..8, little-endian) and `k1` (bytes 8..16). |
+| `SipHash13.write` | fn | `pub fn SipHash13.write(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` in order. |
+| `SipHash13.finish` | fn | `pub fn SipHash13.finish(self: &Self): u64` | The 64-bit hash of everything written so far; the state is unchanged. |
+| `SipHash13.write_u8` | fn | `pub fn SipHash13.write_u8(self: &mut Self, x: u8)` | Feeds one byte (Rust `Hasher::write_u8`). |
+| `SipHash13.write_u16` | fn | `pub fn SipHash13.write_u16(self: &mut Self, x: u16)` | Feeds 2 little-endian bytes. |
+| `SipHash13.write_u32` | fn | `pub fn SipHash13.write_u32(self: &mut Self, x: u32)` | Feeds 4 little-endian bytes. |
+| `SipHash13.write_u64` | fn | `pub fn SipHash13.write_u64(self: &mut Self, x: u64)` | Feeds 8 little-endian bytes. |
+| `SipHash13.write_usize` | fn | `pub fn SipHash13.write_usize(self: &mut Self, x: usize)` | Feeds 8 little-endian bytes (`usize` is 64-bit on every Crux target). |
+| `SipHash13.write_str` | fn | `pub fn SipHash13.write_str(self: &mut Self, text: StringView)` | Feeds text the way Rust's `str` hashes: its UTF-8 bytes, then `0xff` (a byte no UTF-8 text contains, so `("ab", "c")` and `("a", "bc")` feed different bytes). |
+| `hash_one` | fn | `pub fn hash_one<T: Hash>(k0: u64, k1: u64, value: &T): u64` | The SipHash-1-3 hash of `value` under key (`k0`, `k1`) (Rust `BuildHasher::hash_one`). |
+| `u8.hash` | fn | `pub fn u8.hash(self: &u8, state: &mut SipHash13)` | Feeds 1 byte. |
+| `u16.hash` | fn | `pub fn u16.hash(self: &u16, state: &mut SipHash13)` | Feeds 2 little-endian bytes. |
+| `u32.hash` | fn | `pub fn u32.hash(self: &u32, state: &mut SipHash13)` | Feeds 4 little-endian bytes. |
+| `u64.hash` | fn | `pub fn u64.hash(self: &u64, state: &mut SipHash13)` | Feeds 8 little-endian bytes. |
+| `usize.hash` | fn | `pub fn usize.hash(self: &usize, state: &mut SipHash13)` | Feeds 8 little-endian bytes. |
+| `i8.hash` | fn | `pub fn i8.hash(self: &i8, state: &mut SipHash13)` | Feeds the two's-complement byte. |
+| `i16.hash` | fn | `pub fn i16.hash(self: &i16, state: &mut SipHash13)` | Feeds 2 two's-complement little-endian bytes. |
+| `i32.hash` | fn | `pub fn i32.hash(self: &i32, state: &mut SipHash13)` | Feeds 4 two's-complement little-endian bytes. |
+| `i64.hash` | fn | `pub fn i64.hash(self: &i64, state: &mut SipHash13)` | Feeds 8 two's-complement little-endian bytes. |
+| `isize.hash` | fn | `pub fn isize.hash(self: &isize, state: &mut SipHash13)` | Feeds 8 two's-complement little-endian bytes. |
+| `bool.hash` | fn | `pub fn bool.hash(self: &bool, state: &mut SipHash13)` | Feeds 1 byte: 1 for `true`, 0 for `false` (Rust parity). |
+| `char.hash` | fn | `pub fn char.hash(self: &char, state: &mut SipHash13)` | Feeds the scalar value as 4 little-endian bytes (Rust parity). |
 
 ## `std::io`
 
