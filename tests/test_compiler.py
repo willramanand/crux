@@ -7007,6 +7007,28 @@ fn main():i32{
                 data = self.reject("module main;\n" + body + "\n", "E0901", status="unsupported")
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_closure_mut_reference_capture_passed_to_mut_param_run(self):
+        # H4.6 (h4-4 debt BUG): a captured `h: &mut u64` passed to a `&mut u64` parameter
+        # reborrows exclusively (FnMut env). Old code captured it shared -> E0102 "expected
+        # &mut u64, found &u64".
+        source = (
+            "module main;\n"
+            "fn bump(x: &mut u64) { *x += 1; }\n"
+            "fn peek(x: &u64): u64 { return *x; }\n"
+            "fn call<F: FnOnce(): u64>(f: F): u64 { return f(); }\n"
+            "fn outer(h: &mut u64): u64 {\n"
+            "    let a = call(fn(): u64 { bump(h); bump(h); return *h; });\n"
+            "    let r = fn(): u64 => peek(h);\n"
+            "    return a + r();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var n: u64 = 40;\n"
+            "    if (outer(&mut n) != 84) { return 1; }\n"
+            "    if (n != 42) { return 2; }\n"
+            "    return 42;\n"
+            "}\n")
+        self.native(source, 42)
+
     def test_closure_mut_reference_captures_run(self):
         # R4d d3 slice 4 (D749): a `&mut T` capture (`self: &mut S`) reborrows into the env:
         # shared (`&*x`, Fn) when the body only reads, exclusive (`&mut *x`, FnMut) when it

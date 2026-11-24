@@ -7531,6 +7531,7 @@ class Checker {
                             c->consumed = c->consumed || gc.moved;
                             c->methods.insert(c->methods.end(), gc.methods.begin(),
                                               gc.methods.end());
+                            c->passed.insert(c->passed.end(), gc.passed.begin(), gc.passed.end());
                         }
                     }
                 }
@@ -7545,6 +7546,16 @@ class Checker {
                         c->methods.push_back(e->text.substr(dot + 1));
                     } else {
                         c->receiver = true;
+                    }
+                }
+                if (e->text.find('.') == std::string::npos) {
+                    for (size_t i = 0; i < e->args.size(); ++i) {
+                        const Expr* arg = e->args[i].get();
+                        if (arg && arg->kind == Expr::Name) {
+                            if (auto* c = capture(arg->text)) {
+                                c->passed.emplace_back(e->text, i);
+                            }
+                        }
                     }
                 }
             } else if (e->kind == Expr::Borrow && e->text == "&mut" && !e->args.empty()) {
@@ -7636,6 +7647,26 @@ class Checker {
         const auto expr = [&](const auto& self, E& e) -> void {
             if (!e) {
                 return;
+            }
+            if (e->kind == Expr::Call) {
+                // H4.6: `g(x)` with an exclusive `&mut T` capture x -> `g(&mut *$env.x)` (a
+                // reborrow; `$env.x` itself would copy the field's `&mut` out = a move).
+                for (auto& a : e->args) {
+                    if (a && a->kind == Expr::Name && a->text.find('.') == std::string::npos &&
+                        reborrowed(a->text)) {
+                        auto place = std::make_unique<Expr>();
+                        place->kind = Expr::Dereference;
+                        place->text = "*";
+                        place->span = a->span;
+                        place->args.push_back(env_read(a->text, a->span));
+                        auto borrow = std::make_unique<Expr>();
+                        borrow->kind = Expr::Borrow;
+                        borrow->text = "&mut";
+                        borrow->span = a->span;
+                        borrow->args.push_back(std::move(place));
+                        a = std::move(borrow);
+                    }
+                }
             }
             if (e->kind == Expr::Name && captured(e->text)) {
                 if (e->text.find('.') != std::string::npos) {
@@ -7927,6 +7958,9 @@ class Checker {
                 for (const auto& m : c.methods) {
                     mut = mut || mutating_method(pointee, m);
                 }
+                for (const auto& [callee, index] : c.passed) {
+                    mut = mut || passes_mutably(callee, index);
+                }
                 c.by_copy = true;
                 c.reborrow = mut ? 2 : 1;
                 env.closure_mutable = env.closure_mutable || mut;
@@ -8077,6 +8111,15 @@ class Checker {
     }
     // D746: does `x.m(..)` on a T take `self: &mut T`? A method found on a struct decides; an
     // unknown one (enum, impl, interface, missing) is conservatively mutating.
+    // H4.6: does `callee(..)` (a free function of this module) take argument `index` as `&mut`?
+    bool passes_mutably(const std::string& callee, size_t index) const {
+        const auto found = functions.find(callee);
+        if (found == functions.end() || !found->second ||
+            index >= found->second->parameters.size()) {
+            return false;
+        }
+        return found->second->parameters[index].type.form == Type::MutableReference;
+    }
     bool mutating_method(const Type& type, const std::string& name) {
         // The built-in array accessors (`len`, `slice`) read.
         if (type.form == Type::Array && array_method(type, name)) {

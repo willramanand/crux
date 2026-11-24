@@ -1306,6 +1306,9 @@ struct Function {
         // `consumed` = the body moves it out (`move x`), so the closure is FnOnce.
         bool moved = false, consumed = false;
         std::vector<std::string> methods; // `x.m(..)` direct method names (receiver decides)
+        // H4.6: `g(.., x, ..)` bare argument slots (callee name, index): a `&mut` parameter
+        // there makes a `&mut T` capture reborrow exclusively.
+        std::vector<std::pair<std::string, size_t>> passed;
     };
     std::vector<Capture> closure_captures;
     bool closure_scanned = false, closure_rewritten = false;
