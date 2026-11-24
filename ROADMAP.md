@@ -1442,7 +1442,10 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [x] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
 - [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
   (slice 1 done: nits, `ref type` + D124 impl contracts + K15, D761; slice 2: K20, K8 + refs, gen, replace)
+  (slice 5 done: `Fn..` implies `ref` D766-D767; slice 6: replace, `Self.X` loans, `let rr = &r`, `&mut StringView`)
 - [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
+- [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
+      types over type parameters (friction-log 2026-11-24 DF.3b slice 5)
 - [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10
 - [ ] DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer / errdefer
 - [ ] DF.4c [O] Linear closures (D125, K19) + model `lin`; P4 as written

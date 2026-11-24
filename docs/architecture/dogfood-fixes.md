@@ -314,6 +314,17 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   Stores through `&mut` use DF.2's same-loan check (K8 -> E0204). Kept: a local holding such a reference
   (E0902, D745 slice 1 limit) and `&mut StringView` (E0901, D558: StringView loans are not tracked, the
   same-loan check would see none = unsound accept).
+- D766 (DF.3b slice 5) `Fn..` bounds imply `ref` (checker.cpp resolve_bounds: `p.ref || p.fn_signature` sets the
+  D122 traits; the written `ref` flag stays off, so signatures / docs print as written). A noncopyable `ref F`
+  captured by a closure goes by reference (`&f` / `&mut f` env field, like an owned value), not the
+  copy-the-borrow path. D747 kept: F stays a whole parameter type (never the result / inside another type).
+  Closes an old unsound accept: `new fn [move apply]` of an Fn-bounded F boxed a borrowing closure into an
+  `own Fn` (now E0207; r4_paper event_bus.cx takes a fn pointer, friction log + ROADMAP DF.3d).
+- D767 (DF.3b slice 5) second carried level: a `&R` parameter whose R has a reference field `f: &F` / `&mut F`
+  with F borrow-carrying (a closure env) gets F's loans at {param, [carried_loans, f.., carried_loans, at..]},
+  children of the field's carried loan, exclusive only if both levels are (`carried_nested`); carried_references
+  answers paths that start with one `carried_loans`. Deeper levels stay E0902 (user code cannot write them: a ref
+  struct field referencing a ref struct is E0207).
 
 ## Implementation notes
 
@@ -453,6 +464,11 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   reference (`&f` env field) the checker passes, but the body's call reborrow `&*(*$env).f` (and the existing
   `f: &mut F` FnMut capture `&mut *(*$env).f`) is E0902: `carried_parameters` models one carried level (the
   `&Env` referent's loans), not F's own loan below it. Needs a second carried level (debt row).
-- Left (DF.3b slice 5): `Fn..` bounds imply `ref` (second carried level for `&Env` params, above),
-  `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two live items), a local
-  `let rr = &r` of a borrow-carrying value, `&mut StringView` (needs StringView loans).
+- DF.3b slice 5: `Fn..` implies `ref` (D766) + second carried level (D767). Test
+  `test_fn_bound_implies_ref_runs` (O0 + O2 = 42, RECHECK; rejects: two `&mut *f` in one call E0202, boxed
+  closure keeping `&f` E0207, F in the result E0204); manual 18 `bound_ref`; `closure_bound_rules` "store in
+  param type" now reports the general `<ref T>` E0204 message. Found: generic-body move of a `T` value while a
+  loan on it is live is accepted (borrowing.cpp Move checks loans only for `needs_cleanup()` types; a type
+  parameter is not), also with RECHECK: debt row, BUG.
+- Left (DF.3b slice 6): `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two
+  live items), a local `let rr = &r` of a borrow-carrying value, `&mut StringView` (needs StringView loans).

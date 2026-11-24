@@ -374,3 +374,13 @@ Entry format:
   std::ffi::OsString;`.
 - Proposal: temporary lifetime extension in `if let`; E0902 note "use `{s}`".
 - Outcome:
+
+## 2026-11-24 DF.3b slice 5 severity medium: no bound for a closure that owns its captures
+- Hurt: with `Fn..` implying `ref` (D766), `fn wrap<T, F: Fn(&mut T, &Event)>(state: T, apply: F):
+  own FnMut(&Event) { return new fn [move state, move apply](..) {..}; }` is E0207 (F may borrow;
+  the old accept let a borrowing closure escape into the box). `fn(&mut T, ..)` pointers over a
+  type parameter are E0901, so the generic form has no spelling (tests/r4_paper/event_bus.cx).
+- Workaround: `wrap` takes a concrete `fn(&mut Counter, &Event)` pointer.
+- Proposal: an owning closure bound (`F: own Fn(..)` / no-`ref` opt-out, Rust `'static`) checked per
+  instance; fn pointer types over type parameters.
+- Outcome:

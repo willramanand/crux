@@ -156,6 +156,27 @@ fn main(): i32 {
 A bounded closure may also come in by reference: `f: &F` calls it for `Fn`, `f: &mut F` for
 `FnMut` (`E0102` when an `FnMut` is called through `&F`).
 
+An `Fn..` bound implies `ref` (a closure may borrow its captures, see `<ref T>` in
+[6](06-borrowing.md)), so F's loans are tracked like any `ref T` value: it may pass to a
+`<ref T>` fn or sit in a `ref struct` local, and a closure inside the generic fn captures `f`
+by reference (two exclusive reborrows of an `FnMut` at once are `E0202`):
+
+```crux run expect-exit=42
+module closures::bound_ref;
+
+fn look<G: Fn(): i32>(a: &G, b: &G): i32 { return a() + b(); }
+
+fn shared<F: Fn(): i32>(f: F): i32 {
+    let g = fn(): i32 => look(&f, &f);
+    return g() + f();
+}
+
+fn main(): i32 {
+    let k = 14;
+    return shared(fn(): i32 => k);
+}
+```
+
 `F: FnOnce(A): R` takes any closure, also one that moves a capture out (`Fn` implies `FnMut`
 implies `FnOnce`), and any `fn(A): R`. The call `f(x)` takes `f` by value, so a second call is
 `E0201`; an `FnOnce` cannot be called through `&F` (`E0102`), and an `FnOnce`-bounded parameter
