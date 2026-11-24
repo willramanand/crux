@@ -18,8 +18,8 @@ pub fn Cell.new(value: T): Self {
     return Cell<T> { inner: InteriorMut<T>.new(move value) };
 }
 
-/// A copy of the contents. `T` must be Copy (a bounded member, SA.6: use `replace` or
-/// `into_inner` otherwise).
+/// A copy of the contents. `T` must be Copy (a bounded member, SA.6).
+/// help: a non-Copy `T` moves out with `replace` or `into_inner`
 pub fn Cell<T: Copy>.get(self: &Self): T {
     unsafe {
         return self.inner.get_ptr().read();

@@ -379,3 +379,10 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
 - Slice 3 nits (fixed on sa-6): Order-requires-Eq (D732) asks `satisfies_interface` for named types too, so a
   conditional `Box<T: ops::Eq> impl ops::Eq` + unconditional Order refuses `<` on `Box<P>` (P not Eq); LSP test
   covers scalar sealed completion (`c.` on a `u8`, std::ascii).
+
+### SA.6 name checks -> declarations (branches sa-6, sa-6b; simplicity audit SA.2 #6, #8-#10)
+
+- Slice 1 (sa-6): `Cell.get` name check gone -> `fn Cell<T: Copy>.get` (call-site Copy bound reads a parameter
+  argument's own Copy / Plain bound). Nit (sa-6b): the lost "use replace / into_inner" hint is back as a general
+  mechanism: a `/// help: <text>` line in a function's doc block is appended to its unmet-bound message
+  (`declared_bound_help`); `T: Plain` accept + `T: Copy`-not-Plain reject rows in `test_cell_get_copy_bounded_param`.

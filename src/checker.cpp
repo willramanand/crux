@@ -943,6 +943,44 @@ std::string bound_failure_tail(const Program& program, const std::string& bound_
     }
     return {};
 }
+// SA.6: a `/// help: <text>` line in a function's doc block is its own unmet-bound hint
+// ("; <text>"), so std says what to call instead without a checker name check
+// (`fn Cell<T: Copy>.get`: "use `replace` or `into_inner`"). Empty when it has none.
+// The checker sees no attached docs (doc tooling attaches them), so the `///` block is read
+// from the source lines directly above the declaration.
+std::string declared_bound_help(const Program& program, const Function& f) {
+    constexpr std::string_view tag = "/// help: ";
+    for (const auto& unit : program.units) {
+        const std::string_view text = unit->source->text;
+        for (const auto& declared : unit->module.functions) {
+            if (declared.name != f.name || declared.span.start != f.span.start ||
+                f.span.start > text.size()) {
+                continue;
+            }
+            size_t end = text.rfind('\n', f.span.start == 0 ? 0 : f.span.start - 1);
+            while (end != std::string_view::npos && end > 0) {
+                const size_t begin = text.rfind('\n', end - 1);
+                const size_t from = begin == std::string_view::npos ? 0 : begin + 1;
+                auto line = text.substr(from, end - from);
+                line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
+                if (line.ends_with('\r')) {
+                    line.remove_suffix(1);
+                }
+                if (!line.starts_with("///")) {
+                    break;
+                }
+                if (line.starts_with(tag)) {
+                    std::string hint = "; ";
+                    hint += line.substr(tag.size());
+                    return hint;
+                }
+                end = begin;
+            }
+            return {};
+        }
+    }
+    return {};
+}
 // R5c.1 X2 (collections-r5c.md): the E0414 tail for a nominal type that lacks an interface
 // bound: how to declare it (Crux has no derive): "; add `struct P impl ops::Eq;` + `fn P.eq`".
 // Empty for generic instances, built-in types and interfaces without requirements.
@@ -6168,6 +6206,7 @@ class Checker {
                                       "' in '" + e->text + "'";
                 message += bound_failure_tail(program, bound_name, argument);
                 message += hint;
+                message += declared_bound_help(program, f);
                 s.fail(code, message, e->span);
             };
             // R6a.7 slice 3 (spec 14): a c opaque type has no size or value, so `rd<T>(p: T*)`

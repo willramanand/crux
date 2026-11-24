@@ -1569,14 +1569,6 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
 - [ ] SA.2b Lint (crux check warning or std test): qualified `fn T.I.m` where `T` has one conformance declaring `m`
       -> "use `fn T.m`" (std-standards rule 9(g)); std clean
 - [ ] SA.4 checker.cpp split plan (modules by concern) -> refactor phase row if worth it
-  SA.6 slice 1 notes (branch sa-6): `Cell.get` name check gone -> `fn Cell<T: Copy>.get` (call-site Copy bound
-  reads a parameter argument's own Copy / Plain bound). Slice 2 = handler-typed `print` (needs call D-C295: how
-  a callee names its handler + kind; today `print_statement` matches 4 leaf names in std.io); slice 3 = `@builtin`
-  marker (intrinsics have no std declaration yet: needs bodiless std decls + annotation namespace call; then the
-  `Uninit.write` D589 rule keys on it). Surviving std-name checks in checker.cpp: `Uninit.write` (E0830),
-  `Uninit` / `InteriorMut` struct names, `memory_operations` table + `uninit_value`, `std.atomic` (`Atomic`,
-  `MemoryOrder`, fences), print leaf names (`std.io`), `std.string.String` text hole, `Arena.create` /
-  `try_create` fresh loan, `memory::replace` store-through, `std.ops` Range / Result shapes.
 
 ## G Games + graphics track: Rhift flagship (after R6 C interop + H9; design doc first)
 
