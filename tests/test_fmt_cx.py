@@ -883,6 +883,13 @@ def check_fuzz(fmt_cx, crux, work, index, name, data):
 UGLY = b"module m;\nfn f( a:i32 ) {   g(a); }\n"
 PRETTY = b"module m;\nfn f(a: i32) {\n    g(a);\n}\n"
 PRETTY_2 = b"module m;\nfn f(a: i32) {\n  g(a);\n}\n"
+# S1.9b: `--help` bytes, pinned across the move of help_text() to a raw `"""` literal.
+HELP = (b"fmt-cx [FILE|DIR|@LIST]... [--check] [--config PATH]\n"
+        b"fmt-cx --stdin --stdin-filepath PATH [--check] [--config PATH]\n"
+        b"DIR: every .cx file below it (hidden and build directories and links skipped). @LIST: one\n"
+        b"UTF-8 path per line, relative to the current directory.\n"
+        b"Files are replaced only after all inputs format safely.\n"
+        b"Exit: 0 success, 1 needs formatting in check mode, 2 error.\n")
 
 
 def check_cli(fmt_cx, crux, work):
@@ -1001,7 +1008,7 @@ def check_cli(fmt_cx, crux, work):
     r = run("--format", "human", "--check", "a.cx")
     expect("format-human", r.returncode == 1, r.stderr)
     r = run("--help")
-    expect("help", r.returncode == 0 and b"--check" in r.stdout, r.stderr)
+    expect("help", r.returncode == 0 and r.stdout == HELP, r.stderr)
     r = run("-", "--stdin-filepath", "in.cx", data=UGLY)
     expect("dash-stdin", (r.returncode, r.stdout) == (0, PRETTY), r.stderr)
     failures += check_swap(crux, work)

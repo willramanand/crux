@@ -60,7 +60,14 @@ struct Tool {
 }
 
 fn help_text(): StringView {
-    return "fmt-cx [FILE|DIR|@LIST]... [--check] [--config PATH]\nfmt-cx --stdin --stdin-filepath PATH [--check] [--config PATH]\nDIR: every .cx file below it (hidden and build directories and links skipped). @LIST: one\nUTF-8 path per line, relative to the current directory.\nFiles are replaced only after all inputs format safely.\nExit: 0 success, 1 needs formatting in check mode, 2 error.";
+    return """
+        fmt-cx [FILE|DIR|@LIST]... [--check] [--config PATH]
+        fmt-cx --stdin --stdin-filepath PATH [--check] [--config PATH]
+        DIR: every .cx file below it (hidden and build directories and links skipped). @LIST: one
+        UTF-8 path per line, relative to the current directory.
+        Files are replaced only after all inputs format safely.
+        Exit: 0 success, 1 needs formatting in check mode, 2 error.
+        """;
 }
 
 fn same(a: Slice<u8>, b: Slice<u8>): bool {
