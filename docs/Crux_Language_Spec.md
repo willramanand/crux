@@ -757,13 +757,16 @@ Rules:
 2. `Atomic<T>` exists for `bool`, `u8`-`u64`, `i8`-`i64`, `usize`, `isize`, `T*` and `T*?`, plus `u128`/`i128`
    where the target has a lock-free 16-byte CAS (x86-64 `cx16`, aarch64).
    - Only lock-free atomics exist. Any other width -> E0860, naming the target and the missing feature. [T2]
-   - `Atomic<T>.is_lock_free()` is a constant query (lock-freedom is queried, Memory model gate).
+   - `Atomic<T>.is_lock_free()` is a constant query (lock-freedom is queried, Memory model gate); it is always
+     true, since a non-lock-free `Atomic<T>` cannot be formed (D865).
+   - `T*?` waits for its one-word null-niche layout (today a two-word pair) -> E0860 until then (D866).
    - No OS dependency: `std::atomic` sits in the allocation-free layer and is safe in ISRs and signal handlers.
 3. Layout is that of `T`, with alignment raised to the size; this equals C `_Atomic T` for lock-free `T`. Section 14
    (Supported C surface, Foreign storage) is amended: C atomics import as `Atomic<T>`. [T13]
 4. Operations (all take `&self`): `load()`, `store(v)`, `swap(v)`, `compare_exchange(expected, desired): T fails T`,
    `compare_exchange_weak`, `fetch_add_wrapping`, `fetch_sub_wrapping`, `fetch_and`, `fetch_or`, `fetch_xor`,
-   `fetch_nand`, `fetch_min`, `fetch_max`.
+   `fetch_nand`, `fetch_min`, `fetch_max`. `get_mut(&mut self): &mut T` is plain access (the exclusive
+   borrow excludes other threads).
    - The plain forms are `seq_cst` (the Memory model gate default).
    - The C11-style `*_explicit` forms take orderings: `load_explicit(.acquire)`,
      `compare_exchange_explicit(e, d, .acq_rel, .acquire)`.

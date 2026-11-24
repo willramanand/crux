@@ -665,3 +665,11 @@ Entry format:
 - Workaround: pass the binding to a helper fn that captures its parameter.
 - Proposal: pattern bindings (match arms, `if let`) are locals for capture lists; ROADMAP R8 carry row.
 - Outcome:
+
+## 2026-11-24 H4.2b `Atomic<T*?>` not available
+- Hurt: an atomic optional pointer (lock-free stack head, lazily published object) is E0860:
+  `let head = Atomic<Node*?>.new(null);` -> "an optional pointer is two words".
+- Workaround: `Atomic<Node*>` with `null` as the empty value (raw pointers may be null), test `== null`.
+- Proposal: null-niche storage layout for `T*?` (one word, like the C boundary already does) ->
+  `Atomic<T*?>` (D866); ROADMAP H4 row "T*? null-niche layout".
+- Outcome:

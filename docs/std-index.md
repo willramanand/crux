@@ -9,7 +9,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 - `std::arena` (6 items, `stdlib/std/arena.cx`)
 - `std::ascii` (7 items, `stdlib/std/ascii.cx`)
-- `std::atomic` (5 items, `stdlib/std/atomic.cx`)
+- `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (38 items, `stdlib/std/collection.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
@@ -70,6 +70,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Atomic` | struct | `pub struct Atomic<T> impl unsafe Share, unsafe Transfer` | Every access goes through one LLVM atomic instruction, so concurrent use from several threads is race-free (spec section 12 Atomics rule 7). |
 | `Atomic.new` | fn | `pub fn Atomic.new(value: T): Self` | An atomic holding `value`. |
 | `Atomic.as_ptr` | fn | `pub fn Atomic.as_ptr(self: &Self): T*` | The value's address, for a C handoff. |
+| `Atomic.get_mut` | fn | `pub fn Atomic.get_mut(self: &mut Self): &mut T` | The value, mutably: the `&mut` proves no other thread can see the atomic, so plain (non-atomic) access is race-free. |
+| `Atomic.is_lock_free` | fn | `pub fn Atomic.is_lock_free(self: &Self): bool` | Whether the operations are lock-free: always true, since an `Atomic<T>` with no lock-free atomic on the target is E0860 where it is formed (D865). |
 | `Atomic.into_inner` | fn | `pub fn Atomic.into_inner(self: Self): T` | Unwraps the value (the owner has it exclusively, no other thread can see it). |
 
 ## `std::cell`

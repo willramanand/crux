@@ -37,6 +37,20 @@ pub fn Atomic.as_ptr(self: &Self): T* {
     return self.value.get_ptr();
 }
 
+/// The value, mutably: the `&mut` proves no other thread can see the atomic, so plain
+/// (non-atomic) access is race-free.
+pub fn Atomic.get_mut(self: &mut Self): &mut T {
+    unsafe {
+        return &mut *self.value.get_ptr();
+    }
+}
+
+/// Whether the operations are lock-free: always true, since an `Atomic<T>` with no lock-free
+/// atomic on the target is E0860 where it is formed (D865).
+pub fn Atomic.is_lock_free(self: &Self): bool {
+    return true;
+}
+
 /// Unwraps the value (the owner has it exclusively, no other thread can see it).
 pub fn Atomic.into_inner(self: Self): T {
     unsafe {

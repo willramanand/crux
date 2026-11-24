@@ -176,6 +176,13 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   type params -> every `ArrayList<T>` spelling changes) and shared stays unsound without an atomic count. Re-gain
   path: R8.6 `AtomicShared` -> `AllocRef.shared` over an atomic count with `A: Share + Transfer` -> AllocRef both
   -> restore the two statements. Alt: allocator type param (`ArrayList<T, A>`) once default type params exist.
+- D865 (H4.2b) `Atomic.is_lock_free(&self): bool` = std method returning `true` (a non-lock-free instance is
+  E0860 where formed, so the answer never varies). Alt: compiler-provided associated const / `const fn`
+  (`Atomic<T>.IS_LOCK_FREE`) once `const fn` lands (D-H4.6).
+- D866 (H4.2b) `Atomic<T*?>` = E0860 with a hint (`use Atomic<T*> with null`): `T*?` is a 16-byte {tag, ptr}
+  pair in memory (null niche only at the C boundary, R6a.7), so no one-word atomic fits. Re-gain path: null-niche
+  storage layout for `T*?` (ROADMAP row), then `Atomic<T*?>` = ptr ops + select at the op. Alt: compiler-special
+  `Atomic<T*?>` storage (one word, convert per op) without touching the general `T*?` layout.
 
 ## H4.2 implementation notes
 - Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /
@@ -188,11 +195,17 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
 - Tests: `test_atomic_operations` (run debug + release, IR per op x order, x86-64 objdump `lock xadd` /
   `xchg` / full fence), `test_atomic_rejections` (E0861 table, E0860 f32 / u128 windows / i128 linux-x64,
   E0102 pointer / bool ops); manual 22 doctests.
-- Left (H4.2 slice 2): aarch64 IR + object (`ldar` / `stlr` / `ldaxr` / `stlxr`; vendored LLVM is X86 only ->
-  external clang / llc); C `_Atomic` twin (both sides fetch_add one object); `T*?` atomics (IR not a bare
-  ptr); `is_lock_free()`, `get_mut`; LSP completion detail from the table; bare `fence` via
-  `import std::atomic::fence`; scripted debugger test (debug-info rule); E0860 at the `Atomic<T>` type
-  mention (today at the op call).
+- H4.2b slice 1 done: aarch64 object check in `test_atomic_operations` (host IR retargeted to
+  `aarch64-unknown-linux-gnu`, compiled by the CMake-cached `CRUX_CLANG`, objdump: `ldar` / `stlr` /
+  inline `ldaxr`-`stlxr` loop / `dmb ishld`, no `__aarch64_*` outline helpers; skipped without clang);
+  `get_mut` / `is_lock_free` std bodies (D865); `T*?` = E0860 with hint (D866); LSP `a.` lists the table's
+  ops + `_explicit` forms (MemoryOrder params in detail), `atomic::` lists the fences
+  (`features_completion.cpp` `atomic_members`); E0860 at the type mention was already done (H4.2,
+  `make_instance`). Tests: `test_atomic_rejections` T*? row, lsp `test_atomic_completion`, manual 22.
+- Left (H4.2b slice 2): C `_Atomic` twin (both sides fetch_add one object; needs a C-object link path in
+  tests, shares H4.4's C-twin harness); bare `fence` via `import std::atomic::fence` (compiler fns have no
+  declaration -> symbol import fails; needs a symbol-import hook like memory ops); scripted debugger test
+  (debug-info rule); native aarch64 codegen (vendored LLVM X86-only) stays with cross-compilation.
 
 ## H4.1 implementation notes
 - Code: `marker_rule` / `marker_type` / `bound_failure_tail` beside `plain_rule` (`src/checker.cpp`);

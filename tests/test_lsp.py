@@ -6128,6 +6128,36 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('main',items)
         self.assertEqual(client.stop(),0)
 
+    def test_atomic_completion(self):
+        # H4.2b: `a.` on an Atomic<T> lists the compiler-provided ops (and `_explicit` forms with
+        # their MemoryOrder parameters) from the checker's table; `atomic::` lists the fences.
+        text=('module main;\nimport std::atomic;\nimport std::atomic::Atomic;\n\n'
+              'fn main(): i32 {\n    let a = Atomic<u32>.new(1);\n    return a.load() as i32;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        def complete(fragment):
+            edited=text.replace('    return a.','    let r = %s;\n    return a.'%fragment)
+            client.version=getattr(client,'version',1)+1
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                    'contentChanges':[{'text':edited}]})
+            at=edited.index('let r = %s'%fragment)+8+len(fragment)
+            items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                           'position':position(edited,at,False)})['items']
+            return {i['label']:i.get('detail') or '' for i in items}
+        listed=complete('a.')
+        for label in ('load','store_explicit','fetch_add_wrapping','compare_exchange_weak',
+                      'get_mut','into_inner'):
+            self.assertIn(label,listed)
+        self.assertIn('order: MemoryOrder',listed['load_explicit'])
+        self.assertIn('failure: MemoryOrder',listed['compare_exchange_explicit'])
+        listed=complete('atomic::')
+        for label in ('fence','compiler_fence','MemoryOrder'):
+            self.assertIn(label,listed)
+        self.assertIn('order: MemoryOrder',listed['fence'])
+        self.assertEqual(client.stop(),0)
+
     def test_plain_failure_reason_diagnostic(self):
         # c-raw-mem-ed3 (D-C99): the E0832 diagnostic (shown on hover by editors) names why
         # the instance is not Plain: here the padding gap of `Pad` at its bound use.

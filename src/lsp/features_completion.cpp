@@ -684,6 +684,31 @@ class Collector {
                 function(*owner, item, item.name.substr(prefix.size()), item.receiver);
             }
         }
+        if (!static_only && structure.name == "Atomic" &&
+            crux::is_atomic_module(structure.module_name)) {
+            atomic_members();
+        }
+    }
+    // H4.2b: the compiler-provided Atomic<T> methods (no declaration in std/atomic.cx), from the
+    // checker's own table, each also as `<name>_explicit` with its MemoryOrder parameters.
+    void atomic_members() {
+        for (const auto& op : crux::atomic_methods) {
+            const std::string signature(op.signature);
+            add({std::string(op.name), MethodItem, Items, "fn " + signature, {}, {}});
+            const auto close = signature.find(')');
+            const std::string orders = op.orders == 2
+                                           ? ", success: MemoryOrder, failure: MemoryOrder"
+                                           : ", order: MemoryOrder";
+            std::string explicit_signature = signature;
+            explicit_signature.replace(0, op.name.size(), std::string(op.name) + "_explicit");
+            explicit_signature.insert(close + std::string_view("_explicit").size(), orders);
+            add({std::string(op.name) + "_explicit",
+                 MethodItem,
+                 Items,
+                 "fn " + explicit_signature,
+                 {},
+                 {}});
+        }
     }
     void variants(const std::string& key) {
         const auto found = program.enumerations->find(key);
@@ -726,6 +751,12 @@ class Collector {
             // Compiler-provided std::memory operations (no declaration in std/memory.cx).
             for (const auto& [label, detail] : crux::memory_operations) {
                 add(entry(std::string(label), FunctionItem, Items, std::string(detail)));
+            }
+        }
+        if (crux::is_atomic_module(name)) {
+            // H4.2b: the compiler-provided fences (no declaration in std/atomic.cx).
+            for (const auto& [label, detail] : crux::atomic_fences) {
+                add(entry(std::string(label), FunctionItem, Items, "fn " + std::string(detail)));
             }
         }
     }

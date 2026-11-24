@@ -2165,6 +2165,13 @@ std::string atomic_lock_free(const Program& program, const Type& value) {
                 .append(" need cx16 (cpu = \"x86-64-v2\", H5.2); use a Mutex or two 64-bit "
                         "atomics");
         }
+    } else if (value.form == Type::Optional && value.element && value.element->pointer()) {
+        // H4.2b (D866): `T*?` is a {tag, pointer} pair today, not one nullable word.
+        return std::string("no lock-free atomic for `")
+            .append(display_type(value))
+            .append("`: an optional pointer is two words; use Atomic<")
+            .append(display_type(*value.element))
+            .append("> with null as the empty value");
     } else if (!value.pointer() && !flag && !value.integer()) {
         return std::string("no lock-free atomic for `")
             .append(display_type(value))

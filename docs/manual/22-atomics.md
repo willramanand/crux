@@ -99,6 +99,28 @@ fn peek(a: &Atomic<u32>): u32 {
 }
 ```
 
+## Exclusive access: `get_mut`
+
+With a `&mut Atomic<T>` no other thread can see the atomic, so `get_mut()` hands out a plain
+`&mut T` (no atomic instruction). `is_lock_free()` is always `true`: an `Atomic<T>` that would need
+a lock is rejected where it is written ([Widths](#widths-e0860) below).
+
+```crux run expect-exit=42
+module manual::atomic_get_mut;
+
+import std::atomic::Atomic;
+
+fn main(): i32 {
+    var counter = Atomic<u32>.new(40);
+    let value = counter.get_mut();
+    *value = *value + 2;
+    if (!counter.is_lock_free()) {
+        return 1;
+    }
+    return counter.load() as i32;
+}
+```
+
 ## Fences
 
 `atomic::fence(order)` orders the thread's relaxed accesses around it (a release fence before a
@@ -124,4 +146,5 @@ fn read(a: &Atomic<u128>): u128 {
 ```
 
 Pointer atomics have `load`, `store`, `swap` and `compare_exchange` only (no pointer arithmetic);
-`bool` has no arithmetic, `nand`, `min` or `max` (E0102).
+`bool` has no arithmetic, `nand`, `min` or `max` (E0102). An optional pointer `T*?` is E0860 for
+now (it is two words, not one); use `Atomic<T*>` with `null` as the empty value.
