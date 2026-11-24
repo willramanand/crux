@@ -415,6 +415,8 @@ Entry format:
 - Workaround: none taken; split not shipped, fmt-cx keeps `Slice<u8>` text (D-C285).
 - Proposal: ROADMAP "StringView to std source" (`ref struct StringView { bytes: Slice<u8> }`, real
   loans), then S1.9b slice 3.
+- Outcome: roadmap. Slice 1 (D776) gives StringView real loans: bind / return views, `from text`,
+  ref struct fields, `&mut StringView`; std source move = slices 2-3.
 
 ## 2026-11-24 L1 slice 5 severity medium: no integer bound for generic bodies
 

@@ -160,6 +160,7 @@ fuzz seeds, security audit.
      `resolve_type`. Else a callee given a transient view could store it through `&mut StringView`
      (`*out = t`) past the call D557 bounds it to (dangling stack read in safe code). Shared
      `&StringView` stays legal. Lift with D557 when StringView carries loans.
+     D557 + D558 lifted by D776 (dogfood-fixes.md Calls): StringView carries loans.
 561. D561 (6): raw `"""` literal line breaks read as LF whatever the source uses (CRLF -> LF; a lone
      CR inside a multi-line raw literal = E0007), so the value never depends on checkout line
      endings (git autocrlf). C# keeps the source newline. Blank content lines may be shorter than

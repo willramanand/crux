@@ -536,6 +536,16 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `it` (assign the local directly). Design's "or shared and outliving dest's referent" relaxation not built
   (DF.2 has none either). `dest` through a local `&mut` binding (`let d = &mut it; replace(d, ..)`) is E0902
   (carried loans unknown), conservative.
+- D776 (ROADMAP "StringView to std source" slice 1, lead call, user-overridable): StringView carries loans
+  (lifts D557 / D558, r2-text.md). `contains_borrow(StringView)`; its loans are one opaque shared loan at its
+  own path (like a `ref T` value, D760). Retypes `view.bytes()` / `from_utf8_unchecked(slice)` keep the
+  operand's loans; a text literal = shared loan on the static-text root (D427; replaces D429 / D430
+  `literal_views`). E0902 transient-view rule + D558 E0901 deleted: escapes are the generic E0204, a write
+  under a live view E0202, a foreign view stored through `&mut StringView` the DF.2 same-loan E0204. A
+  StringView result with no borrowed input (`fn help(): StringView`) needs no `from`: its returned loans
+  must all be static text (E0204 "must be static text"). Seed `utf8_view_return_forbidden` (E0204 for
+  `fn escape(source: &String): StringView { return source.view(); }`) is superseded: that is an elided
+  borrow of `source`, as std's own `String.view` (test SUPERSEDED_SEED_REJECTS).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
