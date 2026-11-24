@@ -125,7 +125,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - R5.9d [O] B `String.format(alloc?, ..)`, `String.append`, `ArrayList<u8>` Writer, lazy `assert` (D609), `{x:?}`
   built-ins (D625). Deps 9a, 5b. Check: holes not run when the assert holds (counter); Failing -> AllocError.
 - R5.9e [S] C grammars, LSP hover on format specs, manual text chapter, conformance. Deps 9a.
-- R5.10a [O] C `std::hash::{Hash, Hasher, SipHash13}` + built-in conformances. Check: SipHash reference vectors.
+- R5.10a [x] C `std::hash::{Hash, Hasher, SipHash13}` + built-in conformances. Check: SipHash reference vectors.
 - R5.10b [O] C (A fallback) `Map<K: Hash + Eq, V>` (D962, D963): insert / get / get_mut / remove / reserve / `try_`;
   iteration per L1 protocol. Deps 10a, 3b, L1. Check: 10^5 ops vs C++ `unordered_map` model; V dtor log; live `get`
   blocks insert (guard); Failing sweep; ASan.
@@ -328,6 +328,12 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   for every D614 format error; floats / `F E e G` = E0901 until R5.9b; unsupported hole types E0102.
   (5) Handler target = `try_write` on a receiver path (local / field / deref) of type `std::fmt::Buffer`;
   any other receiver keeps the ordinary method lookup. Alt: Buffer owns heap storage (one allocation).
+- D-C269 (R5.10a builder) `Hash.hash(self: &Self, state: &mut SipHash13)` names the concrete hasher: an
+  interface member cannot be generic yet (E0901), and a `&mut Hasher` interface reference would dispatch
+  every write dynamically on the Map hot path. Integers feed little-endian bytes (Rust: native-endian; the
+  same bytes on every Crux target, so hashes are target-independent), signed ones their two's complement;
+  `bool` 1 byte, `char` its scalar as `u32`, text `write_str` = bytes + `0xff` (Rust `str` parity). Alt:
+  `Hash<H: Hasher = SipHash13>` interface parameter (every conformance repeated per hasher).
 
 Estimate: 13 steps / 30 slices
 
@@ -682,3 +688,30 @@ Counting 0 allocations, `&mut Buffer` param receiver, plain literal, Writer.writ
 D603, E0202, E0901 no target). Manual ch3 "Formatting into a `Buffer`" + ch13 E0125; spec section 10 line.
 
 Left (debt R5.9a): generic `w.write($"..")` Writer sink handler; 128-bit holes; perf A/B vs hand loop.
+
+### R5.10a
+`std::hash` (branch r5-10a, D962, D-C269). `stdlib/std/hash.cx`: `interface Hash { hash(self, &mut SipHash13) }`,
+`interface Hasher { write, finish }`, `struct SipHash13 impl Hasher` (`new` / `with_keys(k0, k1)` / `write` /
+`finish` (state kept) / `write_u8..u64` / `write_usize` / `write_str`), free `hash_one<T: Hash>(k0, k1, &v)`
+(Rust `BuildHasher::hash_one`). Streaming core = Rust `sip.rs` shape: tail word + `short_write` for integers,
+whole 8-byte words compressed straight from the slice. Conformances: `u8 u16 u32 u64 usize i8 i16 i32 i64 isize
+bool char impl Hash;` statements in `std::hash` (spec section 11 coherence). Signed -> unsigned via private
+`twos` (checked `as` cannot reinterpret; friction-log 2026-11-24 R5.10a). Standard mapping (std-standards rule
+1): SipHash paper (Aumasson + Bernstein 2012) section 2, c = 1 / d = 3 variant, 64-bit output, 128-bit key as
+two little-endian u64 halves; no deviation in the function itself.
+
+Tests: `test_siphash13_vectors` (all 64 SipHash-1-3 vectors of `tests/vectors/siphash.json`, from Rust core
+`sip.rs` and checked against a Python model of the paper by `scripts/gen_siphash_vectors.py`, which also
+checks the 64 SipHash-2-4 reference vectors; byte-at-a-time stream, mixed `write_u*` split, signed = unsigned
+bytes, key sensitivity, bool / char, `write_str` boundary; O0 + O2), `test_hash_struct_conformance` (user
+struct field by field through `T: Hash`; missing conformance = E0414). Manual ch19 "Hashing: `std::hash`";
+spec section 10 line; `hash_one` doc example runs in doc-examples-std.
+
+Perf (no gate; C reference = paper-shaped one-shot `sip13`, clang -O2 freestanding, same checksum; best of 5
+paired, wall, shared host): 2e7 `hash_one` of a u64 key 0.125 s vs C 0.122 s (1.02x); 2e5 x 1 KiB buffers
+0.037 s vs 0.036 s (1.02x). Whole words load through `word_le` (a byte loop LLVM folds to one load); a
+hand-written 8-term `|` expression measured 1.29x / 1.10x.
+
+Left (debt R5.10a): `StringView` / `Slice<u8>` / `String` / raw pointer conformances (std cannot conform
+compound built-ins, R5c.1); `fn hash<H: Hasher>` (generic interface methods);
+O2 Linux + fuzz not run (FAST MODE).

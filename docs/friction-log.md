@@ -426,3 +426,42 @@ Entry format:
 - Proposal: a std integer bound (`T: num::Integer` with `Order` + `Add` + `T.one()`, or a
   compiler-known `Integer` marker) and then `Range.next()`; ROADMAP L1 carry row.
 - Outcome:
+
+## 2026-11-24 R5.10a severity medium: no generic interface methods
+
+- Context: `std::hash::Hash` (Rust: `fn hash<H: Hasher>(&self, state: &mut H)`).
+- Repro: `interface H { fn hash<S: Sink>(self: &Self, s: &mut S); }` -> E0901 "generic declarations
+  are parsed but not checked yet" (inherent `fn T.m<U>` works since c3 slice 3, interface members do not).
+- Workaround: `Hash.hash` takes the concrete `&mut SipHash13`; any other hasher (a counting hasher for
+  the R5d.5 P2 bar, FxHash-style fast hashers) cannot be plugged into `T: Hash` types.
+- Proposal: generic interface methods (monomorphized per conformance + hasher), then
+  `fn hash<H: Hasher>`; ROADMAP R5.10 carry row.
+- Outcome:
+
+## 2026-11-24 R5.10a severity medium: no bit-reinterpreting integer cast
+
+- Context: hashing `i32` as its two's-complement bytes.
+- Repro: `let a: i32 = -1; let b = a as u32;` -> P0004 "conversion out of range" (checked `as`).
+- Workaround: `std::hash` private `twos(v: i64, width)` lifts a negative value by 2^63, converts, ORs
+  the sign bit back and masks (a branch on every signed hash).
+- Proposal: a std / compiler-known same-width reinterpret (Rust `i32::cast_unsigned` /
+  `to_bits`-style, Zig `@bitCast`), e.g. `v.cast_unsigned()` with R5c.1 sealed methods; ROADMAP row.
+- Outcome:
+
+## 2026-11-24 R5.10a severity low: std cannot conform `StringView` / `Slice<u8>` to an interface
+
+- Context: `StringView impl Hash;` / `Slice<u8> impl Hash;` in `std::hash`.
+- Repro: `StringView impl H;` -> E0901 "impls for this kind of type are not implemented";
+  `Slice<u8> impl H;` -> E0901 "a conformance statement for a compound type is not implemented".
+- Workaround: `SipHash13.write_str(text)` / `write(bytes)`; a struct holding text feeds it by hand.
+- Proposal: R5c.1 sealed std conformances on built-in compound types (with D-R5c.10 sealed methods).
+- Outcome:
+
+## 2026-11-24 R5.10a severity medium: `*p as u64` parses as `*(p as u64)`
+
+- Context: `fn u32.hash(self: &u32, ..) { state.put(*self as u64); }`.
+- Repro: `fn f(p: &u32): u64 { return *p as u64; }` -> E0102 "'as' requires numeric types" (Rust / C:
+  unary `*` binds tighter than the cast).
+- Workaround: `(*self) as u64` everywhere in `std::hash`.
+- Proposal: unary operators bind tighter than `as` (parser precedence table); ROADMAP row.
+- Outcome:

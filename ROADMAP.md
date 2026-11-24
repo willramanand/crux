@@ -1044,6 +1044,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       lane C after S1 slice 9b: L1 range-for -> R5.10a Hash -> R5.10b Map -> R5.10c Set, before H4.3 / H5; new
       phase R5c general collections (sort, Deque, BinaryHeap, OrderedMap / Set, BitSet, InlineList, slice algos)
       doc in planning; all before G1 Rhift)
+  - [x] R5.10a `std::hash` Hash / Hasher / SipHash13 + int / bool / char conformances (branch r5-10a;
+        r5-alloc-collections.md `### R5.10a`)
+  - [ ] R5.10 carry: generic interface methods -> `fn hash<H: Hasher>` (friction-log 2026-11-24 R5.10a)
+  - [ ] R5.10 carry: same-width bit-reinterpreting int cast (`cast_unsigned`; friction-log 2026-11-24 R5.10a)
+  - [ ] R5.10 carry: unary `*` / `-` bind tighter than `as` (`*p as u64`; friction-log 2026-11-24 R5.10a)
+  - [ ] R5.10 carry (R5c.1): `StringView` / `Slice<u8>` impl Hash once std may conform compound built-ins
 - [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
       (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /
       linear `T` rejected (D113); `Weak<T>` via `.downgrade()` / `.upgrade(): Shared<T>?` (cycle story; leaks

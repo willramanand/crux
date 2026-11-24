@@ -295,6 +295,50 @@ fn main(): i32 {
 }
 ```
 
+## Hashing: `std::hash`
+
+`Map` and `Set` (R5.10b / c) find keys by hash. `std::hash` has the pieces: the `Hash` interface (a
+value feeds its bytes into a hasher), the `Hasher` interface (`write` bytes, `finish` to a `u64`) and
+`SipHash13`, keyed SipHash-1-3 like Rust's `HashMap` default. Every integer type, `bool` and `char`
+implement `Hash`. A struct implements it field by field (Crux has no derive); keep it in step with `==`:
+equal values must feed equal bytes. `hash::hash_one(k0, k1, &v)` hashes one value under a 128-bit key.
+
+```crux run expect-exit=0
+module collections::hashing;
+
+import std::hash;
+import std::hash::Hash;
+import std::hash::SipHash13;
+
+struct Point impl Hash {
+    x: i32;
+    y: i32;
+}
+
+fn Point.hash(self: &Self, state: &mut SipHash13) {
+    self.x.hash(state);
+    self.y.hash(state);
+}
+
+fn main(): i32 {
+    let a = Point { x: 3, y: -4 };
+    let b = Point { x: 3, y: -4 };
+    if (hash::hash_one(1, 2, &a) != hash::hash_one(1, 2, &b)) {
+        return 1;
+    }
+    var state = SipHash13.with_keys(1, 2);   // streaming: any split of the same bytes agrees
+    state.write_str("key");
+    if (state.finish() == hash::hash_one(1, 2, &a)) {
+        return 2;
+    }
+    return 0;
+}
+```
+
+Text and byte views have no `Hash` conformance yet: feed them with `state.write_str(text)` /
+`state.write(bytes)`. `Hash.hash` takes `&mut SipHash13` itself, not any `Hasher`, until interfaces can
+declare generic methods (Rust: `fn hash<H: Hasher>`).
+
 Not yet: `a == b` on whole lists (it waits for conditional conformance, so `equal` is the way today),
 `for` loops over a list (use a counted loop and `list[i]`), `sort`, `iter` / `map` / `filter`, `Map<K, V>` and
 `Set<K>` (ROADMAP R5.10).
