@@ -12694,6 +12694,12 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
         self.accept(program, env=recheck)
         head = "module main; import std::slice; "
+        # A part of a parameter view returned through a fn boundary keeps the caller's loan.
+        tail = (head + "fn tail(v: Slice<u32>): Slice<u32> { return slice::split_first<u32>(v).rest; }"
+                " fn main(): i32 { let xs: u32[3] = [1, 2, 40]; let t = tail(&xs);"
+                " return (t[0] + t[1]) as i32; }")
+        self.native(tail, 42)
+        self.accept(tail, env=recheck)
         for body in ("let xs: u32[0] = []; let s = slice::split_first<u32>(&xs); return (*s.first) as i32;",
                      "let xs: u32[2] = [1, 2]; let s = slice::split_at<u32>(&xs, 3); return s.left.len() as i32;"):
             with self.subTest(panic=body):
