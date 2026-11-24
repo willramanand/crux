@@ -6456,6 +6456,14 @@ class Checker {
                 message += "' here; its std methods live in std::string: add `import std::string;`";
                 s.fail("E0102", message, span);
             }
+            if (type.string_view()) {
+                // std::string loaded, name unknown (typo): StringView has sealed methods, so
+                // "has no methods" would mislead.
+                std::string message = "type 'StringView' has no method '";
+                message += name;
+                message += '\'';
+                s.fail("E0102", message, span);
+            }
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
         }
         if (structure->second->poisoned) {

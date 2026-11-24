@@ -554,4 +554,4 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   (hardening-debt row).
 - Left (slice 4): `word: Slice<u8>` params (`is` / `at` / `eat` / `piece_is` / `text_equals`) ->
   `StringView` (drops the `"x".bytes()` call-site noise), main.cx names / config text as
-  `StringView` after validation, `string::split` for the config / response-file line loops.
+  `StringView` after validation, `text.split(sep)` (D778) for the config / response-file line loops.

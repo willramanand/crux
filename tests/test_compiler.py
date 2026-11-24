@@ -13113,8 +13113,8 @@ fn main():i32{
         self.reject(reassigned, "E0206", env=recheck)
 
     def test_std_slice_text_ascii(self):
-        # S1.9b (D-C284): slice::eq / starts_with / ends_with / find (T: Eq), string::starts_with /
-        # ends_with / find on StringView, ascii:: byte classes + case maps; Rust `[T]` / `str` /
+        # S1.9b (D-C284): slice::eq / starts_with / ends_with / find (T: Eq), StringView methods
+        # `text.starts_with` / `ends_with` / `find` (D778), ascii:: byte classes + case maps; Rust `[T]` / `str` /
         # `u8::is_ascii_*` parity values (vertical tab is not whitespace, 0x80.. in no class).
         # Old: E0102 (no such std function).
         program = (
@@ -13151,7 +13151,7 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
 
     def test_std_string_split(self):
-        # S1.9b slice 3 (D777): string::split ref-struct iterator over StringView pieces; Rust
+        # S1.9b slice 3 (D777): `text.split(sep)` (D778) ref-struct iterator over StringView pieces; Rust
         # `str::split(&str)` parity (empty pieces kept, no sep = one piece, empty text = one
         # empty piece, trailing sep = trailing empty piece, multi-byte sep). Empty sep stops the
         # program. Pieces borrow the text (String write while a piece lives = E0202, piece of a
@@ -18379,6 +18379,12 @@ fn main():i32{
             self.assertIn("type 'StringView' has no method 'starts_with' here; its std methods live "
                           "in std::string: add `import std::string;`", data["diagnostics"][0]["message"])
         self.accept("module main; import std::string;" + body)
+        # sv-std2b review BUG: a typo with std::string loaded named "has no methods" (StringView
+        # has sealed methods); now the unknown method.
+        data = self.reject('module main; import std::string; fn main(): i32 {'
+                           ' if ("abc".start_with("a")) { return 0; } return 1; }', "E0102")
+        self.assertEqual("type 'StringView' has no method 'start_with'",
+                         data["diagnostics"][0]["message"])
         # Built-in type imports under an alias map to the internal owner (D778): a user method on
         # `SV` is still sealed; CStr / WStr are not sealed owners (E0111 as before).
         data = self.reject("module m; import std::string::StringView as SV;"
