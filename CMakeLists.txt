@@ -744,6 +744,11 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-data-twins")
   set_tests_properties(c-data-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # H4.2b: one Atomic<u32> hammered by Crux fetch_add + a C `_Atomic` CAS thread.
+  add_test(NAME c-atomic-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_atomics.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-atomic-twins")
+  set_tests_properties(c-atomic-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # R6a.9a: `crux bind-c` fixture -> golden, golden runs against C, D985 refusals, libclang
   # absent. Only where configure found libclang.
   if(CRUX_LIBCLANG_LIBRARY)
