@@ -7071,7 +7071,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     for (size_t index : order) {
         auto& unit = *program.units[index];
         for (auto& function : unit.module.functions) {
-            if (function.c_abi == Function::CAbi::Extern) {
+            if (function.c_abi == Function::CAbi::Extern || function.builtin) {
                 // R6a.1: no body; C never replaces a Crux owner through a parameter.
                 function.replaces_parameters.assign(function.parameters.size(), false);
                 function.replacement_spans.assign(function.parameters.size(), Span{});

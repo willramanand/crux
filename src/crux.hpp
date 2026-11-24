@@ -1261,6 +1261,9 @@ struct Function {
     // R5c.1 (D-R5c.10): `fn Slice.m` / `fn u32.m` in a shipped std unit, a sealed method on a
     // built-in type (method_type = the receiver with references stripped).
     bool sealed_builtin = false;
+    // SA.6 slice 3 (D-C296): `@runtime::builtin fn f(..);` in shipped std: no body, the
+    // compiler provides the semantics (std::memory intrinsics); calls bind by this flag.
+    bool builtin = false;
     // Parser recovery (R3b.2, D227). placeholder: the signature failed to parse; the name is
     // kept (poisoned) so uses abort silently instead of reporting an unknown name. partial_body:
     // the body needed a resync; the signature checks and stays callable, the body is not checked.

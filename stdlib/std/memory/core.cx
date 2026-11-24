@@ -2,17 +2,7 @@
 /// `InteriorMut<T>`, `AllocError`, `Layout`, `Allocator`, `Heap`. It imports nothing, so
 /// `std::cell` / `std::shared` / `std::memory::alloc_ref` build on it without an import cycle;
 /// users import these through the `std::memory` facade. The compiler-provided functions
-/// below answer to `std::memory` and to this module (spec section 15 Raw memory):
-///
-/// - `unsafe` `with_exposed_provenance<T>(address: usize): T*` - integer to pointer
-///   (`inttoptr`); the address must belong to an exposed allocation or to non-Crux memory.
-/// - `unsafe` `without_provenance<T>(address: usize): T*` - a pointer with no provenance
-///   (sentinels, ZST pointers); reading or writing through it is undefined.
-/// - `unsafe` `copy<T>(source: const T*, dest: T*, count: usize)` - memmove of `count` elements.
-/// - `unsafe` `copy_nonoverlapping<T>(source: const T*, dest: T*, count: usize)` - memcpy.
-/// - `unsafe` `set_bytes<T>(dest: T*, value: u8, count: usize)` - memset of `count` elements.
-/// - `forget<T>(value: T)` - ends `value` without running its destructor (safe; rejects a
-///   Linear `T`, D584).
+/// are declared below with `@runtime::builtin` (spec section 15 Raw memory).
 module std::memory::core;
 
 /// Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). The two
@@ -27,6 +17,89 @@ pub fn swap<T>(a: &mut T, b: &mut T) {
         pb.write(move t);
     }
 }
+
+// ---- Compiler-provided operations (SA.6 slice 3, D-C296). ----
+// `@runtime::builtin` marks a bodiless declaration whose semantics the compiler provides; calls
+// bind by the marker (spec section 15 Raw memory, section 13 layout queries).
+
+/// The size of `T` in bytes (a constant; `static_assert` may use it).
+@runtime::builtin
+pub fn size_of<T>(): usize;
+
+/// The alignment of `T` in bytes (a constant).
+@runtime::builtin
+pub fn align_of<T>(): usize;
+
+/// The byte offset of a (nested) field from the start of `T`, written
+/// `offset_of<T>(.field.path)` (a constant).
+@runtime::builtin
+pub fn offset_of<T>(): usize;
+
+/// Reinterprets a Plain `v` as a Plain `U` of the same size (E0831 otherwise).
+@runtime::builtin
+pub fn bitcast<U, T>(v: T): U;
+
+/// Reinterprets any `v` as a `U` of the same size; the bits must be a valid `U`.
+@runtime::builtin
+pub unsafe fn transmute<U, T>(v: T): U;
+
+/// The bytes of a Plain value.
+@runtime::builtin
+pub fn bytes_of<T>(v: &T): Slice<u8>;
+
+/// The bytes of a Plain value, writable (any bytes are a valid Plain `T`).
+@runtime::builtin
+pub fn bytes_of_mut<T>(v: &mut T): SliceMut<u8>;
+
+/// A Plain `T` with every byte zero.
+@runtime::builtin
+pub fn zeroed<T>(): T;
+
+/// A Plain `T` read from `bytes` at `offset` (unaligned; panics when out of range).
+@runtime::builtin
+pub fn read_from<T>(bytes: Slice<u8>, offset: usize): T;
+
+/// Ends `value` without running its destructor (safe; rejects a Linear `T`, D584).
+@runtime::builtin
+pub fn forget<T>(value: T);
+
+/// memmove of `count` elements.
+@runtime::builtin
+pub unsafe fn copy<T>(source: const T*, dest: T*, count: usize);
+
+/// memcpy of `count` elements; the ranges must not overlap.
+@runtime::builtin
+pub unsafe fn copy_nonoverlapping<T>(source: const T*, dest: T*, count: usize);
+
+/// memset of `count` elements.
+@runtime::builtin
+pub unsafe fn set_bytes<T>(dest: T*, value: u8, count: usize);
+
+/// Integer to pointer (`inttoptr`); the address must belong to an exposed allocation or to
+/// non-Crux memory.
+@runtime::builtin
+pub unsafe fn with_exposed_provenance<T>(address: usize): T*;
+
+/// A pointer with no provenance (sentinels, ZST pointers); reading or writing through it is
+/// undefined.
+@runtime::builtin
+pub unsafe fn without_provenance<T>(address: usize): T*;
+
+/// Raw allocation (runtime); `None` on failure, `align` a power of two.
+@runtime::builtin
+pub fn alloc(size: usize, align: usize): u8*?;
+
+/// Frees `p` from `alloc` / `realloc` with the same `size` and `align`.
+@runtime::builtin
+pub unsafe fn free(p: u8*, size: usize, align: usize);
+
+/// Grows or shrinks `p` from `alloc` / `realloc` (same `align`); `None` on failure.
+@runtime::builtin
+pub unsafe fn realloc(p: u8*, old_size: usize, align: usize, new_size: usize): u8*?;
+
+// A `T` with no store (Uninit.new's body); std::memory only.
+@runtime::builtin
+fn uninit_value<T>(): T;
 
 /// Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise;
 /// nothing is dropped). It moves an element out of an array or view, which `move a[i]` cannot:

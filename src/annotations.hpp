@@ -26,6 +26,8 @@ enum Target : unsigned {
     Expression = 1U << 7,
     // R6a.8: an `extern C fn` / `export C fn` (`@link::name`).
     CFunction = 1U << 8,
+    // SA.6 slice 3 (D-C296): a plain `fn` declaration (`@runtime::builtin`, shipped std only).
+    Function = 1U << 9,
 };
 
 enum class Argument {

@@ -338,6 +338,11 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
             }
             return std::nullopt;
         }
+        if (found->second->builtin) {
+            // SA.6 slice 3: a builtin has no body or symbol; the checker binds only direct
+            // intrinsic calls (E9000-class guard so a stray call never reaches the linker).
+            throw std::logic_error("internal error: call to @runtime::builtin fn '" + name + "'");
+        }
         return signature(*found->second);
     };
     // The runtime (runtime/panic.c); run() prints these declarations.
@@ -373,7 +378,7 @@ void Backend::run() {
         // R6a.1: an `extern C fn` is declared on first call (ModuleBuilder::callee), so the
         // sink prints its foreign declaration only when the CGU uses it.
         if ((!entry.function->test || options.test) &&
-            entry.function->c_abi != Function::CAbi::Extern) {
+            entry.function->c_abi != Function::CAbi::Extern && !entry.function->builtin) {
             module.declare(signature(*entry.function));
         }
     }
@@ -393,8 +398,8 @@ void Backend::run() {
         if (f.test && !options.test) {
             continue; // L3 (D637): a test is lowered only by `--test`
         }
-        if (f.c_abi == Function::CAbi::Extern) {
-            continue; // R6a.1: declared above, defined by the C side
+        if (f.c_abi == Function::CAbi::Extern || f.builtin) {
+            continue; // R6a.1: declared above, defined by the C side (or the compiler, SA.6)
         }
         if (index != lowered_unit) {
             lowered_unit = index;

@@ -21,9 +21,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::io` (46 items, `stdlib/std/io.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
-- `std::memory` (9 items, `stdlib/std/memory.cx`)
+- `std::memory` (27 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
-- `std::memory::core` (24 items, `stdlib/std/memory/core.cx`)
+- `std::memory::core` (42 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::path` (40 items, `stdlib/std/path.cx`)
@@ -432,6 +432,24 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Allocator` | re-export | `pub import std::memory::core::Allocator` |  |
 | `Heap` | re-export | `pub import std::memory::core::Heap` |  |
 | `AllocRef` | re-export | `pub import std::memory::alloc_ref::AllocRef` |  |
+| `size_of` | re-export | `pub import std::memory::core::size_of` |  |
+| `align_of` | re-export | `pub import std::memory::core::align_of` |  |
+| `offset_of` | re-export | `pub import std::memory::core::offset_of` |  |
+| `bitcast` | re-export | `pub import std::memory::core::bitcast` |  |
+| `transmute` | re-export | `pub import std::memory::core::transmute` |  |
+| `bytes_of` | re-export | `pub import std::memory::core::bytes_of` |  |
+| `bytes_of_mut` | re-export | `pub import std::memory::core::bytes_of_mut` |  |
+| `zeroed` | re-export | `pub import std::memory::core::zeroed` |  |
+| `read_from` | re-export | `pub import std::memory::core::read_from` |  |
+| `forget` | re-export | `pub import std::memory::core::forget` |  |
+| `copy` | re-export | `pub import std::memory::core::copy` |  |
+| `copy_nonoverlapping` | re-export | `pub import std::memory::core::copy_nonoverlapping` |  |
+| `set_bytes` | re-export | `pub import std::memory::core::set_bytes` |  |
+| `with_exposed_provenance` | re-export | `pub import std::memory::core::with_exposed_provenance` |  |
+| `without_provenance` | re-export | `pub import std::memory::core::without_provenance` |  |
+| `alloc` | re-export | `pub import std::memory::core::alloc` |  |
+| `free` | re-export | `pub import std::memory::core::free` |  |
+| `realloc` | re-export | `pub import std::memory::core::realloc` |  |
 
 ## `std::memory::alloc_ref`
 
@@ -450,6 +468,24 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `swap` | fn | `pub fn swap<T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
+| `size_of` | fn | `pub fn size_of<T>(): usize` | The size of `T` in bytes (a constant; `static_assert` may use it). |
+| `align_of` | fn | `pub fn align_of<T>(): usize` | The alignment of `T` in bytes (a constant). |
+| `offset_of` | fn | `pub fn offset_of<T>(): usize` | The byte offset of a (nested) field from the start of `T`, written `offset_of<T>(.field.path)` (a constant). |
+| `bitcast` | fn | `pub fn bitcast<U, T>(v: T): U` | Reinterprets a Plain `v` as a Plain `U` of the same size (E0831 otherwise). |
+| `transmute` | fn | `pub unsafe fn transmute<U, T>(v: T): U` | Reinterprets any `v` as a `U` of the same size; the bits must be a valid `U`. |
+| `bytes_of` | fn | `pub fn bytes_of<T>(v: &T): Slice<u8>` | The bytes of a Plain value. |
+| `bytes_of_mut` | fn | `pub fn bytes_of_mut<T>(v: &mut T): SliceMut<u8>` | The bytes of a Plain value, writable (any bytes are a valid Plain `T`). |
+| `zeroed` | fn | `pub fn zeroed<T>(): T` | A Plain `T` with every byte zero. |
+| `read_from` | fn | `pub fn read_from<T>(bytes: Slice<u8>, offset: usize): T` | A Plain `T` read from `bytes` at `offset` (unaligned; panics when out of range). |
+| `forget` | fn | `pub fn forget<T>(value: T)` | Ends `value` without running its destructor (safe; rejects a Linear `T`, D584). |
+| `copy` | fn | `pub unsafe fn copy<T>(source: const T*, dest: T*, count: usize)` | memmove of `count` elements. |
+| `copy_nonoverlapping` | fn | `pub unsafe fn copy_nonoverlapping<T>(source: const T*, dest: T*, count: usize)` | memcpy of `count` elements; the ranges must not overlap. |
+| `set_bytes` | fn | `pub unsafe fn set_bytes<T>(dest: T*, value: u8, count: usize)` | memset of `count` elements. |
+| `with_exposed_provenance` | fn | `pub unsafe fn with_exposed_provenance<T>(address: usize): T*` | Integer to pointer (`inttoptr`); the address must belong to an exposed allocation or to non-Crux memory. |
+| `without_provenance` | fn | `pub unsafe fn without_provenance<T>(address: usize): T*` | A pointer with no provenance (sentinels, ZST pointers); reading or writing through it is undefined. |
+| `alloc` | fn | `pub fn alloc(size: usize, align: usize): u8*?` | Raw allocation (runtime); `None` on failure, `align` a power of two. |
+| `free` | fn | `pub unsafe fn free(p: u8*, size: usize, align: usize)` | Frees `p` from `alloc` / `realloc` with the same `size` and `align`. |
+| `realloc` | fn | `pub unsafe fn realloc(p: u8*, old_size: usize, align: usize, new_size: usize): u8*?` | Grows or shrinks `p` from `alloc` / `realloc` (same `align`); `None` on failure. |
 | `replace` | fn | `pub fn replace<ref T>(dest: &mut T, value: T): T from dest` | Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise; nothing is dropped). |
 | `Uninit` | struct | `pub struct Uninit<linear T>` | A slot with the size and alignment of `T` that may hold no value yet (spec section 15 Raw memory rule 8). |
 | `Uninit.new` | fn | `pub fn Uninit.new(): Self` | A fresh slot; nothing is stored. |

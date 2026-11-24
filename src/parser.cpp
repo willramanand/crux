@@ -1115,7 +1115,11 @@ class Parser {
         // D780: `[pub] ref struct` takes `@runtime::lang_item`.
         const bool ref_record =
             word == "ref" && at_token + 1 < ts.size() && ts[at_token + 1].text == "struct";
-        return word == "struct" || word == "let" || word == "var" || c_record || ref_record;
+        // SA.6 slice 3: `[pub] [unsafe] fn` takes `@runtime::builtin`.
+        const bool function = word == "fn" || (word == "unsafe" && at_token + 1 < ts.size() &&
+                                               ts[at_token + 1].text == "fn");
+        return word == "struct" || word == "let" || word == "var" || c_record || ref_record ||
+               function;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
@@ -3256,6 +3260,13 @@ class Parser {
                     }
                     s.fail("E0003", "expected function or constant declaration", peek().span);
                 }
+                if (f.c_abi == Function::CAbi::None) {
+                    // SA.6 slice 3 (D-C296): `@runtime::builtin` on a plain fn.
+                    attach_builtins(f.annotations, annotations::Function);
+                    f.builtin = std::ranges::any_of(f.annotations, [](const auto& a) {
+                        return a.space == "runtime" && a.name == "builtin";
+                    });
+                }
                 need("fn");
                 size_t definition_qualifiers = 0;
                 f.name = path(&definition_qualifiers);
@@ -3306,11 +3317,14 @@ class Parser {
                 for (const auto& p : f.parameters) {
                     local_names.push_back(p.name);
                 }
-                if (f.c_abi == Function::CAbi::Extern) {
-                    // No body: the symbol comes from another object / library. An empty
-                    // block keeps passes that walk bodies uniform; checker + lowering skip it.
+                if (f.c_abi == Function::CAbi::Extern || f.builtin) {
+                    // No body: the symbol comes from another object / library (or the compiler,
+                    // `@runtime::builtin`). An empty block keeps passes that walk bodies
+                    // uniform; checker + lowering skip it.
                     if (at("{") || at("=>")) {
-                        s.fail("E0603", "an `extern C fn` has no body; end it with ';'",
+                        s.fail("E0603",
+                               f.builtin ? "a `@runtime::builtin` fn has no body; end it with ';'"
+                                         : "an `extern C fn` has no body; end it with ';'",
                                peek().span);
                     }
                     auto end = need(";");

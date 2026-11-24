@@ -1615,6 +1615,10 @@ Rules:
    - Embeddable libraries for C hosts receive hooks as C symbols (`crux_rt_*`, names fixed by the R6
      embeddable-library design). The host defines them, or the linked hosted runtime supplies them. Nothing is
      registered at load time. [T11]
+   - Not a hook: `@runtime::builtin` marks a bodiless `fn` declaration (`@runtime::builtin pub fn
+     size_of<T>(): usize;`) whose semantics the compiler provides, the `std::memory` operations (layout queries,
+     byte operations, raw copies, provenance, raw allocation). Calls bind by the declaration, so tooling reaches
+     real std source. Shipped std only: anywhere else -> E0801; a body -> E0603. (SA.6, D-C296)
 5. Stack probes stay on (section 8 stack exhaustion). On freestanding targets the program sets up guard
    pages; this is documented, not silently dropped. [T2]
 

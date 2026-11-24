@@ -386,3 +386,24 @@ line + O0 / O2 Win + Linux + ASan + Failing sweep on `try_` + drop log.
   argument's own Copy / Plain bound). Nit (sa-6b): the lost "use replace / into_inner" hint is back as a general
   mechanism: a `/// help: <text>` line in a function's doc block is appended to its unmet-bound message
   (`declared_bound_help`); `T: Plain` accept + `T: Copy`-not-Plain reject rows in `test_cell_get_copy_bounded_param`.
+- Slice 3 (sa-6b, D-C296): `std::memory` intrinsics are bodiless `@runtime::builtin` declarations in
+  `std::memory::core` (re-exported by the facade); the checker binds a call by the marker on the resolved
+  declaration (`declares_builtin`), `is_memory_operation` gone from the checker. Per-op semantics stay compiler
+  code (audit **J**). Annotation row `runtime::builtin` (new target `Function`), shipped std only (E0801), no body
+  (E0603); parser / checker / borrow / lowering skip the empty body like `extern C fn`. `Uninit.write` (D589
+  E0830) keys on the receiver's never-drop marker + a by-value Linear argument, not the name. Test
+  `test_runtime_builtin_std_only`. Spec section 16 rule 4 bullet.
+- D-C296 (lead call, user may overrule): `@runtime::builtin` = same `runtime` namespace as lane A's planned
+  `@runtime::lang_item` (D780); bodiless std decls, binding by declaration, `Uninit` rule = never-drop marker.
+- D-C295 (lead call, user may overrule): handler-typed `print`. The handler type is picked by conformance to one
+  std marker interface (`fmt::Handler`, also replacing the `std.fmt.Buffer` / `std.io.Printer` names in
+  `interpolation_handler`); the parameter type cannot also carry the stream (no const generics, overloads or
+  default args), so each print fn declares its stream kind by a `@runtime::` annotation argument on the fn
+  (`Printer.to(kind)` protocol). Not built yet (slice 2).
+- Left: slice 2 (D-C295 build: `fmt::Handler` marker on Buffer / Printer, fn annotation with kind, delete the 4
+  leaf names + 2 handler type names, one reject test); LSP `memory::` completion still reads the
+  `memory_operations` table (switch to declarations); `offset_of<T>()` declared without its `.field` path arg.
+- Surviving std-name checks in checker.cpp: `Uninit` / `InteriorMut` struct names (never-drop / interior
+  markers), per-op intrinsic dispatch by name (J), `layout_query_name`, `std.atomic` (`Atomic`, `MemoryOrder`,
+  fences), print leaf names + `Buffer` / `Printer` handler names (`std.io`, `std.fmt`), `std.string.String`
+  text hole, `Arena.create` / `try_create` fresh loan, `memory::replace` store-through, `std.ops` Range / Result.

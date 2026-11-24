@@ -80,6 +80,8 @@ pub struct Layout {
     pub targeted: bool;
     /// The struct being parsed carries `@layout::gpu` (its fields take `@layout::vec`).
     pub gpu_record: bool;
+    // SA.6 slice 3: the declaration carries `@runtime::builtin` (a bodiless fn).
+    pub builtin_fn: bool;
     // C++ `local_names`: enclosing parameter / `let` / `var` / `if let` name tokens, checked by
     // closure `[move name]` captures (E0100); `sig_params` = the last signature's names.
     pub locals: ArrayList<lex::Token>;
@@ -110,6 +112,7 @@ pub fn empty(): Layout {
         directives: 0,
         targeted: false,
         gpu_record: false,
+        builtin_fn: false,
         locals: ArrayList<lex::Token>.new(),
         sig_params: ArrayList<lex::Token>.new(),
     };
@@ -771,6 +774,8 @@ const to_expression: u32 = 128;
 const to_c_function: u32 = 256;
 // A module `let` / `var` that is no `extern C` item: `Static` without `@link::name` (spec 15).
 const to_plain_static: u32 = 512;
+// SA.6 slice 3 (D-C296): a plain `fn` (`@runtime::builtin`).
+const to_function: u32 = 1024;
 // Argument kinds (C++ `annotations::Argument`; `TargetValue` keeps its own path).
 const arg_none: u32 = 0;
 const arg_power_of_two: u32 = 1;
@@ -784,7 +789,7 @@ const arg_lang_item: u32 = 7; // D780: `@runtime::lang_item("StringView")`
 // Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
 // n-th name here; `directive_row` holds its columns.
 fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
-    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item ".bytes();
+    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin ".bytes();
     let s = space.end - space.start;
     let n = name.end - name.start;
     var row: u32 = 0;
@@ -813,22 +818,23 @@ fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
     return 0;
 }
 
-// Row columns, packed: attach targets | effective targets << 10 | argument << 20. A target the
+// Row columns, packed: attach targets | effective targets << 11 | argument << 22. A target the
 // row attaches to but has no effect on yet is refused (C++ `pending`, D695: E0901).
 fn directive_row(row: u32): u32 {
     let record = to_struct | to_c_struct | to_c_union;
     return match row {
-        1 => (record | to_field | to_static) | (record | to_field) << 10 | arg_power_of_two << 20,
-        2 => (to_struct | to_c_struct) | (to_struct | to_c_struct) << 10 |
-                 arg_optional_power_of_two << 20,
-        3 => to_field | to_field << 10 | arg_bit_width << 20,
-        4 => to_c_struct | to_c_struct << 10 | arg_choice << 20,
-        5 => to_gpu_field | to_gpu_field << 10 | arg_none << 20,
-        6 => to_c_struct | arg_none << 20,
-        7 => to_static | to_static << 10 | arg_none << 20,
-        8 => (to_c_function | to_static) | (to_c_function | to_static) << 10 | arg_symbol << 20,
-        11 => to_struct | to_struct << 10 | arg_lang_item << 20,
-        _ => to_expression | to_expression << 10 | arg_embed_path << 20,
+        1 => (record | to_field | to_static) | (record | to_field) << 11 | arg_power_of_two << 22,
+        2 => (to_struct | to_c_struct) | (to_struct | to_c_struct) << 11 |
+                 arg_optional_power_of_two << 22,
+        3 => to_field | to_field << 11 | arg_bit_width << 22,
+        4 => to_c_struct | to_c_struct << 11 | arg_choice << 22,
+        5 => to_gpu_field | to_gpu_field << 11 | arg_none << 22,
+        6 => to_c_struct | arg_none << 22,
+        7 => to_static | to_static << 11 | arg_none << 22,
+        8 => (to_c_function | to_static) | (to_c_function | to_static) << 11 | arg_symbol << 22,
+        11 => to_struct | to_struct << 11 | arg_lang_item << 22,
+        12 => to_function | to_function << 11 | arg_none << 22,
+        _ => to_expression | to_expression << 11 | arg_embed_path << 22,
     };
 }
 
@@ -917,7 +923,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
         return;
     }
     p.directives |= row_bit(row);
-    let argument = directive_row(row) >> 20;
+    let argument = directive_row(row) >> 22;
     let numeric = argument == arg_power_of_two || argument == arg_optional_power_of_two ||
                   argument == arg_bit_width;
     var parenthesized = false;
@@ -1000,10 +1006,10 @@ fn row_bit(row: u32): u32 {
 // a row does not attach there, E0901 when it has no effect there yet); clears the stack.
 fn attach(p: &mut Layout, target: u32) {
     var row: u32 = 1;
-    while (row <= 11) {
+    while (row <= 12) {
         if ((p.directives & row_bit(row)) != 0) {
             let columns = directive_row(row);
-            if ((columns & target & 1023) == 0 || ((columns >> 10) & target & 1023) == 0) {
+            if ((columns & target & 2047) == 0 || ((columns >> 11) & target & 2047) == 0) {
                 fail(p);
             }
             if (row == 8 && (target & to_plain_static) != 0) {
@@ -1047,6 +1053,10 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
     }
     if (spells(src, t, "let".bytes()) || spells(src, t, "var".bytes())) {
         return to_static | to_plain_static;
+    }
+    if (spells(src, t, "fn".bytes()) ||
+        (spells(src, t, "unsafe".bytes()) && spells(src, second, "fn".bytes()))) {
+        return to_function;
     }
     return 0;
 }
@@ -1577,8 +1587,8 @@ fn declaration(src: StringView, p: &mut Layout) {
         p.locals.push(p.sig_params[s]);
         s += 1;
     }
-    if (imported) {
-        need(src, p, ";".bytes());
+    if (imported || p.builtin_fn) {
+        need(src, p, ";".bytes()); // SA.6: `@runtime::builtin` has no body either
     } else if (eat(src, p, "=>".bytes())) {
         // R4b b2 (C++ `Parser::expression_body`): `=> e;`; `=> {` is E0003.
         if (at(src, p, "{".bytes())) {
@@ -1619,6 +1629,7 @@ pub fn parse(src: StringView, p: &mut Layout) {
         // H3.1a: the stack's directives attach to the declaration they stand on (the
         // declaration kind follows from its first tokens, C++ `directive_attachable`).
         p.gpu_record = (p.directives & row_bit(4)) != 0;
+        p.builtin_fn = (p.directives & row_bit(12)) != 0;
         if (p.directives != 0) {
             let target = directive_target(src, p);
             if (target == 0) {

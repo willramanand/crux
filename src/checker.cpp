@@ -1022,7 +1022,7 @@ std::string missing_bound_hint(const Program& program, const Type& argument,
 }
 // D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
 std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
-    if (e.kind != Expr::Call || e.text.find('.') == std::string::npos) {
+    if (e.kind != Expr::Call) {
         return std::nullopt;
     }
     const auto selected = module_member(program, unit, e.text);
@@ -6813,6 +6813,17 @@ class Checker {
             expression(e, expected);
         }
     }
+    // SA.6 slice 3 (D-C296): an `@runtime::builtin` fn has no body and no symbol; the compiler
+    // binds only a direct call (memory_intrinsic). A fn value or any other reference is refused.
+    void refuse_builtin_reference(const Function& f, Span span) {
+        if (f.builtin) {
+            s.fail("E0102",
+                   "'" + f.name +
+                       "' is a compiler-provided operation (@runtime::builtin): call it "
+                       "directly, it cannot be used as a function value",
+                   span);
+        }
+    }
     // R4d d2 (spec 11 Function pointers): a non-local name that names a function (not a
     // constant) in a value position, else nullptr. Leaves every other name to lookup().
     Function* named_function_value(const std::string& name, Span span) {
@@ -9317,22 +9328,25 @@ class Checker {
     // H2.2a slice 2 + H2.2b: the compiler-provided `std::memory` functions (raw-memory.md
     // Unsafe operations rows 5 / 6, Provenance lowering). Rewritten to Expr::PointerMethod
     // (text = the function name, args as written); false for any other call.
+    // SA.6 slice 3 (D-C296): calls bind by the `@runtime::builtin` declaration (std::memory::core
+    // declares them bodiless; the facade re-exports them), not by a name list.
+    static bool declares_builtin(const Module& owner, const std::string& name) {
+        return std::ranges::any_of(owner.functions,
+                                   [&](const Function& f) { return f.builtin && f.name == name; });
+    }
     std::optional<std::string> memory_intrinsic_name(const std::string& text) {
         // H2.3c: `uninit_value<T>()` = a T with no store (Uninit.new's body); std::memory only.
         // GE.1b: std::memory's own bodies name its operations unqualified (`forget(..)`).
-        if (is_memory_module(module.name) &&
-            (text == "uninit_value" || is_memory_operation(text))) {
+        if (text.find('.') == std::string::npos && declares_builtin(module, text)) {
             return text;
         }
-        if (text.find('.') == std::string::npos || local_root(text)) {
+        // An import binds by the declaration it names (`import std::memory::size_of;`), exactly
+        // like the qualified spelling; a local of that name shadows it.
+        if (local_root(text)) {
             return std::nullopt;
         }
         const auto selected = module_member(program, unit, text);
-        if (!selected || !is_memory_module(selected->first->name)) {
-            return std::nullopt;
-        }
-        // One table with the LSP completion (src/memory_ops.hpp, c-raw-mem-ed3).
-        if (!is_memory_operation(selected->second)) {
+        if (!selected || !declares_builtin(*selected->first, selected->second)) {
             return std::nullopt;
         }
         return selected->second;
@@ -10348,6 +10362,7 @@ class Checker {
                 return std::nullopt;
             }
             if (auto* named = named_function_value(e->text, e->span)) {
+                refuse_builtin_reference(*named, e->span);
                 return function_pointer_of(*named, e->span);
             }
             return lookup(e->text, e->span).type;
@@ -11500,6 +11515,7 @@ class Checker {
                 return;
             }
             if (auto* named = named_function_value(e->text, e->span)) {
+                refuse_builtin_reference(*named, e->span);
                 // R4d d2: a named function as a value is its `fn(..)` pointer.
                 e->type = function_pointer_of(*named, e->span);
                 index_call(*e, *named, false);
@@ -11852,6 +11868,7 @@ class Checker {
                 }
                 s.fail("E0100", "unknown function '" + e->text + "'", e->span);
             }
+            refuse_builtin_reference(*function, e->span);
             index_call(*e, *function, instance);
             auto& f = *function;
             if (f.unsafe_function && unsafe_depth == 0) {
@@ -11919,23 +11936,29 @@ class Checker {
                     }
                 }
             }
-            if (f.name == "Uninit.write" && unsafe_depth == 0 && !e->args.empty()) {
+            if (unsafe_depth == 0 && e->args.size() > 1 && !f.parameters.empty() &&
+                f.parameters[0].name == "self") {
                 // D589: a safe write of a Linear value into a never-dropped Uninit would be a
                 // safe forget (D584). Checked on the resolved function, so the method form
                 // (`u.write(v)`) and the path form (`Uninit<T>.write(&mut u, v)`) both hit it.
+                // SA.6 slice 3: keyed on the receiver's never-drop marker (the Uninit lang
+                // item) and a by-value Linear argument, not on the name `Uninit.write`.
                 auto base = e->args[0]->type;
                 while (base.reference() || base.form == Type::Owner) {
                     base = Type(*base.element);
                 }
                 std::unordered_set<std::string> seen;
-                if (auto u = program.structures->find(base.name);
-                    u != program.structures->end() && base.traits && base.traits->never_drops &&
-                    u->second->instance_args.size() == 1 &&
-                    holds_linear(u->second->instance_args[0], seen)) {
-                    s.fail("E0830",
-                           "'Uninit.write' of a Linear value requires an `unsafe { }` block "
-                           "(the Uninit never drops it; assume_init must take it out, D589)",
-                           e->span);
+                const bool stores_linear =
+                    base.traits && base.traits->never_drops &&
+                    std::any_of(e->args.begin() + 1, e->args.end(), [&](const E& arg) {
+                        return !arg->type.reference() && holds_linear(arg->type, seen);
+                    });
+                if (stores_linear) {
+                    std::string message = "'";
+                    message += f.name;
+                    message += "' of a Linear value requires an `unsafe { }` block (the ";
+                    message += "Uninit never drops it; assume_init must take it out, D589)";
+                    s.fail("E0830", message, e->span);
                 }
             }
             e->type = result_type;
@@ -13387,8 +13410,13 @@ class Checker {
         for (auto& f : module.functions) {
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
-            if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern) {
-                continue; // R6a.1: an `extern C fn` has no body to check
+            if (f.builtin && !unit.shipped_std) {
+                // SA.6 slice 3 (D-C296): the compiler provides only std's builtins.
+                s.fail("E0801", "@runtime::builtin attaches to fn declarations in shipped std",
+                       f.span);
+            }
+            if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
+                continue; // R6a.1: an `extern C fn` (or a builtin) has no body to check
             }
             if (focused && !(f.body && f.body->span.start <= *index->probe_focus &&
                              *index->probe_focus <= f.body->span.end)) {

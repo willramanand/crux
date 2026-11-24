@@ -4,17 +4,8 @@
 /// `import std::memory::Heap;` and `memory::AllocRef.heap()` name the same declarations.
 /// The test allocators stay in `std::memory::testing`.
 ///
-/// The functions below are compiler-provided (no declaration; `memory::name(..)`):
-///
-/// - `unsafe` `with_exposed_provenance<T>(address: usize): T*` - integer to pointer
-///   (`inttoptr`); the address must belong to an exposed allocation or to non-Crux memory.
-/// - `unsafe` `without_provenance<T>(address: usize): T*` - a pointer with no provenance
-///   (sentinels, ZST pointers); reading or writing through it is undefined.
-/// - `unsafe` `copy<T>(source: const T*, dest: T*, count: usize)` - memmove of `count` elements.
-/// - `unsafe` `copy_nonoverlapping<T>(source: const T*, dest: T*, count: usize)` - memcpy.
-/// - `unsafe` `set_bytes<T>(dest: T*, value: u8, count: usize)` - memset of `count` elements.
-/// - `forget<T>(value: T)` - ends `value` without running its destructor (safe; rejects a
-///   Linear `T`, D584).
+/// The compiler-provided operations (`size_of`, `bitcast`, `copy`, `alloc`, ..) are declared
+/// bodiless with `@runtime::builtin` in `std::memory::core` and re-exported here.
 module std::memory;
 
 pub import std::memory::core::swap;
@@ -26,3 +17,21 @@ pub import std::memory::core::Layout;
 pub import std::memory::core::Allocator;
 pub import std::memory::core::Heap;
 pub import std::memory::alloc_ref::AllocRef;
+pub import std::memory::core::size_of;
+pub import std::memory::core::align_of;
+pub import std::memory::core::offset_of;
+pub import std::memory::core::bitcast;
+pub import std::memory::core::transmute;
+pub import std::memory::core::bytes_of;
+pub import std::memory::core::bytes_of_mut;
+pub import std::memory::core::zeroed;
+pub import std::memory::core::read_from;
+pub import std::memory::core::forget;
+pub import std::memory::core::copy;
+pub import std::memory::core::copy_nonoverlapping;
+pub import std::memory::core::set_bytes;
+pub import std::memory::core::with_exposed_provenance;
+pub import std::memory::core::without_provenance;
+pub import std::memory::core::alloc;
+pub import std::memory::core::free;
+pub import std::memory::core::realloc;

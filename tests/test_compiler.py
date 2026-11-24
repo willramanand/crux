@@ -16564,6 +16564,35 @@ fn main():i32{
         data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0003',data)
 
+    def test_runtime_builtin_std_only(self):
+        # SA.6 slice 3 (D-C296): std::memory intrinsics bind by their `@runtime::builtin`
+        # declaration (memory::size_of reaches std::memory::core through the facade); user code
+        # cannot declare one, and a builtin has no body.
+        self.native('module main; import std::memory; '
+                    'fn main(): i32 { return memory::size_of<u64>() as i32; }', 8)
+        self.reject('module main; @runtime::builtin fn magic(): i32; fn main() {}', 'E0801')
+        self.reject('module main; @runtime::builtin fn magic(): i32 { return 1; } fn main() {}',
+                    'E0603')
+        self.reject('module main; @runtime::builtin struct S { x: i32; } fn main() {}', 'E0801')
+        # A builtin binds by its declaration in every spelling: a direct import runs like
+        # `memory::x` (old: a call to a bodiless fn, exit garbage / undefined symbol at link).
+        self.native('module main; import std::memory::size_of; '
+                    'fn main(): i32 { return size_of<u64>() as i32; }', 8)
+        self.native('module main; import std::memory::alloc; import std::memory::free; '
+                    'fn main(): i32 { var spare: u8 = 0; let f = &raw mut spare; '
+                    'let p = alloc(8, 8) ?? f; if (p == f) { return 1; } '
+                    'unsafe { free(p, 8, 8); } return 42; }', 42)
+        # ... and no other reference to one: a function value is refused.
+        self.reject('module main; import std::memory; '
+                    'fn main(): i32 { let f = memory::alloc; return 0; }', 'E0102')
+        self.reject('module main; import std::memory::alloc; '
+                    'fn main(): i32 { let f = alloc; return 0; }', 'E0102')
+        # A directly imported `forget` skips the destructor like `memory::forget`.
+        self.resources('import std::memory::forget; struct Noisy { v: i32; } '
+                       'drop fn Noisy(self: &mut Noisy) { } '
+                       'fn main(): i32 { let n = Noisy { v: 1 }; forget(move n); return 42; }',
+                       42, drops=[])
+
     def test_builtin_layout_annotations_registry(self):
         # H3.1a: every non-target directive goes through src/annotations.cpp. Before it all of
         # these were E0901 (only @target parsed). D695: a valid layout directive whose engine has
@@ -16632,14 +16661,16 @@ fn main():i32{
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element',
                                     'build::embed','build::embed_text',  # L4: expression directives
                                     'link::dllimport','link::name',  # R6a.7 slice 4 (D-C241), R6a.8
-                                    'runtime::lang_item'})  # D780: shipped std's StringView
+                                    'runtime::lang_item',  # D780: shipped std's StringView
+                                    'runtime::builtin'})  # SA.6 slice 3 (D-C296)
         self.assertEqual(rows['runtime::lang_item']['choices'],['StringView'])
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
                           'build::embed','build::embed_text',
-                          'link::dllimport','link::name','runtime::lang_item'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'link::dllimport','link::name','runtime::lang_item',
+                          'runtime::builtin'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against

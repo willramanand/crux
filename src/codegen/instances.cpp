@@ -263,6 +263,13 @@ class Instantiator {
     }
     size_t create(const Request& request) {
         const auto& call = *request.call;
+        if (call.generic->builtin) {
+            // SA.6 slice 3: the checker binds a builtin by its direct call only; no body to clone.
+            fail(request.span_unit, "E9000",
+                 "internal compiler error: instance of @runtime::builtin fn '" +
+                     call.generic->name + "' requested; please report",
+                 request.span);
+        }
         const auto link = instance_link_name(call.generic->link_name, call.args);
         if (const auto found = by_name.find(link); found != by_name.end()) {
             return found->second;
