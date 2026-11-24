@@ -13760,6 +13760,15 @@ fn main():i32{
             "    if (d.as_secs() != 2 || d.subsec_nanos() != 500000000 || d.as_millis() != 2500)"
             " { return 5; }\n"
             "    return t.n + 2; }\n")
+        # A handle moves to another thread, which joins it (JoinHandle<R: Transfer> Transfer).
+        relay = (
+            "module main; import std::thread;\n"
+            "fn main(): i32 {\n"
+            "    let inner = thread::start(fn (): u64 { return 40; });\n"
+            "    let outer = thread::start(fn [move inner](): u64 {"
+            " return (move inner).join() + 2; });\n"
+            "    return (move outer).join() as i32; }\n")
+        self.native(relay, 42)
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)

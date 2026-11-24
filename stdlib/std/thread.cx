@@ -43,6 +43,11 @@ pub struct JoinHandle<R> {
     packet: Packet<R>*;
 }
 
+/// Invariant: the packet's ownership is linear: one handle, consumed by one `join` (or its
+/// drop), so whichever thread holds the handle is the only joiner; the packet's reference count
+/// is atomic and the result slot is read only after the child ends.
+JoinHandle<R: Transfer> impl unsafe Transfer;
+
 /// Lets go of one reference; the last one drops an unclaimed result and frees the block.
 fn release<R>(packet: Packet<R>*) {
     unsafe {
