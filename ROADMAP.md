@@ -1536,10 +1536,24 @@ Goal: keep the "C simplicity" half of the north star honest before Rhift locks p
 fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`, `unsafe interface`, multi-source
 `from`); checker.cpp > 13k lines. Output = short report `docs/architecture/simplicity-audit.md` + follow-up rows.
 
-- [ ] SA.1 Concept inventory: every concept a user must learn (syntax, rules, E-codes), grouped; count vs Rust / C / Zig
-- [ ] SA.2 Special cases: list every std name / sealed list the checker knows (e.g. `Arena.create` `&mut` from `&`)
-      -> general rule or justified exception each
-- [ ] SA.3 Spec rule 11 filter over every feature added since R4; merge / cut / keep with reason (cuts = user calls)
+- [x] SA.1 Concept inventory: every concept a user must learn (syntax, rules, E-codes), grouped; count vs Rust / C / Zig
+      ([simplicity-audit.md](docs/architecture/simplicity-audit.md) SA.1: 129 landed, ~145 target)
+- [x] SA.2 Special cases: list every std name / sealed list the checker knows (e.g. `Arena.create` `&mut` from `&`)
+      -> general rule or justified exception each ([simplicity-audit.md](docs/architecture/simplicity-audit.md) SA.2: 19)
+- [x] SA.3 Spec rule 11 filter over every feature added since R4; merge / cut / keep with reason (cuts = user calls)
+      ([simplicity-audit.md](docs/architecture/simplicity-audit.md) SA.3 + top 5)
+- [ ] SA.5 `CStr` / `WStr` to std source after "StringView to std source" (same template, SA.2 #2)
+- [ ] SA.6 Name checks -> declarations: `fn Cell<T: Copy>.get`, `@builtin` marker for `std::memory` intrinsics +
+      `Uninit` rule, handler-typed `print` rewrite (SA.2 #6, #8-#10)
+- [ ] SA.7 One `Describe` std interface for format holes (replaces D851 name match + `String` special path; SA.2 #7)
+- [ ] SA.8 (user call) Cut `errdefer` from spec §9 + grammar (unbuilt; cleanup = defer + drop + linear)
+- [ ] SA.9 (user call) Fn-pointer thunk restated as "`fn(A): R` conforms to `Fn(A): R`"; manual ch. 18 teaches
+      `&Fn` under `&I`, one "unsafe conformance" rule (SA.3 merges)
+- [ ] SA.10 (user call) `params` vs R5d collection literals `f(&[a, b])`: keep one (decide at R5d step 0)
+- [ ] SA.11 (user call) Cut legacy `.crn` (E0115) + `impl` block (E0701) paths, drop retired E0843 row; one closure
+      code split out of E0102
+- [ ] SA.12 (user call) General "store into `&mut` param takes the value's loans" rule for `memory::replace` /
+      `swap` / `Cell.replace` (SA.2 #4; borrow design first)
 - [ ] SA.2b Lint (crux check warning or std test): qualified `fn T.I.m` where `T` has one conformance declaring `m`
       -> "use `fn T.m`" (std-standards rule 9(g)); std clean
 - [ ] SA.4 checker.cpp split plan (modules by concern) -> refactor phase row if worth it
