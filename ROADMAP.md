@@ -1370,6 +1370,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       loops. Std `u8` ASCII methods (Rust parity: is_ascii_alpha / digit / hexdigit / alphanumeric / whitespace,
       to_ascii_lower / upper) + R6a.9g `b'x'` literals -> no magic hex byte compares left in tools/fmt-cx.
       Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
+- [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
+      "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
+      string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux

@@ -207,6 +207,13 @@ Corpus = 134 git-tracked `.cx` files C++ accepts (512 KB; `deep-interpolation.cx
 | 100k project (DIR) | 6 | 839 | 519 | 0.62 | 828 | 492 |
 | 100k, fmt-cx O0 | 4 | 872 | 1933 | 2.22 | 875 | 1914 |
 
+Audit 2026-11-23 (independent re-run on 0490950f): reproduced 0.53-0.59; perturbed inputs that need real
+formatting 0.54-0.58; one 3.7 MB file 1207 -> 550 ms (0.46); outputs byte-identical without `--check` on 6 trees;
+no early exit either side (both reparse + signature + idempotence net). Startup equal (~10 ms). Cause: C++ runs the
+compiler's full parser twice per file (lex + parse 76% of 795 ms), `std::string` per token (`Token::text`) copied
+into layout tokens (lexer ~39 MB/s); fmt-cx = shape parser, no AST, buffers reused. So this is a purpose-built
+formatter vs the general front end: algorithm + memory design, NOT a Crux-vs-C++ language-speed claim.
+
 O2 fmt-cx beats C++ by ~1.6-1.8x (budget >= C++ met); an O0 fmt-cx is 2.2x slower, so CMake builds `fmt-cx`
 with `--release` in Release configs (slice 9).
 
