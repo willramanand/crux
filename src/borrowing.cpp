@@ -4387,7 +4387,7 @@ class BorrowChecker {
                         "stores it back (`self.f = (move self.f).slice(1, n)`)",
                         e.span);
         }
-        if (may_need_cleanup(e.type)) {
+        if (borrow_cfg::may_need_cleanup(e.type)) {
             source.fail("E0206",
                         "cannot move a field that needs cleanup out through a reference (take "
                         "it with `memory::replace`)",
@@ -4418,28 +4418,6 @@ class BorrowChecker {
             access(place, loan.mut, state, e.span);
         }
         restore_moved = true;
-    }
-    // A generic body is checked once for every instance: a type parameter (not `Copy`) or a
-    // generic struct / enum over one may need cleanup in some instance (`Box<own Item>`), while
-    // `needs_cleanup` is false for it here. References never need cleanup.
-    static bool may_need_cleanup(const Type& t) {
-        if (t.needs_cleanup()) {
-            return true;
-        }
-        switch (t.form) {
-        case Type::Parameter:
-            return !(t.traits && t.traits->copyable);
-        case Type::Named:
-            return t.traits && t.traits->parametric;
-        case Type::Optional:
-        case Type::Array:
-            return t.element && may_need_cleanup(*t.element);
-        case Type::Result:
-            return (t.element && may_need_cleanup(*t.element)) ||
-                   (t.error && may_need_cleanup(*t.error));
-        default:
-            return false;
-        }
     }
     static bool same_place(const Expr& a, const Expr& b) {
         if (a.kind != b.kind) {

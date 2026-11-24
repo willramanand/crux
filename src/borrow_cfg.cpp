@@ -6,6 +6,29 @@
 #include <utility>
 
 namespace crux::borrow_cfg {
+// A generic body is checked once for every instance: a type parameter (not `Copy`) or a
+// generic struct / enum over one may need cleanup in some instance (`Box<own Item>`), while
+// `needs_cleanup` is false for it here. References never need cleanup.
+bool may_need_cleanup(const Type& t) {
+    if (t.needs_cleanup()) {
+        return true;
+    }
+    switch (t.form) {
+    case Type::Parameter:
+        return !(t.traits && t.traits->copyable);
+    case Type::Named:
+        return t.traits && t.traits->parametric;
+    case Type::Optional:
+    case Type::Array:
+        return t.element && may_need_cleanup(*t.element);
+    case Type::Result:
+        return (t.element && may_need_cleanup(*t.element)) ||
+               (t.error && may_need_cleanup(*t.error));
+    default:
+        return false;
+    }
+}
+
 namespace {
 constexpr uint32_t entry_block = 0;
 constexpr uint32_t exit_block = 1;
@@ -39,6 +62,23 @@ class Builder {
     Graph& graph;
     uint32_t current = entry_block;
     std::vector<Loop> loops;
+    // DF.3b K20 (D763): per open block, the bindings whose destructor may read their loans.
+    std::vector<std::vector<int>> drops;
+
+    // DF.3b K20 (D763): a value that holds loans and whose drop may read them (an own destructor,
+    // or a field with one, see `Type::drop_reads_loans`) stays live to its scope end (no early end
+    // of its loans). An owned field without a destructor cannot reach the loans.
+    static bool drop_reads_loans(const Type& t) {
+        return t.drop_reads_loans();
+    }
+    // The drops a jump out of `from` levels runs: one use per binding, innermost first.
+    void drop_uses(size_t from) {
+        for (size_t level = drops.size(); level-- > from;) {
+            for (auto it = drops[level].rbegin(); it != drops[level].rend(); ++it) {
+                emit({Instruction::Evaluate, *it});
+            }
+        }
+    }
 
     // A (borrow-sparse.md D186): the local a loan path can start at, the root of `e` through
     // Member / Index / Dereference.
@@ -147,13 +187,19 @@ class Builder {
         emit({Instruction::Before, -1, nullptr, &st});
         switch (st.kind) {
         case Stmt::Block:
+            drops.emplace_back();
             for (auto& inner : st.statements) {
                 statement(*inner);
             }
+            drop_uses(drops.size() - 1);
+            drops.pop_back();
             break;
         case Stmt::Binding:
             value(st.expr);
             emit({Instruction::Kill, st.symbol});
+            if (!drops.empty() && st.symbol >= 0 && drop_reads_loans(st.type)) {
+                drops.back().push_back(st.symbol);
+            }
             break;
         case Stmt::Assign:
             // D401: a projected target is reserved (a loan on its root).
@@ -197,12 +243,17 @@ class Builder {
             break;
         case Stmt::Return:
             value(st.expr);
+            drop_uses(0);
             jump(exit_block);
             break;
+        // Conservative (D763): every open level's drops, not only the loop's own levels (an
+        // outer binding is used at its scope end anyway, which the loop exit reaches).
         case Stmt::Break:
+            drop_uses(0);
             jump(target_loop(loops, st).exit);
             break;
         case Stmt::Continue:
+            drop_uses(0);
             jump(target_loop(loops, st).next);
             break;
         case Stmt::If:

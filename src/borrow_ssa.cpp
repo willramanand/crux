@@ -200,7 +200,9 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
             const uint32_t point = block_entry[b] + 1 + i;
             switch (instruction.kind) {
             case Instruction::Evaluate:
-                expr_points[instruction.expr] = point;
+                if (instruction.expr) { // null: a K20 drop use (D763), no record point
+                    expr_points[instruction.expr] = point;
+                }
                 break;
             case Instruction::Before:
                 before_points[instruction.stmt] = point;

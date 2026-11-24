@@ -379,6 +379,9 @@ struct TypeTraits {
     // loans of its borrowed fields; `mutable_borrows` = some field holds an exclusive one.
     bool borrows = false;
     bool mutable_borrows = false;
+    // DF.3b K20 (D763): some field's drop may read the loans it holds (`Type::drop_reads_loans`);
+    // settled with the traits, so a value drops its loans without an own destructor.
+    bool loan_drop = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
@@ -633,6 +636,29 @@ struct Type {
         return !pointer() && !fn_pointer() &&
                (reference() || ref_struct() || (element && element->contains_borrow()) ||
                 (error && error->contains_borrow()));
+    }
+    // DF.3b K20 (D763): dropping the value may run a destructor that reads the loans it holds: an
+    // own `drop fn`, or a field whose drop does (`loan_drop`); an owned field without one cannot
+    // reach the loans. A generic body is checked once for all instances, so a non-Copy type
+    // parameter (`ref T`) or a generic struct over one counts as reading (conservative there only).
+    bool drop_reads_loans() const {
+        if (!contains_borrow()) {
+            return false;
+        }
+        switch (form) {
+        case Parameter:
+            return !(traits && traits->copyable);
+        case Named:
+            return traits && (traits->destructor || traits->loan_drop || traits->parametric);
+        case Optional:
+        case Array:
+        case Owner:
+            return element && element->drop_reads_loans();
+        case Result:
+            return (element && element->drop_reads_loans()) || (error && error->drop_reads_loans());
+        default:
+            return false;
+        }
     }
     // R4b b6: a `ref struct` value (borrowed fields; storage limited, spec 6). DF.3a (D122):
     // a `<ref T>` parameter's value counts as one too (an opaque loan set, same storage sites).

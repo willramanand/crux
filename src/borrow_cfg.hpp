@@ -11,6 +11,10 @@
 
 namespace crux::borrow_cfg {
 
+// A generic body is checked once for every instance: true when a value of `t` may run a
+// destructor in some instance (moved from borrowing.cpp; DF.3b K20 dropck shares it).
+bool may_need_cleanup(const Type& t);
+
 // One step of a block, in evaluation order.
 struct Instruction {
     enum Kind : uint8_t {

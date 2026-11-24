@@ -295,6 +295,12 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   Self.X from key` met by `from self.m` let a generic body hold two `&mut` items from one `g` (alias).
 - D762 (DF.3b) call-site order: an inferred argument that fails an interface bound reports E0414 before the
   `<ref T>` admission E0204 (`b.add(&b)` with `x: &T`, T = `&Holder`: the missing `Shape` is the real error).
+- D763 (DF.3b) K20 dropck = a liveness use, not a new check: a `let` binding whose type `contains_borrow()` and
+  `drop_reads_loans()` (own `drop fn`, a field whose drop does, `TypeTraits::loan_drop`; an owned field without a
+  destructor cannot reach the loans; in a generic body a non-Copy parameter / parametric
+  struct) is used at its block end and at every `return` / `break` / `continue` (all open levels: conservative)
+  while it is in scope. Moving it out ends its loans (the forward state drops them). Conservative: a ref struct
+  over `T` without its own destructor still counts (Rust's `may_dangle` precision not modelled).
 
 ## Implementation notes
 

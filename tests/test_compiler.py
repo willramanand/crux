@@ -7669,6 +7669,44 @@ fn main():i32{
         data = self.reject(probe, "E0204", env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
         self.assertIn("borrows the receiver", data["diagnostics"][0]["message"])
 
+    def test_dropck_k20(self):
+        # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
+        # dropped at its scope end, so its loans do not end early. Old compiler accepted every
+        # reject below (k20 "eat": the destructor reads freed memory).
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module tests::k20; struct Buf{n:u32;} ref struct G{b:&Buf;} drop fn G(self:&mut G){} "
+                "ref struct P{b:&Buf;} ref struct Pair<ref T>{a:&u32;t:T;} fn peek(g:&G){} fn eat(g:G){} ")
+        # Accept: no destructor (P, a plain reference), a moved-out G, a generic Pair whose loan
+        # source outlives it, a ref struct whose only cleanup is an owned field (its drop cannot read
+        # the loan); O0 + O2, instances rechecked.
+        runs = head + ("struct W{n:u32;} ref struct L{b:&Buf;o:own W;} "
+                       "fn gen<ref T>(t:T):u32{var n:u32=1;let p=Pair<T>{a:&n,t:move t};return *p.a;} "
+                       "fn main():i32{var buf=Buf{n:1};let q=P{b:&buf};let k=q.b.n;buf.n=2;"
+                       "let r=&buf;let j=r.n;buf.n=k+j;let g=G{b:&buf};peek(&g);eat(move g);buf.n=buf.n+1;"
+                       "let l=L{b:&buf,o:new W{n:1}};let m=l.b.n;buf.n=m;"
+                       "return (buf.n+gen<&Buf>(&buf)) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(runs, exit_code=5, mode=mode)
+        self.accept(runs, env=recheck)
+        cases = {
+            "write": "fn main(){var buf=Buf{n:1};let g=G{b:&buf};peek(&g);buf.n=2;}",
+            "eat": "struct O{n:u32;} ref struct H{b:&own O;} drop fn H(self:&mut H){let k=self.b.n;} "
+                   "fn take(o:own O){} fn main(){var o=new O{n:1};let h=H{b:&o};take(move o);}",
+            "return": "fn f(c:bool):u32{var buf=Buf{n:1};let g=G{b:&buf};if(c){buf.n=2;return 1;}return 0;} "
+                      "fn main(){}",
+            "break": "fn main(){var buf=Buf{n:1};while(true){let g=G{b:&buf};buf.n=2;break;}}",
+            "generic": "fn gen<ref T>(t:T){var n:u32=1;let p=Pair<T>{a:&n,t:move t};let k=*p.a;n=2;} fn main(){}",
+            # loan_drop carried up through fields / wrappers: the outer value has no drop fn itself
+            "nested": "ref struct N{g:G;} fn main(){var buf=Buf{n:1};let n=N{g:G{b:&buf}};buf.n=2;}",
+            "optional": "fn main(){var buf=Buf{n:1};let n:G?=G{b:&buf};buf.n=2;}",
+            "result": "enum X{bad} fn main(){var buf=Buf{n:1};let r:Result<G,X>=ok(G{b:&buf});buf.n=2;}",
+            "instance": "fn main(){var buf=Buf{n:1};var n:u32=1;let p=Pair<G>{a:&n,t:G{b:&buf}};buf.n=2;}",
+        }
+        for label, body in cases.items():
+            with self.subTest(rule=label):
+                self.reject(head + body, "E0202", env=recheck)
+
     def test_multi_source_returned_borrow_runs(self):
         # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;
         # shared + exclusive sources give a `&mut` result (Rhift `core.map(&mut buf)`, U9).

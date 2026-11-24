@@ -422,6 +422,32 @@ returning `&Window` and a field of type `&Window` (including a self-referential 
 
 Not yet: arrays of ref structs (`E0901`) and `StringView` fields that carry loans.
 
+A ref struct with a destructor uses its loans when it is dropped, so they last to the end of its scope (or to
+a `return` / `break` that leaves it), not to its last use. Moving the value out ends them. In a generic body a
+value that may run a destructor in some instance (a `ref T` value, a ref struct over `T`) counts too:
+
+```crux expect-error=E0202
+module borrowing::dropck;
+
+struct Buf {
+    n: u32;
+}
+
+ref struct Guard {
+    b: &Buf;
+}
+
+drop fn Guard(self: &mut Guard) {
+    let seen = self.b.n;
+}
+
+fn main() {
+    var buf = Buf { n: 1 };
+    let guard = Guard { b: &buf };
+    buf.n = 2; // guard's destructor still reads buf at the end of main
+}
+```
+
 ### Borrowed type arguments: `<ref T>`
 
 A plain type parameter `T` never holds a borrow: `id(&a)` with `fn id<T>(x: T): T` is `E0204`, and the message

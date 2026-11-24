@@ -1410,8 +1410,10 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
     traits.results = false;
     traits.interior = traits.interior_root;
     traits.mutable_borrows = false;
+    traits.loan_drop = false;
     each_field([&](const Type& t) {
         traits.mutable_borrows = traits.mutable_borrows || t.contains_mutable_borrow();
+        traits.loan_drop = traits.loan_drop || (!traits.never_drops && t.drop_reads_loans());
         traits.copyable = traits.copyable && t.copyable();
         traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
         traits.results = traits.results || t.contains_result();
@@ -15693,19 +15695,22 @@ class Phases {
                     bool results = false;
                     bool interior =
                         is_memory_module(structure.module_name) && structure.name == "InteriorMut";
-                    bool mutable_borrows = false;
+                    bool mutable_borrows = false, loan_drop = false;
                     for (const auto& field : structure.fields) {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
                         results = results || field.type.contains_result();
                         interior = interior || field.type.contains_interior_mut();
                         mutable_borrows = mutable_borrows || field.type.contains_mutable_borrow();
+                        loan_drop = loan_drop || field.type.drop_reads_loans();
                     }
                     auto& traits = *structure.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
                               traits.results != results || traits.interior != interior ||
-                              traits.mutable_borrows != mutable_borrows;
+                              traits.mutable_borrows != mutable_borrows ||
+                              traits.loan_drop != loan_drop;
                     traits.mutable_borrows = mutable_borrows;
+                    traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
@@ -15717,18 +15722,21 @@ class Phases {
                     }
                     bool copyable = !enumeration.type.traits->destructor;
                     bool cleanup = enumeration.type.traits->destructor, results = false;
-                    bool interior = false;
+                    bool interior = false, loan_drop = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
                             copyable = copyable && field.type.copyable();
                             cleanup = cleanup || field.type.needs_cleanup();
                             results = results || field.type.contains_result();
                             interior = interior || field.type.contains_interior_mut();
+                            loan_drop = loan_drop || field.type.drop_reads_loans();
                         }
                     }
                     auto& traits = *enumeration.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
-                              traits.results != results || traits.interior != interior;
+                              traits.results != results || traits.interior != interior ||
+                              traits.loan_drop != loan_drop;
+                    traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
@@ -15748,7 +15756,7 @@ class Phases {
                 const auto& after = *instance->type.traits;
                 changed = changed || before.copyable != after.copyable ||
                           before.cleanup != after.cleanup || before.results != after.results ||
-                          before.interior != after.interior;
+                          before.interior != after.interior || before.loan_drop != after.loan_drop;
             }
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
@@ -15764,7 +15772,7 @@ class Phases {
                 const auto& after = *instance->type.traits;
                 changed = changed || before.copyable != after.copyable ||
                           before.cleanup != after.cleanup || before.results != after.results ||
-                          before.interior != after.interior;
+                          before.interior != after.interior || before.loan_drop != after.loan_drop;
             }
         } while (changed);
         program.traits_final = true;
