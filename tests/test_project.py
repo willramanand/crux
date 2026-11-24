@@ -1163,6 +1163,124 @@ fn main(): i32 {
                 manifest.write_text(text+base)
                 self.assertEqual(run(expected=1)['diagnostics'][0]['code'],'PKG0001')
 
+    def test_dependency_features_lock_v2(self):
+        """H5.3a slice 2: `dep/feature` entries + `[dependencies] features` / `default_features`
+        resolve per package (diamond union, defaults off on one edge, cyclic tables); lock format
+        2 records the default resolution (CLI choices never rewrite it); `--locked` fails on a
+        manifest change; a feature toggle of the root rebuilds only the root's CGUs; manifest,
+        lock and format-1 rejections are PKG0001 / PKG0007 without echoing the bad value."""
+        lib=self.new('feat-lib',True)
+        (lib/'crux.toml').write_text((lib/'crux.toml').read_text()+
+            '\n[features]\ndefault = ["base"]\nbase = []\nsimd = []\nextra = ["loop_a"]\n'
+            'loop_a = ["loop_b"]\nloop_b = ["loop_a"]\n')
+        (lib/'src/lib.cx').write_text('''module lib;
+pub fn value(): i32 {
+    var code: i32 = 0;
+    @build::feature("base") { code += 1; }
+    @build::feature("simd") { code += 10; }
+    @build::feature("extra") { code += 100; }
+    return code;
+}
+''')
+        mid=self.new('feat-mid',True)
+        (mid/'crux.toml').write_text((mid/'crux.toml').read_text()+
+            '\n[dependencies]\nfeat_lib = { path = "../feat-lib" }\n\n[features]\nm = []\n')
+        (mid/'src/lib.cx').write_text('module lib;\npub fn value(): i32 {\n    var code: i32 = 0;\n'
+                                      '    @build::feature("m") { code += 1; }\n    return code;\n}\n')
+        app=self.new('feat-app')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        tables=('\n[dependencies]\nfeat_lib = { path = "../feat-lib", features = ["simd"], '
+                'default_features = false }\nfeat_mid = { path = "../feat-mid", features = ["m"] }\n'
+                '\n[features]\ndefault = ["fast"]\nfast = ["feat_lib/extra"]\ngpu = []\n')
+        manifest.write_text(base+tables)
+        (app/'src/main.cx').write_text('''module main;
+import feat_lib;
+import feat_mid;
+fn main(): i32 {
+    var code: i32 = feat_lib::value() + feat_mid::value() * 50;
+    @build::feature("gpu") { code += 1; }
+    return code % 256;
+}
+''')
+        timings=self.root/'features-timings.json'
+        def run(*extra,expected):
+            timings.unlink(missing_ok=True)
+            return self.invoke('run','--manifest-path',manifest,'--offline','--timings',timings,*extra,
+                               expected=expected)
+        self.invoke('fetch','--manifest-path',manifest,'--offline')
+        lock=app/'crux.lock'
+        locked=lock.read_text()
+        self.assertTrue(locked.startswith('format_version = 2'),locked[:40])
+        import tomllib
+        rows={row['name']:row for row in tomllib.loads(locked)['packages']}
+        # Diamond: simd (app edge) + base (mid's default edge) + extra / loops (app's default fast).
+        self.assertEqual(rows['feat-lib']['features'],['base','extra','loop_a','loop_b','simd'])
+        self.assertEqual(rows['feat-mid']['features'],['m'])
+        self.assertEqual(rows['feat-app']['features'],['fast'])
+        run(expected=161) # 1 + 10 + 100 + 50
+        run('--no-default-features',expected=61) # extra came only through app's fast
+        run('--features','gpu',expected=162)
+        # T9: the first gpu build rebuilds the app's unit only (lib / mid sets as by default).
+        counters=json.loads(timings.read_text())['counters']
+        self.assertEqual((counters['cgus_built'],counters['cgus_reused']),(1,2),counters)
+        self.assertEqual(lock.read_text(),locked) # D-H5.6: CLI choices never rewrite the lock
+        # A custom profile builds into its own directory.
+        manifest.write_text(base+tables+'\n[profile.bench]\ninherits = "release"\n')
+        run('--profile','bench',expected=161)
+        self.assertTrue((app/'.crux/build/bench').is_dir())
+        manifest.write_text(base+tables)
+        run(expected=161)
+        locked=lock.read_text()
+        # --locked: a manifest change to a feature request is a stale lock.
+        manifest.write_text(base+tables.replace('features = ["simd"], ',''))
+        failed=self.invoke('build','--manifest-path',manifest,'--offline','--locked',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+        self.assertEqual(lock.read_text(),locked)
+        run(expected=151) # without --locked the lock follows the manifest
+        manifest.write_text(base+tables)
+        run(expected=161)
+        # Manifest rejections (bounded, value never echoed).
+        long='x'*65
+        bad=[('features = ["simd"]','features = ["nope"]'),
+             ('fast = ["feat_lib/extra"]','fast = ["feat_lib/nope"]'),
+             ('fast = ["feat_lib/extra"]','fast = ["other/extra"]'),
+             ('fast = ["feat_lib/extra"]','fast = ["feat_lib/extra/x"]'),
+             ('fast = ["feat_lib/extra"]','fast = ["feat_lib/'+long+'"]'),
+             ('features = ["simd"]','features = ["'+long+'"]'),
+             ('features = ["simd"]','features = "simd"'),
+             ('features = ["simd"]','features = ['+','.join('"simd"' for _ in range(1025))+']'),
+             ('default_features = false','default_features = "no"')]
+        for old,new in bad:
+            with self.subTest(new=new[:50]):
+                manifest.write_text(base+tables.replace(old,new))
+                failed=run(expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertNotIn(long,json.dumps(failed))
+        manifest.write_text(base+tables)
+        run(expected=161)
+        # Lock trust boundary: hostile `features` rows, a format-1 lock.
+        good=lock.read_text()
+        row=next(line for line in good.splitlines() if line.startswith('features') and "'m'" in line)
+        for old,new in ((row,'features = "m"'),
+                        (row,'features = [ '+', '.join('"m"' for _ in range(1025))+' ]'),
+                        (row,'features = [ "'+long+'" ]'),
+                        (row,'features = [ "base" ]'),
+                        ('format_version = 2','format_version = 1')):
+            with self.subTest(lock=new[:40]):
+                self.assertIn(old,good)
+                lock.write_text(good.replace(old,new,1))
+                failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+                self.assertNotIn(long,json.dumps(failed))
+                if new=='format_version = 1':
+                    self.assertIn('crux fetch',failed['diagnostics'][0]['message'])
+        lock.write_text(good)
+        # Per package: a dependency's conditions see its own declared set (E0804).
+        (mid/'src/lib.cx').write_text('module lib;\npub fn value(): i32 {\n'
+                                      '    @build::feature("fast") { return 1; }\n    return 0;\n}\n')
+        self.assertIn('E0804',json.dumps(run(expected=1)))
+
     def test_sanitize_project(self):
         """H1.5 slice 5c: `crux build|run|test --sanitize=` and `[profile.*] sanitize` reach
         cruxc (flag wins, `none` = off); each set is its own no-op record; a project run reports

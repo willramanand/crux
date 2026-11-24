@@ -723,14 +723,21 @@ static int run_compiler(int argc, char** argv) {
         if (profile == "release") {
             release = true;
         }
-        // H5.3a slice 1: a plan build (crux) always checks names against the declared set.
         if (const auto error = target_config_error(*selected, cpu, target_feature_changes);
             !error.empty()) {
             source.fail("E0005", "--cpu / --target-feature: " + error, {0, 0});
         }
-        const BuildConfig build =
-            build_config(*selected, profile, release, features, declared_features,
-                         !source_plan_path.empty(), cpu, target_feature_changes);
+        // H5.3a slice 2: a plan (crux) carries the profile chain and every package's features
+        // (schema 2); the single-file flags would contradict it.
+        if (!source_plan_path.empty() &&
+            (!profile.empty() || !features.empty() || !declared_features.empty())) {
+            source.fail("E0005",
+                        "--profile / --feature / --declare-feature are single-file options; a "
+                        "source plan carries the profile and package features",
+                        {0, 0});
+        }
+        BuildConfig build = build_config(*selected, profile, release, features, declared_features,
+                                         !source_plan_path.empty(), cpu, target_feature_changes);
         if (command != "check" && !native_target_available(*selected)) {
             source.fail("E0901",
                         "native build backend for target '" + target +
@@ -798,10 +805,11 @@ static int run_compiler(int argc, char** argv) {
         if (const auto key = link_libraries_key(link_libraries); !key.empty()) {
             sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
         }
-        // H5.3b: a profile or feature set other than the optimization level's default changes
-        // what selection keeps, so it is keyed (CGU keys + no-op manifest); the default keeps
-        // the keys it always had.
-        if (const auto key = build_conditions_key(build); !key.empty()) {
+        // H5.2: a CPU / feature change shapes every object (CGU keys, slot, no-op). H5.3a
+        // slice 2: profiles + package features are not keyed here: each unit's CGU key hashes
+        // the evaluations its selection read (condition_inputs), the no-op record the plan / the
+        // single-file flags (request.conditions).
+        if (const auto key = target_config_key(build); !key.empty()) {
             sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
         }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
@@ -836,6 +844,15 @@ static int run_compiler(int argc, char** argv) {
                 source.fail("E0005", "--source-plan and --module-root cannot be combined", {0, 0});
             }
             source_plan = read_source_plan(source, source_plan_path);
+            if (!source_plan->profiles.empty()) {
+                build.profiles = source_plan->profiles;
+            }
+            for (const auto& [id, package] : source_plan->packages) {
+                build.packages.push_back({id, package.features, package.declared_features});
+            }
+            std::sort(build.packages.begin(), build.packages.end(),
+                      [](const BuildConfig::PackageFeatures& left,
+                         const BuildConfig::PackageFeatures& right) { return left.id < right.id; });
         }
         if (module_root.empty()) {
             module_root = fs::path(source.path).parent_path();
@@ -915,6 +932,9 @@ static int run_compiler(int argc, char** argv) {
         request.remap = remap_text;
         request.sanitize = sanitize_key;
         request.unsafe_checks = unsafe_checks_key;
+        if (!source_plan) {
+            request.conditions = build_conditions_key(build); // with a plan: in its identity
+        }
         request.jobs = jobs;
         request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);

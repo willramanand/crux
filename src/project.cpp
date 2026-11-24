@@ -10,6 +10,15 @@ namespace {
 [[noreturn]] void fail(const std::string& code, const std::string& message) {
     throw Error(code, message);
 }
+// H5.3a slice 2: crux.lock format 2 adds per-package `features`. Very early project: no reader
+// for format 1 (memory autonomy-refactors) -> PKG0007 telling the user to regenerate it.
+constexpr int64_t lock_format_version = 2;
+void check_lock_format(const toml::table& data) {
+    if (data["format_version"].value_or(int64_t{0}) != lock_format_version) {
+        fail("PKG0007", "crux.lock is not format 2 (format 1 locks are no longer read); delete "
+                        "crux.lock and run crux fetch");
+    }
+}
 // Whether any entry occupies `path`. Unlike fs::exists this does not follow symlinks, so a
 // dangling one counts. A status that cannot be read (say, a directory without search
 // permission) is an error, never an answer: either answer would let a source walk skip a
@@ -534,9 +543,17 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             std::vector<std::string> entries;
             for (const auto& item : *list) {
                 const auto* text = item.as_string();
-                if (!text || !crux::valid_build_name(text->get())) {
-                    fail("PKG0001", "[features] entries name features of this package "
-                                    "(dependency features are not supported yet)");
+                // H5.3a slice 2: `feature` of this package or `dep/feature` of a dependency
+                // (one level; the dependency key and its feature are checked below / at
+                // resolution).
+                const auto slash = text ? text->get().find('/') : std::string::npos;
+                if (!text || (slash == std::string::npos
+                                  ? !crux::valid_build_name(text->get())
+                                  : !valid_alias(text->get().substr(0, slash)) ||
+                                        !crux::valid_build_name(text->get().substr(slash + 1)))) {
+                    fail("PKG0001", "[features] entries are \"feature\" or \"dependency/feature\" "
+                                    "(lowercase ASCII letters, digits, '_' or '-', at most 64 "
+                                    "bytes)");
                 }
                 entries.push_back(text->get());
             }
@@ -545,7 +562,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         }
         auto declared = [&](const std::vector<std::string>& entries) {
             for (const auto& entry : entries) {
-                if (!package.features.contains(entry)) {
+                if (entry.find('/') == std::string::npos && !package.features.contains(entry)) {
                     fail("PKG0001", "a [features] entry names a feature [features] does not "
                                     "declare");
                 }
@@ -595,7 +612,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             }
             for (const auto& [field, unused] : *requirement) {
                 (void)unused;
-                if (field.str() != "path" && field.str() != "version") {
+                if (field.str() != "path" && field.str() != "version" &&
+                    field.str() != "features" && field.str() != "default_features") {
                     fail("PKG0901", "only local/path sources with optional exact versions are "
                                     "supported; unsupported field: " +
                                         std::string(field.str()));
@@ -607,10 +625,74 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             if (!fs::is_directory(selected)) {
                 fail("PKG0002", "local dependency is unavailable: " + selected.string());
             }
-            package.requirements.emplace(alias, Dependency{selected, version});
-            requirements.insert(
-                alias, toml::table{{"path", portable(selected, root)}, {"version", version}});
+            Dependency dependency{selected, version};
+            toml::table locked{{"path", portable(selected, root)}, {"version", version}};
+            // H5.3a slice 2: `features = [..]` / `default_features = false` request features of
+            // the dependency (untrusted: bounded count, names by spelling, never echoed; whether
+            // the dependency declares them is checked at resolution). Only a requirement that
+            // sets them adds them to the declaration digest.
+            if (requirement->contains("features")) {
+                const auto* list = (*requirement)["features"].as_array();
+                if (!list || list->size() > crux::max_build_features) {
+                    fail("PKG0001", "[dependencies] " + alias +
+                                        " features must be an array of at most " +
+                                        std::to_string(crux::max_build_features) + " names");
+                }
+                toml::array names;
+                for (const auto& item : *list) {
+                    const auto* name = item.as_string();
+                    if (!name || !crux::valid_build_name(name->get())) {
+                        fail("PKG0001", "[dependencies] " + alias +
+                                            " features name features of that package "
+                                            "(lowercase ASCII letters, digits, '_' or '-', at "
+                                            "most 64 bytes)");
+                    }
+                    dependency.features.push_back(name->get());
+                    names.push_back(name->get());
+                }
+                locked.insert("features", std::move(names));
+            }
+            if (requirement->contains("default_features")) {
+                const auto flag = (*requirement)["default_features"].value<bool>();
+                if (!flag) {
+                    fail("PKG0001", "[dependencies] " + alias + " default_features is a boolean");
+                }
+                dependency.default_features = *flag;
+                locked.insert("default_features", *flag);
+            }
+            package.requirements.emplace(alias, std::move(dependency));
+            requirements.insert(alias, std::move(locked));
         }
+    }
+    // H5.3a slice 2: a `dep/feature` entry names a declared dependency key.
+    auto dependency_keys = [&](const std::vector<std::string>& entries) {
+        for (const auto& entry : entries) {
+            if (const auto slash = entry.find('/');
+                slash != std::string::npos &&
+                !package.requirements.contains(entry.substr(0, slash))) {
+                fail("PKG0001", "a [features] entry names a dependency [dependencies] does not "
+                                "declare");
+            }
+        }
+    };
+    dependency_keys(package.default_features);
+    for (const auto& [unused, entries] : package.features) {
+        dependency_keys(entries);
+    }
+    if (!package.features.empty() || !package.default_features.empty()) {
+        toml::table features;
+        auto list = [](const std::vector<std::string>& names) {
+            toml::array array;
+            for (const auto& name : names) {
+                array.push_back(name);
+            }
+            return array;
+        };
+        features.insert("default", list(package.default_features));
+        for (const auto& [name, entries] : package.features) {
+            features.insert(name, list(entries));
+        }
+        resolution.insert("features", std::move(features));
     }
     resolution.insert("dependencies", std::move(requirements));
     // R6a.8: only a package that names libraries changes its lock digest.
@@ -632,22 +714,34 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     return package;
 }
 toml::table locked_graph(const Graph& graph) {
+    // H5.3a slice 2 (D-H5.6): format 2 records each package's default feature resolution (no
+    // CLI choice); a package with none enabled has no `features` row.
+    const auto features = resolve_features(graph, {});
     toml::array nodes;
     for (const auto& [id, package] : graph.packages) {
         toml::table dependencies;
         for (const auto& [alias, target] : package.dependencies) {
             dependencies.insert(alias, target);
         }
-        nodes.push_back(toml::table{{"id", id},
-                                    {"name", package.name},
-                                    {"version", package.version},
-                                    {"source", "path"},
-                                    {"path", portable(package.root, graph.root)},
-                                    {"declaration", package.declaration},
-                                    {"dependencies", std::move(dependencies)}});
+        toml::table row{{"id", id},
+                        {"name", package.name},
+                        {"version", package.version},
+                        {"source", "path"},
+                        {"path", portable(package.root, graph.root)},
+                        {"declaration", package.declaration},
+                        {"dependencies", std::move(dependencies)}};
+        if (const auto found = features.find(id); found != features.end()) {
+            toml::array names;
+            for (const auto& name : found->second) {
+                names.push_back(name);
+            }
+            row.insert("features", std::move(names));
+        }
+        nodes.push_back(std::move(row));
     }
-    return toml::table{
-        {"format_version", 1}, {"root", graph.entry}, {"packages", std::move(nodes)}};
+    return toml::table{{"format_version", lock_format_version},
+                       {"root", graph.entry},
+                       {"packages", std::move(nodes)}};
 }
 // D791: a rewritten lock keeps the build-recorded `[[c_import]]` rows of the old one (checked
 // again when the next build reads them).
@@ -929,11 +1023,25 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             fail("PKG0901", "only locked local/path sources are implemented");
         }
         static const std::set<std::string_view> fields = {
-            "id", "name", "version", "source", "path", "declaration", "dependencies"};
+            "id", "name", "version", "source", "path", "declaration", "dependencies", "features"};
         for (const auto& [key, unused] : *selection) {
             (void)unused;
             if (!fields.contains(key.str())) {
                 fail("PKG0007", "unsupported locked package metadata");
+            }
+        }
+        // H5.3a slice 2 trust boundary (a checked-in lock may be hostile): `features` is a
+        // bounded array of feature-name spellings; the value is never echoed. Whether it matches
+        // the manifests' resolution is the locked_graph comparison below.
+        if (selection->contains("features")) {
+            const auto* names = (*selection)["features"].as_array();
+            if (!names || names->size() > crux::max_build_features ||
+                !std::all_of(names->begin(), names->end(), [](const toml::node& name) {
+                    const auto* text = name.as_string();
+                    return text && crux::valid_build_name(text->get());
+                })) {
+                fail("PKG0007", "locked package features must be an array of at most " +
+                                    std::to_string(crux::max_build_features) + " feature names");
             }
         }
         // Filled in place: a moved LockedEntry would instantiate its implicit move constructor,
@@ -1040,6 +1148,92 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     return graph;
 }
 } // namespace
+
+FeatureSets resolve_features(const Graph& graph, const FeatureRequest& root) {
+    // H5.3a slice 2 (spec 16 rule 4): per package the union of what every dependent asks for
+    // (its requirement's `features`, plus `default` unless that requirement sets
+    // `default_features = false`) and the root request, closed over `[features]` entries
+    // (`dep/feature` enables a feature of that dependency). Sets keep cyclic tables finite;
+    // each (package, feature) is visited once, so the walk is O(feature edges).
+    std::map<std::string, std::set<std::string>> enabled;
+    std::set<std::string> defaults;
+    std::vector<std::pair<std::string, std::string>> work;
+    const auto enable = [&](const std::string& id, const std::string& name, const char* asked) {
+        const auto& package = graph.packages.at(id);
+        if (!package.features.contains(name)) {
+            std::string message = asked;
+            message += " feature '";
+            message += name; // spelling checked at parse (valid_build_name)
+            message += "' that package ";
+            message += package.name;
+            message += " does not declare in [features]";
+            fail("PKG0001", message);
+        }
+        if (enabled[id].insert(name).second) {
+            work.emplace_back(id, name);
+        }
+    };
+    const auto request_defaults = [&](const std::string& id) {
+        if (defaults.insert(id).second) {
+            for (const auto& name : graph.packages.at(id).default_features) {
+                work.emplace_back(id, "\x01" + name); // resolved below like an entry
+            }
+        }
+    };
+    const auto& entry = graph.packages.at(graph.entry);
+    for (const auto& name : root.features) {
+        enable(graph.entry, name, "--features names a");
+    }
+    if (root.all) {
+        for (const auto& [name, unused] : entry.features) {
+            enable(graph.entry, name, "--all-features names a");
+        }
+    }
+    if (root.defaults) {
+        request_defaults(graph.entry);
+    }
+    for (const auto& [id, package] : graph.packages) {
+        for (const auto& [alias, requirement] : package.requirements) {
+            const auto target = package.dependencies.find(alias);
+            if (target == package.dependencies.end()) {
+                continue;
+            }
+            for (const auto& name : requirement.features) {
+                enable(target->second, name, "a [dependencies] entry requests a");
+            }
+            if (requirement.default_features) {
+                request_defaults(target->second);
+            }
+        }
+    }
+    // An entry of a feature (or of `default`, marked \x01) of package `id`: a local feature or
+    // `dep/feature` through the package's dependency key.
+    const auto entry_of = [&](const std::string& id, const std::string& text) {
+        const auto& package = graph.packages.at(id);
+        if (const auto slash = text.find('/'); slash != std::string::npos) {
+            const auto dependency = package.dependencies.at(text.substr(0, slash));
+            enable(dependency, text.substr(slash + 1), "a [features] entry names a");
+        } else {
+            enable(id, text, "a [features] entry names a");
+        }
+    };
+    while (!work.empty()) {
+        auto [id, name] = std::move(work.back());
+        work.pop_back();
+        if (name.starts_with('\x01')) {
+            entry_of(id, name.substr(1));
+            continue;
+        }
+        for (const auto& text : graph.packages.at(id).features.at(name)) {
+            entry_of(id, text);
+        }
+    }
+    FeatureSets result;
+    for (const auto& [id, names] : enabled) {
+        result[id].assign(names.begin(), names.end());
+    }
+    return result;
+}
 
 bool valid_alias(const std::string& value) {
     if (value.empty() || !((value[0] >= 'a' && value[0] <= 'z') ||
@@ -1149,9 +1343,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
     const auto lock = root / "crux.lock";
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);
-        if (data["format_version"].value_or(int64_t{0}) != 1) {
-            fail("PKG0007", "unsupported lock format; preserve the lock");
-        }
+        check_lock_format(data);
         if (auto graph = locked_selection(root, data)) {
             return *graph;
         }
@@ -1404,9 +1596,8 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
         fail("PKG0007",
              "add would change dependency resolution under --locked; no files were modified");
     }
-    if (fs::is_regular_file(root / "crux.lock") &&
-        document(root / "crux.lock")["format_version"].value_or(int64_t{0}) != 1) {
-        fail("PKG0007", "unsupported lock format");
+    if (fs::is_regular_file(root / "crux.lock")) {
+        check_lock_format(document(root / "crux.lock"));
     }
     dependencies->insert_or_assign(alias, toml::table{{"path", portable(selected, root)}});
     auto candidate = fresh_graph(root, &manifest);
@@ -1426,11 +1617,26 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     write_changed({{root / "crux.lock", lock_text}, {root / "crux.toml", manifest_text}});
 }
 std::string source_plan(const Graph& graph) {
+    return source_plan(graph, resolve_features(graph, {}), {});
+}
+std::string source_plan(const Graph& graph, const FeatureSets& features,
+                        const std::vector<std::string>& profiles) {
     toml::array nodes;
     for (const auto& [id, package] : graph.packages) {
         toml::table dependencies;
         for (const auto& [alias, target] : package.dependencies) {
             dependencies.insert(alias, target);
+        }
+        // H5.3a slice 2: each package's conditions see its own feature set (cruxc E0804 checks
+        // names against `declared_features`).
+        toml::array declared, enabled;
+        for (const auto& [name, unused] : package.features) {
+            declared.push_back(name);
+        }
+        if (const auto found = features.find(id); found != features.end()) {
+            for (const auto& name : found->second) {
+                enabled.push_back(name);
+            }
         }
         nodes.push_back(toml::table{{"id", id},
                                     {"name", package.name},
@@ -1438,10 +1644,20 @@ std::string source_plan(const Graph& graph) {
                                     {"root", package.root.generic_string()},
                                     {"source_root", portable(package.source_root, package.root)},
                                     {"entry", portable(package.entry, package.root)},
-                                    {"dependencies", std::move(dependencies)}});
+                                    {"dependencies", std::move(dependencies)},
+                                    {"declared_features", std::move(declared)},
+                                    {"features", std::move(enabled)}});
     }
-    auto plan = text(toml::table{
-        {"schema_version", 1}, {"entry_package", graph.entry}, {"packages", std::move(nodes)}});
+    toml::table data{
+        {"schema_version", 2}, {"entry_package", graph.entry}, {"packages", std::move(nodes)}};
+    if (!profiles.empty()) {
+        toml::array chain;
+        for (const auto& name : profiles) {
+            chain.push_back(name);
+        }
+        data.insert("profiles", std::move(chain));
+    }
+    auto plan = text(data);
     // cruxc reads the plan under the same bound: refuse here rather than hand it an unreadable one.
     if (plan.size() > metadata_size_limit()) {
         fail("PKG0001", "compiler source plan (" + std::to_string(plan.size()) +

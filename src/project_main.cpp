@@ -1024,9 +1024,11 @@ int run_project(int argc, char** argv) {
                              report.command == "run" || report.command == "test" || fuzz || vendor;
         auto start = std::chrono::steady_clock::now();
         report.graph = cp::resolve(root, report.locked, prepare);
-        // H5.3a slice 1: the root package's profile chain and features. Custom profiles inherit
-        // dev / release (D-H5.7); features close over their [features] entries.
-        std::vector<std::string> enabled_features, declared_features;
+        // H5.3a: the root package's profile chain (custom profiles inherit dev / release,
+        // D-H5.7) and every package's feature set (slice 2: dependents' requests + the CLI's
+        // root choice, closed over [features] entries); both reach cruxc in plan v2.
+        std::vector<std::string> profile_chain;
+        cp::FeatureSets feature_sets;
         {
             const auto& own = report.graph->packages.at(report.graph->entry);
             if (!profile.empty() && profile != "dev" && profile != "release") {
@@ -1035,31 +1037,10 @@ int run_project(int argc, char** argv) {
                     throw cp::Error("PKG0001", "--profile names no profile of the root package");
                 }
                 release = found->second == "release";
+                profile_chain = {profile, found->second};
             }
-            for (const auto& [name, unused] : own.features) {
-                declared_features.push_back(name);
-            }
-            std::vector<std::string> work = requested_features;
-            if (!no_default_features) {
-                work.insert(work.end(), own.default_features.begin(), own.default_features.end());
-            }
-            if (all_features) {
-                work = declared_features;
-            }
-            std::set<std::string> seen;
-            while (!work.empty()) {
-                auto name = std::move(work.back());
-                work.pop_back();
-                const auto found = own.features.find(name);
-                if (found == own.features.end()) {
-                    throw cp::Error("PKG0001", "--features names a feature the root package's "
-                                               "[features] does not declare");
-                }
-                if (seen.insert(name).second) {
-                    work.insert(work.end(), found->second.begin(), found->second.end());
-                }
-            }
-            enabled_features.assign(seen.begin(), seen.end());
+            feature_sets = cp::resolve_features(
+                *report.graph, {requested_features, !no_default_features, all_features});
         }
         report.phases.push_back(
             {report.graph->reused_lock ? "locked_graph_validation" : "local_resolution",
@@ -1093,7 +1074,7 @@ int run_project(int argc, char** argv) {
             const auto& entry = graph.packages.at(graph.entry);
             // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
             crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
-            const auto plan_text = cp::source_plan(graph);
+            const auto plan_text = cp::source_plan(graph, feature_sets, profile_chain);
             const auto cache_root = root / ".crux/compiler";
             auto guard_metadata = [&](const fs::path& written, const char* what) {
                 for (const auto& [id, package] : graph.packages) {
@@ -1117,7 +1098,10 @@ int run_project(int argc, char** argv) {
                     destination = root / ".crux/build" / (release ? "fuzz-release" : "fuzz-dev") /
                                   (fuzz_directory + executable_suffix);
                 } else if (destination.empty()) {
-                    destination = root / ".crux/build" / (release ? "release" : "dev") /
+                    // H5.3a slice 2: a custom profile builds into its own directory.
+                    destination = root / ".crux/build" /
+                                  (profile_chain.empty() ? (release ? "release" : "dev")
+                                                         : profile_chain.front()) /
                                   (entry.name + executable_suffix);
                 }
                 // Default (and test) products live under the project's `.crux`: refuse a planted
@@ -1216,10 +1200,10 @@ int run_project(int argc, char** argv) {
                     target_features = found->second;
                 }
             }
-            // H5.3b: keyed as cruxc keys it (its --profile / --feature flags below).
-            if (const auto key = crux::build_conditions_key(
-                    crux::build_config(*selected, profile, release, enabled_features,
-                                       declared_features, true, cpu, target_features));
+            // H5.2: the CPU / feature changes are keyed as cruxc keys them (H5.3a slice 2:
+            // profiles + features travel in the plan, keyed per unit by condition_inputs).
+            if (const auto key = crux::target_config_key(crux::build_config(
+                    *selected, {}, release, {}, {}, false, cpu, target_features));
                 !key.empty()) {
                 sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
             }
@@ -1249,17 +1233,6 @@ int run_project(int argc, char** argv) {
                 }
                 if (release) {
                     command.push_back("--release");
-                }
-                // H5.3a slice 1: conditions see the profile chain and the root features; with a
-                // plan cruxc checks every @build::feature against the declared set.
-                if (!profile.empty()) {
-                    command.push_back("--profile=" + profile);
-                }
-                for (const auto& feature : enabled_features) {
-                    command.push_back("--feature=" + feature);
-                }
-                for (const auto& feature : declared_features) {
-                    command.push_back("--declare-feature=" + feature);
                 }
                 if (!cpu.empty()) {
                     command.push_back("--cpu=" + cpu); // H5.2
@@ -1389,7 +1362,7 @@ int run_project(int argc, char** argv) {
             crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
             const auto site = (doc_out.empty() ? root / "build" / "doc" : fs::absolute(doc_out))
                                   .lexically_normal();
-            PlanFile plan(cp::source_plan(graph));
+            PlanFile plan(cp::source_plan(graph, feature_sets, profile_chain));
             std::vector<std::string> command{compiler.string(),
                                              "doc",
                                              entry.entry.string(),

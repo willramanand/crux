@@ -1689,7 +1689,7 @@ class CompilerTests(unittest.TestCase):
     def test_v15_explicit_source_plan_contract(self):
         source=self.fixture("module main; fn main():i32{return 42;}")
         plan=source.parent/"inputs.toml"
-        original=('schema_version=1\nentry_package="p_main"\n[[packages]]\n'
+        original=('schema_version=2\nentry_package="p_main"\n[[packages]]\n'
                   'id="p_main"\nroot='+json.dumps(source.parent.as_posix())+
                   '\nsource_root="."\nentry="main.cx"\n')
         plan.write_text(original)
@@ -1700,7 +1700,7 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(result["diagnostics"][0]["code"],"E0005")
             self.assertEqual(plan.read_text(),original)
             self.assertEqual(source.read_bytes(),before)
-        for invalid in (original.replace("schema_version=1","schema_version=99"),
+        for invalid in (original.replace("schema_version=2","schema_version=99"),
                         original.replace('source_root="."','source_root=".."'),
                         original+'\nunknown_field=true\n',
                         original+'\n[packages.dependencies]\nmissing="unknown"\n',
@@ -3718,7 +3718,7 @@ fn main():i32{
                                      ("", "p_dep/")):
             with self.subTest(label=label_fields):
                 plan.write_text(
-                    'schema_version=1\nentry_package="p_main"\n'
+                    'schema_version=2\nentry_package="p_main"\n'
                     '[[packages]]\nid="p_main"\nroot=' + json.dumps(application.parent.as_posix()) +
                     '\nsource_root="."\nentry="main.cx"\n[packages.dependencies]\ndep="p_dep"\n'
                     '[[packages]]\nid="p_dep"\n' + label_fields +
@@ -3942,7 +3942,7 @@ fn main():i32{
             "geo.cx": "/// Uses {@link util} and {@link util::f}, not `{@link nope}`.\nmodule geo;\n",
             "util.cx": "module util;\n/// F.\npub fn f() {}\n"})
         plan = main.parent / "plan.toml"
-        plan.write_text('schema_version=1\nentry_package="p_main"\n[[packages]]\nid="p_main"\nroot=' +
+        plan.write_text('schema_version=2\nentry_package="p_main"\n[[packages]]\nid="p_main"\nroot=' +
                         json.dumps(main.parent.as_posix()) + '\nsource_root="."\nentry="main.cx"\n')
         result = self.invoke("doc", main, "--source-plan", plan, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stderr)

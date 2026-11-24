@@ -460,20 +460,46 @@ BuildConfig build_config(const TargetDescription& target, const std::string& pro
     build.features = std::move(features);
     return build;
 }
+BuildConfig BuildConfig::for_package(std::string_view id) const {
+    BuildConfig result;
+    result.target = target;
+    result.profiles = profiles;
+    result.features = features;
+    result.declared_features = declared_features;
+    result.cpu = cpu;
+    result.target_feature_changes = target_feature_changes;
+    result.features_declared = features_declared;
+    if (!packages.empty()) {
+        result.features.clear();
+        result.declared_features.clear();
+        result.features_declared = true;
+        const auto found = std::lower_bound(
+            packages.begin(), packages.end(), id,
+            [](const PackageFeatures& entry, std::string_view key) { return entry.id < key; });
+        if (found != packages.end() && found->id == id) {
+            result.features = found->features;
+            result.declared_features = found->declared;
+        }
+    }
+    return result;
+}
+std::string target_config_key(const BuildConfig& build) {
+    if (build.cpu.empty() && build.target_feature_changes.empty()) {
+        return {};
+    }
+    std::string key = "build=cpu:" + llvm_target_cpu(build) + ";target-features:";
+    for (size_t i = 0; i < build.target_feature_changes.size(); ++i) {
+        key += (i ? "," : "") + build.target_feature_changes[i];
+    }
+    return key;
+}
 std::string build_conditions_key(const BuildConfig& build) {
     const bool default_profile = build.profiles.size() == 1 &&
                                  (build.profiles[0] == "dev" || build.profiles[0] == "release");
-    std::string target_key;
-    if (!build.cpu.empty() || !build.target_feature_changes.empty()) {
-        target_key = "cpu:" + llvm_target_cpu(build) + ";target-features:";
-        for (size_t i = 0; i < build.target_feature_changes.size(); ++i) {
-            target_key += (i ? "," : "") + build.target_feature_changes[i];
-        }
-    }
     if (default_profile && build.features.empty() && build.declared_features.empty()) {
-        return target_key.empty() ? std::string() : "build=" + target_key;
+        return {};
     }
-    std::string key = "build=profile:";
+    std::string key = "profile:";
     for (size_t i = 0; i < build.profiles.size(); ++i) {
         key += (i ? ">" : "") + build.profiles[i];
     }
@@ -486,9 +512,6 @@ std::string build_conditions_key(const BuildConfig& build) {
         for (size_t i = 0; i < build.declared_features.size(); ++i) {
             key += (i ? "," : "") + build.declared_features[i];
         }
-    }
-    if (!target_key.empty()) {
-        key += ";" + target_key;
     }
     return key;
 }
@@ -569,6 +592,8 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
     // H5.3b E0804 (spec 16 rule 4): an undeclared feature name; a `pub` item a feature can
     // switch off (feature under an odd number of `not`s: features are additive). Checked on
     // every item, active or not, so the verdict is the same in every configuration.
+    // H5.3a slice 2: the same walk records each build leaf's value (condition_inputs).
+    std::set<std::string> inputs;
     auto features = [&](const auto& self, const TargetPredicate& condition, bool negated,
                         bool visible) -> void {
         if (condition.kind != TargetPredicate::Leaf) {
@@ -577,9 +602,16 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
             }
             return;
         }
+        if (condition.predicate == "build::profile") {
+            inputs.insert("profile:" + condition.value +
+                          (build.profile(condition.value) ? "=1" : "=0"));
+            return;
+        }
         if (condition.predicate != "build::feature") {
             return;
         }
+        inputs.insert("feature:" + condition.value +
+                      (build.feature(condition.value) ? "=1" : "=0"));
         if (build.features_declared &&
             std::find(build.declared_features.begin(), build.declared_features.end(),
                       condition.value) == build.declared_features.end()) {
@@ -657,6 +689,7 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
             }
         }
     }
+    module.condition_inputs.assign(inputs.begin(), inputs.end());
     // L4: an inactive declaration's `@build::embed` is freed with it and never read (a file
     // for another target need not exist here).
     if (!removed.empty()) {

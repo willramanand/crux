@@ -171,8 +171,10 @@ void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
 std::vector<std::string> noop_context_fields(const NoopRequest& request) {
     const auto& output = request.requested_output;
     // crux-input-3 (H1.3a): + debug level + remap pairs, so a build of one level never takes
-    // the executable another level recorded.
-    std::vector<std::string> fields{"crux-input-3",
+    // the executable another level recorded. crux-input-4 (H5.3a slice 2): + `conditions=`
+    // (CGU keys stopped carrying the profile / feature key; the plan identity carries it).
+    std::vector<std::string> fields{"crux-input-4",
+                                    "conditions=" + request.conditions,
                                     "debug=" + request.debug,
                                     request.remap,
                                     request.toolchain.identity(),

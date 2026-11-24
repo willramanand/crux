@@ -82,14 +82,61 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
         for (const auto& [key, unused] : data) {
             (void)unused;
             if (key.str() != "schema_version" && key.str() != "entry_package" &&
-                key.str() != "packages") {
+                key.str() != "packages" && key.str() != "profiles") {
                 throw std::runtime_error("unknown source-plan field: " + std::string(key.str()));
             }
         }
-        if (data["schema_version"].value<int64_t>() != 1) {
-            throw std::runtime_error("unsupported compiler source-plan schema; expected version 1");
+        if (data["schema_version"].value<int64_t>() != 2) {
+            throw std::runtime_error("unsupported compiler source-plan schema; expected version 2");
         }
         auto result = std::make_unique<SourcePlan>();
+        // H5.3a slice 2 (schema 2): `profiles` = the active chain (own name, then what it
+        // inherits: at most one custom name over dev / release, D-H5.7); `features` /
+        // `declared_features` per package. Bounded like the manifest (D-H5.5) and checked by
+        // spelling; values are never echoed.
+        if (data.contains("profiles")) {
+            const auto* chain = data["profiles"].as_array();
+            if (!chain || chain->empty() || chain->size() > 2 ||
+                !std::all_of(chain->begin(), chain->end(), [](const toml::node& name) {
+                    const auto* text = name.as_string();
+                    return text && valid_build_name(text->get());
+                })) {
+                throw std::runtime_error("source-plan profiles must be 1 or 2 profile names");
+            }
+            for (const auto& name : *chain) {
+                result->profiles.push_back(name.as_string()->get());
+            }
+            const auto& base = result->profiles.back();
+            if (base != "dev" && base != "release") {
+                throw std::runtime_error("source-plan profiles must end in dev or release");
+            }
+        }
+        const auto names = [](const toml::table& table, std::string_view key) {
+            std::vector<std::string> list;
+            if (!table.contains(key)) {
+                return list;
+            }
+            const auto* array = table[key].as_array();
+            if (!array || array->size() > max_build_features) {
+                throw std::runtime_error("source-plan package " + std::string(key) +
+                                         " must be an array of at most " +
+                                         std::to_string(max_build_features) + " names");
+            }
+            for (const auto& item : *array) {
+                const auto* text = item.as_string();
+                if (!text || !valid_build_name(text->get())) {
+                    throw std::runtime_error("source-plan package " + std::string(key) +
+                                             " holds feature names");
+                }
+                list.push_back(text->get());
+            }
+            std::sort(list.begin(), list.end());
+            if (std::adjacent_find(list.begin(), list.end()) != list.end()) {
+                throw std::runtime_error("source-plan package " + std::string(key) +
+                                         " repeats a name");
+            }
+            return list;
+        };
         result->identity = fingerprint(input.text);
         result->entry_package = data["entry_package"].value_or(std::string{});
         auto* packages = data["packages"].as_array();
@@ -104,10 +151,14 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
             for (const auto& [key, unused] : *table) {
                 (void)unused;
                 static const std::set<std::string_view> fields = {
-                    "id", "name", "version", "root", "source_root", "entry", "dependencies"};
+                    "id",    "name",         "version",           "root",    "source_root",
+                    "entry", "dependencies", "declared_features", "features"};
                 if (!fields.contains(key.str())) {
                     throw std::runtime_error("unknown compiler package field: " +
                                              std::string(key.str()));
+                }
+                if (key.str() == "features" || key.str() == "declared_features") {
+                    continue; // checked by `names`
                 }
                 if (key.str() == "dependencies" ? !unused.is_table() : !unused.is_string()) {
                     throw std::runtime_error("incorrect compiler package field type: " +
@@ -123,6 +174,12 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
                 throw std::runtime_error("compiler package root is unavailable: " + root);
             }
             CompilerPackage package;
+            package.declared_features = names(*table, "declared_features");
+            package.features = names(*table, "features");
+            if (!std::includes(package.declared_features.begin(), package.declared_features.end(),
+                               package.features.begin(), package.features.end())) {
+                throw std::runtime_error("source-plan package enables an undeclared feature");
+            }
             package.name = (*table)["name"].value_or(std::string{});
             package.version = (*table)["version"].value_or(std::string{});
             package.root = fs::canonical(root);

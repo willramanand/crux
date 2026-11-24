@@ -143,6 +143,14 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                     field(hasher, hash_bytes(file.bytes));
                 }
             }
+            // H5.3a slice 2 (D-H5.8): the build evaluations its selection read, so a profile /
+            // feature toggle misses exactly the units whose selection it can change.
+            if (!unit.module.condition_inputs.empty()) {
+                field(hasher, "conditions=" + std::to_string(unit.module.condition_inputs.size()));
+                for (const auto& input : unit.module.condition_inputs) {
+                    field(hasher, input);
+                }
+            }
             // R5.3d: what each symbol import resolves to (a facade rebinding changes it while
             // the importer's text and every imported interface stay the same).
             field(hasher, imported_symbol_identities(program, index, false));
@@ -160,7 +168,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         return *slot;
     };
     Hasher base(secret);
-    base.update("crux-cgu-3\n"); // 3: provider sources (R4c c4, D116, D462)
+    base.update("crux-cgu-4\n"); // 4: per-unit condition inputs (H5.3a slice 2)
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);

@@ -15,6 +15,9 @@ struct Error : std::runtime_error {
 struct Dependency {
     fs::path path;
     std::string version;
+    // H5.3a slice 2: `features = [..]` / `default_features = false` of the requirement.
+    std::vector<std::string> features = {};
+    bool default_features = true;
 };
 // R6a.9e (D-C236 / D-C237): one `[c-import.<name>]` table. `header` / `includes` are canonical
 // paths inside the package root; `module` is the import path (`c::<name>` by default) with
@@ -65,8 +68,8 @@ struct Package {
     // D-H5.3; checked against the target's table). Build inputs, not resolution inputs.
     std::map<std::string, std::string> cpus;
     std::map<std::string, std::vector<std::string>> target_features;
-    // H5.3a slice 1: `[features]`: name -> the package features it enables (local names only);
-    // `default` kept apart. Only the root package's features apply so far (hardening-debt).
+    // H5.3a: `[features]`: name -> what it enables (`feature` or `dep/feature`, dep = a
+    // `[dependencies]` key); `default` kept apart. Every package's set resolves (slice 2).
     std::map<std::string, std::vector<std::string>> features;
     std::vector<std::string> default_features;
     // H5.3a: `[profile.<custom>] inherits = "dev" | "release"` (root package only, D-H5.7).
@@ -118,6 +121,21 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
 void attach_c_imports(Graph& graph);
 void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
                     bool locked);
+// H5.3a slice 2: the root's feature choice (CLI); dependents' requests come from manifests.
+struct FeatureRequest {
+    std::vector<std::string> features = {};
+    bool defaults = true, all = false;
+};
+// Package id -> its sorted enabled features (packages with none are absent): per package the
+// union of every dependent's request and (root) `root`, closed over `[features]` entries
+// (`dep/feature` included). An undeclared name -> PKG0001.
+using FeatureSets = std::map<std::string, std::vector<std::string>>;
+FeatureSets resolve_features(const Graph& graph, const FeatureRequest& root);
+// Source plan schema 2: per package `features` (from `features`) + `declared_features`, and
+// `profiles` (the active chain, e.g. bench > release) when not empty. The one-argument form
+// uses the default resolution and no profile chain (LSP identity, `crux doc`).
+std::string source_plan(const Graph& graph, const FeatureSets& features,
+                        const std::vector<std::string>& profiles);
 std::string source_plan(const Graph& graph);
 std::string graph_json(const Graph& graph);
 void create(const fs::path& destination, bool library);

@@ -45,6 +45,18 @@ struct BuildConfig {
     std::string cpu = {};
     std::vector<std::string> target_feature_changes = {};
     bool features_declared = false;
+    // H5.3a slice 2 (plan v2): per package id its enabled + declared feature sets, sorted by id;
+    // empty = one set for every module (`features` / `declared_features`, single-file cruxc).
+    // A sorted vector, not a map: MSVC's debug map allocates in its default constructor.
+    struct PackageFeatures {
+        std::string id;
+        std::vector<std::string> features, declared;
+    };
+    std::vector<PackageFeatures> packages = {};
+    // The configuration a module of package `id` selects with: this one, with `features` /
+    // `declared_features` from `packages` when that is set (a package it lacks: none, all
+    // checked).
+    BuildConfig for_package(std::string_view id) const;
     bool profile(std::string_view name) const;
     bool feature(std::string_view name) const;
     // `@target::feature(name)`: membership in the static set the CPU and changes enable.
@@ -82,8 +94,12 @@ BuildConfig build_config(const TargetDescription& target, const std::string& pro
                          std::vector<std::string> features, std::vector<std::string> declared,
                          bool check_declared = false, std::string cpu = {},
                          std::vector<std::string> target_feature_changes = {});
-// The cache-key part for a configuration: empty for the optimization level's default (keys
-// unchanged), else `build=profile:a>b;features:x,y` and / or `cpu:c;target-features:+a,-b`.
+// H5.2: the cache-key part of the CPU / target features: empty for the default (keys
+// unchanged), else `build=cpu:c;target-features:+a,-b` (every CGU, slot and no-op record).
+std::string target_config_key(const BuildConfig& build);
+// H5.3a slice 2: the no-op key part of a single-file cruxc's profile / feature flags: empty for
+// the optimization level's default, else `profile:a>b;features:x,y[;declared:..]`. Not in CGU
+// keys: those hash each unit's condition_inputs instead (a toggle rebuilds only what it gates).
 std::string build_conditions_key(const BuildConfig& build);
 struct TargetPredicate;
 bool evaluate(const TargetPredicate& condition, const BuildConfig& build);

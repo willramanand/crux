@@ -105,6 +105,9 @@ struct NoopRequest {
     std::string sanitize;
     // H2.4a (D581): `on` / `off` when --unsafe-checks differs from the level's default.
     std::string unsafe_checks;
+    // H5.3a slice 2: a plan-less build's non-default profile / feature flags
+    // (build_conditions_key); empty otherwise.
+    std::string conditions;
     size_t jobs = 0; // 0 = default_workers
     // --borrow-work-scale (D53): a cached build must not skip the refusal a smaller scale gives.
     size_t borrow_work_scale = default_borrow_work_scale;
