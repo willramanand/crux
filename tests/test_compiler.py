@@ -9757,6 +9757,31 @@ fn main():i32{
         (source.parent / "api.cx").write_text(api.replace("QUAL", "Score."))
         self.assertNotEqual(build(), plain)
 
+    def test_bounded_member_interface_hash(self):
+        # R5c.1 slice 2 (crux-deep-10): a bounded member's bound is hashed, so editing it rekeys
+        # the importer (old: generic fn bounds were not in the interface text).
+        api = ("module api;import std::ops;pub struct B<T>{pub v:T;}"
+               "pub fn B<T:ops::BOUND>.same(self:&Self):bool{return true;}\n")
+        source = self.module_fixture({
+            "main.cx": "module main;import api;fn main():i32{let b=api::B<u32>{v:1};"
+                       "if(b.same()){return 7;}return 1;}",
+            "api.cx": api.replace("BOUND", "Eq"),
+        })
+        output = source.parent / ("bounded-hash.exe" if os.name == "nt" else "bounded-hash")
+        def fingerprint():
+            for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json"):
+                data = json.loads(path.read_text())
+                if data["output"] == str(output):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"] == "api")
+            self.fail("missing api interface")
+        result = self.invoke("build", source, "-o", output, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        eq = fingerprint()
+        (source.parent / "api.cx").write_text(api.replace("BOUND", "Order"))
+        result = self.invoke("build", source, "-o", output, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertNotEqual(fingerprint(), eq)
+
     def test_marker_interface_hash(self):
         # H4.1b (D856): Share / Transfer are a function of hashed inputs. A private field turning
         # into a Cell changes the api fingerprint and a rebuild of main then refuses the bound;

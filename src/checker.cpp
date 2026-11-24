@@ -17770,7 +17770,15 @@ std::string interface_text(const Module& module) {
         if (f.public_symbol) {
             // IS1 A6: a qualified member under its key (its link name changes with it).
             out << "fn " << (f.conformance_qualifier ? qualified_member_name(f) : f.name)
-                << generic_names(f.generics) << '(';
+                << generic_names(f.generics);
+            // R5c.1 (D-R5c.11, crux-deep-10): a bound edit (a bounded member's added `T: Eq`)
+            // changes which calls an importer may make, so it rekeys the importer.
+            for (const auto& g : f.generics) {
+                for (const auto& b : g.bounds) {
+                    out << ' ' << g.name << ':' << b;
+                }
+            }
+            out << '(';
             for (const auto& p : f.parameters) {
                 out << p.type.name << ',';
             }
@@ -17853,7 +17861,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-9\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-10\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.
