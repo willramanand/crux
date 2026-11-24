@@ -535,6 +535,8 @@ void help() {
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
            "threads)\n"
+           "  crux check|build|run|test [--profile NAME] [--features A,B] "
+           "[--no-default-features] [--all-features]  ([features], [profile.<name>] inherits)\n"
            "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
            "unlimited)\n"
            "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
@@ -703,6 +705,10 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional, fuzz_arguments;
         bool release = false, library = false, open_site = false, passthrough = false;
+        // H5.3a slice 1: build profile + root package feature selection.
+        std::string profile;
+        std::vector<std::string> requested_features;
+        bool no_default_features = false, all_features = false;
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -735,6 +741,32 @@ int run_project(int argc, char** argv) {
                 report.offline = true;
             } else if (arg == "--release") {
                 release = true;
+            } else if (arg == "--profile") {
+                // H5.3a: dev, release or a root [profile.<name>] (resolved once the graph loads).
+                profile = value();
+                if (!crux::valid_build_name(profile)) {
+                    throw cp::Error("PKG0001", "--profile takes a profile name");
+                }
+                if (profile == "release") {
+                    release = true;
+                }
+            } else if (arg == "--features") {
+                // H5.3a: comma-separated root package features (validated against [features]).
+                std::string list = value();
+                for (size_t at = 0; at <= list.size();) {
+                    const auto comma = std::min(list.find(',', at), list.size());
+                    requested_features.push_back(list.substr(at, comma - at));
+                    if (!crux::valid_build_name(requested_features.back()) ||
+                        requested_features.size() > crux::max_build_features) {
+                        throw cp::Error("PKG0001", "--features takes comma-separated feature "
+                                                   "names");
+                    }
+                    at = comma + 1;
+                }
+            } else if (arg == "--no-default-features") {
+                no_default_features = true;
+            } else if (arg == "--all-features") {
+                all_features = true;
             } else if (arg == "--debug" || arg.starts_with("--debug=")) {
                 // H1.3a: `--debug` = full; the flag wins over the manifest profile.
                 debug = arg == "--debug" ? "full" : arg.substr(8);
@@ -928,6 +960,43 @@ int run_project(int argc, char** argv) {
                              report.command == "run" || report.command == "test" || fuzz;
         auto start = std::chrono::steady_clock::now();
         report.graph = cp::resolve(root, report.locked, prepare);
+        // H5.3a slice 1: the root package's profile chain and features. Custom profiles inherit
+        // dev / release (D-H5.7); features close over their [features] entries.
+        std::vector<std::string> enabled_features, declared_features;
+        {
+            const auto& own = report.graph->packages.at(report.graph->entry);
+            if (!profile.empty() && profile != "dev" && profile != "release") {
+                const auto found = own.profile_inherits.find(profile);
+                if (found == own.profile_inherits.end()) {
+                    throw cp::Error("PKG0001", "--profile names no profile of the root package");
+                }
+                release = found->second == "release";
+            }
+            for (const auto& [name, unused] : own.features) {
+                declared_features.push_back(name);
+            }
+            std::vector<std::string> work = requested_features;
+            if (!no_default_features) {
+                work.insert(work.end(), own.default_features.begin(), own.default_features.end());
+            }
+            if (all_features) {
+                work = declared_features;
+            }
+            std::set<std::string> seen;
+            while (!work.empty()) {
+                auto name = std::move(work.back());
+                work.pop_back();
+                const auto found = own.features.find(name);
+                if (found == own.features.end()) {
+                    throw cp::Error("PKG0001", "--features names a feature the root package's "
+                                               "[features] does not declare");
+                }
+                if (seen.insert(name).second) {
+                    work.insert(work.end(), found->second.begin(), found->second.end());
+                }
+            }
+            enabled_features.assign(seen.begin(), seen.end());
+        }
         report.phases.push_back(
             {report.graph->reused_lock ? "locked_graph_validation" : "local_resolution",
              elapsed(start), report.graph->reused_lock});
@@ -1065,6 +1134,12 @@ int run_project(int argc, char** argv) {
                     sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
                 }
             }
+            // H5.3b: keyed as cruxc keys it (its --profile / --feature flags below).
+            if (const auto key = crux::build_conditions_key(crux::build_config(
+                    *selected, profile, release, enabled_features, declared_features, true));
+                !key.empty()) {
+                sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
+            }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
@@ -1091,6 +1166,17 @@ int run_project(int argc, char** argv) {
                 }
                 if (release) {
                     command.push_back("--release");
+                }
+                // H5.3a slice 1: conditions see the profile chain and the root features; with a
+                // plan cruxc checks every @build::feature against the declared set.
+                if (!profile.empty()) {
+                    command.push_back("--profile=" + profile);
+                }
+                for (const auto& feature : enabled_features) {
+                    command.push_back("--feature=" + feature);
+                }
+                for (const auto& feature : declared_features) {
+                    command.push_back("--declare-feature=" + feature);
                 }
                 // Debug off forwards nothing: the cruxc command line stays as before H1.3.
                 // The option gate rejects `check --debug`, but a manifest `[profile.dev] debug`

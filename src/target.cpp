@@ -214,7 +214,8 @@ bool BuildConfig::feature(std::string_view name) const {
     return std::find(features.begin(), features.end(), name) != features.end();
 }
 BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
-                         std::vector<std::string> features, std::vector<std::string> declared) {
+                         std::vector<std::string> features, std::vector<std::string> declared,
+                         bool check_declared) {
     BuildConfig build{&target};
     const std::string base = release ? "release" : "dev";
     build.profiles = {profile.empty() ? base : profile};
@@ -222,7 +223,7 @@ BuildConfig build_config(const TargetDescription& target, const std::string& pro
         build.profiles.push_back(base);
     }
     std::sort(features.begin(), features.end());
-    if (!declared.empty()) {
+    if (check_declared || !declared.empty()) {
         build.features_declared = true;
         declared.insert(declared.end(), features.begin(), features.end());
         std::sort(declared.begin(), declared.end());

@@ -49,7 +49,8 @@ inline constexpr size_t max_build_features = 1024;
 // inherits that one (D-C302). `features` are enabled (single-file, D-H5.12); a non-empty
 // `declared` (plus `features`) is the whole declared set, checked by E0804 (D-C303).
 BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
-                         std::vector<std::string> features, std::vector<std::string> declared);
+                         std::vector<std::string> features, std::vector<std::string> declared,
+                         bool check_declared = false);
 // The cache-key part for a configuration: empty for the optimization level's default (keys
 // unchanged), else `build=profile:a>b;features:x,y`.
 std::string build_conditions_key(const BuildConfig& build);

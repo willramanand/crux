@@ -47,6 +47,12 @@ struct Package {
     // R6a.8 (D988): `[target.<alias>] libraries = [..]`: target name -> system libraries, in
     // manifest order. A resolution input only when present (other locks keep their digest).
     std::map<std::string, std::vector<std::string>> libraries;
+    // H5.3a slice 1: `[features]`: name -> the package features it enables (local names only);
+    // `default` kept apart. Only the root package's features apply so far (hardening-debt).
+    std::map<std::string, std::vector<std::string>> features;
+    std::vector<std::string> default_features;
+    // H5.3a: `[profile.<custom>] inherits = "dev" | "release"` (root package only, D-H5.7).
+    std::map<std::string, std::string> profile_inherits;
     Package() = default;
     Package(const Package&) = default;
     Package& operator=(const Package&) = default;

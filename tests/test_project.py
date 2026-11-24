@@ -1085,6 +1085,46 @@ class ProjectTests(unittest.TestCase):
         if os.name=='nt':
             self.assertTrue(exe.with_suffix('.pdb').is_file())
 
+    def test_features_and_custom_profiles(self):
+        """H5.3a slice 1: root `[features]` (default, implications) + CLI selection, custom
+        `[profile.<name>] inherits`; conditions see both; bad tables are PKG0001."""
+        app=self.new('features-app')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        manifest.write_text(base+'\n[features]\ndefault = ["fast"]\nfast = []\ngpu = ["fast"]\n'
+                            '\n[profile.bench]\ninherits = "release"\n')
+        (app/'src/main.cx').write_text('''module main;
+fn main(): i32 {
+    var code: i32 = 0;
+    @build::feature("fast") { code += 1; }
+    @build::feature("gpu") { code += 10; }
+    @build::profile("release") { code += 100; }
+    @build::profile("bench") { code += 1000; }
+    return code % 256;
+}
+''')
+        def run(*extra,expected):
+            return self.invoke('run','--manifest-path',manifest,'--offline',*extra,expected=expected)
+        run(expected=1)
+        run('--no-default-features',expected=0)
+        run('--features','gpu',expected=11)
+        run('--release',expected=101)
+        run('--profile','bench',expected=1101%256)
+        run('--all-features','--no-default-features',expected=11)
+        for extra in (('--features','nope'),('--profile','nope'),('--features','A')):
+            with self.subTest(extra=extra):
+                self.assertEqual(run(*extra,expected=1)['diagnostics'][0]['code'],'PKG0001')
+        (app/'src/main.cx').write_text('module main;\nfn main() {\n    @build::feature("typo") {}\n}\n')
+        report=run(expected=1)
+        self.assertIn('E0804',json.dumps(report))
+        bad=['[features]\nx = "y"\n','[features]\nx = ["missing"]\n','[features]\nBad = []\n',
+             '[features]\nx = ["dep/feat"]\n','[profile.bench]\ninherits = "fast"\n',
+             '[profile.Bench]\ninherits = "dev"\n','[profile.bench]\ninherits = "dev"\nopt = 1\n']
+        for text in bad:
+            with self.subTest(text=text):
+                manifest.write_text(text+base)
+                self.assertEqual(run(expected=1)['diagnostics'][0]['code'],'PKG0001')
+
     def test_sanitize_project(self):
         """H1.5 slice 5c: `crux build|run|test --sanitize=` and `[profile.*] sanitize` reach
         cruxc (flag wins, `none` = off); each set is its own no-op record; a project run reports

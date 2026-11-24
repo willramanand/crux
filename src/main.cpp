@@ -707,13 +707,9 @@ static int run_compiler(int argc, char** argv) {
         if (profile == "release") {
             release = true;
         }
-        const BuildConfig build =
-            build_config(*selected, profile, release, features, declared_features);
-        if ((!features.empty() || !declared_features.empty()) && !source_plan_path.empty()) {
-            source.fail("E0005",
-                        "--feature is for single-file builds; a source plan carries the features",
-                        {0, 0});
-        }
+        // H5.3a slice 1: a plan build (crux) always checks names against the declared set.
+        const BuildConfig build = build_config(*selected, profile, release, features,
+                                               declared_features, !source_plan_path.empty());
         if (command != "check" && !native_target_available(*selected)) {
             source.fail("E0901",
                         "native build backend for target '" + target +

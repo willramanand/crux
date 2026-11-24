@@ -302,7 +302,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
             key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
-            key.str() != "c-import") {
+            key.str() != "c-import" && key.str() != "features") {
             fail("PKG0901", "unsupported manifest section: " + std::string(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
@@ -396,10 +396,26 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         if (!profiles) {
             fail("PKG0001", "[profile] must be a table of [profile.dev] / [profile.release]");
         }
+        if (profiles->size() > crux::max_build_features) {
+            fail("PKG0001", "[profile] declares more than " +
+                                std::to_string(crux::max_build_features) + " profiles");
+        }
         for (const auto& [name, node] : *profiles) {
             const bool dev = name.str() == "dev";
             if (!dev && name.str() != "release") {
-                fail("PKG0001", "unknown profile; supported profiles are dev and release");
+                // H5.3a (D-H5.7): a custom profile names only what it inherits. The name and
+                // value are never echoed.
+                const auto* custom = node.as_table();
+                const auto* inherits =
+                    custom && custom->size() == 1 ? (*custom)["inherits"].as_string() : nullptr;
+                if (!crux::valid_build_name(name.str()) || !inherits ||
+                    (inherits->get() != "dev" && inherits->get() != "release")) {
+                    fail("PKG0001", "a custom [profile.<name>] (name: lowercase ASCII letters, "
+                                    "digits, '_' or '-', at most 64 bytes) takes exactly "
+                                    "inherits = \"dev\" or \"release\"");
+                }
+                package.profile_inherits[std::string(name.str())] = inherits->get();
+                continue;
             }
             const auto* profile = node.as_table();
             if (!profile) {
@@ -430,6 +446,54 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 }
                 (dev ? package.debug_dev : package.debug_release) = level->get();
             }
+        }
+    }
+    // H5.3a slice 1: `[features]` (spec 16 rule 4). Untrusted input: bounded counts
+    // (D-H5.5), names checked by spelling, entries must name declared features; names and
+    // values are never echoed.
+    if (data.contains("features")) {
+        const auto* table = data["features"].as_table();
+        if (!table) {
+            fail("PKG0001", "[features] must be a table of name = [features]");
+        }
+        if (table->size() > crux::max_build_features) {
+            fail("PKG0001", "[features] declares more than " +
+                                std::to_string(crux::max_build_features) + " features");
+        }
+        for (const auto& [name, node] : *table) {
+            const auto* list = node.as_array();
+            const bool is_default = name.str() == "default";
+            if (!list || (!is_default && !crux::valid_build_name(name.str()))) {
+                fail("PKG0001", "a [features] entry is name = [\"feature\", ..] with a name of "
+                                "lowercase ASCII letters, digits, '_' or '-', at most 64 bytes");
+            }
+            if (list->size() > crux::max_build_features) {
+                fail("PKG0001", "a [features] entry lists more than " +
+                                    std::to_string(crux::max_build_features) + " features");
+            }
+            std::vector<std::string> entries;
+            for (const auto& item : *list) {
+                const auto* text = item.as_string();
+                if (!text || !crux::valid_build_name(text->get())) {
+                    fail("PKG0001", "[features] entries name features of this package "
+                                    "(dependency features are not supported yet)");
+                }
+                entries.push_back(text->get());
+            }
+            (is_default ? package.default_features : package.features[std::string(name.str())]) =
+                std::move(entries);
+        }
+        auto declared = [&](const std::vector<std::string>& entries) {
+            for (const auto& entry : entries) {
+                if (!package.features.contains(entry)) {
+                    fail("PKG0001", "a [features] entry names a feature [features] does not "
+                                    "declare");
+                }
+            }
+        };
+        declared(package.default_features);
+        for (const auto& [unused, entries] : package.features) {
+            declared(entries);
         }
     }
     package.source_root =
