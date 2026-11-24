@@ -6,12 +6,17 @@ module r4_paper::iterators;
 // from one iterator, a sum loop. Spelling only: views slice as `xs[a..b]` (the paper's
 // `.slice(a, b)`), `& &u32` (`&&` lexes as one token, DF.7a), `Items<u32>.over(&array)` (T is not
 // inferred through the array-to-view coercion, friction log R4d d5).
-// P1b (IterMut) is not here yet: it needs `slice::split_first_mut` (DF.3c slice 2).
+// P1b (IterMut, DF.3c slice 3): `next` moves the view out of `self.rest` through `&mut self`
+// (K16a), splits it and restores the rest before the exit. Spelling: `slice::split_first_mut<T>(
+// move self.rest)` (the paper's `(move self.rest).split_first()`), `return move s.first` (a field
+// of a noncopyable local moves). Not yet: `bump_pair` (two live items needs the caller relaxation,
+// DF.3c slice 4), so `bump_each` holds one item at a time.
 
 import std::fmt::Buffer;
 import std::fmt::FormatOverflow;
 import std::io;
 import std::iter::Iterator;
+import std::slice;
 
 ref struct Items<T> impl Iterator {
     rest: Slice<T>;
@@ -30,6 +35,32 @@ fn Items.next(self: &mut Items<T>): &T? from self.rest {
     let first = &self.rest[0];
     self.rest = self.rest[1..self.rest.len()];
     return first;
+}
+
+ref struct ItemsMut<T> impl Iterator {
+    rest: SliceMut<T>;
+}
+
+type ItemsMut.Item = &mut T;
+
+fn ItemsMut.next(self: &mut ItemsMut<T>): &mut T? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let s = slice::split_first_mut<T>(move self.rest);
+    self.rest = move s.rest;
+    return move s.first;
+}
+
+fn bump_each(parts: SliceMut<u32>) {
+    var it: ItemsMut<u32> = { rest: move parts };
+    while (true) {
+        if let x = it.next() {
+            *x += 1;
+        } else {
+            break;
+        }
+    }
 }
 
 fn count<ref I: Iterator, F: Fn(&I.Item): bool>(var it: I, keep: F): usize {
@@ -81,7 +112,8 @@ fn report(out: &mut Buffer, parts: Slice<u32>) fails FormatOverflow {
 }
 
 fn main(): i32 {
-    let parts: u32[5] = [4, 17, 9, 30, 11];
+    var parts: u32[5] = [4, 17, 9, 30, 11];
+    bump_each(&mut parts);
     var storage: u8[128] = [0; 128];
     var out = Buffer.over(&mut storage);
     let r = match report(&mut out, &parts) {

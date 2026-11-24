@@ -404,7 +404,62 @@ fn Items.reset(self: &mut Items, other: Slice<u32>) {
 An exclusive view field re-slices by moving out and back in one statement: `self.rest = (move self.rest)[1..n]`.
 The moved field is unreadable until the store restores it, so the value names `self` only inside the `move`
 (read what you need first: `E0201` otherwise), and a reborrow through the field may not live across it (`E0202`).
-A `move` through a reference with no restore of the same place stays `E0902`; a field that needs cleanup is `E0206`.
+A field that needs cleanup is `E0206`.
+
+A field of a `&mut` parameter's referent may also stay moved out across statements, so the view can be split and
+one part handed out (an `IterMut`). The hole is unreadable (`E0201`) and `self` as a whole unusable (`E0206`) until
+a store of the whole field fills it; the store may carry the moved view or a part split from it, not a reborrow of
+the field (`E0204`). Every exit with the hole still open, `return`, `try` or the end, is `E0206`. Any other `move`
+through a reference (a local `&mut`, two references deep) stays `E0902`.
+
+```crux run expect-exit=42
+module borrowing::items_mut_split;
+
+import std::slice;
+
+ref struct ItemsMut {
+    rest: SliceMut<u32>;
+}
+
+fn ItemsMut.next(self: &mut ItemsMut): &mut u32? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let s = slice::split_first_mut<u32>(move self.rest); // a hole in *self
+    self.rest = move s.rest; // filled before the exit
+    return move s.first;
+}
+
+fn main(): i32 {
+    var values: u32[2] = [1, 2];
+    {
+        var items = ItemsMut { rest: &mut values };
+        while (true) {
+            if let v = items.next() { *v += 20; } else { break; }
+        }
+    }
+    return (values[0] + values[1] - 1) as i32;
+}
+```
+
+```crux expect-error=E0206
+module borrowing::move_out_exit;
+
+import std::slice;
+
+ref struct ItemsMut {
+    rest: SliceMut<u32>;
+}
+
+fn ItemsMut.next(self: &mut ItemsMut, stop: bool): &mut u32? from self.rest {
+    let s = slice::split_first_mut<u32>(move self.rest);
+    if (stop) {
+        return null; // the hole is still open here
+    }
+    self.rest = move s.rest;
+    return move s.first;
+}
+```
 
 ```crux run expect-exit=9
 module borrowing::items_mut;

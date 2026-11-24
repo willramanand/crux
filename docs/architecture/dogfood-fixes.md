@@ -546,7 +546,22 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   / expression anchor / owner write / view of a local returned, non-split anchor used twice). Fix on
   the way: `view.as_mut_ptr()` on a view of unbounded `T` was E0205 (borrowing copied `*view`; now
   inspected). borrow_model fast unsound 0. Manual 11 + 14, spec 6.
-- Left (DF.3c slice 3): P1b: K16a move
-  out of `self.rest` + restore before every exit (today E0902, same-statement store only; E0206 wanted),
-  caller relaxation for items that left through move-out + split (D124: one exclusive loan, two live items),
-  K16b / K16d E0204 at the impl, model generator K16d case, iterators.cx P1b `bump_pair`.
+- Slice 3 (K16a, D773): a field of a `&mut` parameter's referent moves out across statements (borrowing.cpp
+  `move_out`): the hole lives in the parameter local's `moved_fields` (`moved_owner` checks places rooted at
+  the parameter referent against it), so reads are E0201 / E0203, `self` whole E0206, a whole-field store fills
+  it (`restore_hole`), every exit with a hole E0206 (`check_holes`, from `check_results` + before
+  `verify_return`). Only one `&mut` hop from a parameter, field without cleanup, else E0902 / E0206. The store
+  (DF.2 same-loan rule) also takes call results chained directly on the held loan (`returned_below` over
+  `returned_input_of`), so `self.rest = move s.rest` after `split_first_mut(move self.rest)` passes while a
+  split of a reborrow (`split_at_mut(self.rest[0..n], 1)`) stays E0204. Test `test_k16a_move_out_restore`
+  (O0 + O2 + RECHECK accepts x3, rejects x8 + local-ref E0902); iterators.cx `ItemsMut` + `bump_each` (P1b
+  `next` with spelling `slice::split_first_mut<T>(move self.rest)`, `return move s.first`); manual 06, spec
+  6. borrow_model fast unsound 0, borrow-scaling pass.
+- D773 (DF.3c slice 3, lead call, user-overridable): the K16a restore may carry a split of the moved-out view
+  (the held loan, or call results whose one input loan chains back to it), not only the held loan itself.
+  Exclusive reborrows of the field stay E0204 (design: "move an exclusive view out first").
+- Left (DF.3c slice 4): caller relaxation for items that left through move-out + split (D124: one exclusive
+  loan, two live items; today the result is a returned-origin loan below the field's loan, and distinct
+  origins overlap, so two live items are E0202) + K16b / K16d E0204 at the impl in the same step (both
+  accepted today, sound only because the caller still conflicts; K16b must tell `&mut self.rest[0]` from a
+  split part, e.g. via `returned_input_of`), model generator K16d case, iterators.cx P1b `bump_pair`.

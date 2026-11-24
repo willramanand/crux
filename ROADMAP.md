@@ -1478,8 +1478,9 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
       (slice 1 done: shared split_first / split_at D771, P1 iterators.cx as written, K16 caller rejects; slice 2
       done: unsafe split anchor `SliceMut.from_raw_parts_split` + split_first_mut / split_at_mut D772; slice 3
-      OPEN: P1b + K16a move-out / restore + caller relaxation + K16b/d E0204 + model K16d, dogfood-fixes.md
-      `### DF.3c` "Left (DF.3c slice 3)")
+      done: K16a move-out across statements + restore before every exit D773, P1b `next` in iterators.cx; slice 4
+      OPEN: caller relaxation + K16b/d E0204 + model K16d + `bump_pair`, dogfood-fixes.md `### DF.3c`
+      "Left (DF.3c slice 4)")
 - [ ] DF.3e [O] A field of a noncopyable rvalue moves out (`split_at_mut(v, 1).right`, today E0902;
       friction-log 2026-11-24 DF.3c slice 2)
 - [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
