@@ -232,9 +232,23 @@ fn main(): i32 {
 }
 ```
 
-References cannot be stored in struct fields or globals. Not yet: borrowed `match` on enums (`E0902`) and
-references to reference-containing storage (`E0902`). Patterns the analysis cannot prove safe report `E0902`
-("unsupported") rather than guessing.
+References cannot be stored in struct fields or globals. A parameter may be a reference to a value that itself
+borrows (`& &u32`, `&Slice<u8>`, `&mut &u32`): the reference carries the inner loans, and a borrow stored
+through `&mut` must carry only the loans the referent already holds (`E0204`):
+
+```crux expect-error=E0204
+module borrowing::ref_to_ref;
+
+fn put(slot: &mut &u32, value: &u32) {
+    *slot = value; // value's loan may end before *slot's referent does
+}
+
+fn main() {}
+```
+
+Not yet: borrowed `match` on enums (`E0902`), a local holding such a reference (`let rr = &r;`, `E0902`) and
+`&mut StringView` (`E0901`). Patterns the analysis cannot prove safe report `E0902` ("unsupported") rather than
+guessing.
 
 ## Borrowed structs (`ref struct`)
 
@@ -423,7 +437,10 @@ returning `&Window` and a field of type `&Window` (including a self-referential 
 Not yet: arrays of ref structs (`E0901`) and `StringView` fields that carry loans.
 
 A ref struct with a destructor uses its loans when it is dropped, so they last to the end of its scope (or to
-a `return` / `break` that leaves it), not to its last use. Moving the value out ends them. In a generic body a
+a `return` / `break` that leaves it), not to its last use. Moving the value out ends them. The same holds for
+an `if let` binding (to the end of its body), a `match` arm binding (to the end of the arm), a loop's init
+binding (to the loop's exit), a `[move g]` closure capture (with the closure) and a call temporary such as
+`make(&buf).len()` (to the end of the enclosing block). In a generic body a
 value that may run a destructor in some instance (a `ref T` value, a ref struct over `T`) counts too:
 
 ```crux expect-error=E0202

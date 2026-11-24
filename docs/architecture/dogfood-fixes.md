@@ -301,6 +301,19 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   struct) is used at its block end and at every `return` / `break` / `continue` (all open levels: conservative)
   while it is in scope. Moving it out ends its loans (the forward state drops them). Conservative: a ref struct
   over `T` without its own destructor still counts (Rust's `may_dangle` precision not modelled).
+- D764 (DF.3b slice 3) K20 drop levels mirror ForwardBuilder's scopes: an `if let` binding drops at its body's
+  end, a `match` statement arm's bindings and guard / expression temporaries at the arm's end (also used before
+  a false guard leaves), a loop's init binding and condition temporaries at the loop exit, any other call
+  temporary (`Expr::Temporary`) at the end of the statement's block (D105), a `match` expression arm's
+  temporaries with the enclosing statement. `[move g]` captures: covered by the `let` rule (the env is a
+  let-bound ref struct whose `loan_drop` comes from the field); now tested. Conservative: `break` / `continue` use every open level (D763).
+- D765 (DF.3b slice 3) references to borrow-carrying values: the type-level E0902 (checker.cpp resolve_type
+  reference, `&` operand) is gone, so `& &T`, `&Slice<T>`, `&mut &T` are parameter types and call arguments
+  like `&R` (D745: the engine's two-level loans were already generic over `contains_borrow`). Liveness: `&t` of
+  any borrow-carrying local reads t's loans (was ref structs only; an assignment's target root still does not).
+  Stores through `&mut` use DF.2's same-loan check (K8 -> E0204). Kept: a local holding such a reference
+  (E0902, D745 slice 1 limit) and `&mut StringView` (E0901, D558: StringView loans are not tracked, the
+  same-loan check would see none = unsound accept).
 
 ## Implementation notes
 
@@ -422,7 +435,16 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - DF.3b slice 2: call-site E0414 before E0204 (D762). K20 dropck (D763): `Builder::drops` in borrow_cfg.cpp
   emits a symbol use (Evaluate, no expr) per drop-reading `let` at block end / return / break / continue;
   borrow_ssa skips the record point for it. Tests `test_dropck_k20`, manual 06 `dropck`.
-- Left (DF.3b slice 3): K20 for `if let` / `match` / `for` bindings, temporaries and `[move t]` closures,
-  references to borrow-carrying values (E0902 checker.cpp ref-containing storage, E0901 `&mut` view)
-  + K8, `Fn..` bounds imply `ref`, borrow_model gen `ref` instances, `replace<ref T>`, fmt-cx + tree-sitter
-  `ref type`, `Self.X` results in the loans `self` holds (P1 two live items).
+- DF.3b slice 3: first two commits fix DF.3a's hidden G3 reds (conformance runs failfast, so one red hid the
+  next): layout helpers declare `<ref T>`; the raw `read` / deref generic rows now expect the call-site E0204
+  (D760) instead of the per-instance E0102. K20 levels (D764) in borrow_cfg.cpp `Builder::drop_level` /
+  `temp_level`; refs to borrow-carrying values (D765). Tests `test_dropck_k20` (+8 rejects, 4 accepts),
+  `test_refs_to_borrow_carrying_values` (O0 + O2 = 42, RECHECK; K8, dangle, slice store, inner loans via result
+  and argument, StringView E0901); manual 06 `ref_to_ref`. `Fn..` implies `ref` tried and backed out: with F
+  `ref`, a closure capturing `f` by reference (`fn() => f(1)`, test_closure_calls_captured_closure_run) fails
+  E0902 "loans this ref struct carries could not be identified" (env `&F` of a `ref` parameter) and
+  `H<F>` needs `ref struct H<ref T>`; needs the env-capture path to carry a `ref` parameter's opaque loan.
+- Left (DF.3b slice 4): `Fn..` bounds imply `ref` (env capture of a `ref` parameter, above), borrow_model gen
+  `ref` instances + K20 seed (differential unsound 0), `replace<ref T>` (design above), fmt-cx + tree-sitter
+  `ref type`, `Self.X` results in the loans `self` holds (P1 two live items), a local `let rr = &r` of a
+  borrow-carrying value, `&mut StringView` (needs StringView loans).
