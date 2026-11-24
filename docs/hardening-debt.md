@@ -1583,3 +1583,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std | DF.3c slice 2 FAST: split_first_mut / split_at_mut tested on u32 only (no noncopyable / drop element, no zero-size T, no zero-length array data pointer under O2 UB checks) | tests/test_compiler.py test_std_slice_split_mut | HX
 - [ ] test | DF.3c slice 2 FAST: no borrow_model generator case for from_raw_parts_split / split_*_mut (fast differential unsound 0 on existing seeds only); borrow_scaling not re-run at slow sizes | tests/borrow_model | DF.3c slice 3
 - [x] std | R5.10a review nit: hash twos() i16 / isize paths untested (vectors cover i8 / i32 / i64) -> add vectors | stdlib/std/hash.cx ~255 | R5.10b first commit
+- [ ] std-map | R5.10b: `try_insert` returns no old value + no `try_get_or_insert` (generic `V? fails E` = E9000, friction-log 2026-11-24 R5.10b) | stdlib/std/collection/hash_map.cx try_insert | R5.10 carry
+- [ ] std-map | R5.10b slice 1: probe = one control byte at a time; D963 scalar 8-byte group probe (SWAR) + bench vs hashbrown / absl / unordered_map (P1-P6, C1) not done | stdlib/std/collection/hash_map.cx find | R5.10b slice 2
+- [ ] std-map | R5.10b FAST: no Linux O0 / O2, ASan, fuzz; Failing sweep covers try_insert growth only (not reserve / rebuild mid-copy) | tests/test_compiler.py test_std_map | HX
+- [ ] std-map | R5.10b: `Map.new()` fixed SipHash key (D962) = HashDoS exposure until R6a OS random; `with_seed` is the mitigation | stdlib/std/collection/hash_map.cx SEED0 | R6a
+- [ ] std-map | R5.10b: no `iter_mut` / `values_mut` / `retain` / `drain` / `extend` / full entry API (X5 names), no natvis / lldb view (X4), no LSP row (X3) | stdlib/std/collection/hash_map.cx | R5.10b slice 2

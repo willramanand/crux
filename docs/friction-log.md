@@ -484,3 +484,28 @@ Entry format:
 - Workaround: `let s = slice::split_at_mut<u32>(v, 1); return move s.right;` (tests + manual 11 say so).
 - Proposal: a field of an rvalue struct moves out (the rest of the temporary drops); ROADMAP row.
 - Outcome:
+
+## 2026-11-24 R5.10b severity high: generic `T fails E` result is an internal error
+
+- Context: `Map.try_insert(..): V? fails AllocError` (Rust `try_insert` returning the old value).
+- Repro (`cruxc check`):
+  `module main; enum E { a } fn f<V>(v: V): V fails E { return ok(move v); }`
+  `fn main(): i32 { match f<i32>(7) { ok(o) => {}, err(e) => {}, } return 42; }`
+  -> E9000 "invalid map<K, T> key": `Checker::substitute` rebuilds `Result<i32, E>` without
+  registering its result shape, then `check_match` looks it up (`program.enumerations->at`). A
+  `void` / concrete success type works.
+- Workaround: `Map.try_insert` returns `fails AllocError` only (old value dropped); no
+  `try_get_or_insert`; fallible callers `try m.try_reserve(1)` then `insert` / `get_or_insert`.
+- Proposal: register substituted result shapes (the `resolve_type` Result path) in `substitute`;
+  ROADMAP R5.10 carry row.
+- Outcome:
+
+## 2026-11-24 R5.10b severity medium: `char` has no `ops::Eq`
+
+- Context: `Map<char, i32>` (count characters).
+- Repro: `import std::collection::Map; fn main() { var m = Map<char, i32>.new(); }` -> E0414 "type
+  char does not implement Eq" (`==` on `char` works; integers and `bool` satisfy the bound).
+- Workaround: manual example keys on `u8` bytes.
+- Proposal: `char` (and the other built-ins with `==`) conform to `ops::Eq` like the integers;
+  ROADMAP R5.10 carry row.
+- Outcome:

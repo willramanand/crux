@@ -1050,6 +1050,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [ ] R5.10 carry: same-width bit-reinterpreting int cast (`cast_unsigned`; friction-log 2026-11-24 R5.10a)
   - [ ] R5.10 carry: unary `*` / `-` bind tighter than `as` (`*p as u64`; friction-log 2026-11-24 R5.10a)
   - [ ] R5.10 carry (R5c.1): `StringView` / `Slice<u8>` impl Hash once std may conform compound built-ins
+  - [x] R5.10b slice 1 `std::collection::Map<K: Hash + Eq, V>` (branch r5-10b; r5-alloc-collections.md `### R5.10b`)
+  - [ ] R5.10b slice 2: SWAR group probe (D963), bench vs hashbrown / absl / unordered_map (P1-P6, C1), `iter_mut` /
+        `retain` / `drain` / `extend` / entry API, X3 LSP + X4 debugger views (r5-alloc-collections.md `### R5.10b` Left)
+  - [ ] R5.10 carry: generic `T fails E` result shape not registered on substitution -> E9000 (friction-log 2026-11-24 R5.10b);
+        then `Map.try_insert(..): V? fails AllocError` + `try_get_or_insert`
+  - [ ] R5.10 carry: `char` (built-ins with `==`) conform to `ops::Eq` (friction-log 2026-11-24 R5.10b)
 - [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
       (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /
       linear `T` rejected (D113); `Weak<T>` via `.downgrade()` / `.upgrade(): Shared<T>?` (cycle story; leaks

@@ -334,6 +334,10 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   same bytes on every Crux target, so hashes are target-independent), signed ones their two's complement;
   `bool` 1 byte, `char` its scalar as `u32`, text `write_str` = bytes + `0xff` (Rust `str` parity). Alt:
   `Hash<H: Hasher = SipHash13>` interface parameter (every conformance repeated per hasher).
+- D-C287 (R5.10b builder) `Map` lives in leaf `std::collection::hash_map`, re-exported by the
+  `std::collection` facade; slice 1 probes one control byte at a time (D963 groups = slice 2) and
+  `try_insert` returns no old value (E9000 workaround, friction-log 2026-11-24 R5.10b). Iteration yields
+  `&KeyValue<K, V>` (C# `KeyValuePair`; tuples wait for L2). Alt: Rust `(&K, &V)` once tuples land.
 
 Estimate: 13 steps / 30 slices
 
@@ -715,3 +719,38 @@ hand-written 8-term `|` expression measured 1.29x / 1.10x.
 Left (debt R5.10a): `StringView` / `Slice<u8>` / `String` / raw pointer conformances (std cannot conform
 compound built-ins, R5c.1); `fn hash<H: Hasher>` (generic interface methods);
 O2 Linux + fuzz not run (FAST MODE).
+
+### R5.10b
+Slice 1 (branch r5-10b, D962, D963, D-C287). `stdlib/std/collection/hash_map.cx` = leaf module
+`std::collection::hash_map` re-exported by the `std::collection` facade (`Map`, `KeyValue`, `MapIter`,
+`Keys`, `Values`). The leaf is not named `map.cx`: on a case-insensitive file system
+`std::collection::Map` then resolves to that file (E0112), so leaf files must not share a name with a
+facade item (D-C287).
+
+Layout + policy: `ctrl: u8*` (one byte per slot: `EMPTY` 0x80, `DELETED` 0xfe, full = 7-bit tag
+`hash & 0x7f`) and `slots: KeyValue<K, V>*`, two blocks from the map's `AllocRef`; slot count 0 or a
+power of two >= 8; linear probe from `hash >> 7`, key compared only on a tag match; load limit
+`room - room / 8` counting tombstones; an insert at the limit rebuilds (at least double, or the same
+size when tombstones are most of the load: `needed <= limit / 2`); a rebuild rehashes every key into
+fresh blocks and frees the old ones (failure -> map unchanged); `remove` writes `EMPTY` when the next
+slot is empty, else a tombstone. Hash = `hash::hash_one(k0, k1, &key)` (SipHash-1-3); `Map.new()` /
+`using(a)` use a fixed key (D962, debt row), `with_seed(k0, k1)` picks one.
+
+API: `new` / `using` / `with_seed` / `len` / `is_empty` / `capacity` / `allocator` / `get` / `get_mut` /
+`contains_key` / `insert(k, v): V?` / `try_insert(k, v) fails AllocError` / `get_or_insert(k, v): &mut V`
+/ `remove(&k): V?` / `reserve` / `try_reserve` / `clear` / `iter` / `keys` / `values`; `for (kv in map)`
+goes through `iter()` (L1 protocol); items are `&KeyValue<K, V>` / `&K` / `&V` borrowing the map.
+Deviation (std cannot express, friction-log 2026-11-24 R5.10b): a generic `V? fails E` result is
+E9000, so `try_insert` drops the old value and there is no `try_get_or_insert`; fallible callers use
+`try_reserve(1)` first (then `insert` / `get_or_insert` cannot allocate).
+
+Tests: `test_std_map` (basic API; 20000 seeded random ops on a user-struct key vs a direct-indexed
+model; value drop log: replace / remove / clear / map drop each once; `try_insert` under `Failing` at
+every request k < 12 leaves the map unchanged, `Counting` no leak; O0 + O2; E0202 for a live `get` /
+`for` loan + insert / clear, E0414 for a key without `Hash`). Manual ch19 "Hash maps: `Map`"
+(doctested). Perf: not measured in slice 1 (no gate on the bar line; bench project = R5.10c).
+
+Left (slice 2, debt R5.10b): D963 scalar 8-byte group probe (SWAR match on tags) and SIMD at H7; P1-P6
+bench vs hashbrown / absl `flat_hash_map` / `std::unordered_map` + C1 code size; `iter_mut` /
+`values_mut` / `retain` / `drain` / `extend` / full entry API; X3 LSP row, X4 natvis / lldb / gdb views,
+X5 names test; `char` keys (no `ops::Eq`); Linux + ASan + fuzz (FAST MODE).

@@ -339,6 +339,60 @@ Text and byte views have no `Hash` conformance yet: feed them with `state.write_
 `state.write(bytes)`. `Hash.hash` takes `&mut SipHash13` itself, not any `Hasher`, until interfaces can
 declare generic methods (Rust: `fn hash<H: Hasher>`).
 
+## Hash maps: `Map`
+
+`Map<K, V>` maps keys to values by hash (Rust `HashMap`, C# `Dictionary`). The key type implements
+`Hash` and `ops::Eq` (integers, `bool`, or your struct with both; `char` has no `ops::Eq` yet). `insert` returns the
+old value (`V?`), `get` / `get_mut` return `null` for a missing key, `get_or_insert` is the "add or
+update" entry point, and `for (kv in map)` walks the entries (`kv.key`, `kv.value`) in an unspecified
+order; `keys()` / `values()` walk one side.
+
+```crux run expect-exit=0
+module collections::maps;
+
+import std::collection::Map;
+
+fn main(): i32 {
+    var ages = Map<u32, i32>.new();
+    let old = ages.insert(7, 30);       // null: 7 was new
+    if (old != null) {
+        return 1;
+    }
+    if ((ages.insert(7, 31) ?? 0) != 30) {   // the replaced value comes back
+        return 2;
+    }
+    let key: u32 = 7;
+    if let age = ages.get(&key) {
+        if (*age != 31) {
+            return 3;
+        }
+    }
+    var counts = Map<u8, i32>.new();
+    for (c in "hello".bytes()) {
+        *counts.get_or_insert(*c, 0) += 1;   // count each byte
+    }
+    var total = 0;
+    for (kv in counts) {
+        total += kv.value;
+    }
+    let l: u8 = 'l' as u8;
+    if (total != 5 || counts.len() != 4) {
+        return 4;
+    }
+    let gone = counts.remove(&l);
+    if (counts.contains_key(&l)) {
+        return 5;
+    }
+    return 0;
+}
+```
+
+Like `ArrayList`, growth is visible: `insert` / `get_or_insert` / `reserve` stop the program when the
+allocator fails, `try_insert` / `try_reserve` return the `AllocError` and leave the map unchanged.
+Holding a `get` result or looping over the map while inserting is a borrow error (E0202). `Map.new()`
+hashes with a fixed SipHash key for now (OS randomness comes with R6a), so a map that holds keys an
+attacker picks should take a secret key: `Map<K, V>.with_seed(k0, k1)`.
+
 Not yet: `a == b` on whole lists (it waits for conditional conformance, so `equal` is the way today),
-`for` loops over a list (use a counted loop and `list[i]`), `sort`, `iter` / `map` / `filter`, `Map<K, V>` and
-`Set<K>` (ROADMAP R5.10).
+`sort`, `map` / `filter`, the full entry API and `try_insert` returning the old value (R5.10b slice 2),
+and `Set<K>` (R5.10c).
