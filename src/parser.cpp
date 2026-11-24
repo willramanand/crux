@@ -456,6 +456,9 @@ class Parser {
         while (!embeds.empty() && embeds.back().start >= from) {
             embeds.pop_back();
         }
+        // H5.4: the gated arms / blocks of the discarded nodes (select_target would touch freed
+        // Stmt / Expr).
+        std::erase_if(condition_blocks, [&](const auto& site) { return site.start >= from; });
     }
     // L4 (core-ergonomics.md section 4, D641, D-C217): `@build::embed("path")` -> `Slice<u8>`,
     // `@build::embed_text("path")` -> `StringView`, after `@` (taken). The only built-in
@@ -2225,7 +2228,8 @@ class Parser {
                 }
                 arm->span.end = ts[pos - 1].span.end;
                 if (!arm->target_conditions.empty()) {
-                    condition_blocks.push_back({{}, nullptr, left.get(), arm.get()});
+                    condition_blocks.push_back(
+                        {{}, nullptr, left.get(), arm.get(), arm->span.start});
                 }
                 left->arms.push_back(std::move(arm));
             }
@@ -2655,7 +2659,8 @@ class Parser {
             }
             auto inner = block();
             inner->span.start = start;
-            condition_blocks.push_back({std::move(conditions), inner.get()});
+            condition_blocks.push_back(
+                {std::move(conditions), inner.get(), nullptr, nullptr, start});
             return inner;
         }
         if (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "{") {

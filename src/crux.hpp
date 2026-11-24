@@ -1646,6 +1646,8 @@ struct Module {
         Stmt* block = nullptr;
         Expr* match = nullptr;
         MatchArm* arm = nullptr;
+        // Source start of the block / arm: parser recovery drops the sites of nodes it frees.
+        size_t start = 0;
     };
     std::vector<ConditionBlock> condition_blocks = {};
 };

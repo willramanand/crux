@@ -16802,6 +16802,19 @@ fn main():i32{
         data=self.envelope(self.invoke('check',record,'--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
 
+    def test_target_condition_sites_dropped_on_recovery(self):
+        # H5 fix round 1: a statement that fails after a gated arm / block is recovered and its
+        # nodes freed; the condition sites must go with them (was a use-after-free in select_target).
+        for gate in ('os("windows")','os("linux")'):
+            for body in ('let z=match e { @target::'+gate+' .a => 1, _ => 2, } < 1 < 2; return 0;',
+                         'if (true) { @target::'+gate+' { let q=1; } } else 1 < 2 < 3; return 0;',
+                         '@target::'+gate+' { let q=1; } let z=1 < 2 < 3; return 0;'):
+                with self.subTest(gate=gate,body=body):
+                    source=self.fixture('module uaf;enum E{a,b} fn f(e:E):i32{'+body+'} fn main(){}')
+                    result=self.invoke('check',source,'--format','json')
+                    data=self.envelope(result)
+                    self.assertEqual(result.returncode,1,result.stderr)
+                    self.assertIn(data['diagnostics'][0]['code'],('E0003','E0004'),data)
 
     def test_runtime_builtin_std_only(self):
         # SA.6 slice 3 (D-C296): std::memory intrinsics bind by their `@runtime::builtin`
