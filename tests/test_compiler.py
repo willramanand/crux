@@ -13534,6 +13534,28 @@ fn main():i32{
                 self.assertRegex(sections.get(name, ""), re.compile(pattern, re.S))
         self.assertNotIn("__aarch64_", listing)  # no outline-atomic helper calls
 
+    def test_atomic_fence_symbol_import(self):
+        # H4.2b (D867): `import std::atomic::fence;` binds the compiler-provided fence, so a bare
+        # `fence(.acquire)` works like `atomic::fence`; E0861 still checks its order; other
+        # names stay E0110.
+        program = ("module main; import std::atomic::fence; import std::atomic::compiler_fence;"
+                   "fn main(): i32 { fence(.seq_cst); compiler_fence(.acquire); return 42; }")
+        self.native(program, 42)
+        source = self.fixture(program)
+        executable = source.parent / ("fence-ir.exe" if os.name == "nt" else "fence-ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertRegex(function_body(slot_ir(records[0].parent), "crux_fn_main$main"),
+                         r"fence seq_cst\n\s*fence syncscope\(\"singlethread\"\) acquire")
+        data = self.reject("module main; import std::atomic::fence; fn main() { fence(.relaxed); }",
+                           "E0861")
+        self.assertTrue(any("relaxed fence" in d["message"] for d in data["diagnostics"]), data)
+        data = self.reject("module main; import std::atomic::barrier; fn main() {}", "E0110")
+        self.assertTrue(any("declares no symbol 'barrier'" in d["message"]
+                            for d in data["diagnostics"]), data)
+
     def test_atomic_rejections(self):
         # E0861 table (memory-model.md B), E0860 widths, E0102 op / T mismatches.
         prelude = self.ATOMIC_PRELUDE

@@ -127,7 +127,21 @@ fn main(): i32 {
 relaxed store pairs with an acquire fence after a relaxed load that reads it).
 `atomic::compiler_fence(order)` emits no instruction: it only stops the compiler from moving memory
 accesses across it, which is what a signal handler and the code it interrupts need (both run on one
-thread).
+thread). Both can be imported by name and called bare:
+
+```crux run expect-exit=3
+module manual::fences;
+
+import std::atomic::Atomic;
+import std::atomic::fence;
+
+fn main(): i32 {
+    let data = Atomic<i32>.new(0);
+    data.store_explicit(3, .relaxed);
+    fence(.release); // orders the relaxed store before any later flag store
+    return data.load_explicit(.relaxed);
+}
+```
 
 ## Widths: E0860
 

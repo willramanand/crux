@@ -183,6 +183,10 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   pair in memory (null niche only at the C boundary, R6a.7), so no one-word atomic fits. Re-gain path: null-niche
   storage layout for `T*?` (ROADMAP row), then `Atomic<T*?>` = ptr ops + select at the op. Alt: compiler-special
   `Atomic<T*?>` storage (one word, convert per op) without touching the general `T*?` layout.
+- D867 (H4.2b) `import std::atomic::fence;` / `compiler_fence` = an import hook (modules.cpp `symbol`: the
+  fence names of `std.atomic` bind with no declaration; checker `atomic_fence` takes the bare call). Lane C's
+  `@runtime::builtin` bodiless std declarations (D-C296) were not on main yet; once they land, declare both
+  fences that way in std/atomic.cx and drop the hook. Alt: wait for D-C296.
 
 ## H4.2 implementation notes
 - Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /

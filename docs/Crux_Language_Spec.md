@@ -781,6 +781,7 @@ Rules:
    - RMW arithmetic says `wrapping` because hardware wraps and section 5 forbids silent wrap. A checked atomic add is a std
      CAS loop. [T3, T5]
 5. `std::atomic::fence(order)` and `compiler_fence(order)` (an ISR/signal fence that emits no instruction).
+   Both import by name (`import std::atomic::fence;` then `fence(.acquire)`).
 6. `std::memory::InteriorMut<T>` is the only way to mutate through `&`. `Atomic<T>` and later `Cell`/`Mutex`
    build on it. A parameter or reference whose type contains it never gets `readonly` or `noalias` (this extends
    the `docs/IMPLEMENTATION.md` readonly / noalias lowering). [T8]

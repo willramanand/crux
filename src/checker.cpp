@@ -8219,11 +8219,24 @@ class Checker {
         return true;
     }
     // `atomic::fence(.acquire)` / `atomic::compiler_fence(.seq_cst)`; false for any other call.
+    // H4.2b (D867): also the bare `fence(..)` after `import std::atomic::fence;`.
     bool atomic_fence(E& e) {
-        if (e->text.find('.') == std::string::npos || local_root(e->text)) {
+        if (local_root(e->text)) {
             return false;
         }
-        const auto selected = module_member(program, unit, e->text);
+        std::optional<std::pair<Module*, std::string>> selected;
+        if (e->text.find('.') == std::string::npos) {
+            if (functions.contains(e->text)) {
+                return false; // this module's own `fn fence`
+            }
+            const auto* symbol = imported_symbol(unit, e->text);
+            if (!symbol || symbol->kind != Unit::ImportedSymbol::Function) {
+                return false;
+            }
+            selected.emplace(&program.units[symbol->unit]->module, symbol->name);
+        } else {
+            selected = module_member(program, unit, e->text);
+        }
         if (!selected || !is_atomic_module(selected->first->name) ||
             !is_atomic_fence(selected->second)) {
             return false;
