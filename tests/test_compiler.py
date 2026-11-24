@@ -17043,6 +17043,16 @@ fn main():i32{
             try show("atomic", match fs::write_atomic(p, "x".bytes()) { ok() => null, err(e) => e, });
             try show("read", match fs::read_file(p, AllocRef.heap()) { ok(d) => null, err(e) => e, });
             try show("meta", match fs::metadata(p) { ok(m) => null, err(e) => e, });
+            // The same rule for an env name (a view made through `unsafe`); POSIX: plain bytes.
+            let bad_name: u8[2] = [67, 255];
+            var name_failed: io::Error? = null;
+            // SAFETY: deliberately not UTF-8, to reach var_os's D854 refusal.
+            unsafe {
+                name_failed = match env::var_os(StringView.from_utf8_unchecked(&bad_name)) {
+                    ok(v) => null, err(e) => e,
+                };
+            }
+            try show("env", name_failed);
             // write_atomic onto a symlink replaces the link, never writes through it.
             let link = PathView.new("link".bytes());
             if (try fs::exists(link)) {
@@ -17075,22 +17085,27 @@ fn main():i32{
                 try:
                     os.symlink("real.txt", home / "link")
                     linked = True
-                except OSError:  # Windows without the symlink privilege / developer mode
+                except OSError as error:  # Windows without the symlink privilege / developer mode
                     linked = False
+                    # Never silent: the row is part of the R6a.5 review (write_atomic on a link).
+                    print(f"test_os_boundary_security ({mode}): write_atomic link row not run, "
+                          f"os.symlink failed: {error}", file=sys.stderr)
                 run = subprocess.run([str(executable)], capture_output=True, env=env, cwd=home,
                                      timeout=30 * SCALE)
                 self.assertEqual(run.returncode, 0, run)
                 lines = run.stdout.decode("utf-8").splitlines()
                 self.assertEqual(lines[0], "eq unset")
                 if os.name == "nt":
-                    self.assertEqual(lines[1:5], ["write invalid input", "atomic invalid input",
-                                                  "read invalid input", "meta invalid input"])
+                    self.assertEqual(lines[1:6], ["write invalid input", "atomic invalid input",
+                                                  "read invalid input", "meta invalid input",
+                                                  "env invalid input"])
                     self.assertFalse(any(name != "real.txt" and name != "link"
                                          for name in os.listdir(home)), os.listdir(home))
                 else:
-                    self.assertEqual(lines[1:5], ["write ok", "atomic ok", "read ok", "meta ok"])
+                    self.assertEqual(lines[1:6],
+                                     ["write ok", "atomic ok", "read ok", "meta ok", "env ok"])
                 if linked:
-                    self.assertEqual(lines[5:], ["link ok"])
+                    self.assertEqual(lines[6:], ["link ok"])
                     self.assertFalse((home / "link").is_symlink())
                     self.assertEqual((home / "link").read_bytes(), b"new")
                     self.assertEqual((home / "real.txt").read_bytes(), b"old")
