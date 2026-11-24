@@ -1,0 +1,24 @@
+module main;
+// R6a.9e slice 3 SDK sample: Vulkan + Win32 types and constants through [c-import.*] tables.
+// No C calls, so the program links without vulkan-1 / user32 (the R6a.9d run test covers calls).
+import c::vk;
+import c::win;
+import std::memory;
+
+fn main(): i32 {
+    let extent: vk::VkExtent2D = { width: 640, height: 480 };
+    if (extent.width != 640 || memory::size_of<vk::VkExtent2D>() != 8) {
+        return 1;
+    }
+    if (vk::VK_API_VERSION_1_0 == 0) {
+        return 2;
+    }
+    let rect: win::RECT = { left: 0, top: 0, right: 64, bottom: 64 };
+    if (rect.right != 64 || memory::size_of<win::RECT>() != 16) {
+        return 3;
+    }
+    if (memory::size_of<win::MSG>() != 48) {
+        return 4;
+    }
+    return 0;
+}

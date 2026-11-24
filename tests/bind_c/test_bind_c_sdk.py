@@ -8,6 +8,11 @@ field offsets from `cruxc --emit-layout` == clang's (the manifest). Windows run 
 window (RegisterClassExW / CreateWindowExW / PeekMessageW / DestroyWindow) and vkCreateInstance
 through the bindings. A missing SDK is a printed SKIP with its reason, not a failure.
 
+R6a.9e slice 3: the `tests/bind_c/sdk` sample project imports both SDKs through `[c-import.*]`
+tables with environment-rooted include roots (D793) + `clang_builtins` (D795). Cold LSP cache ->
+one PKG0002 note; `crux run` -> exit 0; `--locked` passes; then an LSP session: no diagnostics,
+completion after `vk::`, hover with the C-import marker, go-to-definition into the cache.
+
 Usage: python -I tests/bind_c/test_bind_c_sdk.py <crux> <cruxc> <work_dir>
 """
 import json
@@ -24,6 +29,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 import vendor_c  # noqa: E402
+sys.path.insert(0, str(HERE))
+from test_c_import import lsp_session, no_libclang  # noqa: E402
 
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
@@ -210,6 +217,64 @@ def run_case(cruxc, work, vk_out, win_out, manifests):
            ran.returncode == 0, f"exit {ran.returncode}\n{ran.stdout}{ran.stderr}")
 
 
+def sdk_project_case(crux, work, bound_roots, system_roots):
+    """Slice 3: the SDK sample `crux.toml` project (env roots, LSP over real SDK bindings)."""
+    roots = {}
+    for d in bound_roots + system_roots:  # first wins: NETFXSDK has an `um` too
+        roots.setdefault(d.name.lower(), d)
+    msvc = next((d for d in system_roots if "msvc" in str(d).lower()
+                 and d.name.lower() == "include"), None)
+    if not {"um", "shared", "ucrt"} <= roots.keys() or msvc is None:
+        print("SKIP sdk project: no um / shared / ucrt / MSVC include in the developer INCLUDE")
+        return
+    root = work / "sdk-project"
+    shutil.copytree(HERE / "sdk", root)
+    env = dict(os.environ, CRUX_WINSDK_UM=str(roots["um"]), CRUX_WINSDK_SHARED=str(roots["shared"]),
+               CRUX_WINSDK_UCRT=str(roots["ucrt"]), CRUX_MSVC_INCLUDE=str(msvc))
+    uri = (root / "src" / "main.cx").resolve().as_uri()
+    # Line 8 (0-based) `    let extent: vk::VkExtent2D`: `vk::` ends at 20, the name spans 20-29.
+    hover = {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+             "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 22}}}
+    _, cold = lsp_session(crux, root, [hover],
+                          env=dict(env, CRUX_LIBCLANG=no_libclang(work)["CRUX_LIBCLANG"]))
+    notes = [d for d in cold if d.get("code") == "project-context"]
+    expect("sdk project: cold LSP cache -> one PKG0002 'run crux build' note",
+           len(notes) == 1 and "run crux build" in notes[0]["message"], str(cold)[:2000])
+    start = time.perf_counter()
+    ran = subprocess.run([str(crux), "run", "--manifest-path", str(root / "crux.toml")],
+                         capture_output=True, text=True, timeout=900, env=env)
+    print(f"STAT sdk project: cold crux run ms={int((time.perf_counter() - start) * 1000)}")
+    if not expect("sdk project: crux run over Vulkan + Win32 c-imports exits 0",
+                  ran.returncode == 0, ran.stdout + ran.stderr):
+        return
+    locked = subprocess.run([str(crux), "build", "--locked", "--manifest-path",
+                             str(root / "crux.toml")], capture_output=True, text=True,
+                            timeout=900, env=env)
+    expect("sdk project: build --locked passes (rows recorded)", locked.returncode == 0,
+           locked.stdout + locked.stderr)
+    replies, diagnostics = lsp_session(crux, root, [
+        hover,
+        {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
+         "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 20}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition",
+         "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 22}}},
+    ], env=env)
+    expect("sdk project LSP: imports resolve, no diagnostics", diagnostics == [],
+           str(diagnostics)[:2000])
+    text = json.dumps(replies.get(2, {}).get("result"))
+    expect("sdk project LSP: hover shows VkExtent2D + the C-import marker",
+           "VkExtent2D" in text and "C import from `" in text, text[:2000])
+    # Thousands of bound items: the server returns a capped, incomplete first page.
+    items = (replies.get(3, {}).get("result") or {}).get("items", [])
+    labels = {item.get("label") for item in items}
+    expect("sdk project LSP: completion after vk:: lists bound items (capped page)",
+           len(items) >= 50 and {"VkBuffer", "VkInstance_T"} <= labels, str(items[:20]))
+    text = json.dumps(replies.get(4, {}).get("result")).lower()
+    generated = (root / ".crux" / "c-import" / "c" / "vk.cx").resolve().as_uri().lower()
+    expect("sdk project LSP: go-to-definition opens the generated vk.cx", generated in text,
+           text[:2000])
+
+
 def main():
     crux, cruxc, work = (Path(arg).resolve() for arg in sys.argv[1:4])
     shutil.rmtree(work, ignore_errors=True)
@@ -274,6 +339,10 @@ def main():
             run_case(cruxc, work, outputs["vk"], outputs["win"], manifests)
         else:
             print("SKIP run: needs both the Vulkan and the Win32 binding")
+        if vk_include is not None and bound_roots:
+            sdk_project_case(crux, work, bound_roots, system_roots)
+        else:
+            print("SKIP sdk project: needs both the Vulkan SDK and the Windows SDK")
     elif vk_include is not None and Path("/usr/include/xcb/xcb.h").is_file():
         args = ["--include", str(vk_include), "--include", "/usr/include/xcb", "--sysroot", "/",
                 "--system-include", str(builtin), "--system-include",

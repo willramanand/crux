@@ -1,0 +1,19 @@
+# R6a.9e slice 3 SDK sample (tests/bind_c/test_bind_c_sdk.py): real Vulkan + Win32 headers
+# through [c-import.*] tables. Roots outside the package come from the environment (D793):
+# VULKAN_SDK as installed, the CRUX_WINSDK_* / CRUX_MSVC_INCLUDE values from the developer
+# INCLUDE (the test sets them). Never fetched, never vendored.
+[package]
+name = "sdk-sample"
+version = "0.1.0"
+
+[c-import.vk]
+header = "c/vk.h"
+include = ["${VULKAN_SDK}/Include"]
+clang_builtins = true
+
+[c-import.win]
+header = "c/win.h"
+include = ["${CRUX_WINSDK_UM}", "${CRUX_WINSDK_SHARED}"]
+system_include = ["${CRUX_WINSDK_UCRT}", "${CRUX_MSVC_INCLUDE}"]
+define = ["WIN32_LEAN_AND_MEAN", "UNICODE"]
+clang_builtins = true
