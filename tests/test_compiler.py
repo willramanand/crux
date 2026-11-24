@@ -13964,6 +13964,83 @@ fn main():i32{
             with self.subTest(reject=text):
                 self.reject(prelude + text + "\n", code)
 
+    def test_std_thread_panic_serialized(self):
+        # R8.1 slice 3 (D868): once a thread was started, a panic line names its thread
+        # ("thread '<name>' panicked at file:line:col: ..."; the starter is 'main', an unnamed
+        # child '<unnamed>'); concurrent panics print exactly one line (the rest park until the
+        # abort) and the exit code is a main-thread panic's. A program that never starts a thread
+        # keeps the plain "file:line:col: ..." line.
+        def run(name, text):
+            source = self.fixture(text)
+            executable = source.parent / (name + (".exe" if os.name == "nt" else ""))
+            result = self.invoke("build", source, "-o", executable, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            return subprocess.run([str(executable)], capture_output=True, text=True,
+                                  timeout=10 * SCALE)
+        plain = run("plain", "module main;\nfn main() { assert(false, \"boom\"); }\n")
+        self.assertNotEqual(plain.returncode, 0)
+        self.assertRegex(plain.stderr, r"^main\.cx:2:\d+: P0009: assertion failed: boom")
+        self.assertNotIn("thread '", plain.stderr)
+        named = run("named", "module main; import std::thread::Builder; import std::io;\n"
+                    "fn main(): i32 { discard io::println(\"before\");\n"
+                    "    match Builder.new().name(\"worker\").start(fn (): i32 {"
+                    " assert(false, \"boom\"); return 1; }) {\n"
+                    "        ok(h) => { return (move h).join(); }, err(e) => {}, }\n"
+                    "    return 7; }\n")
+        self.assertEqual(named.returncode, plain.returncode, named.stderr)
+        self.assertEqual(named.stdout.replace("\r\n", "\n"), "before\n")
+        self.assertRegex(named.stderr, r"^thread 'worker' panicked at main\.cx:3:\d+: P0009: "
+                                       r"assertion failed: boom")
+        unnamed = run("unnamed", "module main; import std::thread;\n"
+                      "fn main(): i32 { let h = thread::start(fn (): i32 {"
+                      " assert(false, \"lost\"); return 1; }); return (move h).join(); }\n")
+        self.assertEqual(unnamed.returncode, plain.returncode, unnamed.stderr)
+        self.assertRegex(unnamed.stderr, r"^thread '<unnamed>' panicked at main\.cx:2:")
+        late = run("late", "module main; import std::thread;\n"
+                   "fn main(): i32 {\n"
+                   "    let h = thread::start(fn (): bool { return thread::current_name() == null; });\n"
+                   "    if (!(move h).join()) { return 1; }\n"
+                   "    if let name = thread::current_name() { if (name != \"main\") { return 2; } }"
+                   " else { return 3; }\n"
+                   "    assert(false, \"late\"); return 0; }\n")
+        self.assertEqual(late.returncode, plain.returncode, late.stdout + late.stderr)
+        self.assertRegex(late.stderr, r"^thread 'main' panicked at main\.cx:6:\d+: P0009: "
+                                      r"assertion failed: late")
+        # Stress (<= 10 s, or until a `stop-panic-stress` file appears in the work dir):
+        # 8 children panic at once while main waits; exactly one well-formed panic line.
+        many = ("module main; import std::thread; import std::thread::JoinHandle;\n"
+                "fn boom(): i32 { assert(false, \"race\"); return 0; }\n"
+                "fn main(): i32 {\n"
+                + "".join("    let h%d = thread::start(fn (): i32 { return boom(); });\n" % k
+                          for k in range(8))
+                + "    return (move h0).join() + (move h1).join() + (move h2).join()"
+                  " + (move h3).join() + (move h4).join() + (move h5).join() + (move h6).join()"
+                  " + (move h7).join(); }\n")
+        self.accept(many, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                other = self.invoke("check", self.fixture(many), "--target", target,
+                                    "--format", "json")
+                self.assertEqual(other.returncode, 0, self.envelope(other))
+        source = self.fixture(many)
+        executable = source.parent / ("many.exe" if os.name == "nt" else "many")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        started, rounds = time.monotonic(), 0
+        while (rounds < 5 or time.monotonic() - started < 3) and rounds < 200 \
+                and time.monotonic() - started < 10 and not (WORK / "stop-panic-stress").exists():
+            rounds += 1
+            race = subprocess.run([str(executable)], capture_output=True, text=True,
+                                  timeout=10 * SCALE)
+            self.assertEqual(race.returncode, plain.returncode, race.stderr)
+            lines = race.stderr.splitlines()
+            self.assertEqual(sum("panicked at" in line for line in lines), 1, race.stderr)
+            self.assertRegex(lines[0], r"^thread '<unnamed>' panicked at main\.cx:2:\d+: P0009: "
+                                       r"assertion failed: race \(false\)$")
+            for line in lines[1:]:
+                self.assertRegex(line, r"^crux-(trace|frame) ")
+        self.assertGreaterEqual(rounds, 5)
+
     def test_inferred_result_shape(self):
         # A generic `R fails E` whose R a call binds names a result shape nothing spelled
         # (E9000 "invalid map<K, T> key" before R8.1 slice 2), at the call and in instances.

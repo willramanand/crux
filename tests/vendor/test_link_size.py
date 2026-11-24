@@ -159,6 +159,13 @@ def main():
     if not expect("hello builds", run.returncode == 0 and exe.is_file(), run.stdout + run.stderr):
         return finish(work)
     expect("hello runs", subprocess.run([str(exe)]).returncode == 0)
+    # R8.1 slice 3 (pay for what you use): no thread runtime in a program that starts no thread:
+    # no OS thread import, no std::thread panic hooks.
+    image = exe.read_bytes()
+    threads = [name for name in (b"CreateThread", b"pthread_create") if name in image]
+    threads += [name for name in ("crux_rt_threads_started", "crux_rt_thread_label",
+                                  "crux_rt_thread_start") if name in release_map]
+    expect("hello: no thread runtime linked", not threads, f"{threads}")
     inputs = crux_inputs(line, work)
     expect("link line has Crux object + runtime inputs", len(inputs) >= 3, f"{line}")
 

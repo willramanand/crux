@@ -156,10 +156,72 @@ static void crux_trace(void) {
 }
 #endif
 void crux_rt_flush_stdout(void); // runtime/stdout.c (R6a.4f)
+// R8.1 slice 3 (concurrency.md section 1, D868): std::thread registers these hooks before it
+// starts its first thread; until then no other Crux thread exists and a panic prints exactly
+// as before (no thread label, no extra imports in programs that never start a thread).
+// `label` writes the calling thread's name (at most `capacity` bytes, the count returned);
+// `current` returns the calling thread's OS id (never 0).
+typedef size_t (*CruxThreadLabel)(char* out, size_t capacity);
+typedef uint64_t (*CruxThreadCurrent)(void);
+static CruxThreadLabel crux_thread_label;
+static CruxThreadCurrent crux_thread_current;
+static uint64_t crux_main_thread;
+// 0 = no panic yet; else the OS id of the one thread allowed to print its panic.
+static uint64_t crux_panic_owner;
+// The first call wins: `main_thread` is the caller's id, the thread that starts the first
+// thread (the program's main thread unless a foreign C thread starts one first).
+void crux_rt_threads_started(CruxThreadLabel label, CruxThreadCurrent current,
+                             uint64_t main_thread) {
+    uint64_t none = 0;
+    if (__atomic_compare_exchange_n(&crux_main_thread, &none, main_thread, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&crux_thread_current, current, __ATOMIC_RELEASE);
+        __atomic_store_n(&crux_thread_label, label, __ATOMIC_RELEASE);
+    }
+}
+// The id `crux_rt_threads_started` recorded, or 0 before any thread was started.
+uint64_t crux_rt_main_thread(void) {
+    return __atomic_load_n(&crux_main_thread, __ATOMIC_ACQUIRE);
+}
+// A panicking thread that lost the race waits here until the winner's abort ends the process.
+static _Noreturn void crux_panic_park(void) {
+    for (;;) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#endif
+    }
+}
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
-    // R6a.4f (D852): what std::io buffered for stdout goes out before the panic line.
-    crux_rt_flush_stdout();
-    fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
+    const CruxThreadLabel label = __atomic_load_n(&crux_thread_label, __ATOMIC_ACQUIRE);
+    if (label) {
+        // Threads exist: one panic prints, every other thread's panic parks, so panic lines
+        // never interleave. A second panic on the owner (a panic while printing) skips to abort.
+        const CruxThreadCurrent current = __atomic_load_n(&crux_thread_current, __ATOMIC_ACQUIRE);
+        const uint64_t self = current();
+        uint64_t none = 0;
+        if (!__atomic_compare_exchange_n(&crux_panic_owner, &none, self, 0, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE)) {
+            if (none != self) {
+                crux_panic_park();
+            }
+            fflush(stderr);
+#ifdef _WIN32
+            _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+            abort();
+        }
+        crux_rt_flush_stdout(); // (not serialized against other writers until R8.5)
+        char name[64];
+        const size_t size = label(name, sizeof name);
+        fprintf(stderr, "thread '%.*s' panicked at %s:%u:%u: %s\n", (int)size, name, file, line,
+                column, category);
+    } else {
+        // R6a.4f (D852): what std::io buffered for stdout goes out before the panic line.
+        crux_rt_flush_stdout();
+        fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
+    }
     crux_trace();
     fflush(stderr);
 #ifdef _WIN32
