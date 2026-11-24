@@ -37,7 +37,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
 - `std::sys::posix` (43 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (41 items, `stdlib/std/sys/windows.cx`)
-- `std::thread` (16 items, `stdlib/std/thread.cx`)
+- `std::thread` (19 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
 
 ## `std::arena`
@@ -827,6 +827,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Builder.stack_size` | fn | `pub fn Builder.stack_size(self: Self, bytes: usize): Builder` | The thread's stack, in bytes: at least 64 KiB (0 included), rounded up to a 16 KiB multiple on every OS (the OS may round further). |
 | `Builder.start` | fn | `pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R> fails io::Error` | Runs `f` on a new thread with these settings; the OS error when it cannot start one. |
 | `available_parallelism` | fn | `pub fn available_parallelism(): usize` | How many threads can run at once (online processors), at least 1. |
+| `Scope` | struct | `pub struct Scope` | A thread scope (R8.3, concurrency.md section 2): `scope(f)` hands `f` a `&Scope`; every thread `Scope.start` starts inside it has ended before `scope` returns, so those threads may borrow what live... |
+| `scope` | fn | `pub fn scope<linear R, F: FnOnce(&Scope): R>(f: F): R` | Runs `f` with a fresh scope, then waits for every thread started in it (also those its threads started), and returns what `f` returned. |
+| `Scope.start` | fn | `pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F): JoinHandle<R>` | Runs `f` on a new thread of this scope (unnamed, 2 MiB stack); it may borrow what lives outside the scope body (see `scope`). |
 
 ## `std::time`
 

@@ -1039,6 +1039,10 @@ struct Expr {
     bool fresh_loan = false;
     // DF.3b slice 9 (D775): a call to the shipped std::memory replace (Function::store_through).
     bool store_through = false;
+    // R8.3 (concurrency.md S1-S2): a call to the shipped `thread::Scope.start`
+    // (Function::scoped_spawn): its closure's loans must be the scope body's inputs and stay
+    // live until the body ends.
+    bool scoped_spawn = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
     // R5.9a: a hole the handler lowering already checked before placing it in a step call;
@@ -1197,6 +1201,12 @@ struct Function {
     // body moves bitwise, so every call is checked as the store `*dest = value` (same-loan
     // store, D758) and the result carries the loans `*dest` held.
     bool store_through = false;
+    // R8.3 (sealed by path, std::thread): `Scope.start` (scoped_spawn), `thread::scope`
+    // (scope_entry); scope_body marks the closure literal given to `thread::scope`, the one
+    // function whose inputs a scoped start may borrow (S1).
+    bool scoped_spawn = false;
+    bool scope_entry = false;
+    bool scope_body = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled

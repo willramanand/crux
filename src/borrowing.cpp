@@ -2103,6 +2103,8 @@ class BorrowChecker {
     std::unordered_map<int, int> returned_input_of;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
+    // R8.3 (S2): one hold site per `Scope.start` call (the Deferred join key), made on first use.
+    std::unordered_map<const Expr*, std::unique_ptr<Stmt>> spawn_sites;
     // Holders prune() dropped while the right operand of `&&` / `||` / `??` ran (null otherwise).
     // The a3 graph has no block for the operand, so its join (unite of the left state, which
     // still holds them) gets no edge-death row: the logged ids become prune candidates again.
@@ -4150,6 +4152,32 @@ class BorrowChecker {
             }
         }
     }
+    // R8.3 (S1, concurrency.md section 2): a scoped thread's closure may borrow only the scope
+    // body's inputs (what the body closure captured, which outlives the scope's join, or a
+    // global); a body local or temporary dies before the join, and any other function's inputs
+    // may end before it (only the closure literal `thread::scope` runs is a scope body).
+    void scoped_spawn_scan(const LoanSet& checked, Span span) {
+        for (const auto& reference : checked) {
+            const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+            if (temporary_resources.contains(path.root) || temporary_roots.contains(path.root)) {
+                source.fail("E0204", "a scoped thread cannot borrow a temporary (S1)", span);
+            }
+            if (path.root.is_local()) {
+                source.fail("E0204",
+                            "a scoped thread may borrow only what lives outside the scope body "
+                            "(S1): this closure borrows a local of the body, which dies before "
+                            "the scope joins; move it in with `fn [move x](..)`",
+                            span);
+            }
+            if (path.root.is_parameter() && !function.scope_body) {
+                source.fail("E0204",
+                            "a scoped thread may borrow only in the closure given to "
+                            "`thread::scope` (S1): here the borrowed input may end before the "
+                            "scope joins; start it there or move the values in",
+                            span);
+            }
+        }
+    }
     // A deferred call's captured references must not borrow a temporary (resource / root).
     void defer_scan(const LoanSet& checked, Span span) {
         for (const auto& reference : checked) {
@@ -5161,6 +5189,7 @@ class BorrowChecker {
             Value result = unknown(e.type);
             bool capture = registering_defer && registering_defer->expr.get() == &e;
             std::vector<Value> arguments;
+            std::optional<Value> spawned; // R8.3: a `Scope.start` closure argument
             Value returned_input;
             LoanSet more_input_refs;
             bool more_absences = false;
@@ -5269,6 +5298,13 @@ class BorrowChecker {
                     more_input_refs.merge(argument.references.def());
                     more_absences = more_absences || !argument.absences.empty();
                 }
+                // R8.3: S1 + the S2 hold also cover a deferred `Scope.start` (it runs at the end
+                // of its block, and the closure still borrows only what outlives the join).
+                if (e.scoped_spawn && argument_index == 1) {
+                    scoped_spawn_scan(argument.references.check(), arg->span);
+                    spawned = argument;
+                    spawned->moves.clear();
+                }
                 if (capture) {
                     // sp6f2: sparse -> the escape summary's temporary flags decide; a hit replays
                     // the per-reference scan (raising nothing = E9000).
@@ -5285,6 +5321,28 @@ class BorrowChecker {
                     argument.moves.clear();
                     arguments.push_back(std::move(argument));
                 }
+            }
+            // R8.3 (S2): the closure's loans stay live until the scope body ends (the scope
+            // joins after it), held like a deferred call's arguments at the body's outermost
+            // scope; a later conflicting use of the place in the body is a borrow error.
+            if (spawned && !spawned->references.empty()) {
+                auto& site = spawn_sites[&e];
+                if (!site) {
+                    site = std::make_unique<Stmt>();
+                }
+                Value held = std::move(*spawned);
+                // One hold per call site (a loop re-runs it): unite with the earlier one.
+                for (const auto& action : state.deferred()) {
+                    if (action.site == site.get() && !action.arguments.empty()) {
+                        held = unite(std::move(held), action.arguments[0]);
+                    }
+                }
+                state.drop_deferred_if(
+                    [&](const Deferred& action) { return action.site == site.get(); });
+                note_holder(held.references, RefRegions::kDeferred, NoteSite::defer);
+                std::vector<Value> holding;
+                holding.push_back(std::move(held));
+                state.defer({site.get(), 0, std::move(holding)});
             }
             if (capture) {
                 if (!replaced.empty()) {

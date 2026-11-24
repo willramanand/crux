@@ -224,6 +224,21 @@ fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, 
     let run: own FnOnce(): void = new fn [move f, move packet]() {
         finish(packet, f());
     };
+    match launch_job(move run, name, stack) {
+        ok(os) => {
+            return ok(JoinHandle<R> { os: os, packet: packet });
+        },
+        err(code) => {
+            release(packet);
+            release(packet);
+            return err(code);
+        },
+    }
+}
+
+/// Starts a thread running the boxed `run` (see `launch`); the OS thread, or the OS error
+/// when it refuses (then `run` is dropped and the name freed here).
+fn launch_job(run: own FnOnce(): void, name: Slice<u8>, stack: usize): usize fails i32 {
     var label: u8*? = null;
     if (name.len() > 0) {
         let copy = block_of(name.len(), 1);
@@ -261,8 +276,8 @@ fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, 
             },
         }
         if (failed) {
-            // The child never ran: take the job back (dropping the closure drops `f`) and
-            // let go of both packet references.
+            // The child never ran: take the job back (dropping the closure drops what it
+            // owns; the caller lets go of its packet).
             let job = block.read();
             memory::free(spot, memory::size_of<Job>(), memory::align_of<Job>());
             if let copy = job.name {
@@ -271,11 +286,9 @@ fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, 
         }
     }
     if (failed) {
-        release(packet);
-        release(packet);
         return err(code);
     }
-    return ok(JoinHandle<R> { os: started, packet: packet });
+    return ok(started);
 }
 
 /// Runs `f` on a new thread (unnamed, 2 MiB stack). Panics when the OS cannot start one.
@@ -419,4 +432,90 @@ pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, 
 /// How many threads can run at once (online processors), at least 1.
 pub fn available_parallelism(): usize {
     return sys::processor_count();
+}
+
+/// A thread scope (R8.3, concurrency.md section 2): `scope(f)` hands `f` a `&Scope`; every
+/// thread `Scope.start` starts inside it has ended before `scope` returns, so those threads may
+/// borrow what lives outside `f`. Only `scope` makes one.
+pub struct Scope {
+    running: Atomic<usize>;
+}
+
+/// Spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type argument).
+type SlotPtr<ref F> = (F?)*;
+type ConstSlotPtr<ref F> = const (F?)*;
+type ScopePtr = const Scope*;
+
+/// Runs `f` with a fresh scope, then waits for every thread started in it (also those its
+/// threads started), and returns what `f` returned.
+///
+/// Compiler-checked (S1-S4): a closure given to `Scope.start` in `f`'s body may borrow only
+/// what `f` captured (what lives outside the scope) or move values in; those borrows last until
+/// `f` returns, so the body cannot use the place in a conflicting way meanwhile (two `&mut`
+/// starts of one place conflict); a shared borrow needs a `Share` referent, `&mut` a
+/// `Transfer` one; the `&Scope` cannot leave `f`.
+pub fn scope<linear R, F: FnOnce(&Scope): R>(f: F): R {
+    let s = Scope { running: Atomic<usize>.new(0) };
+    let result = f(&s);
+    s.wait_all();
+    return move result;
+}
+
+/// Blocks until no thread of the scope is running. (A futex wait lands with R8.4; until then
+/// it yields, then sleeps in short steps.)
+fn Scope.wait_all(self: &Self) {
+    var spins: u32 = 0;
+    while (self.running.load() != 0) {
+        if (spins < 64) {
+            yield_now();
+            spins += 1;
+        } else {
+            sleep(Duration.from_micros(50));
+        }
+    }
+}
+
+/// Runs `f` on a new thread of this scope (unnamed, 2 MiB stack); it may borrow what lives
+/// outside the scope body (see `scope`). Panics when the OS cannot start a thread.
+pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F):
+    JoinHandle<R> {
+    let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
+    let packet = new_packet<R>(bytes);
+    // Type erasure (the one unsafe step, R8.8 reviews it): `f` may borrow, so it cannot be
+    // boxed; its bytes move to a block the child takes back. Invariant: the compiler's S1-S2
+    // rules keep every loan `f` holds alive and exclusive until `scope` has waited for this
+    // child, and S3 (`Transfer`) lets them cross threads.
+    let cell = block_of(memory::size_of<F?>(), memory::align_of<F?>());
+    var held: F? = move f;
+    unsafe {
+        memory::copy_nonoverlapping(&raw held, memory::transmute<SlotPtr<F>>(cell), 1);
+    }
+    memory::forget(move held);
+    let counter: ScopePtr = &raw *self;
+    let run: own FnOnce(): void = new fn [move cell, move packet, move counter]() {
+        var taken: F? = null;
+        unsafe {
+            memory::copy_nonoverlapping(memory::transmute<ConstSlotPtr<F>>(cell),
+                                        &raw mut taken, 1);
+            memory::free(cell, memory::size_of<F?>(), memory::align_of<F?>());
+        }
+        if let g = move taken {
+            finish(packet, g());
+        }
+        // The child's last touch of the scope: once the count drops, `scope` may return.
+        unsafe {
+            let at = counter;
+            let owner = &*at;
+            owner.running.fetch_sub_wrapping(1);
+        }
+    };
+    self.running.fetch_add_wrapping(1);
+    match launch_job(move run, "".bytes(), STACK_SIZE) {
+        ok(os) => {
+            return JoinHandle<R> { os: os, packet: packet };
+        },
+        err(code) => {},
+    }
+    assert(false, "Scope.start: the OS could not start a thread");
+    while (true) {}
 }

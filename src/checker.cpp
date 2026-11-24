@@ -11729,6 +11729,7 @@ class Checker {
             e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
             e->store_through = f.store_through;
+            e->scoped_spawn = f.scoped_spawn;
             if (!f.parameters.empty() && f.parameters.back().params &&
                 e->args.size() + 1 >= f.parameters.size()) {
                 params_arguments(e, f);
@@ -11746,6 +11747,15 @@ class Checker {
                 // D115: the body checked once at its definition; the call binds each type
                 // parameter (explicit, expected type, arguments) and checks its bounds.
                 result_type = generic_call(e, f, expected, instance);
+                // R8.3 (S1): the closure literal `thread::scope` runs is a scope body (a closure
+                // value from elsewhere is not: it may run under another scope).
+                if (f.scope_entry && e->args.size() == 1 && e->args[0]->kind == Expr::Initializer &&
+                    e->args[0]->type.form == Type::Named) {
+                    if (const auto env = program.structures->find(e->args[0]->type.name.str());
+                        env != program.structures->end() && env->second->closure) {
+                        env->second->closure->scope_body = true;
+                    }
+                }
             } else {
                 for (size_t i = 0; i < e->args.size(); ++i) {
                     if (instance && i == 0) {
@@ -14820,6 +14830,11 @@ class Phases {
                             }
                         }
                     }
+                    // R8.3 (sealed by path): the scoped-thread entry points (S1-S2).
+                    f.scoped_spawn = unit->shipped_std && unit->module.name == "std.thread" &&
+                                     f.receiver && f.name == "Scope.start";
+                    f.scope_entry = unit->shipped_std && unit->module.name == "std.thread" &&
+                                    !f.receiver && f.name == "scope";
                     if (!f.result.contains_borrow()) {
                         if (!f.borrow_from.empty()) {
                             unit->source->fail("E0204", "'from' requires a borrowed result",

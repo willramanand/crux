@@ -13913,6 +13913,126 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
         self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
 
+    def test_std_thread_scope(self):
+        # R8.3 (concurrency.md section 2, D870-D873): thread::scope joins every scoped thread
+        # after the body; Scope.start closures borrow the body's inputs (S1), their loans stay
+        # live to the body's end (S2), closure + R are Transfer (S3), `&Scope` stays inside (S4).
+        program = (
+            "module main; import std::thread;\n"
+            "fn sum(v: Slice<u64>): u64 { var t: u64 = 0; var i: usize = 0;"
+            " while (i < v.len()) { t = t + v[i]; i = i + 1; } return t; }\n"
+            "fn main(): i32 {\n"
+            "    let data: u64[6] = [1, 2, 3, 4, 5, 6];\n"
+            "    let left: Slice<u64> = data[0..3];\n"
+            "    let right: Slice<u64> = data[3..6];\n"
+            "    var total: u64 = 0;\n"
+            "    var late: u64 = 0;\n"
+            "    thread::scope(fn(s: &thread::Scope) {\n"
+            "        let a = s.start(fn(): u64 { return sum(left); });\n"
+            "        let b = s.start(fn(): u64 { return sum(right); });\n"
+            "        let x: u64 = 100;\n"
+            "        let c = s.start(fn [move x](): u64 { return x; });\n"
+            # Never joined: the scope waits for it, so `late` is written before scope returns.
+            "        let d = s.start(fn(): u64 { late = 7; return 0; });\n"
+            "        let e = s.start(fn(): u64 {\n"
+            "            let inner = s.start(fn(): u64 { return 9; });\n"
+            "            return (move inner).join(); });\n"
+            "        total = (move a).join() + (move b).join() + (move c).join()"
+            " + (move e).join();\n"
+            "    });\n"
+            "    if (total != 130 || late != 7) { return 1; }\n"
+            # A result value out of the body; 200 scopes x 4 threads (bounded stress).
+            "    var round: u64 = 0;\n"
+            "    var acc: u64 = 0;\n"
+            "    while (round < 200) {\n"
+            "        let got = thread::scope(fn(s: &thread::Scope): u64 {\n"
+            "            let p = s.start(fn(): u64 { return sum(left); });\n"
+            "            let q = s.start(fn(): u64 { return sum(right); });\n"
+            "            let r = s.start(fn(): u64 { return data[0]; });\n"
+            "            let t = s.start(fn(): u64 { return data[5]; });\n"
+            "            return (move p).join() + (move q).join() + (move r).join()"
+            " + (move t).join(); });\n"
+            "        acc = acc + got;\n"
+            "        round = round + 1;\n"
+            "    }\n"
+            "    if (acc != 200 * 28) { return 2; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        linux = self.invoke("check", self.fixture(program), "--target", "linux-x64",
+                            "--format", "json")
+        self.assertEqual(linux.returncode, 0, self.envelope(linux))
+        # A `&mut` capture is exclusive until the body ends; after the scope it is free again.
+        self.accept("module main; import std::thread;\nfn main(): i32 { var n: u64 = 0;"
+                    " thread::scope(fn(s: &thread::Scope) {"
+                    " let a = s.start(fn(): u64 { n = n + 2; return 0; }); (move a).join(); });"
+                    " n = n + 1; return n as i32; }\n")
+        # R8-5: a linear R makes the scoped handle linear (only `join` ends it).
+        head = ("module main; import std::thread; import std::memory;\n"
+                "fn sink<U>(u: U) {}\n")
+        self.reject(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
+                    "(s: &thread::Scope, g: F) { memory::forget(s.start<T, F>(move g)); }\n"
+                    "fn main() {}\n", "E0102")
+        self.reject(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
+                    "(s: &thread::Scope, g: F) { sink(s.start<T, F>(move g)); }\n"
+                    "fn main() {}\n", "E0102")
+        self.accept(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
+                    "(s: &thread::Scope, g: F): T { return (s.start<T, F>(move g)).join(); }\n"
+                    "fn main() {}\n")
+        prelude = "module main; import std::thread; import std::cell::Cell;\n"
+        rejects = [
+            # S1: a body local dies before the join.
+            ("fn main() { thread::scope(fn(s: &thread::Scope) { let x: u64 = 5;"
+             " let a = s.start(fn(): u64 { return x; }); (move a).join(); }); }",
+             "E0204", "local of the body"),
+            # S1: a helper's (or a scoped thread's) inputs may end before the join.
+            ("fn go(s: &thread::Scope, v: &u64): u64 {"
+             " let a = s.start(fn(): u64 { return *v; }); return (move a).join(); }\n"
+             "fn main() { let x: u64 = 3; thread::scope(fn(s: &thread::Scope) {"
+             " let t = go(s, &x); }); }", "E0204", "closure given to `thread::scope`"),
+            ("fn main() { let x: u64 = 3; thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): u64 { let b = s.start(fn(): u64 { return x; });"
+             " return (move b).join(); }); (move a).join(); }); }",
+             "E0204", "closure given to `thread::scope`"),
+            # S2: two `&mut` spawns of one place, or a direct use while one runs.
+            ("fn main() { var n: u64 = 0; thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): u64 { n = n + 1; return 0; });"
+             " let b = s.start(fn(): u64 { n = n + 1; return 0; });"
+             " (move a).join(); (move b).join(); }); }", "E0202", "exclusive loan"),
+            ("fn main() { var n: u64 = 0; thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): u64 { n = n + 1; return 0; }); n = n + 1;"
+             " (move a).join(); }); }", "E0202", "exclusive loan"),
+            # S1 + S2 also hold for a deferred start (it runs at the block's end).
+            ("fn main() { thread::scope(fn(s: &thread::Scope) { let x: u64 = 5;"
+             " defer s.start(fn(): u64 { return x; }); }); }", "E0204", "local of the body"),
+            ("fn main() { var n: u64 = 0; thread::scope(fn(s: &thread::Scope) {"
+             " defer s.start(fn(): u64 { n = n + 1; return 0; }); n = n + 1; }); }",
+             "E0202", "exclusive loan"),
+            # S3: a `&Cell` capture, a non-Transfer result.
+            ("fn main() { let c = Cell.new(1); thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): i32 { return c.get(); }); (move a).join(); }); }",
+             "E0863", "InteriorMut"),
+            ("fn main() { thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): Cell<i32> { return Cell.new(1); });"
+             " let c = (move a).join(); }); }", "E0863", "bound of 'R' in 'start'"),
+        ]
+        for text, code, needle in rejects:
+            with self.subTest(reject=text):
+                data = self.reject(prelude + text + "\n", code)
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+        # S4: `&Scope` cannot leave the body (scope's R is not a `ref` parameter; today the
+        # borrow-returning body / captured-borrow store stop first, E0901).
+        for text in [
+            "fn main() { var keep: (&thread::Scope)? = null;"
+            " thread::scope(fn(s: &thread::Scope) { keep = s; }); }",
+            "fn body(s: &thread::Scope): &thread::Scope { return s; }\n"
+            "fn main() { let keep = thread::scope(body); }",
+        ]:
+            with self.subTest(escape=text):
+                self.reject(prelude + text + "\n", "E0901", status="unsupported")
+
     def test_std_thread_builder(self):
         # R8.1 slice 2: Builder (name, stack size, io::Error), current_name, ThreadId, sub-ms
         # sleep; a stress loop (8 threads x 50 named start-joins each, time-limited).

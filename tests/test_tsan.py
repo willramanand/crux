@@ -7,6 +7,7 @@ Where `capabilities` lists `thread` (Linux hosts with the TSan runtime archive, 
     the TSan runtime report `data race` naming the Crux closure, exit 66;
   - std::thread start / join (the Packet's atomic refcount) and an `Atomic<i64>` counter bumped
     by two threads run clean (exit 42, no report): futex / atomic edges need no annotation;
+  - thread::scope (R8.3) children borrowing main's locals, one never joined, run clean;
   - `--emit-llvm` keeps IR whose Crux functions carry `sanitize_thread`;
   - a time-limited stress loop (<= STRESS_SECONDS, stops early when WORK/STOP exists) reruns the
     clean program; every run stays clean.
@@ -82,6 +83,20 @@ fn main(): i32 {
         k = k + 1;
     }
     let detached = thread::start(fn (): u64 { return 1; });
+    // R8.3: scoped threads borrow main's array and write a `&mut` capture; one is never
+    // joined, so only the scope's own wait orders its write before the read below.
+    let data: u64[4] = [1, 2, 3, 4];
+    var both: u64 = 0;
+    var late: u64 = 0;
+    thread::scope(fn(s: &thread::Scope) {
+        let x = s.start(fn(): u64 { return data[0] + data[1]; });
+        let y = s.start(fn(): u64 { return data[2] + data[3]; });
+        let z = s.start(fn(): u64 { late = 5; return 0; });
+        both = (move x).join() + (move y).join();
+    });
+    if (both != 10 || late != 5) {
+        return 2;
+    }
     if (total.load() != 2000 || acc != 2450 || ra + rb != 0) {
         return 1;
     }
