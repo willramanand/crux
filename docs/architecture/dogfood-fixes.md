@@ -546,6 +546,20 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   must all be static text (E0204 "must be static text"). Seed `utf8_view_return_forbidden` (E0204 for
   `fn escape(source: &String): StringView { return source.view(); }`) is superseded: that is an elided
   borrow of `source`, as std's own `String.view` (test SUPERSEDED_SEED_REJECTS).
+- D778 (ROADMAP "StringView to std source" slice 2a, builder default, user-overridable): StringView's
+  text fns are sealed std methods (`text.starts_with(p)` / `ends_with` / `find` / `split`; free
+  `string::` forms gone, no compat). The sealed-owner check maps an owner spelled through a built-in
+  type import (`fn StringView.m` after `import std::string::StringView;`) to its internal name.
+  `split` stays `Split from self, sep`: one loan set per ref struct (no per-field lifetimes), so
+  `from self` alone is E0204 "returned reference must borrow from input 'self'" (Split stores `sep`);
+  pieces still borrow only the text (`next` is `from self.rest`). `bytes()` / `byte_len()` stay
+  compiler hooks: no std prelude, and literal code uses them without importing std::string.
+  Left (slice 2b): `ref struct StringView { bytes: Slice<u8> }` in std source; compiler keeps the
+  literal type + `from_utf8_unchecked` hook; drop `Type::string_view()` special cases (crux.hpp
+  `stores_borrow` / `static_text_result`, borrowing.cpp D776 opaque loans) for generic ref struct
+  rules; literal lowering must build the struct (LLVM `{{ptr, len}}` vs `{ptr, len}`).
+  Perf (one run each, std-heavy split / find / starts_with program, fresh cache): O0 0.756 -> 0.736 s,
+  O2 0.541 -> 0.534 s (noise).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
