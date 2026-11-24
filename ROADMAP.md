@@ -1644,8 +1644,12 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       thread spawn / join API, scoped jobs + borrow rules, Mutex / Condvar / channels, thread-local, stdout lock,
       TSan plan, Win + Linux OS layer, step list for the rest of R8 (after G1, before G2)
 - [ ] R8.1 [O] OS threads (concurrency.md Steps R8.1): slice 1 done (`thread::start` / join / detach / ids /
-      sleep / yield / available_parallelism, `std::time::Duration`, D861 Transfer closure bound, D862); slice 2 =
-      `Builder` + names + panic serialization + Linux run (concurrency.md `## R8.1 implementation notes` Left)
+      sleep / yield / available_parallelism, `std::time::Duration`, D861 Transfer closure bound, D862); slice 2
+      done (`Builder`, names, `ThreadId` D863, posix stack, sub-ms sleep, JoinHandle Transfer); slice 3 = panic
+      serialization + Linux run + main-thread name (concurrency.md `## R8.1 implementation notes` Left)
+- [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
+      (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
+      cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists
 - [ ] D860 carry (R8.1): std buffers (`ArrayList` / `String` / `Path` / `Map` ...) are neither Share nor Transfer
       because `AllocRef.shared` keeps a non-atomic `Shared` count -> after `AtomicShared` (R8.6) make
       `AllocRef.shared` take an atomic count + `A: Share + Transfer`, AllocRef both, restore the ArrayList

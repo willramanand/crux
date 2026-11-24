@@ -63,13 +63,58 @@ plain structs, or build the buffer on the child thread.
   runs on and ends with the process.
 - Starting a thread happens before the thread runs; its end happens before `join` returns, so
   writes made by the thread are visible after `join` without atomics.
-- `thread::current_id()`: the calling thread's id (`u64`, unique among live threads).
-- `thread::yield_now()`, `thread::sleep(d)` (rounded up to whole milliseconds),
-  `thread::available_parallelism()` (online processors, at least 1).
+- `thread::current_id()`: the calling thread's `ThreadId` (`==` compares, `as_u64()` gives the OS
+  number; unique among live threads, the OS may reuse it after one ends).
+- `thread::current_name()`: the name a `Builder` gave the thread (`String?`; cut to 15 bytes on
+  Linux, which also names the main thread after the program).
+- `thread::yield_now()`, `thread::sleep(d)` (sub-millisecond spans as finely as the OS timer
+  allows), `thread::available_parallelism()` (online processors, at least 1).
 - `Duration.from_secs` / `from_millis` / `from_micros` / `from_nanos`, `as_secs`,
   `subsec_nanos`, `as_millis`, `is_zero`.
-- An OS refusal to start a thread stops the program. Threads get a 2 MiB stack on Windows (the
-  libc default on Linux for now).
+- `thread::start` stops the program when the OS refuses a thread; threads get a 2 MiB stack.
 
-Not yet: `thread::Builder` (names, stack size, `io::Error` on refusal), thread names in panic
-messages, scoped threads that borrow (`thread::scope`, R8.3), locks and channels (R8.4, R8.6).
+## Names and stack size: `Builder`
+
+`Builder.new().name("io").stack_size(bytes).start(f)` starts a named thread with its own stack
+size and returns the handle, or an `io::Error` instead of stopping the program: the OS error when it
+refuses, `invalid_input` for a name with a NUL. A `JoinHandle` is `Transfer` when its result is, so
+another thread may join it.
+
+```crux run expect-exit=42
+module manual::threads_builder;
+
+import std::thread;
+import std::thread::Builder;
+import std::thread::JoinHandle;
+
+fn named(): bool {
+    if let name = thread::current_name() {
+        return name == "loader";
+    }
+    return false;
+}
+
+// Another thread joins the handle.
+fn relay(handle: JoinHandle<bool>): bool {
+    let joiner = thread::start(fn [move handle](): bool { return (move handle).join(); });
+    return (move joiner).join();
+}
+
+fn main(): i32 {
+    let settings = Builder.new().name("loader").stack_size(1048576);
+    match (move settings).start(fn (): bool { return named(); }) {
+        ok(handle) => {
+            if (relay(move handle)) {
+                return 42;
+            }
+            return 2;
+        },
+        err(e) => {
+            return 1;
+        },
+    }
+}
+```
+
+Not yet: thread names in panic messages and panic exit codes from child threads (R8.1 slice 3),
+scoped threads that borrow (`thread::scope`, R8.3), locks and channels (R8.4, R8.6).

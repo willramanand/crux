@@ -13749,7 +13749,7 @@ fn main():i32{
             "        acc = acc + (move h2).join(); k = k + 1; }\n"
             "    if (acc != 999000) { return 2; }\n"
             "    let me = thread::current_id();\n"
-            "    let other = thread::start(fn (): u64 { return thread::current_id(); });\n"
+            "    let other = thread::start(fn (): thread::ThreadId { return thread::current_id(); });\n"
             "    if ((move other).join() == me) { return 3; }\n"
             "    let boxed = thread::start(fn (): own Tally { return new Tally { n: 40 }; });\n"
             "    let t = (move boxed).join();\n"
@@ -13800,6 +13800,77 @@ fn main():i32{
                     "fn main() { let x: i32 = 2; let y = run(fn [move x](): i32 { return x; }); }\n")
         self.reject("module main;\nfn run<F: FnOnce(): i32 + Copy>(f: F): i32 { return f(); }\n"
                     "fn main() {}\n", "E0901", status="unsupported")
+
+    def test_std_thread_builder(self):
+        # R8.1 slice 2: Builder (name, stack size, io::Error), current_name, ThreadId, sub-ms
+        # sleep; a stress loop (8 threads x 50 named start-joins each, time-limited).
+        program = (
+            "module main; import std::thread; import std::thread::Builder;"
+            " import std::thread::ThreadId; import std::string::StringView;"
+            " import std::time::Duration;\n"
+            "fn name_is(expected: StringView): bool {\n"
+            "    if let name = thread::current_name() { return name == expected; }\n"
+            "    return false; }\n"
+            "fn named(): u64 { var done: u64 = 0; var k: u64 = 0;\n"
+            "    while (k < 50) { k = k + 1;\n"
+            "        match Builder.new().name(\"leaf\").start(fn [move k](): u64 {"
+            " if (name_is(\"leaf\")) { return k; } return 0; }) {\n"
+            "            ok(h) => { done = done + (move h).join(); }, err(e) => {}, } }\n"
+            "    return done; }\n"
+            "fn main(): i32 {\n"
+            "    let b = Builder.new().name(\"worker-1\").stack_size(1048576);\n"
+            "    match (move b).start(fn (): bool { return name_is(\"worker-1\"); }) {\n"
+            "        ok(h) => { if (!(move h).join()) { return 2; } },\n"
+            "        err(e) => { return 1; }, }\n"
+            "    let plain = thread::start(fn (): bool { return thread::current_name() == null; });\n"
+            "    if (!(move plain).join()) { return 3; }\n"
+            "    match Builder.new().name(\"a\\0b\").start(fn (): i32 { return 1; }) {\n"
+            "        ok(h) => { return 4; }, err(e) => {}, }\n"
+            "    let me = thread::current_id();\n"
+            "    let other = thread::start(fn (): ThreadId { return thread::current_id(); });\n"
+            "    let them = (move other).join();\n"
+            "    if (them == me || me != thread::current_id()) { return 5; }\n"
+            "    match Builder.new().stack_size(8388608).start(fn (): u64 {\n"
+            "        var xs: u8[1000000] = [1; 1000000]; return xs[999999] as u64; }) {\n"
+            "        ok(h) => { if ((move h).join() != 1) { return 7; } },\n"
+            "        err(e) => { return 6; }, }\n"
+            "    var group: u64 = 0;\n"
+            "    let h0 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h1 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h2 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h3 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h4 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h5 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h6 = thread::start(fn (): u64 { return named(); });\n"
+            "    let h7 = thread::start(fn (): u64 { return named(); });\n"
+            "    group = (move h0).join() + (move h1).join() + (move h2).join() + (move h3).join()"
+            " + (move h4).join() + (move h5).join() + (move h6).join() + (move h7).join();\n"
+            "    if (group != 8 * 1275) { return 8; }\n"
+            "    thread::sleep(Duration.from_micros(200)); thread::sleep(Duration.from_nanos(1));\n"
+            "    thread::sleep(Duration.from_secs(0));\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                started = time.monotonic()
+                self.native(program, 42, mode=mode)
+                self.assertLess(time.monotonic() - started, 30 * CPU_FACTOR)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                other = self.invoke("check", self.fixture(program), "--target", target,
+                                    "--format", "json")
+                self.assertEqual(other.returncode, 0, self.envelope(other))
+        # Builder.start keeps start's rules: owned Transfer captures only.
+        prelude = ("module main; import std::thread::Builder; import std::cell::Cell;\n")
+        rejects = [
+            ("fn main() { let x: i32 = 1; let r = &x;"
+             " let h = Builder.new().start(fn (): i32 { return *r; }); }", "E0204"),
+            ("fn main() { let c = Cell.new(1);"
+             " let h = Builder.new().start(fn [move c](): i32 { return c.get(); }); }", "E0863"),
+        ]
+        for text, code in rejects:
+            with self.subTest(reject=text):
+                self.reject(prelude + text + "\n", code)
 
     def test_inferred_result_shape(self):
         # A generic `R fails E` whose R a call binds names a result shape nothing spelled

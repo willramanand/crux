@@ -775,6 +775,24 @@ extern C fn pthread_create(
 extern C fn pthread_join(thread: c_size, result: void*?): c_int;
 extern C fn pthread_detach(thread: c_size): c_int;
 extern C fn pthread_self(): c_size;
+extern C fn pthread_attr_init(attributes: void*): c_int;
+extern C fn pthread_attr_setstacksize(attributes: void*, size: c_size): c_int;
+extern C fn pthread_attr_destroy(attributes: void*): c_int;
+extern C fn pthread_getname_np(thread: c_size, name: u8*, size: c_size): c_int;
+@target::os("linux")
+extern C fn pthread_setname_np(thread: c_size, name: const u8*): c_int;
+@target::os("macos")
+extern C fn pthread_setname_np(name: const u8*): c_int;
+
+const MIN_THREAD_STACK: usize = 65536;
+const STACK_GRAIN: usize = 16384;
+// The name bytes the OS keeps, without the NUL (Linux TASK_COMM_LEN 16, macOS 64).
+@target::os("linux")
+const MAX_THREAD_NAME: usize = 15;
+@target::os("macos")
+const MAX_THREAD_NAME: usize = 63;
+@target::os("windows")
+const MAX_THREAD_NAME: usize = 15;
 extern C fn sched_yield(): c_int;
 extern C fn nanosleep(wanted: const Timespec*, left: Timespec*): c_int;
 extern C fn sysconf(name: c_int): c_long;
@@ -799,20 +817,37 @@ fn online_processors_name(): c_int {
 /// The C entry a new thread runs (`start(parameter)`).
 pub type ThreadStart = extern C fn(void*): void*?;
 
-/// Starts an OS thread running `start(parameter)`; the handle, or null when the OS refuses.
-/// `stack` is not applied yet (the libc default, 8 MiB on glibc; hardening-debt R8.1 row).
-pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize? {
+/// Starts an OS thread running `start(parameter)` with a `stack`-byte stack (rounded up to a
+/// 16 KiB multiple, at least 64 KiB); the handle, or the errno when the OS refuses.
+pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32 {
     var thread: c_size = 0;
     var code: c_int = 0;
-    // SAFETY: default attributes; `start` and `parameter` are the caller's contract
-    // (std::thread keeps `parameter` alive until `start` takes it).
+    // `pthread_attr_t` is 56 bytes on glibc x86-64 and 64 on macOS: 64 aligned bytes fit both.
+    var attributes: u64[8] = [0; 8];
+    var size = stack;
+    if (size < MIN_THREAD_STACK) {
+        size = MIN_THREAD_STACK;
+    }
+    if (size % STACK_GRAIN != 0 && size < 18446744073709535232) {
+        size = size + (STACK_GRAIN - size % STACK_GRAIN);
+    }
+    // SAFETY: `attributes` is live, aligned and big enough for pthread_attr_t; it is destroyed
+    // once after the create. `start` and `parameter` are the caller's contract (std::thread
+    // keeps `parameter` alive until `start` takes it).
     unsafe {
-        code = pthread_create(&raw mut thread, null, start, parameter);
+        let attr = (&raw mut attributes[0]).cast<void>();
+        code = pthread_attr_init(attr);
+        if (code == 0) {
+            // A size the OS refuses keeps its default stack.
+            pthread_attr_setstacksize(attr, size);
+            code = pthread_create(&raw mut thread, attr, start, parameter);
+            pthread_attr_destroy(attr);
+        }
     }
     if (code != 0) {
-        return null;
+        return err(code as i32);
     }
-    return thread;
+    return ok(thread);
 }
 
 /// Waits until the thread ends (the thread's writes happen before this returns).
@@ -839,9 +874,14 @@ pub fn thread_yield() {
     }
 }
 
-/// Blocks this thread for at least `millis` milliseconds (EINTR resumes the rest).
-pub fn thread_sleep(millis: u64) {
-    var wanted = Timespec { seconds: (millis / 1000) as i64, nanos: ((millis % 1000) * 1000000) as c_long };
+/// Blocks this thread for at least `secs` seconds plus `nanos` (below one second)
+/// nanoseconds (EINTR resumes the rest).
+pub fn thread_sleep(secs: u64, nanos: u32) {
+    var whole: i64 = 9223372036854775807;
+    if (secs < 9223372036854775807) {
+        whole = secs as i64;
+    }
+    var wanted = Timespec { seconds: whole, nanos: nanos as c_long };
     var left = Timespec { seconds: 0, nanos: 0 };
     while (true) {
         var code: c_int = 0;
@@ -864,6 +904,81 @@ pub fn current_thread_id(): u64 {
         id = pthread_self();
     }
     return id as u64;
+}
+
+/// `name` cut to what the OS keeps (MAX_THREAD_NAME bytes, on a UTF-8 boundary) plus a NUL.
+fn thread_name_nul(name: Slice<u8>, out: &mut u8[64]) {
+    var end = name.len();
+    if (end > MAX_THREAD_NAME) {
+        end = MAX_THREAD_NAME;
+        // Back off continuation bytes (10xxxxxx) so a character is never split.
+        while (end > 0 && (name[end] & 192) == 128) {
+            end -= 1;
+        }
+    }
+    var i: usize = 0;
+    while (i < end) {
+        out[i] = name[i];
+        i += 1;
+    }
+    out[end] = 0;
+}
+
+/// Names the calling thread (cut to what the OS keeps: 15 bytes on Linux, 63 on macOS).
+/// `name` has no NUL (the caller checks).
+@target::os("linux")
+pub fn thread_set_name(name: Slice<u8>) {
+    var buffer: u8[64] = [0; 64];
+    thread_name_nul(name, &mut buffer);
+    // SAFETY: `buffer` is NUL-terminated within its 64 bytes; the OS copies it.
+    unsafe {
+        pthread_setname_np(pthread_self(), &raw buffer[0]);
+    }
+}
+
+@target::os("macos")
+pub fn thread_set_name(name: Slice<u8>) {
+    var buffer: u8[64] = [0; 64];
+    thread_name_nul(name, &mut buffer);
+    // SAFETY: as on Linux; macOS names only the calling thread.
+    unsafe {
+        pthread_setname_np(&raw buffer[0]);
+    }
+}
+
+/// Windows stub so std sources check as roots there (`cruxc doc`), like `errno`.
+@target::os("windows")
+pub fn thread_set_name(name: Slice<u8>) {}
+
+/// Appends the calling thread's name to `out`; false when it has none.
+pub fn thread_name(out: &mut ArrayList<u8>): bool {
+    var buffer: u8[64] = [0; 64];
+    var code: c_int = 0;
+    // SAFETY: `buffer` is live and writable for 64 bytes; the OS NUL-terminates within it.
+    unsafe {
+        code = pthread_getname_np(pthread_self(), &raw mut buffer[0], 64);
+    }
+    if (code != 0) {
+        return false;
+    }
+    var end: usize = 0;
+    while (end < 63 && buffer[end] != 0) {
+        end += 1;
+    }
+    if (end == 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < end) {
+        match out.try_push(buffer[i]) {
+            ok() => {},
+            err(e) => {
+                return false;
+            },
+        }
+        i += 1;
+    }
+    return true;
 }
 
 /// The online processors, at least 1.

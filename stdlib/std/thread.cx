@@ -6,7 +6,9 @@
 /// - Spawn happens before the child starts; the child's end happens before `join` returns.
 /// - Dropping a `JoinHandle` detaches the thread (D-R8.2); a detached thread still running when
 ///   `main` returns ends with the process.
-/// - An OS refusal (no memory, too many threads) panics (D-R8.3).
+/// - An OS refusal (no memory, too many threads) panics (D-R8.3); `Builder.start` returns it
+///   as an `io::Error` instead.
+/// - `Builder` names a thread and sets its stack size (2 MiB by default, D-R8.14).
 module std::thread;
 
 @target::os("windows")
@@ -14,7 +16,12 @@ import std::sys::windows as sys;
 @target::family("posix")
 import std::sys::posix as sys;
 import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::io;
 import std::memory;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
 import std::time::Duration;
 
 /// The default thread stack (D-R8.14).
@@ -27,9 +34,12 @@ struct Packet<R> {
     result: R?;
 }
 
-/// The boxed start of a thread (one block, taken and freed by the child).
+/// The boxed start of a thread (one block, taken and freed by the child): the closure, and
+/// the thread's name (`name_len` bytes in a block of its own, or none).
 struct Job {
     run: own FnOnce(): void;
+    name: u8*?;
+    name_len: usize;
 }
 
 type PacketPtr<R> = Packet<R>*;
@@ -68,6 +78,11 @@ fn run_job(parameter: void*) {
         let job = block.read();
         memory::free(memory::transmute<BytePtr>(block), memory::size_of<Job>(),
                      memory::align_of<Job>());
+        if let name = job.name {
+            let text = name.cast_const();
+            sys::thread_set_name(Slice.from_raw_parts(text, job.name_len));
+            memory::free(name, job.name_len, 1);
+        }
         let run = move job.run;
         run();
     }
@@ -112,22 +127,69 @@ fn new_packet<R>(bytes: u8*): Packet<R>* {
     }
 }
 
-/// Runs `f` on a new thread. Panics when the OS cannot start one.
-pub fn start<R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R> {
+/// Starts a thread running `f` with a `stack`-byte stack, named `name` (none when empty;
+/// NUL-free, checked by the caller); the OS error when it refuses (nothing leaks).
+fn launch<R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, stack: usize):
+    JoinHandle<R> fails i32 {
     let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
     let packet = new_packet<R>(bytes);
     let run: own FnOnce(): void = new fn [move f, move packet]() {
         finish(packet, f());
     };
+    var label: u8*? = null;
+    if (name.len() > 0) {
+        let copy = block_of(name.len(), 1);
+        var i: usize = 0;
+        while (i < name.len()) {
+            // SAFETY: `copy` is a fresh block of `name.len()` bytes; `i` is in range.
+            unsafe {
+                copy.add(i).write(name[i]);
+            }
+            i += 1;
+        }
+        label = copy;
+    }
     let spot = block_of(memory::size_of<Job>(), memory::align_of<Job>());
-    var started: usize? = null;
+    var started: usize = 0;
+    var failed = false;
+    var code: i32 = 0;
     unsafe {
         let block = memory::transmute<JobPtr>(spot);
-        block.write(Job { run: move run });
-        started = sys::thread_create(crux_rt_thread_start, spot.cast<void>(), STACK_SIZE);
+        block.write(Job { run: move run, name: label, name_len: name.len() });
+        match sys::thread_create(crux_rt_thread_start, spot.cast<void>(), stack) {
+            ok(os) => {
+                started = os;
+            },
+            err(e) => {
+                failed = true;
+                code = e;
+            },
+        }
+        if (failed) {
+            // The child never ran: take the job back (dropping the closure drops `f`) and
+            // let go of both packet references.
+            let job = block.read();
+            memory::free(spot, memory::size_of<Job>(), memory::align_of<Job>());
+            if let copy = job.name {
+                memory::free(copy, job.name_len, 1);
+            }
+        }
     }
-    if let os = started {
-        return JoinHandle<R> { os: os, packet: packet };
+    if (failed) {
+        release(packet);
+        release(packet);
+        return err(code);
+    }
+    return ok(JoinHandle<R> { os: started, packet: packet });
+}
+
+/// Runs `f` on a new thread (unnamed, 2 MiB stack). Panics when the OS cannot start one.
+pub fn start<R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R> {
+    match launch<R, F>(move f, "".bytes(), STACK_SIZE) {
+        ok(handle) => {
+            return move handle;
+        },
+        err(code) => {},
     }
     assert(false, "thread::start: the OS could not start a thread");
     while (true) {}
@@ -157,9 +219,34 @@ drop fn JoinHandle(self: &mut Self) {
     release(self.packet);
 }
 
-/// The calling thread's id (unique among live threads; the OS may reuse it after one ends).
-pub fn current_id(): u64 {
-    return sys::current_thread_id();
+/// A thread's identity: unique among live threads (the OS may reuse it after one ends).
+pub struct ThreadId impl Eq {
+    value: u64;
+}
+
+/// `a == b`: the same thread.
+pub fn ThreadId.eq(self: &Self, other: &ThreadId): bool {
+    return self.value == other.value;
+}
+
+/// The OS's number for the thread (Windows thread id, POSIX `pthread_self`).
+pub fn ThreadId.as_u64(self: &Self): u64 {
+    return self.value;
+}
+
+/// The calling thread's id.
+pub fn current_id(): ThreadId {
+    return ThreadId { value: sys::current_thread_id() };
+}
+
+/// The calling thread's name (as `Builder.name` set it, cut to what the OS keeps: 15 bytes on
+/// Linux), or null when it has none. Linux names the main thread after the program.
+pub fn current_name(): String? {
+    var bytes = ArrayList<u8>.new();
+    if (!sys::thread_name(&mut bytes)) {
+        return null;
+    }
+    return String.from_utf8_lossy(bytes.as_slice());
 }
 
 /// Gives the processor to another ready thread.
@@ -167,13 +254,66 @@ pub fn yield_now() {
     sys::thread_yield();
 }
 
-/// Blocks the calling thread for at least `span` (rounded up to whole milliseconds).
+/// Blocks the calling thread for at least `span` (sub-millisecond spans as finely as the OS
+/// timer allows).
 pub fn sleep(span: Duration) {
-    var millis = span.as_millis();
-    if (span.subsec_nanos() % 1000000 != 0 && millis < 18446744073709551615) {
-        millis = millis + 1;
+    if (span.is_zero()) {
+        return;
     }
-    sys::thread_sleep(millis);
+    sys::thread_sleep(span.as_secs(), span.subsec_nanos());
+}
+
+/// Thread settings: a name and a stack size. `Builder.new().name("io").start(f)`.
+pub struct Builder {
+    label: ArrayList<u8>;
+    stack: usize;
+}
+
+/// No name, the default 2 MiB stack.
+pub fn Builder.new(): Builder {
+    return Builder { label: ArrayList<u8>.new(), stack: STACK_SIZE };
+}
+
+/// Names the thread (debuggers and `current_name` show it). A name with a NUL fails `start`
+/// with `invalid_input`.
+pub fn Builder.name(self: Self, name: StringView): Builder {
+    var settings = move self;
+    settings.label.clear();
+    let bytes = name.bytes();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        settings.label.push(bytes[i]);
+        i += 1;
+    }
+    return move settings;
+}
+
+/// The thread's stack, in bytes (the OS may round it up).
+pub fn Builder.stack_size(self: Self, bytes: usize): Builder {
+    var settings = move self;
+    settings.stack = bytes;
+    return move settings;
+}
+
+/// Runs `f` on a new thread with these settings; the OS error when it cannot start one.
+pub fn Builder.start<R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R>
+    fails io::Error {
+    let label = self.label.as_slice();
+    var i: usize = 0;
+    while (i < label.len()) {
+        if (label[i] == 0) {
+            return err(io::Error { kind: io::ErrorKind.invalid_input, code: 0 });
+        }
+        i += 1;
+    }
+    match launch<R, F>(move f, label, self.stack) {
+        ok(handle) => {
+            return ok(move handle);
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
 }
 
 /// How many threads can run at once (online processors), at least 1.

@@ -635,3 +635,33 @@ Entry format:
 - Proposal: `AllocRef.shared` over an atomic count (after `AtomicShared`, R8.6), AllocRef both,
   restore the ArrayList opt-ins; ROADMAP R8 D860 carry row.
 - Outcome:
+
+## 2026-11-24 R8.1 slice 2 severity high: generic `R fails E` with R inferred crashed (fixed)
+
+- Context: `thread::Builder.start<R, F>(..): JoinHandle<R> fails io::Error`; a `match` on the call.
+- Repro: `fn run<R>(f: R): R fails i32 { return ok(move f); } fn main(): i32 { return match run(42)
+  { ok(v) => v, err(e) => 1, }; }` -> E9000 "invalid map<K, T> key" (checker, then lowering in
+  instances).
+- Workaround: none needed; fixed in the slice (result shape made on demand, `test_inferred_result_shape`).
+- Proposal: done.
+- Outcome: fixed R8.1 slice 2.
+
+## 2026-11-24 R8.1 slice 2 severity medium: optional-pointer out-param to C; method on a call result
+
+- Context: `GetThreadDescription(thread, PWSTR*)` in std::sys::windows.
+- Repro: `extern C fn GetThreadDescription(t: c_size, name: ((const u16*)?)*): i32;` called with
+  `&raw mut found` (`found: (const u16*)? = null`) leaves `found` null after the OS stored a pointer;
+  `memory::transmute<P>(x).add(i)` -> E0102 "type 'const u16*' has no methods" (a local first works).
+- Workaround: `c_size*` out-param + `memory::transmute<ConstU16Ptr>` into a local.
+- Proposal: spec the `T*?` C layout (null niche) or reject `T*?*` in extern signatures (E06xx);
+  pointer methods on any pointer-typed expression. ROADMAP R8 carry row.
+- Outcome:
+
+## 2026-11-24 R8.1 slice 2 severity medium: a closure cannot capture a match-arm binding
+
+- Context: manual 23 Builder example joins the handle from a `match` arm on another thread.
+- Repro: `match r { ok(h) => { let j = thread::start(fn [move h](): bool { return (move h).join(); });
+  }, err(e) => {}, }` -> E0100 "closure capture 'h' names no enclosing parameter or local".
+- Workaround: pass the binding to a helper fn that captures its parameter.
+- Proposal: pattern bindings (match arms, `if let`) are locals for capture lists; ROADMAP R8 carry row.
+- Outcome:

@@ -172,6 +172,9 @@ Debug at step end; R8.8 = all gates + reviewer high.
   parameters from the argument closure. Alt: a separate `'static`-like "owns" bound.
 - D862 (R8.1) `thread::start(f)`, not `thread::spawn`: `spawn` is a reserved async keyword (spec grammar
   `spawn_expr`). Alt: let keywords name functions / follow `::` (then `thread::spawn`, `Scope.spawn`).
+- D863 (R8.1 slice 2) `ThreadId` wraps the OS thread id (unique among live threads, reusable after one
+  ends) and names live in the OS (`current_name` reads them back, cut to the OS limit). Alt: Rust's
+  never-reused counter id + a std-held name, once `thread_local static` lands (R8.5).
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -183,7 +186,19 @@ Debug at step end; R8.8 = all gates + reviewer high.
   marker + Fn bound, `fn_argument_signature` inference pass, E0204 for borrowing Transfer closures.
 - Tests: `test_std_thread_start` (debug + release run, 1000 start-join, ids, owned result, detach,
   RECHECK_INSTANCES, linux-x64 check, rejects E0204 / E0863 x3, D861 accept + E0901), manual 23 doctests.
-- Left (R8.1 slice 2): `Builder` (name, stack size, `io::Error`), thread names + panic serialization
-  (runtime/panic.c atomic flag, child panic message + exit code), Linux run (G4) + posix stack size
-  (pthread_attr), `ThreadId` type instead of `u64`, sub-ms sleep, link-size pin check that hello world
-  imports no CreateThread (checked once by hand: link-size passes), `JoinHandle` linear when R is linear.
+- Slice 2: `JoinHandle<R: Transfer> impl unsafe Transfer;` (join on another thread); `Builder`
+  (`new` / `name(StringView)` / `stack_size` / `start(f): JoinHandle<R> fails io::Error`; a NUL in the
+  name = `invalid_input`, OS refusal = `io::Error.from_os`); start and Builder share one `launch` that
+  frees packet + job + name + closure when the OS refuses (closes the R8.3 leak row). Names: the child
+  names itself before `f` runs (Windows `SetThreadDescription`, Linux `pthread_setname_np` cut to 15
+  bytes on a UTF-8 boundary, macOS 63); `current_name(): String?` reads the OS back. `ThreadId`
+  (`impl Eq`, `as_u64`, D863). posix `pthread_attr_setstacksize` (2 MiB default, >= 64 KiB, 16 KiB
+  grain). `sleep` keeps sub-ms spans: Windows high-resolution waitable timer (ms Sleep fallback), posix
+  full `nanosleep`. Compiler fix: an inferred `R fails E` (call or instance) makes its result shape on
+  demand (was E9000 "invalid map<K, T> key"). Tests: `test_std_thread_builder` (debug + release, 8 x 50
+  named start-join stress, RECHECK_INSTANCES, linux-x64 + macos-arm64 check, E0204 / E0863 rejects),
+  `test_inferred_result_shape`, relay join in `test_std_thread_start`.
+- Left (R8.1 slice 3): panic serialization (runtime/panic.c atomic flag, child panic message + thread
+  name + exit code); Linux run (G4: not run, no WSL check this slice); main thread named "main" (needs
+  `thread_local` / main id, R8.5); `JoinHandle` linear when R is linear; link-size pin check that hello
+  world imports no CreateThread (checked once by hand: link-size passes).

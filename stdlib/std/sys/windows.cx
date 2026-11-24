@@ -7,6 +7,7 @@ module std::sys::windows;
 import std::collection::ArrayList;
 import std::collection;
 import std::ffi::OsString;
+import std::memory;
 import std::path::PathView;
 import std::path::Style;
 import std::string::utf16;
@@ -1031,8 +1032,27 @@ extern C fn WaitForSingleObject(handle: c_size, millis: u32): u32;
 extern C fn SwitchToThread(): c_int;
 extern C fn Sleep(millis: u32);
 extern C fn GetActiveProcessorCount(group: u16): u32;
+extern C fn GetCurrentThread(): c_size;
+extern C fn SetThreadDescription(thread: c_size, name: const u16*): i32;
+extern C fn GetThreadDescription(thread: c_size, name: c_size*): i32;
+extern C fn LocalFree(memory: c_size): c_size;
+type ConstU16Ptr = const u16*;
+extern C fn CreateWaitableTimerExW(attributes: c_size, name: c_size, flags: u32, access: u32): c_size;
+extern C fn SetWaitableTimer(
+    timer: c_size,
+    due: const i64*,
+    period: i32,
+    completion: c_size,
+    argument: c_size,
+    resume: c_int
+): c_int;
 
 const INFINITE: u32 = 4294967295;
+// Windows 10 1803+: a timer with sub-millisecond resolution (`Sleep` rounds to the tick).
+const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 2;
+const TIMER_ALL_ACCESS: u32 = 2031619;
+// A thread description longer than this is cut (no OS limit; names stay small).
+const MAX_THREAD_NAME: usize = 4096;
 const ALL_PROCESSOR_GROUPS: u16 = 65535;
 // `stack` reserves (not commits) the stack, so a 2 MiB default costs address space only.
 const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 65536;
@@ -1040,19 +1060,23 @@ const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 65536;
 /// The C entry a new thread runs (`start(parameter)`).
 pub type ThreadStart = extern C fn(void*): u32;
 
-/// Starts an OS thread running `start(parameter)` with a `stack`-byte stack; the handle, or
-/// null when the OS refuses (no memory, too many threads).
-pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize? {
+/// Starts an OS thread running `start(parameter)` with a `stack`-byte stack (reserved); the
+/// handle, or the Win32 error when the OS refuses (no memory, too many threads).
+pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32 {
     var handle: c_size = 0;
+    var code: u32 = 0;
     // SAFETY: no attributes, no id out-pointer; `start` and `parameter` are the caller's
     // contract (std::thread keeps `parameter` alive until `start` takes it).
     unsafe {
         handle = CreateThread(0, stack, start, parameter, STACK_SIZE_PARAM_IS_A_RESERVATION, null);
+        if (handle == 0) {
+            code = GetLastError();
+        }
     }
     if (handle == 0) {
-        return null;
+        return err(win32_code(code));
     }
-    return handle;
+    return ok(handle);
 }
 
 /// Waits until the thread ends, then closes its handle (the thread's writes happen before this
@@ -1081,9 +1105,114 @@ pub fn thread_yield() {
     }
 }
 
+/// Blocks this thread for at least `secs` seconds plus `nanos` nanoseconds: a high-resolution
+/// waitable timer (100 ns units), or whole milliseconds rounded up where the OS has none.
+pub fn thread_sleep(secs: u64, nanos: u32) {
+    let limit: u64 = 922337203685;
+    var ticks: i64 = 9223372036854775807;
+    if (secs < limit) {
+        ticks = (secs * 10000000 + ((nanos as u64) + 99) / 100) as i64;
+    }
+    if (ticks == 0) {
+        return;
+    }
+    var timer: c_size = 0;
+    // SAFETY: no attributes, no name; the flags / access are documented constants.
+    unsafe {
+        timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                       TIMER_ALL_ACCESS);
+    }
+    if (timer != 0) {
+        // Negative = relative to now.
+        let due: i64 = 0 - ticks;
+        var set: c_int = 0;
+        // SAFETY: `timer` is the live handle just made, `due` a live local; closed once here.
+        unsafe {
+            set = SetWaitableTimer(timer, &raw due, 0, 0, 0, 0);
+            if (set != 0) {
+                WaitForSingleObject(timer, INFINITE);
+            }
+            CloseHandle(timer);
+        }
+        if (set != 0) {
+            return;
+        }
+    }
+    var millis: u64 = 18446744073709551615;
+    if (secs < limit) {
+        millis = secs * 1000 + ((nanos as u64) + 999999) / 1000000;
+    }
+    sleep_millis(millis);
+}
+
+/// Names the calling thread (`SetThreadDescription`: debuggers and `thread_name` read it).
+/// `name` is UTF-8 without NUL (the caller checks).
+pub fn thread_set_name(name: Slice<u8>) {
+    var wide = ArrayList<u16>.new();
+    if (!put_wide(name, &mut wide)) {
+        return;
+    }
+    match wide.try_push(0) {
+        ok() => {},
+        err(e) => {
+            return;
+        },
+    }
+    // SAFETY: `wide` is NUL-terminated and outlives the call (the OS copies it).
+    unsafe {
+        SetThreadDescription(GetCurrentThread(), wide.as_slice().as_ptr());
+    }
+}
+
+/// Appends the calling thread's name (its description, WTF-8) to `out`; false when it has none.
+pub fn thread_name(out: &mut ArrayList<u8>): bool {
+    var found: c_size = 0;
+    var status: i32 = 0;
+    // SAFETY: `found` is a live local; the OS stores a LocalAlloc'd string there on success.
+    unsafe {
+        status = GetThreadDescription(GetCurrentThread(), &raw mut found);
+    }
+    if (status < 0) {
+        return false;
+    }
+    var units = ArrayList<u16>.new();
+    var whole = true;
+    if (found != 0) {
+        var i: usize = 0;
+        while (i < MAX_THREAD_NAME) {
+            var unit: u16 = 0;
+            // SAFETY: a non-zero `found` is the string's address; it is NUL-terminated and the
+            // loop stops at the NUL (or the cap).
+            unsafe {
+                let text = memory::transmute<ConstU16Ptr>(found);
+                unit = text.add(i).read();
+            }
+            if (unit == 0) {
+                break;
+            }
+            match units.try_push(unit) {
+                ok() => {},
+                err(e) => {
+                    whole = false;
+                    break;
+                },
+            }
+            i += 1;
+        }
+    }
+    // SAFETY: `found` came from GetThreadDescription and is freed once here.
+    unsafe {
+        LocalFree(found);
+    }
+    if (!whole || units.len() == 0) {
+        return false;
+    }
+    return match utf16::to_wtf8(units.as_slice(), out) { ok() => true, err(e) => false, };
+}
+
 /// Blocks this thread for at least `millis` milliseconds (`Sleep` takes at most `INFINITE - 1`
 /// per call).
-pub fn thread_sleep(millis: u64) {
+fn sleep_millis(millis: u64) {
     var left = millis;
     while (left > 0) {
         var step: u32 = INFINITE - 1;
