@@ -217,6 +217,19 @@ formatter vs the general front end: algorithm + memory design, NOT a Crux-vs-C++
 O2 fmt-cx beats C++ by ~1.6-1.8x (budget >= C++ met); an O0 fmt-cx is 2.2x slower, so CMake builds `fmt-cx`
 with `--release` in Release configs (slice 9).
 
+S1.9b check (2026-11-24, `r6a-9ef`): fmt-cx after the S1.9b dogfood cleanup (std slice / string fns,
+`StringView` source, `split` iterator; Release build of r6a-9ef) vs slice 9a (7890804e, Release), both built
+by their own tree. `--check`, paired interleaved (order flipped each round), 8 rounds after a warm run, host
+lease held, median; inputs from the 9a tree so both accept them (9a fmt-cx refuses newer syntax).
+
+| Input | 9a wall ms | S1.9b wall ms | wall ratio | 9a CPU ms | S1.9b CPU ms |
+|---|---|---|---|---|---|
+| 9a `stdlib` + `tools` (28 files) | 61 | 54 | 0.89 | 47 | 47 |
+| 100k (9a `gen_project.py --seed 1`) | 593 | 478 | 0.81 | 586 | 453 |
+
+No regression: the cleanup is equal on small input and ~20% faster on the 100k tree (fewer copies once text
+is a `StringView`; D787 inlines the accessor calls).
+
 ## R5.10b: Map / Set vs Rust + C++ (2026-11-24)
 
 `python scripts/bench_collections.py --crux <cruxc> --lease C:/repos/tmp/host-lease.json` (twins in

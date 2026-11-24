@@ -1454,7 +1454,7 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       ([x] slice 1 `s1-8b-parse-gaps`: type forms + scan, chained-comparison / inline / `distinct` gap fixes,
       io.cx hook typed, render 250 + fuzz 1325 0 mismatch, D-C259; [x] slice 2 `s1-8b-s2-annotations` built-in directives +
       embed, bind-c goldens in the render corpus, render 272 + fuzz 1325 0 mismatch, D-C260)
-- [ ] S1.9b fmt-cx dogfood cleanup (user 2026-11-23, lane D after R6a.9g, once lane C S1 slice 9b merged): `help_text()` in
+- [x] S1.9b fmt-cx dogfood cleanup (user 2026-11-23, lane D after R6a.9g, once lane C S1 slice 9b merged): `help_text()` in
       tools/fmt-cx/main.cx is one long `\n`-joined literal -> multi-line raw `"""` literal (same bytes; test pins
       `--help` output). Sweep tools/fmt-cx for other hand-rolled code std already covers (`same()` slice equality,
       byte compares, manual loops) -> use std or log the std gap in docs/friction-log.md + SX row. Rule: tools read
@@ -1472,8 +1472,8 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       ship fmt-cx (install beside crux, ctest `stage-install`), review nits. [x] slice 3 `s1-9b3` (D777): `string::split`
       iterator, lex / layout / writer source as `StringView` after `check_utf8` (`writer::format_bytes`). [x] slice 4
       `s1-9b4`: `word` params + main.cx names / config text as `StringView`, split line loops, @LIST / config UTF-8
-      parity (crux-fmt-s1.md `### S1.9b slice 4`). Left: perf A/B vs slice 9a (debt row), drop `same` once `==` on
-      `StringView` lands (L1 carry).
+      parity (crux-fmt-s1.md `### S1.9b slice 4`). Perf A/B vs slice 9a done `r6a-9ef` (PERFORMANCE.md "S1.9b check":
+      0.89 / 0.81 wall, no regression). Carried to L1: drop `same` once `==` on `StringView` lands.
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
       string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b
