@@ -129,6 +129,9 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - R5.10b [O] C (A fallback) `Map<K: Hash + Eq, V>` (D962, D963): insert / get / get_mut / remove / reserve / `try_`;
   iteration per L1 protocol. Deps 10a, 3b, L1. Check: 10^5 ops vs C++ `unordered_map` model; V dtor log; live `get`
   blocks insert (guard); Failing sweep; ASan.
+- R5.10b / R5.10c bar (user 2026-11-23, collections-r5c.md D-R5c.9): both also meet collections-r5c.md "Perf + DX
+  bar" P1-P6 (refs absl `flat_hash_map` + hashbrown + `std::unordered_map`), X1-X5, C1-C2; R5.10c creates
+  `scripts/bench_collections.py` + the Rust / C++ twin projects.
 - R5.10c [O] C `Set<K>` + bench vs hashbrown / absl flat_hash_map / std::unordered_map + manual. Check: parity
   or named cause (SIMD group probe -> H7).
 - R5.11a [O] A `Store<T>` / `Handle<T>` (spec §6; id u64, per-slot u32 generation, retire at max). Deps 4a, H4.2 +

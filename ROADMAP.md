@@ -1051,6 +1051,33 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] Rhift G1 gate needs: R5-1, R5-3, R5-4 (rhift-design.md §7) met at R5.7 (Allocator / AllocRef / Arena,
       ArrayList, String; D840 soundness fix R5.7b)
 
+## R5c General collections + slice algorithms (user 2026-11-23; before G1; lane C after R5.10c) — design: `docs/architecture/collections-r5c.md`
+Perf + DX bar on every step (doc section "Perf + DX bar": P1-P6 vs best-in-class, X1-X5, C1-C2; D-R5c.9 decided).
+API style decided by user (D-R5c.1-8: C# literals, `.freeze()`, entry / `get_or`, lazy chains; no Guava immutable
+types / builders / out-params). Open calls D-R5c.10-20 = user review.
+
+- [ ] R5c.1 language seam: sealed std methods on built-in types, bounded members + conditional conformance, misuse hints
+- [ ] R5c.2 slice + Order basics, ArrayList retain / dedup / drain, ArrayList perf bench debt
+- [ ] R5c.3 sort family (driftsort / ipnsort ports, `sort_by(_key)`, `select_nth_unstable`)
+- [ ] R5c.4 `Deque<T>` ring
+- [ ] R5c.5 `BinaryHeap<T>` + `ops::Reverse<T>`
+- [ ] R5c.6 `InlineList<T, N>` (fixed capacity, never allocates)
+- [ ] R5c.7 `BitSet` + `FixedBitSet<BITS>`
+- [ ] R5c.8 phase end: gates, security review, bar table re-run, bump
+
+## R5d Iteration, collection literals, ordered + frozen (before S2, may run beside G1) — design: `docs/architecture/collections-r5c.md`
+- [ ] R5d.1 `std::iter` adaptors (map / filter / zip / ...; O2 = hand loop)
+- [ ] R5d.2 collection expressions `[1, 2, ..xs]` / `["a": 1]` (language)
+- [ ] R5d.3 `OrderedMap<K, V>` B-tree core
+- [ ] R5d.4 `range`, `OrderedSet<K>`, set algebra (Set + OrderedSet)
+- [ ] R5d.5 entry API, `get_or`, `retain`, `drain`, `extend` on Map + OrderedMap
+- [ ] R5d.6 `SmallList<T, N>` (inline, spills)
+- [ ] R5d.7 `.freeze()` -> FrozenList / FrozenSet / FrozenMap (perfect hash)
+- [ ] R5d.8 phase end
+
+## R5e Guava extras (after G1, low priority) — design: `docs/architecture/collections-r5c.md`
+- [ ] R5e.1 MultiMap, R5e.2 MultiSet, R5e.3 BiMap, R5e.4 Table, R5e.5 phase end
+
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
 - [ ] V1 calls to C variadics = spec §14 C variadic imports (no implicit promotion, E0870 / E0871;
