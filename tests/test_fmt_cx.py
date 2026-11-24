@@ -101,6 +101,15 @@ SNIPPETS = {
     "err-byte-non-ascii": b"let a = b'\xc3\xa9';\n",
     "err-hole-char": b"let a = $\"{''}\";\n",
     "err-unexpected": b"let a = 1 # 2;\n",
+    # R6a.9f `c"..."` / `w"..."`: one text token with its prefix; NUL E0010, no raw form E0007.
+    "ok-c-strings": b'let a = c"x\\t\\u{e9}"; let b = w"\\u{1F600}"; let c = c""; f(c"a".ptr());\n',
+    "ok-c-word": b"let c = 1; let w = c; let cw = c\"\";\n",
+    "err-c-nul": b'let a = c"a\\0b";\n',
+    "err-c-unicode-nul": b'let a = c"\\u{00}";\n',
+    "err-w-nul": b'let a = w"\\0";\n',
+    "err-c-raw": b'let a = c"""x""";\n',
+    "err-c-escape": b'let a = c"\\q";\n',
+    "err-c-unterminated": b'let a = w"abc',
     # Hostile `$"` nesting: both lexers must stop at their depth cap (E0002), not overflow the stack.
     "err-interp-deep": b"let a = " + b'$"{' * 20000 + b"\n",
 }

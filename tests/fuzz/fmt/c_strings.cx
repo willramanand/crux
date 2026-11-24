@@ -1,0 +1,12 @@
+module seed;
+import std::ffi::CStr;
+extern C fn puts(s: const c_char*): c_int;
+fn name(s: CStr): usize { return s.len(); }
+fn main(): i32 {
+    let hello = c"hi \u{e9}\t\"!";
+    let wide = w"A\u{1F600}";
+    unsafe { discard puts(c"ok".ptr()); }
+    let c = 1;
+    let w = c;
+    return name(hello) as i32 + wide.len() as i32 + w;
+}

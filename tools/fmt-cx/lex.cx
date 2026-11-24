@@ -778,6 +778,42 @@ fn operator(src: Slice<u8>, at: usize): usize {
     return 0;
 }
 
+// C++ `decode_c_text`: does the body [from, to) of an escape-checked `c"..."` decode to a NUL
+// (a raw 0 byte, `\0`, or `\u{0}`)?
+fn c_text_nul(src: Slice<u8>, from: usize, to: usize): bool {
+    var i = from;
+    while (i < to) {
+        let c = src[i];
+        if (c == 0) {
+            return true;
+        }
+        if (c != 0x5C) {
+            i += 1;
+            continue;
+        }
+        let e = src[i + 1];
+        if (e == 0x30) {
+            return true;
+        }
+        i += 2;
+        if (e == 0x75) {
+            i += 1; // `{`
+            var zero = true;
+            while (i < to && src[i] != 0x7D) {
+                if (src[i] != 0x30) {
+                    zero = false;
+                }
+                i += 1;
+            }
+            if (zero) {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    return false;
+}
+
 fn scanned(kind: Kind, start: usize, scan: Scan): Token {
     if (scan.error != 0) {
         return invalid(scan.error, scan.from, scan.to);
@@ -834,6 +870,24 @@ pub fn piece(src: Slice<u8>, at: usize): Token {
             return scanned(.text, at, scan);
         }
         return scanned(.text, at, plain_escapes(src, at, scan.end));
+    }
+    if ((c == 0x63 || c == 0x77) && byte(src, at + 1) == 0x22) {
+        // R6a.9f `c"..."` / `w"..."`: no raw form (E0007), escapes as `"..."`, no NUL (E0010).
+        if (starts(src, at + 1, "\"\"\"".bytes())) {
+            return invalid(7, at, at + 4);
+        }
+        let scan = plain_text(src, at + 1);
+        if (scan.error != 0) {
+            return scanned(.text, at, scan);
+        }
+        let escapes = plain_escapes(src, at + 1, scan.end);
+        if (escapes.error != 0) {
+            return scanned(.text, at, escapes);
+        }
+        if (c_text_nul(src, at + 2, scan.end - 1)) {
+            return invalid(10, at, scan.end);
+        }
+        return make(.text, at, scan.end);
     }
     if (c == 0x27 || (c == 0x62 && byte(src, at + 1) == 0x27)) {
         return scanned(.char_literal, at, char_literal(src, at));
