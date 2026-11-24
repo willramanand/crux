@@ -382,6 +382,16 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   not load std::string (pay for what you use).
 - D782 (slice 2c, builder default): package builds keep shipped std module names as declared
   (`std.string.view`, not `std.std.string.view`), so compiler-named std paths match there too.
+- D783 (slice 3, builder default): the LSP answers `StringView` from the leaf's source only (hover =
+  `pub ref struct StringView`, layout, `///` block; definition = std/string/view.cx). An import alias
+  (`import std::string::StringView as Text;`) links like any symbol import (`import alias Text =`),
+  and a spelled `std::string::StringView` with no std.string import hovers too: the checker accepts
+  that path (spec section 5), so the c-debt-batch11 "no hover without import" pin is superseded.
+- D784 (slice 3, builder default): the D779 import hint covers every sealed owner whose std module is
+  unloaded (`sealed_method_modules`: std.string, std.slice): `s.is_empty()` on a `Slice<u32>` without
+  `import std::slice` is E0102 "type 'Slice<u32>' has no method 'is_empty' here; ... add `import
+  std::slice;`" (was "type 'u32[]' has no methods"). Numeric sealed methods (std::hash `hash`) need
+  their state type imported anyway, so no hint there.
 
 ## Implementation notes
 
@@ -653,6 +663,21 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   import alias, E0100 import hint, the borrowing / lowering view <-> slice casts, parser token scan,
   modules import mapping -> slice 3. Perf vs baseline (heavy split / find / starts_with program, warm):
   base O0 1.39 s / O2 1.19 s, new O0 1.31 s / O2 0.92 s (median of 7, fresh cache root, busy shared host: noise); hello world `--release` 156160 B (unchanged).
+- Slice 3 done (sv-std3): sv-std2d review nits (no-input ref struct result E0204 text generic, D779 hint
+  reads the SourceProvider overlay, comments name `data`, wrong-struct E0801 test row); LSP from source
+  (D783: builtin type-name hover gone, import alias / path link to the struct, `///` blocks above
+  annotation lines reach hover); D784 std::slice hint. Survivor audit (`grep -n
+  "string_view()\|string_view_name\|string_view_path" src`): every remaining site is the lang-item
+  hook the roadmap keeps, no generic rule left to absorb: literal / retype / concat types
+  (`string_view_type`, resolve_type alias + path), the UTF-8 constructor (`retype_primitive`, cast
+  typing, borrowing / lowering view <-> slice casts), built-in text operators (`text_slice` /
+  `viewed_text` / range-index hint, `+` fold + `user_operand`), fmt text holes, sealed owner
+  (`sealed_owner` / `sealed_method`, D778 methods live in std::string), the D779 hint, the declare-pass
+  E0801 check, `display_type` short name, the loader's `import std::string::StringView` mapping (D781)
+  and the LSP `from_utf8_unchecked` contract hover. Size / perf (paired, old = sv-std2d binary, median
+  of 7, fresh cache dir each): hello `return 0` and literal hello `--release` 114688 B both (unchanged;
+  the 156160 B hello variant was not recorded); split / find / starts_with program O0 0.569 -> 0.537 s,
+  O2 0.468 -> 0.466 s (noise).
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
