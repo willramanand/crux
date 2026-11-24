@@ -828,6 +828,11 @@ Program load_program_partial(Source& entry, Module module, const fs::path& root,
     return Loader(entry, std::move(module), root, source_plan, target, &sources).run(true);
 }
 
+std::string shipped_std_text(std::string_view relative) {
+    const auto read = read_bounded(fs::path(CRUX_STDLIB_DIR) / fs::path(relative), 1U << 20U);
+    return read.status == BoundedRead::Ok ? read.text : std::string{};
+}
+
 std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std) {
     // `links = [...]` of shipped std modules (vendored-c.md step 6, D-C35): module -> vendored
     // libraries (names under lib/crux/vendor). Empty until a std module binds vendored C (M3).

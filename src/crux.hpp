@@ -2069,6 +2069,9 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 Program load_program_partial(Source& entry, Module module, const std::filesystem::path& root,
                              const SourcePlan* source_plan, const TargetDescription& target,
                              const SourceProvider& sources);
+// The text of a shipped std file (`relative` under stdlib/, e.g. "std/string.cx"); empty when
+// it is missing or unreadable. Diagnostics only (D779 hint): never a program input.
+std::string shipped_std_text(std::string_view relative);
 struct SymbolReference {
     enum Kind {
         Local,

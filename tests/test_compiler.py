@@ -18385,11 +18385,23 @@ fn main():i32{
                            ' if ("abc".start_with("a")) { return 0; } return 1; }', "E0102")
         self.assertEqual("type 'StringView' has no method 'start_with'",
                          data["diagnostics"][0]["message"])
+        # sv-std2d nit: without std::string the hint only names a method std::string defines.
+        for head in ("module main;", "module main; import std::string::StringView;"):
+            data = self.reject(head + ' fn main(): i32 { if ("abc".shout()) { return 0; } return 1; }',
+                               "E0102")
+            self.assertEqual("type 'StringView' has no method 'shout'",
+                             data["diagnostics"][0]["message"])
         # Built-in type imports under an alias map to the internal owner (D778): a user method on
         # `SV` is still sealed; CStr / WStr are not sealed owners (E0111 as before).
         data = self.reject("module m; import std::string::StringView as SV;"
                            " fn SV.shout(self: SV): i32 { return 1; }", "E0415")
         self.assertIn("are sealed (only std defines them)", data["diagnostics"][0]["message"])
+        # ... while std's own `fn StringView.m` (owner spelled through the same built-in import)
+        # maps to the internal owner and is accepted: std::string checked as the root unit.
+        std_string = ROOT / "stdlib" / "std" / "string.cx"
+        self.assertIn("pub fn StringView.starts_with(", std_string.read_text(encoding="utf-8"))
+        data = self.envelope(self.invoke("check", std_string, "--format", "json"))
+        self.assertEqual([d for d in data["diagnostics"] if d["severity"] == "error"], [], data)
         for name in ("CStr", "WStr"):
             self.reject("module m; import std::ffi::" + name + "; fn " + name + ".m(self: " + name +
                         "): i32 { return 1; }", "E0111")

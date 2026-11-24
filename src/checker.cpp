@@ -6415,6 +6415,15 @@ class Checker {
         return std::ranges::any_of(
             program.units, [](const auto& unit) { return unit->module.name == "std.string"; });
     }
+    // D779 (sv-std2d nit): whether the shipped std::string declares `fn StringView.<name>`,
+    // read from its source on this error path only (the module is not loaded here).
+    static bool std_string_defines(const std::string& name) {
+        const auto text = shipped_std_text("std/string.cx");
+        std::string head = "fn StringView.";
+        head += name;
+        head += '(';
+        return text.find(head) != std::string::npos;
+    }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
@@ -6448,9 +6457,10 @@ class Checker {
             if (impl_target(program, type)) {
                 return impl_method(type, name, span);
             }
-            if (type.string_view() && !std_string_loaded()) {
+            if (type.string_view() && !std_string_loaded() && std_string_defines(name)) {
                 // D779: StringView's text methods are sealed std methods (D778); like other
-                // sealed methods (D-C292) they answer only once their module is loaded.
+                // sealed methods (D-C292) they answer only once their module is loaded. Only
+                // a name std::string defines gets the hint; any other is a plain unknown method.
                 std::string message = "type 'StringView' has no method '";
                 message += name;
                 message += "' here; its std methods live in std::string: add `import std::string;`";

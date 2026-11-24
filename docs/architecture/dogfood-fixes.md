@@ -591,7 +591,7 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `stores_borrow` / `static_text_result` StringView arms + borrowing.cpp D776 opaque loans, re-run
   D555-D558 rejects. Compiler StringView sites now: checker 21, borrowing 4, crux.hpp 4, lowering 5,
   lsp builtins 2, modules 1, resolution 1.
-- Slice 2b core status (sv-std2c): D780 taken (option (c), see Calls); review BUG fixed (typo method on
+- Slice 2c core plan (sv-std2c): D780 taken (option (c), see Calls); review BUG fixed (typo method on
   a view with std::string loaded: "type 'StringView' has no method 'm'", was "has no methods"; the
   checker has no did-you-mean helper). Core not started (time box): one atomic switch, too big for one
   step. Sites (`grep -n "string_view()\|string_view_name" src`): checker 25, borrowing 5, crux.hpp 6,
