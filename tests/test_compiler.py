@@ -1730,10 +1730,13 @@ class CompilerTests(unittest.TestCase):
     LANDED_SEED_CASES = {"c_scalar_export"}  # R6a.1 `export C fn` + C scalars
     # Reject seeds whose feature landed with an interim code: id -> (imports the seed predates, code,
     # status).
-    # R5.5a String: escaping `view()` is refused by the transient-view guard E0902 until views carry
-    # loans (D557); the seed expects E0204 (debt row `R5.5a view loan`).
-    LANDED_SEED_REJECTS = {"utf8_view_return_forbidden": (
-        "import std::string::String;\nimport std::string::StringView;\n", "E0902", "unsupported")}
+    LANDED_SEED_REJECTS = {}
+    # Seeds a later decision overrode: id -> (imports the seed predates, decision). D776: a
+    # StringView carries its input's loans, so `fn escape(source: &String): StringView
+    # { return source.view(); }` is an elided borrow of `source` (as std's own `String.view`)
+    # and checks clean; a view of a local still fails E0204 (test_utf8_view_carries_loans).
+    SUPERSEDED_SEED_REJECTS = {"utf8_view_return_forbidden": (
+        "import std::string::String;\nimport std::string::StringView;\n", "D776")}
 
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
@@ -1760,6 +1763,14 @@ class CompilerTests(unittest.TestCase):
                     header, rest = text.split("\n", 1)
                     self.reject(header + "\n" + imports + rest, code, status)
                     passed.append({"id": case["id"], "status": "passed"})
+                    continue
+                if case["id"] in self.SUPERSEDED_SEED_REJECTS:
+                    self.assertNotIn(case["id"], supported)
+                    self.assertEqual(case["expected"]["status"], "compile_error")
+                    imports, _decision = self.SUPERSEDED_SEED_REJECTS[case["id"]]
+                    header, rest = text.split("\n", 1)
+                    self.accept(header + "\n" + imports + rest)
+                    passed.append({"id": case["id"], "status": "superseded"})
                     continue
                 if case["id"] not in supported:
                     self.reject(text, "E0901", "unsupported")
@@ -5275,32 +5286,41 @@ fn main():i32{
         data = self.reject(head + retype + " return n(SV.from_utf8_unchecked(s)) as i32; }",
                            "E0830")
         self.assertIn("from_utf8_unchecked", data["diagnostics"][0]["message"], data)
-        # The result is a transient view like `utf8::view`'s (D557): it drops the slice's loan,
-        # so binding or returning it is E0902 (old: accepted, returned a view of a dead array).
-        for body in ("fn f(): SV { var b: u8[2] = [72, 105]; let s = b[0..2];"
-                     " unsafe { return SV.from_utf8_unchecked(s); } }",
-                     "fn f(): usize { var b: u8[2] = [72, 105]; let s = b[0..2];"
-                     " unsafe { let v = SV.from_utf8_unchecked(s); return v.byte_len(); } }"):
-            with self.subTest(body=body):
-                self.reject(head + body + " fn main() {}", "E0902", "unsupported")
+        # D776 (was D557 transient E0902 on both): the result keeps the slice's loans, so binding
+        # it is fine and returning a view of a local array is the generic escape E0204.
+        self.reject(head + "fn f(): SV { var b: u8[2] = [72, 105]; let s = b[0..2];"
+                    " unsafe { return SV.from_utf8_unchecked(s); } } fn main() {}", "E0204")
+        self.accept(head + "fn f(): usize { var b: u8[2] = [72, 105]; let s = b[0..2];"
+                    " unsafe { let v = SV.from_utf8_unchecked(s); return v.byte_len(); } }"
+                    " fn main() {}")
         # Without the import the spelling stays an unknown alias (std's bare name is std-only).
         self.reject("module m; fn main() { var b: u8[1] = [65];"
                     " unsafe { let v = StringView.from_utf8_unchecked(b[0..1]); } }",
                     "E0110")
 
-    def test_utf8_view_cannot_escape(self):
-        # D557: the borrow engine does not track a StringView's loan yet, so a view of borrowed
-        # bytes cannot be bound or returned (returning a view of a local array would dangle).
+    def test_utf8_view_carries_loans(self):
+        # D776 (lifts D557): a StringView carries the loans of the bytes it views, so a view of
+        # borrowed bytes binds and returns with its input's lifetime (all E0902 before), while
+        # a view of a local array still cannot escape (generic E0204).
         head = ("module m; import std::string::StringView; import std::string::utf8;"
                 "fn size(t: StringView): usize { return t.byte_len(); }"
                 "fn count(b: Slice<u8>): usize { return b.len(); }")
+        for body in ("fn f(): StringView fails utf8::Utf8Error { let a: u8[1] = [65];"
+                     " return ok(try utf8::view(a[0..1])); }",
+                     "fn f(): Slice<u8> { let a: u8[1] = [65];"
+                     " let v = match utf8::view(a[0..1]) { ok(x) => x, err(e) => \"\", };"
+                     " return v.bytes(); }",
+                     "fn f(): StringView { let a: u8[1] = [65];"
+                     " let v = match utf8::view(a[0..1]) { ok(x) => x, err(e) => \"\", };"
+                     " return v[0..1]; }"):
+            with self.subTest(body=body):
+                self.reject(head + body + " fn main() {}", "E0204")
         cases = [
             "fn f(b: Slice<u8>): StringView fails utf8::Utf8Error { return ok(try utf8::view(b)); }",
-            "fn f(): StringView fails utf8::Utf8Error { let a: u8[1] = [65];"
-            " return ok(try utf8::view(a[0..1])); }",
             "fn f(b: Slice<u8>): usize fails utf8::Utf8Error { let v = try utf8::view(b);"
             " return ok(size(v)); }",
-            "fn f(b: Slice<u8>): usize { let r = utf8::view(b); return 0; }",
+            "fn f(b: Slice<u8>): usize { let r = utf8::view(b);"
+            " return match r { ok(v) => v.byte_len(), err(e) => 0, }; }",
             "fn pass(t: StringView): StringView { return t; }"
             " fn f(b: Slice<u8>): usize fails utf8::Utf8Error {"
             " let v = pass(try utf8::view(b)); return ok(0); }",
@@ -5309,21 +5329,27 @@ fn main():i32{
         ]
         for body in cases:
             with self.subTest(body=body):
-                self.reject(head + body + " fn main() {}", "E0902", "unsupported")
+                self.accept(head + body + " fn main() {}")
+        # A view with no borrowed input may only be static text (D776).
+        self.accept(head + "fn help(): StringView { return \"help\"; } fn main() {}")
+        self.reject("module m; import std::string::StringView; import std::string::String;"
+                    " fn f(): StringView { let s = String.from(\"ab\"); return s.view(); }"
+                    " fn main() {}", "E0204")
 
-    def test_mut_ref_to_view_rejected(self):
-        # D558: a transient view passed to a callee that holds `&mut StringView` could be stored
-        # through it (`*out = t`) and dangle once the caller's array dies. No `&mut` / `SliceMut`
-        # of a view-holding type until StringView carries loans.
+    def test_mut_ref_to_view(self):
+        # D776 (lifts D558 E0901): `&mut StringView` is `&mut R` of a borrowed value, so storing
+        # a foreign view through it is the generic same-loan E0204 (DF.2 K8), not E0901.
         head = ("module m; import std::string::StringView; import std::string::utf8;")
-        for param in ("&mut StringView", "&mut StringView?"):
-            with self.subTest(param=param):
-                self.reject(head + f"fn put(out: {param}, t: StringView) {{ *out = t; }}"
-                            " fn main() {}", "E0901", "unsupported")
-        self.reject(head + "fn f(out: &mut StringView): usize fails utf8::Utf8Error"
+        self.reject(head + "fn put(out: &mut StringView, t: StringView) { *out = t; }"
+                    " fn main() {}", "E0204")
+        # `&mut` of an optional borrowed value is the generic D765 type-level E0902 (as for a ref
+        # struct); was D558 E0901.
+        self.reject(head + "fn put(out: &mut StringView?, t: StringView) { *out = t; }"
+                    " fn main() {}", "E0902", "unsupported")
+        self.accept(head + "fn f(out: &mut StringView): usize fails utf8::Utf8Error"
                     " { var arr: u8[3] = [97, 98, 99];"
-                    " discard try utf8::view(arr[0..3]); return ok(0); }"
-                    " fn main() {}", "E0901", "unsupported")
+                    " discard try utf8::view(arr[0..3]); return ok(out.byte_len()); }"
+                    " fn main() {}")
         # shared references to a view stay legal
         self.accept(head + "fn size(t: &StringView): usize { return t.byte_len(); } fn main() {}")
 
@@ -5367,31 +5393,39 @@ fn main():i32{
             " fn main() {}": "E0204",
             # D429: static provenance is keyed on literal ORIGIN, never the StringView type:
             # a parameter view's bytes borrow the parameter
-            "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8>"
+            "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8> from p"
             " { return s.bytes(); } fn main() {}": "E0204",
-            # D430: only an immutable `let` keeps the literal origin; a `var` view borrows itself
-            "fn f(p: &i32): Slice<u8> { var v = \"abc\"; return v.bytes(); } fn main() {}": "E0204",
+            # D776: a `var` view carries what it last held: a local array's view escapes no more
+            "import std::string::StringView; fn f(p: &i32): Slice<u8> { var arr: u8[1] = [97];"
+            " var v = \"abc\"; unsafe {"
+            " v = StringView.from_utf8_unchecked(arr[0..1]); } return v.bytes(); } fn main() {}":
+            "E0204",
             # a shadowing `let` gets a fresh symbol: the param-bound view loses the static origin
-            "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8>"
+            "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8> from p"
             " { let v = \"abc\"; if (true) { let v = s; return v.bytes(); } return v.bytes(); }"
             " fn main() {}": "E0204",
         }
         # reassigning the literal-bound `let` is refused before the borrow checker sees it
         self.reject("module s; fn f(p: &i32): Slice<u8> { let v = \"abc\"; v = \"de\";"
                     " return v.bytes(); } fn main() {}", "E0104")
-        # a non-place view (call result) is refused: bind the view first
-        computed = ("module s; import std::string::StringView; fn g(): StringView"
-                    " { return \"a\"; } fn main() { let b = g().bytes(); }")
-        for env in (None, {"CRUX_INTERNAL_BORROW_DENSE": "1"}):
-            with self.subTest(computed=True, dense=bool(env)):
-                data = self.reject(computed, "E0902", status="unsupported", env=env)
-                self.assertIn("bind the view first",
-                              " ".join(d["message"] for d in data["diagnostics"]), data)
+        # D776 (was E0902 "bind the view first"): a computed view's bytes carry its loans; a
+        # `var` bound to a literal carries the literal's static loan until reassigned.
+        for accepted in ("import std::string::StringView; fn g(): StringView { return \"a\"; }"
+                         " fn main() { let b = g().bytes(); }",
+                         "fn f(p: &i32): Slice<u8> { var v = \"abc\"; return v.bytes(); }"
+                         " fn main() {}"):
+            for env in (None, {"CRUX_INTERNAL_BORROW_DENSE": "1"}):
+                with self.subTest(accepted=accepted, dense=bool(env)):
+                    self.accept("module s; " + accepted, env=env)
         for body, code in cases.items():
             for env in (None, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"},
                         {"CRUX_INTERNAL_BORROW_DENSE": "1"}):
                 with self.subTest(body=body, crosscheck=bool(env)):
-                    self.reject("module s; " + body, code, env=env)
+                    data = self.reject("module s; " + body, code, env=env)
+                    if "Slice<u8> from p" in body:
+                        # the engine rule, not the signature-level "ambiguous returned borrow"
+                        self.assertTrue(any("must borrow from input 'p'" in d["message"]
+                                            for d in data["diagnostics"]), data)
 
     def test_string_view_ir(self):
         # One private NUL-terminated constant per distinct literal (identical literals share
@@ -8323,9 +8357,8 @@ fn main():i32{
     def test_refs_to_borrow_carrying_values(self):
         # DF.3b slice 3 (D765, spec 6): a reference may point at a borrow-carrying value
         # (`& &T`, `&Slice<T>`, `&mut &T`); the reference carries the referent's loans and a
-        # store through `&mut` follows DF.2's same-loan rule (K8 E0204). `&mut StringView`
-        # stays E0901 (a StringView carries no tracked loans, D558). Old compiler: E0902 on
-        # every accept below.
+        # store through `&mut` follows DF.2's same-loan rule (K8 E0204), `&mut StringView` too
+        # (D776; was E0901, D558). Old compiler: E0902 on every accept below.
         recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
         head = "module main; import std::string::StringView; "
         runs = head + ("fn get(x:& &u32):&u32 from x{return *x;} fn n(s:&Slice<u8>):usize{return s.len();} "
@@ -8346,7 +8379,7 @@ fn main():i32{
                                    "let r=&a;let p=get(&r);a=2;let j=*p;}", "E0202"),
             "argument keeps inner": ("fn get(x:& &u32):u32{return **x;} fn main(){var a:u32=1;var r=&a;"
                                      "let k=get(&r);a=2;let j=*r;}", "E0202"),
-            "string view": ("fn adv(s:&mut StringView,t:StringView){*s=t;} fn main(){}", "E0901"),
+            "string view": ("fn adv(s:&mut StringView,t:StringView){*s=t;} fn main(){}", "E0204"),
         }
         for label, (body, code) in cases.items():
             with self.subTest(rule=label):
@@ -20025,16 +20058,16 @@ fn main():i32{
                 self.native(program, exit_code=0, mode=mode)
 
     def test_std_string_guards(self):
-        # R5.5a: a String view cannot be bound while the string may grow (E0902 until views
-        # carry loans, D557), nor returned past its owner; plain growth stops the program on
-        # allocator failure (P0009, D830); `String` without an import names the import.
-        for body in ("var s = String.from(\"ab\"); let v = s.view(); s.push('c');",
-                     "let s = String.from(\"ab\"); let v: StringView = s.view();"):
-            with self.subTest(body=body):
-                self.reject(self.STRING_PRELUDE + "fn main() { " + body + " }\n", "E0902",
-                            "unsupported")
+        # R5.5a + D776 (was E0902 x3, D557): a bound String view borrows the string, so it
+        # cannot grow while the view lives (E0202) nor be returned past its owner (E0204);
+        # plain growth stops the program on allocator failure (P0009, D830); `String` without
+        # an import names the import.
+        self.reject(self.STRING_PRELUDE + "fn main() { var s = String.from(\"ab\");"
+                    " let v = s.view(); s.push('c'); discard v.byte_len(); }\n", "E0202")
+        self.accept(self.STRING_PRELUDE + "fn main() { var s = String.from(\"ab\");"
+                    " let v: StringView = s.view(); discard v.byte_len(); s.push('c'); }\n")
         self.reject(self.STRING_PRELUDE + "fn f(): StringView { let s = String.from(\"ab\");"
-                    " return s.view(); }\nfn main() {}\n", "E0902", "unsupported")
+                    " return s.view(); }\nfn main() {}\n", "E0204")
         data = self.reject("module main; fn main() { let s: String = String.new(); }\n", "E0100")
         self.assertIn("import std::string::String", data["diagnostics"][0]["message"], data)
         for grow in ("s.push('a');", "s.push_str(\"abc\");", "s.reserve(8);",

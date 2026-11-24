@@ -110,7 +110,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"04-structs-methods.md", "Structs and methods", "Generics", "generics"},
     {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Closures in generic fns", "closures-in-generic-fns"},
     {"06-borrowing.md", "Borrowing and `from`", "Borrowed returns and `from`", "borrowed-returns-and-from"},
-    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Views from raw parts", "views-from-raw-parts"},
+    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "", ""},
     {"01-tour.md", "A tour of Crux", "Control flow", "control-flow"},
     {"01-tour.md", "A tour of Crux", "Control flow", "control-flow"},
     {"01-tour.md", "A tour of Crux", "Control flow", "control-flow"},

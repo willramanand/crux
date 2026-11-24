@@ -783,7 +783,6 @@ class Instantiator {
         c->constant = e.constant;
         c->floating_constant = e.floating_constant;
         c->symbol = e.symbol;
-        c->transient_view = e.transient_view;
         c->parenthesized = e.parenthesized;
         c->literal = e.literal;
         c->tree_depth = e.tree_depth;

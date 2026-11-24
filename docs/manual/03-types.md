@@ -326,9 +326,9 @@ fn main(): i32 {
 }
 ```
 
-Not yet: `let b = s.bytes();` (the view's bytes as a named local; `E0902` until views carry their
-origin). Pass `.bytes()` straight to a call, as the [UTF-8 section](#utf-8-stdstringutf8) does. Owned text is
-[`String`](#owned-text-string). Not yet: text literals in `const`.
+A view carries the loans of the bytes it views, so `let b = s.bytes();` names the view's bytes as a local
+(a literal's bytes live for the whole program). Owned text is [`String`](#owned-text-string). Not yet: text
+literals in `const`.
 
 ### Slicing text
 
@@ -614,17 +614,18 @@ fn main(): i32 {
 }
 ```
 
-A view of a `String` borrows it, so the string cannot change or move while the view lives, and (like `.bytes()`)
-the view cannot yet be bound to a local: pass `s.view()` straight to a call.
+A view of a `String` borrows it: bind it to a local or return it from a function that takes the string by
+reference, but the string cannot change or move while the view lives.
 
-```crux expect-error=E0902
+```crux expect-error=E0202
 module types::bound_view;
 
 import std::string::String;
 
 fn main(): i32 {
     var s = String.from("abc");
-    let v = s.view();   // E0902: bind a view of a String once views carry their origin
+    let v = s.view();     // borrows `s` while `v` lives
+    s.push_str("d");      // E0202: `s` changes under the view
     return v.byte_len() as i32;
 }
 ```

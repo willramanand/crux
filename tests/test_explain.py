@@ -29,10 +29,10 @@ class ExplainTests(unittest.TestCase):
         self.assertIn("P0006: runtime: index out of bounds", explain("P0006").stdout)
 
     def test_unsafe_codes_point_at_chapter_14(self):
-        # c-unsafe-ed (H2.5 ch. 14): every unsafe code + the raw-view escape (E0902) cite ch. 14.
+        # c-unsafe-ed (H2.5 ch. 14): every unsafe code cites ch. 14. D776: a raw view carries its
+        # bytes' loans, so its escape is the generic E0204 (no ch. 14 E0902 any more).
         for code, anchor in [("E0830", "unsafe-blocks-and-functions"),
-                             ("E0836", "raw-pointers"), ("P0008", "unsafe-checks"),
-                             ("E0902", "views-from-raw-parts")]:
+                             ("E0836", "raw-pointers"), ("P0008", "unsafe-checks")]:
             out = explain(code).stdout
             self.assertIn("14-unsafe-raw-memory.md#" + anchor, out, code)
 

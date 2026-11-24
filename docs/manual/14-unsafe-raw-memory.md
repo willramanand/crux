@@ -557,10 +557,9 @@ fn main() {
 Text has one raw constructor: `StringView.from_utf8_unchecked(bytes)` (with `import
 std::string::StringView;`) views a `Slice<u8>` as text without validating it, so it is unsafe
 (`E0830` outside `unsafe { }`): the bytes must be well-formed UTF-8. `std::string::utf8::view`
-is the safe form; it validates first. The view shares the bytes' storage but does not carry
-their loan: like a `utf8::view` result it can only be passed straight to a call, `try` or
-`.byte_len()`, and binding or returning it is `E0902` until views carry loans. The caller must
-keep the bytes alive for as long as the callee uses the view.
+is the safe form; it validates first. The view shares the bytes' storage and carries their
+loans, like a `utf8::view` result: it can be bound and returned with the bytes' lifetime, and a
+view of a local array cannot escape its function.
 
 ```crux run expect-exit=2
 module raw::utf8_unchecked;

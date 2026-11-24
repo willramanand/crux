@@ -564,7 +564,8 @@ A field reached through `&Window` is read-only even when it is `&mut` (`E0104`).
 returning `&Window` and a field of type `&Window` (including a self-referential one, `E0207`) are rejected; pass
 `&window` straight to a call.
 
-Not yet: arrays of ref structs (`E0901`) and `StringView` fields that carry loans.
+A `StringView` field carries the loans of the text it views, like a `Slice<u8>` field. Not yet: arrays of ref
+structs (`E0901`).
 
 A ref struct with a destructor uses its loans when it is dropped, so they last to the end of its scope (or to
 a `return` / `break` that leaves it), not to its last use. Moving the value out ends them. The same holds for

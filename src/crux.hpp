@@ -639,8 +639,8 @@ struct Type {
     }
     bool contains_borrow() const {
         return !pointer() && !fn_pointer() &&
-               (reference() || ref_struct() || (element && element->contains_borrow()) ||
-                (error && error->contains_borrow()));
+               (reference() || ref_struct() || string_view() ||
+                (element && element->contains_borrow()) || (error && error->contains_borrow()));
     }
     // DF.3b K20 (D763): dropping the value may run a destructor that reads the loans it holds: an
     // own `drop fn`, or a field whose drop does (`loan_drop`); an owned field without one cannot
@@ -880,6 +880,18 @@ inline bool stores_borrow(const Type& type) {
            (type.element && stores_borrow(*type.element)) ||
            (type.error && stores_borrow(*type.error));
 }
+// D776: a result whose only borrows are StringViews (`StringView`, `StringView?`, a Result of
+// one): with no borrowed input it can only be static text, so it needs no borrow source.
+inline bool static_text_result(const Type& type) {
+    if (type.string_view() || !type.contains_borrow()) {
+        return true;
+    }
+    if (type.form != Type::Optional && type.form != Type::Result) {
+        return false;
+    }
+    return type.element && static_text_result(*type.element) &&
+           (!type.error || static_text_result(*type.error));
+}
 // R4d d3 slice 2 (D747): the link-name marker of a call `f(a)` on a Fn-bounded `f: F` in a
 // generic body (args[0] = `&f` / `&mut f`); each instance rewrites it to a direct call.
 inline constexpr std::string_view closure_bound_call = "crux_closure_bound$";
@@ -944,11 +956,7 @@ struct Expr {
     // (link_name = the function, type = its `fn(..)` pointer type) and a Call through a
     // function pointer (args[0] = the pointer value, then the arguments; link_name empty).
     static constexpr int fn_pointer_slot = -2;
-    // D557: a StringView (or a borrow made from one) that may view borrowed bytes the borrow
-    // engine does not track (`utf8::view`). Only a call argument, `byte_len()` receiver or
-    // `try` operand may consume it, so it never outlives the call that made it.
     // (Small fields sit beside `symbol` so Expr carries no padding hole: clang-analyzer Padding.)
-    bool transient_view = false;
     bool parenthesized = false;
     // D667: a value read of a place rooted at a raw `*p` (`let r = *p`, `(*p)[i]` as a value);
     // a generic instance re-checks that the copied type holds no borrow.

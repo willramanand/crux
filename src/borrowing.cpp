@@ -2186,10 +2186,6 @@ class BorrowChecker {
     uint64_t oracle_runs = 0;  // D410 oracle passes run (forward-work line: tests see it ran)
     size_t end_locals = 0;     // most locals still in a state when the body ends or returns
     int scope = 0;
-    // D429 / D430: `let` locals bound directly to a text literal (never reassigned: `let` is
-    // immutable and takes no `&mut`), so their view's origin stays the literal. Symbol ids are
-    // unique per body, so an entry never names another binding.
-    std::unordered_set<int> literal_views;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
     bool consume_next = false;
     // DF.2b (D759): while the value of `place = value` with `place` reached through a reference
@@ -2654,6 +2650,10 @@ class BorrowChecker {
         }
         if (type.reference()) {
             paths.emplace_back(std::move(prefix), type.form);
+        } else if (type.string_view()) {
+            // D776: a StringView's loans are opaque like a shared `ref T` value's: one shared
+            // loan at its own path (the viewed bytes).
+            paths.emplace_back(std::move(prefix), Type::SharedReference);
         } else if (type.borrow_parameter()) {
             // DF.3a (D122): a `ref T` value's loans are opaque: one loan at its own path,
             // exclusive unless `T: Copy` (only shared borrows copy).
@@ -2700,7 +2700,7 @@ class BorrowChecker {
             }
         }
         // DF.3a: a `ref T` value's opaque loan ends at the parameter type (no referent).
-        if (!current->reference() && !current->borrow_parameter()) {
+        if (!current->reference() && !current->borrow_parameter() && !current->string_view()) {
             throw std::logic_error(
                 "internal error: carried-reference projection is not a reference");
         }
@@ -2723,7 +2723,7 @@ class BorrowChecker {
         if (!type.contains_borrow()) {
             return true;
         }
-        if (type.reference() || type.borrow_parameter()) {
+        if (type.reference() || type.borrow_parameter() || type.string_view()) {
             // DF.3a: a `ref T` value's one opaque loan sits at its own path, like a reference.
             const LoanSet refs = value.references.def();
             return std::any_of(refs.begin(), refs.end(),
@@ -2806,7 +2806,18 @@ class BorrowChecker {
     void verify_return(const Value& value, Span span) {
         // R5.6a (D838): a sealed fresh-loan body is audited std code; its result is a new
         // allocation, not a place of its input.
-        if (!function.borrow_source || !region_checks || function.fresh_loan) {
+        if (!region_checks || function.fresh_loan) {
+            return;
+        }
+        if (!function.borrow_source) {
+            // D776: a borrowed result with no borrowed input (`fn help(): StringView`, the
+            // checker's static_text_result) may only carry static-text loans.
+            for (const auto& reference : value.references.check()) {
+                if (!static_text_root(loans.at(static_cast<size_t>(reference.loan)).path.root)) {
+                    source.fail("E0204",
+                                "a returned view with no borrowed input must be static text", span);
+                }
+            }
             return;
         }
         // sp6f2: sparse -> the escape summary's `foreign` flag decides; a hit replays the scan.
@@ -4775,9 +4786,11 @@ class BorrowChecker {
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
         charge(1);
-        if (e.kind == Expr::Integer && e.literal == Expr::Literal::Bytes) {
+        if (e.kind == Expr::Integer &&
+            (e.literal == Expr::Literal::Bytes ||
+             (e.literal == Expr::Literal::Text && e.type.string_view()))) {
             // L4: `@build::embed` bytes: a shared loan on the static-text root (program
-            // lifetime, never written), like `text.bytes()` of a literal (D427).
+            // lifetime, never written); a text literal's StringView alike (D427, D776).
             Value result;
             const Access text{{global_root(static_text_name), {}}, {}, false, true};
             result.references.add(borrow(e, text, false, state));
@@ -5557,31 +5570,16 @@ class BorrowChecker {
                 }
                 return result;
             }
-            if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.string_view() &&
-                e.type.contains_borrow()) {
-                const auto& view = *e.args[0];
-                const bool literal_local = view.kind == Expr::Name && view.symbol >= 0 &&
-                                           literal_views.contains(view.symbol);
-                if ((view.kind == Expr::Integer && view.literal == Expr::Literal::Text) ||
-                    literal_local) {
-                    expression(view, state);
-                    if (state.reachable()) {
-                        const Access text{{global_root(static_text_name), {}}, {}, false, true};
-                        result.references.add(borrow(e, text, false, state));
-                    }
-                    return result;
-                }
-                if (!view.is_place) {
-                    source.fail("E0902",
-                                "bytes of a computed view are not implemented; bind the view first",
-                                view.span);
-                }
-                const auto paths = places(view, state);
-                if (state.reachable()) {
-                    for (const auto& place : paths) {
-                        result.references.add(borrow(e, place, false, state));
-                    }
-                }
+            // StringView to std source slice 1 (D776): a StringView carries the loans of the
+            // bytes it views, so the retypes `view.bytes()` (StringView -> Slice<u8>) and
+            // `StringView.from_utf8_unchecked(slice)` (Slice<u8> -> StringView) keep their
+            // operand's loans: a literal's static-text loan, a param slice's caller loans.
+            if (e.kind == Expr::Cast && e.args.size() == 1 &&
+                (e.args[0]->type.string_view() || e.type.string_view()) &&
+                e.type.contains_borrow() && e.args[0]->type.contains_borrow()) {
+                auto value = expression(*e.args[0], state);
+                result.moves.insert(value.moves.begin(), value.moves.end());
+                result.references = value.references;
                 return result;
             }
             // DF.3c: `view.as_ptr()` / `as_mut_ptr()` read the view's address, not its
@@ -5610,16 +5608,6 @@ class BorrowChecker {
             auto value = expression(*st.expr, state);
             if (!state.reachable()) {
                 return;
-            }
-            // D430, filled lazily as bindings are stepped: sound because (1) the set only grows,
-            // so a later step never loses an origin an earlier step relied on; (2) symbol ids are
-            // fresh per body, so a shadowing `let v` gets a new id and never inherits the entry;
-            // (3) an immutable binding is never reassigned (the checker rejects `v = ...` and
-            // `&mut v`), so the literal stays its only value. A use is only stepped after its
-            // binding, so no use sees a missing entry it needed.
-            if (!st.mutable_binding && st.expr->kind == Expr::Integer &&
-                st.expr->literal == Expr::Literal::Text && st.symbol >= 0) {
-                literal_views.insert(st.symbol);
             }
             store(state, st.symbol, st.type, std::move(value), scope, st.span);
             break;

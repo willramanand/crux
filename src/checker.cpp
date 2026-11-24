@@ -2613,14 +2613,6 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         // value (`& &T`, `&Slice<T>`, `&mut &T`, a ref struct) carries two-level loans;
         // a borrow stored through `&mut` must carry the loans the referent already holds there
         // (DF.2, D128; K8 E0204 in borrowing.cpp).
-        // D558: a `StringView` carries no tracked loans (D557 bounds it to the call), so a
-        // callee could store a transient view through `&mut StringView` (`*out = t`) and the
-        // same-loan check would see nothing: still banned.
-        if (type.form == Type::MutableReference && stores_borrow(element) &&
-            !element.contains_borrow()) {
-            unit.source->fail("E0901", "mutable references to a borrowed view are not implemented",
-                              span);
-        }
         return Type::compose(type.form, std::move(element));
     }
     if (type.pointer()) {
@@ -4577,7 +4569,7 @@ class Checker {
             if (!mentions_unbound(shape, *pattern, bound)) {
                 continue;
             }
-            consume_view(e->args[i]);
+            expression(e->args[i]);
             checked[i] = true;
             if (!unify(shape, *pattern, e->args[i]->type, bound)) {
                 s.fail("E0102",
@@ -5995,7 +5987,7 @@ class Checker {
             if (deferrable && bare_generic_call(e->args[i])) {
                 return true;
             }
-            consume_view(e->args[i]);
+            expression(e->args[i]);
             checked[i] = true;
             if (!unify(f, pattern, e->args[i]->type, bound)) {
                 s.fail("E0102",
@@ -6128,7 +6120,7 @@ class Checker {
             } else if (instance && i == 0) {
                 receiver(e->args[i], want);
             } else {
-                consume_view(e->args[i], want);
+                expression(e->args[i], want);
             }
         }
         // R4c c4 (D116): record the instance; a concrete one links by its mangled name now, one
@@ -6669,7 +6661,7 @@ class Checker {
                 expression(e->args[0]);
             }
             for (size_t i = 0; i < sig.params->size(); ++i) {
-                consume_view(e->args[i + 1], (*sig.params)[i]);
+                expression(e->args[i + 1], (*sig.params)[i]);
             }
             e->type = *sig.element;
             e->link_name = std::string(closure_bound_call);
@@ -6749,7 +6741,7 @@ class Checker {
                        e->span);
             }
             for (size_t i = 0; i < sig.params->size(); ++i) {
-                consume_view(e->args[i + 1], (*sig.params)[i]);
+                expression(e->args[i + 1], (*sig.params)[i]);
             }
             e->type = *sig.element;
             e->link_name = std::string(closure_bound_call);
@@ -6808,7 +6800,7 @@ class Checker {
                        e->span);
             }
             for (size_t i = 0; i < sig.params->size(); ++i) {
-                consume_view(e->args[i + 1], (*sig.params)[i]);
+                expression(e->args[i + 1], (*sig.params)[i]);
             }
             e->type = *sig.element;
             e->link_name.clear();
@@ -6835,7 +6827,7 @@ class Checker {
                        e->span);
             }
             for (size_t i = 0; i < sig.params->size(); ++i) {
-                consume_view(e->args[i + 1], (*sig.params)[i]);
+                expression(e->args[i + 1], (*sig.params)[i]);
             }
             e->type = *sig.element;
             e->link_name.clear();
@@ -6869,7 +6861,7 @@ class Checker {
                    e->span);
         }
         for (size_t i = 0; i < params.size(); ++i) {
-            consume_view(e->args[i + 1], params[i]);
+            expression(e->args[i + 1], params[i]);
         }
         e->type = *pointer.element;
         e->link_name.clear();
@@ -10738,25 +10730,8 @@ class Checker {
     }
     // Every value borrow analysis and lowering track spends its result positions here.
     void expression(E& e, std::optional<Type> expected = {}) {
-        const bool transient_allowed = std::exchange(view_consumer, false);
         expression_value(e, std::move(expected));
-        if (e->transient_view && !transient_allowed) {
-            s.fail("E0902",
-                   "a StringView from a borrowed input (utf8::view) can only be passed straight "
-                   "to a call, `try` or `.byte_len()` until views carry loans (D557)",
-                   e->span);
-        }
         charge_value_results(program, s, e->type, e->span);
-    }
-    // D557: the next expression() may be a transient view (call argument, `try`, byte_len).
-    bool view_consumer = false;
-    void consume_view(E& e, std::optional<Type> expected = {}) {
-        view_consumer = true;
-        expression(e, std::move(expected));
-    }
-    static bool holds_view(const Type& type) {
-        return type.string_view() || (type.element && holds_view(*type.element)) ||
-               (type.error && holds_view(*type.error));
     }
     void expression_value(E& e, std::optional<Type> expected) {
         if (e->prechecked) {
@@ -10837,7 +10812,7 @@ class Checker {
                 target = resolve_type(program, unit, target, e->span);
                 expression(e->args[0], target);
             } else {
-                consume_view(e->args[0]);
+                expression(e->args[0]);
             }
             if (e->args[0]->type.form != Type::Result) {
                 s.fail("E0302", "try requires exactly the enclosing function's error type",
@@ -10853,7 +10828,6 @@ class Checker {
                            e->span);
                 }
             }
-            e->transient_view = e->args[0]->transient_view;
             e->type = *e->args[0]->type.element;
             break;
         }
@@ -11384,10 +11358,7 @@ class Checker {
                 e->text.clear();
                 e->type = canonical_type(Type::string_view_name);
                 e->cast_type = e->type;
-                // The view keeps the slice's bytes but not its loan: user code gets the same
-                // transient-view rule as `utf8::view` (E0902 on bind / return, D557). Shipped
-                // std is audited and returns it from `utf8::view` itself.
-                e->transient_view = !unit.shipped_std;
+                // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
             }
             if (e->kind == Expr::Call && (memory_intrinsic(e) || atomic_fence(e))) {
@@ -11499,11 +11470,7 @@ class Checker {
                 if (e->args.size() != 1) {
                     s.fail("E0102", e->text + "() takes no arguments", e->span);
                 }
-                if (e->text == "byte_len") {
-                    consume_view(e->args[0]);
-                } else {
-                    expression(e->args[0]);
-                }
+                expression(e->args[0]);
                 dereference(e->args[0]);
                 e->kind = Expr::Cast;
                 e->type = *builtin;
@@ -11608,7 +11575,7 @@ class Checker {
                         }
                         receiver(e->args[i], f.parameters[i].type);
                     } else {
-                        consume_view(e->args[i], f.parameters[i].type);
+                        expression(e->args[i], f.parameters[i].type);
                     }
                 }
             }
@@ -11664,15 +11631,6 @@ class Checker {
                            e->span);
                 }
             }
-            // D557: a returned StringView made from a borrowed argument (or any borrow made
-            // from a transient view) may view untracked bytes.
-            bool borrowed_input = false, transient_input = false;
-            for (auto& argument : e->args) {
-                borrowed_input = borrowed_input || stores_borrow(argument->type);
-                transient_input = transient_input || argument->transient_view;
-            }
-            e->transient_view = (holds_view(result_type) && borrowed_input) ||
-                                (stores_borrow(result_type) && transient_input);
             e->type = result_type;
             e->kind = Expr::Call;
             // H2.1d: a call to a `never` fn has no value (void) and ends reachability.
@@ -14695,6 +14653,12 @@ class Phases {
                                 }
                                 f.borrow_source = i;
                             }
+                        }
+                        if (!f.borrow_source && static_text_result(f.result)) {
+                            // D776: no borrowed input -> only static text can be returned
+                            // (a local's view still fails the escape check): `fn help():
+                            // StringView`.
+                            return;
                         }
                         if (!f.borrow_source) {
                             unit->source->fail(

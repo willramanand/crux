@@ -272,8 +272,7 @@ pub fn scalar_count(bytes: Slice<u8>): usize? {
 /// `bytes` as a StringView, or the first invalid sequence when `bytes` is not well-formed UTF-8.
 /// No copy: the view shares `bytes`' storage.
 ///
-/// Until views carry loans (D557) the result may only be passed straight to a call, `try` or
-/// `.byte_len()`; binding or returning it is E0902.
+/// The view carries `bytes`' loans (D776): bind it or return it with their lifetime.
 ///
 /// @example run expect-exit=0
 /// ```crux
@@ -287,7 +286,8 @@ pub fn scalar_count(bytes: Slice<u8>): usize? {
 /// }
 ///
 /// fn measure(bytes: Slice<u8>): usize fails utf8::Utf8Error {
-///     return ok(size(try utf8::view(bytes)));
+///     let text = try utf8::view(bytes);
+///     return ok(size(text));
 /// }
 ///
 /// fn main(): i32 {
