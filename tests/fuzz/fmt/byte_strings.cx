@@ -1,0 +1,10 @@
+module seed;
+fn total(s: Slice<u8>): usize { return s.len(); }
+fn main(): i32 {
+    let request = b"GET / HTTP/1.1\r\n\x00\x7F\xFF";
+    let quote = b'\'';
+    let high = b'\xFF';
+    let b = 1;
+    let kind = match request[0] { b'G' => 1, b'\x00' => 2, _ => 3, };
+    return total(request) as i32 + quote as i32 + high as i32 + b + kind;
+}

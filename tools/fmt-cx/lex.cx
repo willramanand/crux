@@ -493,6 +493,7 @@ fn char_literal(src: Slice<u8>, start: usize): Scan {
     }
     var value: u32 = 0;
     var escaped_scalar = false;
+    var hex_byte = false;
     if (src[at] == 0x5C) {
         at += 1;
         if (at >= n) {
@@ -526,6 +527,13 @@ fn char_literal(src: Slice<u8>, start: usize): Scan {
         } else if (c == 0x6E || c == 0x72 || c == 0x74 || c == 0x30 || c == 0x5C || c == 0x27 ||
                    c == 0x22) {
             value = c as u32;
+        } else if (c == 0x78 && is_byte) {
+            // R6a.9g `b'\xNN'`: any byte, exactly two hex digits.
+            if (at + 1 >= n || hex(src[at]) == 16 || hex(src[at + 1]) == 16) {
+                return fail(8, start, char_end(at, n));
+            }
+            hex_byte = true;
+            at += 2;
         } else {
             return fail(8, start, char_end(at, n));
         }
@@ -545,7 +553,7 @@ fn char_literal(src: Slice<u8>, start: usize): Scan {
         return fail(8, start, char_end(at, n));
     }
     at += 1;
-    if (is_byte && (value > 0x7F || escaped_scalar)) {
+    if (is_byte && hex_byte == false && (value > 0x7F || escaped_scalar)) {
         return fail(9, start, at);
     }
     return ok(at);
@@ -814,6 +822,44 @@ fn c_text_nul(src: Slice<u8>, from: usize, to: usize): bool {
     return false;
 }
 
+// C++ `decode_byte_text`: the body [from, to) of a `b"..."` token (quotes found by `plain_text`):
+// ASCII bytes (E0009 otherwise) and the escapes `\n \r \t \0 \\ \' \" \xNN` (E0007 otherwise).
+fn byte_escapes(src: Slice<u8>, from: usize, to: usize): Scan {
+    var i = from;
+    while (i < to) {
+        let c = src[i];
+        if (c >= 0x80) {
+            return fail(9, i, i + 1);
+        }
+        if (c != b'\\') {
+            i += 1;
+            continue;
+        }
+        let escape = i;
+        i += 1;
+        if (i >= to) {
+            return fail(7, escape, i + 1);
+        }
+        let e = src[i];
+        if (e == b'x') {
+            if (i + 2 >= to || hex(src[i + 1]) == 16 || hex(src[i + 2]) == 16) {
+                var end = i + 3;
+                if (end > to + 1) {
+                    end = to + 1;
+                }
+                return fail(7, escape, end);
+            }
+            i += 3;
+        } else if (e == b'n' || e == b'r' || e == b't' || e == b'0' || e == b'\\' || e == b'"' ||
+                   e == b'\'') {
+            i += 1;
+        } else {
+            return fail(7, escape, i + 1);
+        }
+    }
+    return ok(to + 1);
+}
+
 fn scanned(kind: Kind, start: usize, scan: Scan): Token {
     if (scan.error != 0) {
         return invalid(scan.error, scan.from, scan.to);
@@ -888,6 +934,17 @@ pub fn piece(src: Slice<u8>, at: usize): Token {
             return invalid(10, at, scan.end);
         }
         return make(.text, at, scan.end);
+    }
+    if (c == b'b' && byte(src, at + 1) == b'"') {
+        // R6a.9g `b"..."`: no raw form (E0007), ASCII + byte escapes only.
+        if (starts(src, at + 1, "\"\"\"".bytes())) {
+            return invalid(7, at, at + 4);
+        }
+        let scan = plain_text(src, at + 1);
+        if (scan.error != 0) {
+            return scanned(.text, at, scan);
+        }
+        return scanned(.text, at, byte_escapes(src, at + 2, scan.end - 1));
     }
     if (c == 0x27 || (c == 0x62 && byte(src, at + 1) == 0x27)) {
         return scanned(.char_literal, at, char_literal(src, at));

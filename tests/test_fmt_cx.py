@@ -110,6 +110,17 @@ SNIPPETS = {
     "err-c-raw": b'let a = c"""x""";\n',
     "err-c-escape": b'let a = c"\\q";\n',
     "err-c-unterminated": b'let a = w"abc',
+    # R6a.9g `b"..."` / `b'\xNN'`: ASCII + byte escapes; non-ASCII E0009, bad escape / raw E0007.
+    "ok-bytes": b'let a = b"GET \\x7F\\xff\\0\\n\\\\\\"\\\'"; let b = b\'\\xFF\'; let c = b""; let d = b;\n',
+    "err-bytes-non-ascii": b'let a = b"caf\xc3\xa9";\n',
+    "err-bytes-unicode": b'let a = b"\\u{41}";\n',
+    "err-bytes-short-hex": b'let a = b"\\x4";\n',
+    "err-bytes-bad-hex": b'let a = b"\\xg0z";\n',
+    "err-bytes-escape": b'let a = b"\\q";\n',
+    "err-bytes-raw": b'let a = b"""x""";\n',
+    "err-bytes-unterminated": b'let a = b"abc',
+    "err-byte-short-hex": b"let a = b'\\x4';\n",
+    "err-char-hex": b"let a = '\\x41';\n",
     # Hostile `$"` nesting: both lexers must stop at their depth cap (E0002), not overflow the stack.
     "err-interp-deep": b"let a = " + b'$"{' * 20000 + b"\n",
 }
