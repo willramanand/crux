@@ -36,6 +36,11 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   one. (2) Lanes B / C now (before Thu 2026-11-26 one-lane drop): H4.1 -> H4.2 `Atomic<T>` -> H4.3 statics (no G1
   dependency). (3) After G1, before G2: rest of R8 (OS threads, scoped jobs, mutex, channels, thread-safe
   stdout), H4.4-H4.6, H5, H7.
+- **S1 sign-off (user 2026-11-24):** approved on byte-identical output vs the C++ formatter (render + fuzz
+  differential); no separate manual check.
+- **Build config before G1 (user 2026-11-24, "do what you think is best"):** H4.3 statics + H5 (H5.0-H5.4b)
+  pulled before G1: lane C after SA.6, then lane A order after Thu one-lane drop. Lane C order: SA.6 -> H4.3 ->
+  H5.0-H5.4b -> SA.7 / SA.9 / SA.11 / SA.8.
 - **Lanes B / C to Thursday (user 2026-11-23, supersedes "after G1" in the bullet above):** pull pre-G2 work
   forward (~30 steps per lane fit). Lane B: H4 -> R8 -> H7. Lane C: S1 -> H4.3 -> H5 -> H6 / H8. Out of own work ->
   any lane A step not chained on the step before it (DF slices on other files, HX1 debt rows, H9 rows) to bring
