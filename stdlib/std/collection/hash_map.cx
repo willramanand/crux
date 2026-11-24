@@ -219,12 +219,13 @@ fn Map.place(self: &mut Self, i: usize, h: u64, entry: KeyValue<K, V>) {
 /// Rebuilds the table into fresh blocks of `room` slots (a power of two >= 8 whose 7/8 holds
 /// `count`), dropping every tombstone. On failure the map is unchanged.
 fn Map.rebuild(self: &mut Self, room: usize) fails AllocError {
-    let ctrl_new = try self.alloc.alloc(try ctrl_layout(room));
-    let size = memory::size_of<KeyValue<K, V>>();
+    // Both layouts first: a layout error must not leave the control block allocated.
+    let ctrl_lay = try ctrl_layout(room);
+    let slot_lay = try slot_layout<K, V>(room);
+    let ctrl_new = try self.alloc.alloc(ctrl_lay);
     var slots_new = dangling<KeyValue<K, V>>();
-    if (size != 0) {
-        let layout = try slot_layout<K, V>(room);
-        match self.alloc.alloc(layout) {
+    if (memory::size_of<KeyValue<K, V>>() != 0) {
+        match self.alloc.alloc(slot_lay) {
             ok(block) => {
                 unsafe {
                     slots_new = memory::transmute<SlotPtr<K, V>>(block);
@@ -232,7 +233,7 @@ fn Map.rebuild(self: &mut Self, room: usize) fails AllocError {
             },
             err(e) => {
                 unsafe {
-                    self.alloc.free(ctrl_new, try ctrl_layout(room));
+                    self.alloc.free(ctrl_new, ctrl_lay);
                 }
                 return err(e);
             },
@@ -303,7 +304,8 @@ pub fn Map.try_reserve(self: &mut Self, additional: usize) fails AllocError {
         return err(AllocError.invalid_layout);
     }
     let needed = self.count + additional;
-    if (needed + self.tombs <= limit(self.room)) {
+    // `needed + tombs <= limit`, without the sum (it can pass MAX when `additional` is huge).
+    if (needed <= limit(self.room) && self.tombs <= limit(self.room) - needed) {
         return ok();
     }
     var target = needed;

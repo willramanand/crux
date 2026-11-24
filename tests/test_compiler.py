@@ -17105,6 +17105,94 @@ fn main():i32{
         self.assertIn("the `for` loop borrows this", json.dumps(data))
         self.reject(head + "struct P { x: i32; } fn main() { var m = Map<P, u32>.new(); }", "E0414")
 
+    def test_std_map_hardening(self):
+        # R5.10b review: rebuild computes both layouts before allocating (a slot-layout error
+        # after the control layout passed left the control block live: Counting over a fake allocator
+        # sees no request); try_reserve near MAX with tombstones errs (old: overflow trap); a present
+        # key's insert drops the new key, remove drops the stored key. O0 + O2.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Map;
+        import std::memory;
+        import std::memory::AllocRef;
+        import std::memory::AllocError;
+        import std::memory::Allocator;
+        import std::memory::Layout;
+        import std::memory::testing::Counting;
+        import std::shared::Shared;
+        import std::cell::Cell;
+        import std::hash;
+        import std::hash::Hash;
+        import std::hash::SipHash13;
+        import std::ops;
+
+        // Hands out a fake address for any size (never touched: the request fails on layout first).
+        struct Liar impl unsafe Allocator {}
+        fn Liar.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+            unsafe { return ok(memory::without_provenance<u8>(64)); }
+        }
+        unsafe fn Liar.free(self: &Self, block: u8*, layout: Layout) {}
+        unsafe fn Liar.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
+            return err(AllocError.out_of_memory);
+        }
+
+        struct Key impl Hash, ops::Eq { id: u32; log: Shared<Cell<i32>>; }
+        fn Key.hash(self: &Self, state: &mut SipHash13) { self.id.hash(state); }
+        fn Key.eq(self: &Self, other: &Self): bool { return self.id == other.id; }
+        drop fn Key(self: &mut Key) { self.log.get().set(self.log.get().get() + 1); }
+
+        const MAX: usize = 18446744073709551615;
+
+        fn main(): i32 {
+            // Rebuild: the slot layout overflows after the control layout passed -> nothing allocated.
+            let c = Shared.new(Counting.new(Liar {}));
+            {
+                var m = Map<u64, u64>.using(AllocRef.shared(c.clone()));
+                match m.try_reserve(2305843009213693952) {
+                    ok() => { return 1; },
+                    err(e) => {},
+                }
+                if (m.capacity() != 0) { return 2; }
+            }
+            if (c.get().allocations() != 0 || c.get().live_blocks() != 0) { return 3; }
+            // try_reserve near MAX with tombstones: an error, never a wrapped "fits".
+            var t = Map<u64, u64>.new();
+            var i: u64 = 0;
+            while (i < 7) { let o = t.insert(i, i); i += 1; }
+            i = 0;
+            while (i < 6 && t.capacity() == 7) { let r = t.remove(&i); i += 1; }
+            if (t.capacity() >= 7) { return 4; }
+            let n = t.len();
+            match t.try_reserve(MAX - n) {
+                ok() => { return 5; },
+                err(e) => {},
+            }
+            match t.try_reserve(MAX - n - 2) {
+                ok() => { return 6; },
+                err(e) => {},
+            }
+            // Key drops: insert on a present key drops the new key; remove drops the stored one.
+            let log = Shared.new(Cell.new(0));
+            {
+                var k = Map<Key, i32>.new();
+                let a = k.insert(Key { id: 1, log: log.clone() }, 10);
+                let b = k.insert(Key { id: 2, log: log.clone() }, 20);
+                if (log.get().get() != 0) { return 7; }
+                let r = k.insert(Key { id: 1, log: log.clone() }, 11);
+                if (log.get().get() != 1 || (r ?? 0) != 10) { return 8; }
+                let probe = Key { id: 2, log: log.clone() };
+                let gone = k.remove(&probe);
+                if (log.get().get() != 2 || (gone ?? 0) != 20) { return 9; }
+            }
+            // probe + the last stored key.
+            if (log.get().get() != 4) { return 10; }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+
     IO_ECHO = (
         "module main;\nimport std::io;\nimport std::process;\n"
         "import std::collection::ArrayList;\nimport std::collection;\n"
