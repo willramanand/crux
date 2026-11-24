@@ -20,7 +20,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::fmt` (18 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
-- `std::io` (46 items, `stdlib/std/io.cx`)
+- `std::io` (50 items, `stdlib/std/io.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::memory` (27 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
@@ -394,6 +394,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `stderr` | fn | `pub fn stderr(): Stderr` | The process's standard error. |
 | `Stdin.Read.read` | fn | `pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Reads from standard input; a pipe whose writer closed reads as end of input. |
 | `Stdout.Write.write` | fn | `pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard output (may be short), after what `print` buffered. |
+| `Stdout.lock` | fn | `pub fn Stdout.lock(self: &Self): StdoutLock` | Holds standard output for this thread until the lock drops: no other thread's `print` lands between its writes. |
+| `StdoutLock` | struct | `pub struct StdoutLock impl Write` | Standard output held by one thread (`stdout().lock()`); writes go through the `print` buffer. |
+| `StdoutLock.Write.write` | fn | `pub fn StdoutLock.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Buffers all of `bytes` (writing the buffer out as `print` does) and returns its length. |
+| `StdoutLock.flush` | fn | `pub fn StdoutLock.flush(self: &mut Self) fails Error` | Writes out what is buffered. |
 | `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short), after buffered stdout went out. |
 | `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
 | `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |

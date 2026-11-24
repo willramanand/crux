@@ -12,7 +12,7 @@ import std::sys::rt;
 /// `flush` first). What `print` / `println` buffered is written out first (R6a.4f). On POSIX
 /// the parent sees `code & 0xFF`.
 pub fn exit(code: i32): never {
-    // SAFETY: runtime/stdout.c; single-threaded, a no-op until print buffered something.
+    // SAFETY: runtime/stdout.c; never blocks, a no-op until print buffered something.
     unsafe {
         rt::crux_rt_flush_stdout();
     }

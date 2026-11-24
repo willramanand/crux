@@ -242,7 +242,7 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
 #endif
             abort();
         }
-        crux_rt_flush_stdout(); // (not serialized against other writers until R8.5)
+        crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
         // The label hook writes into this fixed buffer and allocates nothing, so it cannot
         // panic again (a panic inside it would land in the owner branch above and abort).
         char name[64];

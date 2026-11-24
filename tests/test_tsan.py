@@ -9,6 +9,8 @@ Where `capabilities` lists `thread` (Linux hosts with the TSan runtime archive, 
     by two threads run clean (exit 42, no report): futex / atomic edges need no annotation;
   - thread::scope (R8.3) children borrowing main's locals, one never joined, run clean;
   - std::sync (R8.4) Mutex / Condvar / Once / Barrier guarding plain data run clean;
+  - R8.5: println from 4 threads, `stdout().lock()`, a static Mutex and a thread_local Cell
+    run clean;
   - `--emit-llvm` keeps IR whose Crux functions carry `sanitize_thread`;
   - a time-limited stress loop (<= STRESS_SECONDS, stops early when WORK/STOP exists) reruns the
     clean program; every run stays clean.
@@ -56,6 +58,12 @@ import std::sync::Barrier;
 import std::sync::Condvar;
 import std::sync::Mutex;
 import std::sync::Once;
+import std::cell::Cell;
+import std::io;
+import std::io::Write;
+
+static SHARED: Mutex<u64> = Mutex.new(0);
+thread_local static DEPTH: Cell<u32> = Cell.new(0);
 
 /// Test only: points at an atomic local of `main`, which joins every thread before it returns.
 struct Counter impl unsafe Transfer { p: Atomic<i64>*; }
@@ -135,6 +143,31 @@ fn main(): i32 {
     });
     if ((move hits).into_inner() != 4000 || (move ready).into_inner() != 7) {
         return 3;
+    }
+    // R8.5: println from 4 threads (only the stdout lock orders the shared buffer), a static
+    // Mutex, a thread_local Cell per thread, `stdout().lock()` on main meanwhile.
+    thread::scope(fn(s: &thread::Scope) {
+        var n: u32 = 0;
+        while (n < 4) {
+            let printer = s.start(fn(): u32 {
+                var i: u32 = 0;
+                while (i < 200) {
+                    discard io::println($"tsan line {i}");
+                    DEPTH.set(DEPTH.get() + 1);
+                    var g = SHARED.lock();
+                    *g.get_mut() += 1;
+                    i += 1;
+                }
+                return DEPTH.get();
+            });
+            n += 1;
+        }
+        var out = io::stdout();
+        var lock = out.lock();
+        discard io::write_all(&mut lock, "locked\\n".bytes());
+    });
+    if (SHARED.with(fn(v: &mut u64): u64 { return *v; }) != 800 || DEPTH.get() != 0) {
+        return 4;
     }
     if (total.load() != 2000 || acc != 2450 || ra + rb != 0) {
         return 1;

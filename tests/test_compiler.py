@@ -19805,18 +19805,155 @@ fn main(): i32 {
         process.wait(timeout=30 * SCALE)
         self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
 
-    def test_io_stdout_capacity_matches_runtime(self):
-        # R6a.4f review: runtime/stdout.c `struct CruxStdout` and std::io `StdoutState` share one
-        # layout; the 8 KiB array size is spelled once on each side and must agree.
-        runtime = (ROOT / "runtime" / "stdout.c").read_text(encoding="utf-8")
-        io = (ROOT / "stdlib" / "std" / "io.cx").read_text(encoding="utf-8")
-        c_size = re.search(r"#define CRUX_STDOUT_CAPACITY (\d+)", runtime)
-        cx_size = re.search(r"const OUT_CAPACITY: usize = (\d+);", io)
-        self.assertIsNotNone(c_size)
-        self.assertIsNotNone(cx_size)
-        self.assertEqual(c_size.group(1), cx_size.group(1))
-        self.assertIn("unsigned char bytes[CRUX_STDOUT_CAPACITY];", runtime)
-        self.assertIn("bytes: u8[OUT_CAPACITY];", io)
+    def test_io_stdout_lock(self):
+        # R8.5 (D880): print / println lock the one stdout buffer, so 8 threads x 10^5 println
+        # lines never tear (fails with the lock removed: ~1300 torn lines); stdout().lock()
+        # holds it across writes, println / a nested lock on the same thread re-enter, eprintln
+        # flushes stdout under the lock; StdoutLock is not Transfer (E0863).
+        program = """module main;
+import std::env; import std::io; import std::thread; import std::sync::Barrier;
+fn main(): i32 {
+    if (env::args().len() == 2) {
+        var out = io::stdout();
+        {
+            var lock = out.lock();
+            discard io::write_all(&mut lock, "locked a\\n".bytes());
+            discard io::println("inner println");
+            {
+                var again = out.lock();
+                discard io::write_all(&mut again, "nested\\n".bytes());
+            }
+            discard io::eprintln("err");
+            discard io::write_all(&mut lock, "locked b".bytes());
+            discard lock.flush();
+        }
+        discard io::println(" end");
+        return 0;
+    }
+    let gate = Barrier.new(8);
+    thread::scope(fn(s: &thread::Scope) {
+        var t: u64 = 0;
+        while (t < 8) {
+            let id = t;
+            discard s.start(fn [move id](): u32 {
+                discard gate.wait();
+                var i: u64 = 0;
+                while (i < 100000) {
+                    discard io::println($"line {id} {i} abcdefghijklmnopqrstuvwxyz {id * 7 + i}");
+                    i += 1;
+                }
+                return 0;
+            });
+            t += 1;
+        } });
+    return 0; }
+"""
+        source = self.fixture(program)
+        executable = source.parent / ("stdout_lock.exe" if os.name == "nt" else "stdout_lock")
+        line = re.compile(rb"line (\d+) (\d+) abcdefghijklmnopqrstuvwxyz (\d+)")
+        for mode in ([], ["--release"]):
+            with self.subTest(mode=mode):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, timeout=60 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                lines = run.stdout.split(b"\n")
+                self.assertEqual(lines.pop(), b"")
+                self.assertEqual(len(lines), 800000)
+                last = {}
+                for text in lines:
+                    m = line.fullmatch(text)
+                    self.assertIsNotNone(m, text)
+                    t, i = int(m[1]), int(m[2])
+                    self.assertEqual((last.get(t, -1) + 1, t * 7 + i), (i, int(m[3])), text)
+                    last[t] = i
+                run = subprocess.run([str(executable), "a"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, timeout=10 * SCALE)
+                self.assertEqual((run.returncode, run.stdout),
+                                 (0, b"locked a\ninner println\nnested\nerr\nlocked b end\n"))
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        data = self.reject("module main; import std::io; import std::thread;\n"
+                           "fn main() { let l = io::stdout().lock();"
+                           " let h = thread::start(fn [move l](): i32 { return 0; });"
+                           " (move h).join(); }\n", "E0863")
+        self.assertTrue(any("StdoutLock" in d["message"] for d in data["diagnostics"]), data)
+
+    def test_io_stdout_lock_nested(self):
+        # R8.5 fix round 1: a nested stdout().lock() counts on the outer one, so the buffer
+        # stays held until the last StdoutLock drops (a nested lock returned past the outer one
+        # tore ~700 lines and panicked with the old held == 2 no-op lock); eprintln never
+        # blocks on the stdout lock (a thread holding it that waits on an eprintln-ing thread
+        # used to deadlock).
+        program = """module main;
+import std::env; import std::io; import std::thread; import std::sync::Barrier;
+fn nested(out: &io::Stdout): io::StdoutLock {
+    let a = out.lock();
+    let b = out.lock();
+    return move b;
+}
+fn main(): i32 {
+    let out = io::stdout();
+    if (env::args().len() == 2) {
+        var lock = out.lock();
+        thread::scope(fn(s: &thread::Scope) {
+            discard s.start(fn(): u32 {
+                discard io::eprintln("from thread");
+                return 0;
+            });
+        });
+        discard io::write_all(&mut lock, "held\\n".bytes());
+        return 0;
+    }
+    let gate = Barrier.new(2);
+    thread::scope(fn(s: &thread::Scope) {
+        discard s.start(fn(): u32 {
+            discard gate.wait();
+            var i: u64 = 0;
+            while (i < 100000) {
+                discard io::println($"line 1 {i} abcdefghijklmnopqrstuvwxyz {i * 7 + 1}");
+                i += 1;
+            }
+            return 0;
+        });
+        discard gate.wait();
+        var b = nested(&out);
+        var i: u64 = 0;
+        while (i < 100000) {
+            discard io::write_all(&mut b, "line 0 0 abcdefghijklmnopqrstuvwxyz 0\\n".bytes());
+            i += 1;
+        } });
+    return 0; }
+"""
+        source = self.fixture(program)
+        executable = source.parent / ("stdout_nested.exe" if os.name == "nt" else "stdout_nested")
+        line = re.compile(rb"line ([01]) (\d+) abcdefghijklmnopqrstuvwxyz (\d+)")
+        for mode in ([], ["--release"]):
+            with self.subTest(mode=mode):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, timeout=60 * SCALE)
+                self.assertEqual((run.returncode, run.stderr), (0, b""))
+                lines = run.stdout.split(b"\n")
+                self.assertEqual(lines.pop(), b"")
+                self.assertEqual(len(lines), 200000)
+                last = {}
+                for text in lines:
+                    m = line.fullmatch(text)
+                    self.assertIsNotNone(m, text)
+                    t, i = int(m[1]), int(m[2])
+                    if t == 0:
+                        self.assertEqual((i, int(m[3])), (0, 0), text)
+                        last[0] = last.get(0, 0) + 1
+                    else:
+                        self.assertEqual((last.get(t, -1) + 1, i * 7 + t), (i, int(m[3])), text)
+                        last[t] = i
+                self.assertEqual(last[0], 100000)
+                run = subprocess.run([str(executable), "a"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, timeout=10 * SCALE)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (0, b"held\n", b"from thread\n"))
 
     def test_io_stdout_buffer(self):
         # R6a.4f (D852): print / println share one global stdout buffer, block-buffered on a
