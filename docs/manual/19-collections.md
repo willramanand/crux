@@ -393,6 +393,57 @@ Holding a `get` result or looping over the map while inserting is a borrow error
 hashes with a fixed SipHash key for now (OS randomness comes with R6a), so a map that holds keys an
 attacker picks should take a secret key: `Map<K, V>.with_seed(k0, k1)`.
 
+## Hash sets: `Set`
+
+`Set<T>` holds each value once (Rust `HashSet`, C# `HashSet`). It is a `Map<T, ..>` underneath, so the
+value type needs `Hash` and `ops::Eq`, and hashing, growth and allocator rules are the map's. `insert`
+returns `true` when the value was new (a duplicate is dropped), `remove` returns `true` when it was
+there, `take` hands the stored value back and `get` borrows it. `for (v in set)` yields `&T`;
+`is_subset` / `is_superset` / `is_disjoint` compare two sets, and `intersection` / `difference` walk
+the values of one set that are (or are not) in another, borrowing both.
+
+```crux run expect-exit=0
+module collections::sets;
+
+import std::collection::Set;
+
+fn main(): i32 {
+    var seen = Set<u8>.new();
+    var repeats = 0;
+    for (c in "mississippi".bytes()) {
+        if (!seen.insert(*c)) {   // false: already in the set
+            repeats += 1;
+        }
+    }
+    if (seen.len() != 4 || repeats != 7) {
+        return 1;
+    }
+    var vowels = Set<u8>.new();
+    for (c in "aeiou".bytes()) {
+        let fresh = vowels.insert(*c);
+    }
+    var shared = 0;
+    for (c in seen.intersection(&vowels)) {   // i
+        shared += 1;
+    }
+    var others = 0;
+    for (c in seen.difference(&vowels)) {     // m, s, p
+        others += 1;
+    }
+    if (shared != 1 || others != 3 || seen.is_subset(&vowels)) {
+        return 2;
+    }
+    let s: u8 = 's' as u8;
+    if (!seen.remove(&s) || seen.contains(&s)) {
+        return 3;
+    }
+    return 0;
+}
+```
+
+`try_insert(v): bool fails AllocError` / `try_reserve` are the fallible forms (the set is unchanged on
+failure). Owned `union` / `intersection` sets wait for a `Clone` interface (the borrowing iterators work
+today).
+
 Not yet: `a == b` on whole lists (it waits for conditional conformance, so `equal` is the way today),
-`sort`, `map` / `filter`, the full entry API and `try_insert` returning the old value (R5.10b slice 2),
-and `Set<K>` (R5.10c).
+`sort`, `map` / `filter`, the full entry API and `try_insert` returning the old value (R5.10b slice 2).

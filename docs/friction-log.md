@@ -509,3 +509,14 @@ Entry format:
 - Proposal: `char` (and the other built-ins with `==`) conform to `ops::Eq` like the integers;
   ROADMAP R5.10 carry row.
 - Outcome:
+
+## 2026-11-24 R5.10c severity medium: no `Clone` interface for owned set operations
+
+- Context: Rust `&a | &b` / `HashSet::union(..).cloned().collect()` (an owned union / intersection set).
+- Hurt: a generic `Set<T>` cannot copy a `T` out of a borrowed set: std has no `Clone` (or `Copy`)
+  interface to bound on, so `fn Set.union(self: &Self, other: &Set<T>): Set<T>` cannot be written.
+- Workaround: borrowing `intersection` / `difference` iterators (`&T` items) + `is_subset` /
+  `is_disjoint`; callers with copyable values build the owned set with a `for` + `insert(*v)`.
+- Proposal: std `Clone` interface (explicit `.clone()`, rule 7) with built-in conformances; then owned
+  set ops + a `union` iterator; ROADMAP R5.10 carry row.
+- Outcome:

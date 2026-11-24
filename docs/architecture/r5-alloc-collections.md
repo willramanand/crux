@@ -338,6 +338,11 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   `std::collection` facade; slice 1 probes one control byte at a time (D963 groups = slice 2) and
   `try_insert` returns no old value (E9000 workaround, friction-log 2026-11-24 R5.10b). Iteration yields
   `&KeyValue<K, V>` (C# `KeyValuePair`; tuples wait for L2). Alt: Rust `(&K, &V)` once tuples land.
+- D-C289 (R5.10c builder) `Set<T>` = `Map<T, Present>` (zero-sized value) in leaf
+  `std::collection::hash_set`: one probe / growth / allocator implementation, no copied table code;
+  set ops = borrowing `intersection` / `difference` iterators + `is_subset` / `is_superset` /
+  `is_disjoint`; owned `union` / `intersection` sets wait for a `Clone` interface (friction-log
+  2026-11-24 R5.10c). Alt: a raw table shared by both (only worth it if `Set` needs its own layout).
 
 Estimate: 13 steps / 30 slices
 
@@ -754,3 +759,27 @@ Left (slice 2, debt R5.10b): D963 scalar 8-byte group probe (SWAR match on tags)
 bench vs hashbrown / absl `flat_hash_map` / `std::unordered_map` + C1 code size; `iter_mut` /
 `values_mut` / `retain` / `drain` / `extend` / full entry API; X3 LSP row, X4 natvis / lldb / gdb views,
 X5 names test; `char` keys (no `ops::Eq`); Linux + ASan + fuzz (FAST MODE).
+
+### R5.10c
+Slice 1 (branch r5-10c, D-C289). First the R5.10b review shoulds: `Map.rebuild` computes both layouts
+before allocating (a slot-layout overflow left the control block live), `Map.try_reserve` compares
+`tombs <= limit - needed` instead of summing (near-MAX overflow trap); `test_std_map_hardening` (fake
+allocator under `Counting`, tombstones + near-MAX request, key drop log) fails on the old code.
+
+`stdlib/std/collection/hash_set.cx` = leaf `std::collection::hash_set` re-exported by the facade (`Set`,
+`SetIter`, `Intersection`, `Difference`). `Set<T: Hash + Eq> { map: Map<T, Present> }`; `Map` gains
+`get_entry` (Rust `get_key_value`) and `remove_entry` for `Set.get` / `Set.take`. API: `new` / `using` /
+`with_seed` / `len` / `is_empty` / `capacity` / `allocator` / `contains` / `get` / `insert(v): bool` /
+`try_insert(v): bool fails AllocError` (contains, then `try_reserve(1)`, then an insert that cannot
+allocate) / `remove(&v): bool` / `take(&v): T?` / `reserve` / `try_reserve` / `clear` / `iter` (for-in) /
+`is_subset` / `is_superset` / `is_disjoint` / `intersection` / `difference`.
+
+Tests: `test_std_set` (basic API + set ops; 20000 seeded random ops vs a bool model; drop log for
+duplicate insert / remove / take / clear / set drop; `try_insert` under `Failing` at every request
+k < 12 leaves the set unchanged, `Counting` no leak; O0 + O2; E0202 live `get` / `for` + mutation,
+E0414 value without `Hash`). Manual ch19 "Hash sets: `Set`" (doctested).
+
+Left (slice 2 = R5.10b slice 2 + these): a bench_collections.py script + Rust / C++ twin projects
+(P1-P6 vs hashbrown / absl / `std::unordered_map`, Map and Set rows, C1 code size); owned `union` /
+`intersection` / `symmetric_difference` sets + `union` iterator (needs `Clone` / a chain adapter);
+`retain` / `drain` / `extend`; X3 LSP + X4 debugger views for `Set`.

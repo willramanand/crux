@@ -1056,6 +1056,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [ ] R5.10 carry: generic `T fails E` result shape not registered on substitution -> E9000 (friction-log 2026-11-24 R5.10b);
         then `Map.try_insert(..): V? fails AllocError` + `try_get_or_insert`
   - [ ] R5.10 carry: `char` (built-ins with `==`) conform to `ops::Eq` (friction-log 2026-11-24 R5.10b)
+  - [x] R5.10c slice 1 `std::collection::Set<T: Hash + Eq>` on `Map<T, Present>` + R5.10b review shoulds
+        (branch r5-10c; r5-alloc-collections.md `### R5.10c`, D-C289)
+  - [ ] R5.10c slice 2 (with R5.10b slice 2): bench project vs hashbrown / absl / unordered_map, Set rows
+        (r5-alloc-collections.md `### R5.10c` Left)
+  - [ ] R5.10 carry: std `Clone` interface -> owned `Set` union / intersection / symmetric_difference
+        (friction-log 2026-11-24 R5.10c)
 - [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
       (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /
       linear `T` rejected (D113); `Weak<T>` via `.downgrade()` / `.upgrade(): Shared<T>?` (cycle story; leaks
