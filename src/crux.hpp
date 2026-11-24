@@ -948,6 +948,9 @@ struct Expr {
     // D667: a value read of a place rooted at a raw `*p` (`let r = *p`, `(*p)[i]` as a value);
     // a generic instance re-checks that the copied type holds no borrow.
     bool raw_value_read = false;
+    // L1 (D632): an Index written with a range, `xs[a..b]` (args base, start [, end]); the
+    // checker makes it a Subslice. Two args = no end (`xs[a..]`, to the length).
+    bool range_index = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
@@ -1067,6 +1070,9 @@ struct Stmt {
     // L8 (D-C221): a Match statement the parser built from `if let PATTERN = v { } else { }`;
     // the formatter lays it out as the `if` statement it was written as.
     bool if_let_pattern = false;
+    // L1: the Block a range `for` became (parser range_for): its second hidden binding takes
+    // the first one's type, so `0..n` counts in n's type.
+    bool range_for = false;
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;

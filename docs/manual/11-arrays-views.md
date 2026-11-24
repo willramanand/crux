@@ -128,15 +128,15 @@ fn sum(view: View): u32 {
 
 fn main(): i32 {
     var row: Byte[8] = [1; 8];
-    fill(row.slice(2, 8), 4);
-    let head: View = row.slice(0, 4);
+    fill(row[2..8], 4);
+    let head: View = row[0..4];
     return (sum(head) + sum(&row)) as i32;
 }
 ```
 
 - `&array` where a `Slice<T>` is expected forms a shared view of the whole array; `&mut array` (of a `var`)
   forms a `SliceMut<T>`.
-- `x.slice(start, end)` is the half-open subview `start..end` of an array or view; it traps (`P0006`) unless
+- `x[start..end]` is the half-open subview `start..end` of an array or view; it traps (`P0006`) unless
   `start <= end <= len`. On a `var` array it gives a `SliceMut<T>`, which also passes where a `Slice<T>` is
   expected.
 - Indexing a `Slice<T>` only reads; writing through one is `E0104`. `SliceMut<T>` allows `view[i] = v`.
@@ -183,6 +183,51 @@ fn main(): i32 {
     let peek = row[0];
     edit[1] = 2;
     return peek;
+}
+```
+
+## Loops over ranges and views
+
+`for (x in a..b)` counts from `a` up to, not including, `b`; `a..=b` includes `b`. A literal
+bound takes the other bound's type, so `0..view.len()` counts in `usize`. `for (x in xs)` over an
+array or a view binds `x: &T` to each element; the loop borrows `xs` until it ends, so the body
+cannot change `xs` (E0202). `xs[a..b]`, `xs[..b]`, `xs[a..]` and `xs[..]` slice; there is no
+`slice` method. `while let` loops while a pattern matches:
+
+```crux run expect-exit=42
+module arrays::loops;
+
+fn sum(view: Slice<i32>): i32 {
+    var total = 0;
+    for (x in view) {
+        total += *x;
+    }
+    return total;
+}
+
+fn at(view: Slice<i32>, i: usize): i32? {
+    if (i < view.len()) {
+        return view[i];
+    }
+    return null;
+}
+
+fn main(): i32 {
+    let row: i32[5] = [1, 2, 3, 4, 5];
+    var count = 0;
+    for (i in 0..row.len()) {
+        count += 1;
+    }
+    for (i in 1..=3) {
+        count += i;
+    }
+    var i: usize = 0;
+    var odd = 0;
+    while let v = at(row[1..], i) {
+        odd += v % 2;
+        i += 1;
+    }
+    return count + sum(row[..2]) + sum(row[3..]) + odd + 17;
 }
 ```
 
@@ -280,7 +325,7 @@ fn main(): i32 {
     var mapped: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     slice::copy_from<u8>(&mut mapped, memory::bytes_of(&verts));
     var row: i32[5] = [1, 2, 3, 4, 5];
-    slice::fill<i32>(row.slice(3, 5), 0);
+    slice::fill<i32>(row[3..5], 0);
     slice::copy_within<i32>(&mut row, 0, 3, 2);
     return row[2] + row[3] + row[4] + 36 + (mapped[3] as i32) - 63;
 }

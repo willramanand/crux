@@ -596,7 +596,7 @@ fn main(): i32 {
         return 2;
     }
     let raw: u8[5] = [0x61, 0xF1, 0x80, 0x80, 0x62];
-    let lossy = String.from_utf8_lossy(raw.slice(0, 5));
+    let lossy = String.from_utf8_lossy(raw[0..5]);
     if (lossy != "a\u{FFFD}b") {
         return 3;
     }

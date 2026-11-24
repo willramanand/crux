@@ -58,7 +58,8 @@ import sys
 # Rule: any change to the output bytes for a given (seed, shape, op) -> bump FORMAT_VERSION and
 # re-pin the digests in tests/test_gen_project.py (benchmark results are only comparable across
 # runs of the same format version). 2 = twins added; crux/ and c/ bytes identical to version 1.
-FORMAT_VERSION = 2
+# 3 = L1: crux/ slices with `xs[a..b]` (the `.slice(a, b)` method is gone, D-C205); c/ unchanged.
+FORMAT_VERSION = 3
 SIZES = {"10k": (10_000, 20, 1), "100k": (100_000, 200, 4), "1M": (1_000_000, 2000, 16)}
 EDITS = ("none", "body", "public", "layout", "leaf")
 MOD = 1000003          # every running total is reduced below this
@@ -214,7 +215,7 @@ class Cells(Stmt):
             f"    {name}[index] = ({name}[index] * {self.factor} + (index as u64)) % 65521;",
             f"    total += {name}[index];",
             "}",
-            f"total = (total + accumulate{fn.module.index}({name}.slice({self.start}, {self.stop}))) % 1000003;",
+            f"total = (total + accumulate{fn.module.index}({name}[{self.start}..{self.stop}])) % 1000003;",
         ]
 
     def c(self, fn):

@@ -60,7 +60,7 @@ pub fn Buffer.clear(self: &mut Self) {
 
 /// The bytes written so far.
 pub fn Buffer.as_bytes(self: &Self): Slice<u8> from self {
-    return self.bytes.slice(0, self.used);
+    return self.bytes[0..self.used];
 }
 
 /// Appends `bytes` whole, or fails and writes nothing.
@@ -138,7 +138,7 @@ fn Buffer.append(self: &mut Self, b: Slice<u8>) {
         self.full = true;
         return;
     }
-    slice::copy_from(self.bytes.slice(self.used, self.used + b.len()), b);
+    slice::copy_from(self.bytes[self.used..self.used + b.len()], b);
     self.used += b.len();
 }
 

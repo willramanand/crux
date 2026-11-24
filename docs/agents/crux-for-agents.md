@@ -33,7 +33,7 @@ topic; `docs/std-index.md` lists every public std item.
 | `&str` / `String` | `StringView` / `std::string::String` (`String.from("a")`); naming the type needs `import std::string::StringView;` | manual 03 |
 | `impl<T> S<T> { fn get(&self) }` | `fn S.get(self: &S<T>)`: methods of `S<T>` already have `T` and its bounds (`fn S.get<T>` is E0101); call statics as `S<u32>.make(x)` | spec 11 |
 | `fn f(mut self)` | `fn T.f(var self: T)` (`var` on any parameter) | spec 4 |
-| `&[T]` / `&mut [T]` | `Slice<T>` / `SliceMut<T>`; `&arr`, `arr.slice(a, b)` | manual 11 |
+| `&[T]` / `&mut [T]` | `Slice<T>` / `SliceMut<T>`; `&arr`, `arr[a..b]` | manual 11 |
 | `[T; N]` | `T[N]`, literal `[0; 8]` | manual 11 |
 | Zig `Allocator`, arena | `std::memory::AllocRef`, `std::arena::Arena` | manual 14, 19 |
 | `T: Trait + Other` | `T: Trait + Other` (same) | manual 04 |

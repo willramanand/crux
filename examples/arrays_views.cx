@@ -39,8 +39,8 @@ fn first_above(view: View, limit: Byte): usize {
 
 fn main(): i32 {
     var row: Row = [0; WIDTH];
-    fill(row.slice(2, WIDTH), 3);
-    let head: View = row.slice(0, 4);
+    fill(row[2..WIDTH], 3);
+    let head: View = row[0..4];
     let total = sum(head) + sum(&row);
     return (total as i32) + (first_above(&row, 1) as i32);
 }

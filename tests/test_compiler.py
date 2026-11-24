@@ -3546,7 +3546,7 @@ class CompilerTests(unittest.TestCase):
         "fn main(){var x:i32=1;let r:&i32=&x;let q=x>5&&*r>2;x=3;}",
         "fn main(){var x:i32=1;var o:i32?=null;let r:&i32=&x;let q=(o??*r)>2;x=3;}",
         "fn main(){var x:i32=1;let r:&i32=&x;if(x>5||*r>2){return;}x=3;}",
-        "fn main(){var b:u8[6]=[1,2,3,4,5,6];let t=b.slice(1,3);if(t.len()!=2||t[0]!=3){return;}b[0]=1;}",
+        "fn main(){var b:u8[6]=[1,2,3,4,5,6];let t=b[1..3];if(t.len()!=2||t[0]!=3){return;}b[0]=1;}",
         "fn main(){var x:i32=1;let r:&i32=&x;let q=x>5||(x>6&&*r>2);x=3;}",
     ]
 
@@ -4227,6 +4227,63 @@ fn main():i32{
                 self.reject(f"module m; fn f(c: char): i32 {{ return match c {{ {arms} }}; }}"
                             " fn main() {}", code)
 
+    def test_l1_range_for_slicing_while_let(self):
+        # L1 slice 1 (core-ergonomics.md section 1): `for (x in a..b)` / `a..=b` count in the
+        # bounds' type (D-C264), `for (x in xs)` binds `&T` over arrays / views, `xs[a..b]`
+        # slicing (D632), `while let` (D-C221) both forms, labels and `continue` on range loops.
+        program = (
+            "module main;\n"
+            "enum Shape { circle { r: i32 }, square { s: i32 } }\n"
+            "fn shape(i: i32): Shape { if (i < 3) { return Shape.circle { r: i }; }"
+            " return Shape.square { s: i }; }\n"
+            "fn pick(v: Slice<i32>, i: usize): i32? { if (i < v.len()) { return v[i]; } return null; }\n"
+            "fn sum(xs: Slice<i32>): i32 { var t = 0; for (x in xs) { t += *x; } return t; }\n"
+            "fn readback(xs: SliceMut<i32>): i32 { var t = 0; for (x in xs) { t += *x + xs[0]; } return t; }\n"
+            "fn readback_array(a: &mut i32[2]): i32 { var t = 0; for (x in a) { t += *x + a[0]; } return t; }\n"
+            "fn make(): i32[3] { return [4, 5, 6]; }\n"
+            "fn main(): i32 {\n"
+            "let a: i32[5] = [1, 2, 3, 4, 5];\n"
+            "var n = 0; for (i in 0..10) { if (i == 3) { continue; } n += i; }\n"
+            "if (n != 42) { return 1; }\n"
+            "let k: usize = 4; var m: usize = 0;\n"
+            "for (j in 0..k) { m += j; } for (j in 1..=k) { m += j; } for (j in k..2) { m += 100; }\n"
+            "if (m != 16) { return 2; }\n"
+            "var hits = 0; outer: for (x in a) { for (y in a[1..3]) { if (*y == *x) { continue outer; } }"
+            " hits += 1; }\n"
+            "if (hits != 3) { return 3; }\n"
+            "if (sum(a[..]) + sum(a[1..]) + sum(a[..2]) + sum(&a[1..=2]) != 37) { return 4; }\n"
+            "var i: usize = 0; var w = 0; while let v = pick(a[..], i) { w += v; i += 1; }\n"
+            "if (w != 15) { return 5; }\n"
+            "var s = 0; var c = 0; while let .circle { r } = shape(c) { s += r; c += 1; }\n"
+            "if (s != 3) { return 6; }\n"
+            # The view is shared: a `SliceMut` / `&mut` array operand stays readable in the body,
+            # and an array-valued call is bound before it is viewed.
+            "var r: i32[3] = [1, 2, 3]; if (readback(&mut r[..]) != 9) { return 7; }\n"
+            "var q: i32[2] = [1, 2]; if (readback_array(&mut q) != 5) { return 8; }\n"
+            "var u = 0; for (x in make()) { u += *x; } if (u != 15) { return 9; }\n"
+            "var b: i32[3] = [0, 0, 0]; let view = &mut b[1..]; view[0] = 7;\n"
+            "return b[1] + 35; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        self.native("module main; fn main(): i32 { let a: i32[3] = [1, 2, 3]; let n: usize = 4;"
+                    " let t = a[1..n]; return 0; }", panic="P0006")
+        rejects = {
+            # D-C205: one way to slice.
+            "slice method": ("fn f(a: Slice<i32>) { let t = a.slice(0, 1); }", "E0102"),
+            # D-C203: no index form; the fix names enumerate.
+            "index form": ("fn f(a: Slice<i32>) { for (i, x in a) { } }", "E0003"),
+            "float bounds": ("fn f() { for (x in 0.5..2.0) { } }", "E0102"),
+            # D630: the loop holds a loan on the sequence.
+            "mutate in loop": ("fn f() { var a: i32[2] = [1, 2]; for (x in a) { a[0] = *x; } }",
+                               "E0202"),
+            "while let else": ("fn f(o: i32?) { while let v = o { } else { } }", "E0003"),
+            "mut view of let": ("fn f() { let a: i32[2] = [1, 2]; let v = &mut a[..]; }", "E0104"),
+        }
+        for label, (body, code) in rejects.items():
+            with self.subTest(case=label):
+                self.reject("module m; " + body + " fn main() {}", code)
+
     def test_l8_half_open_ranges_and_if_let_patterns(self):
         # L8 slice 1: half-open `a..b` range patterns (D-C220) fold to `a..=b-1` for coverage,
         # overlap and lowering; `if let PATTERN = v` (D-C221) is a statement match with a `_`
@@ -4469,7 +4526,7 @@ fn main():i32{
         " let total = hello.byte_len() + count(v.bytes()) + size(empty) + size(\"xyz\")"
         "   + size(\"abcd\") + label().byte_len();"
         " if (first(\"A\".bytes()) != 65) { return 1; }"
-        " if (first(hello.bytes().slice(1, 2)) != 0xC3) { return 2; }"
+        " if (first(hello.bytes()[1..2]) != 0xC3) { return 2; }"
         " return total as i32; }")
 
     def test_string_view_run(self):
@@ -4880,7 +4937,7 @@ fn main():i32{
             " var i: usize = 0;"
             " while (i < n) { if (out[i] != want[i]) { return false; } i += 1; }"
             " var short: u8[4] = [0; 4];"
-            " if (utf8::encode(c, (&mut short).slice(0, n - 1)) != 0 || short[0] != 0) {"
+            " if (utf8::encode(c, (&mut short)[0..n - 1]) != 0 || short[0] != 0) {"
             "  return false; }"
             " if let d = utf8::decode_next(&out, 0) { return d.scalar == c && d.length == n; }"
             " return false; }"
@@ -4910,11 +4967,11 @@ fn main():i32{
         " return ok(size(try utf8::view(b)) + (try utf8::view(b)).byte_len()); }"
         "fn main(): i32 {"
         " let word: u8[4] = [0x63, 0xC3, 0xA9, 0x21];"
-        " let n = match measure(word.slice(0, 4)) { ok(n) => n, err(e) => 0, };"
+        " let n = match measure(word[0..4]) { ok(n) => n, err(e) => 0, };"
         " if (n != 8) { return 1; }"
         # 0xED 0xA0 = an encoded surrogate at offset 2.
         " let bad: u8[4] = [0x61, 0x62, 0xED, 0xA0];"
-        " return match measure(bad.slice(0, 4)) {"
+        " return match measure(bad[0..4]) {"
         "  ok(n) => 2,"
         "  err(e) => (e.offset as i32) + 40, }; }")
 
@@ -4938,7 +4995,7 @@ fn main():i32{
         # any unit that imports StringView (any alias) calls it inside `unsafe { }`, else E0830.
         # Old (D556 std-only): E0110 in both.
         retype = ("fn n(t: SV): usize { return t.byte_len(); }"
-                  "fn main(): i32 { var b: u8[2] = [65, 66]; let s = b.slice(0, 2);")
+                  "fn main(): i32 { var b: u8[2] = [65, 66]; let s = b[0..2];")
         head = "module m; import std::string::StringView as SV; "
         self.native(head + retype + " unsafe { return n(SV.from_utf8_unchecked(s)) as i32; } }",
                     exit_code=2)
@@ -4947,15 +5004,15 @@ fn main():i32{
         self.assertIn("from_utf8_unchecked", data["diagnostics"][0]["message"], data)
         # The result is a transient view like `utf8::view`'s (D557): it drops the slice's loan,
         # so binding or returning it is E0902 (old: accepted, returned a view of a dead array).
-        for body in ("fn f(): SV { var b: u8[2] = [72, 105]; let s = b.slice(0, 2);"
+        for body in ("fn f(): SV { var b: u8[2] = [72, 105]; let s = b[0..2];"
                      " unsafe { return SV.from_utf8_unchecked(s); } }",
-                     "fn f(): usize { var b: u8[2] = [72, 105]; let s = b.slice(0, 2);"
+                     "fn f(): usize { var b: u8[2] = [72, 105]; let s = b[0..2];"
                      " unsafe { let v = SV.from_utf8_unchecked(s); return v.byte_len(); } }"):
             with self.subTest(body=body):
                 self.reject(head + body + " fn main() {}", "E0902", "unsupported")
         # Without the import the spelling stays an unknown alias (std's bare name is std-only).
         self.reject("module m; fn main() { var b: u8[1] = [65];"
-                    " unsafe { let v = StringView.from_utf8_unchecked(b.slice(0, 1)); } }",
+                    " unsafe { let v = StringView.from_utf8_unchecked(b[0..1]); } }",
                     "E0110")
 
     def test_utf8_view_cannot_escape(self):
@@ -4967,7 +5024,7 @@ fn main():i32{
         cases = [
             "fn f(b: Slice<u8>): StringView fails utf8::Utf8Error { return ok(try utf8::view(b)); }",
             "fn f(): StringView fails utf8::Utf8Error { let a: u8[1] = [65];"
-            " return ok(try utf8::view(a.slice(0, 1))); }",
+            " return ok(try utf8::view(a[0..1])); }",
             "fn f(b: Slice<u8>): usize fails utf8::Utf8Error { let v = try utf8::view(b);"
             " return ok(size(v)); }",
             "fn f(b: Slice<u8>): usize { let r = utf8::view(b); return 0; }",
@@ -4992,7 +5049,7 @@ fn main():i32{
                             " fn main() {}", "E0901", "unsupported")
         self.reject(head + "fn f(out: &mut StringView): usize fails utf8::Utf8Error"
                     " { var arr: u8[3] = [97, 98, 99];"
-                    " discard try utf8::view(arr.slice(0, 3)); return ok(0); }"
+                    " discard try utf8::view(arr[0..3]); return ok(0); }"
                     " fn main() {}", "E0901", "unsupported")
         # shared references to a view stay legal
         self.accept(head + "fn size(t: &StringView): usize { return t.byte_len(); } fn main() {}")
@@ -5028,12 +5085,12 @@ fn main():i32{
             # writes through the static view stay rejected
             "fn main() { let b = \"abc\".bytes(); b[0] = 1; }": "E0104",
             # static provenance never leaks to a local array's view: its loan still conflicts
-            "fn main() { var arr: u8[3] = [1, 2, 3]; let s = arr.slice(0, 3); arr[0] = 5;"
+            "fn main() { var arr: u8[3] = [1, 2, 3]; let s = arr[0..3]; arr[0] = 5;"
             " discard s[0]; }": "E0202",
             "fn f(c: bool) { var arr: u8[3] = [1, 2, 3]; var s = \"ab\".bytes();"
-            " if (c) { s = arr.slice(0, 2); } arr[0] = 5; discard s[0]; } fn main() {}": "E0202",
+            " if (c) { s = arr[0..2]; } arr[0] = 5; discard s[0]; } fn main() {}": "E0202",
             # nor to a returned local view
-            "fn f(p: &i32): Slice<u8> { var arr: u8[2] = [1, 2]; return arr.slice(0, 2); }"
+            "fn f(p: &i32): Slice<u8> { var arr: u8[2] = [1, 2]; return arr[0..2]; }"
             " fn main() {}": "E0204",
             # D429: static provenance is keyed on literal ORIGIN, never the StringView type:
             # a parameter view's bytes borrow the parameter
@@ -7307,7 +7364,7 @@ fn main():i32{
             "    while (end < b.len() && b[end] != 32) { end += 1; }\n"
             "    let start = self.pos;\n"
             "    self.pos = end + 1;\n"
-            "    return b.slice(start, end);\n"
+            "    return b[start..end];\n"
             "}\n"
             # One method calling another through `self` / a `&mut` parameter (the parser's
             # `expect()` -> `next()`): the call's reborrow must not conflict with the field loans.
@@ -7335,7 +7392,7 @@ fn main():i32{
             "self.out.len += 1; i += 1; }\n"
             "}\n"
             "fn Packer.rest(self: &Packer, at: usize): Slice<u8> from self.src "
-            "{ return self.src.slice(at, self.src.len()); }\n"
+            "{ return self.src[at..self.src.len()]; }\n"
             "fn main(): i32 {\n"
             "    let a: u8[8] = [97, 98, 32, 99, 100, 101, 32, 102];\n"
             "    var t = Tokens.over(&a);\n"
@@ -7443,19 +7500,19 @@ fn main():i32{
             "fn It.next(self: &mut It): u32? {\n"
             "    if (self.rest.len() == 0) { return null; }\n"
             "    let first = self.rest[0];\n"
-            "    self.rest = self.rest.slice(1, self.rest.len());\n"
+            "    self.rest = self.rest[1..self.rest.len()];\n"
             "    return first;\n"
             "}\n"
             "ref struct Pair { head: Slice<u32>; inner: It; }\n"
             "fn Pair.skip(self: &mut Pair) {\n"
-            "    self.inner.rest = self.inner.rest.slice(1, self.inner.rest.len());\n"
+            "    self.inner.rest = self.inner.rest[1..self.inner.rest.len()];\n"
             "    let keep = self.head;\n"
-            "    if (keep.len() > 1) { self.head = keep.slice(0, 1); }\n"
+            "    if (keep.len() > 1) { self.head = keep[0..1]; }\n"
             "}\n"
             "ref struct Items<T> { rest: Slice<T>; }\n"
             "fn Items.skip(self: &mut Items<T>): bool {\n"
             "    if (self.rest.len() == 0) { return false; }\n"
-            "    self.rest = self.rest.slice(1, self.rest.len());\n"
+            "    self.rest = self.rest[1..self.rest.len()];\n"
             "    return true;\n"
             "}\n"
             "fn main(): i32 {\n"
@@ -7488,10 +7545,10 @@ fn main():i32{
         cases = {
             "other param": "fn It.set(self: &mut It, other: Slice<u32>) { self.rest = other; }",
             "local view": ("fn It.set(self: &mut It) { let a: u32[2] = [1, 2]; "
-                           "let v: Slice<u32> = &a; self.rest = v.slice(0, 1); }"),
+                           "let v: Slice<u32> = &a; self.rest = v[0..1]; }"),
             # A reborrow of the exclusive field is a new loan, not the field's own.
             "mut reslice without move": ("fn Mut.skip(self: &mut Mut) { let n = self.rest.len(); "
-                                         "self.rest = self.rest.slice(1, n); }"),
+                                         "self.rest = self.rest[1..n]; }"),
             # Callers project a field's loans by position: another field's are not its own.
             "other field": "fn Two.f(self: &mut Two) { self.a = self.b; }",
             "maybe other": ("fn It.set(self: &mut It, q: Slice<u32>, c: bool) "
@@ -7515,21 +7572,21 @@ fn main():i32{
             "    let first = self.rest[0];\n"
             "    self.rest[0] = first + 1;\n"
             "    let n = self.rest.len();\n"
-            "    self.rest = (move self.rest).slice(1, n);\n"
+            "    self.rest = (move self.rest)[1..n];\n"
             "    return first;\n"
             "}\n"
             "ref struct Outer { tag: u32; inner: It; }\n"
             "fn Outer.skip(self: &mut Outer) {\n"
             "    while (self.inner.rest.len() > 2) {\n"
             "        let n = self.inner.rest.len();\n"
-            "        self.inner.rest = (move self.inner.rest).slice(1, n);\n"
+            "        self.inner.rest = (move self.inner.rest)[1..n];\n"
             "    }\n"
             "}\n"
             "ref struct Items<T> { rest: SliceMut<T>; }\n"
             "fn Items.skip(self: &mut Items<T>): bool {\n"
             "    let n = self.rest.len();\n"
             "    if (n == 0) { return false; }\n"
-            "    self.rest = (move self.rest).slice(1, n);\n"
+            "    self.rest = (move self.rest)[1..n];\n"
             "    return true;\n"
             "}\n"
             "fn main(): i32 {\n"
@@ -7575,25 +7632,25 @@ fn main():i32{
             # D759 over-strict, pinned: the read of `self.n` runs before the move, sound but
             # E0201 today (hardening-debt, HX1 relaxes the rule on purpose).
             "read before move": ("fn It.f(self: &mut It) { "
-                                 "self.rest = pick(self.rest.slice(0, self.n), move self.rest); }",
+                                 "self.rest = pick(self.rest[0..self.n], move self.rest); }",
                                  "E0201"),
             "no restore": ("fn It.f(self: &mut It) { let v = move self.rest; }", "E0902"),
             "other place": ("fn Two.f(self: &mut Two) { let n = self.b.len(); "
-                            "self.a = (move self.b).slice(0, n); }", "E0902"),
+                            "self.a = (move self.b)[0..n]; }", "E0902"),
             "moved place read": ("fn It.f(self: &mut It) { "
-                                 "self.rest = (move self.rest).slice(1, self.rest.len()); }",
+                                 "self.rest = (move self.rest)[1..self.rest.len()]; }",
                                  "E0201"),
             "root read": ("fn It.f(self: &mut It) { "
-                          "self.rest = (move self.rest).slice(1, self.n); }", "E0201"),
+                          "self.rest = (move self.rest)[1..self.n]; }", "E0201"),
             "moved twice": ("fn It.f(self: &mut It) { "
                             "self.rest = pick(move self.rest, move self.rest); }", "E0201"),
             "match in value": ("fn It.f(self: &mut It, c: u32) { let n = self.rest.len(); "
-                               "self.rest = (move self.rest).slice(match c { 0 => 0, _ => 1, }, n); }",
+                               "self.rest = (move self.rest)[match c { 0 => 0, _ => 1, }..n]; }",
                                "E0201"),
             "needs cleanup": ("fn Holder.f(self: &mut Holder) { self.b = move self.b; }", "E0206"),
             "shared ref": ("fn It.f(self: &It) { let v = move self.rest; }", "E0206"),
-            "reborrow live": ("fn It.f(self: &mut It) { let s = self.rest.slice(0, 1); "
-                              "let n = s.len(); self.rest = (move self.rest).slice(1, n); "
+            "reborrow live": ("fn It.f(self: &mut It) { let s = self.rest[0..1]; "
+                              "let n = s.len(); self.rest = (move self.rest)[1..n]; "
                               "s[0] = 1; }", "E0202"),
             "foreign loan": ("fn It.f(self: &mut It, o: SliceMut<u32>) { "
                              "self.rest = pick(move self.rest, o); }", "E0204"),
@@ -7708,9 +7765,9 @@ fn main():i32{
         source = self.REF_ITER.format(kind="ref type", contract="from self.s") + (
             "fn count<ref I: Iter>(var it: I):u32{var n:u32=0;while(true){if let x=it.next(){n+=1;}"
             "else{break;}}return n;} "
-            "fn main():i32{let a:u32[3]=[1,2,3];var it=Items{s:a.slice(0,3),at:0};var sum:u32=0;"
+            "fn main():i32{let a:u32[3]=[1,2,3];var it=Items{s:a[0..3],at:0};var sum:u32=0;"
             "while(true){if let x=it.next(){sum+=*x;}else{break;}}"
-            "let c=count(Items{s:a.slice(0,3),at:0});return (sum+c) as i32+30;}")
+            "let c=count(Items{s:a[0..3],at:0});return (sum+c) as i32+30;}")
         self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
         self.native(source, exit_code=39)
         self.native(source, exit_code=39, mode="release")
@@ -8093,7 +8150,7 @@ fn main():i32{
                 ("fn v(): u32 { return 1; }\nextern C let v: u32;", "E0101"),
                 ("extern C let v: u32;\nfn v(): u32 { return 1; }", "E0101"),
                 ("extern C let v: u32;\nconst v: u32 = 1;", "E0101"),
-                ("extern C var g: i32[4];\nfn f() { unsafe { let s = g.slice(0, 2); } }",
+                ("extern C var g: i32[4];\nfn f() { unsafe { let s = g[0..2]; } }",
                  "E0601"),
                 ("let x: i32 = 1;", "E0901")):
             with self.subTest(text=text):
@@ -11328,7 +11385,7 @@ fn main():i32{
         # with T = &u32 / SliceMut<u8> is E0102 at build.
         for body in [
             rd + "fn main(){var x:u32=1;var r=&x;let p=&raw r;let s=rd<&u32>(p);}",
-            rd + "fn main(){var xs:u8[2]=[1,2];var v=xs.slice(0,2);let p=&raw v;"
+            rd + "fn main(){var xs:u8[2]=[1,2];var v=xs[0..2];let p=&raw v;"
             "let s=rd(p);}",
         ]:
             with self.subTest(generic=body):
@@ -11372,7 +11429,7 @@ fn main():i32{
         dr = "fn dr<T: Copy>(p:const T*):T{unsafe{return *p;}} "
         for body in [
             dr + "fn main(){var x:u32=1;var r=&x;let p=&raw r;let s=dr<&u32>(p);}",
-            dr + "fn main(){var xs:u8[2]=[1,2];var v=xs.slice(0,2);let p=&raw v;"
+            dr + "fn main(){var xs:u8[2]=[1,2];var v=xs[0..2];let p=&raw v;"
             "let s=dr(p);}",
         ]:
             with self.subTest(generic=body):
@@ -11677,8 +11734,8 @@ fn main():i32{
             "let z = memory::zeroed<P>(); let zi = memory::zeroed<u64>();"
             "if(z.a != 0 || z.b != 0 || zi != 0){return 5;}"
             "let raw: u8[6] = [9, 1, 2, 3, 4, 8];"
-            "let w = memory::read_from<u32>(raw.slice(0, 6), 1); if(w != 0x04030201){return 6;}"
-            "let q = sum<P>(raw.slice(0, 6), 2); if(q.a != 0x0302){return 7;}"
+            "let w = memory::read_from<u32>(raw[0..6], 1); if(w != 0x04030201){return 6;}"
+            "let q = sum<P>(raw[0..6], 2); if(q.a != 0x0302){return 7;}"
             "var m: u16 = 0; let mb = memory::bytes_of_mut(&mut m); mb[1] = 1;"
             "if(m != 256){return 8;}"
             "var t: i32 = 0; let all: u32 = 0xffffffff; unsafe { t = memory::transmute<i32>(all); } if(t != -1){return 9;}"
@@ -11691,7 +11748,7 @@ fn main():i32{
             with self.subTest(at=at):
                 self.native("module main; import std::memory; fn main(){"
                             "let raw: u8[6] = [1, 2, 3, 4, 5, 6]; let n: usize = " + at + ";"
-                            "let w = memory::read_from<u32>(raw.slice(0, 6), n);}",
+                            "let w = memory::read_from<u32>(raw[0..6], n);}",
                             panic="P0006")
         for body, code in [
             ("let b = memory::bitcast<bool>(two);", "E0832"),          # A8
@@ -11733,7 +11790,7 @@ fn main():i32{
                     "fn main():i32{var h = Hdr{magic:0x46524843,count:3,kind:7};"
                     "var buf: u8[12] = [0; 12]; let src = memory::bytes_of(&h);"
                     "var i: usize = 0; while(i < 8){buf[i + 4] = src[i]; i = i + 1;}"
-                    "let got = parse<Hdr>(buf.slice(0, 12), 4);"
+                    "let got = parse<Hdr>(buf[0..12], 4);"
                     "if(got.magic != 0x46524843 || got.count != 3 || got.kind != 7){return 1;}"
                     "return 42;}", 42, mode="release")
         self.reject(prelude + "fn f(): Slice<u8> { let x: u32 = 1; return memory::bytes_of(&x); }"
@@ -12081,7 +12138,7 @@ fn main():i32{
             "   memory::swap(&mut d1, &mut d2); if (drops != 0 || d1.n != 10 || d2.n != 1) { return 3; } }"
             " if (drops != 11) { return 4; }"
             " var arr: i32[4] = [1, 2, 3, 4];"
-            " slice::swap<i32>(&mut arr, 0, 3); slice::swap<i32>(arr.slice(1, 3), 0, 1);"
+            " slice::swap<i32>(&mut arr, 0, 3); slice::swap<i32>(arr[1..3], 0, 1);"
             " slice::swap<i32>(&mut arr, 2, 2);"
             " if (arr[0] != 4 || arr[1] != 3 || arr[2] != 2 || arr[3] != 1) { return 5; }"
             " var hs: Holder<i32>[2] = [Holder<i32> { value: 7 }, Holder<i32> { value: 8 }];"
@@ -12119,7 +12176,7 @@ fn main():i32{
             " slice::copy_from<i32>(&mut b, &a); if (b[0] != 1 || b[3] != 4) { return 1; }"
             " var bytes: u8[8] = [0, 0, 0, 0, 0, 0, 0, 0]; slice::fill<u8>(&mut bytes, 7);"
             " if (bytes[0] != 7 || bytes[7] != 7) { return 2; }"
-            " slice::fill<i32>(a.slice(1, 3), 9);"
+            " slice::fill<i32>(a[1..3], 9);"
             " if (a[0] != 1 || a[1] != 9 || a[2] != 9 || a[3] != 4) { return 3; }"
             " var w: i32[5] = [1, 2, 3, 4, 5]; slice::copy_within<i32>(&mut w, 0, 3, 2);"
             " if (w[0] != 1 || w[1] != 2 || w[2] != 1 || w[3] != 2 || w[4] != 3) { return 4; }"
@@ -12472,9 +12529,9 @@ fn main():i32{
             # D574: a view never outlives its source (the pointer's place, or the anchor).
             ("fn f(p:const u32*):Slice<u32>{unsafe{return Slice.from_raw_parts(p,1);}}",
              "E0204"),
-            ("fn f(xs:&u32[2]){var s:Slice<u32>=xs.slice(0,1);"
+            ("fn f(xs:&u32[2]){var s:Slice<u32>=xs[0..1];"
              "{let p=&raw xs[0];unsafe{s=Slice.from_raw_parts(p,2);}}let n=s.len();}", "E0204"),
-            ("struct B{x:u32;} fn f(xs:&u32[2]){var s:Slice<u32>=xs.slice(0,1);let p=&raw xs[0];"
+            ("struct B{x:u32;} fn f(xs:&u32[2]){var s:Slice<u32>=xs[0..1];let p=&raw xs[0];"
              "{let b=B{x:1};unsafe{s=Slice.from_raw_parts(&b,p,2);}}let n=s.len();}", "E0204"),
             # The anchorless pointer operand's place is move-checked: `h.p` after `move h`.
             ("struct I{v:u32;} struct H{p:const u32*;o:own I;} fn g(h:H){}"
@@ -14089,7 +14146,7 @@ fn main():i32{
         # The privilege follows the canonical path, not the declared name: a user file outside
         # stdlib/ that declares a `std` module (even at stdlib's relative path) gets none.
         body = ('pub fn f(): i32 { var b: u8[1] = [65];'
-                ' unsafe { let v = StringView.from_utf8_unchecked(b.slice(0, 1)); } return 0; }')
+                ' unsafe { let v = StringView.from_utf8_unchecked(b[0..1]); } return 0; }')
         for module in ('std/string/utf8.cx', 'std.cx'):
             with self.subTest(module=module):
                 logical = module[:-3].replace('/', '::')
@@ -14109,7 +14166,7 @@ fn main():i32{
             self.assertIn("reserved root 'std'",data['diagnostics'][0]['message'])
         # The shipped std still resolves when no local `std/` file exists.
         source=self.module_fixture({'main.cx':'module app; import std::string::utf8; '
-            'fn main():i32{let b:u8[2]=[104,105]; if (utf8::validate(b.slice(0,2))) {return 0;} return 1;}'})
+            'fn main():i32{let b:u8[2]=[104,105]; if (utf8::validate(b[0..2])) {return 0;} return 1;}'})
         data=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(data['status'],'success',data)
 
@@ -14843,7 +14900,7 @@ fn main():i32{
                  (' fn main(){'+lit+' let r=&s.i; }','field \'i\''),                            # L12
                  (' fn main(){'+lit+' let r=&s.i.x; }','field \'x\''),                          # L12
                  (' fn main(){'+lit+' let r=&s.arr[0]; }','packed place'),
-                 (' fn main(){'+lit+' let v=s.arr.slice(0,1); }','a view (`slice`)'),
+                 (' fn main(){'+lit+' let v=s.arr[0..1]; }','a view (`slice`)'),
                  (' fn P.get(self:&P):u32{ let r=&self.b; return *r; } fn main(){}','field \'b\''),
                  (' struct D{v:u8;} drop fn D(self:&mut D){} @layout::packed struct O{a:u8; d:D;}'
                   ' fn main(){}','needs cleanup'),                                              # L11
@@ -15862,7 +15919,7 @@ fn main():i32{
             "struct Trickle impl Write { got: ArrayList<u8>; cap: usize; }\n"
             "fn Trickle.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {\n"
             "    var n = bytes.len(); if (n > self.cap) { n = self.cap; }\n"
-            "    collection::extend_from_slice(&mut self.got, bytes.slice(0, n)); return ok(n); }\n"
+            "    collection::extend_from_slice(&mut self.got, bytes[0..n]); return ok(n); }\n"
             "struct Drip impl Read { left: usize; }\n"
             "fn Drip.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {\n"
             "    if (self.left == 0 || buf.len() == 0) { return ok(0); }\n"
@@ -16457,7 +16514,7 @@ fn main():i32{
                 if (style == 'w' as u8) {
                     st = Style.windows;
                 }
-                line(&mut out, PathView.with_style(bytes.slice(a, b), st), PathView.with_style(bytes.slice(c, d), st));
+                line(&mut out, PathView.with_style(bytes[a..b], st), PathView.with_style(bytes[c..d], st));
                 i = d + 1;
             }
             var o = io::stdout();
@@ -17431,9 +17488,9 @@ fn main():i32{
                 }
                 for (var k: usize = 0; k < args.len(); k += 1) {
                     match io::write_all(&mut out, args[k].as_bytes()) { ok() => {}, err(e) => { return 3; }, }
-                    match io::write_all(&mut out, (&marks).slice(0, 1)) { ok() => {}, err(e) => { return 3; }, }
+                    match io::write_all(&mut out, (&marks)[0..1]) { ok() => {}, err(e) => { return 3; }, }
                 }
-                match io::write_all(&mut out, (&marks).slice(1, 2)) { ok() => {}, err(e) => { return 3; }, }
+                match io::write_all(&mut out, (&marks)[1..2]) { ok() => {}, err(e) => { return 3; }, }
                 line.clear();
             }
             return 0;
@@ -17555,14 +17612,14 @@ fn main():i32{
                 if (end > bytes.len()) {
                     end = bytes.len();
                 }
-                var piece = bytes.slice(at, end);
+                var piece = bytes[at..end];
                 while (piece.len() > 0) {
-                    let c = conv.convert(piece, out.slice(got, 64));
+                    let c = conv.convert(piece, out[got..64]);
                     if (c.read == 0) {
                         return false;
                     }
                     got += c.written;
-                    piece = piece.slice(c.read, piece.len());
+                    piece = piece[c.read..piece.len()];
                 }
                 at = end;
             }
@@ -17582,8 +17639,8 @@ fn main():i32{
             for (var k: usize = 1; k < bytes.len(); k += 1) {
                 var conv = Utf8ToUtf16.new();
                 var out: u16[16] = [0; 16];
-                let a = conv.convert(bytes.slice(0, k), out.slice(0, 16));
-                let b = conv.convert(bytes.slice(k, bytes.len()), out.slice(a.written, 16));
+                let a = conv.convert(bytes[0..k], out[0..16]);
+                let b = conv.convert(bytes[k..bytes.len()], out[a.written..16]);
                 if (a.read != k || a.read + b.read != bytes.len() || a.written + b.written != want.len()) {
                     return false;
                 }
@@ -17611,18 +17668,18 @@ fn main():i32{
             let bad_w: u16[5] = [0xFFFD, 0x41, 0xFFFD, 0xFFFD, 0xFFFD];
             var conv = Utf8ToUtf16.new();
             var out: u16[16] = [0; 16];
-            let r = conv.convert(&bad, out.slice(0, 16));
+            let r = conv.convert(&bad, out[0..16]);
             // Trailing 0xED is held (a valid prefix), not replaced.
             if (r.read != 7 || r.written != 5 || conv.pending_len() != 1) { return 4; }
             for (var i: usize = 0; i < 5; i += 1) { if (out[i] != bad_w[i]) { return 5; } }
             // Held ED then 0x41: ill-formed -> FFFD + 'A'.
             let next: u8[1] = [0x41];
-            let r2 = conv.convert(&next, out.slice(0, 16));
+            let r2 = conv.convert(&next, out[0..16]);
             if (r2.read != 1 || r2.written != 2 || out[0] != 0xFFFD || out[1] != 0x41) { return 6; }
             // Output too small for a pair: reads nothing.
             var tiny: u16[1] = [0];
             var c3 = Utf8ToUtf16.new();
-            let r3 = c3.convert(four.slice(1, 5), &mut tiny);
+            let r3 = c3.convert(four[1..5], &mut tiny);
             if (r3.read != 0 || r3.written != 0) { return 7; }
             // UTF-16 validate / view.
             let good16: u16[3] = [0x61, 0xD83D, 0xDE00];
@@ -17833,8 +17890,8 @@ fn main():i32{
             checks.append(
                 f"{{ let raw: u8[{len(raw)}] = [{', '.join(map(str, raw))}];"
                 f" let out: u8[{len(out)}] = [{', '.join(map(str, out))}];"
-                f" let s = String.from_utf8_lossy(raw.slice(0, {len(raw)}));"
-                f" if (!slice_same(s.view(), out.slice(0, {len(out)}))"
+                f" let s = String.from_utf8_lossy(raw[0..{len(raw)}]);"
+                f" if (!slice_same(s.view(), out[0..{len(out)}])"
                 f" || replacements(s.view()) != {case['replacements']}) {{"
                 f" return {index}; }} }}")
         program = self.STRING_PRELUDE + (
@@ -17880,7 +17937,7 @@ fn main():i32{
             "            if (r % 3 == 0) { buffer[i] = ((r >> 8) % 0x80) as u8; }\n"
             "            else { buffer[i] = (0x80 + (r >> 8) % 0x80) as u8; }\n"
             "            i = i + 1; }\n"
-            "        let s = String.from_utf8_lossy((&buffer).slice(0, n));\n"
+            "        let s = String.from_utf8_lossy((&buffer)[0..n]);\n"
             "        h = fold(h, s.view());\n"
             "        q = q + 1; }\n"
             "    if (h != @HASH@) { return 1; }\n"
@@ -17895,7 +17952,7 @@ fn main():i32{
         # try_push_utf8_lossy: each op repeats until the allocator fails, the failed call leaves
         # the text unchanged, and nothing leaks (live 0 after the scope). O0 + O2.
         ops = ("s.try_push('\\u{1F600}')", "s.try_push_str(\"abcdefg\")",
-               "s.try_reserve(cap + 1)", "s.try_push_utf8_lossy(raw.slice(0, 5))")
+               "s.try_reserve(cap + 1)", "s.try_push_utf8_lossy(raw[0..5])")
         sweeps = []
         for index, op in enumerate(ops, 1):
             sweeps.append(
@@ -17918,15 +17975,15 @@ fn main():i32{
             "    var t = match String.try_from(\"hi\") { ok(s) => move s, err(e) => String.new(), };\n"
             "    let pushed = match t.try_push('\\u{E9}') { ok() => true, err(e) => false, };\n"
             "    let str_ok = match t.try_push_str(\"!\") { ok() => true, err(e) => false, };\n"
-            "    let lossy_ok = match t.try_push_utf8_lossy(raw.slice(0, 5))"
+            "    let lossy_ok = match t.try_push_utf8_lossy(raw[0..5])"
             " { ok() => true, err(e) => false, };\n"
             "    if (!pushed || !str_ok || !lossy_ok || t != \"hi\\u{E9}!a\\u{FFFD}b\") { return 1; }\n"
             "    let w = match String.try_with_capacity(33) { ok(s) => move s,"
             " err(e) => String.new(), };\n"
             "    if (w.capacity() < 33) { return 2; }\n"
-            "    let l = match String.try_from_utf8_lossy(raw.slice(0, 5)) { ok(s) => move s,"
+            "    let l = match String.try_from_utf8_lossy(raw[0..5]) { ok(s) => move s,"
             " err(e) => String.new(), };\n"
-            "    if (l != \"a\\u{FFFD}b\" || String.from_utf8_lossy(raw.slice(0, 0)) != \"\") {"
+            "    if (l != \"a\\u{FFFD}b\" || String.from_utf8_lossy(raw[0..0]) != \"\") {"
             " return 3; }\n"
             "    var k: usize = 0;\n" + "".join(sweeps) + "    return 42; }\n")
         for mode in ("debug", "release"):
@@ -18225,7 +18282,7 @@ fn main():i32{
             "    var words = ArrayList<String>.new();\n"
             "    words.push(String.from(\"caf\\u{E9}\")); words.push(String.from(\"na\\u{EF}ve\"));\n"
             "    var broken = String.new(); let tail: u8[4] = [0xF0, 0x9F, 0x98, 0x78];\n"
-            "    broken.push_utf8_lossy(tail.slice(0, 4)); words.push(move broken);\n"
+            "    broken.push_utf8_lossy(tail[0..4]); words.push(move broken);\n"
             "    let all = joined(&words);\n"
             "    if (all != \"caf\\u{E9},na\\u{EF}ve,\\u{FFFD}x\" || all.len() != 17) { return 1; }\n"
             "    var copy = ArrayList<u8>.new(); var i: usize = 0;\n"
@@ -18236,7 +18293,7 @@ fn main():i32{
             "    let strict = match String.from_utf8(move damaged) { ok(t) => 99 as usize, err(e) => e.offset, };\n"
             "    if (strict != 1) { return 3; }\n"
             "    let raw: u8[3] = [0x61, 0xFF, 0x62];\n"
-            "    if (String.from_utf8_lossy(raw.slice(0, 3)) != \"a\\u{FFFD}b\") { return 4; }\n"
+            "    if (String.from_utf8_lossy(raw[0..3]) != \"a\\u{FFFD}b\") { return 4; }\n"
             "    let c = Shared.new(Counting.new(Failing.new(Heap {}, 0)));\n"
             "    { var s = String.using(AllocRef.shared(c.clone()));\n"
             "      let failed = match s.try_push_str(\"hi\") { ok() => false, err(e) => true, };\n"
@@ -20637,9 +20694,9 @@ fn main(): i32 {
 
     def test_array_slice_method(self):
         # Every accepted form also builds and runs (test_subslice_lowering checks values).
-        helpers = ("fn head(s: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
-                   "fn front(m: SliceMut<u8>): SliceMut<u8> from m { return (move m).slice(0, 1); } "
-                   "fn tail(m: SliceMut<u8>): Slice<u8> from m { return m.slice(1, m.len()); } "
+        helpers = ("fn head(s: Slice<u8>): Slice<u8> from s { return s[0..1]; } "
+                   "fn front(m: SliceMut<u8>): SliceMut<u8> from m { return (move m)[0..1]; } "
+                   "fn tail(m: SliceMut<u8>): Slice<u8> from m { return m[1..m.len()]; } "
                    "fn bump(a: &mut u8[4]): usize { a[0] = 1; return 2; } "
                    "fn reset(m: SliceMut<u8>): usize { m[0] = 1; return 2; } "
                    "fn make(): u8[4] { return [1, 2, 3, 4]; } ")
@@ -20647,80 +20704,80 @@ fn main(): i32 {
         start = "var a: u8[4] = [1, 2, 3, 4]; "
         view = start + "let m: SliceMut<u8> = &mut a; "
         accepted = [
-            fixed + "let s = a.slice(1, 3); let x = s[0];",
-            fixed + "let x = a.slice(1, 3)[0]; let n = a.slice(1, 3).len();",
-            fixed + "var s: Slice<u8> = &a; while (s.len() > 0) { s = s.slice(1, s.len()); }",
+            fixed + "let s = a[1..3]; let x = s[0];",
+            fixed + "let x = a[1..3][0]; let n = a[1..3].len();",
+            fixed + "var s: Slice<u8> = &a; while (s.len() > 0) { s = s[1..s.len()]; }",
             fixed + "let h = head(&a); let x = h[0];",
             start + "let h = front(&mut a); h[0] = 9; let x = a[0];",
-            start + "let m: SliceMut<u8> = a.slice(1, 3); m[0] = 7; let x = a[1];",
-            start + "var i: usize = 0; while (i < 2) { let s: SliceMut<u8> = a.slice(i, 4); "
+            start + "let m: SliceMut<u8> = a[1..3]; m[0] = 7; let x = a[1];",
+            start + "var i: usize = 0; while (i < 2) { let s: SliceMut<u8> = a[i..4]; "
                     "s[0] = 1; i = i + 1; } a[0] = 1;",
-            view + "let t = m.slice(1, m.len()); t[0] = 1; m[0] = 2;",
-            view + "let s: Slice<u8> = m.slice(0, 2); let x = s[0]; m[0] = 1;",
-            view + "let t: SliceMut<u8> = m.slice(0, 2); let u: SliceMut<u8> = t.slice(0, 1); "
+            view + "let t = m[1..m.len()]; t[0] = 1; m[0] = 2;",
+            view + "let s: Slice<u8> = m[0..2]; let x = s[0]; m[0] = 1;",
+            view + "let t: SliceMut<u8> = m[0..2]; let u: SliceMut<u8> = t[0..1]; "
                    "u[0] = 2; t[0] = 1; m[0] = 3;",
-            view + "let n: usize = m.slice(0, 2).len(); m[0] = 1;",
-            view + "m.slice(1, 3)[0] = 5; m[0] = 1;",
+            view + "let n: usize = m[0..2].len(); m[0] = 1;",
+            view + "m[1..3][0] = 5; m[0] = 1;",
             # Calls #10: re-slicing a consumed SliceMut in a loop inherits its loan.
             start + "var m: SliceMut<u8> = &mut a; var n: usize = 4; "
-                    "while (n > 1) { m = (move m).slice(1, n); n = n - 1; m[0] = 1; }",
+                    "while (n > 1) { m = (move m)[1..n]; n = n - 1; m[0] = 1; }",
         ]
         for body in accepted:
             with self.subTest(body=body):
                 self.native("module main; " + helpers + "fn main() { " + body + " }", 0)
         cases = [
             # Statically bad ranges on fixed arrays.
-            (fixed + "let s = a.slice(0, 5);", "E0501"),
-            (fixed + "let s = a.slice(5, 4);", "E0501"),
-            (fixed + "let s = a.slice(3, 2);", "E0501"),
+            (fixed + "let s = a[0..5];", "E0501"),
+            (fixed + "let s = a[5..4];", "E0501"),
+            (fixed + "let s = a[3..2];", "E0501"),
             # Alias via parent.
-            (start + "let s = a.slice(0, 2); a[0] = 1; let x = s[0];", "E0202"),
-            (start + "let s: Slice<u8> = &a; let t = s.slice(0, 2); a[0] = 1; let x = t[0];",
+            (start + "let s = a[0..2]; a[0] = 1; let x = s[0];", "E0202"),
+            (start + "let s: Slice<u8> = &a; let t = s[0..2]; a[0] = 1; let x = t[0];",
              "E0202"),
-            (start + "let s = a.slice(0, 2); var i: usize = 0; "
+            (start + "let s = a[0..2]; var i: usize = 0; "
                      "while (i < 2) { a[i] = 1; let x = s[0]; i = i + 1; }", "E0202"),
-            (start + "let s: Slice<u8> = a.slice(1, 3); let m: SliceMut<u8> = a.slice(0, 1); "
+            (start + "let s: Slice<u8> = a[1..3]; let m: SliceMut<u8> = a[0..1]; "
                      "let x = s[0];", "E0202"),
             # Whole-array paths: two live mutable subslices conflict.
-            (start + "let x: SliceMut<u8> = a.slice(0, 2); let y: SliceMut<u8> = a.slice(2, 4); "
+            (start + "let x: SliceMut<u8> = a[0..2]; let y: SliceMut<u8> = a[2..4]; "
                      "x[0] = 1; y[0] = 1;", "E0202"),
             # Subslice of a mutable view freezes the parent view.
-            (view + "let t = m.slice(0, 2); m[0] = 1; t[0] = 2;", "E0202"),
-            (view + "let s: Slice<u8> = m.slice(0, 2); m[0] = 1; let x = s[0];", "E0202"),
-            (view + "let t: SliceMut<u8> = m.slice(0, 2); let u: SliceMut<u8> = t.slice(0, 1); "
+            (view + "let t = m[0..2]; m[0] = 1; t[0] = 2;", "E0202"),
+            (view + "let s: Slice<u8> = m[0..2]; m[0] = 1; let x = s[0];", "E0202"),
+            (view + "let t: SliceMut<u8> = m[0..2]; let u: SliceMut<u8> = t[0..1]; "
                     "t[0] = 1; u[0] = 2;", "E0202"),
-            (view + "let t = (move m).slice(0, 2); let x = a[0]; t[0] = 1;", "E0202"),
-            (view + "let t: SliceMut<u8> = (move m).slice(0, 2); m[0] = 1;", "E0201"),
+            (view + "let t = (move m)[0..2]; let x = a[0]; t[0] = 1;", "E0202"),
+            (view + "let t: SliceMut<u8> = (move m)[0..2]; m[0] = 1;", "E0201"),
             # Bounds that mutate the base while it is held.
-            (start + "let s = a.slice(0, bump(&mut a));", "E0202"),
-            (start + "let v: Slice<u8> = &a; let s = v.slice(0, bump(&mut a));", "E0202"),
-            (view + "let s = m.slice(0, reset(m));", "E0202"),
+            (start + "let s = a[0..bump(&mut a)];", "E0202"),
+            (start + "let v: Slice<u8> = &a; let s = v[0..bump(&mut a)];", "E0202"),
+            (view + "let s = m[0..reset(m)];", "E0202"),
             # Conservative (design doc Risks): a SliceMut subview inside its own index or bound
             # reborrows `m` mutably while the outer shared reservation is held.
-            (view + "let x = m[m.slice(0, 1).len()];", "E0202"),
-            (view + "let t = m.slice(0, m.slice(0, 1).len());", "E0202"),
+            (view + "let x = m[m[0..1].len()];", "E0202"),
+            (view + "let t = m[0..m[0..1].len()];", "E0202"),
             # Escapes.
-            ("let s = make().slice(0, 1); let x = s[0];", "E0204"),
+            ("let s = make()[0..1]; let x = s[0];", "E0204"),
             # Loop re-slice of a non-consumed view needs a move.
             (start + "var m: SliceMut<u8> = &mut a; var n: usize = 4; "
-                     "while (n > 1) { m = m.slice(1, n); n = n - 1; }", "E0902"),
+                     "while (n > 1) { m = m[1..n]; n = n - 1; }", "E0902"),
             # Creation and typing.
-            (fixed + "let m: SliceMut<u8> = a.slice(0, 2);", "E0102"),
-            (start + "let s: Slice<u8> = &a; let m: SliceMut<u8> = s.slice(0, 2);", "E0102"),
-            (fixed + "let s = a.slice(0, 2); s[0] = 1;", "E0104"),
-            (fixed + "a.slice(1, 3)[0] = 5;", "E0104"),
+            (fixed + "let m: SliceMut<u8> = a[0..2];", "E0102"),
+            (start + "let s: Slice<u8> = &a; let m: SliceMut<u8> = s[0..2];", "E0102"),
+            (fixed + "let s = a[0..2]; s[0] = 1;", "E0104"),
+            (fixed + "a[1..3][0] = 5;", "E0104"),
             (fixed + "let s = a.slice(0);", "E0102"),
-            (fixed + "let i: i32 = 0; let s = a.slice(i, 2);", "E0102"),
+            (fixed + "let i: i32 = 0; let s = a[i..2];", "E0102"),
         ]
         for body, code in cases:
             with self.subTest(body=body):
                 self.reject("module main; " + helpers + "fn main() { " + body + " }", code,
                             "unsupported" if code == "E0902" else "error")
         modules = [
-            ("fn f(): Slice<u8> { let a: u8[4] = [1, 2, 3, 4]; return a.slice(0, 2); }", "E0204"),
-            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return t.slice(0, 1); }",
+            ("fn f(): Slice<u8> { let a: u8[4] = [1, 2, 3, 4]; return a[0..2]; }", "E0204"),
+            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return t[0..1]; }",
              "E0204"),
-            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
+            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return s[0..1]; } "
              "fn g() { var a: u8[2] = [1, 2]; let b: u8[2] = [1, 2]; let r = f(&a, &b); "
              "a[0] = 2; let x = r[0]; }", "E0202"),
         ]
@@ -20739,29 +20796,29 @@ fn sum(s: Slice<u8>): i32 {
     return t;
 }
 fn set(m: SliceMut<u8>, v: u8) { m[0] = v; }
-fn tail(m: SliceMut<u8>): SliceMut<u8> from m { let n = m.len(); return (move m).slice(1, n); }
+fn tail(m: SliceMut<u8>): SliceMut<u8> from m { let n = m.len(); return (move m)[1..n]; }
 fn main(): i32 {
     var a: u8[6] = [1, 2, 3, 4, 5, 6];
     let b: u8[6] = [10, 20, 30, 40, 50, 60];
-    copy(a.slice(1, 3), b.slice(4, 6));
+    copy(a[1..3], b[4..6]);
     if (a[0] != 1 || a[1] != 50 || a[2] != 60 || a[3] != 4) { return 1; }
-    let s = b.slice(1, 5);
-    let t = s.slice(1, 3);
+    let s = b[1..5];
+    let t = s[1..3];
     if (t.len() != 2 || t[0] != 30 || t[1] != 40) { return 2; }
     let n: usize = 3;
-    if (b.slice(n, n).len() != 0 || s.slice(4, 4).len() != 0 || b.slice(6, 6).len() != 0) {
+    if (b[n..n].len() != 0 || s[4..4].len() != 0 || b[6..6].len() != 0) {
         return 3;
     }
     let m: SliceMut<u8> = &mut a;
-    let u: SliceMut<u8> = m.slice(2, 6);
-    set(u.slice(1, 2), 99);
-    if (sum(m.slice(3, 4)) != 99) { return 4; }
+    let u: SliceMut<u8> = m[2..6];
+    set(u[1..2], 99);
+    if (sum(m[3..4]) != 99) { return 4; }
     let r = tail(m);
     r[0] = 7;
     if (a[1] != 7 || a[3] != 99) { return 5; }
-    if (a.slice(0, 6)[5] != 6 || sum(b.slice(0, 6)) != 210) { return 6; }
+    if (a[0..6][5] != 6 || sum(b[0..6]) != 210) { return 6; }
     var c: u8[3] = [0, 0, 0];
-    copy(&mut c, b.slice(0, 3));
+    copy(&mut c, b[0..3]);
     if (sum(&c) != 60 || c[2] != 30) { return 7; }
     return 42;
 }
@@ -20773,16 +20830,16 @@ fn main(): i32 {
                 self.native(self.SUBSLICES, 42, mode=mode)
         # Bounds: start > end, end > len and a start that would wrap when subtracted.
         helpers = ("fn view(s: Slice<u8>, start: usize, end: usize): usize "
-                   "{ return s.slice(start, end).len(); } ")
+                   "{ return s[start..end].len(); } ")
         bad = [
-            "let a: u8[4] = [1, 2, 3, 4]; var i: usize = 3; let n = a.slice(i, 2).len();",
-            "let a: u8[4] = [1, 2, 3, 4]; var e: usize = 5; let n = a.slice(0, e).len();",
+            "let a: u8[4] = [1, 2, 3, 4]; var i: usize = 3; let n = a[i..2].len();",
+            "let a: u8[4] = [1, 2, 3, 4]; var e: usize = 5; let n = a[0..e].len();",
             "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 2, 1);",
             "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 0, 5);",
             "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 18446744073709551615, 2);",
             "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 18446744073709551615, "
             "18446744073709551615);",
-            "let a: u8[4] = [1, 2, 3, 4]; let s = a.slice(1, 3); let n = view(s, 0, 3);",
+            "let a: u8[4] = [1, 2, 3, 4]; let s = a[1..3]; let n = view(s, 0, 3);",
         ]
         for body in bad:
             for mode in ("debug", "release"):
@@ -20797,9 +20854,9 @@ fn main(): i32 {
                    "fn three(x: Slice<u8>, y: Slice<u8>, a: &mut u8[4]): bool { return true; } "
                    "fn bump(a: &mut u8[4]): usize { a[0] = 1; return 0; } ")
         accepted = [
-            "fn f(s: Slice<u8>): bool { return two(s.slice(0, 1), s.slice(1, s.len())); }",
-            "fn f(s: Slice<u8>): bool { return two(s, s.slice(0, 1)); }",
-            "fn f(s: Slice<u8>): u8 { return s[s.slice(0, 1).len()]; }",
+            "fn f(s: Slice<u8>): bool { return two(s[0..1], s[1..s.len()]); }",
+            "fn f(s: Slice<u8>): bool { return two(s, s[0..1]); }",
+            "fn f(s: Slice<u8>): u8 { return s[s[0..1].len()]; }",
         ]
         for declarations in accepted:
             with self.subTest(declarations=declarations):
@@ -20811,11 +20868,11 @@ fn main(): i32 {
         divergent = "enum E { bad, } fn f(s: Slice<u8>): usize fails E { var n: usize = 0; "
         count = "let r: Result<usize, E> = err(.bad); "
         view = "let r: Result<Slice<u8>, E> = err(.bad); "
-        for expression in (count + "n = s.slice(0, try r).len();",
-                           count + "n = s.slice(0, try r)[0] as usize;",
-                           count + "n = s.slice(try r, 1).len();",
+        for expression in (count + "n = s[0..try r].len();",
+                           count + "n = s[0..try r][0] as usize;",
+                           count + "n = s[try r..1].len();",
                            view + "n = (try r).len();",
-                           view + "n = (try r).slice(0, 1).len();"):
+                           view + "n = (try r)[0..1].len();"):
             with self.subTest(expression=expression):
                 source = self.fixture("module main; " + divergent + expression +
                                       " return ok(n); } fn main() {}")
@@ -20823,9 +20880,9 @@ fn main(): i32 {
                 self.assertEqual(data["status"], "success", data)
         start = "var a: u8[4] = [1, 2, 3, 4]; let s: Slice<u8> = &a; "
         rejected = [
-            start + "let r = three(s, s.slice(0, 1), &mut a);",
-            start + "let t = s.slice(s.slice(0, 1).len(), bump(&mut a));",
-            start + "let x = s[s.slice(0, 1).len() + bump(&mut a)];",
+            start + "let r = three(s, s[0..1], &mut a);",
+            start + "let t = s[s[0..1].len()..bump(&mut a)];",
+            start + "let x = s[s[0..1].len() + bump(&mut a)];",
         ]
         for body in rejected:
             with self.subTest(body=body):

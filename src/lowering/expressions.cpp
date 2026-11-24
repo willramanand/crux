@@ -1140,11 +1140,14 @@ Value Backend::subslice(const Expr& e) {
     const auto& base = *e.args[0];
     auto [pointer, length] = array_storage(base);
     const auto start = expression(*e.args[1]);
-    const auto end = expression(*e.args[2]);
-    const auto reversed = fn.icmp(Pred::Ugt, start, end);
-    const auto beyond = fn.icmp(Pred::Ugt, end, length);
-    const auto outside = fn.binary(BinOp::Or, reversed, beyond);
-    guard(outside, "P0006", e.span);
+    const auto end = e.args.size() > 2 ? expression(*e.args[2]) : length; // `xs[a..]`
+    const bool whole = e.args.size() == 2 && e.args[1]->constant && *e.args[1]->constant == 0;
+    if (!whole) { // `xs[..]` (range `for`) is always in bounds: no guard
+        const auto reversed = fn.icmp(Pred::Ugt, start, end);
+        const auto beyond = fn.icmp(Pred::Ugt, end, length);
+        const auto outside = fn.binary(BinOp::Or, reversed, beyond);
+        guard(outside, "P0006", e.span);
+    }
     const auto count = fn.binary(BinOp::Sub, end, start);
     const auto data = base.type.length == Type::unsized ? fn.offset(pointer, start)
                                                         : fn.element(pointer, start, true);

@@ -5668,7 +5668,7 @@ class LspTests(unittest.TestCase):
         # sits right above it; `StringView.from_utf8_unchecked` (any alias) hovers its contract.
         self.write('docs/manual/13-diagnostics.md','# stub\n')
         text=('module main;\nimport std::string::StringView as Text;\n\n'
-              'fn main(): i32 {\n    var bytes: u8[2] = [72, 105];\n    let view = bytes.slice(0, 2);\n'
+              'fn main(): i32 {\n    var bytes: u8[2] = [72, 105];\n    let view = bytes[0..2];\n'
               '    // SAFETY: "Hi" is ASCII.\n    // (two comment lines)\n'
               '    unsafe {\n        let n = Text.from_utf8_unchecked(view).byte_len();\n'
               '        if (n != 2) { return 1; }\n    }\n\n'
@@ -5699,7 +5699,7 @@ class LspTests(unittest.TestCase):
         # c-debt-batch1 (is1-c12 nits): `////` is a plain comment, so it can be the SAFETY
         # comment; a `::` path receiver is E0110 in the checker, so it gets no contract hover.
         third=('module main;\n\nfn main(): i32 {\n    var bytes: u8[2] = [72, 105];\n'
-               '    let view = bytes.slice(0, 2);\n'
+               '    let view = bytes[0..2];\n'
                '    //// SAFETY: plain comment.\n    unsafe {\n'
                '        let n = std::string::StringView.from_utf8_unchecked(view);\n'
                '    }\n    return 0;\n}\n')
@@ -5712,7 +5712,7 @@ class LspTests(unittest.TestCase):
                          (self.hover_at(client,path3,third,'from_utf8_unchecked') or {}).get('contents',{}).get('value',''))
         # c-debt-batch2: a member receiver (`x.StringView`) is not the builtin either.
         fourth=('module main;\nimport std::string::StringView;\n\nfn main(): i32 {\n'
-                '    var bytes: u8[2] = [72, 105];\n    let view = bytes.slice(0, 2);\n'
+                '    var bytes: u8[2] = [72, 105];\n    let view = bytes[0..2];\n'
                 '    // SAFETY: test.\n    unsafe {\n'
                 '        let n = bytes.StringView.from_utf8_unchecked(view);\n'
                 '    }\n    return 0;\n}\n')

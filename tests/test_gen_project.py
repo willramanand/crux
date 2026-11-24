@@ -34,10 +34,10 @@ EXE = ".exe" if os.name == "nt" else ""
 
 # Seed-1 10k tree digest, pinned so output determinism holds across hosts and Python versions,
 # not only within one run. Output bytes change -> bump FORMAT_VERSION in the generator + re-pin.
-SEED1_10K_DIGEST = "5251eb16e1399b56dc166f4184ef9975c5d3917fd902603405339047e2666ef4"
-# The crux/ and c/ subtrees are unchanged since FORMAT_VERSION 1 (step-1 measurements stay valid);
-# twins added at version 2 must not move them.
-SEED1_10K_SUBTREES = {"crux/": "641853eaf8adacfc8622d82d2427207655cdbc364cb3fa0c6a52cefbf7fbe063",
+SEED1_10K_DIGEST = "8eba4df72b236d6da3f00a8e3bfc1a67d7e84f3fb4b7d937837398a3983c0862"
+# The c/ subtree is unchanged since FORMAT_VERSION 1 (step-1 measurements stay valid); twins added at
+# version 2 must not move it. crux/ re-pinned at L1: `.slice(a, b)` -> `xs[a..b]` (D-C205 migration).
+SEED1_10K_SUBTREES = {"crux/": "7993ea532b840e0b873d52e4f0a68226de20f3e61a64fcce0a6b8ea02dae0af7",
                       "c/": "e431f0ee648fdd79105a144e66919dcc69a9c297c4fce646973e8ab9104ef824"}
 
 sys.path.insert(0, str(GENERATOR.parent))

@@ -659,13 +659,7 @@ class Collector {
                  "fn len(): usize",
                  {},
                  snippets && call_snippets ? "len()$0" : ""});
-            add({"slice",
-                 MethodItem,
-                 Items,
-                 "fn slice(start: usize, end: usize): T[]",
-                 {},
-                 snippets && call_snippets ? "slice(${1:start}, ${2:end})$0" : ""});
-        }
+        } // L1 (D-C205): no `slice` method; `xs[a..b]` slices
         const auto found = program.structures->find(key);
         if (found == program.structures->end()) {
             return;

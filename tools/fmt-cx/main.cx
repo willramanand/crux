@@ -136,8 +136,8 @@ fn sort_order(
                     let y = order[b];
                     // Take the right run's element only when strictly before the left's (stable).
                     take_a = !before(
-                        buf.slice(starts[y], ends[y]),
-                        buf.slice(starts[x], ends[x]),
+                        buf[starts[y]..ends[y]],
+                        buf[starts[x]..ends[x]],
                         components
                     );
                 } else {
@@ -327,7 +327,7 @@ fn response_file(tool: &mut Tool, list: Slice<u8>): void fails Stop {
             stop -= 1;
         }
         if (stop > at) {
-            try operand(tool, text.as_slice().slice(at, stop));
+            try operand(tool, text.as_slice()[at..stop]);
         }
         at = end + 1;
     }
@@ -393,7 +393,7 @@ fn parse_config(text: Slice<u8>, config: Slice<u8>, o: &mut writer::Options): vo
             while (i < end && bare_key(text[i])) {
                 i += 1;
             }
-            let key = text.slice(key_start, i);
+            let key = text[key_start..i];
             while (i < end && blank(text[i])) {
                 i += 1;
             }
@@ -435,7 +435,7 @@ fn parse_config(text: Slice<u8>, config: Slice<u8>, o: &mut writer::Options): vo
             if (i < end && text[i] != 35 || value_end == value_start && !quoted) {
                 try toml_error(config, line);
             }
-            let value = text.slice(value_start, value_end);
+            let value = text[value_start..value_end];
             try setting(key, value, quoted, config, o, &mut seen, line);
         }
         at = end + 1;
@@ -675,7 +675,7 @@ fn run_stdin(
         return err(.reported);
     }
     try format_one(data.as_slice(), options, path.as_bytes(), p, f, c);
-    let formatted = f.out.as_slice().slice(0, f.len);
+    let formatted = f.out.as_slice()[0..f.len];
     if (tool.check) {
         if (same(formatted, data.as_slice())) {
             return ok(0);
@@ -717,8 +717,8 @@ fn run_files(
         let keep = order[k];
         var m = k + 1;
         while (m < order.len() && same(
-            tool.keys.as_slice().slice(starts[order[m]], ends[order[m]]),
-            tool.keys.as_slice().slice(starts[keep], ends[keep])
+            tool.keys.as_slice()[starts[order[m]]..ends[order[m]]],
+            tool.keys.as_slice()[starts[keep]..ends[keep]]
         )) {
             let dup = order[m];
             if (tool.entries[dup].explicit && tool.entries[keep].explicit && dup < conflict) {
@@ -735,7 +735,7 @@ fn run_files(
         try fail(
             "FMT0001",
             "duplicate formatter target: ",
-            tool.names.as_slice().slice(e.name_start, e.name_end)
+            tool.names.as_slice()[e.name_start..e.name_end]
         );
     }
     var changed = false;
@@ -744,7 +744,7 @@ fn run_files(
         let e = tool.entries[i];
         if (!e.dropped) {
             let path = PathView.new(
-                tool.names.as_slice().slice(e.name_start, e.name_end)
+                tool.names.as_slice()[e.name_start..e.name_end]
             ).to_path();
             let regular = match fs::metadata(path.view()) {
                 ok(m) => m.is_file(),
@@ -766,7 +766,7 @@ fn run_files(
             collection::extend_from_slice(&mut tool.ins, data.as_slice());
             tool.entries[i].in_start = in_start;
             tool.entries[i].in_end = tool.ins.len();
-            let formatted = f.out.as_slice().slice(0, f.len);
+            let formatted = f.out.as_slice()[0..f.len];
             let start = tool.outs.len();
             collection::extend_from_slice(&mut tool.outs, formatted);
             tool.entries[i].out_start = start;
@@ -783,10 +783,10 @@ fn run_files(
             let e = tool.entries[i];
             if (!e.dropped) {
                 let path = PathView.new(
-                    tool.names.as_slice().slice(e.name_start, e.name_end)
+                    tool.names.as_slice()[e.name_start..e.name_end]
                 ).to_path();
                 let same_bytes = match fs::read_file(path.view(), AllocRef.heap()) {
-                    ok(now) => same(now.as_slice(), tool.ins.as_slice().slice(e.in_start, e.in_end)),
+                    ok(now) => same(now.as_slice(), tool.ins.as_slice()[e.in_start..e.in_end]),
                     err(x) => false,
                 };
                 if (!same_bytes) {
@@ -800,15 +800,15 @@ fn run_files(
     while (i < tool.entries.len()) {
         let e = tool.entries[i];
         if (!e.dropped && e.changed) {
-            let name = tool.names.as_slice().slice(e.name_start, e.name_end);
+            let name = tool.names.as_slice()[e.name_start..e.name_end];
             if (tool.check) {
                 let n = shown(name);
                 try io::eprintln($"needs formatting: {n}");
             } else {
                 // Write through links: replace the canonical target, not a link to it.
                 match fs::write_atomic(
-                    PathView.new(tool.keys.as_slice().slice(e.key_start, e.key_end)),
-                    tool.outs.as_slice().slice(e.out_start, e.out_end)
+                    PathView.new(tool.keys.as_slice()[e.key_start..e.key_end]),
+                    tool.outs.as_slice()[e.out_start..e.out_end]
                 ) {
                     ok() => {},
                     err(x) => {
@@ -926,7 +926,7 @@ fn run(args: &ArrayList<OsString>): i32 fails Stop {
         )) {
             i += 1;
         } else if (a.len() > 0 && a[0] == 64) {
-            try response_file(&mut tool, a.slice(1, a.len()));
+            try response_file(&mut tool, a[1..a.len()]);
         } else if (a.len() > 0 && a[0] != 45) {
             try operand(&mut tool, a);
         }

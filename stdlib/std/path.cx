@@ -160,12 +160,12 @@ pub fn PathView.is_empty(self: &Self): bool {
 
 /// The bytes of `c` (a component of this path) as a path.
 pub fn PathView.part(self: &Self, c: &Component): PathView from self {
-    return PathView { bytes: self.bytes.slice(c.start, c.end), win: self.win };
+    return PathView { bytes: self.bytes[c.start..c.end], win: self.win };
 }
 
 /// The bytes `start..end` as a path of the same style (`end <= len()`).
 pub fn PathView.slice(self: &Self, start: usize, end: usize): PathView from self {
-    return PathView { bytes: self.bytes.slice(start, end), win: self.win };
+    return PathView { bytes: self.bytes[start..end], win: self.win };
 }
 
 // ---- Prefix ----
@@ -469,7 +469,7 @@ pub fn PathView.file_name(self: &Self): PathView? from self {
     }
     match (t.last.kind) {
         .normal => {
-            return PathView { bytes: self.bytes.slice(t.last.start, t.last.end), win: self.win };
+            return PathView { bytes: self.bytes[t.last.start..t.last.end], win: self.win };
         },
         _ => {
             return null;
@@ -497,7 +497,7 @@ pub fn PathView.parent(self: &Self): PathView? from self {
     if (t.has_prev) {
         end = t.prev_end;
     }
-    return PathView { bytes: self.bytes.slice(0, end), win: self.win };
+    return PathView { bytes: self.bytes[0..end], win: self.win };
 }
 
 // Index of the dot splitting `file_name` into stem / extension, or `len` (none): the last `.`
@@ -524,11 +524,11 @@ pub fn PathView.extension(self: &Self): PathView? from self {
     if (range.end == range.start) {
         return null;
     }
-    let dot = range.start + dot_split(self.bytes.slice(range.start, range.end));
+    let dot = range.start + dot_split(self.bytes[range.start..range.end]);
     if (dot == range.end) {
         return null;
     }
-    return PathView { bytes: self.bytes.slice(dot + 1, range.end), win: self.win };
+    return PathView { bytes: self.bytes[dot + 1..range.end], win: self.win };
 }
 
 /// `file_name` without its extension (and its dot).
@@ -537,8 +537,8 @@ pub fn PathView.file_stem(self: &Self): PathView? from self {
     if (range.end == range.start) {
         return null;
     }
-    let dot = range.start + dot_split(self.bytes.slice(range.start, range.end));
-    return PathView { bytes: self.bytes.slice(range.start, dot), win: self.win };
+    let dot = range.start + dot_split(self.bytes[range.start..range.end]);
+    return PathView { bytes: self.bytes[range.start..dot], win: self.win };
 }
 
 // Byte range of `file_name` (empty when there is none; a name is never empty).
@@ -618,7 +618,7 @@ pub fn Path.push(self: &mut Self, other: PathView) {
         let me = PathView { bytes: mine, win: self.win };
         let l = me.layout();
         if (self.win && o.has_root) {
-            collection::extend_from_slice(&mut bytes, mine.slice(0, l.prefix.len));
+            collection::extend_from_slice(&mut bytes, mine[0..l.prefix.len]);
         } else {
             collection::extend_from_slice(&mut bytes, mine);
             let n = mine.len();
@@ -699,7 +699,7 @@ pub fn PathView.normalize(self: &Self): Path {
                 out.push(sep);
             }
             starts.push(at);
-            collection::extend_from_slice(&mut out, self.bytes.slice(c.start, c.end));
+            collection::extend_from_slice(&mut out, self.bytes[c.start..c.end]);
             match (c.kind) {
                 .normal => {
                     names += 1;

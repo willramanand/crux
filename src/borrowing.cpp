@@ -4201,7 +4201,7 @@ class BorrowChecker {
         const size_t before = state.held().size();
         state.append_held(reservations.begin(), reservations.end());
         expression(*e.args[1], state);
-        if (state.reachable()) {
+        if (state.reachable() && e.args.size() > 2) {
             expression(*e.args[2], state);
         }
         if (!state.reachable()) {

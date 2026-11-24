@@ -426,6 +426,8 @@ class Parser {
     std::vector<Function> closures;
     std::vector<std::string> local_names;
     size_t closure_count = 0;
+    // L1: numbers the hidden locals of each range `for` (`$i1`, `$end1`, `$s1`).
+    size_t hidden_loops = 0;
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
     // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
@@ -1664,6 +1666,182 @@ class Parser {
         e.span.end = need("}").span.end;
         tree_limit(e);
     }
+    static E synthetic(Expr::Kind kind, std::string text, Span span) {
+        auto e = std::make_unique<Expr>();
+        e->kind = kind;
+        e->text = std::move(text);
+        e->span = span;
+        return e;
+    }
+    static S hidden_binding(std::string name, bool mutable_binding, E value, Span span) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = Stmt::Binding;
+        st->name = std::move(name);
+        st->mutable_binding = mutable_binding;
+        st->expr = std::move(value);
+        st->span = span;
+        return st;
+    }
+    static bool literal_bound(const Expr& e) {
+        if (e.kind == Expr::Unary && e.text == "-") {
+            return literal_bound(*e.args[0]);
+        }
+        return e.kind == Expr::Integer && e.literal == Expr::Literal::Number;
+    }
+    // L1 (core-ergonomics.md section 1, D627-D631): `for (x in a..b)` / `a..=b` and
+    // `for (x in xs)` over an array or view. `loop` has consumed `for (`. A parser rewrite to a
+    // counting `for` inside a Block (`range_for`), so the checker, borrow checker and lowering
+    // see an ordinary index loop:
+    //   range: `{ let $endN = b; var $iN = a; for (; $iN < $endN; $iN += 1) { let x = $iN; .. } }`
+    //          (a literal start binds after the end, so it takes the end's type; the checker
+    //          types the second hidden binding as the first, D-C264)
+    //   view:  `{ let $sN = &xs[..]; var $iN: usize = 0; for (; $iN < $sN.len(); $iN += 1)
+    //          { let x = &$sN[$iN]; .. } }` (the view holds the loan on xs for the whole loop)
+    S range_for(S loop) {
+        const auto name = identifier();
+        if (at(",")) {
+            fail_note("E0003", "a `for` binds one name", peek().span,
+                      "index and element: `for ((i, x) in xs.enumerate())`");
+        }
+        need("in");
+        const auto tag = std::to_string(++hidden_loops);
+        auto first = expr();
+        const bool range = at("..") || at("..=");
+        const bool inclusive = range && peek().text == "..=";
+        E last;
+        if (range) {
+            take();
+            last = expr();
+        }
+        const Span head{first->span.start, peek().span.start};
+        need(")");
+        local_names.push_back(name.text);
+        auto user = block();
+        local_names.pop_back();
+        auto wrapper = std::make_unique<Stmt>();
+        wrapper->kind = Stmt::Block;
+        wrapper->range_for = range;
+        wrapper->span = {loop->span.start, user->span.end};
+        const auto index = "$i" + tag;
+        auto element = hidden_binding(name.text, false, nullptr, name.span);
+        if (range) {
+            const auto end = "$end" + tag;
+            const bool end_first = literal_bound(*first);
+            auto start = hidden_binding(index, true, std::move(first), head);
+            auto stop = hidden_binding(end, false, std::move(last), head);
+            wrapper->statements.push_back(end_first ? std::move(stop) : std::move(start));
+            wrapper->statements.push_back(end_first ? std::move(start) : std::move(stop));
+            auto compare = synthetic(Expr::Binary, inclusive ? "<=" : "<", head);
+            compare->args.push_back(synthetic(Expr::Name, index, head));
+            compare->args.push_back(synthetic(Expr::Name, end, head));
+            loop->condition = std::move(compare);
+            element->expr = synthetic(Expr::Name, index, name.span);
+        } else {
+            const auto view = "$s" + tag;
+            // A value that is not a place (`for (x in mk())`) is bound first: a view cannot
+            // borrow a temporary.
+            if (first->kind == Expr::Call || first->kind == Expr::MethodCall ||
+                first->kind == Expr::ArrayLiteral || first->kind == Expr::ArrayRepeat ||
+                first->kind == Expr::Try || first->kind == Expr::Match ||
+                first->kind == Expr::Initializer) {
+                const auto owner = "$a" + tag;
+                wrapper->statements.push_back(hidden_binding(owner, false, std::move(first), head));
+                first = synthetic(Expr::Name, owner, head);
+            }
+            auto all = synthetic(Expr::Index, "", head);
+            all->range_index = true;
+            all->args.push_back(std::move(first));
+            all->args.push_back(synthetic(Expr::Integer, "0", head));
+            // `&xs[..]`: a shared view, so the body may still read `xs` (a `SliceMut` / `&mut`
+            // operand would otherwise keep its exclusive access).
+            auto shared = synthetic(Expr::Borrow, "&", head);
+            shared->args.push_back(std::move(all));
+            wrapper->statements.push_back(hidden_binding(view, false, std::move(shared), head));
+            auto start = hidden_binding(index, true, synthetic(Expr::Integer, "0", head), head);
+            start->annotation = Type{"usize"};
+            wrapper->statements.push_back(std::move(start));
+            auto compare = synthetic(Expr::Binary, "<", head);
+            compare->args.push_back(synthetic(Expr::Name, index, head));
+            compare->args.push_back(synthetic(Expr::Call, view + ".len", head));
+            loop->condition = std::move(compare);
+            auto at_index = synthetic(Expr::Index, "", name.span);
+            at_index->args.push_back(synthetic(Expr::Name, view, name.span));
+            at_index->args.push_back(synthetic(Expr::Name, index, name.span));
+            element->expr = synthetic(Expr::Borrow, "&", name.span);
+            element->expr->args.push_back(std::move(at_index));
+        }
+        auto step = std::make_unique<Stmt>();
+        step->kind = Stmt::Assign;
+        step->op = "+=";
+        step->span = head;
+        step->place = synthetic(Expr::Name, index, head);
+        step->expr = synthetic(Expr::Integer, "1", head);
+        loop->increment = std::move(step);
+        auto body = std::make_unique<Stmt>();
+        body->kind = Stmt::Block;
+        body->span = user->span;
+        body->statements.push_back(std::move(element));
+        body->statements.push_back(std::move(user));
+        loop->body = std::move(body);
+        loop->span.end = wrapper->span.end;
+        wrapper->statements.push_back(std::move(loop));
+        return wrapper;
+    }
+    // `if let NAME = optional` (not a pattern): a plain word followed by `=`. Literal words
+    // (`true` / `false` / `null`) are never a binding name: they take the pattern path, which
+    // rejects them as patterns (E0003).
+    bool let_name_form() {
+        const auto& word = peek().text;
+        return peek().kind == Token::Word && word != "_" && word != "ok" && word != "err" &&
+               word != "true" && word != "false" && word != "null" && pos + 1 < ts.size() &&
+               ts[pos + 1].text == "=";
+    }
+    // L1 (D-C221): `while let PATTERN = v { body }` is `while (true) { if let PATTERN = v { body }
+    // else { break; } }` (the `if let` either form), so it keeps every `if let` / match rule and
+    // `continue` re-tests the scrutinee. `loop` has consumed `while`.
+    S while_let(S loop) {
+        const auto let = take();
+        loop->condition = synthetic(Expr::Boolean, "true", let.span);
+        const auto stop = [&](Span span) {
+            auto brk = std::make_unique<Stmt>();
+            brk->kind = Stmt::Break;
+            brk->span = span;
+            auto b = std::make_unique<Stmt>();
+            b->kind = Stmt::Block;
+            b->span = span;
+            b->statements.push_back(std::move(brk));
+            return b;
+        };
+        auto inner = std::make_unique<Stmt>();
+        inner->span.start = let.span.start;
+        if (let_name_form()) {
+            inner->kind = Stmt::IfLet;
+            inner->name = identifier().text;
+            local_names.push_back(inner->name);
+            need("=");
+            inner->condition = expr(1, false);
+            inner->body = block();
+            inner->span.end = ts[pos - 1].span.end;
+            inner->otherwise = stop({inner->span.end, inner->span.end});
+        } else {
+            inner = if_let_pattern(std::move(inner));
+            auto& rest = *inner->expr->arms[1];
+            if (rest.span.start != rest.span.end) {
+                s.fail("E0003", "a `while let` has no `else`", rest.span);
+            }
+            rest.body = stop(rest.span);
+        }
+        if (at("else")) {
+            s.fail("E0003", "a `while let` has no `else`", peek().span);
+        }
+        auto body = std::make_unique<Stmt>();
+        body->kind = Stmt::Block;
+        body->span = inner->span;
+        body->statements.push_back(std::move(inner));
+        loop->body = std::move(body);
+        loop->span.end = ts[pos - 1].span.end;
+        return loop;
+    }
     // A match value pattern bound: an integer or char / byte literal, optionally negated.
     // L8 (D-C221): `if let PATTERN = value { A } else { B }` with any match pattern is the
     // statement `match value { PATTERN => { A } _ => { B } }`, so it keeps every match rule
@@ -2181,7 +2359,29 @@ class Parser {
                 auto index = std::make_unique<Expr>();
                 index->kind = Expr::Index;
                 index->args.push_back(std::move(left));
-                index->args.push_back(expr());
+                // L1 (D632): `xs[a..b]` / `[a..=b]` / `[..b]` / `[a..]` / `[..]` is a view of
+                // the source (args = base, start [, end]; no end = to the length).
+                if (at("..") || at("..=")) {
+                    index->args.push_back(synthetic(Expr::Integer, "0", peek().span));
+                } else {
+                    index->args.push_back(expr());
+                }
+                if (at("..") || at("..=")) {
+                    index->range_index = true;
+                    const auto dots = take();
+                    if (!at("]")) {
+                        auto end = expr();
+                        if (dots.text == "..=") {
+                            auto bump = synthetic(Expr::Binary, "+", end->span);
+                            bump->args.push_back(std::move(end));
+                            bump->args.push_back(synthetic(Expr::Integer, "1", dots.span));
+                            end = std::move(bump);
+                        }
+                        index->args.push_back(std::move(end));
+                    } else if (dots.text == "..=") {
+                        s.fail("E0003", "an inclusive range `..=` needs an end", dots.span);
+                    }
+                }
                 index->span = {index->args[0]->span.start, need("]").span.end};
                 tree_limit(*index);
                 left = std::move(index);
@@ -2311,14 +2511,7 @@ class Parser {
         } else if (eat("if")) {
             st->kind = Stmt::If;
             if (eat("let")) {
-                // Literal words (`true` / `false` / `null`) are never a binding name: they take
-                // the pattern path, which rejects them as patterns (E0003).
-                const auto& word = peek().text;
-                const bool name_form = peek().kind == Token::Word && word != "_" && word != "ok" &&
-                                       word != "err" && word != "true" && word != "false" &&
-                                       word != "null" && pos + 1 < ts.size() &&
-                                       ts[pos + 1].text == "=";
-                if (!name_form) {
+                if (!let_name_form()) {
                     return if_let_pattern(std::move(st));
                 }
                 st->kind = Stmt::IfLet;
@@ -2337,6 +2530,9 @@ class Parser {
             }
         } else if (eat("while")) {
             st->kind = Stmt::While;
+            if (at("let")) {
+                return while_let(std::move(st));
+            }
             mark(need("("), SyntaxLayout::Control);
             st->condition = expr();
             need(")");
@@ -2344,6 +2540,10 @@ class Parser {
         } else if (eat("for")) {
             st->kind = Stmt::For;
             mark(need("("), SyntaxLayout::Control);
+            if (peek().kind == Token::Word && pos + 1 < ts.size() &&
+                (ts[pos + 1].text == "in" || ts[pos + 1].text == ",")) {
+                return range_for(std::move(st));
+            }
             if (!at(";")) {
                 st->init = simple(false);
             }

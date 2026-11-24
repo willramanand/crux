@@ -2038,7 +2038,15 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
         if (at(src, p, "[".bytes())) {
             mark_here(p, tight);
             take(src, p);
-            expression(src, p, 1, true, false);
+            // L1 (D632): `xs[a..b]` / `[..b]` / `[a..]` / `[..]` / `[a..=b]`.
+            if (at(src, p, "..".bytes()) == false && at(src, p, "..=".bytes()) == false) {
+                expression(src, p, 1, true, false);
+            }
+            if (eat(src, p, "..".bytes()) || eat(src, p, "..=".bytes())) {
+                if (at(src, p, "]".bytes()) == false) {
+                    expression(src, p, 1, true, false);
+                }
+            }
             need(src, p, "]".bytes());
             shape = shape_place;
             continue;
@@ -2345,6 +2353,26 @@ fn later(src: Slice<u8>, p: &mut Layout): bool {
 }
 
 /// `Parser::stmt`.
+// After `if let` / `while let`: C++ `let_name_form` (`let name = optional`); any other pattern
+// is D-C221's form.
+fn let_condition(src: Slice<u8>, p: &mut Layout) {
+    let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_".bytes()) == false &&
+                    at(src, p, "ok".bytes()) == false &&
+                    at(src, p, "err".bytes()) == false &&
+                    at(src, p, "true".bytes()) == false &&
+                    at(src, p, "false".bytes()) == false &&
+                    at(src, p, "null".bytes()) == false &&
+                    is(src, following(src, p), "=".bytes());
+    if (name_form) {
+        p.locals.push(p.tok);
+        identifier(src, p);
+    } else {
+        match_pattern(src, p);
+    }
+    need(src, p, "=".bytes());
+    expression(src, p, 1, false, false);
+}
+
 fn statement(src: Slice<u8>, p: &mut Layout) {
     if (p.failed != 0 || enter(p) == false) {
         return;
@@ -2384,22 +2412,7 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "if".bytes())) {
         if (eat(src, p, "let".bytes())) {
-            // C++ `name_form`: `if let name = optional`; any other pattern is D-C221's form.
-            let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_".bytes()) == false &&
-                            at(src, p, "ok".bytes()) == false &&
-                            at(src, p, "err".bytes()) == false &&
-                            at(src, p, "true".bytes()) == false &&
-                            at(src, p, "false".bytes()) == false &&
-                            at(src, p, "null".bytes()) == false &&
-                            is(src, following(src, p), "=".bytes());
-            if (name_form) {
-                p.locals.push(p.tok);
-                identifier(src, p);
-            } else {
-                match_pattern(src, p);
-            }
-            need(src, p, "=".bytes());
-            expression(src, p, 1, false, false);
+            let_condition(src, p);
         } else {
             mark_need(src, p, "(".bytes(), control);
             expression(src, p, 1, true, false);
@@ -2416,6 +2429,11 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
         return;
     }
     if (eat(src, p, "while".bytes())) {
+        if (eat(src, p, "let".bytes())) { // L1 (D-C221): `while let`, as `if let`
+            let_condition(src, p);
+            block_stmt(src, p);
+            return;
+        }
         mark_need(src, p, "(".bytes(), control);
         expression(src, p, 1, true, false);
         need(src, p, ")".bytes());
@@ -2424,6 +2442,21 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "for".bytes())) {
         mark_need(src, p, "(".bytes(), control);
+        let next = following(src, p);
+        if (lex::code(p.tok.kind) == 0 && (is(src, next, "in".bytes()) || is(src, next, ",".bytes()))) {
+            // L1 (D627): `for (x in xs)` / `for (i in a..b)` / `a..=b`.
+            let name = p.tok;
+            identifier(src, p);
+            need(src, p, "in".bytes());
+            expression(src, p, 1, true, false);
+            if (eat(src, p, "..".bytes()) || eat(src, p, "..=".bytes())) {
+                expression(src, p, 1, true, false);
+            }
+            need(src, p, ")".bytes());
+            p.locals.push(name);
+            block_stmt(src, p);
+            return;
+        }
         if (at(src, p, ";".bytes()) == false) {
             simple(src, p, false);
         }

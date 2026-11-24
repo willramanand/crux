@@ -322,7 +322,7 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
             return ok(true); // set, empty
         }
         if (got < size) {
-            if (!put_wtf8(buf.as_slice().slice(0, got as usize), out)) {
+            if (!put_wtf8(buf.as_slice()[0..got as usize], out)) {
                 return err(NO_MEMORY);
             }
             return ok(true);
@@ -354,7 +354,7 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
             return err(win32_code(code));
         }
         if (got < size) {
-            if (!put_wtf8(buf.as_slice().slice(0, got as usize), out)) {
+            if (!put_wtf8(buf.as_slice()[0..got as usize], out)) {
                 return err(NO_MEMORY);
             }
             return ok();
@@ -409,7 +409,7 @@ fn wide_path(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
     let bytes = normal.as_bytes();
     if (unc) {
         // `\\server\share\..` -> `\\?\UNC\server\share\..`
-        return put_wide("\\\\?\\UNC".bytes(), out) && put_wide(bytes.slice(1, bytes.len()), out);
+        return put_wide("\\\\?\\UNC".bytes(), out) && put_wide(bytes[1..bytes.len()], out);
     }
     return put_wide("\\\\?\\".bytes(), out) && put_wide(bytes, out);
 }
@@ -745,9 +745,9 @@ fn verbatim_of_full(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
             return put_wide(path, out);
         },
     }
-    let units = full.as_slice().slice(0, n);
+    let units = full.as_slice()[0..n];
     if (n >= 2 && units[0] == 92 && units[1] == 92) {
-        return put_wide("\\\\?\\UNC".bytes(), out) && put_units(units.slice(1, n), out);
+        return put_wide("\\\\?\\UNC".bytes(), out) && put_units(units[1..n], out);
     }
     if (n >= 3 && units[1] == 58 && units[2] == 92) {
         return put_wide("\\\\?\\".bytes(), out) && put_units(units, out);
@@ -767,7 +767,7 @@ fn put_units(units: Slice<u16>, out: &mut ArrayList<u16>): bool {
 pub fn full_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     var full = ArrayList<u16>.new();
     let n = try full_units(path, &mut full);
-    if (!put_wtf8(full.as_slice().slice(0, n), out)) {
+    if (!put_wtf8(full.as_slice()[0..n], out)) {
         return err(NO_MEMORY);
     }
     return ok();
@@ -814,7 +814,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     if (failed) {
         return err(code);
     }
-    if (!put_wtf8(buf.as_slice().slice(0, n), out)) {
+    if (!put_wtf8(buf.as_slice()[0..n], out)) {
         return err(NO_MEMORY);
     }
     return ok();

@@ -767,6 +767,7 @@ class Instantiator {
                  e.span);
         }
         c->raw_value_read = e.raw_value_read;
+        c->range_index = e.range_index;
         c->constant = e.constant;
         c->floating_constant = e.floating_constant;
         c->symbol = e.symbol;
@@ -896,6 +897,7 @@ class Instantiator {
         c->loop_depth = s.loop_depth;
         c->mutable_binding = s.mutable_binding;
         c->unsafe_block = s.unsafe_block;
+        c->range_for = s.range_for;
         c->value_first = s.value_first;
         if (s.annotation) {
             c->annotation = substitute(*s.annotation);

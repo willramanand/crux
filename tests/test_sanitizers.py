@@ -261,7 +261,7 @@ fn main(): i32 {
         let raw: u8[9] = [0x61, 0xF1, 0x80, 0x80, 0xE1, 0x80, 0xC2, 0x62, 0xF4];
         var j = 0;
         while (j < 100) {
-            s.push_utf8_lossy(raw.slice(0, 9 - (j % 9) as usize));
+            s.push_utf8_lossy(raw[0..9 - (j % 9) as usize]);
             let grown = match s.try_reserve(64) { ok() => true, err(e) => false, };
             if (!grown) { return 4; }
             j = j + 1;

@@ -8820,10 +8820,9 @@ class Checker {
     // `base.slice(start, end)`. A view operand keeps its mutability unless a Slice is expected
     // (shared reborrow); an array place gives a Slice unless a SliceMut is expected and the place
     // is mutable. Statically bad ranges on fixed arrays are E0501, others panic at run time.
-    void subslice(E& e, const std::optional<Type>& expected) {
-        if (e->args.size() != 3) {
-            s.fail("E0102", "slice() takes a start and an end index", e->span);
-        }
+    // L1 (D632): `xs[a..b]` (args base, start [, end]; no end = the length). `access`: -1 =
+    // from the expected type, 0 = `&xs[..]` (shared), 1 = `&mut xs[..]` (exclusive).
+    void subslice(E& e, const std::optional<Type>& expected, int access = -1) {
         allow_unsized = true;
         expression(e->args[0]);
         allow_unsized = false;
@@ -8849,12 +8848,23 @@ class Checker {
             mutable_view = expected && expected->slice() &&
                            expected->form == Type::MutableReference && e->args[0]->mutable_place;
         }
+        if (access >= 0) {
+            mutable_view = access == 1;
+            const bool writable = operand.reference() ? operand.form == Type::MutableReference
+                                                      : e->args[0]->mutable_place;
+            if (mutable_view && !writable) {
+                s.fail("E0104", "an exclusive view requires a mutable place", e->span);
+            }
+        }
         expression(e->args[1], Type{"usize"});
-        expression(e->args[2], Type{"usize"});
+        if (e->args.size() > 2) {
+            expression(e->args[2], Type{"usize"});
+        }
         if (base.length != Type::unsized) {
             const auto length = static_cast<Wide>(base.length);
             const auto& start = e->args[1]->constant;
-            const auto& end = e->args[2]->constant;
+            const WideConstant end =
+                e->args.size() > 2 ? e->args[2]->constant : WideConstant{length};
             if ((start && *start > length) || (end && *end > length) ||
                 (start && end && *start > *end)) {
                 s.fail("E0501", "constant slice range is out of bounds for " + base.name, e->span);
@@ -9704,9 +9714,18 @@ class Checker {
             return e->type;
         }
         if (e->kind == Expr::Index) {
-            auto base = hint(e->args[0]);
+            const auto written = hint(e->args[0]);
+            auto base = written;
             while (base && (base->reference() || base->form == Type::Owner)) {
                 base = *base->element;
+            }
+            if (e->range_index) { // L1: `xs[a..b]` is a view (`&mut` only from a `&mut` base)
+                return base && base->form == Type::Array
+                           ? std::optional<Type>{Type::compose(
+                                 written->form == Type::MutableReference ? Type::MutableReference
+                                                                         : Type::SharedReference,
+                                 Type::array(*base->element, Type::unsized))}
+                           : std::nullopt;
             }
             if (base && base->form == Type::Named && user_operand(*base) &&
                 !distinct_structure(program, *base)) {
@@ -10437,6 +10456,10 @@ class Checker {
             break;
         }
         case Expr::Index: {
+            if (e->range_index) {
+                subslice(e, expected);
+                break;
+            }
             if (index_operator(e, expected)) {
                 break; // c7 slice 4: `*a.index(i)` on a user type
             }
@@ -10524,6 +10547,16 @@ class Checker {
         case Expr::Borrow:
             if (e->params_pack) {
                 params_pack(e, expected);
+                break;
+            }
+            if (e->args[0]->kind == Expr::Index && e->args[0]->range_index) {
+                // L1 (D632): `&xs[a..b]` / `&mut xs[a..b]` is the view itself (`Slice` /
+                // `SliceMut`), not a borrow of one.
+                auto view = std::move(e->args[0]);
+                view->span = e->span;
+                const int access = e->text == "&mut" ? 1 : 0;
+                e = std::move(view);
+                subslice(e, expected, access);
                 break;
             }
             allow_unsized = true;
@@ -11014,8 +11047,9 @@ class Checker {
                        e->span);
             }
             if (builtin && e->text == "slice") {
-                subslice(e, expected);
-                break;
+                // L1 (D-C205): one way to slice; the method is gone, no compat.
+                s.fail("E0102", "arrays and views have no method 'slice'; slice with `xs[a..b]`",
+                       e->span);
             }
             if (builtin && (e->text == "bytes" || e->text == "byte_len")) {
                 // A StringView accessor: a Cast node (no new node kind), lowered as the view
@@ -11583,9 +11617,23 @@ class Checker {
             // Restored on every exit, a failed check (Stop) included (R2.5 debt row).
             const DepthRestore depth(unsafe_depth, unsafe_depth + (st.unsafe_block ? 1 : 0));
             bool returned = false;
-            for (auto& child : st.statements) {
+            for (size_t i = 0; i < st.statements.size(); ++i) {
+                auto& child = st.statements[i];
                 bool r = statement(*child);
                 returned = returned || r;
+                if (st.range_for && i == 0 && st.statements[1]->kind == Stmt::Binding) {
+                    // L1 (D-C264): a range `for` counts in one integer type; the second bound
+                    // takes the first one's (the parser puts a literal bound second).
+                    if (!child->type.integer()) {
+                        s.fail("E0102",
+                               "a range `for` needs integer bounds, found " +
+                                   display_type(child->type),
+                               child->span);
+                    }
+                    if (!st.statements[1]->annotation) {
+                        st.statements[1]->annotation = child->type;
+                    }
+                }
             }
             if (own_scope) {
                 scopes.pop_back();

@@ -175,7 +175,7 @@ fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize
     let converted = text.convert(bytes, &mut units);
     var done: usize = 0;
     while (done < converted.written) {
-        match sys::write_console(handle, units.slice(done, converted.written)) {
+        match sys::write_console(handle, units[done..converted.written]) {
             ok(n) => {
                 if (n == 0) {
                     return err(Error { kind: ErrorKind.write_zero, code: 0 });
@@ -211,7 +211,7 @@ fn write_os(handle: usize, bytes: Slice<u8>): usize fails Error {
 pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error {
     var done: usize = 0;
     while (done < bytes.len()) {
-        let n = try w.write(bytes.slice(done, bytes.len()));
+        let n = try w.write(bytes[done..bytes.len()]);
         if (n == 0) {
             return err(Error { kind: ErrorKind.write_zero, code: 0 });
         }
@@ -231,7 +231,7 @@ pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Err
         if (n == 0) {
             return ok(total);
         }
-        match collection::try_extend_from_slice(out, chunk.slice(0, n)) {
+        match collection::try_extend_from_slice(out, chunk[0..n]) {
             ok() => {},
             err(e) => {
                 return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
@@ -317,7 +317,7 @@ pub fn Printer.to(kind: u8): Printer {
 fn Printer.flush(self: &mut Self) {
     if (self.global) {
         if (!self.failed) {
-            match out_write(self.bytes.slice(0, self.used)) {
+            match out_write(self.bytes[0..self.used]) {
                 ok() => {},
                 err(e) => {
                     self.failed = true;
@@ -331,7 +331,7 @@ fn Printer.flush(self: &mut Self) {
     var done: usize = 0;
     while (done < self.used && !self.failed) {
         match write_stream(self.handle, self.console, &mut self.text,
-                           self.bytes.slice(done, self.used)) {
+                           self.bytes[done..self.used]) {
             ok(n) => {
                 if (n == 0) {
                     self.failed = true;
@@ -371,7 +371,7 @@ fn Printer.append(self: &mut Self, b: Slice<u8>) {
             room = b.len() - at;
         }
         let dest: SliceMut<u8> = &mut self.bytes;
-        slice::copy_from(dest.slice(self.used, self.used + room), b.slice(at, at + room));
+        slice::copy_from(dest[self.used..self.used + room], b[at..at + room]);
         self.used += room;
         at += room;
     }
@@ -447,7 +447,7 @@ pub fn Printer.fmt_char(self: &mut Self, value: char, align: i64): bool {
     var encoded: u8[4] = [0; 4];
     let n = utf8::encode(value, &mut encoded);
     self.pad(lead(align, 1));
-    self.append(encoded.slice(0, n));
+    self.append(encoded[0..n]);
     self.pad(trail(align, 1));
     return true;
 }
@@ -537,7 +537,7 @@ fn Printer.number(
         self.put(0x30);
         zeros -= 1;
     }
-    self.append(scratch.slice(at, 64));
+    self.append(scratch[at..64]);
     self.pad(trail(align, width));
 }
 
@@ -643,7 +643,7 @@ fn out_write(bytes: Slice<u8>) fails Error {
             let p = &raw mut crux_rt_stdout.bytes[0];
             var anchor = p;
             let dest = SliceMut.from_raw_parts_mut(&mut anchor, p, OUT_CAPACITY);
-            slice::copy_from(dest.slice(used, used + room), bytes.slice(at, at + room));
+            slice::copy_from(dest[used..used + room], bytes[at..at + room]);
             crux_rt_stdout.used = (used + room) as u64;
         }
         at += room;
@@ -678,12 +678,12 @@ fn out_flush(whole: bool) fails Error {
         let held = SliceMut.from_raw_parts_mut(&mut anchor, p, OUT_CAPACITY);
         var keep: usize = 0;
         if (console && !whole) {
-            keep = utf8_tail(held.slice(0, used));
+            keep = utf8_tail(held[0..used]);
         }
         var text = Utf8ToUtf16.new();
         var done: usize = 0;
         while (done < used - keep) {
-            match write_stream(handle, console, &mut text, held.slice(done, used - keep)) {
+            match write_stream(handle, console, &mut text, held[done..used - keep]) {
                 ok(n) => {
                     if (n == 0) {
                         crux_rt_stdout.used = 0;
@@ -842,8 +842,8 @@ pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Err
         let lines = after_last_newline(bytes);
         if (lines > 0) {
             try self.flush();
-            try write_all(&mut self.inner, bytes.slice(0, lines));
-            try self.hold(bytes.slice(lines, bytes.len()));
+            try write_all(&mut self.inner, bytes[0..lines]);
+            try self.hold(bytes[lines..bytes.len()]);
             return ok(bytes.len());
         }
     }

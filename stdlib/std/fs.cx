@@ -510,7 +510,7 @@ fn reserved_name(name: Slice<u8>): bool {
     while (end > 0 && name[end - 1] == 32) {
         end -= 1;
     }
-    let stem = name.slice(0, end);
+    let stem = name[0..end];
     if (same_ascii(stem, "con") || same_ascii(stem, "prn") || same_ascii(stem, "aux") || same_ascii(
         stem,
         "nul"
@@ -518,7 +518,7 @@ fn reserved_name(name: Slice<u8>): bool {
         return true;
     }
     if (stem.len() == 4 && stem[3] >= 48 && stem[3] <= 57) {
-        let head = stem.slice(0, 3);
+        let head = stem[0..3];
         return same_ascii(head, "com") || same_ascii(head, "lpt");
     }
     return false;
@@ -536,7 +536,7 @@ fn plain_names(rest: Slice<u8>): bool {
             }
             continue;
         }
-        let name = rest.slice(start, i);
+        let name = rest[start..i];
         if (name.len() > 0) {
             let last = name[name.len() - 1];
             if (last == 46 || last == 32 || reserved_name(name)) {
@@ -555,17 +555,17 @@ fn simplify_verbatim(bytes: Slice<u8>): ArrayList<u8> {
     let n = bytes.len();
     let verbatim = n >= 4 && bytes[0] == 92 && bytes[1] == 92 && bytes[2] == 63 && bytes[3] == 92;
     if (verbatim && n >= 7 && n - 4 < 260) {
-        let rest = bytes.slice(4, n);
+        let rest = bytes[4..n];
         let letter = (lower(rest[0]) >= 97 && lower(rest[0]) <= 122);
         if (letter && rest[1] == 58 && rest[2] == 92 && plain_names(
-            rest.slice(3, rest.len())
+            rest[3..rest.len()]
         )) {
             collection::extend_from_slice(&mut out, rest);
             return move out;
         }
     }
-    if (verbatim && n >= 8 && n - 6 < 260 && same_ascii(bytes.slice(4, 8), "unc\\")) {
-        let rest = bytes.slice(8, n);
+    if (verbatim && n >= 8 && n - 6 < 260 && same_ascii(bytes[4..8], "unc\\")) {
+        let rest = bytes[8..n];
         if (rest.len() > 0 && plain_names(rest)) {
             out.push(92);
             out.push(92);

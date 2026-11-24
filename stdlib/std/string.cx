@@ -81,7 +81,7 @@ pub fn String.try_from_utf8_lossy(bytes: Slice<u8>): Self fails AllocError {
 ///
 /// fn main(): i32 {
 ///     let raw: u8[5] = [0x61, 0xF1, 0x80, 0x80, 0x62];
-///     let text = String.from_utf8_lossy(raw.slice(0, 5));
+///     let text = String.from_utf8_lossy(raw[0..5]);
 ///     if (text == "a\u{FFFD}b") {
 ///         return 0;
 ///     }
@@ -137,7 +137,7 @@ pub fn String.reserve(self: &mut Self, additional: usize) {
 pub fn String.try_push(self: &mut Self, c: char) fails AllocError {
     var encoded: u8[4] = [0; 4];
     let n = utf8::encode(c, &mut encoded);
-    return collection::try_extend_from_slice(&mut self.bytes, (&encoded).slice(0, n));
+    return collection::try_extend_from_slice(&mut self.bytes, (&encoded)[0..n]);
 }
 
 /// `try_push`; stops the program when the allocator fails.
@@ -165,10 +165,10 @@ pub fn String.try_push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) fails Alloc
     // Room for every byte below is reserved: the appends cannot allocate.
     var at: usize = 0;
     while (at < bytes.len()) {
-        let rest = bytes.slice(at, bytes.len());
+        let rest = bytes[at..bytes.len()];
         if let error = utf8::first_error(rest) {
-            collection::extend_from_slice(&mut self.bytes, rest.slice(0, error.offset));
-            collection::extend_from_slice(&mut self.bytes, (&replacement).slice(0, 3));
+            collection::extend_from_slice(&mut self.bytes, rest[0..error.offset]);
+            collection::extend_from_slice(&mut self.bytes, (&replacement)[0..3]);
             at = at + error.offset + utf8::maximal_subpart(bytes, at + error.offset);
         } else {
             collection::extend_from_slice(&mut self.bytes, rest);
@@ -211,7 +211,7 @@ fn lossy_len(bytes: Slice<u8>): usize {
     var total: usize = 0;
     var at: usize = 0;
     while (at < bytes.len()) {
-        let rest = bytes.slice(at, bytes.len());
+        let rest = bytes[at..bytes.len()];
         if let error = utf8::first_error(rest) {
             total = total + error.offset + 3;
             at = at + error.offset + utf8::maximal_subpart(bytes, at + error.offset);

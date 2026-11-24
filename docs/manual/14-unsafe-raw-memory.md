@@ -570,7 +570,7 @@ fn count(text: StringView): usize {
 
 fn main(): i32 {
     var bytes: u8[2] = [72, 105];
-    let view = bytes.slice(0, 2);
+    let view = bytes[0..2];
     // SAFETY: "Hi" is ASCII, so the bytes are well-formed UTF-8.
     unsafe {
         return count(StringView.from_utf8_unchecked(view)) as i32;
@@ -950,7 +950,7 @@ fn main(): i32 {
     let word: u32 = 0x2a000000;
     let px = memory::bitcast<Pixel>(word);
     let raw: u8[6] = [0, 0, 7, 0, 0, 0];
-    let n = load<u32>(raw.slice(0, 6), 2);
+    let n = load<u32>(raw[0..6], 2);
     let empty = memory::zeroed<Pixel>();
     if (n != 7 || empty.a != 0 || px.a != 42) {
         return 1;

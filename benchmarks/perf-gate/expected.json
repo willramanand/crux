@@ -54,8 +54,8 @@
   },
   "windows-amd64": {
    "project": {
-    "format_version": 2,
-    "crux_digest": "641853eaf8adacfc8622d82d2427207655cdbc364cb3fa0c6a52cefbf7fbe063"
+    "format_version": 3,
+    "crux_digest": "7993ea532b840e0b873d52e4f0a68226de20f3e61a64fcce0a6b8ea02dae0af7"
    },
    "counters": {
     "cold": {
@@ -64,7 +64,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1088646,
+     "bytes_hashed": 1083642,
      "borrow_work": 384329,
      "instances": 0
     },
@@ -74,7 +74,7 @@
      "cgus_built": 0,
      "cgus_reused": 21,
      "processes_spawned": 0,
-     "bytes_hashed": 356401,
+     "bytes_hashed": 354733,
      "borrow_work": 0,
      "instances": 0
     },
@@ -84,14 +84,14 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1088658,
+     "bytes_hashed": 1083654,
      "borrow_work": 384341,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-22T19:04:20+00:00",
-   "reason": "H3.1b3: interface text gains u= per struct (c union flag), +80 bytes hashed",
-   "crux_version": "crux 0.3.22-prototype"
+   "recorded_utc": "2026-11-24T04:57:53+00:00",
+   "reason": "L1: gen_project FORMAT_VERSION 3, crux/ slices with xs[a..b] (D-C205 migration); fewer source bytes hashed",
+   "crux_version": "crux 0.4.1-prototype"
   }
  },
  "history": [
@@ -264,6 +264,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-22T19:04:20+00:00",
    "reason": "H3.1b3: interface text gains u= per struct (c union flag), +80 bytes hashed"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-24T04:57:53+00:00",
+   "reason": "L1: gen_project FORMAT_VERSION 3, crux/ slices with xs[a..b] (D-C205 migration); fewer source bytes hashed"
   }
  ]
 }

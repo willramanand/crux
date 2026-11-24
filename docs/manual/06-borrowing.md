@@ -307,7 +307,7 @@ fn Tokens.next(self: &mut Tokens): Slice<u8>? from self.text {
     }
     let start = self.pos;
     self.pos = end + 1;
-    return self.text.slice(start, end);
+    return self.text[start..end];
 }
 
 fn main(): i32 {
@@ -337,7 +337,7 @@ fn Items.next(self: &mut Items): u32? {
         return null;
     }
     let first = self.rest[0];
-    self.rest = self.rest.slice(1, self.rest.len()); // same loans
+    self.rest = self.rest[1..self.rest.len()]; // same loans
     return first;
 }
 
@@ -354,7 +354,7 @@ fn main(): i32 {
 
 Any other loan stored through the reference is `E0204`: another parameter (`self.rest = other`), a local's view,
 another field's loans (`self.a = self.b`), a fresh reborrow of an exclusive `SliceMut` field
-(`self.rest = self.rest.slice(1, n)`), or a whole new value (`*self = w`).
+(`self.rest = self.rest[1..n]`), or a whole new value (`*self = w`).
 
 ```crux expect-error=E0204
 module borrowing::store_other;
@@ -368,7 +368,7 @@ fn Items.reset(self: &mut Items, other: Slice<u32>) {
 }
 ```
 
-An exclusive view field re-slices by moving out and back in one statement: `self.rest = (move self.rest).slice(1, n)`.
+An exclusive view field re-slices by moving out and back in one statement: `self.rest = (move self.rest)[1..n]`.
 The moved field is unreadable until the store restores it, so the value names `self` only inside the `move`
 (read what you need first: `E0201` otherwise), and a reborrow through the field may not live across it (`E0202`).
 A `move` through a reference with no restore of the same place stays `E0902`; a field that needs cleanup is `E0206`.
@@ -387,7 +387,7 @@ fn ItemsMut.next(self: &mut ItemsMut): u32? {
     }
     let first = self.rest[0];
     self.rest[0] = 0;
-    self.rest = (move self.rest).slice(1, n); // moved out, restored by the store
+    self.rest = (move self.rest)[1..n]; // moved out, restored by the store
     return first;
 }
 
@@ -412,7 +412,7 @@ ref struct ItemsMut {
 }
 
 fn ItemsMut.skip(self: &mut ItemsMut) {
-    self.rest = (move self.rest).slice(1, self.rest.len());
+    self.rest = (move self.rest)[1..self.rest.len()];
 }
 ```
 
@@ -522,7 +522,7 @@ fn Items.next(self: &mut Items): &u32? from self.s {
 
 fn main(): i32 {
     let a: u32[3] = [1, 2, 3];
-    var it = Items { s: a.slice(0, 3), at: 0 };
+    var it = Items { s: a[0..3], at: 0 };
     var sum: u32 = 0;
     while (true) {
         if let x = it.next() {

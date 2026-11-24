@@ -49,8 +49,8 @@ fn views(): u8 {
     let zeros: u32[WIDTH / 2 + 1] = [
         first_values_with_a_long_name_and_more_text_to_force_wrapping(); WIDTH / 2 + 1
     ];
-    fill(table.slice(1, WIDTH), 3);
-    let middle: Slice<u8> = table.slice(2, 4);
-    let tail = table.slice(4, WIDTH);
+    fill(table[1..WIDTH], 3);
+    let middle: Slice<u8> = table[2..4];
+    let tail = table[4..WIDTH];
     return middle[0] + tail[0] + rows[0][0];
 }

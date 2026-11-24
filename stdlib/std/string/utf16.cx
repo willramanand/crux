@@ -246,7 +246,7 @@ pub fn wtf8_first_error(bytes: Slice<u8>): utf8::Utf8Error? {
     while (at < bytes.len()) {
         let point = wtf8_step(bytes, at, after_high);
         if (point.length == 0) {
-            if let e = utf8::first_error(bytes.slice(at, bytes.len())) {
+            if let e = utf8::first_error(bytes[at..bytes.len()]) {
                 if (e.offset == 0) {
                     return utf8::Utf8Error { offset: at, kind: e.kind };
                 }
@@ -364,7 +364,7 @@ fn convert_step(bytes: Slice<u8>, at: usize): CodePoint {
     if let d = utf8::decode_next(bytes, at) {
         return CodePoint { value: d.scalar as u32, length: d.length };
     }
-    if let e = utf8::first_error(bytes.slice(at, bytes.len())) {
+    if let e = utf8::first_error(bytes[at..bytes.len()]) {
         if (e.offset == 0) {
             match (e.kind) {
                 .truncated => {
@@ -396,7 +396,7 @@ pub fn Utf8ToUtf16.convert(self: &mut Self, bytes: Slice<u8>, out: SliceMut<u16>
             joined[n] = bytes[n - held];
             n += 1;
         }
-        let point = convert_step(joined.slice(0, n), 0);
+        let point = convert_step(joined[0..n], 0);
         if (point.length == 0) {
             // Still incomplete: hold everything (n <= 3 here).
             var k: usize = held;

@@ -152,7 +152,7 @@ pub fn first_error(bytes: Slice<u8>): Utf8Error? {
 /// fn main(): i32 {
 ///     let good: u8[2] = [0xC3, 0xA9];
 ///     let bad: u8[2] = [0xC0, 0xAF];
-///     if (utf8::validate(good.slice(0, 2)) && !utf8::validate(bad.slice(0, 2))) {
+///     if (utf8::validate(good[0..2]) && !utf8::validate(bad[0..2])) {
 ///         return 0;
 ///     }
 ///     return 1;
@@ -292,7 +292,7 @@ pub fn scalar_count(bytes: Slice<u8>): usize? {
 ///
 /// fn main(): i32 {
 ///     let word: u8[3] = [0x63, 0xC3, 0xA9];
-///     return match measure(word.slice(0, 3)) {
+///     return match measure(word[0..3]) {
 ///         ok(n) => (n as i32) - 3,
 ///         err(e) => 1,
 ///     };

@@ -42,6 +42,7 @@ from pathlib import Path
 import platform
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -177,6 +178,13 @@ def uri(path):
 
 def generated_case(size, work, crux):
     out = Path(work) / f"gen-{size}"
+    # A project left by an older generator (other FORMAT_VERSION) is stale: regenerate it.
+    if str(ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(ROOT / "scripts"))
+    import gen_project
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        if json.loads((out / "project.json").read_text())["format_version"] != gen_project.FORMAT_VERSION:
+            shutil.rmtree(out)
     if not (out / "project.json").is_file():
         subprocess.run([sys.executable, str(ROOT / "scripts" / "gen_project.py"), "--size", size, "--seed", "1",
                         "--out", str(out)], check=True, stdout=subprocess.DEVNULL, timeout=TIMEOUT_S)
