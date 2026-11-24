@@ -18,7 +18,9 @@ Crux ships two programs:
 | `cruxc capabilities [--format json]` | what this compiler supports (features, targets) |
 
 `cruxc build|run FILE.cx --sanitize=address` (Windows for now) builds with AddressSanitizer; its runtime
-DLL is copied beside the executable. A sanitizer this compiler or target cannot build is `E0816`.
+DLL is copied beside the executable. `--sanitize=thread` (Linux only) builds with ThreadSanitizer
+([chapter 23](23-threads.md#finding-data-races---sanitizethread)). A sanitizer this compiler or
+target cannot build is `E0816`.
 `--unsafe-checks=on|off` turns the raw pointer run-time checks (`P0008`, [chapter 14](14-unsafe-raw-memory.md#unsafe-checks))
 on or off; they are on by default and off with `--release`. The setting is part of the build cache key.
 

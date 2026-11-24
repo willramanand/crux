@@ -116,5 +116,53 @@ fn main(): i32 {
 }
 ```
 
+## Finding data races: `--sanitize=thread`
+
+On Linux, `cruxc build|run FILE.cx --sanitize=thread` builds with ThreadSanitizer. Every Crux
+function is instrumented, and the program reports each data race it runs into: two threads touch
+the same memory, at least one writes, and nothing orders the two accesses. A report makes the
+program exit with code 66. Start, join and `Atomic<T>` operations order accesses, so code that
+shares data only through them runs clean. Safe Crux cannot share writable memory without one of
+them; a race needs `unsafe`, like this one:
+
+```crux
+module main;
+import std::thread;
+
+/// Example only: points at a local of `main`, which joins the thread before it returns.
+struct Racy impl unsafe Transfer { p: i64*; }
+
+fn main(): i32 {
+    var x: i64 = 0;
+    let mine = Racy { p: &raw mut x };
+    let theirs = Racy { p: &raw mut x };
+    let h = thread::start(fn [move theirs](): i64 {
+        unsafe {
+            *theirs.p = *theirs.p + 1; // races with the write in main
+        }
+        return 0;
+    });
+    unsafe {
+        *mine.p = *mine.p + 1;
+    }
+    let ignored = (move h).join();
+    return 0;
+}
+```
+
+Built with `--sanitize=thread`, it prints a report like this one and exits with code 66:
+
+```
+WARNING: ThreadSanitizer: data race
+  Read of size 8 at 0x7ffe9242f0a0 by thread T1:
+    #0 crux_fn_main$$closure0
+  Previous write of size 8 at 0x7ffe9242f0a0 by main thread:
+    #0 crux_fn_main$main
+```
+
+TSan is Linux only: LLVM has no ThreadSanitizer runtime for Windows or for this compiler's macOS
+targets, so there `--sanitize=thread` is `E0816`. `cruxc capabilities` lists `thread` under
+`sanitizers` where it builds.
+
 Not yet: thread names in panic messages and panic exit codes from child threads (R8.1 slice 3),
 scoped threads that borrow (`thread::scope`, R8.3), locks and channels (R8.4, R8.6).

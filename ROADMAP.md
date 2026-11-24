@@ -1664,6 +1664,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       sleep / yield / available_parallelism, `std::time::Duration`, D861 Transfer closure bound, D862); slice 2
       done (`Builder`, names, `ThreadId` D863, posix stack, sub-ms sleep, JoinHandle Transfer); slice 3 = panic
       serialization + Linux run + main-thread name (concurrency.md `## R8.1 implementation notes` Left)
+- [x] R8.2 [O] TSan (concurrency.md Steps R8.2): `--sanitize=thread` on Linux (link capture, `sanitize_thread`,
+      tsan passes; ctest `sanitize-thread`: race reported, std thread + atomics clean, 10 s stress), E0816 elsewhere,
+      D864 plain runtime C; slice 2 = H4.4 litmus rerun (after H4.4) + `_TSAN` runtime variants (concurrency.md
+      `## R8.2 implementation notes` Left)
 - [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
       cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists

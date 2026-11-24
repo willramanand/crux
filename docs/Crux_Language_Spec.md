@@ -1683,7 +1683,7 @@ Rules:
    - `--sanitize=address` on Windows and Linux.
    - `--sanitize=fuzzer` (SanitizerCoverage + libFuzzer) with `crux fuzz <target>`. A target is
      `export C fn LLVMFuzzerTestOneInput(data: const u8*, size: usize): c_int` or a std wrapper.
-   - `--sanitize=thread` arrives with threads (R8).
+   - `--sanitize=thread` (ThreadSanitizer) on Linux only; elsewhere `E0816` (no LLVM TSan runtime).
    - Sanitized builds use their own cache keys and runtime variants.
    - The Crux-side UB checks are section 15 Raw memory rule 9, so there is no separate UBSan mode. [T7]
 9. Budgets, on the 100k-line generated project: a `full` one-body-edit rebuild (codegen + link) is at most 1.3x

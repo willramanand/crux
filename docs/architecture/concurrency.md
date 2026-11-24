@@ -175,6 +175,10 @@ Debug at step end; R8.8 = all gates + reviewer high.
 - D863 (R8.1 slice 2) `ThreadId` wraps the OS thread id (unique among live threads, reusable after one
   ends) and names live in the OS (`current_name` reads them back, cut to the OS limit). Alt: Rust's
   never-reused counter id + a std-held name, once `thread_local static` lands (R8.5).
+- D864 (R8.2) `--sanitize=thread` links the plain (uninstrumented) panic / stdout runtime objects: no
+  `_TSAN` runtime variants yet, so races inside runtime C (the stdout buffer, the panic path) go unseen;
+  Crux code, std included, is fully instrumented. Variants land with the runtime changes that need them
+  (panic serialization R8.1 slice 3, stdout lock R8.5). Alt: four `_TSAN` objects now (Linux-only embed).
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -202,3 +206,26 @@ Debug at step end; R8.8 = all gates + reviewer high.
   name + exit code); Linux run (G4: not run, no WSL check this slice); main thread named "main" (needs
   `thread_local` / main id, R8.5); `JoinHandle` linear when R is linear; link-size pin check that hello
   world imports no CreateThread (checked once by hand: link-size passes).
+
+## R8.2 implementation notes
+- Code: `--sanitize=thread` follows the H1 ASan route. Link capture (`scripts/link_command.cmake`)
+  records the `-fsanitize=thread` driver additions on Linux hosts only (static
+  `libclang_rt.tsan-x86_64.a`, whole archive + `--dynamic-list`; no archive = set off) into
+  `CRUX_LINK_TSAN_ARGUMENTS`; `buildable_sanitizers` lists `thread` for linux targets when captured
+  (capabilities + E0816 elsewhere follow); the old blanket E0816 in `src/main.cpp` is gone.
+  `CodegenOptions.thread_sanitizer` -> `sanitize_thread` on every defined Crux function
+  (`Attribute::SanitizeThread`, `src/lowering/module.cpp`) -> emit pipeline appends
+  `tsan-module,function(tsan)` after `default<Ox>`; Linux turns the tsan ctor into `.init_array`
+  like ASan. Cache slot: the set name joins the key only when set (D509, unchanged code path).
+  Runtime C stays uninstrumented (D864).
+- Build fix: the CMake target `fmt-cx` became `fmt-cx-tool` (on Linux the output file `fmt-cx` and
+  the phony target clashed: ninja "multiple rules generate fmt-cx", every Linux configure failed).
+- Tests: `tests/test_tsan.py` (ctest `sanitize-thread`, fast): Linux = deliberate raw-pointer race
+  reported (exit 66, names the closure), start / join loop + `Atomic<i64>` counter from two
+  threads + a detached thread clean (exit 42), `--emit-llvm` IR has `sanitize_thread`, 10 s stress
+  rerun of the clean program (WORK/STOP ends it early); Windows / macOS = E0816. Run once by hand on
+  WSL Ubuntu (G4 / G10 not run). This is also the first Linux run of `std::thread` (start / join /
+  detach / atomics) -> R8.1 slice 3 "Linux run" is partly covered.
+- Left (R8.2 slice 2): H4.4 litmus rerun on Crux threads (H4.4 suite does not exist yet: ROADMAP H4.4
+  open); `_TSAN` runtime variants (D864); lld `--icf=safe ... SHT_LLVM_ADDRSIG` warning flood on every
+  Linux sanitized link (ASan too, ~126 lines).
