@@ -390,6 +390,27 @@ fn main(): i32 {
 }
 ```
 
+## Splitting
+
+`slice::split_first<T>(view)` gives `{ first: &T, rest: Slice<T> }` and `slice::split_at<T>(view, mid)`
+gives `{ left, right }` (elements `0..mid` and `mid..len`), like Rust `split_first` / `split_at`. Both
+parts borrow the view's elements, so the array stays read-only while either lives (`E0202`). An empty view
+(`split_first`) or `mid > len` (`split_at`) traps (`P0006`), like indexing: check `len()` first where
+Rust would match on `None`. The exclusive forms (`SliceMut`) are not built yet.
+
+```crux run expect-exit=42
+module arrays::splits;
+
+import std::slice;
+
+fn main(): i32 {
+    let xs: u32[4] = [30, 2, 3, 7];
+    let s = slice::split_first<u32>(&xs);
+    let halves = slice::split_at<u32>(s.rest, 2);
+    return (*s.first + halves.left[0] + halves.right[0] + 3) as i32;
+}
+```
+
 ## Copying and filling
 
 `std::slice` has the safe bulk copies (no `unsafe` at the call; each checks its lengths first, then does

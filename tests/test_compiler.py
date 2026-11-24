@@ -12673,6 +12673,81 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject(prelude + "fn main() {" + body + "}", "E0202")
 
+    def test_std_slice_split(self):
+        # DF.3c slice 1 (D771): slice::split_first / split_at over shared views; Rust
+        # `[T]::split_first` / `split_at` parity values (one-element rest empty, mid 0 / len give
+        # an empty half). Empty split_first and mid > len panic (P0006) instead of Rust's None /
+        # panic. The parts borrow the viewed elements (`from view`). Old: E0102 (no such fn).
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        program = (
+            "module main; import std::slice;"
+            " fn main(): i32 { let xs: u32[4] = [1, 2, 3, 4];"
+            " let f = slice::split_first<u32>(&xs);"
+            " if (*f.first != 1 || f.rest.len() != 3 || f.rest[2] != 4) { return 1; }"
+            " let one: u32[1] = [5]; let g = slice::split_first<u32>(&one);"
+            " if (*g.first != 5 || g.rest.len() != 0) { return 2; }"
+            " let a = slice::split_at<u32>(&xs, 0); let b = slice::split_at<u32>(&xs, 4);"
+            " if (a.left.len() != 0 || a.right.len() != 4 || b.left.len() != 4 || b.right.len() != 0) { return 3; }"
+            " let c = slice::split_at<u32>(&xs, 2);"
+            " if (c.left[1] != 2 || c.right[0] != 3 || c.left.len() != 2) { return 4; }"
+            " let both = slice::split_at<u32>(f.rest, 1);"
+            " return (*f.first + both.left[0] + both.right[1]) as i32 + 35; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=recheck)
+        head = "module main; import std::slice; "
+        for body in ("let xs: u32[0] = []; let s = slice::split_first<u32>(&xs); return (*s.first) as i32;",
+                     "let xs: u32[2] = [1, 2]; let s = slice::split_at<u32>(&xs, 3); return s.left.len() as i32;"):
+            with self.subTest(panic=body):
+                # The checked index inside std::slice panics (location slice.cx, not main.cx).
+                source = self.fixture(head + "fn main(): i32 {" + body + "}")
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("slice.cx:", run.stderr)
+                self.assertIn("P0006: index out of bounds", run.stderr)
+        # A part keeps the view's loan: writing the array while it lives, or returning a part of
+        # a local, is rejected.
+        cases = {
+            "write": ("fn main(): i32 { var xs: u32[2] = [1, 2]; let s = slice::split_first<u32>(&xs);"
+                      " xs[0] = 7; return (*s.first) as i32; }", "E0202"),
+            "write at": ("fn main(): i32 { var xs: u32[2] = [1, 2]; let s = slice::split_at<u32>(&xs, 1);"
+                         " xs[1] = 7; return s.right[0] as i32; }", "E0202"),
+            "dangle": ("fn bad(): Slice<u32> { let xs: u32[2] = [1, 2];"
+                       " return slice::split_at<u32>(&xs, 1).right; } fn main() {}", "E0204"),
+        }
+        for label, (body, code) in cases.items():
+            with self.subTest(reject=label):
+                self.reject(head + body, code)
+                self.reject(head + body, code, env=recheck)
+
+    def test_k16_items_mut_caller(self):
+        # K16 (generics-borrowing.md): an item from an exclusive `SliceMut` field `from self.rest`
+        # is a borrow of the iterator at the caller (DF.3c slice 1 probe), so K16d's
+        # `let p = it.peek(); if let a = it.next() { *a += 1; } read(p)` and two live `&mut`
+        # items never compile; DF.3c slice 2 moves K16b / K16d to E0204 at the impl.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module main; ref struct ItemsMut<T> { rest: SliceMut<T>; }"
+                " fn ItemsMut.peek(self: &ItemsMut<T>): &T? from self.rest {"
+                " if (self.rest.len() == 0) { return null; } return &self.rest[0]; }"
+                " fn ItemsMut.next(self: &mut ItemsMut<T>): &mut T? from self.rest {"
+                " if (self.rest.len() == 0) { return null; } return &mut self.rest[0]; }"
+                " fn main(): i32 { var xs: u32[2] = [1, 2]; var it: ItemsMut<u32> = { rest: &mut xs };")
+        for label, body in {
+            "peek then next": " let p = it.peek(); if let a = it.next() { *a += 1; }"
+                              " if let q = p { return (*q) as i32; } return 0; }",
+            "two items": " let a = it.next(); let b = it.next();"
+                         " if let x = a { if let y = b { *x += 1; *y += 1; } } return 0; }",
+        }.items():
+            with self.subTest(reject=label):
+                self.reject(head + body, "E0202")
+                self.reject(head + body, "E0202", env=recheck)
+        self.native(head + " if let a = it.next() { *a += 41; } return xs[0] as i32; }", 42)
+
     def test_std_slice_text_ascii(self):
         # S1.9b (D-C284): slice::eq / starts_with / ends_with / find (T: Eq), string::starts_with /
         # ends_with / find on StringView, ascii:: byte classes + case maps; Rust `[T]` / `str` /
