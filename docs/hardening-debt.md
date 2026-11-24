@@ -543,6 +543,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lowering | L8 slice 2 FAST: no IR test that guard-free matches keep the single switch; no test of guard temporaries with cleanup (guard calling a fn returning a droppable) | src/lowering/expressions.cpp match_guard | HX
 - [ ] editors | L8 slice 2 FAST: no LSP test (hover / references inside a guard); VS Code grammar untouched (`if` already a keyword) | tests/test_lsp.py | HX
 - [ ] lang | L8 slice 1: `if let .v { x } = Enum.v { x: 1 } { }` mis-parses (scrutinee is never a named initializer, like `match`): E0913 from the `x:` label path, not a clear "parenthesize" error | src/parser.cpp if_let_pattern | HX
+- [ ] c-strings | R6a.9f slice 1: `c"..."` / `w"..."` inside a `$"` hole, `extern "C"` / attribute / `test` string positions not covered by tests (C++ decode_text refuses them; fmt-cx `text_equals` returns false); LSP semantic token for `c"` untested; CStr / WStr not in docs/std-index.md (compiler-known, no std source); G3 / G8 not run (fast mode) | src/parser.cpp lex_range, tools/fmt-cx/lex.cx piece, src/lsp/features_tokens.cpp | HX1
+- [ ] c-strings | R6a.9f slice 2 open: owned CString / WString + as_cstr / to_cstring + NulError + round-trip test; CStr becomes a view then (D-C271); R6a.9f stays open until it lands | stdlib/std/ffi.cx, src/borrowing.cpp | R6a.9f slice 2
+- [ ] c-strings | R6a.9f slice 2 MUST revisit D-C271: CStr carries no borrow facts and `.bytes()` borrows the static root; unsound once `CString.as_cstr()` returns a CStr into an owner (origin keying like StringView, E0902-style transient rule for `.ptr()` / `.bytes()`) | src/borrowing.cpp, src/checker.cpp c_string_result | R6a.9f slice 2
+- [x] c-strings | R6a.9f fix round 1: accessor on a generic call result (`id(c"x").len()`) hit E0102 "no methods": `c_string_method` needs the hint; retried on the typed receiver in the instance-call fallback (test in test_c_string_literals) | src/checker.cpp | done
 
 ## Parked
 - (none yet)

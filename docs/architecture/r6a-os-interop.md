@@ -688,6 +688,34 @@ Estimate: 11 steps / 27 slices
   layout + Crux anonymous field access); cross-binding identity (D-C256); xcb run on a Linux host;
   null in non-null `T*` struct fields needs `--unsafe-checks=off` (D-C255); debt rows `R6a.9d`; 9e.
 
+### R6a.9f slice 1 (branch `r6a-9f-cstr`, implementation notes)
+
+- Lexer (`src/parser.cpp` `lex_range`, `tools/fmt-cx/lex.cx` `piece`): `c"` / `w"` at a token start
+  open one Text token whose text keeps the prefix; body scanned + escape-checked like `"..."`;
+  `decode_c_text` (`src/source.cpp`) refuses a decoded NUL (`\0`, `\u{0}`, raw 0 byte) as E0010.
+- Types: `std::ffi::CStr` / `std::ffi::WStr` are compiler-known (`Type::cstr_name` / `wstr_name`,
+  `Type::c_string()`), laid out `{ptr, len}` like StringView, Copy, typed without an import;
+  `import std::ffi::CStr;` names them (builtin_types, like StringView). Accessors are Cast nodes
+  (`c_string_method`): `ptr()` (`const c_char*` / `const u16*`), `len()` (without the NUL),
+  `bytes()` (CStr, `Slice<u8>`) / `units()` (WStr, `Slice<u16>`). No coercion to `StringView` or a
+  pointer: `c"x"` where either is expected is E0102.
+- Lowering: CStr reuses the StringView text global (`text_view`, already NUL-terminated); WStr
+  re-encodes UTF-8 -> UTF-16 into an `[n + 1 x i16]` global (`wide_text_view`, 2-aligned).
+- Borrows: `bytes()` / `units()` = a shared loan on the static-text root (every CStr is static).
+- Tests: conformance `test_c_string_literals` (bytes, escapes, UTF-8 / surrogate pair, NUL,
+  `strlen`, rejects); `bind-c` + `bind-c-sdk` use `c"..."` / `w"..."` (window + vkCreateInstance);
+  fmt-cx lexer cases + fuzz seed `tests/fuzz/fmt/c_strings.cx`; tree-sitter corpus `C string literals`.
+- Calls:
+  - D-C270 no raw `c"""..."""` / `w"""..."""` form (E0007): C strings are short names and keys;
+    multi-line text goes through an owned CString (slice 2). Alt: raw form with the same NUL rule.
+  - D-C271 slice 1 CStr / WStr hold static literal data only, so they carry no borrow facts; the
+    owned `CString.as_cstr()` (slice 2) makes CStr a view (StringView-style origin keying).
+  - D-C272 `WStr` accessor for the units is `units()` (matches `Utf16View.units`), not `bytes()`.
+  - D-C273 interior NUL = new code E0010 (lexer, whole-literal span) rather than an E0007 variant.
+- Left (slice 2): owned `std::ffi::CString.from(StringView) fails NulError`, `StringView.to_cstring()`,
+  `.as_cstr()`, `WString` (std::string::utf16 `to_wide_nul`), round-trip + NulError tests; spec +
+  manual 17 owned-string text.
+
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
   broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,

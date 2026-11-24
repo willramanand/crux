@@ -1216,7 +1216,10 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         test_bind_c.py byte arrays, Rhift-facing samples. fmt-cx + C++ fmt + LSP tokens + Zed grammar learn `c""` /
         `w""`. Check: literal bytes test (NUL, escapes, UTF-8, interior NUL E-code), printf / vkCreateInstance
         run with `c""`, CString round trip + NulError, conformance rejects (`c""` to `StringView` no coercion),
-        manual 03-types + interop section. Lane D, first.
+        manual 03-types + interop section. Lane D, first. [x] slice 1 literals: lexer (C++ + fmt-cx) `c""` /
+        `w""` -> compiler-known CStr / WStr, `.ptr()` / `.len()` / `.bytes()` / `.units()`, E0010 interior NUL,
+        bind_c tests on `c""` / `w""`, tree-sitter, spec + manual 03 / 17 (`r6a-9f-cstr`, D-C270..D-C273, conformance
+        `test_c_string_literals`); [ ] slice 2 owned `CString` / `WString` + `as_cstr` / `to_cstring` + NulError.
   - [ ] fix W0701 false positive (user 2026-11-23): `///` above `pub interface Eq` warns "not directly above an
         item": src/doc/doc_comment.cpp attach_doc_comments maps fns / consts / aliases / globals / structs / enums only,
         never interfaces + requirements (Interface has `doc`), likely also c union / opaque / extern / conformance
