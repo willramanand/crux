@@ -1241,6 +1241,26 @@ Value Backend::subslice(const Expr& e) {
         const auto outside = fn.binary(BinOp::Or, reversed, beyond);
         guard(outside, "P0006", e.span);
     }
+    if (e.text == "utf8" && !whole) {
+        // L1 slice 4 (D-C267): `s[a..b]` on text; each end below the length must not land on
+        // a UTF-8 continuation byte (0b10xxxxxx), else P0006 like an out-of-range bound.
+        const auto mid_scalar = [&](const Value& at) {
+            auto check = label(), done = label();
+            const auto entry = fn.current();
+            fn.br(fn.icmp(Pred::Ult, at, length), check, done);
+            begin(check);
+            const auto byte = fn.load(fn.offset(pointer, at));
+            const auto top = fn.binary(BinOp::And, byte, fn.integer(types.i8(), "192"));
+            const auto inner = fn.icmp(Pred::Eq, top, fn.integer(types.i8(), "128"));
+            const auto checked = fn.current();
+            jump(done);
+            begin(done);
+            return fn.phi(types.i1(), {{fn.boolean(false), entry}, {inner, checked}});
+        };
+        const auto first = mid_scalar(start);
+        const auto last = mid_scalar(end);
+        guard(fn.binary(BinOp::Or, first, last), "P0006", e.span);
+    }
     const auto count = fn.binary(BinOp::Sub, end, start);
     const auto data = base.type.length == Type::unsized ? fn.offset(pointer, start)
                                                         : fn.element(pointer, start, true);

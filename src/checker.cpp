@@ -9073,6 +9073,10 @@ class Checker {
         allow_unsized = true;
         expression(e->args[0]);
         allow_unsized = false;
+        if (viewed_text(e->args[0]->type)) {
+            text_slice(e, access);
+            return;
+        }
         const Type operand = e->args[0]->type;
         array_place(e->args[0]);
         if (!operand.reference()) {
@@ -9120,6 +9124,45 @@ class Checker {
         e->kind = Expr::Subslice;
         e->type = Type::compose(mutable_view ? Type::MutableReference : Type::SharedReference,
                                 Type::array(*base.element, Type::unsized));
+    }
+    static bool viewed_text(const Type& type) {
+        const Type* viewed = &type;
+        while (viewed->reference() || viewed->form == Type::Owner) {
+            viewed = viewed->element.get();
+        }
+        return viewed->string_view();
+    }
+    // L1 slice 4 (D632, D-C267): `s[a..b]` on a `StringView` is a `StringView` of bytes
+    // `a..b`. Checked as the byte view `s.bytes()[a..b]` (a Cast, as `bytes()` is) cast back to
+    // text; the Subslice's `text` "utf8" makes lowering also check that both ends fall on a
+    // scalar boundary (else P0006, like an out-of-range bound). Text views are read-only.
+    void text_slice(E& e, int access) {
+        if (access == 1) {
+            s.fail("E0104", "a `StringView` is read-only; `&mut s[a..b]` has no text form",
+                   e->span);
+        }
+        dereference(e->args[0]);
+        const Type text = e->args[0]->type;
+        auto bytes = std::make_unique<Expr>();
+        bytes->kind = Expr::Cast;
+        bytes->span = e->args[0]->span;
+        bytes->type = Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
+        bytes->args.push_back(std::move(e->args[0]));
+        e->args[0] = std::move(bytes);
+        dereference_one(e->args[0]);
+        expression(e->args[1], Type{"usize"});
+        if (e->args.size() > 2) {
+            expression(e->args[2], Type{"usize"});
+        }
+        e->kind = Expr::Subslice;
+        e->text = "utf8";
+        e->type = Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
+        auto back = std::make_unique<Expr>();
+        back->kind = Expr::Cast;
+        back->span = e->span;
+        back->type = text;
+        back->args.push_back(std::move(e));
+        e = std::move(back);
     }
     // R5.8a (variadics.md D615-D617, D-C208): a call to a `params` fn. One trailing argument
     // already a view (`Slice<T>`, or `T` unbound) or written `&arr` / `&[..]` passes through;
@@ -9974,6 +10017,9 @@ class Checker {
                 base = *base->element;
             }
             if (e->range_index) { // L1: `xs[a..b]` is a view (`&mut` only from a `&mut` base)
+                if (base && base->string_view()) {
+                    return *base; // slice 4: text slices are text
+                }
                 return base && base->form == Type::Array
                            ? std::optional<Type>{Type::compose(
                                  written->form == Type::MutableReference ? Type::MutableReference

@@ -4468,6 +4468,34 @@ fn main():i32{
         self.assertIn("--lint is a check option",
                       self.invoke("build", source, "--lint").stderr)
 
+    def test_l1_string_view_slicing(self):
+        # L1 slice 4 (D632, D-C267): `s[a..b]` on a StringView is a StringView of bytes a..b
+        # (all four range forms, `&s[..]`, through `&StringView`); an end inside a UTF-8
+        # sequence panics P0006 like an out-of-range bound; text views are read-only.
+        program = (
+            "module main;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "fn same(a: StringView, b: StringView): bool { return String.from(a) == b; }\n"
+            "fn tail(s: StringView, from: usize): usize { return s[from..].byte_len(); }\n"
+            "fn head(r: &StringView): usize { let h = r[..3]; return h.byte_len(); }\n"
+            "fn main(): i32 { let s = \"h\\u{e9}llo\";\n"
+            "let a = s[0..1]; let b = &s[3..]; let e = s[1..=2];\n"
+            "if (a.byte_len() != 1 || tail(s, 1) != 5 || head(&s) != 3) { return 1; }\n"
+            "if (!same(b, \"llo\") || !same(s[..3], \"h\\u{e9}\") || !same(e, \"\\u{e9}\")"
+            " || !same(s[..], s)) { return 2; }\n"
+            "var n: usize = 0; let mid = s[1..3]; for (x in mid.bytes()) { n += (*x) as usize; }\n"
+            "return (n - 0xC3 - 0xA9 + 42) as i32; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        for label, bounds in (("start", "2..4"), ("end", "0..2"), ("range", "1..9")):
+            with self.subTest(panic=label):
+                self.native("module main; fn main(): i32 { let s = \"h\\u{e9}llo\";"
+                            " let t = s[" + bounds + "]; return 0; }", panic="P0006")
+        self.reject("module m; fn f() { let s = \"abc\"; let t = &mut s[0..1]; } fn main() {}",
+                    "E0104")
+
     def test_l1_view_for_o2_drops_bounds_check(self):
         # L1 slice 3 (D631 filter (c)): `for (x in xs)` lowers to an index loop whose in-body
         # bounds check (P0006) the O2 pipeline removes: the emitted IR run through clang -O2
