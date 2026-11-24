@@ -1,0 +1,173 @@
+// R5.10b bench twin (Crux): Map<u64, u64> + Set<u64> throughput rows for
+// scripts/bench_collections.py. Prints `<row> <n> <ns per op>` lines; the Rust / C++ twins in
+// ../rust and ../cpp print the same rows with the same keys (i * 0x9E37_79B9_7F4A_7C15, misses
+// on i + n) and the same op counts. Clock = GetSystemTimePreciseAsFileTime (100 ns ticks):
+// std::sys::windows already declares QueryPerformanceCounter and a second declaration of one
+// C symbol is E0611 (friction-log 2026-11-24 R5.10b s3), so each row times a whole phase.
+module main;
+
+import std::collection::Map;
+import std::collection::Set;
+import std::io;
+import std::string::StringView;
+
+extern C fn GetSystemTimePreciseAsFileTime(time: u64*);
+
+fn now(): u64 {
+    var t: u64 = 0;
+    unsafe {
+        GetSystemTimePreciseAsFileTime(&raw mut t);
+    }
+    return t;
+}
+
+fn key(i: u64): u64 {
+    return i *% 0x9E3779B97F4A7C15;
+}
+
+fn report(row: StringView, n: u64, t: u64, ops: u64) fails io::Error {
+    // 100 ns ticks -> picoseconds per op, printed as ns with one decimal.
+    let ps = t * 100000 / ops;
+    let whole = ps / 1000;
+    let tenth = ps % 1000 / 100;
+    try io::println($"{row} {n} {whole}.{tenth}");
+    return ok();
+}
+
+fn bench(n: u64, acc: &mut u64) fails io::Error {
+    // About 4 * 10^6 ops per row (at least one round).
+    var rounds = 4000000 / n;
+    if (rounds == 0) {
+        rounds = 1;
+    }
+    let ops = rounds * n;
+
+    // Insert into a fresh map, then drop it (growth from empty, like the twins).
+    var t0 = now();
+    var r: u64 = 0;
+    while (r < rounds) {
+        var m = Map<u64, u64>.new();
+        var i: u64 = 0;
+        while (i < n) {
+            let old = m.insert(key(i), i);
+            i += 1;
+        }
+        *acc = *acc +% m.len() as u64;
+        r += 1;
+    }
+    try report("map_insert", n, now() - t0, ops);
+
+    var m = Map<u64, u64>.new();
+    var i: u64 = 0;
+    while (i < n) {
+        let old = m.insert(key(i), i);
+        i += 1;
+    }
+    t0 = now();
+    r = 0;
+    while (r < rounds) {
+        i = 0;
+        while (i < n) {
+            let k = key(i);
+            if let v = m.get(&k) {
+                *acc = *acc +% *v;
+            }
+            i += 1;
+        }
+        r += 1;
+    }
+    try report("map_get_hit", n, now() - t0, ops);
+    t0 = now();
+    r = 0;
+    while (r < rounds) {
+        i = 0;
+        while (i < n) {
+            let k = key(i + n);
+            if (m.contains_key(&k)) {
+                *acc = *acc +% 1;
+            }
+            i += 1;
+        }
+        r += 1;
+    }
+    try report("map_get_miss", n, now() - t0, ops);
+    // Remove every key, then put it back (one map, tables reused): ns per remove + insert.
+    t0 = now();
+    r = 0;
+    while (r < rounds) {
+        i = 0;
+        while (i < n) {
+            let k = key(i);
+            if let v = m.remove(&k) {
+                *acc = *acc +% v;
+            }
+            i += 1;
+        }
+        i = 0;
+        while (i < n) {
+            let old = m.insert(key(i), i);
+            i += 1;
+        }
+        r += 1;
+    }
+    try report("map_remove_insert", n, now() - t0, ops);
+
+    t0 = now();
+    r = 0;
+    while (r < rounds) {
+        var s = Set<u64>.new();
+        i = 0;
+        while (i < n) {
+            let fresh = s.insert(key(i));
+            i += 1;
+        }
+        *acc = *acc +% s.len() as u64;
+        r += 1;
+    }
+    try report("set_insert", n, now() - t0, ops);
+    var s = Set<u64>.new();
+    i = 0;
+    while (i < n) {
+        let fresh = s.insert(key(i));
+        i += 1;
+    }
+    t0 = now();
+    r = 0;
+    while (r < rounds) {
+        i = 0;
+        while (i < n) {
+            let k = key(i);
+            if (s.contains(&k)) {
+                *acc = *acc +% 1;
+            }
+            i += 1;
+        }
+        r += 1;
+    }
+    try report("set_contains", n, now() - t0, ops);
+    return ok();
+}
+
+fn checksum(acc: u64) fails io::Error {
+    try io::println($"checksum {acc}");
+    return ok();
+}
+
+fn main(): i32 {
+    var acc: u64 = 0;
+    let sizes: u64[5] = [8, 64, 1000, 100000, 1000000];
+    var j: usize = 0;
+    while (j < 5) {
+        let r = match bench(sizes[j], &mut acc) {
+            ok() => true,
+            err(e) => false,
+        };
+        j += 1;
+    }
+    // `acc` is printed so no lookup loop is dead code.
+    let printed = match checksum(acc) {
+        ok() => true,
+        err(e) => false,
+    };
+    return 0;
+}
