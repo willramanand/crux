@@ -1546,3 +1546,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] bytes | R6a.9g: char literal `'\x41'` is E0008 (Rust allows `\x00..=\x7F` in char); decide with D-C281 review | src/source.cpp scan_char_literal | HX
 - [ ] std-text | S1.9b: `string::find` is a naive O(n*m) scan (Rust uses Two-Way); fine for fmt-cx sizes, revisit with R5c.1 methods | stdlib/std/string.cx find | HX
 - [ ] std-text | S1.9b: `slice::eq` on `&array` needs an explicit `<T>` (`eq<i32>(&xs, &xs)`): no array -> Slice<T> inference | src/checker.cpp generic arg fit | HX
+- [ ] docs | S1.9b review nit: R6a.9g char literal `'\x41'` debt row is listed twice (old D-C277 + renumbered D-C281 copy) -> drop the stale one | docs/hardening-debt.md | lane D S1.9b slice 2 first commit
+- [ ] fmt-cx | S1.9b review nit: `slice::eq<u8>(` swap makes `||` chains wrap unevenly, lines >110 cols (main.cx ~237, ~843, ~917) -> local helper or split conditions | tools/fmt-cx/main.cx | lane D S1.9b slice 2
