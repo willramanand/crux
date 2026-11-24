@@ -23,9 +23,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT B:** H4.1 Share / Transfer inference + impl unsafe (E0863) (docs/architecture/memory-model.md section E + Steps H4.1).
   Done `fix-g3-main`: G3 green on main again (W1b constant GEP on a global spelled alike by both sinks; DF.1a-stale E0901 test rows; D855 env name WTF-8; symlink row not silent; notes r6a-os-interop.md `### fix-g3-main`). Lane B next free D856. Sign-off: ROADMAP R6a.5 console check.
   User review lane B: D855-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
-**NEXT C:** S1 slice 9b swap-in: `crux fmt` spawns fmt-cx per D-C261 + cheap D-C258 flags (crux-fmt-s1.md `### slice 9a` Left + D-C261); then H4.3 statics (memory-model.md section F + Steps H4.3) once lane B lands H4.1, else H5.0 (build-config.md Steps H5.0), H5.1..
-  Done `s1-fmt-9` S1 slice 9a: directive text decode (`lex::text_equals`, `$"` refuse, @target E0121), fuzz seed dir tests/fuzz/fmt (1350 inputs 0 mismatch), perf A/B O2 fmt-cx 0.55 / 0.62x C++ wall (PERFORMANCE.md S1 slice 9), CMake O2 in Release. Lane C next free D-C262.
-  User review lane C: D-C261 (swap-in: spawn fmt-cx, C++ fallback json / discovery / exit 2, LSP stays C++), D-C260, D-C259 (crux-fmt-s1.md Calls); older ids in each doc's Calls.
+**NEXT C:** S1.9b fmt-cx dogfood cleanup (ROADMAP row S1.9b), then R6a.9f C string literals (ROADMAP row R6a.9f), then R6a.9e (r6a-os-interop.md 9e), then H4.3 / H5.0..
+  Done `s1-fmt-9b` S1 slice 9b + S1 phase end: `crux fmt` spawns fmt-cx (C++ for json / discovery / exit 2, stdin via file, `CRUX_FMT_ENGINE=cxx` oracle), fmt-cx size cap + write recheck + closure-capture scope fix (notes `### slice 9b`). Lane C next free D-C264.
+  User review lane C: D-C263 (fmt-cx test-trees only, not installed), D-C261, D-C260, D-C259 (crux-fmt-s1.md Calls); older ids in each doc's Calls.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

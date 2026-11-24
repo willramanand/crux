@@ -90,9 +90,9 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
 8. [x] slice 8 `s1-fmt-8`: real CLI `fmt-cx` exe (files, `--check`, `--stdin`, config lookup); harness reads
    corpus files directly; fuzz differential (C++ `crux-fuzz-formatter` seeds -> both formatters,
    bytes equal or both refuse).
-9. perf A/B vs C++ (`crux fmt` on corpus + generated 100k project, paired, host lease); then decide
+9. [x] perf A/B vs C++ (`crux fmt` on corpus + generated 100k project, paired, host lease); then decide
    swap-in (D-C43 below). [x] slice 9a `s1-fmt-9`: directive text decode, A/B (O2 fmt-cx 0.55-0.62x
-   C++ wall), CMake O2 in Release. [ ] slice 9b: swap-in per D-C261 + cheap D-C258 flags.
+   C++ wall), CMake O2 in Release. [x] slice 9b `s1-fmt-9b`: swap-in per D-C261 + cheap D-C258 flags.
 
 Dogfood rule: when a feature lands on main (generics, closures, `ref struct`, collections, I/O), the
 next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
@@ -233,6 +233,11 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   LSP format-on-save keeps the in-process C++ `format_source` (no spawn per keystroke-save;
   output identical by the differential). Alternative (user call): remove the C++ CLI path now
   and port json / discovery / diagnostics to fmt-cx first.
+- D-C263 (slice 9b): `fmt-cx` stays inside the CMake `BUILD_TESTING` block and has no install
+  rule, so a packaged `crux` (no `fmt-cx` beside it) formats with the C++ path; dev / test trees
+  run fmt-cx. Packaging it needs the in-tree `cruxc` + std at configure time even without tests.
+  Alternative (user call): build `fmt-cx` in every configuration and `install(PROGRAMS ..)` it
+  next to `crux`.
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -453,3 +458,27 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   discovery / exit 2, stdin via file), cheap D-C258 flags (`-` stdin alias, `--help`, `--format
   human`, source size cap, changed-meanwhile recheck), test_formatter.py via the Crux engine,
   S1 phase end G3.
+
+### slice 9b (`s1-fmt-9b`): swap-in + D-C258 flags
+- `crux fmt` (src/format_main.cpp `run_fmt_cx`) parses its arguments as before (C++ messages for
+  bad flags, `--help` from C++), then, unless `--format json` or no operand, spawns
+  `fmt-cx[.exe]` from `executable_path()`'s directory via `capture_process`; exit 0 / 1 ->
+  captured stdout / stderr copied out, anything else -> C++ path. Stdin is read once (`input()`)
+  before the spawn; `capture_process(.., input)` writes it to a tmpfile and dup2s it onto fd 0
+  for the child; the C++ re-run formats the same string.
+- `CRUX_FMT_ENGINE=cxx` = oracle path: `tests/test_fmt_cx.py` sets it process-wide, so render /
+  cli / fuzz still compare fmt-cx against C++. `test_formatter.py` (ctest `formatter`) runs the
+  default engine = fmt-cx for every human-mode call.
+- Found by test_formatter via fmt-cx: fmt-cx accepted `fn[move y]() {}` with no `y` in scope
+  (C++ `local_names`, E0100). layout.cx now keeps `locals` (params, let / var, `if let name`,
+  closure params; truncated at block / closure end) and refuses unknown, twice-captured and
+  parameter-shadowed captures (snippets `render-capture-scopes`, `reject-capture-*`).
+- fmt-cx: source / stdin size cap (`INT32_MAX - 1`, FMT0001, C++ text) and write-mode recheck
+  (every input re-read == bytes formatted before any write, FMT0002). `-`, `--help`, `--format
+  human` were already in (slice 8).
+- `--cli` gains `check_swap`: stub fmt-cx (prints `stub`, exit 1) beside a copy of crux proves
+  the spawn for files + stdin; `--format json`, engine=cxx and a missing fmt-cx take C++;
+  refusals (file + stdin) show C++ `file:2:` diagnostics. Render 286 files 0 failed (97 refused),
+  fuzz 1350 inputs 0 mismatches, cli 0 failed.
+- D-C263: fmt-cx is built only in BUILD_TESTING trees and not installed.
+- Left (HX): `$"` hole sub-parse (debt row S1 s9), recheck / size-cap tests, install rule.
