@@ -246,7 +246,11 @@ class Instantiator {
         }
         auto element = substitute(*t.element);
         if (t.form == Type::Result) {
-            return Type::result(std::move(element), substitute(*t.error));
+            Type made = Type::result(std::move(element), substitute(*t.error));
+            if (!mentions_parameter(made)) {
+                made = instance_result_shape(const_cast<Program&>(program), request_unit, made);
+            }
+            return made;
         }
         if (t.form == Type::Array) {
             return Type::array(std::move(element), t.length, t.length_text);

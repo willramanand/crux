@@ -13801,6 +13801,16 @@ fn main():i32{
         self.reject("module main;\nfn run<F: FnOnce(): i32 + Copy>(f: F): i32 { return f(); }\n"
                     "fn main() {}\n", "E0901", status="unsupported")
 
+    def test_inferred_result_shape(self):
+        # A generic `R fails E` whose R a call binds names a result shape nothing spelled
+        # (E9000 "invalid map<K, T> key" before R8.1 slice 2), at the call and in instances.
+        self.native("module main;\nfn run<R>(f: R): R fails i32 { return ok(move f); }\n"
+                    "fn twice<R>(f: R): R fails i32 { match run(move f) {"
+                    " ok(v) => { return ok(move v); }, err(e) => { return err(e); }, } }\n"
+                    "fn main(): i32 { match run(40) { ok(v) => { match twice(v + 2) {"
+                    " ok(w) => { return w; }, err(e) => { return 2; }, } },"
+                    " err(e) => { return 1; }, } }\n", 42)
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.

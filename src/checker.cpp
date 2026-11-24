@@ -316,6 +316,7 @@ void charge_nominal_results(Program& program, Source& source, const Type& type, 
 using LocalNames = std::function<bool(const std::string&)>;
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals);
+Type result_shape(Program& program, Unit& unit, const Type& result, Span span);
 // H2.3a (D666, D668): the IR shape lowering gives `t`, from the walker lowering itself uses
 // (lowering/layout.hpp ir_shape + named_body), named structs / enums expanded to their literal
 // bodies, so IrTypes answers LLVM's alloc size and ABI alignment (one datalayout family,
@@ -2538,53 +2539,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             unit.source->fail("E0102", "a result requires a non-void error type", span);
         }
         auto result = Type::result(std::move(value), std::move(error));
-        if (auto found = program.enumerations->find(result.name);
-            found != program.enumerations->end()) {
-            auto& shape = *found->second;
-            if (!program.navigating) {
-                // D242: who creates a shape (its spellings) is whoever resolves it first.
-                if (&unit != program.units[0].get()) {
-                    shape.import_phase = std::min(shape.import_phase, program.checking_phase);
-                } else if (program.root_rechecking && !shape.root_seen) {
-                    shape.root_seen = true;
-                    const int phase = program.checking_phase;
-                    const bool root_first =
-                        phase < shape.import_phase ||
-                        (phase == shape.import_phase && phase == Program::phase_signatures);
-                    // A full check creates it from the root's spellings when the root is first
-                    // (a reclaimed shape must match them), else from another unit's (which a
-                    // reclaimed shape never holds).
-                    const bool alike =
-                        root_first ? same_spellings(shape.type, result) : !shape.reclaim;
-                    shape.reclaim = false;
-                    program.reclaim_failed = program.reclaim_failed || !alike;
-                }
-            }
-            return shape.type;
-        }
-        auto shape = std::make_unique<Enumeration>();
-        shape->name = result.name;
-        shape->module_name = unit.module.name;
-        shape->span = span;
-        shape->type = result;
-        shape->public_symbol = true;
-        if (!program.navigating) {
-            if (&unit != program.units[0].get()) {
-                shape->import_phase = program.checking_phase;
-            } else {
-                shape->root_seen = true; // created from the root's own first spellings
-            }
-        }
-        Variant ok{"ok", span, {}}, err{"err", span, {}};
-        if (result.element->name != "void") {
-            ok.fields.push_back({"payload", *result.element, span, true});
-        }
-        err.fields.push_back({"payload", *result.error, span, true});
-        shape->variants.push_back(std::move(ok));
-        shape->variants.push_back(std::move(err));
-        (*program.enumerations)[result.name] = shape.get();
-        program.result_shapes.push_back(std::move(shape));
-        return result;
+        return result_shape(program, unit, result, span);
     }
     if (type.form == Type::Array) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
@@ -2863,6 +2818,56 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     return found->second->type;
 }
+// The enum behind a resolved `T fails E` (created by the first unit that resolves it, D242).
+Type result_shape(Program& program, Unit& unit, const Type& result, Span span) {
+    if (auto found = program.enumerations->find(result.name);
+        found != program.enumerations->end()) {
+        auto& shape = *found->second;
+        if (!program.navigating) {
+            // D242: who creates a shape (its spellings) is whoever resolves it first.
+            if (&unit != program.units[0].get()) {
+                shape.import_phase = std::min(shape.import_phase, program.checking_phase);
+            } else if (program.root_rechecking && !shape.root_seen) {
+                shape.root_seen = true;
+                const int phase = program.checking_phase;
+                const bool root_first =
+                    phase < shape.import_phase ||
+                    (phase == shape.import_phase && phase == Program::phase_signatures);
+                // A full check creates it from the root's spellings when the root is first
+                // (a reclaimed shape must match them), else from another unit's (which a
+                // reclaimed shape never holds).
+                const bool alike = root_first ? same_spellings(shape.type, result) : !shape.reclaim;
+                shape.reclaim = false;
+                program.reclaim_failed = program.reclaim_failed || !alike;
+            }
+        }
+        return shape.type;
+    }
+    auto shape = std::make_unique<Enumeration>();
+    shape->name = result.name;
+    shape->module_name = unit.module.name;
+    shape->span = span;
+    shape->type = result;
+    shape->public_symbol = true;
+    if (!program.navigating) {
+        if (&unit != program.units[0].get()) {
+            shape->import_phase = program.checking_phase;
+        } else {
+            shape->root_seen = true; // created from the root's own first spellings
+        }
+    }
+    Variant ok{"ok", span, {}}, err{"err", span, {}};
+    if (result.element->name != "void") {
+        ok.fields.push_back({"payload", *result.element, span, true});
+    }
+    err.fields.push_back({"payload", *result.error, span, true});
+    shape->variants.push_back(std::move(ok));
+    shape->variants.push_back(std::move(err));
+    (*program.enumerations)[result.name] = shape.get();
+    program.result_shapes.push_back(std::move(shape));
+    return result;
+}
+
 // Once nominal traits are final, every resolved type (including optional/result wrappers) is
 // checked against array element rules and the prototype value-size bound.
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
@@ -3034,6 +3039,11 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
         type, [&](const Type& child) { return layout_with(child, nominal); }, nominal);
 }
 } // namespace
+// R8.1: a generic instance's clone forms `T fails E` shapes nothing spelled (`JoinHandle<bool>
+// fails i32` from `R fails i32`); lowering matches on them, so make the enum on demand.
+Type instance_result_shape(Program& program, size_t unit, const Type& result) {
+    return result_shape(program, *program.units[unit], result, Span{});
+}
 // R4c c5 (D473): a generic fn instance's clone maps a parametric shape (`Pair<T, u8>`) to the
 // concrete instance for its substituted arguments, made on demand after checking.
 Type substitute_instance_type(Program& program, const Type& parametric,
@@ -6188,6 +6198,12 @@ class Checker {
         }
         e->instance_call = std::move(call);
         Type made = substitute(f, f.result, bound);
+        // R8.1: `R fails E` with R bound here names a result shape nothing spelled yet
+        // (`Result<i32, i32>`); register it so a match on the call finds its enum.
+        if (made.form == Type::Result && !mentions_parameter(made) &&
+            !program.enumerations->contains(made.name)) {
+            made = result_shape(program, unit, made, e->span);
+        }
         // H4.2: `Atomic<f32>.new(..)` makes its instance here, with no written `Atomic<f32>`
         // type for make_instance to check (the only way to a value, so E0860 stays complete).
         if (const Structure* atomic = atomic_structure(made)) {
