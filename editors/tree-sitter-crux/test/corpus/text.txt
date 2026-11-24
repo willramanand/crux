@@ -1,4 +1,35 @@
 ================================================================================
+C string literals
+================================================================================
+
+fn f(): void {
+    let a = c"crux\n";
+    let b = w"wide";
+    let c = c;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (string_literal
+          (string_content)
+          (escape_sequence)))
+      (let_declaration
+        (identifier)
+        (string_literal
+          (string_content)))
+      (let_declaration
+        (identifier)
+        (identifier)))))
+
+================================================================================
 Char literals and StringView
 ================================================================================
 

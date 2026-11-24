@@ -6125,8 +6125,21 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
-          "value": "\""
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "\""
+            },
+            {
+              "type": "STRING",
+              "value": "c\""
+            },
+            {
+              "type": "STRING",
+              "value": "w\""
+            }
+          ]
         },
         {
           "type": "REPEAT",

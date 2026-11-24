@@ -1003,8 +1003,9 @@ module.exports = grammar({
       /[0-9][0-9_]*[eE][+-]?[0-9_]+[A-Za-z0-9_]*/,
     ))),
 
+    // R6a.9f: `c"..."` (CStr) / `w"..."` (WStr) C string literals share the plain form.
     string_literal: $ => seq(
-      '"',
+      choice('"', 'c"', 'w"'),
       repeat(choice($.string_content, $.escape_sequence)),
       token.immediate('"'),
     ),
