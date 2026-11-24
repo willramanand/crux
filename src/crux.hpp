@@ -1153,6 +1153,9 @@ struct MatchArm {
     E guard;
     E expr;
     S body;
+    // H5.4b: a gated arm (selection removes it when inactive); one naming a gated variant
+    // repeats that variant's conditions (E0122, D-H5.11).
+    std::vector<TargetPredicate> target_conditions = {};
 };
 struct Parameter {
     std::string name;
@@ -1422,6 +1425,10 @@ struct Variant {
     std::vector<Field> fields;
     Span doc = {};      // `///` block directly above (doc::attach_doc_comments); empty = none
     bool wraps = false; // R4b b3: `name wraps E` (fields = {cause: E})
+    // H5.4b (Rhift H5-2): a gated variant. An inactive one keeps its place (its discriminant,
+    // D-H5.10) with no payload, and every use of it is an unresolved name (D-H5.11).
+    std::vector<TargetPredicate> target_conditions = {};
+    bool inactive = false;
 };
 struct Enumeration {
     std::string name, module_name;
@@ -1631,11 +1638,14 @@ struct Module {
         size_t start;
     };
     std::vector<EmbedSite> embeds = {};
-    // H5.4: block statements under conditions (`@target::os("windows") { .. }`), inner blocks
-    // before the blocks holding them; select_target empties the inactive ones.
+    // H5.4: block statements (`@target::os("windows") { .. }`) and H5.4b match arms under
+    // conditions, inner sites before the ones holding them; select_target empties inactive
+    // blocks and drops inactive arms (an arm's conditions live on the arm).
     struct ConditionBlock {
         std::vector<TargetPredicate> conditions;
-        Stmt* block;
+        Stmt* block = nullptr;
+        Expr* match = nullptr;
+        MatchArm* arm = nullptr;
     };
     std::vector<ConditionBlock> condition_blocks = {};
 };

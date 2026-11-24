@@ -900,6 +900,7 @@ class Instantiator {
             c->types.push_back(substitute(t));
         }
         c->variant_index = arm.variant_index;
+        c->target_conditions = arm.target_conditions;
         c->wildcard = arm.wildcard;
         c->terminates = arm.terminates;
         c->positional = arm.positional;

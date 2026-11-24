@@ -2208,6 +2208,9 @@ class Parser {
             while (!at("}") && peek().kind != Token::End) {
                 auto arm = std::make_unique<MatchArm>();
                 arm->span.start = peek().span.start;
+                if (at_condition()) { // H5.4b gated arm
+                    arm->target_conditions = gated_part("match arm");
+                }
                 match_pattern(*arm);
                 if (eat("if")) { // L8 (D649) guard
                     arm->guard = expr(1, false);
@@ -2221,6 +2224,9 @@ class Parser {
                     need(",");
                 }
                 arm->span.end = ts[pos - 1].span.end;
+                if (!arm->target_conditions.empty()) {
+                    condition_blocks.push_back({{}, nullptr, left.get(), arm.get()});
+                }
                 left->arms.push_back(std::move(arm));
             }
             need("}");
@@ -2621,6 +2627,17 @@ class Parser {
                (space == "build" && pos + 3 < ts.size() &&
                 (ts[pos + 3].text == "feature" || ts[pos + 3].text == "profile"));
     }
+    // H5.4b: the condition stack of a variant or match arm (built-in directives -> E0122).
+    std::vector<TargetPredicate> gated_part(const char* what) {
+        const size_t start = peek().span.start;
+        auto conditions = target_annotations();
+        if (!builtins.empty()) {
+            builtins.clear();
+            s.fail("E0122", std::string("a ") + what + " takes conditions only",
+                   Span{start, peek().span.start});
+        }
+        return conditions;
+    }
     S stmt() {
         Guard guard(*this);
         if (at("{")) {
@@ -2933,8 +2950,18 @@ class Parser {
                     }
                     mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
+                        // H5.4b: `@build::feature("d3d12") d3d12 { .. },` gates one variant.
+                        std::vector<TargetPredicate> variant_conditions;
+                        const size_t variant_start = peek().span.start;
+                        if (at_condition()) {
+                            variant_conditions = gated_part("variant");
+                        }
                         auto name = identifier();
                         Variant variant{name.text, name.span, {}};
+                        if (!variant_conditions.empty()) {
+                            variant.span.start = variant_start;
+                            variant.target_conditions = std::move(variant_conditions);
+                        }
                         if (at("wraps")) {
                             // R4b b3 (spec 8): contextual `name wraps E` = one field `cause: E`.
                             auto keyword = need("wraps");

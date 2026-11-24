@@ -214,7 +214,7 @@ bool BuildConfig::feature(std::string_view name) const {
     return std::find(features.begin(), features.end(), name) != features.end();
 }
 BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
-                         std::vector<std::string> features) {
+                         std::vector<std::string> features, std::vector<std::string> declared) {
     BuildConfig build{&target};
     const std::string base = release ? "release" : "dev";
     build.profiles = {profile.empty() ? base : profile};
@@ -222,9 +222,12 @@ BuildConfig build_config(const TargetDescription& target, const std::string& pro
         build.profiles.push_back(base);
     }
     std::sort(features.begin(), features.end());
-    if (!features.empty()) {
+    if (!declared.empty()) {
         build.features_declared = true;
-        build.declared_features = features;
+        declared.insert(declared.end(), features.begin(), features.end());
+        std::sort(declared.begin(), declared.end());
+        declared.erase(std::unique(declared.begin(), declared.end()), declared.end());
+        build.declared_features = std::move(declared);
     }
     build.features = std::move(features);
     return build;
@@ -364,13 +367,20 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
     // H5.4: inner blocks come first, so a block is emptied only after the blocks inside it
     // were visited (their pointers stay valid); declarations are filtered after this.
     for (auto& site : module.condition_blocks) {
-        for (const auto& condition : site.conditions) {
+        const auto& conditions = site.arm ? site.arm->target_conditions : site.conditions;
+        for (const auto& condition : conditions) {
             features(features, condition, false, false);
         }
-        if (!evaluate(site.conditions, build)) {
+        if (evaluate(conditions, build)) {
+            continue;
+        }
+        const Span span = site.arm ? site.arm->span : site.block->span;
+        inactive_spans.push_back(span);
+        removed.push_back(span);
+        if (site.arm) {
+            std::erase_if(site.match->arms, [&](const auto& arm) { return arm.get() == site.arm; });
+        } else {
             site.block->statements.clear();
-            inactive_spans.push_back(site.block->span);
-            removed.push_back(site.block->span);
         }
     }
     module.condition_blocks.clear();
@@ -392,6 +402,20 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
     filter(module.globals);
     filter(module.aliases);
     filter(module.static_asserts);
+    // H5.4b: an inactive variant keeps its place (discriminant, D-H5.10) without a payload
+    // (its types may be inactive too); uses of it fail to resolve (checker, D-H5.11).
+    for (auto& enumeration : module.enumerations) {
+        for (auto& variant : enumeration.variants) {
+            for (const auto& condition : variant.target_conditions) {
+                features(features, condition, false, enumeration.public_symbol);
+            }
+            if (!variant.target_conditions.empty() && !evaluate(variant.target_conditions, build)) {
+                variant.inactive = true;
+                variant.fields.clear();
+                inactive_spans.push_back(variant.span);
+            }
+        }
+    }
     // L4: an inactive declaration's `@build::embed` is freed with it and never read (a file
     // for another target need not exist here).
     if (!removed.empty()) {

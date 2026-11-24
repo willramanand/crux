@@ -16719,7 +16719,7 @@ fn main():i32{
         # E0804: an undeclared feature (once --feature declares the set) and a `pub` item a
         # feature removes (features are additive).
         undeclared=self.fixture('module undeclared;@build::feature("slow") fn f(){} fn main(){}')
-        data=self.envelope(self.invoke('check',undeclared,'--feature=fast','--format','json'))
+        data=self.envelope(self.invoke('check',undeclared,'--declare-feature=fast','--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0804',data)
         removed=self.fixture('module removed;@target::not(any(build::feature("slow"))) pub fn f(){} fn main(){}')
         data=self.envelope(self.invoke('check',removed,'--format','json'))
@@ -16728,6 +16728,43 @@ fn main():i32{
             with self.subTest(flag=flag):
                 data=self.envelope(self.invoke('check',undeclared,flag,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
+
+    def test_target_gated_variants_and_arms(self):
+        # H5.4b (Rhift H5-2): gated variants + arms; a match without a catch-all is exhaustive
+        # in each configuration; an inactive variant's payload type may be inactive too.
+        shape='''module picked;
+            @build::feature("d3d12") struct Device{id:i32;}
+            enum Picked{
+                @build::feature("d3d12") d3d12{device:Device},
+                @build::feature("vulkan") vulkan{version:i32},
+                headless,
+            }
+            fn pick():Picked{
+                @build::feature("d3d12") { return .d3d12{device:Device{id:1}}; }
+                @build::feature("vulkan") { return .vulkan{version:13}; }
+                return .headless;
+            }
+            fn score(p:Picked):i32{
+                return match p {
+                    @build::feature("d3d12") .d3d12{device} => device.id,
+                    VULKAN_ARM
+                    .headless => 2,
+                };
+            }
+            fn main():i32{return score(pick());}'''
+        source=self.fixture(shape.replace('VULKAN_ARM','@build::feature("vulkan") .vulkan{version} => version,'))
+        for flags,expected in [((),2),(('--feature=d3d12',),1),(('--feature=vulkan',),13)]:
+            with self.subTest(flags=flags):
+                result=self.invoke('run',source,*flags)
+                self.assertEqual(result.returncode,expected,result.stderr)
+        # an ungated arm for a gated variant is E0122 when both are active, an unresolved
+        # inactive variant otherwise (E0100 naming the condition).
+        ungated=self.fixture(shape.replace('VULKAN_ARM','.vulkan{version} => version,'))
+        data=self.envelope(self.invoke('check',ungated,'--feature=vulkan','--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
+        data=self.envelope(self.invoke('check',ungated,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0100',data)
+        self.assertIn('@build::feature("vulkan")',data['diagnostics'][0]['message'],data)
 
     def test_target_condition_blocks(self):
         # H5.4: an inactive block is emptied before resolution: its gated import's module is
@@ -16758,6 +16795,9 @@ fn main():i32{
                 bad=self.fixture('module bad;fn main(){var x=0;'+body+'}')
                 data=self.envelope(self.invoke('check',bad,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
+        record=self.fixture('module record;enum E{@target::os("linux") @layout::align(8) a,b} fn main(){}')
+        data=self.envelope(self.invoke('check',record,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
         record=self.fixture('module record;struct S{@target::os("linux") a:i32;} fn main(){}')
         data=self.envelope(self.invoke('check',record,'--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)

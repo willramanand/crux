@@ -46,9 +46,10 @@ struct BuildConfig {
 // Bounds of a feature list (cruxc `--feature`, manifest `[features]`; D-H5.5).
 inline constexpr size_t max_build_features = 1024;
 // cruxc's configuration: `profile` empty = `release` / `dev` by `release`; a custom profile
-// inherits that one (D-C302). `features` are declared and enabled (single-file, D-H5.12).
+// inherits that one (D-C302). `features` are enabled (single-file, D-H5.12); a non-empty
+// `declared` (plus `features`) is the whole declared set, checked by E0804 (D-C303).
 BuildConfig build_config(const TargetDescription& target, const std::string& profile, bool release,
-                         std::vector<std::string> features);
+                         std::vector<std::string> features, std::vector<std::string> declared);
 // The cache-key part for a configuration: empty for the optimization level's default (keys
 // unchanged), else `build=profile:a>b;features:x,y`.
 std::string build_conditions_key(const BuildConfig& build);

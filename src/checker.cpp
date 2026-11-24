@@ -2521,7 +2521,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         [&] {
             for (size_t v = 0; v < enumeration->variants.size(); ++v) {
                 const auto& variant = enumeration->variants[v];
-                Variant copy{variant.name, variant.span, {}, variant.doc, variant.wraps};
+                Variant copy{variant.name,    variant.span,  {},
+                             variant.doc,     variant.wraps, variant.target_conditions,
+                             variant.inactive};
                 for (size_t i = 0; i < variant.fields.size(); ++i) {
                     const auto& field = variant.fields[i];
                     auto resolved =
@@ -4189,7 +4191,18 @@ class Checker {
         }
         auto tag = name.substr(dot + 1);
         for (size_t i = 0; i < enumeration->variants.size(); ++i) {
-            if (enumeration->variants[i].name == tag) {
+            const auto& variant = enumeration->variants[i];
+            if (variant.name == tag && variant.inactive) {
+                // H5.4b (D-H5.11): unresolved in this configuration; say what activates it.
+                std::string message = "enum variant '";
+                message.append(tag).append("' is inactive in this configuration (needs");
+                for (const auto& condition : variant.target_conditions) {
+                    message.append(" ").append(annotation_text(condition));
+                }
+                message.append(")");
+                s.fail("E0100", message, span);
+            }
+            if (variant.name == tag) {
                 return std::pair{enumeration, i};
             }
         }
@@ -4208,6 +4221,34 @@ class Checker {
             }
         }
         s.fail("E0100", "unknown enum payload field '" + name + "'", span);
+    }
+    // H5.4b (D-H5.11): an arm naming a gated variant repeats its conditions (as a set of
+    // stacked annotations), so the pairing holds in every configuration.
+    void gated_arm(const MatchArm& arm, const Variant& variant) {
+        if (variant.target_conditions.empty()) {
+            return;
+        }
+        auto texts = [](const std::vector<TargetPredicate>& conditions) {
+            std::vector<std::string> result;
+            result.reserve(conditions.size());
+            for (const auto& condition : conditions) {
+                result.push_back(annotation_text(condition));
+            }
+            std::sort(result.begin(), result.end());
+            result.erase(std::unique(result.begin(), result.end()), result.end());
+            return result;
+        };
+        const auto wanted = texts(variant.target_conditions);
+        if (texts(arm.target_conditions) != wanted) {
+            std::string needs;
+            for (const auto& text : wanted) {
+                needs += (needs.empty() ? "" : " ") + text;
+            }
+            s.fail("E0122",
+                   "an arm for gated variant '" + variant.name +
+                       "' repeats its conditions: " + needs,
+                   arm.span);
+        }
     }
     void check_match(Expr& e, std::optional<Type> expected, bool statement_context) {
         e.statement_match = statement_context;
@@ -4308,6 +4349,7 @@ class Checker {
                 }
                 auto variant = variant_named(arm->variant, arm->span, type);
                 arm->variant_index = variant->second;
+                gated_arm(*arm, enumeration.variants[arm->variant_index]);
                 index_variant(arm->variant, arm->span, enumeration, arm->variant_index);
                 if (type.form == Type::Result &&
                     arm->fields.size() != enumeration.variants[arm->variant_index].fields.size()) {
@@ -4357,7 +4399,11 @@ class Checker {
             match_arm_body(*arm, common, statement_context, all_return);
             scopes.pop_back();
         }
-        if (!wildcard && covered.size() != enumeration.variants.size()) {
+        // H5.4b: exhaustive per configuration: inactive variants need no arm.
+        const auto active = static_cast<size_t>(
+            std::count_if(enumeration.variants.begin(), enumeration.variants.end(),
+                          [](const Variant& variant) { return !variant.inactive; }));
+        if (!wildcard && covered.size() != active) {
             s.fail("E0310", "enum match must cover every variant or include a catch-all", e.span);
         }
         e.type = common.value_or(Type{"void"});

@@ -65,7 +65,7 @@ void help() {
                  "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
                  "default on, off with --release)\n"
                  "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
-                 "(@build::profile / @build::feature conditions)\n"
+                 "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -453,6 +453,8 @@ static int run_compiler(int argc, char** argv) {
     // `--feature=NAME` (single-file builds: declares + enables, D-H5.12).
     std::string profile;
     std::vector<std::string> features;
+    // `--declare-feature=NAME`: declared, off; any one makes undeclared names E0804 (D-C303).
+    std::vector<std::string> declared_features;
     std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
@@ -542,18 +544,20 @@ static int run_compiler(int argc, char** argv) {
                                 "digits, '_' or '-'",
                                 {0, 0});
                 }
-            } else if (arg.starts_with("--feature=")) {
-                auto feature = arg.substr(10);
+            } else if (arg.starts_with("--feature=") || arg.starts_with("--declare-feature=")) {
+                const bool enable = arg.starts_with("--feature=");
+                auto& list = enable ? features : declared_features;
+                auto feature = arg.substr(enable ? 10 : 18);
                 if (!valid_build_name(feature)) {
                     source.fail("E0005",
                                 "--feature takes a name of 1 to 64 lowercase ASCII letters, "
                                 "digits, '_' or '-'",
                                 {0, 0});
                 }
-                if (std::find(features.begin(), features.end(), feature) == features.end()) {
-                    features.push_back(std::move(feature));
+                if (std::find(list.begin(), list.end(), feature) == list.end()) {
+                    list.push_back(std::move(feature));
                 }
-                if (features.size() > max_build_features) {
+                if (list.size() > max_build_features) {
                     source.fail("E0005",
                                 "at most " + std::to_string(max_build_features) + " --feature",
                                 {0, 0});
@@ -703,8 +707,9 @@ static int run_compiler(int argc, char** argv) {
         if (profile == "release") {
             release = true;
         }
-        const BuildConfig build = build_config(*selected, profile, release, features);
-        if (!features.empty() && !source_plan_path.empty()) {
+        const BuildConfig build =
+            build_config(*selected, profile, release, features, declared_features);
+        if ((!features.empty() || !declared_features.empty()) && !source_plan_path.empty()) {
             source.fail("E0005",
                         "--feature is for single-file builds; a source plan carries the features",
                         {0, 0});
