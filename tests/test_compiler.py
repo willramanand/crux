@@ -17596,6 +17596,7 @@ fn main():i32{
         import std::memory::AllocRef;
         import std::memory::AllocError;
         import std::memory::Heap;
+        import std::memory;
         import std::memory::testing::Counting;
         import std::memory::testing::Failing;
         import std::shared::Shared;
@@ -17643,6 +17644,30 @@ fn main():i32{
                 let y = p.insert(1, Probe { log: log.clone(), n: 1 });
             }
             if (log.get().get() != 31) { return 7; }
+
+            // forgotten partial drain: map stays valid, keeps the untaken entries (lookups
+            // see past the taken slots), drops each once, Counting: no leak.
+            let fc = Shared.new(Counting.new(Heap {}));
+            {
+                let flog = Shared.new(Cell.new(0));
+                var f = Map<u64, Probe>.using(AllocRef.shared(fc.clone()));
+                var j: u64 = 0;
+                while (j < 40) { let x = f.insert(j, Probe { log: flog.clone(), n: j }); j += 1; }
+                var d = f.drain();
+                var taken: u64 = 0;
+                while (taken < 15) { if let kv = d.next() { taken += 1; } else { return 18; } }
+                memory::forget(move d);
+                if (flog.get().get() != 15 || f.len() != 25) { return 19; }
+                var found: u64 = 0;
+                j = 0;
+                while (j < 40) { if (f.contains_key(&j)) { found += 1; } j += 1; }
+                if (found != 25) { return 20; }
+                let z = f.insert(100, Probe { log: flog.clone(), n: 100 });
+                if (f.len() != 26) { return 21; }
+                f.clear();
+                if (flog.get().get() != 41 || f.len() != 0) { return 22; }
+            }
+            if (fc.get().live_blocks() != 0) { return 23; }
 
             // extend: later value wins, len = union.
             var a = Map<u64, u64>.new();

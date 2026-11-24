@@ -833,9 +833,11 @@ pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots {
     return null;
 }
 
-/// Takes every entry out in `iter` order, borrowing the map (Rust `drain`): `for (kv in
-/// m.drain()) { .. }` owns each `kv`. The map is empty once the drain is dropped, even when it
-/// stopped early (the rest are dropped then); the blocks stay for reuse.
+/// Takes every entry out in `iter` order, borrowing the map (Rust `drain`): `var d =
+/// m.drain(); for (kv in move d) { .. }` owns each `kv`. The map is empty once the drain is
+/// dropped, even when it stopped early (the rest are dropped then); the blocks stay for reuse.
+/// A drain ended by `memory::forget` leaks nothing: the map stays valid and keeps the entries
+/// not taken (taken slots stay tombstones until the next rebuild or `clear`).
 pub fn Map.drain(self: &mut Self): MapDrain<K, V> from self {
     return MapDrain<K, V> { map: &mut *self, at: 0 };
 }
@@ -883,9 +885,12 @@ pub fn MapDrain.next(self: &mut Self): KeyValue<K, V>? {
         let i = self.at;
         self.at = i + 1;
         if (map.tag(i) < 0x80) {
-            // Every slot ends `EMPTY` when the drain is dropped, so no run needs a tombstone.
-            map.set_tag(i, EMPTY);
+            // A tombstone keeps every probe run intact, so a drain ended by `memory::forget`
+            // (drop skipped) still leaves a valid map of the entries not taken; the drop's
+            // `clear` resets every byte to `EMPTY` and `tombs` to 0.
+            map.set_tag(i, DELETED);
             map.count = map.count - 1;
+            map.tombs = map.tombs + 1;
             unsafe {
                 return map.slots.add(i).read();
             }

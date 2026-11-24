@@ -178,7 +178,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `MapIterMut.next` | fn | `pub fn MapIterMut.next(self: &mut Self): KeyValueMut<K, V>? from self.slots` | The next full slot's key and writable value, or `null` at the end. |
 | `ValuesMut` | ref struct | `pub ref struct ValuesMut<K, V> impl iter::Iterator` | Iterator over a map's writable values (`Map.values_mut`). |
 | `ValuesMut.next` | fn | `pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots` | The next writable value, or `null` at the end. |
-| `Map.drain` | fn | `pub fn Map.drain(self: &mut Self): MapDrain<K, V> from self` | Takes every entry out in `iter` order, borrowing the map (Rust `drain`): `for (kv in m.drain()) { .. |
+| `Map.drain` | fn | `pub fn Map.drain(self: &mut Self): MapDrain<K, V> from self` | Takes every entry out in `iter` order, borrowing the map (Rust `drain`): `var d = m.drain(); for (kv in move d) { .. |
 | `Map.extend` | fn | `pub fn Map.extend(self: &mut Self, other: Map<K, V>)` | Moves every entry of `other` into the map (Rust `extend`); a key already present takes `other`'s value and keeps its stored key, like `insert`. |
 | `Map.try_extend` | fn | `pub fn Map.try_extend(self: &mut Self, other: Map<K, V>) fails AllocError` | `extend`, returning the `AllocError` instead. |
 | `MapDrain` | ref struct | `pub ref struct MapDrain<K: hash::Hash + ops::Eq, V> impl iter::Iterator` | Iterator taking a map's entries out (`Map.drain`); dropping it empties the map. |
