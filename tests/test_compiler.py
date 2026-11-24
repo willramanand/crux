@@ -8040,9 +8040,11 @@ fn main():i32{
             "read before move": ("fn It.f(self: &mut It) { "
                                  "self.rest = pick(self.rest[0..self.n], move self.rest); }",
                                  "E0201"),
-            "no restore": ("fn It.f(self: &mut It) { let v = move self.rest; }", "E0902"),
+            # DF.3c slice 3 (K16a): an unrestored move-out through `&mut` is E0206 by design.
+            "no restore": ("fn It.f(self: &mut It) { let v = move self.rest; }", "E0206"),
+            # K16a: `self.b` is moved out and never restored, E0206 as above.
             "other place": ("fn Two.f(self: &mut Two) { let n = self.b.len(); "
-                            "self.a = (move self.b)[0..n]; }", "E0902"),
+                            "self.a = (move self.b)[0..n]; }", "E0206"),
             "moved place read": ("fn It.f(self: &mut It) { "
                                  "self.rest = (move self.rest)[1..self.rest.len()]; }",
                                  "E0201"),
