@@ -550,6 +550,13 @@ RENDER_SNIPPETS = {
     "reject-link-escape": b"module m;\n@link::name(\"a\\q\") extern C fn f();\n",
     "reject-target-value": b"module m;\n@target::os(\"plan9\") fn f() {}\n",
     "reject-target-interp": b"module m;\n@target::arch($\"x86_64\") fn f() {}\n",
+    # S1 slice 9b: C++ `local_names` checks on `[move name]` closure captures (E0100 / E0003).
+    "render-capture-scopes": b"module m;\nfn f(a: i32) { let b = 1; if let c = g() { let h = fn[move a, move b, move c]() {}; } }\n",
+    "reject-capture-unknown": b"module m;\nfn f(){let x=fn[move y](){};}\n",
+    "reject-capture-out-of-block": b"module m;\nfn f() { { let y = 1; } let x = fn[move y]() {}; }\n",
+    "reject-capture-twice": b"module m;\nfn f(y: i32) { let x = fn[move y, move y]() {}; }\n",
+    "reject-capture-shadowed": b"module m;\nfn f(y: i32) { let x = fn[move y](y: i32) {}; }\n",
+    "reject-capture-other-fn": b"module m;\nfn g(y: i32) {}\nfn f() { let x = fn[move y]() {}; }\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;

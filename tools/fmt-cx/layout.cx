@@ -78,6 +78,10 @@ pub struct Layout {
     pub targeted: bool;
     /// The struct being parsed carries `@layout::gpu` (its fields take `@layout::vec`).
     pub gpu_record: bool;
+    // C++ `local_names`: enclosing parameter / `let` / `var` / `if let` name tokens, checked by
+    // closure `[move name]` captures (E0100); `sig_params` = the last signature's names.
+    pub locals: ArrayList<lex::Token>;
+    pub sig_params: ArrayList<lex::Token>;
 }
 
 /// Empty tables, ready for `parse`.
@@ -104,7 +108,27 @@ pub fn empty(): Layout {
         directives: 0,
         targeted: false,
         gpu_record: false,
+        locals: ArrayList<lex::Token>.new(),
+        sig_params: ArrayList<lex::Token>.new(),
     };
+}
+
+fn named(src: Slice<u8>, t: lex::Token, list: &ArrayList<lex::Token>): bool {
+    var i: usize = 0;
+    while (i < list.len()) {
+        let o = list[i];
+        if (o.end - o.start == t.end - t.start) {
+            var k: usize = 0;
+            while (k < t.end - t.start && src[o.start + k] == src[t.start + k]) {
+                k += 1;
+            }
+            if (k == t.end - t.start) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
 }
 
 /// Makes `list[count]` writable: grows `list` by one `blank` slot when `count` is its length.
@@ -1095,6 +1119,7 @@ fn signature(src: Slice<u8>, p: &mut Layout) {
     }
     mark_need(src, p, "(".bytes(), list);
     p.variadic = false;
+    p.sig_params.clear();
     if (at(src, p, ")".bytes()) == false) {
         while (p.failed == 0) {
             if (p.variadic) {
@@ -1109,6 +1134,7 @@ fn signature(src: Slice<u8>, p: &mut Layout) {
                 }
             }
             eat(src, p, "var".bytes());
+            p.sig_params.push(p.tok);
             identifier(src, p);
             need(src, p, ":".bytes());
             let type_start = p.tok;
@@ -1474,6 +1500,12 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         receiver_tail(src, p);
     }
     signature(src, p);
+    p.locals.clear();
+    var s: usize = 0;
+    while (s < p.sig_params.len()) {
+        p.locals.push(p.sig_params[s]);
+        s += 1;
+    }
     if (imported) {
         need(src, p, ";".bytes());
     } else if (eat(src, p, "=>".bytes())) {
@@ -1494,6 +1526,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
 /// depth cap; the tables then hold what was parsed so far.
 pub fn parse(src: Slice<u8>, p: &mut Layout) {
     p.failed = 0;
+    p.locals.clear();
     p.mark_count = 0;
     p.split_count = 0;
     p.verdict_count = 0;
@@ -1568,10 +1601,18 @@ const shape_place: u32 = 7;
 // R4d d2 (C++ `Parser::closure_literal`), after `fn`: `(params): R { .. }` / `=> e` (no `;`).
 // R4d d4: an optional `[move a, move b]` capture list; type parameters E0003.
 fn closure_literal(src: Slice<u8>, p: &mut Layout) {
+    var moves = ArrayList<lex::Token>.new();
     if (eat(src, p, "[".bytes())) {
         while (at(src, p, "]".bytes()) == false && ended(p) == false) {
             need(src, p, "move".bytes());
+            let name = p.tok;
             identifier(src, p);
+            // C++ E0100 (names no enclosing parameter or local) / E0003 (captured twice).
+            if (p.failed == 0 && (named(src, name, &p.locals) == false || named(src, name, &moves))) {
+                fail(p);
+                return;
+            }
+            moves.push(name);
             if (eat(src, p, ",".bytes()) == false) {
                 break;
             }
@@ -1584,9 +1625,18 @@ fn closure_literal(src: Slice<u8>, p: &mut Layout) {
     }
     let params_start = p.params_start;
     let params_end = p.params_end;
+    let outer_locals = p.locals.len();
     signature(src, p);
     if (p.variadic) {
         fail(p); // C++ E0124: a closure cannot take a `params` parameter
+    }
+    var s: usize = 0;
+    while (s < p.sig_params.len()) {
+        if (named(src, p.sig_params[s], &moves)) {
+            fail(p); // C++ E0100: a capture the parameter shadows
+        }
+        p.locals.push(p.sig_params[s]);
+        s += 1;
     }
     p.params_start = params_start;
     p.params_end = params_end;
@@ -1600,6 +1650,9 @@ fn closure_literal(src: Slice<u8>, p: &mut Layout) {
         block_stmt(src, p);
     } else {
         fail(p);
+    }
+    if (p.locals.len() > outer_locals) {
+        p.locals.truncate(outer_locals);
     }
 }
 
@@ -2241,8 +2294,12 @@ fn block_stmt(src: Slice<u8>, p: &mut Layout) {
         return;
     }
     mark_need(src, p, "{".bytes(), block);
+    let outer_locals = p.locals.len();
     while (p.failed == 0 && at(src, p, "}".bytes()) == false && lex::code(p.tok.kind) != 4) {
         statement(src, p);
+    }
+    if (p.locals.len() > outer_locals) {
+        p.locals.truncate(outer_locals); // names end with the block
     }
     need(src, p, "}".bytes());
     p.depth -= 1;
@@ -2259,6 +2316,7 @@ fn assignment(src: Slice<u8>, p: &mut Layout): bool {
 /// `Parser::simple`: a binding, an expression or an assignment, `;` when `semicolon`.
 fn simple(src: Slice<u8>, p: &mut Layout, semicolon: bool) {
     if (eat(src, p, "let".bytes()) || eat(src, p, "var".bytes())) {
+        p.locals.push(p.tok);
         identifier(src, p);
         if (eat(src, p, ":".bytes())) {
             parse_type(src, p);
@@ -2335,6 +2393,7 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
                             at(src, p, "null".bytes()) == false &&
                             is(src, following(src, p), "=".bytes());
             if (name_form) {
+                p.locals.push(p.tok);
                 identifier(src, p);
             } else {
                 match_pattern(src, p);
