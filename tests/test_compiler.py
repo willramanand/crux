@@ -1916,9 +1916,8 @@ class CompilerTests(unittest.TestCase):
             # D619: an element read conflicts with the call's own `&mut` argument.
             ("fn f(a: &mut i32, params xs: Slice<i32>) {} fn g() { var x = 1; f(&mut x, x, 1); }",
              "E0202", "exclusive loan"),
-            # Arrays of non-Copy / borrowed elements are not implemented yet (debt R5.8a).
-            ("struct D { v: i32; } drop fn D(self: &mut D) {} fn f(params xs: Slice<D>) {}",
-             "E0901", "noncopyable"),
+            # Linear elements stay unimplemented (DF.1a / DF.1b E0901).
+            ("fn f<linear T>(params xs: Slice<T>) {}", "E0901", "linear"),
         ]
         for body, code, text in cases:
             with self.subTest(body=body):
@@ -1928,6 +1927,27 @@ class CompilerTests(unittest.TestCase):
         # `params` stays an ordinary name outside a parameter's leading position.
         self.accept("module params_name;\nfn f(params: i32): i32 { let x = params; return x; }\n"
                     "fn main() {}\n")
+
+    def test_params_noncopy_elements(self):
+        # DF.1a / DF.1b: the caller array `T[N]` of a `params` call may hold destructor elements
+        # (spec: arguments pack like an array literal; arrays and views of any non-linear T).
+        # Temporaries and a moved local each drop once after the call; a single non-view
+        # argument packs too; zero arguments pass an empty view.
+        body = ("struct M{id:i32;} struct D{m:own M;} drop fn D(self:&mut D){} "
+                "fn make(id:i32):D{return {m:new M{id:id}};} "
+                "fn sum(params xs:Slice<D>):i32{var s=0;var i:usize=0;"
+                "while(i<xs.len()){s+=xs[i].m.id;i+=1;}return s;} "
+                "fn main():i32{let d=make(3);let r=sum(make(1),make(2),move d);"
+                "let e=make(4);let t=sum(move e);return r+t+sum();}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                _, _, run = self.resources(body, exit_code=10, mode=mode)
+                self.assertEqual(run.stderr.splitlines().count("crux.drop resources.D"), 4,
+                                 run.stderr)
+        # The moved local is gone after the call.
+        self.reject("module params_moved; struct D{v:i32;} drop fn D(self:&mut D){} "
+                    "fn f(params xs:Slice<D>){} fn main(){let d=D{v:1};f(move d);let x=d.v;}",
+                    "E0201")
 
     # IR that clang rejects is a compiler bug (E9000), reported with a bounded excerpt and the
     # module saved under the cache root; the next clean build of that slot removes the dump.
@@ -12414,7 +12434,8 @@ fn main():i32{
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
-        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn f(g: Fn(): i32){} fn main(){}"]:
+        # DF.1a stores `(own i32)[2]`; arrays of linear elements stay future.
+        for body in ["fn f<linear T>(x:T[2]){} fn main(){}", "async fn main(){}", "fn f(g: Fn(): i32){} fn main(){}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         # The legacy conformance list is refused for good (E0003 since E0411 retired, D706),
         # not unsupported.
