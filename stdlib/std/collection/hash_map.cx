@@ -833,6 +833,73 @@ pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots {
     return null;
 }
 
+/// Takes every entry out in `iter` order, borrowing the map (Rust `drain`): `for (kv in
+/// m.drain()) { .. }` owns each `kv`. The map is empty once the drain is dropped, even when it
+/// stopped early (the rest are dropped then); the blocks stay for reuse.
+pub fn Map.drain(self: &mut Self): MapDrain<K, V> from self {
+    return MapDrain<K, V> { map: &mut *self, at: 0 };
+}
+
+/// Moves every entry of `other` into the map (Rust `extend`); a key already present takes
+/// `other`'s value and keeps its stored key, like `insert`. Stops the program when the
+/// allocator fails (D830).
+pub fn Map.extend(self: &mut Self, other: Map<K, V>) {
+    let grown = match self.try_extend(move other) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(grown, "Map: allocation failed");
+}
+
+/// `extend`, returning the `AllocError` instead. Room for every entry of `other` is reserved
+/// first, so on failure the map is unchanged (and `other` is dropped).
+pub fn Map.try_extend(self: &mut Self, other: Map<K, V>) fails AllocError {
+    var from = move other;
+    try self.try_reserve(from.count);
+    var i: usize = 0;
+    while (i < from.room) {
+        if (from.tag(i) < 0x80) {
+            let kv = from.take_slot(i);
+            // Room is reserved: `insert` neither grows nor fails here.
+            let old = self.insert(move kv.key, move kv.value);
+        }
+        i = i + 1;
+    }
+    return ok();
+}
+
+/// Iterator taking a map's entries out (`Map.drain`); dropping it empties the map.
+pub ref struct MapDrain<K: hash::Hash + ops::Eq, V> impl iter::Iterator {
+    map: &mut Map<K, V>;
+    at: usize;
+}
+
+type MapDrain.Item = KeyValue<K, V>;
+
+/// The next entry, moved out of the map, or `null` at the end.
+pub fn MapDrain.next(self: &mut Self): KeyValue<K, V>? {
+    let map = &mut *self.map;
+    while (self.at < map.room) {
+        let i = self.at;
+        self.at = i + 1;
+        if (map.tag(i) < 0x80) {
+            // Every slot ends `EMPTY` when the drain is dropped, so no run needs a tombstone.
+            map.set_tag(i, EMPTY);
+            map.count = map.count - 1;
+            unsafe {
+                return map.slots.add(i).read();
+            }
+        }
+    }
+    return null;
+}
+
+/// Drops the entries not taken yet and clears every tombstone: the map is empty.
+drop fn MapDrain(self: &mut Self) {
+    let map = &mut *self.map;
+    map.clear();
+}
+
 /// Drops every entry (slot order), then frees both blocks.
 drop fn Map(self: &mut Self) {
     var i: usize = 0;

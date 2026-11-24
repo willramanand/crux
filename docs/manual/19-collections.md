@@ -434,6 +434,40 @@ fn main(): i32 {
 The Rust chain `entry(k).and_modify(f).or_insert(v)` is two statements for now, and a `for` over
 `values_mut()` names the iterator and moves it in (`for (n in move vs)`).
 
+`drain()` takes every entry out as an owned `KeyValue` and leaves the map empty (even when the loop
+stops early; the table stays allocated for reuse). `extend(other)` moves another map's entries in, the
+incoming value winning for a key both hold; `try_extend` reserves room first, so on failure the map is
+unchanged. `Set` has the same three.
+
+```crux run expect-exit=0
+module collections::map_drain;
+
+import std::collection::Map;
+
+fn main(): i32 {
+    var stock = Map<u32, u32>.new();
+    let a = stock.insert(1, 10);
+    let b = stock.insert(2, 20);
+    var delivery = Map<u32, u32>.new();
+    let c = delivery.insert(2, 25);   // replaces 20
+    let d = delivery.insert(3, 30);
+    stock.extend(move delivery);
+    var total: u32 = 0;
+    var out = stock.drain();
+    for (kv in move out) {            // kv: KeyValue<u32, u32>, owned
+        total += kv.value;
+    }
+    if (total != 65 || !stock.is_empty()) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+A `for` over `drain()` names the drain and moves it in, like `values_mut()`. `extend` takes a whole
+`Map` (or `Set`), not any iterator: a bound such as `I: Iterator` with `I.Item = KeyValue<K, V>` cannot
+be written yet.
+
 ## Hash sets: `Set`
 
 `Set<T>` holds each value once (Rust `HashSet`, C# `HashSet`). It is a `Map<T, ..>` underneath, so the
@@ -487,4 +521,4 @@ failure). Owned `union` / `intersection` sets wait for a `Clone` interface (the 
 today).
 
 Not yet: `a == b` on whole lists (it waits for conditional conformance, so `equal` is the way today),
-`sort`, `map` / `filter`, the full entry API and `try_insert` returning the old value (R5.10b slice 2).
+`sort`, `map` / `filter`, and `try_insert` returning the old value (a generic `V? fails E` result is E9000).

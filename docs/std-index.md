@@ -11,9 +11,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ascii` (7 items, `stdlib/std/ascii.cx`)
 - `std::atomic` (5 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (36 items, `stdlib/std/collection.cx`)
-- `std::collection::hash_map` (49 items, `stdlib/std/collection/hash_map.cx`)
-- `std::collection::hash_set` (30 items, `stdlib/std/collection/hash_set.cx`)
+- `std::collection` (38 items, `stdlib/std/collection.cx`)
+- `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
@@ -91,10 +91,12 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `MapIter` | re-export | `pub import std::collection::hash_map::MapIter` |  |
 | `Keys` | re-export | `pub import std::collection::hash_map::Keys` |  |
 | `Values` | re-export | `pub import std::collection::hash_map::Values` |  |
+| `MapDrain` | re-export | `pub import std::collection::hash_map::MapDrain` |  |
 | `Set` | re-export | `pub import std::collection::hash_set::Set` |  |
 | `SetIter` | re-export | `pub import std::collection::hash_set::SetIter` |  |
 | `Intersection` | re-export | `pub import std::collection::hash_set::Intersection` |  |
 | `Difference` | re-export | `pub import std::collection::hash_set::Difference` |  |
+| `SetDrain` | re-export | `pub import std::collection::hash_set::SetDrain` |  |
 | `ArrayList` | struct | `pub struct ArrayList<T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
 | `ArrayList.new` | fn | `pub fn ArrayList.new(): Self` | An empty list on the global heap; nothing is allocated until the first push. |
 | `ArrayList.using` | fn | `pub fn ArrayList.using(allocator: AllocRef): Self` | An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet. |
@@ -176,6 +178,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `MapIterMut.next` | fn | `pub fn MapIterMut.next(self: &mut Self): KeyValueMut<K, V>? from self.slots` | The next full slot's key and writable value, or `null` at the end. |
 | `ValuesMut` | ref struct | `pub ref struct ValuesMut<K, V> impl iter::Iterator` | Iterator over a map's writable values (`Map.values_mut`). |
 | `ValuesMut.next` | fn | `pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots` | The next writable value, or `null` at the end. |
+| `Map.drain` | fn | `pub fn Map.drain(self: &mut Self): MapDrain<K, V> from self` | Takes every entry out in `iter` order, borrowing the map (Rust `drain`): `for (kv in m.drain()) { .. |
+| `Map.extend` | fn | `pub fn Map.extend(self: &mut Self, other: Map<K, V>)` | Moves every entry of `other` into the map (Rust `extend`); a key already present takes `other`'s value and keeps its stored key, like `insert`. |
+| `Map.try_extend` | fn | `pub fn Map.try_extend(self: &mut Self, other: Map<K, V>) fails AllocError` | `extend`, returning the `AllocError` instead. |
+| `MapDrain` | ref struct | `pub ref struct MapDrain<K: hash::Hash + ops::Eq, V> impl iter::Iterator` | Iterator taking a map's entries out (`Map.drain`); dropping it empties the map. |
+| `MapDrain.next` | fn | `pub fn MapDrain.next(self: &mut Self): KeyValue<K, V>?` | The next entry, moved out of the map, or `null` at the end. |
 
 ## `std::collection::hash_set`
 
@@ -199,6 +206,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Set.try_reserve` | fn | `pub fn Set.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more values without another rebuild. |
 | `Set.reserve` | fn | `pub fn Set.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
 | `Set.clear` | fn | `pub fn Set.clear(self: &mut Self)` | Drops every value; the capacity is kept. |
+| `Set.drain` | fn | `pub fn Set.drain(self: &mut Self): SetDrain<T> from self` | Takes every value out in `iter` order, borrowing the set (Rust `drain`); the set is empty once the drain is dropped, even when it stopped early. |
+| `Set.extend` | fn | `pub fn Set.extend(self: &mut Self, other: Set<T>)` | Moves every value of `other` into the set (Rust `extend`); a value already present stays and `other`'s copy is dropped. |
+| `Set.try_extend` | fn | `pub fn Set.try_extend(self: &mut Self, other: Set<T>) fails AllocError` | `extend`, returning the `AllocError` instead; on failure the set is unchanged (and `other` is dropped). |
 | `Set.is_subset` | fn | `pub fn Set.is_subset(self: &Self, other: &Set<T>): bool` | True when every value of `self` is in `other`. |
 | `Set.is_superset` | fn | `pub fn Set.is_superset(self: &Self, other: &Set<T>): bool` | True when every value of `other` is in `self`. |
 | `Set.is_disjoint` | fn | `pub fn Set.is_disjoint(self: &Self, other: &Set<T>): bool` | True when `self` and `other` share no value. |
@@ -207,6 +217,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Set.difference` | fn | `pub fn Set.difference(self: &Self, other: &Set<T>): Difference<T> from self, other` | The values of `self` that are not in `other` (Rust `difference`), borrowing both sets. |
 | `SetIter` | ref struct | `pub ref struct SetIter<T> impl iter::Iterator` | Iterator over a set's values (`Set.iter`); items borrow the set. |
 | `SetIter.next` | fn | `pub fn SetIter.next(self: &mut Self): &T? from self.inner` | The next value, or `null` at the end. |
+| `SetDrain` | ref struct | `pub ref struct SetDrain<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator taking a set's values out (`Set.drain`); dropping it empties the set. |
+| `SetDrain.next` | fn | `pub fn SetDrain.next(self: &mut Self): T?` | The next value, moved out of the set, or `null` at the end. |
 | `Intersection` | ref struct | `pub ref struct Intersection<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are in another (`Set.intersection`). |
 | `Intersection.next` | fn | `pub fn Intersection.next(self: &mut Self): &T? from self.inner` | The next value also in the other set, or `null` at the end. |
 | `Difference` | ref struct | `pub ref struct Difference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are not in another (`Set.difference`). |

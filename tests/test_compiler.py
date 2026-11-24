@@ -17584,6 +17584,121 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=42, mode=mode)
 
+    def test_std_map_drain_extend(self):
+        # R5.10b slice 3: Map / Set drain (owned items, map empty once the drain drops, even
+        # early; blocks kept) and extend (later value wins; Set keeps the stored value);
+        # try_extend under Failing at request k leaves the map unchanged, Counting: no leak.
+        # O0 + O2. A live drain holds the map's exclusive loan (E0202).
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Map;
+        import std::collection::Set;
+        import std::memory::AllocRef;
+        import std::memory::AllocError;
+        import std::memory::Heap;
+        import std::memory::testing::Counting;
+        import std::memory::testing::Failing;
+        import std::shared::Shared;
+        import std::cell::Cell;
+
+        struct Probe { log: Shared<Cell<i32>>; n: u64; }
+        drop fn Probe(self: &mut Probe) { self.log.get().set(self.log.get().get() + 1); }
+
+        fn grow(t: &mut Map<u64, u64>, n: u64): bool {
+            var o = Map<u64, u64>.new();
+            var j: u64 = 0;
+            while (j < n) { let x = o.insert(j, j * 2); j += 1; }
+            return match t.try_extend(move o) { ok() => true, err(e) => false, };
+        }
+
+        fn main(): i32 {
+            // drain: all entries owned, map empty after, reusable.
+            var m = Map<u64, u64>.new();
+            var i: u64 = 0;
+            while (i < 100) { let o = m.insert(i, i + 1); i += 1; }
+            let cap = m.capacity();
+            var sum: u64 = 0;
+            var seen: u64 = 0;
+            var dm = m.drain();
+            for (kv in move dm) { sum += kv.value - kv.key; seen += 1; }
+            if (sum != 100 || seen != 100 || m.len() != 0 || m.capacity() != cap) { return 1; }
+            let k: u64 = 5;
+            if (m.contains_key(&k)) { return 2; }
+            let o = m.insert(5, 6);
+            if (m.len() != 1) { return 3; }
+
+            // early-stopped drain drops the rest once.
+            let log = Shared.new(Cell.new(0));
+            {
+                var p = Map<u64, Probe>.new();
+                var j: u64 = 0;
+                while (j < 30) { let x = p.insert(j, Probe { log: log.clone(), n: j }); j += 1; }
+                {
+                    var d = p.drain();
+                    var taken: u64 = 0;
+                    while (taken < 10) { if let kv = d.next() { taken += 1; } else { return 4; } }
+                    if (log.get().get() != 10) { return 5; }
+                }
+                if (log.get().get() != 30 || p.len() != 0) { return 6; }
+                let y = p.insert(1, Probe { log: log.clone(), n: 1 });
+            }
+            if (log.get().get() != 31) { return 7; }
+
+            // extend: later value wins, len = union.
+            var a = Map<u64, u64>.new();
+            var b = Map<u64, u64>.new();
+            i = 0;
+            while (i < 50) { let x = a.insert(i, 0); let y = b.insert(i + 25, 1); i += 1; }
+            a.extend(move b);
+            if (a.len() != 75) { return 8; }
+            let k3: u64 = 30;
+            if let g = a.get(&k3) { if (*g != 1) { return 9; } } else { return 10; }
+            let k4: u64 = 3;
+            if let g = a.get(&k4) { if (*g != 0) { return 11; } } else { return 12; }
+
+            // Set drain / extend.
+            var s = Set<u64>.new();
+            var t = Set<u64>.new();
+            i = 0;
+            while (i < 20) { let x = s.insert(i); let y = t.insert(i + 10); i += 1; }
+            s.extend(move t);
+            if (s.len() != 30) { return 13; }
+            var tot: u64 = 0;
+            var ds = s.drain();
+            for (v in move ds) { tot += v; }
+            if (tot != 435 || s.len() != 0) { return 14; }
+
+            // try_extend under Failing at request k: unchanged on failure; Counting: no leak.
+            var n: usize = 0;
+            while (n < 6) {
+                let c = Shared.new(Counting.new(Failing.new(Heap {}, n)));
+                {
+                    var t2 = Map<u64, u64>.using(AllocRef.shared(c.clone()));
+                    var q: u64 = 1;
+                    var failed = false;
+                    while (q < 8 && !failed) {
+                        let before = t2.len();
+                        if (!grow(&mut t2, q * 10)) {
+                            failed = true;
+                            if (t2.len() != before) { return 15; }
+                        }
+                        q += 1;
+                    }
+                    if (!failed) { return 16; }
+                }
+                if (c.get().live_blocks() != 0) { return 17; }
+                n += 1;
+            }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        head = "module m; import std::collection::Map; "
+        self.reject(head + "fn main() { var m = Map<u32, u32>.new(); var d = m.drain();"
+                    " let n = m.len(); let x = d.next(); }", "E0202")
+
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
         # take / for / is_subset / is_superset / is_disjoint / intersection / difference /

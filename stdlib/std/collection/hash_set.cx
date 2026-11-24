@@ -17,6 +17,7 @@ module std::collection::hash_set;
 
 import std::collection::hash_map::Map;
 import std::collection::hash_map::Keys;
+import std::collection::hash_map::MapDrain;
 import std::hash;
 import std::iter;
 import std::memory::AllocError;
@@ -128,6 +129,27 @@ pub fn Set.clear(self: &mut Self) {
     self.map.clear();
 }
 
+/// Takes every value out in `iter` order, borrowing the set (Rust `drain`); the set is empty
+/// once the drain is dropped, even when it stopped early.
+pub fn Set.drain(self: &mut Self): SetDrain<T> from self {
+    return SetDrain<T> { inner: self.map.drain() };
+}
+
+/// Moves every value of `other` into the set (Rust `extend`); a value already present stays
+/// and `other`'s copy is dropped. Stops the program when the allocator fails (D830).
+pub fn Set.extend(self: &mut Self, other: Set<T>) {
+    let o = move other;
+    self.map.extend(move o.map);
+}
+
+/// `extend`, returning the `AllocError` instead; on failure the set is unchanged (and `other`
+/// is dropped).
+pub fn Set.try_extend(self: &mut Self, other: Set<T>) fails AllocError {
+    let o = move other;
+    try self.map.try_extend(move o.map);
+    return ok();
+}
+
 /// True when every value of `self` is in `other`.
 pub fn Set.is_subset(self: &Self, other: &Set<T>): bool {
     if (self.len() > other.len()) {
@@ -186,6 +208,22 @@ type SetIter.Item = &T;
 /// The next value, or `null` at the end.
 pub fn SetIter.next(self: &mut Self): &T? from self.inner {
     return self.inner.next();
+}
+
+/// Iterator taking a set's values out (`Set.drain`); dropping it empties the set.
+pub ref struct SetDrain<T: hash::Hash + ops::Eq> impl iter::Iterator {
+    inner: MapDrain<T, Present>;
+}
+
+type SetDrain.Item = T;
+
+/// The next value, moved out of the set, or `null` at the end.
+pub fn SetDrain.next(self: &mut Self): T? {
+    if let kv = self.inner.next() {
+        let entry = move kv;
+        return move entry.key;
+    }
+    return null;
 }
 
 /// Iterator over the values of one set that are in another (`Set.intersection`).
