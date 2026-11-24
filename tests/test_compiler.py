@@ -9867,6 +9867,46 @@ fn main():i32{
             codes.append(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode)
         self.assertEqual(codes, [3, 9])
 
+    def test_projection_inline_private_helper_rekeys(self):
+        # D788: a private projection reached through an imported generic's instance is not in
+        # api's interface text; editing it must still change what main runs (never a stale inline).
+        api = ("module api;pub struct P{pub a:i32;pub b:i32;}fn P.g(self:Self):i32{return self.FIELD;}"
+               "pub fn wrap<T>(p:P,t:T):i32{return p.g();}\n")
+        source = self.module_fixture({
+            "main.cx": "module main;import api;fn main():i32{let p=api::P{a:3,b:9};return api::wrap(p,1);}",
+            "api.cx": api.replace("FIELD", "a"),
+        })
+        output = source.parent / ("projection-private.exe" if os.name == "nt" else "projection-private")
+        codes = []
+        for field in ("a", "b"):
+            (source.parent / "api.cx").write_text(api.replace("FIELD", field))
+            result = self.invoke("build", source, "-o", output, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            codes.append(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode)
+        self.assertEqual(codes, [3, 9])
+
+    def test_projection_inline_reuses_scratch(self):
+        # D788: inlined calls with by-value struct arguments reuse their copy slots: a function
+        # of many such calls keeps one scratch alloca per argument position, not one per call.
+        calls = " + ".join(["pick(p, q)", "pick(q, p)"] * 8)
+        source = WORK / "projection_scratch.cx"
+        source.write_text("module main;\nstruct P { a: i32; b: i32; }\n"
+                          "fn pick(x: P, y: P): i32 { return y.b; }\n"
+                          "fn main(): i32 {\n    let p = P{a: 1, b: 2};\n    let q = P{a: 3, b: 4};\n"
+                          f"    let s = {calls};\n    let t = pick(p, q) * pick(q, p);\n"
+                          "    return s + t;\n}\n")
+        executable = WORK / ("projection_scratch" + (".exe" if os.name == "nt" else ""))
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        main = function_body("".join(slot_ir(path.parent) for path in records), "crux_fn_main$main")
+        self.assertIsNone(re.search(r"call [^\n]*@crux_fn_main\$pick", main), main[:400])
+        self.assertLessEqual(len(re.findall(r"%agg\d+ = alloca", main)), 2, main[:800])
+        run = subprocess.run([str(executable)], timeout=60 * CPU_FACTOR)
+        self.assertEqual(run.returncode, 8 * (4 + 2) + 8)
+
     def test_marker_interface_hash(self):
         # H4.1b (D856): Share / Transfer are a function of hashed inputs. A private field turning
         # into a Cell changes the api fingerprint and a rebuild of main then refuses the bound;

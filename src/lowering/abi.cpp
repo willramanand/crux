@@ -281,15 +281,18 @@ const Function* Backend::projection_callee(const std::string& link_name) {
     const Function* found = nullptr;
     if (const auto callee = partition.functions.find(link_name);
         callee != partition.functions.end() && inline_projection(*callee->second)) {
-        // The callee's unit by address: the caller's own or a direct import (their interface,
-        // projection bodies included, is in the caller's CGU key).
+        // The callee's unit by address: the caller's own (its source is in the CGU key, as a
+        // provider's is for an instance) or a direct import whose interface_text printed the
+        // body: only a public_symbol gets an `inline` line, so a private callee reached through
+        // an import (a generic instance's helper) stays a call rather than risk a stale key.
         const auto* target = callee->second;
         const auto within = [&](size_t unit) {
             const auto& fns = program.units[unit]->module.functions;
             return !fns.empty() && target >= fns.data() && target < fns.data() + fns.size();
         };
         if (within(current_unit) ||
-            std::ranges::any_of(deep_import_order(program, current_unit), within)) {
+            (target->public_symbol &&
+             std::ranges::any_of(deep_import_order(program, current_unit), within))) {
             found = target;
         }
     }
@@ -312,6 +315,10 @@ std::optional<Value> Backend::inline_call(const Expr& call) {
     saved.reserve(call.args.size());
     std::vector<Addr> slots;
     slots.reserve(call.args.size());
+    // The argument copies are dead once the scalar body value is computed (a projection never
+    // yields an address into them): hand them back here, like call_value's Indirect copies,
+    // so a statement of many inlined calls reuses one slot per type.
+    const auto mark = taken_scratch.size();
     for (const auto& arg : call.args) {
         if (memory(arg->type) && call.args.size() == 1) {
             slots.push_back(view(*arg));
@@ -345,6 +352,7 @@ std::optional<Value> Backend::inline_call(const Expr& call) {
             locals.erase(symbol);
         }
     }
+    release_scratch(mark);
     return value;
 }
 Value Backend::call_value(const Expr& call, const Addr& dest) {

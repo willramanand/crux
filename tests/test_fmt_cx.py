@@ -1103,6 +1103,27 @@ def check_cli(fmt_cx, crux, work):
     expect("help", r.returncode == 0 and r.stdout == HELP, r.stderr)
     r = run("-", "--stdin-filepath", "in.cx", data=UGLY)
     expect("dash-stdin", (r.returncode, r.stdout) == (0, PRETTY), r.stderr)
+    # s1-9b4 nit (D788): a directory entry whose name is not UTF-8 (a lone surrogate on Windows,
+    # a 0xFF byte on POSIX) is walked: listed by its lossy name, rewritten. Windows C++ engine
+    # (`CRUX_FMT_ENGINE=cxx`) converts the path through the ANSI code page and refuses the
+    # whole run instead (FMT0002, nothing written); fmt-cx = shipped default keeps the walk.
+    odd = "x\ud800.cx" if os.name == "nt" else os.fsdecode(b"x\xff.cx")
+    seen = {}
+    for tool, command in (("cx", [fmt_cx]), ("cpp", [crux, "fmt"])):
+        folder = root / ("odd-" + tool)
+        folder.mkdir()
+        (folder / odd).write_bytes(UGLY)
+        (folder / "a.cx").write_bytes(UGLY)
+        check = subprocess.run(command + ["--check", "."], capture_output=True, cwd=folder, timeout=60)
+        write = subprocess.run(command + ["."], capture_output=True, cwd=folder, timeout=60)
+        names = [line.rsplit(os.sep.encode(), 1)[-1] for line in check.stderr.splitlines()]
+        seen[tool] = (check.returncode, names, write.returncode, (folder / odd).read_bytes())
+    expect("non-utf8-entry", seen["cx"][0] == 1 and len(seen["cx"][1]) == 2
+           and seen["cx"][2] == 0 and seen["cx"][3] == PRETTY, seen)
+    if os.name == "nt":
+        cpp = seen["cpp"]
+        expect("non-utf8-entry-cxx", cpp[0] == 2 and cpp[1][0].startswith(b"FMT0002")
+               and cpp[3] == UGLY, cpp)
     failures += check_swap(crux, work)
     return failures
 

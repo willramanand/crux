@@ -406,6 +406,15 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   rekeys importers. Why not `alwaysinline` / leave it to LLVM: O2 spent the time in IPSCCP over
   thousands of call sites, and O0 kept every call. Why not a lang-item fast path: the same rule
   serves every user accessor (no name list in the compiler). `CStr.ptr` is one expression now.
+- D788 (r6a-9ef, s1-9b4 review nits, builder default): (a) an imported projection inlines only when
+  it is a `public_symbol` (exactly what `interface_text` prints an `inline` line for); a private
+  helper reached through an imported generic's instance stays a call unless its unit is the one
+  being lowered (provider source is in that CGU key). (b) `inline_call` hands its argument copies
+  back as soon as the body value exists (already true through the enclosing `expression()`
+  release; now local). (c) fmt-cx walks a non-UTF-8 directory entry (lossy name in messages,
+  file rewritten); the Windows C++ engine (`CRUX_FMT_ENGINE=cxx`) refuses that run with FMT0002
+  (ANSI code page conversion), kept as is: fmt-cx is the shipped default. Alt: fix the C++ walk
+  (wide paths through `format_main.cpp`) for parity.
 - D786 (s1-9b4, lead preference): a static of a ref struct type stays E0207, `static G: CStr = c"x";`
   included (since D785 it is no longer a plain value). Why not allow `'static` literal views: a
   static's type would then need a loan set the static check does not model (no `from static`
@@ -729,6 +738,13 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   0.332 s, O0 equal. Tests: test_projection_inline (no accessor call in `main`, exit value),
   test_projection_inline_rekeys_importer (an edited body rebuilds the importer: fails without the
   interface line).
+- s1-9b4 nits (r6a-9ef, D788): the gate vs key audit found no stale path (no body-less interface
+  load exists; a private helper inlined in a generic instance is covered by the provider source
+  key); the `public_symbol` gate makes the rule match `interface_text` literally. Guards:
+  test_projection_inline_private_helper_rekeys (edit a private projection behind `wrap<T>`: 3 ->
+  9), test_projection_inline_reuses_scratch (16 inlined two-struct-arg calls in one statement:
+  <= 2 `%agg` allocas; both pass on the old code too: the enclosing `expression()` already
+  released the copies). fmt-cx-cli `non-utf8-entry`.
 
 ### DF.3c
 - Slice 1: shared `slice::split_first` / `split_at` (D771), test `test_std_slice_split` (Rust parity values
