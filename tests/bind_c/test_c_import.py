@@ -196,10 +196,20 @@ def lsp_case(crux, root):
          "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 17}}},
         {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
          "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 14}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition",
+         "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 17}}},
     ])
     expect("LSP: no diagnostics on the importing file", diagnostics == [], str(diagnostics))
     hover = json.dumps(replies.get(2, {}).get("result"))
     expect("LSP: hover on demo::DEMO_ANSWER shows the binding", "DEMO_ANSWER" in hover, hover)
+    # R6a.9e slice 2 (D790): the C-import marker names the header; go-to-def opens the
+    # generated module in the project cache.
+    expect("LSP: hover marks a C import from its header",
+           "C import from `demo.h`" in hover, hover)
+    definition = json.dumps(replies.get(4, {}).get("result"))
+    generated = (root / ".crux" / "c-import" / "c" / "demo.cx").resolve().as_uri()
+    expect("LSP: go-to-definition opens the generated module",
+           generated.lower() in definition.lower(), definition)
     completion = json.dumps(replies.get(3, {}).get("result"))
     expect("LSP: completion after demo:: lists bound items",
            "DEMO_BONUS" in completion and "demo_point" in completion, completion[:2000])
