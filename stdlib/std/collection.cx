@@ -19,6 +19,12 @@ import std::memory::Allocator;
 import std::memory::AllocRef;
 import std::ops;
 
+pub import std::collection::hash_map::Map;
+pub import std::collection::hash_map::KeyValue;
+pub import std::collection::hash_map::MapIter;
+pub import std::collection::hash_map::Keys;
+pub import std::collection::hash_map::Values;
+
 /// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).
 type ElementPtr<T> = T*;

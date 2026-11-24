@@ -1,0 +1,534 @@
+/// The hash map leaf of `std::collection` (R5.10b, D962, D963); users import it through the
+/// facade: `import std::collection::Map;`.
+///
+/// `Map<K, V>` = unordered map from keys `K: hash::Hash + ops::Eq` to values `V` (Rust
+/// `HashMap`, C# `Dictionary`). Layout: SwissTable-style open addressing over one control byte
+/// per slot (`EMPTY`, `DELETED` or the 7-bit tag `h2` of a full slot's hash) beside one array of
+/// `KeyValue<K, V>` slots; the slot count is 0 or a power of two >= 8.
+///
+/// - Probing: linear from `h1 = hash >> 7`, one control byte at a time (slice 1; scalar 8-byte
+///   group probes and SIMD groups at H7). A slot's key is compared only when its tag matches.
+/// - Load factor 7/8 counting tombstones: an insert that would pass it rebuilds the table
+///   (double, or the same size when tombstones made most of the load).
+/// - `remove` leaves a tombstone unless the next slot is empty.
+/// - Hash = keyed SipHash-1-3 (`std::hash`). `Map.new()` uses a fixed key until std has OS
+///   randomness (D962, R6a); `with_seed(k0, k1)` picks the key. A fixed key lets a party that
+///   chooses the keys force long probe runs (HashDoS), so seed maps that hold untrusted keys.
+/// - Growth is visible at the call (rule 11): `insert` / `reserve` / `get_or_insert` stop the
+///   program when the allocator fails (D830); their `try_` twins return the `AllocError` and
+///   leave the map unchanged (the moved-in key and value are dropped).
+/// - `get` / `iter` borrow the map, so an insert while a reference lives is a borrow error.
+/// - Dropping the map drops every key and value once, then frees both blocks.
+module std::collection::hash_map;
+
+import std::hash;
+import std::iter;
+import std::memory;
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Allocator;
+import std::memory::AllocRef;
+import std::ops;
+
+type SlotPtr<K, V> = KeyValue<K, V>*;
+type BytePtr = u8*;
+
+/// Control byte of a never-used slot (high bit set, like `DELETED`; full slots are 0..127).
+const EMPTY: u8 = 0x80;
+/// Control byte of a removed slot (a tombstone: probes continue past it).
+const DELETED: u8 = 0xfe;
+/// The smallest non-zero slot count.
+const MIN_SLOTS: usize = 8;
+/// The default SipHash key (D962) until std has OS randomness.
+const SEED0: u64 = 0x736f6d6570736575;
+const SEED1: u64 = 0x646f72616e646f6d;
+const MAX: usize = 18446744073709551615;
+
+/// One stored entry. `for (kv in map)` yields `&KeyValue<K, V>`: `kv.key`, `kv.value`.
+pub struct KeyValue<K, V> {
+    /// The key (never changed while stored).
+    pub key: K;
+    /// The value.
+    pub value: V;
+}
+
+/// A hash map (see the module doc). Invariant: `ctrl` holds `room` control bytes and `slots`
+/// `room` slots from `alloc` (none when `room == 0`); exactly `count` control bytes are full
+/// tags and their slots are initialized; `tombs` bytes are `DELETED`; `count + tombs` stays
+/// within 7/8 of `room`, so every probe meets an `EMPTY` byte.
+pub struct Map<K: hash::Hash + ops::Eq, V> {
+    ctrl: u8*;
+    slots: KeyValue<K, V>*;
+    room: usize;
+    count: usize;
+    tombs: usize;
+    k0: u64;
+    k1: u64;
+    alloc: AllocRef;
+}
+
+/// The most entries `room` slots hold before a rebuild (7/8 load factor).
+fn limit(room: usize): usize {
+    return room - room / 8;
+}
+
+/// The control-byte block layout for `room` slots.
+fn ctrl_layout(room: usize): Layout fails AllocError {
+    return Layout.from_size_align(room, 1);
+}
+
+/// The slot block layout for `room` slots; past `isize::MAX` bytes is `invalid_layout`.
+fn slot_layout<K, V>(room: usize): Layout fails AllocError {
+    let size = memory::size_of<KeyValue<K, V>>();
+    if (size != 0 && room > MAX / size) {
+        return err(AllocError.invalid_layout);
+    }
+    return Layout.from_size_align(room * size, memory::align_of<KeyValue<K, V>>());
+}
+
+/// A dangling pointer aligned for `T` (no block).
+fn dangling<T>(): T* {
+    unsafe {
+        return memory::without_provenance<T>(memory::align_of<T>());
+    }
+}
+
+/// An empty map on the global heap with the default key; nothing is allocated yet.
+pub fn Map.new(): Self {
+    return Map.using(AllocRef.heap());
+}
+
+/// An empty map whose blocks come from `allocator` (moved in), default key.
+pub fn Map.using(allocator: AllocRef): Self {
+    return Map<K, V> {
+        ctrl: dangling<u8>(),
+        slots: dangling<KeyValue<K, V>>(),
+        room: 0,
+        count: 0,
+        tombs: 0,
+        k0: SEED0,
+        k1: SEED1,
+        alloc: move allocator,
+    };
+}
+
+/// An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a
+/// secret random key for maps that hold untrusted keys, a fixed one for reproducible output.
+pub fn Map.with_seed(k0: u64, k1: u64): Self {
+    var map = Map<K, V>.using(AllocRef.heap());
+    map.k0 = k0;
+    map.k1 = k1;
+    return move map;
+}
+
+/// The number of entries.
+pub fn Map.len(self: &Self): usize {
+    return self.count;
+}
+
+/// True when the map holds no entry.
+pub fn Map.is_empty(self: &Self): bool {
+    return self.count == 0;
+}
+
+/// The number of entries the map holds without rebuilding.
+pub fn Map.capacity(self: &Self): usize {
+    return limit(self.room) - self.tombs;
+}
+
+/// The allocator the map uses.
+pub fn Map.allocator(self: &Self): &AllocRef from self {
+    return &self.alloc;
+}
+
+fn Map.tag(self: &Self, i: usize): u8 {
+    unsafe {
+        return self.ctrl.add(i).read();
+    }
+}
+
+fn Map.set_tag(self: &mut Self, i: usize, tag: u8) {
+    unsafe {
+        self.ctrl.add(i).write(tag);
+    }
+}
+
+fn Map.slot(self: &Self, i: usize): &KeyValue<K, V> from self {
+    unsafe {
+        let view = Slice.from_raw_parts(self, self.slots.cast_const(), self.room);
+        return &view[i];
+    }
+}
+
+fn Map.slot_mut(self: &mut Self, i: usize): &mut KeyValue<K, V> from self {
+    let p = self.slots;
+    let n = self.room;
+    unsafe {
+        let view = SliceMut.from_raw_parts_mut(self, p, n);
+        return &mut view[i];
+    }
+}
+
+fn Map.hash_of(self: &Self, key: &K): u64 {
+    return hash::hash_one(self.k0, self.k1, key);
+}
+
+/// The slot holding `key` (hash `h`), or `null`.
+fn Map.find(self: &Self, h: u64, key: &K): usize? {
+    if (self.room == 0) {
+        return null;
+    }
+    let mask = self.room - 1;
+    let want = (h & 0x7f) as u8;
+    var i = ((h >> 7) as usize) & mask;
+    while (true) {
+        let tag = self.tag(i);
+        if (tag == EMPTY) {
+            return null;
+        }
+        if (tag == want && self.slot(i).key.eq(key)) {
+            return i;
+        }
+        i = (i + 1) & mask;
+    }
+    return null;
+}
+
+/// The first `EMPTY` or `DELETED` slot on `h`'s probe run (room > count + tombs).
+fn Map.free_slot(self: &Self, h: u64): usize {
+    let mask = self.room - 1;
+    var i = ((h >> 7) as usize) & mask;
+    while (self.tag(i) < 0x80) {
+        i = (i + 1) & mask;
+    }
+    return i;
+}
+
+/// Moves `entry` into the free slot `i` with tag `h2(h)`.
+fn Map.place(self: &mut Self, i: usize, h: u64, entry: KeyValue<K, V>) {
+    if (self.tag(i) == DELETED) {
+        self.tombs = self.tombs - 1;
+    }
+    self.set_tag(i, (h & 0x7f) as u8);
+    unsafe {
+        self.slots.add(i).write(move entry);
+    }
+    self.count = self.count + 1;
+}
+
+/// Rebuilds the table into fresh blocks of `room` slots (a power of two >= 8 whose 7/8 holds
+/// `count`), dropping every tombstone. On failure the map is unchanged.
+fn Map.rebuild(self: &mut Self, room: usize) fails AllocError {
+    let ctrl_new = try self.alloc.alloc(try ctrl_layout(room));
+    let size = memory::size_of<KeyValue<K, V>>();
+    var slots_new = dangling<KeyValue<K, V>>();
+    if (size != 0) {
+        let layout = try slot_layout<K, V>(room);
+        match self.alloc.alloc(layout) {
+            ok(block) => {
+                unsafe {
+                    slots_new = memory::transmute<SlotPtr<K, V>>(block);
+                }
+            },
+            err(e) => {
+                unsafe {
+                    self.alloc.free(ctrl_new, try ctrl_layout(room));
+                }
+                return err(e);
+            },
+        }
+    }
+    unsafe {
+        memory::set_bytes(ctrl_new, EMPTY, room);
+    }
+    let mask = room - 1;
+    var i: usize = 0;
+    while (i < self.room) {
+        if (self.tag(i) < 0x80) {
+            let h = self.hash_of(&self.slot(i).key);
+            var j = ((h >> 7) as usize) & mask;
+            unsafe {
+                while (ctrl_new.add(j).read() != EMPTY) {
+                    j = (j + 1) & mask;
+                }
+                ctrl_new.add(j).write((h & 0x7f) as u8);
+                memory::copy_nonoverlapping(
+                    self.slots.add(i).cast_const(),
+                    slots_new.add(j),
+                    1
+                );
+            }
+        }
+        i = i + 1;
+    }
+    self.free_blocks();
+    self.ctrl = ctrl_new;
+    self.slots = slots_new;
+    self.room = room;
+    self.tombs = 0;
+    return ok();
+}
+
+/// Frees both blocks (entries already moved out or dropped); `room` is left to the caller.
+fn Map.free_blocks(self: &mut Self) {
+    if (self.room == 0) {
+        return;
+    }
+    // Both layouts were valid when the blocks were made, so the error arms never run.
+    match ctrl_layout(self.room) {
+        ok(layout) => {
+            unsafe {
+                self.alloc.free(self.ctrl, layout);
+            }
+        },
+        err(e) => {},
+    }
+    if (memory::size_of<KeyValue<K, V>>() == 0) {
+        return;
+    }
+    match slot_layout<K, V>(self.room) {
+        ok(layout) => {
+            unsafe {
+                self.alloc.free(memory::transmute<BytePtr>(self.slots), layout);
+            }
+        },
+        err(e) => {},
+    }
+}
+
+/// Makes room for at least `additional` more entries without another rebuild. On failure the
+/// map is unchanged.
+pub fn Map.try_reserve(self: &mut Self, additional: usize) fails AllocError {
+    if (additional > MAX - self.count) {
+        return err(AllocError.invalid_layout);
+    }
+    let needed = self.count + additional;
+    if (needed + self.tombs <= limit(self.room)) {
+        return ok();
+    }
+    var target = needed;
+    // Tombstones made most of the load: rebuild at the same size; else at least double.
+    if (needed <= limit(self.room) / 2) {
+        target = limit(self.room);
+    } else if (target < limit(self.room) + 1) {
+        target = limit(self.room) + 1;
+    }
+    var room = MIN_SLOTS;
+    while (limit(room) < target) {
+        if (room > MAX / 2) {
+            return err(AllocError.invalid_layout);
+        }
+        room = room * 2;
+    }
+    return self.rebuild(room);
+}
+
+/// `try_reserve`; stops the program when the allocator fails (D830).
+pub fn Map.reserve(self: &mut Self, additional: usize) {
+    let grown = match self.try_reserve(additional) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(grown, "Map: allocation failed");
+}
+
+/// The value for `key`, or `null` (C# `TryGetValue`).
+pub fn Map.get(self: &Self, key: &K): &V? from self {
+    if let i = self.find(self.hash_of(key), key) {
+        return &self.slot(i).value;
+    }
+    return null;
+}
+
+/// The value for `key`, writable, or `null`.
+pub fn Map.get_mut(self: &mut Self, key: &K): &mut V? from self {
+    if let i = self.find(self.hash_of(key), key) {
+        return &mut self.slot_mut(i).value;
+    }
+    return null;
+}
+
+/// True when the map holds `key`.
+pub fn Map.contains_key(self: &Self, key: &K): bool {
+    return self.find(self.hash_of(key), key) != null;
+}
+
+/// Maps `key` to `value`, dropping the old value when `key` was present (the old key is kept,
+/// the new one dropped, like Rust). On failure the map is unchanged and `key` / `value` are
+/// dropped. To get the old value back: `try m.try_reserve(1);` then `m.insert(k, v)`, which
+/// cannot allocate after that (a generic `V? fails E` result is an E9000 today; debt R5.10b).
+pub fn Map.try_insert(self: &mut Self, key: K, value: V) fails AllocError {
+    let h = self.hash_of(&key);
+    if let i = self.find(h, &key) {
+        self.slot_mut(i).value = move value;
+        return ok();
+    }
+    if (self.count + self.tombs >= limit(self.room)) {
+        try self.try_reserve(1);
+    }
+    let at = self.free_slot(h);
+    self.place(at, h, KeyValue<K, V> { key: move key, value: move value });
+    return ok();
+}
+
+/// Maps `key` to `value`; returns the old value when `key` was present (the old key is kept,
+/// the new one dropped, like Rust). Stops the program when the allocator fails (D830).
+pub fn Map.insert(self: &mut Self, key: K, value: V): V? {
+    let h = self.hash_of(&key);
+    if let i = self.find(h, &key) {
+        return memory::replace(&mut self.slot_mut(i).value, move value);
+    }
+    if (self.count + self.tombs >= limit(self.room)) {
+        self.reserve(1);
+    }
+    let at = self.free_slot(h);
+    self.place(at, h, KeyValue<K, V> { key: move key, value: move value });
+    return null;
+}
+
+/// The value for `key`, inserting `value` first when `key` is absent (entry API core: Rust
+/// `entry(k).or_insert(v)`; `value` is dropped when `key` is present). Stops the program when
+/// the allocator fails (D830); fallible form: `try m.try_reserve(1);` first.
+pub fn Map.get_or_insert(self: &mut Self, key: K, value: V): &mut V from self {
+    let h = self.hash_of(&key);
+    if let i = self.find(h, &key) {
+        return &mut self.slot_mut(i).value;
+    }
+    if (self.count + self.tombs >= limit(self.room)) {
+        self.reserve(1);
+    }
+    let at = self.free_slot(h);
+    self.place(at, h, KeyValue<K, V> { key: move key, value: move value });
+    return &mut self.slot_mut(at).value;
+}
+
+/// Removes `key`; returns its value, or `null` when absent. The stored key is dropped.
+pub fn Map.remove(self: &mut Self, key: &K): V? {
+    if let i = self.find(self.hash_of(key), key) {
+        let next = self.tag((i + 1) & (self.room - 1));
+        if (next == EMPTY) {
+            self.set_tag(i, EMPTY);
+        } else {
+            self.set_tag(i, DELETED);
+            self.tombs = self.tombs + 1;
+        }
+        self.count = self.count - 1;
+        unsafe {
+            let entry = self.slots.add(i).read();
+            return move entry.value;
+        }
+    }
+    return null;
+}
+
+/// Drops every entry (slot order); the capacity is kept.
+pub fn Map.clear(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.room) {
+        let tag = self.tag(i);
+        self.set_tag(i, EMPTY);
+        if (tag < 0x80) {
+            self.count = self.count - 1;
+            unsafe {
+                let entry = self.slots.add(i).read();
+            }
+        }
+        i = i + 1;
+    }
+    self.tombs = 0;
+}
+
+/// The entries in slot order (unspecified, stable while the map is unchanged), borrowing the
+/// map: `for (kv in map) { .. kv.key .. kv.value .. }`.
+pub fn Map.iter(self: &Self): MapIter<K, V> from self {
+    unsafe {
+        return MapIter<K, V> {
+            ctrl: Slice.from_raw_parts(self, self.ctrl.cast_const(), self.room),
+            slots: Slice.from_raw_parts(self, self.slots.cast_const(), self.room),
+            at: 0,
+        };
+    }
+}
+
+/// The keys in `iter` order, borrowing the map.
+pub fn Map.keys(self: &Self): Keys<K, V> from self {
+    return Keys<K, V> { inner: self.iter() };
+}
+
+/// The values in `iter` order, borrowing the map.
+pub fn Map.values(self: &Self): Values<K, V> from self {
+    return Values<K, V> { inner: self.iter() };
+}
+
+/// Iterator over a map's entries (`Map.iter`); items borrow the map.
+pub ref struct MapIter<K, V> impl iter::Iterator {
+    ctrl: Slice<u8>;
+    slots: Slice<KeyValue<K, V>>;
+    at: usize;
+}
+
+type MapIter.Item = &KeyValue<K, V>;
+
+/// The next full slot's entry, or `null` at the end.
+pub fn MapIter.next(self: &mut Self): &KeyValue<K, V>? from self.slots {
+    while (self.at < self.ctrl.len()) {
+        let i = self.at;
+        self.at = i + 1;
+        if (self.ctrl[i] < 0x80) {
+            return &self.slots[i];
+        }
+    }
+    return null;
+}
+
+/// Iterator over a map's keys (`Map.keys`).
+pub ref struct Keys<K, V> impl iter::Iterator {
+    inner: MapIter<K, V>;
+}
+
+type Keys.Item = &K;
+
+/// The next key, or `null` at the end.
+pub fn Keys.next(self: &mut Self): &K? from self.inner.slots {
+    while (self.inner.at < self.inner.ctrl.len()) {
+        let i = self.inner.at;
+        self.inner.at = i + 1;
+        if (self.inner.ctrl[i] < 0x80) {
+            return &self.inner.slots[i].key;
+        }
+    }
+    return null;
+}
+
+/// Iterator over a map's values (`Map.values`).
+pub ref struct Values<K, V> impl iter::Iterator {
+    inner: MapIter<K, V>;
+}
+
+type Values.Item = &V;
+
+/// The next value, or `null` at the end.
+pub fn Values.next(self: &mut Self): &V? from self.inner.slots {
+    while (self.inner.at < self.inner.ctrl.len()) {
+        let i = self.inner.at;
+        self.inner.at = i + 1;
+        if (self.inner.ctrl[i] < 0x80) {
+            return &self.inner.slots[i].value;
+        }
+    }
+    return null;
+}
+
+/// Drops every entry (slot order), then frees both blocks.
+drop fn Map(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.room) {
+        if (self.tag(i) < 0x80) {
+            unsafe {
+                let entry = self.slots.add(i).read();
+            }
+        }
+        i = i + 1;
+    }
+    self.free_blocks();
+}

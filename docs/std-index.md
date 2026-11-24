@@ -11,7 +11,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ascii` (7 items, `stdlib/std/ascii.cx`)
 - `std::atomic` (5 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (27 items, `stdlib/std/collection.cx`)
+- `std::collection` (32 items, `stdlib/std/collection.cx`)
+- `std::collection::hash_map` (28 items, `stdlib/std/collection/hash_map.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
@@ -84,6 +85,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Map` | re-export | `pub import std::collection::hash_map::Map` |  |
+| `KeyValue` | re-export | `pub import std::collection::hash_map::KeyValue` |  |
+| `MapIter` | re-export | `pub import std::collection::hash_map::MapIter` |  |
+| `Keys` | re-export | `pub import std::collection::hash_map::Keys` |  |
+| `Values` | re-export | `pub import std::collection::hash_map::Values` |  |
 | `ArrayList` | struct | `pub struct ArrayList<T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
 | `ArrayList.new` | fn | `pub fn ArrayList.new(): Self` | An empty list on the global heap; nothing is allocated until the first push. |
 | `ArrayList.using` | fn | `pub fn ArrayList.using(allocator: AllocRef): Self` | An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet. |
@@ -111,6 +117,39 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `ArrayList.as_mut_slice` | fn | `pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any `T`). |
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
+
+## `std::collection::hash_map`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `KeyValue` | struct | `pub struct KeyValue<K, V>` | One stored entry. |
+| `Map` | struct | `pub struct Map<K: hash::Hash + ops::Eq, V>` | A hash map (see the module doc). |
+| `Map.new` | fn | `pub fn Map.new(): Self` | An empty map on the global heap with the default key; nothing is allocated yet. |
+| `Map.using` | fn | `pub fn Map.using(allocator: AllocRef): Self` | An empty map whose blocks come from `allocator` (moved in), default key. |
+| `Map.with_seed` | fn | `pub fn Map.with_seed(k0: u64, k1: u64): Self` | An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a secret random key for maps that hold untrusted keys, a fixed one for reproducible output. |
+| `Map.len` | fn | `pub fn Map.len(self: &Self): usize` | The number of entries. |
+| `Map.is_empty` | fn | `pub fn Map.is_empty(self: &Self): bool` | True when the map holds no entry. |
+| `Map.capacity` | fn | `pub fn Map.capacity(self: &Self): usize` | The number of entries the map holds without rebuilding. |
+| `Map.allocator` | fn | `pub fn Map.allocator(self: &Self): &AllocRef from self` | The allocator the map uses. |
+| `Map.try_reserve` | fn | `pub fn Map.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more entries without another rebuild. |
+| `Map.reserve` | fn | `pub fn Map.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
+| `Map.get` | fn | `pub fn Map.get(self: &Self, key: &K): &V? from self` | The value for `key`, or `null` (C# `TryGetValue`). |
+| `Map.get_mut` | fn | `pub fn Map.get_mut(self: &mut Self, key: &K): &mut V? from self` | The value for `key`, writable, or `null`. |
+| `Map.contains_key` | fn | `pub fn Map.contains_key(self: &Self, key: &K): bool` | True when the map holds `key`. |
+| `Map.try_insert` | fn | `pub fn Map.try_insert(self: &mut Self, key: K, value: V) fails AllocError` | Maps `key` to `value`, dropping the old value when `key` was present (the old key is kept, the new one dropped, like Rust). |
+| `Map.insert` | fn | `pub fn Map.insert(self: &mut Self, key: K, value: V): V?` | Maps `key` to `value`; returns the old value when `key` was present (the old key is kept, the new one dropped, like Rust). |
+| `Map.get_or_insert` | fn | `pub fn Map.get_or_insert(self: &mut Self, key: K, value: V): &mut V from self` | The value for `key`, inserting `value` first when `key` is absent (entry API core: Rust `entry(k).or_insert(v)`; `value` is dropped when `key` is present). |
+| `Map.remove` | fn | `pub fn Map.remove(self: &mut Self, key: &K): V?` | Removes `key`; returns its value, or `null` when absent. |
+| `Map.clear` | fn | `pub fn Map.clear(self: &mut Self)` | Drops every entry (slot order); the capacity is kept. |
+| `Map.iter` | fn | `pub fn Map.iter(self: &Self): MapIter<K, V> from self` | The entries in slot order (unspecified, stable while the map is unchanged), borrowing the map: `for (kv in map) { .. |
+| `Map.keys` | fn | `pub fn Map.keys(self: &Self): Keys<K, V> from self` | The keys in `iter` order, borrowing the map. |
+| `Map.values` | fn | `pub fn Map.values(self: &Self): Values<K, V> from self` | The values in `iter` order, borrowing the map. |
+| `MapIter` | ref struct | `pub ref struct MapIter<K, V> impl iter::Iterator` | Iterator over a map's entries (`Map.iter`); items borrow the map. |
+| `MapIter.next` | fn | `pub fn MapIter.next(self: &mut Self): &KeyValue<K, V>? from self.slots` | The next full slot's entry, or `null` at the end. |
+| `Keys` | ref struct | `pub ref struct Keys<K, V> impl iter::Iterator` | Iterator over a map's keys (`Map.keys`). |
+| `Keys.next` | fn | `pub fn Keys.next(self: &mut Self): &K? from self.inner.slots` | The next key, or `null` at the end. |
+| `Values` | ref struct | `pub ref struct Values<K, V> impl iter::Iterator` | Iterator over a map's values (`Map.values`). |
+| `Values.next` | fn | `pub fn Values.next(self: &mut Self): &V? from self.inner.slots` | The next value, or `null` at the end. |
 
 ## `std::env`
 
