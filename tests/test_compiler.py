@@ -13285,6 +13285,9 @@ fn main():i32{
                     " let b = Box2<Cell<i32>> { v: Cell.new(1) }; }", "E0863")
         self.accept(prelude + "fn main() { let k = 1; fwd(&k); } fn fwd<T: Share>(x: &T) { need_share(x); }",
                     env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        # H4.1 review nit: a user interface named `Share` shadows the builtin bound (scope first).
+        self.reject("module main; interface Share { } fn f<T: Share>(x: &T) {}\n"
+                    "fn main() { let v = 1; f(&v); }\n", "E0414")
 
     def test_impl_unsafe_marker_rules(self):
         # H4.1 E0863: `impl unsafe Share` needs a `///` invariant above the declaration; the

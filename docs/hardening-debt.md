@@ -1522,10 +1522,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] markers | H4.1 FAST: E0863 path text shows module-qualified names (`main::Job.counter`), one level shows `::field`; doc wants `Job.counter: Cell<i32>` | src/checker.cpp marker_rule | HX
 - [ ] markers | H4.1 FAST: `///` check is textual (line above first token); an annotation line between declaration and doc fails it | src/checker.cpp doc_comment_above | HX
 - [ ] markers | H4.1 FAST: marker_rule recomputes per query (no memo); fine now, cache if R8 spawn sites call it hot | src/checker.cpp marker_rule | R8
-- [ ] checker | H4.1 review nit: marker_rule coinductive `open` set keyed by type name only; `&T` switches Transfer -> Share query but reuses the set (key by (type, marker)).
+- [x] checker | H4.1 review nit: marker_rule coinductive `open` set keyed by type name only; `&T` switches Transfer -> Share query but reuses the set (key by (type, marker)).
 - [ ] diag | H4.1 review nit: E0863 field path text stacks prefixes ("its element its referent `main::X.c`" for `&X?` field); flatten to one path.
-- [ ] checker | H4.1 review nit: check_instance_bounds `declared` picks last param of a name, marker_rule picks first non-const one; unify lookup.
-- [ ] checker | H4.1 review nit: resolve_bounds treats any unqualified `Share` / `Transfer` as builtin even when a user item shadows it; resolve via scope first.
+- [x] checker | H4.1 review nit: check_instance_bounds `declared` picks last param of a name, marker_rule picks first non-const one; unify lookup.
+- [x] checker | H4.1 review nit: resolve_bounds treats any unqualified `Share` / `Transfer` as builtin even when a user item shadows it; resolve via scope first.
 - [ ] lsp | W0701 fix: hover on an interface NAME (bound `T: Same`, declaration, `impl Same`) returns null, so interface docs show only in doc gen; requirement hover shows docs (test_hover_shows_interface_docs) | src/lsp/features_navigation.cpp hover | HX
 - [ ] docs | W0701 fix: no W0700 "missing docs" on pub interfaces / requirements yet (std has undocumented ones); `///` above a module-scope `impl` conformance statement still W0701 (no doc field; none in std) | src/doc/check.cpp unit, src/doc/doc_comment.cpp | HX
 - [ ] parser | L1 slice 1 review nit: Parser::range_for hidden `$aN` owner binding only covers Call / MethodCall / ArrayLiteral / ArrayRepeat / Try / Match / Initializer iterables; other non-place kinds (if-expr, block, cast, binary) fall through; classify by place-ness instead of a kind list.

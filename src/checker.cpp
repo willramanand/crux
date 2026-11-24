@@ -731,6 +731,21 @@ std::string plain_failure_tail(const Program& program, const Type& t) {
     const std::string reason = plain_failure(program, t);
     return reason.empty() ? std::string() : ": " + reason;
 }
+// The scope's type parameter `t` names (the innermost, last, non-const one), else null;
+// check_instance_bounds and marker_rule read the same one.
+const GenericParam* scope_type_parameter(const Program& program, const Type& t) {
+    const GenericParam* found = nullptr;
+    if (program.type_parameters) {
+        for (const auto& p : *program.type_parameters) {
+            if (p.name == t.name && !p.const_type) {
+                found = &p;
+            }
+        }
+    }
+    return found;
+}
+// (type name, share) pairs whose parts are being checked (marker_rule's coinductive set).
+using MarkerOpen = std::set<std::pair<std::string, bool>>;
 // H4.1 (spec 12 rules 6-7, memory-model.md E): whether `t` is Share (`share`) or Transfer.
 // Structural, computed on demand like Plain: scalars, bool, char, floats, fn pointers and
 // payload-free enums have both; raw pointers, InteriorMut, interface references / owners have
@@ -740,7 +755,7 @@ std::string plain_failure_tail(const Program& program, const Type& t) {
 // `impl unsafe Share` / `impl unsafe Transfer` grants it for every instance. A type reached again
 // while its own fields are checked counts as holding the marker (coinductive, like Rust's auto
 // traits): the other parts decide. `why` (when asked) gets the path to the first failing part.
-bool marker_rule(const Program& program, const Type& t, bool share, std::set<std::string>& open,
+bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& open,
                  std::string* why) {
     const auto fail = [&](auto&& reason) {
         if (why) {
@@ -752,15 +767,9 @@ bool marker_rule(const Program& program, const Type& t, bool share, std::set<std
     const char* marker = share ? "Share" : "Transfer";
     switch (t.form) {
     case Type::Parameter:
-        if (program.type_parameters) {
-            for (const auto& p : *program.type_parameters) {
-                if (p.name == t.name && !p.const_type) {
-                    if (share ? p.share_bound : p.transfer_bound) {
-                        return true;
-                    }
-                    break;
-                }
-            }
+        if (const auto* p = scope_type_parameter(program, t);
+            p && (share ? p->share_bound : p->transfer_bound)) {
+            return true;
         }
         return fail(
             [&] { return shown() + " has no `" + display_type(t) + ": " + marker + "` bound"; });
@@ -843,11 +852,11 @@ bool marker_rule(const Program& program, const Type& t, bool share, std::set<std
             if (t.traits && t.traits->parametric) {
                 return fail([&] { return shown() + " depends on a type parameter"; });
             }
-            if (!open.insert(name).second) {
+            if (!open.insert({name, share}).second) {
                 return true;
             }
             const bool holds = fields_hold(s.fields, display_type(t));
-            open.erase(name);
+            open.erase({name, share});
             return holds;
         }
     }
@@ -861,7 +870,7 @@ bool marker_rule(const Program& program, const Type& t, bool share, std::set<std
             if (t.traits && t.traits->parametric) {
                 return fail([&] { return shown() + " depends on a type parameter"; });
             }
-            if (!open.insert(name).second) {
+            if (!open.insert({name, share}).second) {
                 return true;
             }
             bool holds = true;
@@ -871,7 +880,7 @@ bool marker_rule(const Program& program, const Type& t, bool share, std::set<std
                     break;
                 }
             }
-            open.erase(name);
+            open.erase({name, share});
             return holds;
         }
     }
@@ -879,12 +888,12 @@ bool marker_rule(const Program& program, const Type& t, bool share, std::set<std
     return true;
 }
 bool marker_type(const Program& program, const Type& t, bool share) {
-    std::set<std::string> open;
+    MarkerOpen open;
     return marker_rule(program, t, share, open, nullptr);
 }
 // The E0863 tail: ": <path to the failing part>" or nothing.
 std::string marker_failure_tail(const Program& program, const Type& t, bool share) {
-    std::set<std::string> open;
+    MarkerOpen open;
     std::string why;
     marker_rule(program, t, share, open, &why);
     return why.empty() ? std::string() : ": " + why;
@@ -2006,12 +2015,7 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         const auto& argument = args[i];
         const GenericParam* declared = nullptr;
         if (argument.form == Type::Parameter) {
-            for (size_t j = 0; program.type_parameters && j < program.type_parameters->size();
-                 ++j) {
-                if ((*program.type_parameters)[j].name == argument.name) {
-                    declared = &(*program.type_parameters)[j];
-                }
-            }
+            declared = scope_type_parameter(program, argument);
             if (!declared) {
                 continue; // a projection `T.Name` or a parameter outside any scope: not checked
             }
@@ -14657,6 +14661,20 @@ class Phases {
                         p.span);
         }
     }
+    // A module-scope item `name` the unit declares or imports (shadows a builtin bound name).
+    static bool scope_item(const Unit& unit, const std::string& name) {
+        const auto& m = unit.module;
+        const auto named = [&](const auto& item) { return item.name == name; };
+        return imported_symbol(unit, name) || std::ranges::any_of(m.interfaces, named) ||
+               std::ranges::any_of(m.structures, named) ||
+               std::ranges::any_of(m.enumerations, named);
+    }
+    // H4.1: a conformance to the builtin marker `Share` / `Transfer` (not a user item so named).
+    static bool marker_override(const Unit& unit, const ConformanceDecl& decl) {
+        const std::string path = decl.interface_type.name;
+        return (path == "Share" || path == "Transfer") && !decl.interface_type.args &&
+               !scope_item(unit, path);
+    }
     void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics,
                         bool function_bounds = false) {
         auto& source = *unit.source;
@@ -14740,8 +14758,9 @@ class Phases {
                     continue;
                 }
                 // H4.1: `Share` / `Transfer` = builtin marker bounds, satisfied exactly when
-                // the structural property holds (marker_type) or the type opts in unsafely.
-                if (path == "Share" || path == "Transfer") {
+                // the structural property holds (marker_type) or the type opts in unsafely. A
+                // user item of that name in scope (declared or imported) is not the builtin.
+                if ((path == "Share" || path == "Transfer") && !scope_item(unit, path)) {
                     bool& flag = path == "Share" ? p.share_bound : p.transfer_bound;
                     if (flag) {
                         source.fail("E0101", "duplicate bound '" + path + "'", p.span);
@@ -15564,7 +15583,7 @@ class Phases {
         auto& source = *unit.source;
         for (auto& decl : module.conformances) {
             const std::string path = decl.interface_type.name;
-            if ((path != "Share" && path != "Transfer") || decl.interface_type.args) {
+            if (!marker_override(unit, decl)) {
                 continue;
             }
             each(source, decl, [&] {
@@ -15634,7 +15653,7 @@ class Phases {
             }
             each(source, decl, [&] {
                 const std::string path = decl.interface_type.name;
-                if ((path == "Share" || path == "Transfer") && !decl.interface_type.args) {
+                if (marker_override(unit, decl)) {
                     return; // H4.1: a marker override (register_marker_overrides)
                 }
                 if (path == "Plain" && !written_interface(unit, decl.interface_type)) {
@@ -16147,7 +16166,7 @@ class Phases {
             };
             each(source, decl, [&] {
                 const std::string path = decl.interface_type.name;
-                if ((path == "Share" || path == "Transfer") && !decl.interface_type.args) {
+                if (marker_override(unit, decl)) {
                     return; // H4.1: a marker override (register_marker_overrides)
                 }
                 resolving = true;
