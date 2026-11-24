@@ -267,6 +267,9 @@ def main() -> int:
         result = cruxc_run(cruxc, "build", str(source), "-o", str(program), "--cache-root", str(cache),
                            "--format", "json", "--sanitize=thread", *flags)
         f.check(result.returncode == 0, f"build {name}: {result.stdout}{tail(result.stderr)}")
+        # D884: no lld `--icf=safe ... SHT_LLVM_ADDRSIG` warning per sanitizer-runtime member.
+        f.check("SHT_LLVM_ADDRSIG" not in result.stdout + result.stderr,
+                f"build {name}: lld ICF warning flood: {tail(result.stderr)}")
         return program
 
     def run(program: Path) -> subprocess.CompletedProcess:
@@ -281,6 +284,10 @@ def main() -> int:
     clean = run(clean_program)
     f.check(clean.returncode == 42 and "ThreadSanitizer" not in clean.stderr,
             f"clean: want exit 42, no report: exit {clean.returncode}: {tail(clean.stderr)}")
+    # D883: the linked runtime object is the TSan-instrumented twin.
+    runtimes = list(cache.rglob("panic.o"))
+    f.check(bool(runtimes) and all(b"__tsan_func_entry" in p.read_bytes() for p in runtimes),
+            f"runtime object not TSan-instrumented: {runtimes}")
     build(clean_source, "clean_ir", "--emit-llvm")
     kept = list((cache / "cache").rglob("*.ll"))
     f.check(any("sanitize_thread" in p.read_text(encoding="utf-8") for p in kept),

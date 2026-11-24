@@ -118,6 +118,21 @@ void run() {
                         label + " and " + labels[j] + ": variants must differ");
             }
         }
+        // D883: Linux hosts embed TSan-instrumented twins; elsewhere a TSan request gets the
+        // plain object.
+        for (size_t i = 0; i < variants.size(); ++i) {
+            const auto tsan = embedded_runtime(target.llvm_triple, i >= 2, i % 2 == 1, false, true);
+            const auto label = name + " " + labels[i] + " tsan";
+            if (!embedded_runtime_has_tsan()) {
+                require(tsan == variants[i], label + ": no TSan objects, want the plain one");
+                continue;
+            }
+            require_host_object(tsan, label);
+            require(tsan.find("__tsan_func_entry") != std::string_view::npos,
+                    label + ": not TSan-instrumented");
+            require(variants[i].find("__tsan_func_entry") == std::string_view::npos,
+                    label + ": plain variant is TSan-instrumented");
+        }
     }
     // Exactly the host profile builds natively (target.cpp); a host without a native backend
     // embeds nothing at all.

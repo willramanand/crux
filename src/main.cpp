@@ -792,7 +792,7 @@ static int run_compiler(int argc, char** argv) {
         std::string_view runtime_bytes, int128_bytes;
         if (command != "check") {
             runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
-                                             address_sanitizer);
+                                             address_sanitizer, thread_sanitizer);
             int128_bytes = embedded_int128(selected->llvm_triple);
             if (runtime_bytes.empty() || int128_bytes.empty()) {
                 const std::string missing = runtime_bytes.empty() && int128_bytes.empty()

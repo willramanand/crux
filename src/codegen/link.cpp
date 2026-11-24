@@ -126,6 +126,16 @@ std::vector<std::string> sanitizer_link_arguments(std::string_view set) {
     for (const auto* const* at = captured; at && *at; ++at) {
         arguments.emplace_back(*at);
     }
+    // R8.2 slice 2 (D884): the sanitizer runtime archives carry SHT_LLVM_ADDRSIG sections lld
+    // cannot use (sh_link 0), and `--icf=safe` warns once per such section (~126 lines per
+    // link). Folding buys nothing in a sanitized build: the later `--icf=none` wins.
+    static const char* const base[] = {CRUX_LINK_ARGUMENTS nullptr};
+    const bool safe_icf = std::any_of(std::begin(base), std::end(base) - 1, [](const char* a) {
+        return std::string_view(a) == "--icf=safe";
+    });
+    if (captured && safe_icf) {
+        arguments.emplace_back("--icf=none");
+    }
     return arguments;
 }
 

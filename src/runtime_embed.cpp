@@ -24,6 +24,14 @@ std::string_view embedded_runtime_triple() {
 #endif
 }
 
+bool embedded_runtime_has_tsan() {
+#ifdef CRUX_RUNTIME_HAS_TSAN
+    return true;
+#else
+    return false;
+#endif
+}
+
 std::string_view embedded_int128(std::string_view llvm_triple) {
 #ifdef CRUX_RUNTIME_TRIPLE
     if (llvm_triple != CRUX_RUNTIME_TRIPLE) {
@@ -37,11 +45,22 @@ std::string_view embedded_int128(std::string_view llvm_triple) {
 }
 
 std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
-                                  bool trace_resources, bool address_sanitizer) {
+                                  bool trace_resources, bool address_sanitizer,
+                                  bool thread_sanitizer) {
 #ifdef CRUX_RUNTIME_TRIPLE
     if (llvm_triple != CRUX_RUNTIME_TRIPLE) {
         return {};
     }
+#ifdef CRUX_RUNTIME_HAS_TSAN
+    if (thread_sanitizer) {
+        if (optimized) {
+            return trace_resources ? bytes(runtime_o2_trace_tsan) : bytes(runtime_o2_tsan);
+        }
+        return trace_resources ? bytes(runtime_o0_trace_tsan) : bytes(runtime_o0_tsan);
+    }
+#else
+    (void)thread_sanitizer;
+#endif
     if (address_sanitizer) {
         if (optimized) {
             return trace_resources ? bytes(runtime_o2_trace_asan) : bytes(runtime_o2_asan);
@@ -57,6 +76,7 @@ std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
     (void)optimized;
     (void)trace_resources;
     (void)address_sanitizer;
+    (void)thread_sanitizer;
     return {};
 #endif
 }
