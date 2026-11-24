@@ -1,39 +1,34 @@
 module r4_paper::iterators;
 
-// P1 (generics-borrowing.md "Paper code"): an iterator over a Slice, a generic `count` with a
-// closure filter, two items from one iterator, a sum loop.
-// Deviations from the paper (each one a docs/friction-log.md "R4d d5" entry):
-// - items are copies (`Item = T`, `T: Copy`), not `&T`: `ref type` is not built (DF.3b);
-//   `count` takes `<ref I>` (DF.3a: the iterator is a ref struct, a plain `I` is E0204);
-// - the cursor keeps an index instead of re-slicing `self.rest` (E0902 store through `&mut`);
-// - `count`'s `F: Fn(&I.Item): bool` was E0003 before this step's parser fix.
+// P1 (generics-borrowing.md "Paper code") as written (DF.3c): an iterator over a Slice whose
+// items borrow the viewed elements (`Item = &T`, a `ref type`), re-slicing `self.rest` through
+// `&mut self` (DF.2 same-loan store), a generic `count` with a closure filter, two live items
+// from one iterator, a sum loop. Spelling only: views slice as `xs[a..b]` (the paper's
+// `.slice(a, b)`), `& &u32` (`&&` lexes as one token, DF.7a), `Items<u32>.over(&array)` (T is not
+// inferred through the array-to-view coercion, friction log R4d d5).
+// P1b (IterMut) is not here yet: it needs `slice::split_first_mut` (DF.3c slice 2).
 
 import std::fmt::Buffer;
 import std::fmt::FormatOverflow;
 import std::io;
+import std::iter::Iterator;
 
-interface Iterator {
-    type Item;
-    fn next(self: &mut Self): Self.Item?;
-}
-
-ref struct Items<T: Copy> impl Iterator {
+ref struct Items<T> impl Iterator {
     rest: Slice<T>;
-    pos: usize;
 }
 
-type Items.Item = T;
+type Items.Item = &T;
 
 fn Items.over(items: Slice<T>): Items<T> {
-    return { rest: items, pos: 0 };
+    return { rest: items };
 }
 
-fn Items.next(self: &mut Items<T>): T? {
-    if (self.pos == self.rest.len()) {
+fn Items.next(self: &mut Items<T>): &T? from self.rest {
+    if (self.rest.len() == 0) {
         return null;
     }
-    let first = self.rest[self.pos];
-    self.pos += 1;
+    let first = &self.rest[0];
+    self.rest = self.rest[1..self.rest.len()];
     return first;
 }
 
@@ -52,23 +47,23 @@ fn count<ref I: Iterator, F: Fn(&I.Item): bool>(var it: I, keep: F): usize {
 }
 
 fn pair(parts: Slice<u32>): u32 {
-    var it = Items<u32>.over(parts);
+    var it = Items.over(parts);
     let a = it.next();
     let b = it.next();
     if let x = a {
         if let y = b {
-            return x + y;
+            return *x + *y;
         }
     }
     return 0;
 }
 
 fn sum(parts: Slice<u32>): u32 {
-    var it = Items<u32>.over(parts);
+    var it = Items.over(parts);
     var total: u32 = 0;
     while (true) {
         if let x = it.next() {
-            total += x;
+            total += *x;
         } else {
             break;
         }
@@ -78,9 +73,9 @@ fn sum(parts: Slice<u32>): u32 {
 
 fn report(out: &mut Buffer, parts: Slice<u32>) fails FormatOverflow {
     let limit: u32 = 10;
-    let big = count(Items<u32>.over(parts), fn(x: &u32): bool => *x > limit);
+    let big = count(Items.over(parts), fn(x: & &u32): bool => **x > limit);
     let empty: u32[0] = [];
-    let none = count(Items<u32>.over(&empty), fn(x: &u32): bool => true);
+    let none = count(Items<u32>.over(&empty), fn(x: & &u32): bool => true);
     try out.try_write($"pair={pair(parts)} sum={sum(parts)} big={big} none={none}\n");
     return ok();
 }
