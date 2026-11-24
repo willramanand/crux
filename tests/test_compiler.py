@@ -17193,6 +17193,161 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=42, mode=mode)
 
+    def test_std_set(self):
+        # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
+        # take / for / is_subset / is_superset / is_disjoint / intersection / difference /
+        # reserve / clear. main: 20000 random ops vs a
+        # bool model; drop log (duplicate insert drops the new value, remove / take / clear / set drop);
+        # try_insert under Failing at every request leaves the set unchanged, Counting no leak. O0 + O2.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Set;
+        import std::memory::AllocRef;
+        import std::memory::Heap;
+        import std::memory::testing::Counting;
+        import std::memory::testing::Failing;
+        import std::shared::Shared;
+        import std::cell::Cell;
+        import std::hash;
+        import std::hash::Hash;
+        import std::hash::SipHash13;
+        import std::ops;
+
+        struct Tag impl Hash, ops::Eq { id: u32; log: Shared<Cell<i32>>; }
+        fn Tag.hash(self: &Self, state: &mut SipHash13) { self.id.hash(state); }
+        fn Tag.eq(self: &Self, other: &Self): bool { return self.id == other.id; }
+        drop fn Tag(self: &mut Tag) { self.log.get().set(self.log.get().get() + 1); }
+
+        fn next(state: &mut u64): u64 {
+            *state = *state *% 6364136223846793005 +% 1442695040888963407;
+            return *state >> 33;
+        }
+
+        fn basic(): i32 {
+            var s = Set<u64>.new();
+            if (!s.is_empty() || s.capacity() != 0) { return 1; }
+            var i: u64 = 0;
+            while (i < 1000) { if (!s.insert(i * 3)) { return 2; } i += 1; }
+            if (s.insert(3) || s.len() != 1000) { return 3; }
+            let k: u64 = 9;
+            let miss: u64 = 10;
+            if (!s.contains(&k) || s.contains(&miss)) { return 4; }
+            if let g = s.get(&k) { if (*g != 9) { return 5; } } else { return 6; }
+            if (!s.remove(&k) || s.remove(&k) || s.contains(&k)) { return 7; }
+            let t: u64 = 12;
+            if ((s.take(&t) ?? 0) != 12 || s.take(&t) != null) { return 8; }
+            var sum: u64 = 0;
+            for (v in s) { sum += *v; }
+            if (sum != 3 * 499500 - 21 || s.len() != 998) { return 9; }
+            var small = Set<u64>.new();
+            let a = small.insert(0);
+            let b = small.insert(3);
+            if (!small.is_subset(&s) || !s.is_superset(&small) || s.is_subset(&small)) { return 10; }
+            var other = Set<u64>.new();
+            let c = other.insert(1);
+            let d = other.insert(2);
+            if (!other.is_disjoint(&s) || small.is_disjoint(&s)) { return 11; }
+            var both: u64 = 0;
+            for (v in small.intersection(&s)) { both += *v + 1; }
+            var only: u64 = 0;
+            for (v in other.difference(&s)) { only += *v; }
+            var none: u64 = 0;
+            for (v in small.difference(&s)) { none += 1; }
+            if (both != 5 || only != 3 || none != 0) { return 14; }
+            s.reserve(5000);
+            if (s.capacity() < 5998) { return 12; }
+            s.clear();
+            if (!s.is_empty() || s.contains(&miss)) { return 13; }
+            return 0;
+        }
+
+        fn main(): i32 {
+            let b = basic();
+            if (b != 0) { return 100 + b; }
+            // Differential: Set<u32> vs a bool model over values 0..128.
+            var present: bool[128] = [false; 128];
+            var s = Set<u32>.with_seed(3, 4);
+            var r: u64 = 999;
+            var step: u32 = 0;
+            while (step < 20000) {
+                let op = next(&mut r) % 3;
+                let v = (next(&mut r) % 128) as u32;
+                let at = v as usize;
+                if (op == 0) {
+                    if (s.insert(v) == present[at]) { return 1; }
+                    present[at] = true;
+                } else if (op == 1) {
+                    if (s.remove(&v) != present[at]) { return 2; }
+                    present[at] = false;
+                } else if (s.contains(&v) != present[at]) {
+                    return 3;
+                }
+                step += 1;
+            }
+            var n: usize = 0;
+            var j: usize = 0;
+            while (j < 128) { if (present[j]) { n += 1; } j += 1; }
+            if (s.len() != n) { return 4; }
+            for (v in s) { if (!present[(*v) as usize]) { return 5; } }
+
+            // Drop log: duplicate insert drops the new value; remove / clear / set drop each once.
+            let log = Shared.new(Cell.new(0));
+            {
+                var t = Set<Tag>.new();
+                var i: u32 = 0;
+                while (i < 50) { let x = t.insert(Tag { id: i, log: log.clone() }); i += 1; }
+                if (t.insert(Tag { id: 7, log: log.clone() }) || log.get().get() != 1) { return 6; }
+                let probe = Tag { id: 8, log: log.clone() };
+                if (!t.remove(&probe) || log.get().get() != 2) { return 7; }
+                if let got = t.take(&probe) { return 8; }
+                let p9 = Tag { id: 9, log: log.clone() };
+                if let got = t.take(&p9) { if (got.id != 9) { return 9; } } else { return 10; }
+                if (log.get().get() != 3) { return 11; }
+                t.clear();
+                if (log.get().get() != 51) { return 12; }
+                i = 0;
+                while (i < 10) { let x = t.insert(Tag { id: i, log: log.clone() }); i += 1; }
+            }
+            // + probe, p9 and the 10 left in the set.
+            if (log.get().get() != 63) { return 13; }
+
+            // Failing sweep: try_insert fails at each request k, set unchanged; Counting: no leak.
+            var k: usize = 0;
+            while (k < 12) {
+                let c = Shared.new(Counting.new(Failing.new(Heap {}, k)));
+                {
+                    var f = Set<u64>.using(AllocRef.shared(c.clone()));
+                    var i: u64 = 0;
+                    var failed = false;
+                    while (i < 200 && !failed) {
+                        let before = f.len();
+                        match f.try_insert(i) {
+                            ok(fresh) => { if (!fresh) { return 14; } },
+                            err(e) => { failed = true; if (f.len() != before || f.contains(&i)) { return 15; } },
+                        }
+                        i += 1;
+                    }
+                    var j: u64 = 0;
+                    while (j < f.len() as u64) { if (!f.contains(&j)) { return 16; } j += 1; }
+                }
+                if (c.get().live_blocks() != 0) { return 17; }
+                k += 1;
+            }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        head = "module m; import std::collection::Set; "
+        # A live `get` / `for` loan blocks a mutation (E0202); a value without Hash is E0414.
+        self.reject(head + "fn main() { var s = Set<u32>.new(); let k: u32 = 1;"
+                    " let a = s.insert(1); if let v = s.get(&k) { let b = s.insert(*v + 1); } }",
+                    "E0202")
+        self.reject(head + "fn main() { var s = Set<u32>.new(); for (v in s) { s.clear(); } }",
+                    "E0202")
+        self.reject(head + "struct P { x: i32; } fn main() { var s = Set<P>.new(); }", "E0414")
+
     IO_ECHO = (
         "module main;\nimport std::io;\nimport std::process;\n"
         "import std::collection::ArrayList;\nimport std::collection;\n"

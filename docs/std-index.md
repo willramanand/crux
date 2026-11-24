@@ -11,8 +11,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ascii` (7 items, `stdlib/std/ascii.cx`)
 - `std::atomic` (5 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (32 items, `stdlib/std/collection.cx`)
-- `std::collection::hash_map` (28 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection` (36 items, `stdlib/std/collection.cx`)
+- `std::collection::hash_map` (30 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection::hash_set` (30 items, `stdlib/std/collection/hash_set.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
@@ -90,6 +91,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `MapIter` | re-export | `pub import std::collection::hash_map::MapIter` |  |
 | `Keys` | re-export | `pub import std::collection::hash_map::Keys` |  |
 | `Values` | re-export | `pub import std::collection::hash_map::Values` |  |
+| `Set` | re-export | `pub import std::collection::hash_set::Set` |  |
+| `SetIter` | re-export | `pub import std::collection::hash_set::SetIter` |  |
+| `Intersection` | re-export | `pub import std::collection::hash_set::Intersection` |  |
+| `Difference` | re-export | `pub import std::collection::hash_set::Difference` |  |
 | `ArrayList` | struct | `pub struct ArrayList<T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
 | `ArrayList.new` | fn | `pub fn ArrayList.new(): Self` | An empty list on the global heap; nothing is allocated until the first push. |
 | `ArrayList.using` | fn | `pub fn ArrayList.using(allocator: AllocRef): Self` | An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet. |
@@ -140,6 +145,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Map.insert` | fn | `pub fn Map.insert(self: &mut Self, key: K, value: V): V?` | Maps `key` to `value`; returns the old value when `key` was present (the old key is kept, the new one dropped, like Rust). |
 | `Map.get_or_insert` | fn | `pub fn Map.get_or_insert(self: &mut Self, key: K, value: V): &mut V from self` | The value for `key`, inserting `value` first when `key` is absent (entry API core: Rust `entry(k).or_insert(v)`; `value` is dropped when `key` is present). |
 | `Map.remove` | fn | `pub fn Map.remove(self: &mut Self, key: &K): V?` | Removes `key`; returns its value, or `null` when absent. |
+| `Map.get_entry` | fn | `pub fn Map.get_entry(self: &Self, key: &K): &KeyValue<K, V>? from self` | The stored entry for `key` (key and value), or `null` (Rust `get_key_value`). |
+| `Map.remove_entry` | fn | `pub fn Map.remove_entry(self: &mut Self, key: &K): KeyValue<K, V>?` | Removes `key`; returns the stored key and value, or `null` when absent (Rust `remove_entry`). |
 | `Map.clear` | fn | `pub fn Map.clear(self: &mut Self)` | Drops every entry (slot order); the capacity is kept. |
 | `Map.iter` | fn | `pub fn Map.iter(self: &Self): MapIter<K, V> from self` | The entries in slot order (unspecified, stable while the map is unchanged), borrowing the map: `for (kv in map) { .. |
 | `Map.keys` | fn | `pub fn Map.keys(self: &Self): Keys<K, V> from self` | The keys in `iter` order, borrowing the map. |
@@ -150,6 +157,41 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Keys.next` | fn | `pub fn Keys.next(self: &mut Self): &K? from self.inner.slots` | The next key, or `null` at the end. |
 | `Values` | ref struct | `pub ref struct Values<K, V> impl iter::Iterator` | Iterator over a map's values (`Map.values`). |
 | `Values.next` | fn | `pub fn Values.next(self: &mut Self): &V? from self.inner.slots` | The next value, or `null` at the end. |
+
+## `std::collection::hash_set`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Present` | struct | `pub struct Present` | The zero-sized map value of a set entry. |
+| `Set` | struct | `pub struct Set<T: hash::Hash + ops::Eq>` | A hash set (see the module doc). |
+| `Set.new` | fn | `pub fn Set.new(): Self` | An empty set on the global heap with the default key; nothing is allocated yet. |
+| `Set.using` | fn | `pub fn Set.using(allocator: AllocRef): Self` | An empty set whose table comes from `allocator` (moved in), default key. |
+| `Set.with_seed` | fn | `pub fn Set.with_seed(k0: u64, k1: u64): Self` | An empty set on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a secret random key for sets that hold untrusted values. |
+| `Set.len` | fn | `pub fn Set.len(self: &Self): usize` | The number of values. |
+| `Set.is_empty` | fn | `pub fn Set.is_empty(self: &Self): bool` | True when the set holds no value. |
+| `Set.capacity` | fn | `pub fn Set.capacity(self: &Self): usize` | The number of values the set holds without rebuilding. |
+| `Set.allocator` | fn | `pub fn Set.allocator(self: &Self): &AllocRef from self` | The allocator the set uses. |
+| `Set.contains` | fn | `pub fn Set.contains(self: &Self, value: &T): bool` | True when the set holds `value`. |
+| `Set.get` | fn | `pub fn Set.get(self: &Self, value: &T): &T? from self` | The stored value equal to `value`, or `null` (Rust `get`, C# `TryGetValue`). |
+| `Set.insert` | fn | `pub fn Set.insert(self: &mut Self, value: T): bool` | Adds `value`; `true` when it was new (else the stored value stays and `value` is dropped). |
+| `Set.try_insert` | fn | `pub fn Set.try_insert(self: &mut Self, value: T): bool fails AllocError` | `insert`, returning the `AllocError` instead; on failure the set is unchanged and `value` is dropped. |
+| `Set.remove` | fn | `pub fn Set.remove(self: &mut Self, value: &T): bool` | Removes `value`; `true` when it was present (the stored value is dropped). |
+| `Set.take` | fn | `pub fn Set.take(self: &mut Self, value: &T): T?` | Removes `value` and returns the stored one, or `null` when absent (Rust `take`). |
+| `Set.try_reserve` | fn | `pub fn Set.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more values without another rebuild. |
+| `Set.reserve` | fn | `pub fn Set.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
+| `Set.clear` | fn | `pub fn Set.clear(self: &mut Self)` | Drops every value; the capacity is kept. |
+| `Set.is_subset` | fn | `pub fn Set.is_subset(self: &Self, other: &Set<T>): bool` | True when every value of `self` is in `other`. |
+| `Set.is_superset` | fn | `pub fn Set.is_superset(self: &Self, other: &Set<T>): bool` | True when every value of `other` is in `self`. |
+| `Set.is_disjoint` | fn | `pub fn Set.is_disjoint(self: &Self, other: &Set<T>): bool` | True when `self` and `other` share no value. |
+| `Set.iter` | fn | `pub fn Set.iter(self: &Self): SetIter<T> from self` | The values in slot order (unspecified, stable while the set is unchanged), borrowing the set: `for (v in set) { .. |
+| `Set.intersection` | fn | `pub fn Set.intersection(self: &Self, other: &Set<T>): Intersection<T> from self, other` | The values of `self` that are also in `other` (Rust `intersection`), borrowing both sets. |
+| `Set.difference` | fn | `pub fn Set.difference(self: &Self, other: &Set<T>): Difference<T> from self, other` | The values of `self` that are not in `other` (Rust `difference`), borrowing both sets. |
+| `SetIter` | ref struct | `pub ref struct SetIter<T> impl iter::Iterator` | Iterator over a set's values (`Set.iter`); items borrow the set. |
+| `SetIter.next` | fn | `pub fn SetIter.next(self: &mut Self): &T? from self.inner` | The next value, or `null` at the end. |
+| `Intersection` | ref struct | `pub ref struct Intersection<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are in another (`Set.intersection`). |
+| `Intersection.next` | fn | `pub fn Intersection.next(self: &mut Self): &T? from self.inner` | The next value also in the other set, or `null` at the end. |
+| `Difference` | ref struct | `pub ref struct Difference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are not in another (`Set.difference`). |
+| `Difference.next` | fn | `pub fn Difference.next(self: &mut Self): &T? from self.inner` | The next value not in the other set, or `null` at the end. |
 
 ## `std::env`
 

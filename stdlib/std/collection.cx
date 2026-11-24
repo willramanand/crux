@@ -24,6 +24,10 @@ pub import std::collection::hash_map::KeyValue;
 pub import std::collection::hash_map::MapIter;
 pub import std::collection::hash_map::Keys;
 pub import std::collection::hash_map::Values;
+pub import std::collection::hash_set::Set;
+pub import std::collection::hash_set::SetIter;
+pub import std::collection::hash_set::Intersection;
+pub import std::collection::hash_set::Difference;
 
 /// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).

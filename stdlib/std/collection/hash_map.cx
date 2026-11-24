@@ -406,6 +406,23 @@ pub fn Map.get_or_insert(self: &mut Self, key: K, value: V): &mut V from self {
 
 /// Removes `key`; returns its value, or `null` when absent. The stored key is dropped.
 pub fn Map.remove(self: &mut Self, key: &K): V? {
+    if let entry = self.remove_entry(key) {
+        return move entry.value;
+    }
+    return null;
+}
+
+/// The stored entry for `key` (key and value), or `null` (Rust `get_key_value`).
+pub fn Map.get_entry(self: &Self, key: &K): &KeyValue<K, V>? from self {
+    if let i = self.find(self.hash_of(key), key) {
+        return self.slot(i);
+    }
+    return null;
+}
+
+/// Removes `key`; returns the stored key and value, or `null` when absent (Rust
+/// `remove_entry`).
+pub fn Map.remove_entry(self: &mut Self, key: &K): KeyValue<K, V>? {
     if let i = self.find(self.hash_of(key), key) {
         let next = self.tag((i + 1) & (self.room - 1));
         if (next == EMPTY) {
@@ -416,8 +433,7 @@ pub fn Map.remove(self: &mut Self, key: &K): V? {
         }
         self.count = self.count - 1;
         unsafe {
-            let entry = self.slots.add(i).read();
-            return move entry.value;
+            return self.slots.add(i).read();
         }
     }
     return null;
