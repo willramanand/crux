@@ -126,13 +126,11 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         into.size_bits = align_up(offset, align) * 8;
         into.align_bits = static_cast<uint32_t>(align * 8);
     };
-    if (type.slice() || type.c_string()) {
+    if (type.slice()) {
         // H1.2c: a view `Slice<T>` / `SliceMut<T>` is `{ptr: *T, len: usize}` as stored; a
         // debugger reads the elements through `ptr` (`view.ptr[0]`).
         made->kind = DebugType::Struct;
-        const Type element = type.name == Type::cstr_name   ? Type{"u8"}
-                             : type.name == Type::wstr_name ? Type{"u16"}
-                                                            : *type.element->element;
+        const Type element = *type.element->element;
         auto pointer = std::make_shared<DebugType>();
         pointer->kind = DebugType::Pointer;
         pointer->key = "crux.view.ptr " + display_type(element);

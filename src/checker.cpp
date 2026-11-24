@@ -310,14 +310,17 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
     }
     return name + args; // a primitive or an unknown name
 }
-// D780: the StringView lang item's type (its struct's, traits included) once the leaf module is
-// declared; the bare name before (signature passes never run without the leaf loaded).
-static Type string_view_type(const Program& program) {
-    if (const auto found = program.structures->find(Type::string_view_name);
+// D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
+// bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
+static Type lang_item_type(const Program& program, std::string_view name) {
+    if (const auto found = program.structures->find(std::string(name));
         found != program.structures->end()) {
         return found->second->type;
     }
-    return canonical_type(Type::string_view_name);
+    return canonical_type(std::string(name));
+}
+static Type string_view_type(const Program& program) {
+    return lang_item_type(program, Type::string_view_name);
 }
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
@@ -2727,15 +2730,16 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (type.form == Type::Named && type.name == "never") {
         unit.source->fail("E0102", "`never` is valid only as a function result type", span);
     }
-    if (type.name == Type::cstr_name || type.name == Type::wstr_name) {
-        return canonical_type(type.name.str()); // R6a.9f `std::ffi::CStr` / `WStr` by path
+    if (type.name == Type::cstr_path || type.name == Type::cstr_name) {
+        return lang_item_type(program, Type::cstr_name); // SA.5: `std::ffi::CStr` by path
+    }
+    if (type.name == Type::wstr_path || type.name == Type::wstr_name) {
+        return lang_item_type(program, Type::wstr_name);
     }
     if (const auto builtin = unit.builtin_types.find(type.name.str());
         builtin != unit.builtin_types.end()) {
-        if (builtin->second == Type::string_view_name) {
-            return string_view_type(program); // D780: the lang item struct (traits included)
-        }
-        return canonical_type(builtin->second); // an imported compiler-known type
+        // D780 / SA.5: an imported lang item is its struct (traits included).
+        return lang_item_type(program, builtin->second);
     }
     if (type.name == Type::string_view_path || type.name == Type::string_view_name) {
         // `std::string::StringView` by qualified path or explicit import (spec section 5).
@@ -3086,7 +3090,7 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.error));
         return finish_record(out);
     }
-    if (type.slice() || type.c_string() || type.interface_reference() || type.owned_closure()) {
+    if (type.slice() || type.interface_reference() || type.owned_closure()) {
         return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
     if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer()) {
@@ -3327,7 +3331,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         return check({finish_record(out), depth + 1});
     }
     if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-        type.fn_pointer() || type.c_string() || type.form == Type::Parameter) {
+        type.fn_pointer() || type.form == Type::Parameter) {
         return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
     }
     if (type.form == Type::Array) {
@@ -6739,6 +6743,15 @@ class Checker {
         if (type.string_view() && (!methods || !methods->contains(name))) {
             sealed_missing_method("StringView", "std.string", {"StringView"}, name, span);
         }
+        if (type.c_string() && (!methods || !methods->contains(name))) {
+            // SA.5: CStr / WStr methods all live in their (always loaded) leaf: no hint.
+            std::string message = "type '";
+            message += display_type(type);
+            message += "' has no method '";
+            message += name;
+            message += '\'';
+            s.fail("E0102", message, span);
+        }
         if (!methods) {
             return nullptr;
         }
@@ -7991,7 +8004,7 @@ class Checker {
     // unknown one (enum, impl, interface, missing) is conservatively mutating.
     bool mutating_method(const Type& type, const std::string& name) {
         // The built-in array accessors (`len`, `slice`) read.
-        if ((type.form == Type::Array && array_method(type, name)) || c_string_result(type, name)) {
+        if (type.form == Type::Array && array_method(type, name)) {
             return false;
         }
         if (type.form != Type::Named) {
@@ -8315,49 +8328,6 @@ class Checker {
         }
         return value;
     }
-    // R6a.9f (D-C262): `CStr` / `WStr` accessors, auto-deref like StringView. `ptr()` is the
-    // NUL-terminated data (`const c_char*` / `const u16*`), `len()` the length without the NUL,
-    // `bytes()` (CStr) / `units()` (WStr) the view without the NUL. A Cast node like
-    // `view.bytes()`, lowered from the {ptr, len} pair.
-    std::optional<Type> c_string_result(const Type& receiver, const std::string& name) {
-        auto viewed = receiver;
-        while (viewed.reference() || viewed.form == Type::Owner) {
-            viewed = *viewed.element;
-        }
-        if (!viewed.c_string()) {
-            return {};
-        }
-        const bool wide = viewed.name == Type::wstr_name;
-        Type element{"u16"};
-        if (!wide) {
-            element = canonical_type(c_scalar_type(*program.target, "c_char"));
-            element.spelling = "c_char";
-        }
-        if (name == "ptr") {
-            return Type::compose(Type::ConstPointer, element);
-        }
-        if (name == "len") {
-            return Type{"usize"};
-        }
-        if (name == (wide ? "units" : "bytes")) {
-            return Type::compose(Type::SharedReference,
-                                 Type::array(Type{wide ? "u16" : "u8"}, Type::unsized));
-        }
-        return {};
-    }
-    bool c_string_method(E& e) {
-        const auto receiver = hint(e->args[0]);
-        const auto accessor = receiver ? c_string_result(*receiver, e->text) : std::nullopt;
-        if (!accessor) {
-            return false;
-        }
-        if (e->args.size() != 1 || e->type_args) {
-            s.fail("E0102", e->text + "() takes no arguments", e->span);
-        }
-        expression(e->args[0]);
-        c_string_cast(e, *accessor);
-        return true;
-    }
     // H4.2 (memory-model.md B, D-H4.3): `Atomic<T>` from std::atomic (an instance), or null.
     const Structure* atomic_structure(const Type& type) const {
         const Type* viewed = &type;
@@ -8554,12 +8524,6 @@ class Checker {
         e->type = Type{"void"};
         e->is_place = false;
         return true;
-    }
-    void c_string_cast(E& e, const Type& accessor) {
-        dereference(e->args[0]);
-        e->kind = Expr::Cast;
-        e->type = accessor;
-        e->is_place = false;
     }
     // Built-in array/view methods: `len()` gives usize; `slice(start, end)` gives a view that is
     // mutable when the receiver is a mutable reference (the checker refines this by expectation).
@@ -10441,10 +10405,10 @@ class Checker {
             return embed_bytes_type();
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::CText) {
-            return canonical_type(Type::cstr_name);
+            return lang_item_type(program, Type::cstr_name);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::WText) {
-            return canonical_type(Type::wstr_name);
+            return lang_item_type(program, Type::wstr_name);
         }
         if (e->kind == Expr::Integer && e->literal != Expr::Literal::Number) {
             return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
@@ -10491,9 +10455,6 @@ class Checker {
                         type ? array_method(*type, e->text.substr(dot + 1)) : std::nullopt) {
                     return builtin;
                 }
-                if (auto c = type ? c_string_result(*type, method) : std::nullopt) {
-                    return c;
-                }
                 if (auto atomic =
                         type ? atomic_method_type(*type, method, e->span) : std::nullopt) {
                     return atomic;
@@ -10537,9 +10498,6 @@ class Checker {
             }
             if (auto builtin = type ? array_method(*type, e->text) : std::nullopt) {
                 return builtin;
-            }
-            if (auto c = type ? c_string_result(*type, e->text) : std::nullopt) {
-                return c;
             }
             if (auto atomic = type ? atomic_method_type(*type, e->text, e->span) : std::nullopt) {
                 return atomic;
@@ -11592,9 +11550,11 @@ class Checker {
                 // A string literal is a static view: typed without importing StringView.
                 e->type = string_view_type(program);
             } else if (e->literal == Expr::Literal::CText || e->literal == Expr::Literal::WText) {
-                // R6a.9f: a C string literal is a static CStr / WStr, no import needed.
-                e->type = canonical_type(e->literal == Expr::Literal::CText ? Type::cstr_name
-                                                                            : Type::wstr_name);
+                // R6a.9f: a C string literal is a static CStr / WStr, no import needed
+                // (SA.5: the lang item struct, its leaf auto-loaded by the parser).
+                e->type =
+                    lang_item_type(program, e->literal == Expr::Literal::CText ? Type::cstr_name
+                                                                               : Type::wstr_name);
             } else if (e->literal != Expr::Literal::Number) {
                 // The lexer already checked the scalar (E0008 / E0009); `text` is its value.
                 e->type = Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
@@ -11897,7 +11857,7 @@ class Checker {
                     break;
                 }
             }
-            if (instance && (c_string_method(e) || atomic_method(e))) {
+            if (instance && atomic_method(e)) {
                 break;
             }
             if (instance && pointer_method_info(e->text)) {
@@ -11951,15 +11911,6 @@ class Checker {
                                            : std::optional<Type>{});
             } else if (instance) {
                 expression(e->args[0]);
-                // A receiver the hint cannot type (`id(c"x").len()`, a generic call result) is
-                // typed now: retry the CStr / WStr accessors on the real type.
-                if (const auto accessor = c_string_result(e->args[0]->type, e->text)) {
-                    if (e->args.size() != 1 || e->type_args) {
-                        s.fail("E0102", e->text + "() takes no arguments", e->span);
-                    }
-                    c_string_cast(e, *accessor);
-                    break;
-                }
                 function = any_method(e->args[0]->type, e->text, e->span);
                 if (function && !function->receiver) {
                     s.fail("E0102", "a factory/static method requires a type-qualified call",
@@ -14598,7 +14549,7 @@ class Phases {
                     structure.type.traits->borrows = structure.ref_struct;
                     for (const auto& a : structure.annotations) {
                         // D780: the compiler-named std structs; only shipped std declares them,
-                        // at the one path the compiler names.
+                        // at the one path the compiler names (SA.5: CStr / WStr too).
                         if (a.space != "runtime" || a.name != "lang_item") {
                             continue;
                         }
@@ -14608,12 +14559,24 @@ class Phases {
                                         "shipped std",
                                         a.span);
                         }
-                        if (structure.type.name != Type::string_view_name ||
-                            !structure.ref_struct) {
-                            source.fail("E0801",
-                                        "lang item 'StringView' is the `ref struct StringView` "
-                                        "of std::string::view",
-                                        a.span);
+                        const std::string item = a.text.value_or("");
+                        const char* expected = item == "CStr"   ? Type::cstr_name
+                                               : item == "WStr" ? Type::wstr_name
+                                                                : Type::string_view_name;
+                        if (structure.type.name != expected || !structure.ref_struct) {
+                            std::string home(expected);
+                            home.resize(home.rfind('.'));
+                            for (auto dot = home.find('.'); dot != std::string::npos;
+                                 dot = home.find('.')) {
+                                home.replace(dot, 1, "::");
+                            }
+                            std::string message = "lang item '";
+                            message += item;
+                            message += "' is the `ref struct ";
+                            message += item;
+                            message += "` of ";
+                            message += home;
+                            source.fail("E0801", message, a.span);
                         }
                     }
                     (*program.structures)[structure.type.name] = &structure;

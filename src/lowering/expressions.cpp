@@ -149,10 +149,6 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     if (from == to) {
         return v;
     }
-    if (from.c_string()) {
-        // R6a.9f `.bytes()` / `.units()` = the {ptr, len} pair, `.ptr()` / `.len()` a field.
-        return to.slice() ? v : fn.extract(v, to.pointer() ? 0 : 1);
-    }
     if (from.character()) {
         // A char is its u32 scalar: `as u32` is no instruction, other widths cast from u32.
         return cast(v, Type{"u32"}, to, span);
@@ -428,6 +424,13 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         fn.store(text_view(e.text), fn.field(dest, 0));
         return;
     }
+    if (e.type.c_string() && e.kind == Expr::Integer) {
+        // SA.5: a `c"..."` / `w"..."` literal's CStr / WStr holds the NUL-terminated global's
+        // {ptr, len without the NUL} as field 0.
+        fn.store(e.literal == Expr::Literal::WText ? wide_text_view(e.text) : text_view(e.text),
+                 fn.field(dest, 0));
+        return;
+    }
     if (e.type.string_view() && e.kind == Expr::Cast && e.args[0]->type.slice()) {
         // D556 `StringView.from_utf8_unchecked` / a text slice: the bytes become field 0.
         fn.store(expression(*e.args[0]), fn.field(dest, 0));
@@ -690,12 +693,6 @@ Value Backend::expression_value(const Expr& e) {
         (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes)) {
         // L4: `@build::embed` bytes share the static text constant ({ptr, len} like StringView).
         return text_view(e.text);
-    }
-    if (e.kind == Expr::Integer && e.literal == Expr::Literal::CText) {
-        return text_view(e.text); // R6a.9f: the same NUL-terminated global, len without NUL
-    }
-    if (e.kind == Expr::Integer && e.literal == Expr::Literal::WText) {
-        return wide_text_view(e.text);
     }
     switch (e.kind) {
     case Expr::Try:

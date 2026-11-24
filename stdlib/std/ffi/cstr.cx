@@ -1,0 +1,55 @@
+/// The borrowed NUL-terminated C strings: `CStr` (the type of `c"..."`) and `WStr` (the type of
+/// `w"..."`, UTF-16 for Win32 `*W` calls), spec section 10.
+///
+/// A leaf module: no allocator, no collections. The compiler loads it with any unit that has a
+/// `c"..."` / `w"..."` literal or names `CStr` / `WStr` (D785), so those programs pay for nothing
+/// else. `import std::ffi::CStr;` names the type without loading `std::ffi`; the owned
+/// `CString` / `WString` live there.
+module std::ffi::cstr;
+
+/// Borrowed NUL-terminated bytes for a C `const char*`: pointer + length, 16 bytes, Copy.
+/// It borrows the bytes it views (a ref struct): a literal's `CStr` borrows static data.
+/// Invariant: `data` excludes the NUL, and the byte right after it is the NUL.
+@runtime::lang_item("CStr")
+pub ref struct CStr {
+    data: Slice<u8>;
+}
+
+/// The NUL-terminated bytes for a C `const char*` parameter; valid while the bytes live.
+pub fn CStr.ptr(self: Self): const c_char* {
+    let bytes = self.data.as_ptr();
+    return bytes.cast<c_char>();
+}
+
+/// Length in bytes without the NUL.
+pub fn CStr.len(self: Self): usize {
+    return self.data.len();
+}
+
+/// The bytes without the NUL, borrowing what the `CStr` borrows.
+pub fn CStr.bytes(self: Self): Slice<u8> {
+    return self.data;
+}
+
+/// Borrowed NUL-terminated UTF-16 units for a Windows `const u16*` (`*W` calls): pointer +
+/// length, 16 bytes, Copy. Invariant: `data` excludes the NUL, and the unit right after it is
+/// the NUL.
+@runtime::lang_item("WStr")
+pub ref struct WStr {
+    data: Slice<u16>;
+}
+
+/// The NUL-terminated units for a `const u16*` parameter; valid while the units live.
+pub fn WStr.ptr(self: Self): const u16* {
+    return self.data.as_ptr();
+}
+
+/// Length in UTF-16 units without the NUL.
+pub fn WStr.len(self: Self): usize {
+    return self.data.len();
+}
+
+/// The units without the NUL, borrowing what the `WStr` borrows.
+pub fn WStr.units(self: Self): Slice<u16> {
+    return self.data;
+}

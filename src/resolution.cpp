@@ -79,7 +79,7 @@ std::string display_type(const Type& type) {
             return "StringView";
         }
         if (type.name == Type::cstr_name) {
-            return "CStr";
+            return "CStr"; // SA.5: the lang item's short name, like StringView
         }
         if (type.name == Type::wstr_name) {
             return "WStr";

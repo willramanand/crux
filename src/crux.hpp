@@ -736,10 +736,13 @@ struct Type {
     }
     // R6a.9f (D-C262): `c"..."` is a `std::ffi::CStr` (NUL-terminated bytes, `.ptr(): const
     // c_char*`) and `w"..."` a `std::ffi::WStr` (NUL-terminated UTF-16 units, `.ptr(): const
-    // u16*`); compiler-known `{ptr, len}` like StringView, len excludes the NUL. Static only
-    // in slice 1, so no borrow facts (D-C271).
-    static constexpr const char* cstr_name = "std.ffi.CStr";
-    static constexpr const char* wstr_name = "std.ffi.WStr";
+    // u16*`). SA.5 (D785): lang item ref structs `{ data: Slice<u8> / Slice<u16> }` (len
+    // without the NUL) in the leaf std::ffi::cstr, like StringView; their accessors are std
+    // source. `*_path` is the spelling users import (`std::ffi::CStr`).
+    static constexpr const char* cstr_name = "std.ffi.cstr.CStr";
+    static constexpr const char* wstr_name = "std.ffi.cstr.WStr";
+    static constexpr const char* cstr_path = "std.ffi.CStr";
+    static constexpr const char* wstr_path = "std.ffi.WStr";
     bool c_string() const {
         return form == Named && (name == cstr_name || name == wstr_name);
     }

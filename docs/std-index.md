@@ -16,6 +16,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
+- `std::ffi::cstr` (8 items, `stdlib/std/ffi/cstr.cx`)
 - `std::fmt` (18 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
@@ -276,6 +277,19 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `WString.ptr` | fn | `pub fn WString.ptr(self: &Self): const u16*` | The units for a Windows `const u16*` (`LPCWSTR`) parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `WString.len` | fn | `pub fn WString.len(self: &Self): usize` | Length in UTF-16 units without the NUL. |
 | `WString.units` | fn | `pub fn WString.units(self: &Self): Slice<u16> from self` | The units without the NUL. |
+
+## `std::ffi::cstr`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CStr` | ref struct | `pub ref struct CStr` | Borrowed NUL-terminated bytes for a C `const char*`: pointer + length, 16 bytes, Copy. |
+| `CStr.ptr` | fn | `pub fn CStr.ptr(self: Self): const c_char*` | The NUL-terminated bytes for a C `const char*` parameter; valid while the bytes live. |
+| `CStr.len` | fn | `pub fn CStr.len(self: Self): usize` | Length in bytes without the NUL. |
+| `CStr.bytes` | fn | `pub fn CStr.bytes(self: Self): Slice<u8>` | The bytes without the NUL, borrowing what the `CStr` borrows. |
+| `WStr` | ref struct | `pub ref struct WStr` | Borrowed NUL-terminated UTF-16 units for a Windows `const u16*` (`*W` calls): pointer + length, 16 bytes, Copy. |
+| `WStr.ptr` | fn | `pub fn WStr.ptr(self: Self): const u16*` | The NUL-terminated units for a `const u16*` parameter; valid while the units live. |
+| `WStr.len` | fn | `pub fn WStr.len(self: Self): usize` | Length in UTF-16 units without the NUL. |
+| `WStr.units` | fn | `pub fn WStr.units(self: Self): Slice<u16>` | The units without the NUL, borrowing what the `WStr` borrows. |
 
 ## `std::fmt`
 

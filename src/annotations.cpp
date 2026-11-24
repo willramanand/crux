@@ -10,7 +10,7 @@ constexpr std::array<std::string_view, 6> namespaces = {"target",  "build",  "li
 constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scalar",
                                                        "hlsl_cbuffer"};
 // D780: the compiler-known shipped-std structs (`@runtime::lang_item("StringView")`).
-constexpr std::array<std::string_view, 1> lang_items = {"StringView"};
+constexpr std::array<std::string_view, 3> lang_items = {"StringView", "CStr", "WStr"};
 // SA.6 slice 2 (D-C295): `@runtime::print` stream kinds; the index is the `Handler.to` argument.
 constexpr std::array<std::string_view, 4> print_streams = {"stdout", "stdout_line", "stderr",
                                                            "stderr_line"};

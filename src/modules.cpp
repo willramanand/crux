@@ -608,9 +608,11 @@ class Loader {
             unit.builtin_types[import.alias] = Type::string_view_name;
             return false;
         }
-        if (import.path == Type::cstr_name || import.path == Type::wstr_name) {
-            // Compiler-known until `std` ships as source (R2 step 4): no module to load.
-            unit.builtin_types[import.alias] = import.path;
+        if (import.path == Type::cstr_path || import.path == Type::wstr_path) {
+            // SA.5 (D785): `std::ffi::CStr` / `WStr` name the lang items in the leaf
+            // std::ffi::cstr (auto-loaded by the name), without loading std::ffi itself.
+            unit.builtin_types[import.alias] =
+                import.path == Type::cstr_path ? Type::cstr_name : Type::wstr_name;
             return false;
         }
         auto selected = request(unit, import, import.path);

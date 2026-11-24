@@ -784,7 +784,7 @@ const arg_bit_width: u32 = 3;
 const arg_choice: u32 = 4;
 const arg_embed_path: u32 = 5;
 const arg_symbol: u32 = 6;
-const arg_lang_item: u32 = 7; // D780: `@runtime::lang_item("StringView")`
+const arg_lang_item: u32 = 7; // D780 / D785: `@runtime::lang_item("StringView" | "CStr" | "WStr")`
 // SA.6 slice 2 (D-C295): `@runtime::print` stream kind (C++ `Choice` over `print_streams`).
 const arg_stream: u32 = 8;
 
@@ -1002,8 +1002,10 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
     } else if (argument == arg_symbol && text == false) {
         fail(p);
     } else if (argument == arg_lang_item &&
-               (text == false || lex::text_equals(src, arg, "StringView".bytes()) == false)) {
-        fail(p); // C++ E0802: the one lang item
+               (text == false || (lex::text_equals(src, arg, "StringView".bytes()) == false &&
+                                  lex::text_equals(src, arg, "CStr".bytes()) == false &&
+                                  lex::text_equals(src, arg, "WStr".bytes()) == false))) {
+        fail(p); // C++ E0802: the lang items (D780, SA.5 D785)
     }
 }
 

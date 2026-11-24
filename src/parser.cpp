@@ -442,7 +442,8 @@ class Parser {
     // hidden import (`$Range` / `$RangeInclusive`), added once per module that writes one.
     bool range_value_used = false;
     bool inclusive_range_used = false;
-    bool text_literals = false; // D780: a StringView text literal was parsed
+    bool text_literals = false;   // D780: a StringView text literal was parsed
+    bool c_text_literals = false; // SA.5: a `c"..."` / `w"..."` literal was parsed
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
     // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
@@ -2267,6 +2268,7 @@ class Parser {
                 // R6a.9f: a C string literal (static CStr / WStr, NUL appended in lowering).
                 left->kind = Expr::Integer;
                 left->literal = t.text.front() == 'c' ? Expr::Literal::CText : Expr::Literal::WText;
+                c_text_literals = true;
                 left->text = decode_c_text(s, t);
             } else if (t.kind == Token::Text && t.text.front() == 'b') {
                 // R6a.9g: a byte string literal, a static `Slice<u8>` like `@build::embed`.
@@ -3423,6 +3425,14 @@ class Parser {
                  return t.kind == Token::Word && t.text == "StringView";
              }))) {
             m.imports.push_back({"std.string.view", "$text", {}, {}, false});
+        }
+        // SA.5 (D785): a `c"..."` / `w"..."` literal or the name `CStr` / `WStr` loads the
+        // leaf std::ffi::cstr the same way (not std::ffi: no allocator / collections).
+        if (m.name != "std.ffi.cstr" &&
+            (c_text_literals || std::ranges::any_of(ts, [](const Token& t) {
+                 return t.kind == Token::Word && (t.text == "CStr" || t.text == "WStr");
+             }))) {
+            m.imports.push_back({"std.ffi.cstr", "$ctext", {}, {}, false});
         }
         return m;
     }

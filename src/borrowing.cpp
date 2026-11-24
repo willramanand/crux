@@ -4854,16 +4854,19 @@ class BorrowChecker {
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
         charge(1);
-        if (e.kind == Expr::Integer &&
-            (e.literal == Expr::Literal::Bytes ||
-             (e.literal == Expr::Literal::Text && e.type.ref_struct()))) {
+        const bool lang_text =
+            (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::CText ||
+             e.literal == Expr::Literal::WText) &&
+            e.type.ref_struct();
+        if (e.kind == Expr::Integer && (e.literal == Expr::Literal::Bytes || lang_text)) {
             // L4: `@build::embed` bytes: a shared loan on the static-text root (program
             // lifetime, never written); a text literal's StringView alike (D427, D776), the
-            // loan at its one field (`data`, D781: an ordinary ref struct value).
+            // loan at its one field (`data`, D781: an ordinary ref struct value). SA.5: a
+            // `c"..."` / `w"..."` literal's CStr / WStr the same way (D785).
             Value result;
             const Access text{{global_root(static_text_name), {}}, {}, false, true};
             auto reference = borrow(e, text, false, state);
-            if (e.literal == Expr::Literal::Text) {
+            if (lang_text) {
                 reference.at = {0};
             }
             result.references.add(reference);
@@ -5662,17 +5665,6 @@ class BorrowChecker {
             // (writes stay E0104 in the checker), no local root, so it outlives every scope and
             // may be returned. Any other view (a bound local, a parameter, `*r`, a temporary)
             // borrows the view's own place: scoped like `&view`, so it never escapes as static.
-            // R6a.9f (D-C271): every CStr / WStr is a static literal so far, so its
-            // `.bytes()` / `.units()` view is a shared loan on the static-text root.
-            if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.c_string() &&
-                e.type.contains_borrow()) {
-                expression(*e.args[0], state);
-                if (state.reachable()) {
-                    const Access text{{global_root(static_text_name), {}}, {}, false, true};
-                    result.references.add(borrow(e, text, false, state));
-                }
-                return result;
-            }
             // StringView to std source slice 1 (D776): a StringView carries the loans of the
             // bytes it views, so the retypes `view.bytes()` (StringView -> Slice<u8>) and
             // `StringView.from_utf8_unchecked(slice)` (Slice<u8> -> StringView) keep their

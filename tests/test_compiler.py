@@ -4826,7 +4826,7 @@ fn main():i32{
         'import std::ffi::CStr;\n'
         'extern C fn strlen(s: const c_char*): usize;\n'
         'fn size(s: CStr): usize { return s.len(); }\n'
-        'fn id<T>(x: T): T { return move x; }\n'
+        'fn id<ref T>(x: T): T { return move x; }\n'
         'fn main(): i32 {\n'
         '    if (id(c"xyz").len() != 3 || id(w"ab").len() != 2) { return 9; }\n'
         '    let hello = c"hi \\u{e9}\\t\\"!";\n'
@@ -4867,6 +4867,24 @@ fn main():i32{
             with self.subTest(statement=statement):
                 self.reject("module c; import std::ffi::CStr; import std::string::StringView;\n"
                             f"fn main() {{ {statement} }}", code)
+        # SA.5 (D785): CStr / WStr are lang item ref structs (std::ffi::cstr): the generic ref
+        # struct rules apply like StringView's (a plain `<T>` refuses one, a plain struct field
+        # cannot hold one).
+        for wrong in ("fn id<T>(x: T): T { return move x; } fn main() { let s = id(c\"x\"); }",
+                      "struct Holder { w: WStr; } fn main() { }"):
+            with self.subTest(wrong=wrong):
+                self.reject("module c; import std::ffi::WStr; " + wrong,
+                            "E0204" if "id<T>" in wrong else "E0207")
+        leaf = ROOT / "stdlib" / "std" / "ffi" / "cstr.cx"
+        text = leaf.read_text(encoding="utf-8").replace("\r\n", "\n")
+        for name, element in (("CStr", "u8"), ("WStr", "u16")):
+            self.assertIn(f'@runtime::lang_item("{name}")\npub ref struct {name} {{\n'
+                          f'    data: Slice<{element}>;', text)
+        data = self.envelope(self.invoke("check", leaf, "--format", "json"))
+        self.assertEqual([d for d in data["diagnostics"] if d["severity"] == "error"], [], data)
+        # Outside shipped std the lang item is E0801.
+        self.reject('module m; @runtime::lang_item("WStr") ref struct WStr { data: Slice<u16>; }',
+                    "E0801")
 
     # R6a.9f slice 2 (D-C275): owned `CString` / `WString` (std::ffi): round trip into C,
     # NUL terminator, UTF-16, NulError position, `try_from_in` refusal, freed on drop.
