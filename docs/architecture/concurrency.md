@@ -185,6 +185,18 @@ Debug at step end; R8.8 = all gates + reviewer high.
   file:line:col: msg`, one panic prints (CAS owner = OS thread id) and the rest spin-park until the
   abort. "main" = the thread that made the first start (no entry-time id until R8.5), else the OS
   name, else `<unnamed>`. Alt: a runtime-entry main id + always-on label (costs every program).
+  (R8.1 slice 4: the entry shim of a program importing std::thread records the main id, D-R8.10;
+  the first starter stays the fallback for library builds.)
+- D869 (R8.1 slice 4) A generic struct / enum declared `<linear T>` is linear when T's argument is,
+  whether or not a field holds a T by value: the `linear` prefix is the ownership claim (Rust's
+  `PhantomData<T>`), so `JoinHandle<R>` (a `Packet<R>*` field) over a linear R is linear and only
+  `join` ends it. Accept: `Owner<u8>` / `JoinHandle<u8>` forgotten (argument not linear), `Owner<T>`
+  under a plain `<T>`, `(move h).join()` on a `JoinHandle<T>` with `<linear T>`. Reject (in a
+  `<linear T>` body): `memory::forget` of `JoinHandle<T>`, `Owner<T>` (`p: T*`), `Maybe<T>` (enum
+  payload `T*`), `Owner<Owner<T>>?` (E0102); `JoinHandle<T>` into a plain `<U>` (E0102); `Owner<T>[1]`
+  (E0901). Gap: a plain `<T>` struct given a linear argument is not rejected yet, so one holding the
+  T behind a pointer drops the obligation (DF.4b). Alt: an explicit marker field
+  (`memory::Owns<T>`) per type.
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -222,10 +234,25 @@ Debug at step end; R8.8 = all gates + reviewer high.
   doctest. Linux run (WSL, by hand): the three `test_std_thread_*` pass after one fix: Linux
   threads inherit the creator's name, so an unnamed child now clears its OS name (was: slice 2's
   `current_name() == null` check failed on Linux). Linux link-size not run (WSL lacks `llvm-ar`).
-- Left (R8.1 slice 4): `JoinHandle` linear when R is linear (needs a generic struct to be linear
-  through a `linear R` parameter with no R field: checker rule, no such case yet); `main` name before
-  any start and on library builds (entry-time id, R8.5); the panic path's stdout flush races other
-  writers until the R8.5 stdout lock; debt rows `Builder.stack_size(0)` rule + Windows name cap.
+- Slice 4 (D869): `checker.cpp` `holds_linear` / `holds_linear_parameter` also walk an instance's
+  `<linear T>` arguments (`linear_argument`), so `JoinHandle<linear R>` / `Packet<linear R>` over a
+  linear R are linear; `join` ends the spent handle in a never-dropped `Uninit` slot (`forget`
+  refuses linear values). Starting a thread whose closure captures a linear value still fails
+  (E0102 on `F`): linear closures are DF.4c. Entry-time main id (D-R8.10): `StartupHooks.main_thread`
+  (any OS, programs importing std::thread) -> the shim calls runtime `crux_rt_record_main_thread`
+  (GetCurrentThreadId / pthread_self, = `sys::current_thread_id`); `crux_rt_threads_started`
+  installs the hooks once and sets the main id only when the shim did not (library builds; `crux
+  test` too, whose entry is the runtime's). Nits: the panic label is allocation-free
+  (`sys::thread_name_into` writes WTF-8 into the runtime's 64-byte buffer, never a cut character;
+  panic.c clamps the count); unnamed-thread name clear is Linux-only
+  (`sys::thread_clear_inherited_name`); Windows names cut to 4096 bytes on set (the read never
+  splits a pair); `Builder.stack_size`: >= 64 KiB, 16 KiB grain, in std on every OS. Tests:
+  `test_linear_through_parameter` (accept / reject table above, native relay, RECHECK_INSTANCES,
+  linux-x64 check), `test_std_thread_panic_serialized` (63 + 2 byte name cut, `main` before any
+  start, plain line kept), `test_std_thread_builder` (`stack_size(0)` / 70001), link-size pins,
+  manual 23 linear doctests. Linux (WSL, by hand): the four tests pass.
+- Left -> other steps: the panic path's stdout flush races other writers (R8.5 stdout lock);
+  `main` before any start in library builds needs a load-time hook or R8.5 `thread_local`.
 
 ## R8.2 implementation notes
 - Code: `--sanitize=thread` follows the H1 ASan route. Link capture (`scripts/link_command.cmake`)

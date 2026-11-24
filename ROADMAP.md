@@ -1664,11 +1664,12 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] R8.0 [O] Concurrency design doc (`docs/architecture/concurrency.md`, planner; before G1, user 2026-11-23):
       thread spawn / join API, scoped jobs + borrow rules, Mutex / Condvar / channels, thread-local, stdout lock,
       TSan plan, Win + Linux OS layer, step list for the rest of R8 (after G1, before G2)
-- [ ] R8.1 [O] OS threads (concurrency.md Steps R8.1): slice 1 done (`thread::start` / join / detach / ids /
+- [x] R8.1 [O] OS threads (concurrency.md Steps R8.1): slice 1 done (`thread::start` / join / detach / ids /
       sleep / yield / available_parallelism, `std::time::Duration`, D861 Transfer closure bound, D862); slice 2
       done (`Builder`, names, `ThreadId` D863, posix stack, sub-ms sleep, JoinHandle Transfer); slice 3 done
-      (panic serialization + thread-named panic line D868, `main` name, hello no-thread pin); slice 4 = JoinHandle
-      linear for linear R + entry-time main id + 2 debt nits (concurrency.md `## R8.1 implementation notes` Left)
+      (panic serialization + thread-named panic line D868, `main` name, hello no-thread pin); slice 4 done (D869
+      `<linear T>` makes a type linear for a linear arg -> JoinHandle linear for linear R, entry-time main id,
+      one stack_size rule, allocation-free panic label)
 - [x] R8.2 [O] TSan (concurrency.md Steps R8.2): `--sanitize=thread` on Linux (link capture, `sanitize_thread`,
       tsan passes; ctest `sanitize-thread`: race reported, std thread + atomics clean, 10 s stress), E0816 elsewhere,
       D864 plain runtime C; slice 2 = H4.4 litmus rerun (after H4.4) + `_TSAN` runtime variants (concurrency.md

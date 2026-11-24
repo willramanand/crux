@@ -513,7 +513,7 @@ fn BufferedWriter.finish(self: BufferedWriter) fails IoError { ... }
 
 - A `linear` type's value must be consumed before every success exit of its scope: moved into a function or field that takes it by value, returned, or moved into another linear owner. Letting it fall out of scope on a normal exit, overwriting it by reassignment, or `discard`-ing it is a compile error naming the consuming functions.
 - On an error exit (failing `try`, `return err(...)`) a live linear value is cleaned up normally: its destructor if declared, then its fields. Panics abort (section 8), as for every type.
-- An aggregate or array with a linear field or element is linear. Generic containers of linear values are specified with generics (section 11). Staged: arrays / views of linear elements are not implemented yet (E0901).
+- An aggregate or array with a linear field or element is linear. Generic containers of linear values are specified with generics (section 11). A generic struct or enum declared `<linear T>` is linear whenever its `T` argument is, whether or not a field holds a `T` by value: the prefix claims ownership, so a type keeping its `T` behind a pointer (`thread::JoinHandle<R>`) keeps the obligation (D869). Staged: arrays / views of linear elements are not implemented yet (E0901).
 - Linear types are never copyable. A `c struct` cannot be linear.
 - Use linear types where silently skipping a fallible finishing step loses data (buffered writers, transactions, commit protocols). Ordinary resources keep a plain destructor.
 

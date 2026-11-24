@@ -66,20 +66,54 @@ plain structs, or build the buffer on the child thread.
 - `thread::current_id()`: the calling thread's `ThreadId` (`==` compares, `as_u64()` gives the OS
   number; unique among live threads, the OS may reuse it after one ends).
 - `thread::current_name()`: the name a `Builder` gave the thread (`String?`; cut to 15 bytes on
-  Linux). Once a thread was started, the thread that started the first one is `"main"`; before
-  that the main thread has no name (Linux: the program's).
+  Linux, 4096 on Windows). The program's main thread is `"main"` (in a library, which has no
+  Crux `main`: the thread that started the first thread).
 - `thread::yield_now()`, `thread::sleep(d)` (sub-millisecond spans as finely as the OS timer
   allows), `thread::available_parallelism()` (online processors, at least 1).
 - `Duration.from_secs` / `from_millis` / `from_micros` / `from_nanos`, `as_secs`,
   `subsec_nanos`, `as_millis`, `is_zero`.
 - `thread::start` stops the program when the OS refuses a thread; threads get a 2 MiB stack.
+- A handle over a linear result is linear itself (`JoinHandle<T>` in a `<linear T>` function):
+  only `join` ends it, never a drop or `memory::forget`. This holds for any type that declares
+  `<linear T>`, even when it keeps its `T` behind a pointer.
+
+```crux run expect-exit=42
+module manual::threads_linear;
+
+import std::thread;
+import std::thread::JoinHandle;
+
+// `T` may be linear, so the handle may be too: `join` is the way to end it.
+fn finish<linear T: Transfer>(handle: JoinHandle<T>): T {
+    return (move handle).join();
+}
+
+fn main(): i32 {
+    return finish(thread::start(fn (): i32 { return 42; }));
+}
+```
+
+```crux expect-error=E0102
+module manual::threads_linear_leak;
+
+import std::memory;
+import std::thread::JoinHandle;
+
+// A linear handle cannot be forgotten (or detached by a drop into a plain `<U>`).
+fn leak<linear T: Transfer>(handle: JoinHandle<T>) {
+    memory::forget(move handle);
+}
+
+fn main() {}
+```
 
 ## Names and stack size: `Builder`
 
 `Builder.new().name("io").stack_size(bytes).start(f)` starts a named thread with its own stack
 size and returns the handle, or an `io::Error` instead of stopping the program: the OS error when it
-refuses, `invalid_input` for a name with a NUL. A `JoinHandle` is `Transfer` when its result is, so
-another thread may join it.
+refuses, `invalid_input` for a name with a NUL. A stack size is at least 64 KiB (`0` included) and
+rounds up to a 16 KiB multiple, the same on every OS. A `JoinHandle` is `Transfer` when its
+result is, so another thread may join it.
 
 ```crux run expect-exit=42
 module manual::threads_builder;
