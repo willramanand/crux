@@ -566,7 +566,8 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   origins at one position never overlap (`overlaps`), everything else still does, so items of different
   calls coexist while an owner access conflicts (E0202, the field's loan stays in their permits) and an
   escape is E0204. Impl (`verify_split_return`): for a reference parameter, every returned loan inside an
-  exclusive-kind carried loan of the field (`SliceMut`, `&mut`, `ref T` unless Copy; also through
+  exclusive-kind carried loan of the field (`SliceMut`, `&mut`; a generic `ref T` field is not checked here: its only `T` result is a
+  move out, restored per K16a, and calls on an instantiated field are checked in their own impls; also through
   `&ItemsMut`) must be that loan itself or `returned_below` it, else E0204 (K16b `&mut self.rest[0]`, K16d
   `&self.rest[0]`, a split of a reborrow, the whole reborrow). Test `test_k16_split_items` (O0 + O2 +
   RECHECK: three live items, generic two live items; rejects x3 caller + leak, x5 impl); iterators.cx

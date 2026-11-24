@@ -12921,6 +12921,13 @@ fn main():i32{
                     " if (self.rest.len() == 0) { return null; } return &self.rest[0]; }"
                     " fn main(): i32 { return 0; }")
 
+    def test_k16_generic_ref_field_moves_only(self):
+        # DF.3c s4 review nit: a generic `ref T` field yields a `T` only by moving it out (the
+        # split rule checks `&mut` / `SliceMut` fields; a `T` field's calls are their own impls).
+        self.reject("module m; ref struct G<ref T>{rest:T;} "
+                    "fn G.leak(self:&mut Self):T from self.rest{return move self.rest;} "
+                    "fn main():i32{return 0;}", "E0206")
+
     def test_k16a_move_out_restore(self):
         # K16a (DF.3c slice 3, generics-borrowing.md): a view moves out of `self.rest` through
         # `&mut self` across statements (P1b `next` shape) and must be restored before every exit;
@@ -12986,7 +12993,8 @@ fn main():i32{
                       " from self.rest { self = move other;"
                       " let s = slice::split_first_mut<T>(move self.rest);"
                       " self.rest = move s.rest; return null; } fn main(): i32 { return 0; }")
-        self.reject(reassigned, "E0206")
+        data = self.reject(reassigned, "E0206")
+        self.assertIn("may not designate the incoming referent", data["diagnostics"][0]["message"])
         self.reject(reassigned, "E0206", env=recheck)
 
     def test_std_slice_text_ascii(self):
