@@ -5058,6 +5058,14 @@ class Checker {
     // requirement's `from a[, b]` names (else the borrowed receiver, else the first borrowed
     // input), found on the synthesized parameters. Requirements carry only the written names,
     // never resolved indices, so the call site must resolve them or its loans fall on `self`.
+    // D770: the result's only borrows are `ref` projections of `param` (`P.X` or `P.X?`).
+    static bool carried_projection(const Type& result, const std::string& param) {
+        if (result.form == Type::Optional && result.element) {
+            return carried_projection(*result.element, param);
+        }
+        const auto parts = projection_parts(result);
+        return parts && parts->first == param && result.borrow_parameter();
+    }
     static void requirement_borrow_sources(Function& f, const Function& requirement) {
         if (!f.result.contains_borrow()) {
             return;
@@ -5226,6 +5234,15 @@ class Checker {
         // c7 slice 4: a returned borrow (`index(self: &Self, ..): &Self.Output`) comes from
         // the requirement's `from` or its borrowed receiver, like a module fn's (E0204 rule).
         requirement_borrow_sources(*f, *requirement);
+        // DF.3b slice 8 (D770): a `Self.X` (X `ref`) result of a `&Self` / `&mut Self` receiver
+        // lies in the loans the receiver's referent holds: D761 makes every impl `from
+        // self.field` (never the receiver borrow), so two live items need no receiver loan.
+        if (f->borrow_source == 0 && f->receiver && !f->borrow_sources_more &&
+            f->parameters[0].type.reference() &&
+            f->parameters[0].type.element->form == Type::Parameter &&
+            carried_projection(f->result, f->parameters[0].type.element->name.str())) {
+            f->borrow_carried = true;
+        }
         f->replaces_parameters.assign(f->parameters.size(), false);
         bound_requirements[f.get()] = {owner, requirement};
         slot = std::move(f);
@@ -9770,6 +9787,7 @@ class Checker {
         call.bound_arguments = write->bound_arguments;
         call.borrow_source = write->borrow_source;
         call.borrow_field = write->borrow_field;
+        call.borrow_carried = write->borrow_carried;
         call.borrow_sources_more = write->borrow_sources_more;
         call.type = Type::compose(Type::MutableReference, *call.type.element);
         operator_methods[&call] = write;
@@ -11427,6 +11445,7 @@ class Checker {
             e->bound_arguments = f.bound_arguments;
             e->borrow_source = f.borrow_source;
             e->borrow_field = f.borrow_field;
+            e->borrow_carried = f.borrow_carried;
             e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
             if (!f.parameters.empty() && f.parameters.back().params &&

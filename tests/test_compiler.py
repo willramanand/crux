@@ -8152,9 +8152,11 @@ fn main():i32{
         for contract in ("from self", ""):
             data = self.reject(self.REF_ITER.format(kind="ref type", contract=contract) + main, "E0204")
             self.assertIn("lending impl", data["diagnostics"][0]["message"])
-        # A generic body cannot return or store an item past the receiver (conservative).
+        # A generic body cannot return an item past its `from` input or store it in a plain struct.
+        # (D770: returning `it.next()` with the default `from it` is fine, test_self_x_carried_loans.)
         head = "module m; interface Iter{ ref type Item; fn next(self:&mut Self):Self.Item?; } "
-        self.reject(head + "fn first<ref I: Iter>(var it: I):I.Item?{return it.next();} " + main, "E0204")
+        self.reject(head + "fn first<ref I: Iter>(var it: I,k:&u32):I.Item? from k{return it.next();} " + main,
+                    "E0204")
         self.reject(head + "struct H<T>{t:T;} fn keep<ref I: Iter>(var it: I):void{"
                     "if let x=it.next(){let h:H<I.Item>={t:move x};}} " + main, "E0204")
         # DF.3b review: a requirement whose `ref type` result is `from key` (not the receiver)
@@ -8168,6 +8170,38 @@ fn main():i32{
                  "fn main():i32{var h=H{m:0};return two(h) as i32;}")
         data = self.reject(probe, "E0204", env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
         self.assertIn("borrows the receiver", data["diagnostics"][0]["message"])
+
+    def test_self_x_carried_loans(self):
+        # DF.3b slice 8 (D770): a bound call's `I.Item` (X `ref`) result lies in the loans the
+        # receiver's referent holds, not on `it` itself: the item outlives the `&mut it` reborrow
+        # and may be returned with the default `from it`. Old compiler: E0204.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        source = self.REF_ITER.format(kind="ref type", contract="from self.s") + (
+            "fn first<ref I: Iter>(var it: I):I.Item?{return it.next();} "
+            "fn main():i32{let a:u32[3]=[30,2,10];var n:u32=0;"
+            "let x=first(Items{s:a[0..3],at:0});let y=first(Items{s:a[2..3],at:0});"
+            "if let p=x{n+=*p;}if let q=y{n+=*q;}return n as i32+2;}")
+        self.accept(source, env=recheck)
+        self.native(source, exit_code=42)
+        self.native(source, exit_code=42, mode="release")
+        # The item still holds the opaque, exclusive loan (D760): a second live item, or a
+        # moved `it` yielding one (D768), aliases a reborrowing impl's `&mut` (One.next); an
+        # item outliving the array it views dangles.
+        one = ("module m; interface Iter{ ref type Item; fn next(self:&mut Self):Self.Item?; } "
+               "ref struct One impl Iter{r:&mut u32;} type One.Item=&mut u32; "
+               "fn One.next(self:&mut One):&mut u32? from self.r{return &mut *self.r;} "
+               "fn first<ref I: Iter>(var it: I):I.Item?{return it.next();} ")
+        main = "fn main():i32{var x:u32=0;return two(One{r:&mut x}) as i32;}"
+        for body in ("if let a=it.next(){if let b=it.next(){let c=a;return 1;}}",
+                     "if let a=it.next(){if let b=first(move it){let c=a;return 1;}}"):
+            for env in (None, recheck):
+                self.reject(one + "fn two<ref I: Iter>(var it: I):u32{" + body + "return 0;} " + main,
+                            "E0202", env=env)
+        dangle = self.REF_ITER.format(kind="ref type", contract="from self.s") + (
+            "fn first<ref I: Iter>(var it: I):I.Item?{return it.next();} "
+            "fn main():i32{var r:&u32?=null;{let b:u32[2]=[1,2];r=first(Items{s:b[0..2],at:0});}"
+            "if let p=r{let v:u32=*p;return v as i32;}return 0;}")
+        self.reject(dangle, "E0204")
 
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is

@@ -597,5 +597,47 @@ fn main(): i32 {
 A plain `type Item;` given `&u32` is `E0204` ("declare `ref type Item;`"), and so is a lending `next` that
 returns from `self` instead of a field.
 
+A generic body sees the same rule: `it.next()` on a `<ref I: Iter>` gives an `I.Item` that lies in the loans `it`
+holds, not in the `&mut it` borrow, so it may be returned with the default `from it`. Two items alive at once stay
+`E0202` there: the body does not know whether `I.Item` is `&mut` (a `next` that reborrows the same `&mut u32` twice
+would alias).
+
+```crux run expect-exit=3
+module borrowing::ref_type_generic;
+
+interface Iter {
+    ref type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+ref struct Items impl Iter {
+    s: Slice<u32>;
+    at: usize;
+}
+
+type Items.Item = &u32;
+
+fn Items.next(self: &mut Items): &u32? from self.s {
+    if (self.at >= self.s.len()) {
+        return null;
+    }
+    self.at += 1;
+    return &self.s[self.at - 1];
+}
+
+fn first<ref I: Iter>(var it: I): I.Item? {
+    return it.next();
+}
+
+fn main(): i32 {
+    let a: u32[2] = [3, 4];
+    if let x = first(Items { s: a[0..2], at: 0 }) {
+        let v: u32 = *x;
+        return v as i32;
+    }
+    return 0;
+}
+```
+
 An element of an array of noncopyable values is borrowed like a field: `&a[i]` is a loan on `a`, and
 `&mut a[i]` an exclusive one. Moving it out (`move a[i]`) is `E0206` (chapter 11).

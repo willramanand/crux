@@ -1005,6 +1005,7 @@ struct Expr {
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
     std::vector<size_t> borrow_field; // R4b b7: `from p.field` path of the callee
+    bool borrow_carried = false;      // DF.3b slice 8 (D770): Function::borrow_carried
     // R4-14 (D949): the callee's further `from a, b` sources (Function::borrow_sources_more).
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
 
@@ -1164,6 +1165,9 @@ struct Function {
     // R4b b7: `from p.a.b` field names, resolved to field indices in borrow_field.
     std::vector<std::string> borrow_from_fields;
     std::vector<size_t> borrow_field;
+    // DF.3b slice 8 (D770): a bound `Self.X` (X `ref`) requirement result lies in the loans the
+    // `&Self` receiver's referent holds (impls are `from self.field`), like an empty field path.
+    bool borrow_carried = false;
     std::optional<size_t> borrow_source;
     // R4-14 (D949): `from a, b, ..` names after the first (borrow_from) and their parameter
     // indices; the result carries the union of every listed input's loans.

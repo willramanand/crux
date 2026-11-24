@@ -1566,3 +1566,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std-hash | R5.10a: signed ints hash through a branchy `twos` helper (no bit-reinterpreting cast) | stdlib/std/hash.cx twos | R5.10 carry
 - [ ] lang | R5.10a review nit: `for (i in &mut r)` over a range value takes the borrowed deref path (counts a copy, correct) but has no test | src/checker.cpp ~11973 range_value_form | L1 slice 6
 - [ ] std | R5.10a review nit: hash twos() i16 / isize paths untested (vectors cover i8 / i32 / i64) -> add vectors | stdlib/std/hash.cx ~255 | R5.10b first commit
+- [ ] borrow | DF.3b slice 8 FAST (D770): generic two live `I.X` items stay E0202 (opaque loan exclusive, D760); a shared-only marker (`I.X: Copy` bound or `ref const type`) would admit P1 two items in generic code; no borrow_model gen stream for bound `Self.X` calls | src/checker.cpp bound_method carried_projection, src/borrowing.cpp from_field | HX

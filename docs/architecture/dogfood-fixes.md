@@ -338,6 +338,14 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `places`) so a referent's last use prunes it there. Over-approximate (all assignments' referents at every
   use) = stricter, never looser. Only a top-level `&R` / `&mut R` local (checker Binding); `(&R)?`, `& &R`
   locals stay E0902.
+- D770 (DF.3b slice 8) a bound call whose requirement result is `P.X` / `P.X?` (X `ref`), sourced from a
+  `&Self` / `&mut Self` receiver (no `from a, b`), sets `Function::borrow_carried` (checker bound_method,
+  `carried_projection`): the borrow engine treats it as `from self.field` with an empty field path
+  (`field_references` -> the receiver referent's carried loans, D745), not a child of the `&mut it` reborrow.
+  Sound by D761 (every impl is `from self.field`). The opaque `I.X` loan stays exclusive (D760), so two live
+  items in a generic body stay E0202 (a `next` reborrowing one `&mut u32` would alias); moving `it` while an
+  item lives stays E0202 (D768: the `ref I` value's opaque loan sits at `it`'s own path). P1 "two items" holds
+  in concrete code (shared `Slice` field loan) already.
 
 ## Implementation notes
 
@@ -489,5 +497,13 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - DF.3b slice 7: `let rr = &r` (D769). Test `test_local_ref_to_ref_struct` (O0 + O2 = 42, RECHECK + dense
   accept; 8 E0202 rejects x default / RECHECK / dense: write / copy / field copy / reassign / move referent,
   `&mut` alias, branch and loop-carried targets; escape E0204; `(&R)?` E0902); manual 06 `local_ref_to_ref`.
-- Left (DF.3b slice 8): `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two
-  live items), `&mut StringView` (needs StringView loans).
+- DF.3b slice 8: `Self.X` results in the loans `self` holds (D770). Test `test_self_x_carried_loans` (O0 + O2
+  = 42, RECHECK; rejects x default / RECHECK: second live `&mut` item, item + `first(move it)`; dangle E0204);
+  `test_ref_associated_type_rejects` "return past the receiver" now uses `from k` (the default `from it`
+  return is sound: concrete twin `fn cfirst(var it: Items): &u32?` was already accepted); manual 06
+  `ref_type_generic`. Time box: `&mut StringView` + `replace<ref T>` moved to slice 9.
+- Left (DF.3b slice 9): `&mut StringView`: means `&mut R` of a ref struct (D765 + DF.2 same-loan store), which
+  needs StringView loans (D557 lift; D558 E0901 stays until then); ROADMAP "StringView to std source" (`ref
+  struct StringView { bytes: Slice<u8> }`) gives them through the general ref struct rules, so build it there,
+  not as a second special case. `replace<ref T>` (design above: call-site same-loan store of `value` into
+  `*dest` + result `from dest`).

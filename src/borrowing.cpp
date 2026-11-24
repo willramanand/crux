@@ -5050,7 +5050,9 @@ class BorrowChecker {
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
                 LoanSet returned_input_refs = returned_input.references.def();
-                if (!e.borrow_field.empty()) {
+                // D770: a carried `Self.X` result is a `from self.field` with an empty field path.
+                const bool from_field = !e.borrow_field.empty() || e.borrow_carried;
+                if (from_field) {
                     returned_input_refs = field_references(e, returned_input_refs, state);
                 }
                 returned_input_refs.merge(more_input_refs);
@@ -5080,7 +5082,7 @@ class BorrowChecker {
                     // `&R` parameter's reborrow `self` overlaps its carried loans' paths); the
                     // result's permits stay without it, so it does not keep the argument live.
                     Access checked = place;
-                    if (!e.borrow_field.empty()) {
+                    if (from_field) {
                         for (const auto& input : returned_input.references.def()) {
                             checked.permits.merge(input.permits);
                         }
@@ -5089,11 +5091,11 @@ class BorrowChecker {
                         if (kind == Type::MutableReference && !loan.mut && !e.fresh_loan) {
                             continue;
                         }
-                        if (!e.borrow_field.empty()) {
+                        if (from_field) {
                             access(checked, kind == Type::MutableReference, state, e.span, &e);
                         }
-                        auto output = borrow(e, place, kind == Type::MutableReference, state,
-                                             e.borrow_field.empty());
+                        auto output =
+                            borrow(e, place, kind == Type::MutableReference, state, !from_field);
                         output.at = at;
                         result.references.add(output);
                     }

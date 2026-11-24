@@ -303,6 +303,7 @@ class Instantiator {
         f->borrow_from_more = g.borrow_from_more;
         f->borrow_sources_more = g.borrow_sources_more;
         f->borrow_field = g.borrow_field;
+        f->borrow_carried = g.borrow_carried;
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
@@ -796,6 +797,7 @@ class Instantiator {
         c->bound_arguments = e.bound_arguments;
         c->borrow_source = e.borrow_source;
         c->borrow_field = e.borrow_field;
+        c->borrow_carried = e.borrow_carried;
         c->borrow_sources_more = e.borrow_sources_more;
         c->is_place = e.is_place;
         c->mutable_place = e.mutable_place;

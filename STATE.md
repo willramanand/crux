@@ -17,9 +17,9 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** DF.3b slice 8: `&mut StringView`, `Self.X` loans of `self`, `replace<ref T>` (dogfood-fixes.md DF.3 notes "Left (DF.3b slice 8)"); then DF.3c `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16 (dogfood-fixes.md Steps DF.3c).
-  Done `df-3b7` DF.3b slice 7: `let rr = &r` locals (D769, borrow_cfg referents), test_local_ref_to_ref_struct, manual 06 `local_ref_to_ref`. Lane A next D770.
-  User review lane A: D769, D768, D767, D766, D765, D764, D763, D762, D761, D760 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls).
+**NEXT A:** DF.3c `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16 (dogfood-fixes.md Steps DF.3c); DF.3b slice 9 `replace<ref T>` when a lane frees (dogfood-fixes.md DF.3 notes "Left (DF.3b slice 9)"; `&mut StringView` rides ROADMAP "StringView to std source").
+  Done `df-3b8` DF.3b slice 8: bound `Self.X` results carry the receiver referent's loans (D770), test_self_x_carried_loans, manual 06 `ref_type_generic`. Lane A next D771.
+  User review lane A: D770, D769, D768, D767, D766, D765, D764, D763, D762, D761, D760 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls).
 **NEXT B:** H4.1b conditional markers + std opt-ins (ROADMAP H4.1b, memory-model.md `## H4.1 implementation notes` Left), then R8.1 (docs/architecture/concurrency.md Steps R8.1); H4.2 slice 2 (ROADMAP H4.2b: aarch64, C `_Atomic` twin, `T*?`, memory-model.md `## H4.2 implementation notes` Left) when a lane frees.
   Done `h4-2-atomic` H4.2 slice 1: std::atomic `Atomic<T>` compiler-provided ops + `_explicit` + fence / compiler_fence, E0860 / E0861, x86 asm checks, spec 12 rule 4, manual 22. Lane B next free D858.
   User review lane B: D857, D856 (memory-model.md Decisions), D855-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
