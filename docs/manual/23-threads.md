@@ -66,7 +66,8 @@ plain structs, or build the buffer on the child thread.
 - `thread::current_id()`: the calling thread's `ThreadId` (`==` compares, `as_u64()` gives the OS
   number; unique among live threads, the OS may reuse it after one ends).
 - `thread::current_name()`: the name a `Builder` gave the thread (`String?`; cut to 15 bytes on
-  Linux, which also names the main thread after the program).
+  Linux). Once a thread was started, the thread that started the first one is `"main"`; before
+  that the main thread has no name (Linux: the program's).
 - `thread::yield_now()`, `thread::sleep(d)` (sub-millisecond spans as finely as the OS timer
   allows), `thread::available_parallelism()` (online processors, at least 1).
 - `Duration.from_secs` / `from_millis` / `from_micros` / `from_nanos`, `as_secs`,
@@ -164,5 +165,35 @@ TSan is Linux only: LLVM has no ThreadSanitizer runtime for Windows or for this 
 targets, so there `--sanitize=thread` is `E0816`. `cruxc capabilities` lists `thread` under
 `sanitizers` where it builds.
 
-Not yet: thread names in panic messages and panic exit codes from child threads (R8.1 slice 3),
-scoped threads that borrow (`thread::scope`, R8.3), locks and channels (R8.4, R8.6).
+## Panics in threads
+
+A panic on any thread ends the whole process, with the same exit status as a panic on the main
+thread; `join` never sees it. Once a program started a thread, the panic line names the thread:
+`thread 'worker' panicked at main.cx:9:9: P0009: assertion failed: ...` (`'main'` for the main
+thread, `'<unnamed>'` for a thread without a name). When several threads panic at once, exactly
+one line is printed: the others wait for the abort, so lines never mix. A program that never
+starts a thread prints the plain `main.cx:9:9: ...` line.
+
+```crux run expect-panic="assertion failed: bad input"
+module manual::threads_panic;
+
+import std::thread::Builder;
+
+fn check(value: i32): i32 {
+    assert(value > 0, "bad input");
+    return value;
+}
+
+fn main(): i32 {
+    match Builder.new().name("worker").start(fn (): i32 { return check(-1); }) {
+        ok(handle) => {
+            return (move handle).join();
+        },
+        err(e) => {
+            return 1;
+        },
+    }
+}
+```
+
+Not yet: scoped threads that borrow (`thread::scope`, R8.3), locks and channels (R8.4, R8.6).

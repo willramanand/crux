@@ -179,6 +179,12 @@ Debug at step end; R8.8 = all gates + reviewer high.
   `_TSAN` runtime variants yet, so races inside runtime C (the stdout buffer, the panic path) go unseen;
   Crux code, std included, is fully instrumented. Variants land with the runtime changes that need them
   (panic serialization R8.1 slice 3, stdout lock R8.5). Alt: four `_TSAN` objects now (Linux-only embed).
+- D868 (R8.1 slice 3) Panic serialization rides on hooks std::thread registers before its first
+  start (`crux_rt_threads_started`): no hooks = the plain `file:line:col: msg` line, unchanged and
+  free for single-threaded programs; with hooks the line is `thread '<name>' panicked at
+  file:line:col: msg`, one panic prints (CAS owner = OS thread id) and the rest spin-park until the
+  abort. "main" = the thread that made the first start (no entry-time id until R8.5), else the OS
+  name, else `<unnamed>`. Alt: a runtime-entry main id + always-on label (costs every program).
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -202,10 +208,24 @@ Debug at step end; R8.8 = all gates + reviewer high.
   demand (was E9000 "invalid map<K, T> key"). Tests: `test_std_thread_builder` (debug + release, 8 x 50
   named start-join stress, RECHECK_INSTANCES, linux-x64 + macos-arm64 check, E0204 / E0863 rejects),
   `test_inferred_result_shape`, relay join in `test_std_thread_start`.
-- Left (R8.1 slice 3): panic serialization (runtime/panic.c atomic flag, child panic message + thread
-  name + exit code); Linux run (G4: not run, no WSL check this slice); main thread named "main" (needs
-  `thread_local` / main id, R8.5); `JoinHandle` linear when R is linear; link-size pin check that hello
-  world imports no CreateThread (checked once by hand: link-size passes).
+- Slice 3 (D868): `runtime/panic.c` keeps two hooks + the main id + a panic owner word;
+  `crux_rt_threads_started` (first call wins) is called by `launch` with std::thread's
+  `export C` `crux_rt_thread_label` / `crux_rt_thread_current`. Hooks set -> `crux_panic` CASes
+  the owner (0 -> caller id): the winner flushes stdout, prints the labelled line + trace, aborts;
+  another thread parks (pause / yield spin); a repeat panic on the owner aborts at once. Exit status
+  = abort as before (Windows 3, POSIX SIGABRT), so a child panic matches a main one; `join` never
+  returns from a panicked child. `current_name()` gives `main` on the first starter. Tests:
+  `test_std_thread_panic_serialized` (plain line kept without threads, named / `<unnamed>` /
+  `main` lines, exit status, 8-way panic stress <= 10 s or `stop-panic-stress` file in the work
+  dir, RECHECK_INSTANCES, linux-x64 + macos-arm64 check), link-size `hello: no thread runtime
+  linked` (no CreateThread / pthread_create bytes, no hook symbols in the map), manual 23 panic
+  doctest. Linux run (WSL, by hand): the three `test_std_thread_*` pass after one fix: Linux
+  threads inherit the creator's name, so an unnamed child now clears its OS name (was: slice 2's
+  `current_name() == null` check failed on Linux). Linux link-size not run (WSL lacks `llvm-ar`).
+- Left (R8.1 slice 4): `JoinHandle` linear when R is linear (needs a generic struct to be linear
+  through a `linear R` parameter with no R field: checker rule, no such case yet); `main` name before
+  any start and on library builds (entry-time id, R8.5); the panic path's stdout flush races other
+  writers until the R8.5 stdout lock; debt rows `Builder.stack_size(0)` rule + Windows name cap.
 
 ## R8.2 implementation notes
 - Code: `--sanitize=thread` follows the H1 ASan route. Link capture (`scripts/link_command.cmake`)
