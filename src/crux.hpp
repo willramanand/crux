@@ -3,6 +3,7 @@
 #include "target.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -1755,9 +1756,9 @@ struct Program {
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;
-    // D779 hint (sv-std3): the editor's open text of the shipped std/string.cx (SourceProvider
-    // overlay) when the loader had one, read before the disk file by the hint's lookup.
-    std::optional<std::string> std_string_overlay;
+    // D779 hint (sv-std3): the editor's open text (SourceProvider overlay) of each unloaded
+    // sealed_method_modules file, keyed by module name; the hint reads it before the disk file.
+    std::map<std::string, std::string, std::less<>> std_overlays;
     // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
     bool traits_final = false;
     // Per nominal type: exact storage, filled by the checker's layout pass before traits_final,
@@ -2090,6 +2091,10 @@ Program load_program_partial(Source& entry, Module module, const std::filesystem
 // The text of a shipped std file (`relative` under stdlib/, e.g. "std/string.cx"); empty when
 // it is missing or unreadable. Diagnostics only (D779 hint): never a program input.
 std::string shipped_std_text(std::string_view relative);
+// D779 / sv-std3: the std modules holding sealed methods of built-in owners (StringView text
+// methods, Slice / SliceMut views). An unknown method on such an owner while its module is
+// unloaded gets the import hint when the module's source declares it.
+inline constexpr std::array<std::string_view, 2> sealed_method_modules{"std.string", "std.slice"};
 struct SymbolReference {
     enum Kind {
         Local,

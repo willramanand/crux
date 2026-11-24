@@ -6422,30 +6422,64 @@ class Checker {
         }
         return nullptr;
     }
-    bool std_string_loaded() const {
-        return std::ranges::any_of(
-            program.units, [](const auto& unit) { return unit->module.name == "std.string"; });
+    // D779 / sv-std3: whether the shipped std `module` (one of sealed_method_modules) declares
+    // `fn <owner>.<name>` (a bounded owner `fn Slice<T: ops::Eq>.name` too), read from its source
+    // on this error path only (the module is not loaded): the editor's open text first (the
+    // loader's SourceProvider overlay), else the disk file.
+    bool std_module_defines(std::string_view std_module, std::string_view owner,
+                            std::string_view name) const {
+        std::string text;
+        if (const auto open = program.std_overlays.find(std_module);
+            open != program.std_overlays.end()) {
+            text = open->second;
+        } else {
+            std::string relative(std_module);
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            text = shipped_std_text(relative + ".cx");
+        }
+        std::string head = "fn ";
+        head += owner;
+        for (auto at = text.find(head); at != std::string::npos; at = text.find(head, at + 1)) {
+            auto rest = std::string_view(text).substr(at + head.size());
+            if (rest.starts_with('<')) {
+                const auto close = rest.find('>');
+                rest =
+                    close == std::string_view::npos ? std::string_view{} : rest.substr(close + 1);
+            }
+            if (rest.starts_with('.') && rest.substr(1).starts_with(name) &&
+                (rest.substr(1 + name.size()).starts_with('(') ||
+                 rest.substr(1 + name.size()).starts_with('<'))) {
+                return true;
+            }
+        }
+        return false;
     }
-    // D779 (sv-std2d nit): whether the shipped std::string declares `fn StringView.<name>`,
-    // read from its source on this error path only (the module is not loaded here): the
-    // editor's open text first (the loader's SourceProvider overlay), else the disk file.
-    bool std_string_defines(const std::string& name) const {
-        const auto text = program.std_string_overlay ? *program.std_string_overlay
-                                                     : shipped_std_text("std/string.cx");
-        std::string head = "fn StringView.";
-        head += name;
-        head += '(';
-        return text.find(head) != std::string::npos;
-    }
-    // D779: an unknown method on the StringView lang item. Its text methods are sealed std
-    // methods (D778) that answer only once std::string is loaded (D-C292): a name std::string
-    // defines gets the import hint, any other the plain unknown method (a typo).
-    [[noreturn]] void text_view_missing_method(const std::string& name, Span span) {
-        std::string message = "type 'StringView' has no method '";
+    // D779: an unknown method on a sealed owner (the StringView lang item, a Slice / SliceMut
+    // view). Its std methods are sealed (D778, R5c.1) and answer only once their module is
+    // loaded (D-C292): a name the module declares gets the import hint, any other the plain
+    // unknown method (a typo).
+    [[noreturn]] void sealed_missing_method(const std::string& shown, std::string_view std_module,
+                                            std::initializer_list<std::string_view> owners,
+                                            const std::string& name, Span span) {
+        std::string message = "type '";
+        message += shown;
+        message += "' has no method '";
         message += name;
         message += '\'';
-        if (!std_string_loaded() && std_string_defines(name)) {
-            message += " here; its std methods live in std::string: add `import std::string;`";
+        const bool loaded = std::ranges::any_of(
+            program.units, [&](const auto& unit) { return unit->module.name == std_module; });
+        if (!loaded && std::ranges::any_of(owners, [&](std::string_view owner) {
+                return std_module_defines(std_module, owner, name);
+            })) {
+            std::string spelled(std_module);
+            for (auto dot = spelled.find('.'); dot != std::string::npos; dot = spelled.find('.')) {
+                spelled.replace(dot, 1, "::");
+            }
+            message += " here; its std methods live in ";
+            message += spelled;
+            message += ": add `import ";
+            message += spelled;
+            message += ";`";
         }
         s.fail("E0102", message, span);
     }
@@ -6481,6 +6515,17 @@ class Checker {
             }
             if (impl_target(program, type)) {
                 return impl_method(type, name, span);
+            }
+            if (type.form == Type::Array && type.element) {
+                // sv-std3 (sv-std2b debt): a view / array receiver's std methods live in
+                // std::slice (sealed, R5c.1): the same import hint as StringView's (D779).
+                std::string shown = display_type(type);
+                if (type.length == Type::unsized) {
+                    shown = "Slice<";
+                    shown += display_type(*type.element);
+                    shown += '>';
+                }
+                sealed_missing_method(shown, "std.slice", {"Slice", "SliceMut"}, name, span);
             }
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
         }
@@ -6527,7 +6572,7 @@ class Checker {
         // An impl of an interface for this type in the interface's module (R4c c2 slice 2).
         const auto* methods = structure->second->interface_methods.get();
         if (type.string_view() && (!methods || !methods->contains(name))) {
-            text_view_missing_method(name, span);
+            sealed_missing_method("StringView", "std.string", {"StringView"}, name, span);
         }
         if (!methods) {
             return nullptr;

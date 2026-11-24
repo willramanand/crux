@@ -18527,6 +18527,25 @@ fn main():i32{
         self.reject("module main; import std::slice; fn main() { let xs: u32[2] = [1, 2]; xs.reverse(); }",
                     "E0104")
 
+    def test_sealed_slice_methods_need_import(self):
+        # sv-std3 (sv-std2b debt row): a view / array method of std::slice without the import gets
+        # D779's hint (old: "type 'u32[]' has no methods"); a bounded member (`Slice<T: ops::Eq>`)
+        # and a SliceMut method count; a name std::slice lacks gets the plain unknown method.
+        head = "module main; fn main(): i32 { let xs: u32[2] = [1, 2]; let s: Slice<u32> = &xs; "
+        for call, shown in (("s.is_empty()", "Slice<u32>"), ("s.contains(&xs[0])", "Slice<u32>"),
+                            ("xs.is_empty()", "u32[2]")):
+            with self.subTest(call=call):
+                data = self.reject(head + "if (" + call + ") { return 1; } return 0; }", "E0102")
+                self.assertEqual("type '" + shown + "' has no method '" + call[call.index(".") + 1:call.index("(")] +
+                                 "' here; its std methods live in std::slice: add `import std::slice;`",
+                                 data["diagnostics"][0]["message"])
+        data = self.reject("module main; fn main() { var xs: u32[2] = [1, 2]; let m: SliceMut<u32> = &mut xs; "
+                           "m.reverse(); }", "E0102")
+        self.assertIn("has no method 'reverse' here; its std methods live in std::slice",
+                      data["diagnostics"][0]["message"])
+        data = self.reject(head + "if (s.shout()) { return 1; } return 0; }", "E0102")
+        self.assertEqual("type 'Slice<u32>' has no method 'shout'", data["diagnostics"][0]["message"])
+
     def test_sealed_string_view_methods_need_import(self):
         # D779: sealed StringView methods answer once std::string is loaded (D-C292); without it,
         # E0102 names the import (old: "type 'std.string.StringView' has no methods").
