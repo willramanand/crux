@@ -488,7 +488,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0844` | `memory::alloc` / `free` / `realloc` with a constant alignment that is not a power of two | [14](14-unsafe-raw-memory.md) |
 | `E0860` | `Atomic<T>` with a `T` that has no lock-free atomic on the target (not bool / integer / raw pointer, or 128-bit on x86-64 without `cx16`); the text names the target and the missing feature | [22](22-atomics.md) |
 | `E0861` | invalid memory order for the operation (load releasing, store acquiring, compare_exchange failure order releasing, relaxed fence) or an order that is not a `MemoryOrder` case written at the call | [22](22-atomics.md) |
-| `E0862` | `static` type not `Share` or its initializer not constant (lands with statics, H4.3) | 13 |
+| `E0862` | `static` type not `Share`, its initializer not constant, or an assignment to a static | [22](22-atomics.md) |
 | `E0863` | `Share` / `Transfer` bound not met (the text names the failing field path), `impl unsafe Share` / `impl unsafe Transfer` without a `///` invariant comment directly above the declaration, or the safe spelling `impl Share` | [15](15-interior-mutability.md) |
 | `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
 | `E0890` | `@build::embed` path refused: absolute, `\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction) | [11](11-arrays-views.md) |

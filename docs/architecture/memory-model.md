@@ -189,6 +189,32 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   fence names of `std.atomic` bind with no declaration; checker `atomic_fence` takes the bare call). Lane C's
   `@runtime::builtin` bodiless std declarations (D-C296) were not on main yet; once they land, declare both
   fences that way in std/atomic.cx and drop the hook. Alt: wait for D-C296.
+- D886 (H4.4) Litmus run limits: each test stops at 10^6 rounds, 10 s (`CRUX_LITMUS_MS`) or the stop file
+  (`CRUX_LITMUS_STOP`, default `<work>/STOP`), whichever comes first, and passes with >= 20000 rounds when
+  stopped early (a loaded host still runs, the forbidden check covers what ran). O0 runs a tenth of the
+  rounds; the sensitivity control is required on x86-64 native runs only (not under TSan). Cells are
+  `static Atomic<u32>` read by `export C fn` bodies; per-thread jitter (0-7 spins, varies per round) shifts
+  the start skew. Alt: fixed 10^6 with no time limit, litmus7-style batched arrays.
+- D887 (H4.5) `_Atomic` import stays a note: spec section 14 says C atomics are `Atomic<T>`, manual 22
+  documents the shared layout + `as_ptr()` route, and `crux bind-c` keeps `_Atomic` declarations in its
+  "not bound" list (unchanged). The mapping (`clang_Type_getValueType`, `import std::atomic::Atomic`,
+  D-H4.10 E0860 for non-lock-free) goes to the R6a bind-c work: lane A owns bind-c now (r6a-9e3). Alt:
+  map it here.
+
+## H4.4 / H4.5 implementation notes
+- H4.4: ctest `litmus` (tests/interop_twins/test_litmus.py, labels fast / interop / threads). One Crux
+  module of `export C fn` bodies over `static` X / Y; part 1 = clang-compiled C driver (CreateThread /
+  pthread, sense-reversing spin barrier, yield after 4096 spins, outcome histogram of the OR of the bodies'
+  shifted read bits), O2 10^6 + O0 10^5 rounds; parts 2 / 3 = the R8.2 slice 2 rerun on Crux threads
+  (concurrency.md `## R8.2 implementation notes`). Forbidden codes: MP 1, SB 0, LB 3, CoRR 1, IRIW 5;
+  control SB rel / acq code 0 > 0. Windows: ~18 s whole test; sample O2 10^5: SB-rel/acq both-0 ~16%.
+  Linux (WSL2) by hand: all three parts pass (TSan part 5 x 10^4 rounds). D886.
+- aarch64 rows stay open (no ARM host); x86-64 is TSO, so MP / LB / CoRR / IRIW forbidden outcomes
+  check the compiler (reordering, fences), not the hardware.
+- H4.5: manual 22 retitled "Atomics and statics" (static items: constant init, `@layout::align`, E0862
+  Share + no assignment doctests; sharing an atomic with C; litmus summary), R8 pointer to chapter 23;
+  `_Atomic` import note D887.
+- Left: none for H4.4 / H4.5 (aarch64 runs, bind-c `_Atomic`: debt rows).
 
 ## H4.3 implementation notes
 - Code: parser `static` item (reserved word; `thread_local` E0901 until R8, `@link::` E0901 until H6.2) ->

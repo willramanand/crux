@@ -261,6 +261,20 @@ Debug at step end; R8.8 = all gates + reviewer high.
   / `AtomicWeak` live in `std::sync` (not `std::shared`) beside the other thread-safe types;
   counts stop the program at `isize::MAX` (Rust's bound). Alt: rendezvous for 0, a
   `TrySendError` enum with payloads, `std::shared::AtomicShared`.
+- D883 (R8.2 slice 2) `_TSAN` runtime variants (D864 alt taken, now that panic serialization and the
+  stdout lock live in runtime C): Linux-host compilers embed four more panic-runtime objects
+  (`-fsanitize=thread`; O0 / O2 x trace) and `--sanitize=thread` links them, so races inside the
+  runtime C are reported too. Other hosts embed none (`--sanitize=thread` is E0816 there; a request
+  gets the plain object). Cost: Linux cruxc binary only; programs without the flag unchanged.
+- D884 (R8.2 slice 2) Sanitized links on lld append `--icf=none` after the captured `--icf=safe`:
+  the sanitizer runtime archives' SHT_LLVM_ADDRSIG sections have sh_link 0, so safe ICF warned once
+  per member (121 lines per TSan link); folding buys nothing in a sanitized build. Alt: filter the
+  warning text, or drop `--icf=safe` from the captured line for every link.
+- D885 (R8.6 debt) A receive wakes a sender asleep on a full channel only once the ring is down to
+  half (`Ring.wake_sender`: `full_waits != 0 && count <= room / 2`), not on every pop: a full ring
+  was one futex wake + wait per value. Paired A/B, 4 x 10^6 ordered, release, capacity 64: WSL2
+  14.3 -> 3.4 s (sys 17.5 -> 4.0 s), Windows 1.9 -> 0.8 s. Sends still wake a sleeping receiver at
+  once (latency). Alt: lock-free ring (debt row), or a spin-then-sleep sender.
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -355,9 +369,17 @@ Debug at step end; R8.8 = all gates + reviewer high.
   rerun of the clean program (WORK/STOP ends it early); Windows / macOS = E0816. Run once by hand on
   WSL Ubuntu (G4 / G10 not run). This is also the first Linux run of `std::thread` (start / join /
   detach / atomics) -> R8.1 slice 3 "Linux run" is partly covered.
-- Left (R8.2 slice 2): H4.4 litmus rerun on Crux threads (H4.4 suite does not exist yet: ROADMAP H4.4
-  open); `_TSAN` runtime variants (D864); lld `--icf=safe ... SHT_LLVM_ADDRSIG` warning flood on every
-  Linux sanitized link (ASan too, ~126 lines).
+- Slice 2 done (branch `h4-4`): H4.4 litmus rerun on Crux threads (`tests/interop_twins/test_litmus.py`
+  part 2: `thread::scope` workers, sense-reversing barrier over statics, watchdog thread for the time
+  limit / stop file; O2 10^6 rounds, control observed) and under `--sanitize=thread` on Linux (part 3:
+  10^6 / 20 rounds, no report, forbidden 0; control not required: TSan serializes); `_TSAN` runtime
+  variants (D883; `runtime-embed` checks `__tsan_func_entry` in the TSan twins only, `sanitize-thread`
+  checks the cached `panic.o`); ICF warning flood gone (D884; `sanitize-thread` fails on any
+  `SHT_LLVM_ADDRSIG` line: old compiler printed 121). Linux (WSL2) by hand: `litmus`,
+  `sanitize-thread`, `sanitize-address`, `runtime-embed`, `c-atomic-twins`, test_compiler
+  `test_std_channel` / `test_std_sync` / `test_std_thread_start` / `test_std_thread_scope` /
+  `test_thread_local_static`.
+- Left: none for R8.2.
 
 ## R8.4 implementation notes
 - Code: new `stdlib/std/sync.cx`. `Mutex<T>` = `Atomic<u32>` (0 / 1 / 2) + `InteriorMut<T>`:
@@ -440,7 +462,7 @@ Debug at step end; R8.8 = all gates + reviewer high.
   sending AtomicShared clones; manual 23 doctests (channel, AtomicShared). Linux (WSL2) by hand:
   the 4 sync tests + `tests/test_tsan.py` clean.
 - Perf: 4 x 10^6 ordered, release, capacity 64: ~2 s Windows, ~17 s WSL2 (sys time: a full ring
-  costs a futex wake + wait per hand-off). Tried, not kept: yield backoff before sleeping
+  costs a futex wake + wait per hand-off; fixed by D885: 0.8 s / 3.4 s). Tried, not kept: yield backoff before sleeping
   (Linux -27%, Windows +35%), notify after unlock (Linux +40%), Mutex SPINS 100 -> 2000
   (Linux -15%, global tuning). Lock-free ring = debt row.
 - R8.5 carries: `crux lsp` document symbols now list `static` / `thread_local static` / module

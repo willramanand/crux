@@ -1,11 +1,12 @@
-# Atomics: `std::atomic`
+# Atomics and statics: `std::atomic`, `static`
 
 `Atomic<T>` is a value several threads may read and write at once without a lock. Each operation
 is one hardware atomic instruction; the compiler provides them (there is no Crux body to step
 into), and the memory model is C11 / C++20's as LLVM implements it (spec section 12 Atomics, memory
 model and statics). `Atomic<T>` is `Share` and `Transfer` ([chapter 15](15-interior-mutability.md)),
-so a `&Atomic<T>` can cross threads once threads land (R8). `std::atomic` imports nothing from the OS
-and never allocates: a signal handler may use it.
+so a `&Atomic<T>` may cross threads: [chapter 23](23-threads.md) starts them, and its locks and
+channels are built from these operations. `std::atomic` imports nothing from the OS and never
+allocates: a signal handler may use it. A program-wide atomic is a `static` (below).
 
 ## Operations
 
@@ -162,3 +163,107 @@ fn read(a: &Atomic<u128>): u128 {
 Pointer atomics have `load`, `store`, `swap` and `compare_exchange` only (no pointer arithmetic);
 `bool` has no arithmetic, `nand`, `min` or `max` (E0102). An optional pointer `T*?` is E0860 for
 now (it is two words, not one); use `Atomic<T*>` with `null` as the empty value.
+
+## Statics: `static`
+
+`static NAME: T = value;` is one object for the whole program, shared by every thread. Its
+initializer is a constant (a literal, a `const`, `Atomic.new(c)`, the std lock constructors, a
+struct or array literal of constant parts): the value is in the program's data from the start, and
+nothing runs before `main` or after it. `@layout::align(N)` raises its alignment, for example to give
+a hot counter its own cache line.
+
+```crux run expect-exit=42
+module manual::statics;
+
+import std::atomic::Atomic;
+import std::thread;
+
+static HITS: Atomic<u64> = Atomic.new(0);
+@layout::align(64) // its own cache line: no false sharing with HITS
+static FAST: Atomic<u64> = Atomic.new(0);
+static LIMIT: u64 = 1000;
+
+fn count() {
+    var i: u64 = 0;
+    while (i < LIMIT) {
+        HITS.fetch_add_wrapping(1);
+        FAST.fetch_add_wrapping(2);
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    thread::scope(fn(s: &thread::Scope) {
+        let a = s.start(fn(): u32 { count(); return 0; });
+        let b = s.start(fn(): u32 { count(); return 0; });
+    });
+    if (HITS.load() != 2000 || FAST.load() != 4000) {
+        return 1;
+    }
+    return 42;
+}
+```
+
+Every thread may reach a static, so its type must be `Share` (E0862): an `Atomic`, a `Mutex`, plain
+data that never changes. A `Cell` is not:
+
+```crux expect-error=E0862
+module manual::static_cell;
+
+import std::cell::Cell;
+
+static COUNT: Cell<u32> = Cell.new(0);
+```
+
+A static is never assigned (E0862 again); it changes only through its type's own API, so every
+write is an atomic operation or happens under a lock:
+
+```crux expect-error=E0862
+module manual::static_assign;
+
+static LIMIT: u32 = 10;
+
+fn raise() {
+    LIMIT = 20;
+}
+```
+
+Per-thread globals (`thread_local static`), lock statics and `MainThread` are in
+[chapter 23](23-threads.md) (Globals).
+
+## Sharing an atomic with C
+
+`Atomic<T>` has the layout of C `_Atomic T` (the size of `T`, aligned to its size) and the same
+instructions, so C and Crux may work on one object at once: hand C the address from `as_ptr()`, and
+C declares the parameter `_Atomic uint32_t *` (spec section 14, Foreign storage: C atomics are
+`Atomic<T>`). The `c-atomic-twins` test runs exactly this against clang-compiled C.
+
+```crux
+module manual::atomic_c;
+
+import std::atomic::Atomic;
+
+// C: uint32_t c_bump(_Atomic uint32_t *p) { return atomic_fetch_add(p, 1); }
+extern C fn c_bump(p: u32*): u32;
+
+static TICKS: Atomic<u32> = Atomic.new(0);
+
+fn tick(): u32 {
+    // SAFETY: TICKS lives for the whole program; C touches it only through atomics.
+    unsafe {
+        return c_bump(TICKS.as_ptr());
+    }
+}
+```
+
+Not yet: `crux bind-c` leaves an `_Atomic` field or parameter in its "not bound" list instead of
+writing `Atomic<T>` (ROADMAP R6a, `_Atomic` import); declare those by hand as above.
+
+## Tested on real threads
+
+The `litmus` test runs the classic shapes on real threads, a million rounds each, through a C
+thread driver and again on Crux threads (under ThreadSanitizer on Linux): message passing
+(release / acquire), store buffering (`seq_cst`), load buffering (release / acquire), read-read
+coherence (relaxed) and IRIW (`seq_cst`, four threads). The forbidden outcome never appears; store
+buffering with release / acquire, which is allowed to show both loads `0`, must show it at least
+once, so a harness that sees no reordering fails instead of passing.

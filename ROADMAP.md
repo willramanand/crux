@@ -878,9 +878,11 @@ Lane C (tooling):
       friction-log 2026-11-24). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
 - [x] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
       Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests
-- [ ] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;
-      aarch64 rows open until an ARM host runs them. Check: forbidden outcomes 0 in 10^6 runs
-- [ ] H4.5 [S] CI:23 / CI:83 C atomics import note, R8 pointer, manual chapter "Atomics and statics"
+- [x] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;
+      aarch64 rows open until an ARM host runs them. Check: forbidden outcomes 0 in 10^6 runs (ctest `litmus`,
+      SB rel / acq control, <= 10 s per test + stop file D886; memory-model.md `## H4.4 / H4.5 implementation notes`)
+- [x] H4.5 [S] CI:23 / CI:83 C atomics import note, R8 pointer, manual chapter "Atomics and statics"
+      (manual 22; bind-c `_Atomic` mapping = debt row, D887)
 - [ ] H4.6 [O] Phase end: reviewer high (memory model = soundness) + gates
 
 ## H5 Conditions + build configuration (after H4) — design: `docs/architecture/build-config.md`, spec: amendment §8.1 + §1 rule 2
@@ -1682,8 +1684,8 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       one stack_size rule, allocation-free panic label)
 - [x] R8.2 [O] TSan (concurrency.md Steps R8.2): `--sanitize=thread` on Linux (link capture, `sanitize_thread`,
       tsan passes; ctest `sanitize-thread`: race reported, std thread + atomics clean, 10 s stress), E0816 elsewhere,
-      D864 plain runtime C; slice 2 = H4.4 litmus rerun (after H4.4) + `_TSAN` runtime variants (concurrency.md
-      `## R8.2 implementation notes` Left)
+      D864 plain runtime C; slice 2 done (h4-4): litmus on Crux threads + under TSan, `_TSAN` runtime variants
+      D883, ICF warning flood D884 (concurrency.md `## R8.2 implementation notes`)
 - [x] R8.3 [O] Scoped threads (concurrency.md Steps R8.3): `thread::scope` + `Scope.start` (plain JoinHandle D870,
       linear for linear R), S1 strict body-capture borrows (D871), S2 hold to body end + sealed-by-path flags (D872),
       S3 markers, S4 via `&Scope` param; spin wait until R8.4 futex (D873); TSan clean program gains a scope

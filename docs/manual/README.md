@@ -31,7 +31,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 19 | [Collections: `ArrayList`, hashing](19-collections.md) | started (R5.4c, R5.10a) |
 | 20 | [Input, output and exit: `std::io`, `std::process`](20-io.md) | started (R6a.2a) |
 | 21 | [OS and files: `std::env`, `std::path`, `std::fs`](21-os-files.md) | written (R6a.5) |
-| 22 | [Atomics: `std::atomic`](22-atomics.md) | started (H4.2) |
+| 22 | [Atomics and statics: `std::atomic`, `static`](22-atomics.md) | written (H4.5) |
 | 23 | [Threads: `std::thread`](23-threads.md) | started (R8.1) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
