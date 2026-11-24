@@ -6,6 +6,8 @@
 /// is a kind plus a byte span into the caller's source view; `piece` / `next` are pure
 /// functions of (src, at).
 module lex;
+import std::ascii;
+import std::slice;
 
 /// Piece kinds: tokens numbered as the C++ `Token::Kind` (0..6), `invalid` = lex error, then
 /// trivia numbered 8 + the C++ `Trivia::Kind`.
@@ -73,11 +75,11 @@ fn fail(error: u32, from: usize, to: usize): Scan {
 }
 
 fn alpha(c: u8): bool {
-    return (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_';
+    return ascii::is_alpha(c) || c == b'_';
 }
 
 fn digit(c: u8): bool {
-    return c >= b'0' && c <= b'9';
+    return ascii::is_digit(c);
 }
 
 fn space(c: u8): bool {
@@ -112,17 +114,7 @@ fn scalar(value: u32): bool {
 
 // True when src[at..] starts with the bytes of `word`.
 fn starts(src: Slice<u8>, at: usize, word: Slice<u8>): bool {
-    if (at + word.len() > src.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < word.len()) {
-        if (src[at + i] != word[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
+    return at <= src.len() && slice::starts_with<u8>(src[at..src.len()], word);
 }
 
 fn byte(src: Slice<u8>, at: usize): u8 {

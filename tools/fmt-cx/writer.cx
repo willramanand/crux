@@ -9,6 +9,7 @@ module writer;
 import lex;
 import layout;
 import std::collection::ArrayList;
+import std::slice;
 
 /// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
 pub const max_groups: usize = 512;
@@ -933,12 +934,8 @@ fn same_signature(a: Slice<u8>, a_splits: Slice<usize>, b: Slice<u8>, b_splits: 
         if (pa.code != pb.code || pa.code == 7 || pa.end - pa.start != pb.end - pb.start) {
             return false;
         }
-        var i: usize = 0;
-        while (i < pa.end - pa.start) {
-            if (a[pa.start + i] != b[pb.start + i]) {
-                return false;
-            }
-            i += 1;
+        if (!slice::eq<u8>(a[pa.start..pa.end], b[pb.start..pb.end])) {
+            return false;
         }
         if (pa.code == 4) {
             return true;

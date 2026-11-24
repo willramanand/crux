@@ -10,6 +10,7 @@
 /// raw pointer suffixes (`T*`, `const T*`). Nothing is skipped any more (D-C49 dropped).
 module layout;
 import lex;
+import std::ascii;
 import std::collection::ArrayList;
 
 // Roles as the C++ `SyntaxLayout::Role` numbers.
@@ -834,7 +835,7 @@ fn literal_number(src: Slice<u8>, t: lex::Token, value: &mut u64): bool {
         c += 1;
     }
     if (digits > 2 && first == b'0' &&
-        ((second >= b'a' && second <= b'z') || (second >= b'A' && second <= b'Z'))) {
+        ascii::is_alpha(second)) {
         base = 0;
         if (second == b'x') {
             base = 16;
@@ -912,7 +913,7 @@ fn builtin_annotation(src: Slice<u8>, p: &mut Layout, space: lex::Token) {
                 }
             } else if (kind == 5) {
                 text = true;
-                if (src[arg.start] == 0x24) {
+                if (src[arg.start] == b'$') {
                     fail(p); // C++ `decode_text` E0007: `$"..."` is not a complete text literal
                 }
             } else if (kind == 0) {
