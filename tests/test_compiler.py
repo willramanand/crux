@@ -13617,6 +13617,67 @@ fn main():i32{
                     "A<T> impl unsafe Share;\nfn s<T: Share>(x: &T) {}\n"
                     "fn main() { let a = A<u8> { p: null }; s(&a); }\n")
 
+    def test_std_thread_start(self):
+        # R8.1 (D861, D862): thread::start runs an owned Transfer closure on an OS thread; join
+        # returns its result (R inferred from the closure), drop detaches; 1000 start-join loop.
+        program = (
+            "module main; import std::thread; import std::time::Duration;\n"
+            "struct Tally { n: i32; }\n"
+            "fn sum(n: u64): u64 { var t: u64 = 0; var i: u64 = 0;"
+            " while (i < n) { i = i + 1; t = t + i; } return t; }\n"
+            "fn main(): i32 {\n"
+            "    let n: u64 = 100;\n"
+            "    let h = thread::start(fn [move n](): u64 { return sum(n); });\n"
+            "    if ((move h).join() != 5050) { return 1; }\n"
+            "    var k: u64 = 0; var acc: u64 = 0;\n"
+            "    while (k < 1000) { let v = k;\n"
+            "        let h2 = thread::start(fn [move v](): u64 { return v * 2; });\n"
+            "        acc = acc + (move h2).join(); k = k + 1; }\n"
+            "    if (acc != 999000) { return 2; }\n"
+            "    let me = thread::current_id();\n"
+            "    let other = thread::start(fn (): u64 { return thread::current_id(); });\n"
+            "    if ((move other).join() == me) { return 3; }\n"
+            "    let boxed = thread::start(fn (): own Tally { return new Tally { n: 40 }; });\n"
+            "    let t = (move boxed).join();\n"
+            "    let detached = thread::start(fn (): own Tally { return new Tally { n: 1 }; });\n"
+            "    thread::yield_now(); thread::sleep(Duration.from_micros(1500));\n"
+            "    if (thread::available_parallelism() < 1) { return 4; }\n"
+            "    let d = Duration.from_millis(2500);\n"
+            "    if (d.as_secs() != 2 || d.subsec_nanos() != 500000000 || d.as_millis() != 2500)"
+            " { return 5; }\n"
+            "    return t.n + 2; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        linux = self.invoke("check", self.fixture(program), "--target", "linux-x64",
+                            "--format", "json")
+        self.assertEqual(linux.returncode, 0, self.envelope(linux))
+        # Rejects: a borrowing closure (E0204), a non-Transfer capture or result (E0863).
+        prelude = ("module main; import std::thread; import std::cell::Cell;"
+                   " import std::shared::Shared; import std::string::String;\n")
+        rejects = [
+            ("fn main() { let x: i32 = 1; let r = &x;"
+             " let h = thread::start(fn (): i32 { return *r; }); }", "E0204", "outlive"),
+            ("fn main() { let c = Cell.new(1);"
+             " let h = thread::start(fn [move c](): i32 { return c.get(); }); }", "E0863",
+             "InteriorMut"),
+            ("fn main() { let h = thread::start(fn (): Shared<i32> { return Shared.new(1); }); }",
+             "E0863", "raw pointer"),
+            ("fn main() { let s = String.new();"
+             " let h = thread::start(fn [move s](): i32 { return 1; }); }", "E0863", "ArrayList"),
+        ]
+        for text, code, needle in rejects:
+            with self.subTest(reject=text):
+                data = self.reject(prelude + text + "\n", code)
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+        # D861 outside std: a Transfer closure bound joins the Fn bound and infers R.
+        self.accept("module main;\n"
+                    "fn run<R: Transfer, F: FnOnce(): R + Transfer>(f: F): R { return f(); }\n"
+                    "fn main() { let x: i32 = 2; let y = run(fn [move x](): i32 { return x; }); }\n")
+        self.reject("module main;\nfn run<F: FnOnce(): i32 + Copy>(f: F): i32 { return f(); }\n"
+                    "fn main() {}\n", "E0901", status="unsupported")
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.

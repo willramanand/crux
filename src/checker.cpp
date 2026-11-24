@@ -5841,6 +5841,26 @@ class Checker {
         return kind_meets(found->second->closure_mutable, found->second->closure_once) &&
                same(params, closure.result);
     }
+    // The native `fn(..)` signature a closure type or fn pointer argument carries (D861).
+    std::optional<Type> fn_argument_signature(const Type& argument) const {
+        if (argument.fn_pointer()) {
+            if (argument.c_fn_pointer()) {
+                return std::nullopt;
+            }
+            return argument;
+        }
+        const auto found = program.structures->find(argument.name.str());
+        if (argument.form != Type::Named || found == program.structures->end() ||
+            !found->second->closure) {
+            return std::nullopt;
+        }
+        const Function& closure = *found->second->closure;
+        std::vector<Type> params;
+        for (size_t i = 1; i < closure.parameters.size(); ++i) {
+            params.push_back(closure.parameters[i].type);
+        }
+        return Type::function_pointer(std::move(params), closure.result, false);
+    }
     // The enclosing generic fn's Fn-bounded parameter `t` names, else nullptr.
     const GenericParam* fn_bounded(const Type& t) const {
         if (t.form != Type::Parameter || !current_function) {
@@ -5995,6 +6015,19 @@ class Checker {
         for (size_t i : deferred) {
             infer_from(i, false);
         }
+        // R8.1 (D861): `F: FnOnce(): R` bound to a closure or fn pointer tells the parameters
+        // its signature mentions (`spawn(fn (): i32 { .. })` binds R = i32).
+        for (size_t i = 0; i < f.generics.size(); ++i) {
+            const auto& p = f.generics[i];
+            if (p.fn_signature && bound[i] && mentions_unbound(f, *p.fn_signature, bound)) {
+                if (const auto told = fn_argument_signature(*bound[i])) {
+                    Bindings trial = bound;
+                    if (unify(f, *p.fn_signature, *told, trial)) {
+                        bound = std::move(trial);
+                    }
+                }
+            }
+        }
         for (size_t i = 0; i < f.generics.size(); ++i) {
             if (!bound[i]) {
                 // D459: D115 names an E04xx code, not indexed yet.
@@ -6077,6 +6110,15 @@ class Checker {
             // checks (D762): an argument that meets no bound reports that first (E0414).
             if (!p.ref && !p.fn_signature && stores_borrow(argument)) {
                 s.fail("E0204", borrowed_argument_message(p, argument, e->text), e->span);
+            } else if (!p.ref && p.fn_signature && p.transfer_bound && stores_borrow(argument)) {
+                // D861: a Transfer closure bound takes owned closures only.
+                std::string message = "closure for '";
+                message += p.name;
+                message += "' in '";
+                message += e->text;
+                message += "' borrows its captures, but a Transfer closure may outlive this frame "
+                           "(another thread runs it); move them in with `fn [move x, ..]`";
+                s.fail("E0204", message, e->span);
             }
         }
         for (size_t i = 0; i < e->args.size(); ++i) {
@@ -14850,7 +14892,15 @@ class Phases {
                                     "R4d d4); bound a generic fn's parameter",
                                     p.span);
                     }
-                    if (p.bounds.size() != 1 || p.linear) {
+                    // R8.1 (D861): the Share / Transfer markers may join the Fn bound
+                    // (`F: FnOnce(): R + Transfer`, thread::spawn); markers read the closure's
+                    // captures.
+                    const auto other_bound = [](const std::string& bound) {
+                        return bound != "Share" && bound != "Transfer";
+                    };
+                    const auto others =
+                        std::count_if(p.bounds.begin(), p.bounds.end(), other_bound);
+                    if (others != 1 || p.linear) {
                         source.fail("E0901",
                                     "a closure bound '" + path +
                                         "' combined with other bounds "
@@ -15004,7 +15054,10 @@ class Phases {
                 p.interfaces.emplace_back(owner, interface);
                 p.interface_args.push_back(std::move(arguments));
             }
-            if (p.ref || p.fn_signature) {
+            // R8.1 (D861): `F: FnOnce(): R + Transfer` may outlive the caller's frame (another
+            // thread runs it), so a Transfer closure bound does not imply `ref`: the closure
+            // must own its captures (E0204 at the call) and the body may box or store it.
+            if (p.ref || (p.fn_signature && !p.transfer_bound)) {
                 // DF.3a (D122): a `ref T` value carries an opaque loan set, stored only where a
                 // ref struct may be. Without `Copy` it may hold an exclusive loan.
                 // DF.3b slice 5 (D766): an `Fn..` bound implies `ref` (a closure may borrow its

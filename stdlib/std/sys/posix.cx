@@ -758,3 +758,123 @@ pub fn exit_process(code: i32): never {
     }
     while (true) {}
 }
+
+// Threads (R8.1, concurrency.md section 6). `pthread_t` is an unsigned long on Linux and a
+// pointer on macOS: one pointer-width word either way.
+c struct Timespec {
+    seconds: i64;
+    nanos: c_long;
+}
+
+extern C fn pthread_create(
+    thread: c_size*,
+    attributes: void*?,
+    start: extern C fn(void*): void*?,
+    parameter: void*
+): c_int;
+extern C fn pthread_join(thread: c_size, result: void*?): c_int;
+extern C fn pthread_detach(thread: c_size): c_int;
+extern C fn pthread_self(): c_size;
+extern C fn sched_yield(): c_int;
+extern C fn nanosleep(wanted: const Timespec*, left: Timespec*): c_int;
+extern C fn sysconf(name: c_int): c_long;
+
+/// `_SC_NPROCESSORS_ONLN` (per OS, like `errno`).
+@target::os("linux")
+fn online_processors_name(): c_int {
+    return 84;
+}
+
+@target::os("macos")
+fn online_processors_name(): c_int {
+    return 58;
+}
+
+/// Windows stub so std sources check as roots there (`cruxc doc`), like `errno`.
+@target::os("windows")
+fn online_processors_name(): c_int {
+    return 0;
+}
+
+/// The C entry a new thread runs (`start(parameter)`).
+pub type ThreadStart = extern C fn(void*): void*?;
+
+/// Starts an OS thread running `start(parameter)`; the handle, or null when the OS refuses.
+/// `stack` is not applied yet (the libc default, 8 MiB on glibc; hardening-debt R8.1 row).
+pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize? {
+    var thread: c_size = 0;
+    var code: c_int = 0;
+    // SAFETY: default attributes; `start` and `parameter` are the caller's contract
+    // (std::thread keeps `parameter` alive until `start` takes it).
+    unsafe {
+        code = pthread_create(&raw mut thread, null, start, parameter);
+    }
+    if (code != 0) {
+        return null;
+    }
+    return thread;
+}
+
+/// Waits until the thread ends (the thread's writes happen before this returns).
+pub fn thread_join(thread: usize) {
+    // SAFETY: `thread` is a joinable thread from `thread_create`, joined or detached once.
+    unsafe {
+        pthread_join(thread, null);
+    }
+}
+
+/// Lets the thread run on unobserved (its resources go when it ends).
+pub fn thread_detach(thread: usize) {
+    // SAFETY: `thread` is a joinable thread from `thread_create`, joined or detached once.
+    unsafe {
+        pthread_detach(thread);
+    }
+}
+
+/// Gives the processor to another ready thread.
+pub fn thread_yield() {
+    // SAFETY: no arguments.
+    unsafe {
+        sched_yield();
+    }
+}
+
+/// Blocks this thread for at least `millis` milliseconds (EINTR resumes the rest).
+pub fn thread_sleep(millis: u64) {
+    var wanted = Timespec { seconds: (millis / 1000) as i64, nanos: ((millis % 1000) * 1000000) as c_long };
+    var left = Timespec { seconds: 0, nanos: 0 };
+    while (true) {
+        var code: c_int = 0;
+        // SAFETY: both pointers name live locals.
+        unsafe {
+            code = nanosleep(&raw wanted, &raw mut left);
+        }
+        if (code == 0 || errno() != EINTR) {
+            return;
+        }
+        wanted = left;
+    }
+}
+
+/// The calling thread's id (`pthread_self`, unique among live threads).
+pub fn current_thread_id(): u64 {
+    var id: c_size = 0;
+    // SAFETY: no arguments.
+    unsafe {
+        id = pthread_self();
+    }
+    return id as u64;
+}
+
+/// The online processors, at least 1.
+pub fn processor_count(): usize {
+    var count: c_long = 0;
+    // SAFETY: a valid sysconf name.
+    unsafe {
+        count = sysconf(online_processors_name());
+    }
+    if (count < 1) {
+        return 1;
+    }
+    return count as usize;
+}

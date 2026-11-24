@@ -34,8 +34,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (27 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (29 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (35 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (37 items, `stdlib/std/sys/windows.cx`)
+- `std::thread` (7 items, `stdlib/std/thread.cx`)
+- `std::time` (9 items, `stdlib/std/time.cx`)
 
 ## `std::arena`
 
@@ -723,6 +725,14 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `read_dir` | fn | `pub fn read_dir(path: Slice<u8>, names: &mut ArrayList<OsString>, kinds: &mut ArrayList<u8> ) fails i32` | Appends the entries of directory `path` (`.` / `..` skipped) to `names` and their kinds (`d_type`; KIND_UNKNOWN when the file system does not say) to `kinds`. |
 | `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the permission bits of `mode` (from `stat_path`; setuid / setgid / sticky are dropped). |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers). |
+| `ThreadStart` | type | `pub type ThreadStart = extern C fn(void*): void*?` | The C entry a new thread runs (`start(parameter)`). |
+| `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize?` | Starts an OS thread running `start(parameter)`; the handle, or null when the OS refuses. |
+| `thread_join` | fn | `pub fn thread_join(thread: usize)` | Waits until the thread ends (the thread's writes happen before this returns). |
+| `thread_detach` | fn | `pub fn thread_detach(thread: usize)` | Lets the thread run on unobserved (its resources go when it ends). |
+| `thread_yield` | fn | `pub fn thread_yield()` | Gives the processor to another ready thread. |
+| `thread_sleep` | fn | `pub fn thread_sleep(millis: u64)` | Blocks this thread for at least `millis` milliseconds (EINTR resumes the rest). |
+| `current_thread_id` | fn | `pub fn current_thread_id(): u64` | The calling thread's id (`pthread_self`, unique among live threads). |
+| `processor_count` | fn | `pub fn processor_count(): usize` | The online processors, at least 1. |
 
 ## `std::sys::windows`
 
@@ -757,3 +767,37 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `read_dir` | fn | `pub fn read_dir(path: Slice<u8>, names: &mut ArrayList<OsString>, kinds: &mut ArrayList<u8> ) fails i32` | Appends the entries of directory `path` (names as WTF-8, `.` / `..` skipped) to `names`, and their kinds to `kinds` (from the listing itself: FindFirstFileW / FindNextFileW). |
 | `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the attributes in `mode` (from `stat`) that a replace keeps: hidden, system, archive, not-content-indexed. |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (the exit status a parent sees). |
+| `ThreadStart` | type | `pub type ThreadStart = extern C fn(void*): u32` | The C entry a new thread runs (`start(parameter)`). |
+| `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize?` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack; the handle, or null when the OS refuses (no memory, too many threads). |
+| `thread_join` | fn | `pub fn thread_join(handle: usize)` | Waits until the thread ends, then closes its handle (the thread's writes happen before this returns). |
+| `thread_detach` | fn | `pub fn thread_detach(handle: usize)` | Lets the thread run on unobserved (its handle closes; the thread keeps running). |
+| `thread_yield` | fn | `pub fn thread_yield()` | Gives the rest of this time slice to another ready thread. |
+| `thread_sleep` | fn | `pub fn thread_sleep(millis: u64)` | Blocks this thread for at least `millis` milliseconds (`Sleep` takes at most `INFINITE - 1` per call). |
+| `current_thread_id` | fn | `pub fn current_thread_id(): u64` | The calling thread's id (unique among live threads). |
+| `processor_count` | fn | `pub fn processor_count(): usize` | The processors this process may run on (every group), at least 1. |
+
+## `std::thread`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `JoinHandle` | struct | `pub struct JoinHandle<R>` | A running (or finished, not yet joined) thread. |
+| `start` | fn | `pub fn start<R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R>` | Runs `f` on a new thread. |
+| `JoinHandle.join` | fn | `pub fn JoinHandle.join(self: Self): R` | Waits for the thread to end and returns what its closure returned. |
+| `current_id` | fn | `pub fn current_id(): u64` | The calling thread's id (unique among live threads; the OS may reuse it after one ends). |
+| `yield_now` | fn | `pub fn yield_now()` | Gives the processor to another ready thread. |
+| `sleep` | fn | `pub fn sleep(span: Duration)` | Blocks the calling thread for at least `span` (rounded up to whole milliseconds). |
+| `available_parallelism` | fn | `pub fn available_parallelism(): usize` | How many threads can run at once (online processors), at least 1. |
+
+## `std::time`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Duration` | struct | `pub struct Duration` | A span of time: whole seconds plus `nanos` (always below one second). |
+| `Duration.from_secs` | fn | `pub fn Duration.from_secs(secs: u64): Duration` | `secs` seconds. |
+| `Duration.from_millis` | fn | `pub fn Duration.from_millis(millis: u64): Duration` | `millis` milliseconds. |
+| `Duration.from_micros` | fn | `pub fn Duration.from_micros(micros: u64): Duration` | `micros` microseconds. |
+| `Duration.from_nanos` | fn | `pub fn Duration.from_nanos(nanos: u64): Duration` | `nanos` nanoseconds. |
+| `Duration.as_secs` | fn | `pub fn Duration.as_secs(self: &Self): u64` | The whole seconds. |
+| `Duration.subsec_nanos` | fn | `pub fn Duration.subsec_nanos(self: &Self): u32` | The nanoseconds past the whole seconds (below one second). |
+| `Duration.as_millis` | fn | `pub fn Duration.as_millis(self: &Self): u64` | The span in whole milliseconds, saturating at `u64::MAX`. |
+| `Duration.is_zero` | fn | `pub fn Duration.is_zero(self: &Self): bool` | True when the span is zero. |

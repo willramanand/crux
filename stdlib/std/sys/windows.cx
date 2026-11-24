@@ -1017,3 +1017,106 @@ pub fn exit_process(code: i32): never {
     }
     while (true) {}
 }
+
+// Threads (R8.1, concurrency.md section 6).
+extern C fn CreateThread(
+    attributes: c_size,
+    stack: c_size,
+    start: extern C fn(void*): u32,
+    parameter: void*,
+    flags: u32,
+    id: u32*?
+): c_size;
+extern C fn WaitForSingleObject(handle: c_size, millis: u32): u32;
+extern C fn SwitchToThread(): c_int;
+extern C fn Sleep(millis: u32);
+extern C fn GetActiveProcessorCount(group: u16): u32;
+
+const INFINITE: u32 = 4294967295;
+const ALL_PROCESSOR_GROUPS: u16 = 65535;
+// `stack` reserves (not commits) the stack, so a 2 MiB default costs address space only.
+const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 65536;
+
+/// The C entry a new thread runs (`start(parameter)`).
+pub type ThreadStart = extern C fn(void*): u32;
+
+/// Starts an OS thread running `start(parameter)` with a `stack`-byte stack; the handle, or
+/// null when the OS refuses (no memory, too many threads).
+pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize? {
+    var handle: c_size = 0;
+    // SAFETY: no attributes, no id out-pointer; `start` and `parameter` are the caller's
+    // contract (std::thread keeps `parameter` alive until `start` takes it).
+    unsafe {
+        handle = CreateThread(0, stack, start, parameter, STACK_SIZE_PARAM_IS_A_RESERVATION, null);
+    }
+    if (handle == 0) {
+        return null;
+    }
+    return handle;
+}
+
+/// Waits until the thread ends, then closes its handle (the thread's writes happen before this
+/// returns).
+pub fn thread_join(handle: usize) {
+    // SAFETY: `handle` is a live thread handle from `thread_create`, closed exactly once here.
+    unsafe {
+        WaitForSingleObject(handle, INFINITE);
+        CloseHandle(handle);
+    }
+}
+
+/// Lets the thread run on unobserved (its handle closes; the thread keeps running).
+pub fn thread_detach(handle: usize) {
+    // SAFETY: `handle` is a live thread handle from `thread_create`, closed exactly once here.
+    unsafe {
+        CloseHandle(handle);
+    }
+}
+
+/// Gives the rest of this time slice to another ready thread.
+pub fn thread_yield() {
+    // SAFETY: no arguments.
+    unsafe {
+        SwitchToThread();
+    }
+}
+
+/// Blocks this thread for at least `millis` milliseconds (`Sleep` takes at most `INFINITE - 1`
+/// per call).
+pub fn thread_sleep(millis: u64) {
+    var left = millis;
+    while (left > 0) {
+        var step: u32 = INFINITE - 1;
+        if (left < step as u64) {
+            step = left as u32;
+        }
+        // SAFETY: any finite wait.
+        unsafe {
+            Sleep(step);
+        }
+        left = left - step as u64;
+    }
+}
+
+/// The calling thread's id (unique among live threads).
+pub fn current_thread_id(): u64 {
+    var id: u32 = 0;
+    // SAFETY: no arguments.
+    unsafe {
+        id = GetCurrentThreadId();
+    }
+    return id as u64;
+}
+
+/// The processors this process may run on (every group), at least 1.
+pub fn processor_count(): usize {
+    var count: u32 = 0;
+    // SAFETY: ALL_PROCESSOR_GROUPS asks for the whole machine.
+    unsafe {
+        count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    }
+    if (count == 0) {
+        return 1;
+    }
+    return count as usize;
+}
