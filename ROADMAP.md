@@ -1184,7 +1184,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         test_bind_c.py byte arrays, Rhift-facing samples. fmt-cx + C++ fmt + LSP tokens + Zed grammar learn `c""` /
         `w""`. Check: literal bytes test (NUL, escapes, UTF-8, interior NUL E-code), printf / vkCreateInstance
         run with `c""`, CString round trip + NulError, conformance rejects (`c""` to `StringView` no coercion),
-        manual 03-types + interop section. Lane C, before 9e.
+        manual 03-types + interop section. Lane D, first.
   - [ ] R6a.9g byte literals (user 2026-11-23: tools/fmt-cx/lex.cx compares `c == 0x5F`; `'a'` is `char` (u32) so
         `u8` compares need `as u8`). Defaults (D-C270, user review): `b'a'` -> `u8`, ASCII + `\n \t \r \0 \\ \'
         \xNN` only, non-ASCII = compile error; `b"..."` -> static `Slice<u8>` (any `\xNN`). C++ lexer + fmt-cx
@@ -1354,7 +1354,7 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       ([x] slice 1 `s1-8b-parse-gaps`: type forms + scan, chained-comparison / inline / `distinct` gap fixes,
       io.cx hook typed, render 250 + fuzz 1325 0 mismatch, D-C259; [x] slice 2 `s1-8b-s2-annotations` built-in directives +
       embed, bind-c goldens in the render corpus, render 272 + fuzz 1325 0 mismatch, D-C260)
-- [ ] S1.9b [S] fmt-cx dogfood cleanup (user 2026-11-23, lane C right after S1 slice 9): `help_text()` in
+- [ ] S1.9b fmt-cx dogfood cleanup (user 2026-11-23, lane D after R6a.9g, once lane C S1 slice 9b merged): `help_text()` in
       tools/fmt-cx/main.cx is one long `\n`-joined literal -> multi-line raw `"""` literal (same bytes; test pins
       `--help` output). Sweep tools/fmt-cx for other hand-rolled code std already covers (`same()` slice equality,
       byte compares, manual loops) -> use std or log the std gap in docs/friction-log.md + SX row. Rule: tools read
