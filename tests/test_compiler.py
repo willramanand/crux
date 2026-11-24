@@ -13145,6 +13145,62 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_std_string_split(self):
+        # S1.9b slice 3 (D777): string::split ref-struct iterator over StringView pieces; Rust
+        # `str::split(&str)` parity (empty pieces kept, no sep = one piece, empty text = one
+        # empty piece, trailing sep = trailing empty piece, multi-byte sep). Empty sep stops the
+        # program. Pieces borrow the text (String write while a piece lives = E0202, piece of a
+        # local String returned = E0204) and not the separator.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module main; import std::slice; import std::string; import std::string::String;"
+                " import std::string::StringView;"
+                " fn pieces(text: StringView, sep: StringView): String {"
+                " var out = String.new(); var first = true;"
+                " for (piece in string::split(text, sep)) {"
+                " if (!first) { out.push('|'); } first = false; out.push_str(piece); }"
+                " return move out; }")
+        program = (head +
+                   " fn main(): i32 {"
+                   " if (pieces(\"a,b,,c\", \",\") != \"a|b||c\") { return 1; }"
+                   " if (pieces(\"\", \",\") != \"\") { return 2; }"
+                   " if (pieces(\"abc\", \",\") != \"abc\") { return 3; }"
+                   " if (pieces(\",\", \",\") != \"|\") { return 4; }"
+                   " if (pieces(\"a::b::c::\", \"::\") != \"a|b|c|\") { return 5; }"
+                   " if (pieces(\"h\\u{e9}llo\\u{e9}w\", \"\\u{e9}\") != \"h|llo|w\") { return 6; }"
+                   " if (pieces(\"aaa\", \"aa\") != \"|a\") { return 7; }"
+                   " var it = string::split(\"x y\", \" \");"
+                   " let a = it.next(); let b = it.next(); let c = it.next();"
+                   " if (c != null) { return 8; }"
+                   " if let p = a { if let q = b {"
+                   " if (!slice::eq(p.bytes(), b\"x\") || !slice::eq(q.bytes(), b\"y\")) { return 9; }"
+                   " } else { return 10; } } else { return 11; }"
+                   " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=recheck)
+        source = self.fixture(head + " fn main(): i32 { var n = 0;"
+                              " for (p in string::split(\"a\", \"\")) { n = n + 1; } return n; }")
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("split: empty separator", run.stderr)
+        cases = {
+            "write": ("fn main(): i32 { var s = String.from(\"a,b\");"
+                      " var it = string::split(s.view(), \",\"); let p = it.next();"
+                      " s.push('c'); if let x = p { return x.bytes().len() as i32; } return 0; }",
+                      "E0202"),
+            "dangle": ("fn bad(): StringView { let s = String.from(\"a,b\");"
+                       " var it = string::split(s.view(), \",\"); if let x = it.next() { return x; }"
+                       " return \"\"; } fn main() {}", "E0204"),
+        }
+        for label, (body, code) in cases.items():
+            with self.subTest(reject=label):
+                self.reject(head + body, code)
+                self.reject(head + body, code, env=recheck)
+
     def test_std_slice_copy(self):
         # R5.3c (D827, user ask: safe memcpy): slice::copy_from / fill / copy_within. Runs O0 +
         # O2 incl. the GPU-upload shape (bytes_of(&verts) into a SliceMut<u8>); the O2 bodies

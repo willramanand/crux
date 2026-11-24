@@ -13,6 +13,7 @@ import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::collection;
 import std::collection::ArrayList;
+import std::iter;
 import std::ops::Eq;
 import std::slice;
 import std::string::StringView;
@@ -252,4 +253,41 @@ pub fn find(text: StringView, needle: StringView): usize? {
         at = at + 1;
     }
     return null;
+}
+
+/// Iterator over the pieces of a text between separators (`split`); pieces borrow the text.
+pub ref struct Split impl iter::Iterator {
+    rest: StringView;
+    sep: StringView;
+    done: bool;
+}
+
+type Split.Item = StringView;
+
+/// The pieces of `text` between non-overlapping occurrences of `sep`, left to right (Rust
+/// `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`;
+/// text without `sep` is one piece; empty text is one empty piece. An empty `sep` stops the
+/// program (Rust splits between scalars there, D777). Pieces borrow `text`, not `sep`.
+pub fn split(text: StringView, sep: StringView): Split from text, sep {
+    assert(sep.bytes().len() != 0, "split: empty separator");
+    return Split { rest: text, sep: sep, done: false };
+}
+
+/// The next piece, or `null` after the last one.
+pub fn Split.next(self: &mut Self): StringView? from self.rest {
+    if (self.done) {
+        return null;
+    }
+    let bytes = self.rest.bytes();
+    if let at = find(self.rest, self.sep) {
+        let after = at + self.sep.bytes().len();
+        // SAFETY: `find` matched `sep` (well-formed UTF-8) at `at`, a scalar boundary of the
+        // well-formed `rest`, so both sides are well-formed; both keep `rest`'s loan.
+        unsafe {
+            self.rest = StringView.from_utf8_unchecked(bytes[after..bytes.len()]);
+            return StringView.from_utf8_unchecked(bytes[0..at]);
+        }
+    }
+    self.done = true;
+    return self.rest;
 }

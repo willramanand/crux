@@ -30,7 +30,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (26 items, `stdlib/std/slice.cx`)
-- `std::string` (28 items, `stdlib/std/string.cx`)
+- `std::string` (31 items, `stdlib/std/string.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
@@ -647,6 +647,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `starts_with` | fn | `pub fn starts_with(text: StringView, prefix: StringView): bool` | True when `text` begins with `prefix` (Rust `str::starts_with`, byte compare). |
 | `ends_with` | fn | `pub fn ends_with(text: StringView, suffix: StringView): bool` | True when `text` ends with `suffix` (Rust `str::ends_with`, byte compare). |
 | `find` | fn | `pub fn find(text: StringView, needle: StringView): usize?` | The byte offset of the first occurrence of `needle` in `text`, or `null` (Rust `str::find` with a `&str` pattern); an empty needle is found at 0. |
+| `Split` | ref struct | `pub ref struct Split impl iter::Iterator` | Iterator over the pieces of a text between separators (`split`); pieces borrow the text. |
+| `split` | fn | `pub fn split(text: StringView, sep: StringView): Split from text, sep` | The pieces of `text` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
+| `Split.next` | fn | `pub fn Split.next(self: &mut Self): StringView? from self.rest` | The next piece, or `null` after the last one. |
 
 ## `std::string::utf16`
 
