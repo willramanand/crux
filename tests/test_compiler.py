@@ -7790,7 +7790,7 @@ fn main():i32{
             "ref struct Ctx { world: &mut World; log: &mut Log; scale: &i32; }\n"
             "fn Ctx.hit(self: &mut Ctx, d: i32) { self.world.hp -= d * *self.scale; "
             "self.log.n += 1; }\n"
-            "fn Ctx.body(self: &mut Ctx): &mut World from self.world { return &mut *self.world; }\n"
+            # D774: returning a reborrow of an exclusive field is E0204 (see _rules)
             "fn Ctx.peek(self: &Ctx): i32 { return self.world.hp; }\n"
             "fn step(ctx: &mut Ctx) { ctx.hit(2); ctx.world.turns += 1; }\n"
             "struct Blob { bytes: u8[16]; len: usize; }\n"
@@ -7828,8 +7828,7 @@ fn main():i32{
             "    step(&mut c);\n"
             "    step(&mut c);\n"
             "    if (c.peek() != 88) { return 2; }\n"
-            "    let wr = c.body();\n"
-            "    wr.turns += 10;\n"
+            "    c.world.turns += 10;\n"
             "    c.hit(1);\n"
             "    if (w.hp != 85 || w.turns != 12 || l.n != 3) { return 3; }\n"
             "    var blob = Blob { bytes: [0; 16], len: 0 };\n"
@@ -7891,6 +7890,10 @@ fn main():i32{
             "nested param": ("fn f(p: &P?) {}\nfn main() {}", "E0902"),
             "self reference": ("ref struct N { next: &N; }\nfn main() {}", "E0207"),
             "field reference": ("ref struct Q { p: &P; }\nfn main() {}", "E0207"),
+            # D774 (DF.3c split rule): returning a reborrow of an exclusive field from `&mut self`.
+            "reborrow of exclusive field": ("struct W { hp: i32; }\nref struct C { w: &mut W; }\n"
+                                            "fn C.body(self: &mut C): &mut W from self.w "
+                                            "{ return &mut *self.w; }\nfn main() {}", "E0204"),
         }
         for name, (body, code) in cases.items():
             with self.subTest(name=name):
