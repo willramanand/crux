@@ -23,9 +23,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT B:** H4.1 Share / Transfer inference + impl unsafe (E0863) (docs/architecture/memory-model.md section E + Steps H4.1).
   Done `r6a-5-phase-end` R6a.5 R6a-I end (0.4.1): 4d nits; security review (D854: Win non-WTF-8 paths refused, `=` env names unset; test_os_boundary_security); perf read_file / write_atomic vs C++ / Rust; manual ch21 "OS and files" (notes `### R6a.5`, debt `R6a.5`). Lane B next free D855. Sign-off: ROADMAP R6a.5 console check.
   User review lane B: D854-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
-**NEXT C:** S1 slice 9 perf A/B vs C++ + swap-in decision D-C43 (crux-fmt-s1.md slice 9 / D-C43 ~line 132 + Left); then H4.3 statics (memory-model.md section F) after lane B lands H4.1.
-  Done `s1-8b-s2-annotations` S1.8b slice 2 (S1.8b whole done): fmt-cx built-in directives (registry row string, attach / pending / argument checks, field stacks, `@build::embed`), bind-c goldens in render corpus, `export C let` / non-C ABI refusals; render 272 (87 refused, all C++ refusals) / fuzz 1325 0 mismatch. Lane C next free D-C261.
-  User review lane C: D-C260 (directives end no line; bind-c golden not fmt-stable), D-C259 (crux-fmt-s1.md Calls), D-C258..D-C249; older ids in each doc's Calls + `git log -p -- STATE.md`.
+**NEXT C:** S1 slice 9b swap-in: `crux fmt` spawns fmt-cx per D-C261 + cheap D-C258 flags (crux-fmt-s1.md `### slice 9a` Left + D-C261); then H4.3 statics (memory-model.md section F + Steps H4.3) once lane B lands H4.1, else H5.0 (build-config.md Steps H5.0), H5.1..
+  Done `s1-fmt-9` S1 slice 9a: directive text decode (`lex::text_equals`, `$"` refuse, @target E0121), fuzz seed dir tests/fuzz/fmt (1350 inputs 0 mismatch), perf A/B O2 fmt-cx 0.55 / 0.62x C++ wall (PERFORMANCE.md S1 slice 9), CMake O2 in Release. Lane C next free D-C262.
+  User review lane C: D-C261 (swap-in: spawn fmt-cx, C++ fallback json / discovery / exit 2, LSP stays C++), D-C260, D-C259 (crux-fmt-s1.md Calls); older ids in each doc's Calls.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

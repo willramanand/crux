@@ -91,7 +91,8 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
    corpus files directly; fuzz differential (C++ `crux-fuzz-formatter` seeds -> both formatters,
    bytes equal or both refuse).
 9. perf A/B vs C++ (`crux fmt` on corpus + generated 100k project, paired, host lease); then decide
-   swap-in (D-C43 below).
+   swap-in (D-C43 below). [x] slice 9a `s1-fmt-9`: directive text decode, A/B (O2 fmt-cx 0.55-0.62x
+   C++ wall), CMake O2 in Release. [ ] slice 9b: swap-in per D-C261 + cheap D-C258 flags.
 
 Dogfood rule: when a feature lands on main (generics, closures, `ref struct`, collections, I/O), the
 next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
@@ -221,6 +222,17 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   and the bind-c golden layout is not fmt-stable (bind-c keeps its own layout). Alternative
   (user call): C++ + Crux end a line after a top-level directive stack (field stacks stay
   inline), then bind-c output == `crux fmt` output.
+- D-C261 (slice 9a, settles D-C43 default; built in slice 9b): perf condition met (O2 fmt-cx 0.55-0.62x
+  C++ wall, PERFORMANCE.md S1 slice 9), so `crux fmt` runs `fmt-cx` from beside `crux` (same
+  dir, spawned with the arguments; output / exit code passed through). C++ path stays in-tree
+  as the differential oracle (until S6) and serves what fmt-cx lacks: `--format json`, no-operand
+  package discovery, and every fmt-cx exit 2 (re-run under C++ so refusals keep C++ line:col
+  diagnostics; fmt-cx applies no edits before a refusal). Stdin mode: `crux` reads stdin once and
+  hands it to fmt-cx through a file, so the C++ re-run sees the same bytes. Oracle switch:
+  `CRUX_FMT_ENGINE=cxx` (tests / harness). Missing `fmt-cx` beside `crux` -> C++ path silently.
+  LSP format-on-save keeps the in-process C++ `format_source` (no spawn per keystroke-save;
+  output identical by the differential). Alternative (user call): remove the C++ CLI path now
+  and port json / discovery / diagnostics to fmt-cx first.
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -423,3 +435,21 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   regressions). No fmt-cx-only refusal is left (the render check fails on one). After: 87 =
   those 69 + 18 new `reject-*` snippets.
 - Left: D-C260 user call; escaped `@layout::gpu` choice spellings (debt).
+### slice 9a (`s1-fmt-9`): directive decode + perf A/B
+- S1.8b s2 nit: `lex::text_equals` decodes a plain text like C++ `decode_text` (escapes, `\u{..}`)
+  and compares; `$"` directive / `@target` texts refuse (E0007), `@layout::gpu` escaped spellings
+  accept, `@target` values checked (E0121). Snippets `render-directive-escapes`,
+  `reject-link-interp`, `reject-gpu-interp`, `reject-link-escape`, `reject-target-value`,
+  `reject-target-interp`.
+- Fuzz: formatter-only seed dir tests/fuzz/fmt (directive stacks), appended after the shared
+  seeds so their fixed-RNG mutants stay the same: 54 seeds, 1350 inputs, 0 mismatches. A reroll
+  (per-seed RNG) finds 3 / 1350 mismatches, all `$"` hole contents fmt-cx does not parse (debt, HX).
+- Perf A/B (PERFORMANCE.md "S1 slice 9"): Release, `--check`, paired, lease: corpus 134 files
+  154 -> 84 ms (0.55), 100k project 839 -> 519 ms (0.62); O0 fmt-cx 2.22x slower -> CMake
+  `fmt-cx` gets `--release` in Release configs (`COMMAND_EXPAND_LISTS`: Debug passes no empty
+  arg). No hot-spot work needed (budget >= C++ met).
+- Swap-in design settled: D-C261; built in slice 9b.
+- Left (slice 9b): swap-in per D-C261 (`crux fmt` spawns fmt-cx, C++ fallback for json /
+  discovery / exit 2, stdin via file), cheap D-C258 flags (`-` stdin alias, `--help`, `--format
+  human`, source size cap, changed-meanwhile recheck), test_formatter.py via the Crux engine,
+  S1 phase end G3.

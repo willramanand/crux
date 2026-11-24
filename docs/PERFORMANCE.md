@@ -194,6 +194,22 @@ mono. JSON `benchmarks/performance/2026-11-22/windows-r4c-generics.json`.
 - Command: `python -I scripts/bench_generics.py --crux build-release/crux.exe --work C:\repos\tmp\c8\g9b
   --samples 5`.
 
+## S1 slice 9: Crux formatter vs C++ `crux fmt` (2026-11-23)
+
+Windows, both Release (C++ `-O3`, `fmt-cx` `cruxc --release` = O2), `--check` (no writes), paired interleaved,
+warm file cache, host lease held, CPU 24% from other work (no `cl.exe`). CPU = `GetProcessTimes` user + kernel.
+Corpus = 134 git-tracked `.cx` files C++ accepts (512 KB; `deep-interpolation.cx` left out: D-C48 cap refusal);
+100k = `gen_project.py --size 100k --seed 1` Crux tree (204 files, 103k lines).
+
+| Input | Samples | C++ wall ms | fmt-cx wall ms | wall ratio | C++ CPU ms | fmt-cx CPU ms |
+|---|---|---|---|---|---|---|
+| corpus (@LIST) | 10 | 154 | 84 | 0.55 | 141 | 78 |
+| 100k project (DIR) | 6 | 839 | 519 | 0.62 | 828 | 492 |
+| 100k, fmt-cx O0 | 4 | 872 | 1933 | 2.22 | 875 | 1914 |
+
+O2 fmt-cx beats C++ by ~1.6-1.8x (budget >= C++ met); an O0 fmt-cx is 2.2x slower, so CMake builds `fmt-cx`
+with `--release` in Release configs (slice 9).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
