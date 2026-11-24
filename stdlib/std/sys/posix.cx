@@ -46,51 +46,39 @@ extern C fn __error(): c_int*;
 const MAX_CHUNK: usize = 1073741824;
 const EINTR: i32 = 4;
 
-@target::os("linux")
+// H5.4: one body per function; condition blocks pick the errno slot. std::io never imports
+// this module on Windows; there the functions stay checkable (std sources are checked as
+// roots, `cruxc doc`) and do nothing.
 fn errno(): i32 {
     var code: c_int = 0;
-    // SAFETY: __errno_location returns this thread's errno slot, valid for the thread's life.
-    unsafe {
-        code = *__errno_location();
+    // SAFETY: __errno_location / __error return this thread's errno slot, valid for the
+    // thread's life.
+    @target::os("linux") {
+        unsafe {
+            code = *__errno_location();
+        }
+    }
+    @target::os("macos") {
+        unsafe {
+            code = *__error();
+        }
     }
     return code;
 }
 
-@target::os("macos")
-fn errno(): i32 {
-    var code: c_int = 0;
-    // SAFETY: __error returns this thread's errno slot, valid for the thread's life.
-    unsafe {
-        code = *__error();
-    }
-    return code;
-}
-
-// std::io never imports this module on Windows; the stub keeps it checkable on every host
-// (std sources are checked as roots, `cruxc doc`).
-@target::os("windows")
-fn errno(): i32 {
-    return 0;
-}
-
-@target::os("linux")
 fn clear_errno() {
     // SAFETY: as in `errno`.
-    unsafe {
-        *__errno_location() = 0;
+    @target::os("linux") {
+        unsafe {
+            *__errno_location() = 0;
+        }
+    }
+    @target::os("macos") {
+        unsafe {
+            *__error() = 0;
+        }
     }
 }
-
-@target::os("macos")
-fn clear_errno() {
-    // SAFETY: as in `errno`.
-    unsafe {
-        *__error() = 0;
-    }
-}
-
-@target::os("windows")
-fn clear_errno() {}
 
 /// File descriptor 0 / 1 / 2.
 pub fn std_handle(which: u32): usize {

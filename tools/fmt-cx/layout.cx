@@ -1104,16 +1104,164 @@ fn reserved_namespace(src: StringView, t: lex::Token): bool {
            spells(src, t, "runtime".bytes());
 }
 
-// An `@` stack (C++ `target_annotations`): `@target::os("x")` conditions (each ends a line,
-// `target_conditions` span end) and built-in directives into `p.directives`. `@` Prefix,
-// `(` Tight. Sets `p.targeted` when a condition parsed.
-fn annotations(src: StringView, p: &mut Layout) {
+// H5.3b: `build::feature` / `build::profile` names (C++ `valid_build_name`): 1-64 bytes of
+// `a-z 0-9 _ -`. Plain `"..."` spellings only: an escaped spelling C++ decodes is refused here
+// (fails safe, hardening-debt).
+fn build_name(src: StringView, t: lex::Token): bool {
+    let n = t.end - t.start;
+    if (n < 3 || n > 66 || src.bytes()[t.start] != b'"' || src.bytes()[t.end - 1] != b'"') {
+        return false;
+    }
+    var i = t.start + 1;
+    while (i + 1 < t.end) {
+        let c = src.bytes()[i];
+        if ((c >= b'a' && c <= b'z') == false && (c >= b'0' && c <= b'9') == false && c != b'_' &&
+            c != b'-') {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// C++ `target_predicate_value` for a target predicate (not `build::`).
+fn predicate_value(src: StringView, predicate: lex::Token, value: lex::Token): bool {
+    if (is(src, predicate, "os".bytes())) {
+        return lex::text_equals(src, value, "windows".bytes()) ||
+               lex::text_equals(src, value, "linux".bytes()) ||
+               lex::text_equals(src, value, "macos".bytes()) ||
+               lex::text_equals(src, value, "none".bytes()) ||
+               lex::text_equals(src, value, "uefi".bytes());
+    }
+    if (is(src, predicate, "arch".bytes())) {
+        return lex::text_equals(src, value, "x86_64".bytes()) ||
+               lex::text_equals(src, value, "aarch64".bytes()) ||
+               lex::text_equals(src, value, "riscv64".bytes());
+    }
+    if (is(src, predicate, "family".bytes())) {
+        return lex::text_equals(src, value, "posix".bytes()) ||
+               lex::text_equals(src, value, "windows".bytes()) ||
+               lex::text_equals(src, value, "freestanding".bytes());
+    }
+    if (is(src, predicate, "abi".bytes())) {
+        return lex::text_equals(src, value, "msvc".bytes()) ||
+               lex::text_equals(src, value, "sysv".bytes()) ||
+               lex::text_equals(src, value, "aapcs64".bytes()) ||
+               lex::text_equals(src, value, "darwin".bytes()) ||
+               lex::text_equals(src, value, "efiapi".bytes());
+    }
+    if (is(src, predicate, "env".bytes())) {
+        return lex::text_equals(src, value, "msvc".bytes()) ||
+               lex::text_equals(src, value, "gnu".bytes()) ||
+               lex::text_equals(src, value, "darwin".bytes()) ||
+               lex::text_equals(src, value, "none".bytes());
+    }
+    if (is(src, predicate, "endian".bytes())) {
+        return lex::text_equals(src, value, "little".bytes()) ||
+               lex::text_equals(src, value, "big".bytes());
+    }
+    return lex::text_equals(src, value, "16".bytes()) ||
+           lex::text_equals(src, value, "32".bytes()) ||
+           lex::text_equals(src, value, "64".bytes());
+}
+
+// C++ `condition_predicate` for a target predicate (not `build::`).
+fn target_predicate(src: StringView, t: lex::Token): bool {
+    return is(src, t, "os".bytes()) || is(src, t, "arch".bytes()) ||
+           is(src, t, "family".bytes()) || is(src, t, "abi".bytes()) ||
+           is(src, t, "env".bytes()) || is(src, t, "endian".bytes()) ||
+           is(src, t, "pointer_width".bytes());
+}
+
+// C++ `condition_leaf`: `("value")` after predicate `name` (`build` = a `build::` name).
+fn condition_leaf(src: StringView, p: &mut Layout, name: lex::Token, build: bool) {
+    var known = target_predicate(src, name);
+    if (build) {
+        known = is(src, name, "feature".bytes()) || is(src, name, "profile".bytes());
+    }
+    if (known == false) {
+        fail(p); // C++ E0120
+        return;
+    }
+    mark_need(src, p, "(".bytes(), tight);
+    if (lex::code(p.tok.kind) != 5) {
+        fail(p); // C++ E0122: one string literal
+        return;
+    }
+    // C++ order: take, `decode_text` (E0007 on `$"`), need(")"), then the value (E0121).
+    let value = p.tok;
+    take(src, p);
+    need(src, p, ")".bytes());
+    if (p.failed != 0) {
+        return;
+    }
+    var valid = false;
+    if (build) {
+        valid = build_name(src, value);
+    } else {
+        valid = predicate_value(src, name, value);
+    }
+    if (valid == false) {
+        fail(p);
+    }
+}
+
+// H5.1 (C++ `condition_term`): a leaf, `build::feature("x")` (qualified inside combinators) or
+// `any` / `all` / `not` of nested conditions; `(` Tight.
+fn condition_term(src: StringView, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    let name = p.tok;
+    identifier(src, p);
+    if (p.failed == 0 && is(src, name, "build".bytes()) && at(src, p, "::".bytes())) {
+        take(src, p);
+        let second = p.tok;
+        identifier(src, p);
+        if (p.failed == 0) {
+            condition_leaf(src, p, second, true);
+        }
+        p.depth -= 1;
+        return;
+    }
+    let not = is(src, name, "not".bytes());
+    if (p.failed == 0 && (not || is(src, name, "any".bytes()) || is(src, name, "all".bytes()))) {
+        mark_need(src, p, "(".bytes(), tight);
+        var count: usize = 0;
+        if (at(src, p, ")".bytes()) == false) {
+            while (p.failed == 0) {
+                condition_term(src, p);
+                count += 1;
+                if (eat(src, p, ",".bytes()) == false) {
+                    break;
+                }
+            }
+        }
+        need(src, p, ")".bytes());
+        if (count == 0 || (not && count != 1)) {
+            fail(p); // C++ E0122: arity
+        }
+    } else if (p.failed == 0) {
+        condition_leaf(src, p, name, false);
+    }
+    p.depth -= 1;
+}
+
+// An `@` stack (C++ `target_annotations`): conditions (`@target::..`, `@build::feature` /
+// `@build::profile`; each ends a line on a declaration when `ends`, `target_conditions` span
+// end) and built-in directives into `p.directives`. `@` Prefix, `(` Tight. Sets `p.targeted`
+// when a condition parsed.
+fn annotation_stack(src: StringView, p: &mut Layout, ends: bool) {
     p.targeted = false;
     while (p.failed == 0 && at(src, p, "@".bytes())) {
         mark_here(p, prefix);
         take(src, p);
         let space = p.tok;
-        if (at(src, p, "target".bytes()) == false) {
+        let colons = following(src, p);
+        let word = lex::next(src, colons.end);
+        let build = at(src, p, "build".bytes()) && is(src, colons, "::".bytes()) &&
+                    (spells(src, word, "feature".bytes()) || spells(src, word, "profile".bytes()));
+        if (at(src, p, "target".bytes()) == false && build == false) {
             identifier(src, p);
             if (p.failed == 0 && reserved_namespace(src, space) == false) {
                 fail(p); // C++ E0901: user-defined annotations remain unsupported
@@ -1124,41 +1272,52 @@ fn annotations(src: StringView, p: &mut Layout) {
         p.targeted = true;
         identifier(src, p);
         need(src, p, "::".bytes());
-        if (at(src, p, "os".bytes()) == false && at(src, p, "arch".bytes()) == false &&
-            at(src, p, "family".bytes()) == false) {
-            fail(p); // C++ E0120
-            return;
-        }
-        let predicate = p.tok;
-        identifier(src, p);
-        mark_need(src, p, "(".bytes(), tight);
-        if (lex::code(p.tok.kind) != 5) {
-            fail(p); // C++ E0122: one string literal
-            return;
-        }
-        // C++ order: take, `decode_text` (E0007 on `$"`), need(")"), then
-        // `target_predicate_value` (E0121).
-        let value = p.tok;
-        take(src, p);
-        need(src, p, ")".bytes());
-        var known = false;
-        if (is(src, predicate, "os".bytes())) {
-            known = lex::text_equals(src, value, "windows".bytes()) ||
-                    lex::text_equals(src, value, "linux".bytes()) ||
-                    lex::text_equals(src, value, "macos".bytes());
-        } else if (is(src, predicate, "arch".bytes())) {
-            known = lex::text_equals(src, value, "x86_64".bytes()) ||
-                    lex::text_equals(src, value, "aarch64".bytes());
+        if (build) {
+            let name = p.tok;
+            take(src, p);
+            condition_leaf(src, p, name, true);
         } else {
-            known = lex::text_equals(src, value, "posix".bytes()) ||
-                    lex::text_equals(src, value, "windows".bytes());
+            condition_term(src, p);
         }
-        if (known == false) {
-            fail(p);
+        if (p.failed != 0) {
             return;
         }
-        add_end(p); // `target_conditions` span end
+        if (ends) {
+            add_end(p); // `target_conditions` span end
+        }
     }
+}
+
+fn annotations(src: StringView, p: &mut Layout) {
+    annotation_stack(src, p, true);
+}
+
+// H5.4 (C++ `at_condition`): `@target::` or `@build::feature` / `@build::profile` next.
+fn at_condition(src: StringView, p: &mut Layout): bool {
+    if (at(src, p, "@".bytes()) == false) {
+        return false;
+    }
+    let space = following(src, p);
+    let colons = lex::next(src, space.end);
+    if (is(src, colons, "::".bytes()) == false) {
+        return false;
+    }
+    let word = lex::next(src, colons.end);
+    return spells(src, space, "target".bytes()) ||
+           (spells(src, space, "build".bytes()) &&
+            (spells(src, word, "feature".bytes()) || spells(src, word, "profile".bytes())));
+}
+
+// H5.4b (C++ `gated_part`): the condition stack of a block statement, variant or match arm;
+// built-in directives E0122; no line ends (the C++ formatter keeps them on the line).
+fn gated_part(src: StringView, p: &mut Layout) {
+    let outer = p.directives;
+    p.directives = 0;
+    annotation_stack(src, p, false);
+    if (p.directives != 0) {
+        fail(p);
+    }
+    p.directives = outer;
 }
 
 fn signature(src: StringView, p: &mut Layout) {
@@ -1334,6 +1493,9 @@ fn enum_declaration(src: StringView, p: &mut Layout) {
     }
     mark_need(src, p, "{".bytes(), enumeration);
     while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        if (at_condition(src, p)) {
+            gated_part(src, p); // H5.4b gated variant
+        }
         identifier(src, p);
         if (eat(src, p, "wraps".bytes())) {
             parse_type(src, p); // R4b b3: `name wraps E`
@@ -1826,6 +1988,9 @@ fn pattern_literal(src: StringView, p: &mut Layout) {
 
 // One match arm pattern + `=>` + body; true when the body is a block.
 fn match_arm(src: StringView, p: &mut Layout): bool {
+    if (at_condition(src, p)) {
+        gated_part(src, p); // H5.4b gated arm
+    }
     match_pattern(src, p);
     if (eat(src, p, "if".bytes())) { // L8 (D649) guard; C++ `arm->guard = expr(1, false)`
         expression(src, p, 1, false, false);
@@ -2641,6 +2806,16 @@ fn statement(src: StringView, p: &mut Layout) {
 
 fn statement_body(src: StringView, p: &mut Layout) {
     if (at(src, p, "{".bytes())) {
+        block_stmt(src, p);
+        return;
+    }
+    if (at_condition(src, p)) {
+        // H5.4: conditions on a block statement only (C++ E0122 otherwise).
+        gated_part(src, p);
+        if (at(src, p, "{".bytes()) == false) {
+            fail(p);
+            return;
+        }
         block_stmt(src, p);
         return;
     }

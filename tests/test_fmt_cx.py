@@ -311,6 +311,19 @@ fn main(): i32 {{
 
 # Declaration shapes the corpus lacks (layout mode only; all must parse in C++).
 LAYOUT_SNIPPETS = {
+    # H5.1-H5.4b: condition combinators, new predicates, `@build::` conditions, gated block
+    # statements / variants / match arms (C++ `condition_term`, `at_condition`, `gated_part`).
+    "ok-target-combinators": b'module m;\n@target::any(os("linux"), all(arch("aarch64"), not(family("windows")))) @target::pointer_width("64") fn f() {}\n@target::abi("sysv") @target::env("gnu") @target::endian("little") fn g() {}\n',
+    "ok-build-conditions": b'module m;\n@build::feature("fast-io") @build::profile("bench") fn f() {}\n@target::not(build::feature("x_2")) fn g() {}\n',
+    "ok-target-blocks": b'module m;\nfn f(): i32 {\n    var a = 0;\n    @target::os("linux") {\n        a = 1;\n    }\n    @build::feature("x") @target::family("posix") { a += 2; }\n    return a;\n}\n',
+    "ok-gated-variants-arms": b'module m;\nenum E {\n    a,\n    @build::feature("d3d") b { x: i32 },\n    @target::os("windows") c,\n}\nfn f(e: E): i32 {\n    match e {\n        .a => { return 1; }\n        @build::feature("d3d") .b { x } => { return x; }\n        @target::os("windows") .c => { return 3; }\n    }\n}\n',
+    "reject-target-not-arity": b'module m;\n@target::not(os("linux"), os("macos")) fn f() {}\n',
+    "reject-target-any-empty": b'module m;\n@target::any() fn f() {}\n',
+    "reject-target-width": b'module m;\n@target::pointer_width("128") fn f() {}\n',
+    "reject-build-name": b'module m;\n@build::feature("Bad") fn f() {}\n',
+    "reject-build-unknown": b'module m;\n@target::any(build::flavor("x")) fn f() {}\n',
+    "reject-condition-let": b'module m;\nfn f() { @target::os("linux") let a = 1; }\n',
+    "reject-gated-variant-directive": b'module m;\nenum E { @layout::packed a, b }\n',
     # D851 `main fails E`: the synthesized wrapper must not add a C++ statement end at `main`.
     "main-fails": b"module m;\nfn main(): i32 fails E {\n    match x {\n        _ => {},\n    }\n    return ok(1);\n}\n",
     "nested-generics": b"module m;\ntype A = Holder<Holder<i32>>;\ntype B = Result<Slice<u8>, Map<K, Holder<V>>>;\n",

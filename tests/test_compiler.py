@@ -16729,6 +16729,40 @@ fn main():i32{
                 data=self.envelope(self.invoke('check',undeclared,flag,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
 
+    def test_target_condition_blocks(self):
+        # H5.4: an inactive block is emptied before resolution: its gated import's module is
+        # never opened, its embed never read; nested blocks select on their own.
+        source=self.fixture('''module blocks;
+            @target::os("linux") import missing::linux_only as backend;
+            fn value():i32{
+                var total:i32=1;
+                @target::os("linux") { total=backend::thing(); }
+                @target::not(os("linux")) {
+                    total+=10;
+                    @build::feature("extra") { total+=100; }
+                }
+                @build::profile("release") { let bytes=@build::embed("absent.bin"); total+=1000; }
+                return total;
+            }
+            fn main():i32{return value();}''')
+        if os.name=='nt':
+            self.assertEqual(self.invoke('run',source).returncode,11)
+            self.assertEqual(self.invoke('run',source,'--feature=extra').returncode,111)
+        data=self.envelope(self.invoke('check',source,'--target','macos-arm64','--format','json'))
+        self.assertEqual(data['status'],'success',data)
+        data=self.envelope(self.invoke('check',source,'--target','linux-x64','--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0110',data)
+        for body in ('@target::os("linux") let x=1;','@target::os("linux") x+=1;',
+                     'let y=@target::os("linux") 1;','@target::os("linux") @layout::align(8) {}'):
+            with self.subTest(body=body):
+                bad=self.fixture('module bad;fn main(){var x=0;'+body+'}')
+                data=self.envelope(self.invoke('check',bad,'--format','json'))
+                self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
+        record=self.fixture('module record;struct S{@target::os("linux") a:i32;} fn main(){}')
+        data=self.envelope(self.invoke('check',record,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
+
+
     def test_runtime_builtin_std_only(self):
         # SA.6 slice 3 (D-C296): std::memory intrinsics bind by their `@runtime::builtin`
         # declaration (memory::size_of reaches std::memory::core through the facade); user code

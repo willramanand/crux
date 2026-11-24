@@ -448,6 +448,8 @@ class Parser {
     bool in_cast_type = false;
     // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
     std::vector<Module::EmbedSite> embeds;
+    // H5.4: conditional block statements, inner first (Module::condition_blocks).
+    std::vector<Module::ConditionBlock> condition_blocks;
     // Recovery from token `origin` discards every node made at or after it.
     void drop_embeds(size_t origin) {
         const size_t from = origin < ts.size() ? ts[origin].span.start : SIZE_MAX;
@@ -2609,10 +2611,35 @@ class Parser {
         st->span.end = ts[pos - 1].span.end;
         return st;
     }
+    // H5.4: a statement starting `@target::` or `@build::feature` / `@build::profile`.
+    bool at_condition() const {
+        if (!at("@") || pos + 2 >= ts.size() || ts[pos + 2].text != "::") {
+            return false;
+        }
+        const auto& space = ts[pos + 1].text;
+        return space == "target" ||
+               (space == "build" && pos + 3 < ts.size() &&
+                (ts[pos + 3].text == "feature" || ts[pos + 3].text == "profile"));
+    }
     S stmt() {
         Guard guard(*this);
         if (at("{")) {
             return block();
+        }
+        if (at_condition()) {
+            // H5.4 (spec 16 rule 5): conditions on a block statement; no `else` (D-H5.9).
+            const size_t start = peek().span.start;
+            auto conditions = target_annotations();
+            if (!builtins.empty() || !at("{")) {
+                s.fail("E0122",
+                       "conditions inside a function attach to block statements only: "
+                       "`@target::os(\"windows\") { .. }`",
+                       at("{") ? Span{start, peek().span.start} : peek().span);
+            }
+            auto inner = block();
+            inner->span.start = start;
+            condition_blocks.push_back({std::move(conditions), inner.get()});
+            return inner;
         }
         if (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "{") {
             const auto start = take().span.start;
@@ -2729,6 +2756,9 @@ class Parser {
         : s(s), ts(ts), layout(layout) {}
     std::vector<Module::EmbedSite> take_embeds() {
         return std::move(embeds);
+    }
+    std::vector<Module::ConditionBlock> take_condition_blocks() {
+        return std::move(condition_blocks);
     }
     uint64_t type_scan_tokens() const {
         return scanned;
@@ -4037,6 +4067,7 @@ Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* lay
     Parser parser(source, tokens, layout);
     auto result = parser.module();
     result.embeds = parser.take_embeds();
+    result.condition_blocks = parser.take_condition_blocks();
     // Test hook (c1 review): CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens the type-argument scans
     // visited, so a test can show the scan stays linear in the source.
     static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";

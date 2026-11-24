@@ -361,6 +361,19 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
         return evaluate(declaration.target_conditions, build);
     };
     std::vector<Span> removed;
+    // H5.4: inner blocks come first, so a block is emptied only after the blocks inside it
+    // were visited (their pointers stay valid); declarations are filtered after this.
+    for (auto& site : module.condition_blocks) {
+        for (const auto& condition : site.conditions) {
+            features(features, condition, false, false);
+        }
+        if (!evaluate(site.conditions, build)) {
+            site.block->statements.clear();
+            inactive_spans.push_back(site.block->span);
+            removed.push_back(site.block->span);
+        }
+    }
+    module.condition_blocks.clear();
     auto filter = [&](auto& declarations) {
         std::erase_if(declarations, [&](const auto& declaration) {
             if (matches(declaration)) {

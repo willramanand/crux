@@ -1631,6 +1631,13 @@ struct Module {
         size_t start;
     };
     std::vector<EmbedSite> embeds = {};
+    // H5.4: block statements under conditions (`@target::os("windows") { .. }`), inner blocks
+    // before the blocks holding them; select_target empties the inactive ones.
+    struct ConditionBlock {
+        std::vector<TargetPredicate> conditions;
+        Stmt* block;
+    };
+    std::vector<ConditionBlock> condition_blocks = {};
 };
 struct Unit {
     Source* source;
