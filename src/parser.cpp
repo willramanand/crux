@@ -1282,6 +1282,12 @@ class Parser {
                 take();
                 param.ref = true;
             }
+            if ((param.linear || param.ref) && at("const")) {
+                s.fail("E0003",
+                       param.ref ? "`ref` does not apply to const parameters"
+                                 : "`linear` does not apply to const parameters",
+                       peek().span);
+            }
             const bool constant = !param.linear && !param.ref && eat("const");
             auto name = identifier();
             param.name = name.text;

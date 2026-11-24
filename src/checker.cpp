@@ -13310,8 +13310,19 @@ class Phases {
                                 check_wrap_target(*unit, field);
                             }
                             if (field.type.contains_ref_struct()) {
+                                // DF.3a nit: a `<ref T>` value is not spelled a ref struct.
+                                const Type* leaf = &field.type;
+                                while (!leaf->borrow_parameter() && !leaf->ref_struct() &&
+                                       leaf->element) {
+                                    leaf = leaf->error && leaf->error->contains_ref_struct()
+                                               ? leaf->error.get()
+                                               : leaf->element.get();
+                                }
                                 unit->source->fail(
-                                    "E0207", "a ref struct cannot be stored in an enum payload",
+                                    "E0207",
+                                    leaf->borrow_parameter()
+                                        ? "a `ref T` value cannot be stored in an enum payload"
+                                        : "a ref struct cannot be stored in an enum payload",
                                     field.span);
                             } else if (stores_borrow(field.type)) {
                                 unit->source->fail(

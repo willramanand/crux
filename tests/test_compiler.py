@@ -7499,6 +7499,40 @@ fn main():i32{
         self.reject(probe.format("ref "), "E0204",
                     env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
 
+    def test_ref_generic_param_paths(self):
+        # DF.3a debt (untested `ref T` paths): `T?`, closure capture, a method's own `<ref U>`,
+        # explicit `f<&u32>`; enum payloads stay refused. RECHECK on every accept.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for name, source in {
+            "optional": "module m; fn opt<ref T>(x:T,keep:bool):T?{if(keep){return move x;}return null;} "
+                        "fn main():i32{let a:u32=40;let r=opt(&a,true);if let p=r{return (*p) as i32+2;}return 1;}",
+            "closure": "module m; fn c<ref T>(x:T):void{let f=fn [move x]():void{};f();} "
+                       "fn main():i32{let a:u32=1;c(&a);return 42;}",
+            "method": "module m; struct S{k:u32;} fn S.pick<ref U>(self:&S,u:U):U from u{return move u;} "
+                      "fn main():i32{let s=S{k:1};let a:u32=41;let r=s.pick(&a);return (*r+s.k) as i32;}",
+            "explicit": "module m; fn id<ref T>(x:T):T{return move x;} "
+                        "fn main():i32{let a:u32=42;let r=id<&u32>(&a);return (*r) as i32;}",
+        }.items():
+            with self.subTest(name):
+                self.accept(source, env=recheck)
+                self.native(source, exit_code=42)
+        # Plain params given a borrow, via method / explicit args / enum literal: E0204 + hint.
+        for source in (
+                "module m; struct S{k:u32;} fn S.pick<U>(self:&S,u:U):U{return move u;} "
+                "fn main():i32{let s=S{k:1};let a:u32=41;let r=s.pick(&a);return (*r) as i32;}",
+                "module m; fn id<T>(x:T):T{return move x;} fn main():i32{let a:u32=42;let r=id<&u32>(&a);return (*r) as i32;}",
+                "module m; enum E<T>{a { t: T }, b} fn main():i32{let x:u32=1;let e=E<&u32>.a{t:&x};return 0;}"):
+            data = self.reject(source, "E0204")
+            self.assertIn("declare `<ref", data["diagnostics"][0]["message"])
+        # DF.3a review nits: the enum payload message names `ref T`; `ref` / `linear` + const.
+        data = self.reject("module m; enum E<ref T>{a { t: T }, b} fn main():i32{return 0;}", "E0207")
+        self.assertIn("a `ref T` value cannot be stored", data["diagnostics"][0]["message"])
+        for prefix in ("ref", "linear"):
+            data = self.reject("module m; fn f<%s const N: usize>():void{} fn main():i32{return 0;}" % prefix,
+                               "E0003")
+            self.assertIn("`%s` does not apply to const parameters" % prefix,
+                          data["diagnostics"][0]["message"])
+
     def test_multi_source_returned_borrow_runs(self):
         # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;
         # shared + exclusive sources give a `&mut` result (Rhift `core.map(&mut buf)`, U9).
