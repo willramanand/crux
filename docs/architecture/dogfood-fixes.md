@@ -444,7 +444,15 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   `ref`, a closure capturing `f` by reference (`fn() => f(1)`, test_closure_calls_captured_closure_run) fails
   E0902 "loans this ref struct carries could not be identified" (env `&F` of a `ref` parameter) and
   `H<F>` needs `ref struct H<ref T>`; needs the env-capture path to carry a `ref` parameter's opaque loan.
-- Left (DF.3b slice 4): `Fn..` bounds imply `ref` (env capture of a `ref` parameter, above), borrow_model gen
-  `ref` instances + K20 seed (differential unsound 0), `replace<ref T>` (design above), fmt-cx + tree-sitter
-  `ref type`, `Self.X` results in the loans `self` holds (P1 two live items), a local `let rr = &r` of a
-  borrow-carrying value, `&mut StringView` (needs StringView loans).
+- DF.3b slice 4: fmt-cx `interface_declaration` takes `ref` right before `type` (parser.cpp rule); tree-sitter
+  `associated_type_declaration` gets `optional('ref')` (regenerated, corpus case, Zed pin bumped). Model:
+  gen.py prelude `pass<ref T>(x: T): T from x`, `add_refs` stream (own seed `ref:`) wraps some reference
+  locals' fresh borrows in `pass(..)`; model.py evaluates `pass` as its argument. 56 / 300 fast seeds; fast
+  unsound 0, imprecise 2; slow 4000 unsound 0, imprecise 5 / over-strict 3; RECHECK fast same. seeds.py RAW
+  K20 (plain G + `H<G>` instance) = E0202. `Fn..` implies `ref` probed again: with the capture taken by
+  reference (`&f` env field) the checker passes, but the body's call reborrow `&*(*$env).f` (and the existing
+  `f: &mut F` FnMut capture `&mut *(*$env).f`) is E0902: `carried_parameters` models one carried level (the
+  `&Env` referent's loans), not F's own loan below it. Needs a second carried level (debt row).
+- Left (DF.3b slice 5): `Fn..` bounds imply `ref` (second carried level for `&Env` params, above),
+  `replace<ref T>` (design above), `Self.X` results in the loans `self` holds (P1 two live items), a local
+  `let rr = &r` of a borrow-carrying value, `&mut StringView` (needs StringView loans).
