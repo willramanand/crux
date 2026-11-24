@@ -2540,7 +2540,10 @@ class CompilerTests(unittest.TestCase):
         ]
         for body,code in cases:
             with self.subTest(body=body): self.reject("module bad_refs; "+body,code)
-        self.reject("module deep_refs;fn inspect(x:&(&i32)){}fn main(){}","E0902","unsupported")
+        # DF.3b slice 3 (D765): `&(&i32)` is a reference to a borrow-carrying value now
+        # (test_refs_to_borrow_carrying_values); a local holding one stays E0902.
+        self.accept("module deep_refs;fn inspect(x:&(&i32)){}fn main(){}")
+        self.reject("module deep_refs;fn main(){var a=1;let r=&a;let rr=&r;}","E0902","unsupported")
 
     def test_native_methods(self):
         prefix="module methods;struct Counter{value:i32;}fn Counter.create(n:i32):Counter{return {value:n};}fn Counter.add(self:&mut Counter,n:i32){self.value+=n;}fn Counter.get(self:&Counter):i32{return self.value;}"
@@ -7867,9 +7870,68 @@ fn main():i32{
             "result": "enum X{bad} fn main(){var buf=Buf{n:1};let r:Result<G,X>=ok(G{b:&buf});buf.n=2;}",
             "instance": "fn main(){var buf=Buf{n:1};var n:u32=1;let p=Pair<G>{a:&n,t:G{b:&buf}};buf.n=2;}",
         }
+        # DF.3b slice 3 (D764): `if let` / `match` arm (guard too) / loop init bindings, call
+        # temporaries (statement, `if` / `while` condition) and `[move g]` closure envs. Old
+        # compiler accepted "if let", "match", "temporary" and "if temporary".
+        extra = ("fn G.val(self:&G):u32{return self.b.n;} fn mk(b:&Buf):G from b{return G{b:b};} enum Xe{bad} ")
+        cases.update({
+            "if let": "fn main(){var buf=Buf{n:1};let o:G?=G{b:&buf};if let g = move o {peek(&g);buf.n=2;}}",
+            "match": "fn main(){var buf=Buf{n:1};let r:Result<G,Xe>=ok(G{b:&buf});"
+                     "match move r {ok(v)=>{peek(&v);buf.n=2;},err(e)=>{},}}",
+            "guard": "fn main(){var buf=Buf{n:1};let r:Result<G,Xe>=ok(G{b:&buf});"
+                     "match move r {ok(v) if v.val()==1=>{buf.n=2;},ok(v)=>{},err(e)=>{},}}",
+            "for init": "fn main(){var buf=Buf{n:1};for(var g=G{b:&buf};false;){buf.n=2;}}",
+            "temporary": "fn main(){var buf=Buf{n:1};let k=mk(&buf).val();buf.n=2;}",
+            "if temporary": "fn main(){var buf=Buf{n:1};if(mk(&buf).val()==1){buf.n=2;}}",
+            "while temporary": "fn main(){var buf=Buf{n:1};while(mk(&buf).val()==1){buf.n=2;}}",
+            "closure": "fn main(){var buf=Buf{n:1};let g=G{b:&buf};let f=fn [move g](){peek(&g);};buf.n=2;}",
+        })
         for label, body in cases.items():
             with self.subTest(rule=label):
-                self.reject(head + body, "E0202", env=recheck)
+                self.reject(head + extra + body, "E0202", env=recheck)
+        accepts = {
+            "if let": "fn main(){var buf=Buf{n:1};let o:G?=G{b:&buf};if let g = move o {peek(&g);} buf.n=2;}",
+            "match": "fn main(){var buf=Buf{n:1};let r:Result<G,Xe>=ok(G{b:&buf});"
+                     "match move r {ok(v)=>{peek(&v);},err(e)=>{},} buf.n=2;}",
+            "temporary": "fn main(){var buf=Buf{n:1};{let k=mk(&buf).val();} buf.n=2;}",
+            "closure": "fn main(){var buf=Buf{n:1};{let g=G{b:&buf};let f=fn [move g](){peek(&g);};f();} buf.n=2;}",
+        }
+        for label, body in accepts.items():
+            with self.subTest(accept=label):
+                self.accept(head + extra + body, env=recheck)
+
+    def test_refs_to_borrow_carrying_values(self):
+        # DF.3b slice 3 (D765, spec 6): a reference may point at a borrow-carrying value
+        # (`& &T`, `&Slice<T>`, `&mut &T`); the reference carries the referent's loans and a
+        # store through `&mut` follows DF.2's same-loan rule (K8 E0204). `&mut StringView`
+        # stays E0901 (a StringView carries no tracked loans, D558). Old compiler: E0902 on
+        # every accept below.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = "module main; import std::string::StringView; "
+        runs = head + ("fn get(x:& &u32):&u32 from x{return *x;} fn n(s:&Slice<u8>):usize{return s.len();} "
+                       "fn re(x:&mut &u32,y:&u32){let k=*y;} fn deep(x:& &u32):u32{return **x;} "
+                       "fn main():i32{var a:u32=40;let r=&a;let p=get(&r);var xs:u8[2]=[1,2];"
+                       "let v=xs[0..2];var q=&a;re(&mut q,&a);"
+                       "return (*p+deep(&r)-40+(n(&v) as u32)) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(runs, exit_code=42, mode=mode)
+        self.accept(runs, env=recheck)
+        cases = {
+            "K8": ("fn f(x:&mut &i32,y:&i32){*x=y;} fn main(){}", "E0204"),
+            "dangle": ("fn put(x:&mut &u32,y:&u32){*x=y;} fn main(){var a:u32=1;var r=&a;"
+                       "{var b:u32=2;put(&mut r,&b);} let j=*r;}", "E0204"),
+            "slice store": ("fn adv(s:&mut Slice<u8>,t:Slice<u8>){*s=t;} fn main(){}", "E0204"),
+            "result keeps inner": ("fn get(x:& &u32):&u32 from x{return *x;} fn main(){var a:u32=1;"
+                                   "let r=&a;let p=get(&r);a=2;let j=*p;}", "E0202"),
+            "argument keeps inner": ("fn get(x:& &u32):u32{return **x;} fn main(){var a:u32=1;var r=&a;"
+                                     "let k=get(&r);a=2;let j=*r;}", "E0202"),
+            "string view": ("fn adv(s:&mut StringView,t:StringView){*s=t;} fn main(){}", "E0901"),
+        }
+        for label, (body, code) in cases.items():
+            with self.subTest(rule=label):
+                status = "unsupported" if code == "E0901" else "error"
+                self.reject(head + body, code, status, env=recheck)
 
     def test_multi_source_returned_borrow_runs(self):
         # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;

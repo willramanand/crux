@@ -62,8 +62,30 @@ class Builder {
     Graph& graph;
     uint32_t current = entry_block;
     std::vector<Loop> loops;
-    // DF.3b K20 (D763): per open block, the bindings whose destructor may read their loans.
+    // DF.3b K20 (D763): per open level (block, `if let` binding, `match` arm, loop), the bindings
+    // and call temporaries whose destructor may read their loans. Levels mirror ForwardBuilder's
+    // scopes, so each use sits where the value is dropped.
     std::vector<std::vector<int>> drops;
+    // The level a call temporary (Expr::Temporary) of the current statement drops with: the
+    // statement's own level, or a `match` statement arm's (D764).
+    size_t temp_level = 0;
+    // D765: the root local of the current assignment's place (written, not read, under `&`).
+    const Expr* assign_root = nullptr;
+
+    // Opens a drop level holding `symbols` (those whose drop reads loans), runs `code`, then uses
+    // them at the level's end.
+    template <class Code>
+    void drop_level(const std::vector<int>& symbols, const std::vector<Type>& types, Code&& code) {
+        drops.emplace_back();
+        for (size_t i = 0; i < symbols.size() && i < types.size(); ++i) {
+            if (symbols[i] >= 0 && drop_reads_loans(types[i])) {
+                drops.back().push_back(symbols[i]);
+            }
+        }
+        code();
+        drop_uses(drops.size() - 1);
+        drops.pop_back();
+    }
 
     // DF.3b K20 (D763): a value that holds loans and whose drop may read them (an own destructor,
     // or a field with one, see `Type::drop_reads_loans`) stays live to its scope end (no early end
@@ -117,27 +139,39 @@ class Builder {
     }
     // Each arm starts from `from`, records its entry, defines its bindings, then joins.
     // L8 (D649): a guard runs after the bindings; its false edge reaches every later arm.
-    template <class Arm> void arms(std::vector<std::unique_ptr<MatchArm>>& all, Arm&& arm_code) {
+    // D764 (K20): an arm's drop-reading bindings are used at the arm's end and before a false
+    // guard leaves; a statement arm's temporaries drop with the arm, an expression arm's with
+    // the enclosing statement.
+    template <class Arm>
+    void arms(std::vector<std::unique_ptr<MatchArm>>& all, bool statement_arm, Arm&& arm_code) {
         const uint32_t from = current, join = block();
         std::vector<uint32_t> entries;
         for (size_t i = 0; i < all.size(); ++i) {
             entries.push_back(block());
             edge(from, entries.back());
         }
+        const size_t outer_temp_level = temp_level;
         for (size_t i = 0; i < all.size(); ++i) {
             auto& arm = all[i];
             current = entries[i];
             emit({Instruction::Arm, -1, nullptr, nullptr, arm.get()});
-            if (arm->guard) {
-                expression(*arm->guard, false);
-                const uint32_t guarded = current;
-                for (size_t j = i + 1; j < all.size(); ++j) {
-                    edge(guarded, entries[j]);
+            drop_level(arm->symbols, arm->types, [&] {
+                if (statement_arm) {
+                    temp_level = drops.size() - 1;
                 }
-                current = block();
-                edge(guarded, current);
-            }
-            arm_code(*arm);
+                if (arm->guard) {
+                    expression(*arm->guard, false);
+                    drop_uses(drops.size() - 1);
+                    const uint32_t guarded = current;
+                    for (size_t j = i + 1; j < all.size(); ++j) {
+                        edge(guarded, entries[j]);
+                    }
+                    current = block();
+                    edge(guarded, current);
+                }
+                arm_code(*arm);
+            });
+            temp_level = outer_temp_level;
             edge(current, join);
         }
         current = join;
@@ -150,12 +184,18 @@ class Builder {
         } else if (e.kind == Expr::Temporary && e.symbol >= 0) {
             graph.addressed.push_back(e.symbol);
         }
+        // D764 (K20): a call temporary whose drop reads its loans is used where it drops.
+        const bool temporary_drop = e.kind == Expr::Temporary && e.symbol >= 0 &&
+                                    temp_level < drops.size() && drop_reads_loans(e.type);
+        if (temporary_drop) {
+            drops[temp_level].push_back(e.symbol);
+        }
         if (e.kind == Expr::Match) {
             if (e.args[0]->type.reference()) {
                 address_root(*e.args[0]);
             }
             expression(*e.args[0], false);
-            arms(e.arms, [&](MatchArm& arm) { expression(*arm.expr, false); });
+            arms(e.arms, false, [&](MatchArm& arm) { expression(*arm.expr, false); });
             emit({Instruction::Evaluate, -1, &e});
             return;
         }
@@ -171,9 +211,12 @@ class Builder {
                 expression(*arg, child_address);
             }
         }
-        // R4b b7 (D745): `&t` of a ref struct reads t's loans (the reference carries them).
+        // R4b b7 (D745) + D765: `&t` of any borrow-carrying value (ref struct, reference, view)
+        // reads t's loans (the reference carries them); an assignment's target root does not
+        // (it is overwritten), unless it is a ref struct (as before).
         const bool reads = e.kind == Expr::Name && e.link_name.empty() &&
-                           e.type.contains_borrow() && (!address || e.type.ref_struct());
+                           e.type.contains_borrow() &&
+                           (!address || e.type.ref_struct() || &e != assign_root);
         emit({Instruction::Evaluate, reads ? e.symbol : -1, &e});
         if (e.kind == Expr::Try) { // the failure edge returns; nothing is live at the exit
             const uint32_t next = block();
@@ -183,7 +226,25 @@ class Builder {
         }
     }
 
+    // An assignment's place; its member-path root is written, not read (D765).
+    void assign_place(Stmt& st) {
+        const Expr* root = st.place.get();
+        while (root && root->kind == Expr::Member && !root->args.empty()) {
+            root = root->args[0].get();
+        }
+        assign_root = root;
+        value(st.place, st.op == "=");
+        assign_root = nullptr;
+    }
     void statement(Stmt& st) {
+        const size_t outer_temp_level = temp_level;
+        if (!drops.empty()) {
+            temp_level = drops.size() - 1;
+        }
+        statement_body(st);
+        temp_level = outer_temp_level;
+    }
+    void statement_body(Stmt& st) {
         emit({Instruction::Before, -1, nullptr, &st});
         switch (st.kind) {
         case Stmt::Block:
@@ -208,9 +269,9 @@ class Builder {
             }
             if (st.value_first) { // c7 slice 4: the right side runs before the place
                 value(st.expr);
-                value(st.place, st.op == "=");
+                assign_place(st);
             } else {
-                value(st.place, st.op == "=");
+                assign_place(st);
                 value(st.expr);
             }
             if (st.place->kind == Expr::Name && st.op == "=") {
@@ -233,7 +294,9 @@ class Builder {
                 address_root(*st.expr->args[0]);
             }
             value(st.expr->args[0]);
-            arms(st.expr->arms, [&](MatchArm& arm) {
+            // D764: a statement arm's bindings and its guard / expression temporaries drop with
+            // the arm (ForwardBuilder opens one scope per arm).
+            arms(st.expr->arms, true, [&](MatchArm& arm) {
                 if (arm.body) {
                     statement(*arm.body);
                 } else {
@@ -267,8 +330,11 @@ class Builder {
             edge(from, current);
             if (st.kind == Stmt::IfLet) {
                 emit({Instruction::Kill, st.symbol});
+                // D764: the binding drops at the body's end (its own level).
+                drop_level({st.symbol}, {st.type}, [&] { statement(*st.body); });
+            } else {
+                statement(*st.body);
             }
-            statement(*st.body);
             edge(current, join);
             if (st.otherwise) {
                 current = block();
@@ -283,6 +349,9 @@ class Builder {
         }
         case Stmt::While:
         case Stmt::For: {
+            // D764: the init binding and condition temporaries drop at the loop exit (one level).
+            drops.emplace_back();
+            temp_level = drops.size() - 1;
             if (st.init) {
                 statement(*st.init);
             }
@@ -307,6 +376,8 @@ class Builder {
             }
             loops.pop_back();
             current = exit;
+            drop_uses(drops.size() - 1);
+            drops.pop_back();
             break;
         }
         }

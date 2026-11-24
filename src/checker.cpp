@@ -2581,18 +2581,15 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (element.name == "void") {
             unit.source->fail("E0102", "reference payload must be a value type", span);
         }
-        // R4b b7 (D745): a reference to a ref struct carries two-level loans; other
-        // reference-containing referents stay unsupported.
-        if (element.contains_borrow() && !element.ref_struct()) {
-            unit.source->fail(
-                "E0902", "references to reference-containing storage are not yet supported", span);
-        }
-        // D558: a callee could store a transient view through `&mut StringView` (`*out = t`),
-        // past the call D557 bounds it to. Banned until StringView carries loans. A ref struct
-        // referent is safe: a borrow stored through the reference must carry the loans the referent
-        // already holds there (DF.2, D128; E0204 in borrowing.cpp).
+        // R4b b7 (D745) + DF.3b slice 3 (D765, spec 6): a reference to any borrow-carrying
+        // value (`& &T`, `&Slice<T>`, `&mut &T`, a ref struct) carries two-level loans;
+        // a borrow stored through `&mut` must carry the loans the referent already holds there
+        // (DF.2, D128; K8 E0204 in borrowing.cpp).
+        // D558: a `StringView` carries no tracked loans (D557 bounds it to the call), so a
+        // callee could store a transient view through `&mut StringView` (`*out = t`) and the
+        // same-loan check would see nothing: still banned.
         if (type.form == Type::MutableReference && stores_borrow(element) &&
-            !element.ref_struct()) {
+            !element.contains_borrow()) {
             unit.source->fail("E0901", "mutable references to a borrowed view are not implemented",
                               span);
         }
@@ -10837,10 +10834,6 @@ class Checker {
                 s.fail("E0104", "an exclusive borrow requires a mutable place", e->span);
             }
             refuse_packed_borrow(*e->args[0], "`" + e->text + "`");
-            if (e->args[0]->type.contains_borrow() && !e->args[0]->type.ref_struct()) {
-                s.fail("E0902", "references to reference-containing storage are not yet supported",
-                       e->span);
-            }
             e->type =
                 Type::compose(e->text == "&mut" ? Type::MutableReference : Type::SharedReference,
                               e->args[0]->type);
