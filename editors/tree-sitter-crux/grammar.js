@@ -1003,9 +1003,10 @@ module.exports = grammar({
       /[0-9][0-9_]*[eE][+-]?[0-9_]+[A-Za-z0-9_]*/,
     ))),
 
-    // R6a.9f: `c"..."` (CStr) / `w"..."` (WStr) C string literals share the plain form.
+    // R6a.9f: `c"..."` (CStr) / `w"..."` (WStr) C string literals share the plain form;
+    // R6a.9g: so does `b"..."` (a static `Slice<u8>`; `\xNN` is an escape_sequence + content).
     string_literal: $ => seq(
-      choice('"', 'c"', 'w"'),
+      choice('"', 'c"', 'w"', 'b"'),
       repeat(choice($.string_content, $.escape_sequence)),
       token.immediate('"'),
     ),
@@ -1059,13 +1060,13 @@ module.exports = grammar({
       choice(/u\{[0-9A-Fa-f]*\}/, /[^\r\n]/),
     )),
 
-    // Mirrors scan_char_literal (src/source.cpp): `'x'`, `b'x'`, `'\n'`, `'\u{1F600}'`, one scalar.
+    // Mirrors scan_char_literal (src/source.cpp): `'x'`, `b'x'`, `'\n'`, `'\u{1F600}'`, `b'\xFF'`.
     // Validation (empty, several scalars, bad escapes, non-ASCII `b'..'`) is the compiler's job
     // (E0008 / E0009); the token only needs to end at the closing quote.
     char_literal: _ => token(seq(
       optional('b'),
       '\'',
-      choice(/[^'\\\r\n]/, seq('\\', choice(/u\{[0-9A-Fa-f]*\}/, /[^\r\n]/))),
+      choice(/[^'\\\r\n]/, seq('\\', choice(/u\{[0-9A-Fa-f]*\}/, /x[0-9A-Fa-f]{2}/, /[^\r\n]/))),
       '\'',
     )),
 

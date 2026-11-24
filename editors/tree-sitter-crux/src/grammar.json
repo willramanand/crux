@@ -6138,6 +6138,10 @@
             {
               "type": "STRING",
               "value": "w\""
+            },
+            {
+              "type": "STRING",
+              "value": "b\""
             }
           ]
         },
@@ -6452,6 +6456,10 @@
                       {
                         "type": "PATTERN",
                         "value": "u\\{[0-9A-Fa-f]*\\}"
+                      },
+                      {
+                        "type": "PATTERN",
+                        "value": "x[0-9A-Fa-f]{2}"
                       },
                       {
                         "type": "PATTERN",

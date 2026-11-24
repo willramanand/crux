@@ -1,4 +1,38 @@
 ================================================================================
+Byte literals
+================================================================================
+
+fn f(): void {
+    let a = b"GET \x7F\xff\n";
+    let b = b'\xFF';
+    let c = b;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (string_literal
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)))
+      (let_declaration
+        (identifier)
+        (char_literal))
+      (let_declaration
+        (identifier)
+        (identifier)))))
+
+================================================================================
 C string literals
 ================================================================================
 
