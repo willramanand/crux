@@ -12,7 +12,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::atomic` (5 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (36 items, `stdlib/std/collection.cx`)
-- `std::collection::hash_map` (30 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection::hash_map` (49 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (30 items, `stdlib/std/collection/hash_set.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (28 items, `stdlib/std/ffi.cx`)
@@ -144,6 +144,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Map.try_insert` | fn | `pub fn Map.try_insert(self: &mut Self, key: K, value: V) fails AllocError` | Maps `key` to `value`, dropping the old value when `key` was present (the old key is kept, the new one dropped, like Rust). |
 | `Map.insert` | fn | `pub fn Map.insert(self: &mut Self, key: K, value: V): V?` | Maps `key` to `value`; returns the old value when `key` was present (the old key is kept, the new one dropped, like Rust). |
 | `Map.get_or_insert` | fn | `pub fn Map.get_or_insert(self: &mut Self, key: K, value: V): &mut V from self` | The value for `key`, inserting `value` first when `key` is absent (entry API core: Rust `entry(k).or_insert(v)`; `value` is dropped when `key` is present). |
+| `Map.entry` | fn | `pub fn Map.entry(self: &mut Self, key: K): Entry<K, V> from self` | The entry for `key` after one probe (Rust `entry`, C# `CollectionsMarshal` `GetValueRefOrAddDefault`): `*m.entry(k).or_insert(0) += 1;`. |
+| `Map.retain` | fn | `pub fn Map.retain<F: Fn(&K, &mut V): bool>(self: &mut Self, keep: F)` | Keeps only the entries for which `keep(&key, &mut value)` is true (Rust `retain`); the others are dropped in slot order. |
 | `Map.remove` | fn | `pub fn Map.remove(self: &mut Self, key: &K): V?` | Removes `key`; returns its value, or `null` when absent. |
 | `Map.get_entry` | fn | `pub fn Map.get_entry(self: &Self, key: &K): &KeyValue<K, V>? from self` | The stored entry for `key` (key and value), or `null` (Rust `get_key_value`). |
 | `Map.remove_entry` | fn | `pub fn Map.remove_entry(self: &mut Self, key: &K): KeyValue<K, V>?` | Removes `key`; returns the stored key and value, or `null` when absent (Rust `remove_entry`). |
@@ -157,6 +159,23 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Keys.next` | fn | `pub fn Keys.next(self: &mut Self): &K? from self.inner.slots` | The next key, or `null` at the end. |
 | `Values` | ref struct | `pub ref struct Values<K, V> impl iter::Iterator` | Iterator over a map's values (`Map.values`). |
 | `Values.next` | fn | `pub fn Values.next(self: &mut Self): &V? from self.inner.slots` | The next value, or `null` at the end. |
+| `Entry` | ref struct | `pub ref struct Entry<K: hash::Hash + ops::Eq, V>` | One key's place in a map after one probe (`Map.entry`): occupied (the key is stored) or vacant. |
+| `Entry.is_occupied` | fn | `pub fn Entry.is_occupied(self: &Self): bool` | True when the key is stored. |
+| `Entry.is_vacant` | fn | `pub fn Entry.is_vacant(self: &Self): bool` | True when the key is absent. |
+| `Entry.or_insert` | fn | `pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self.map` | The stored value, inserting `value` first when vacant (`value` is dropped when occupied). |
+| `Entry.try_or_insert` | fn | `pub fn Entry.try_or_insert(self: &mut Self, value: V): &mut V fails AllocError from self.map` | `or_insert`, returning the `AllocError` instead; on failure the map is unchanged, the entry stays vacant and `value` is dropped. |
+| `Entry.or_insert_with` | fn | `pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from self.map` | The stored value, inserting `make()` first when vacant (`make` runs only then). |
+| `Entry.get_mut` | fn | `pub fn Entry.get_mut(self: &mut Self): &mut V? from self.map` | The stored value when occupied, else `null` (Rust `OccupiedEntry::get_mut`). |
+| `Entry.and_modify` | fn | `pub fn Entry.and_modify<F: Fn(&mut V)>(self: &mut Self, change: F)` | Runs `change` on the stored value when occupied. |
+| `Entry.insert` | fn | `pub fn Entry.insert(self: &mut Self, value: V): V?` | Sets the value; returns the old one when occupied (the stored key stays, like `Map.insert`). |
+| `Entry.remove` | fn | `pub fn Entry.remove(self: &mut Self): V?` | Removes the stored entry and returns its value; `null` when vacant. |
+| `Map.iter_mut` | fn | `pub fn Map.iter_mut(self: &mut Self): MapIterMut<K, V> from self` | The entries in `iter` order with writable values, borrowing the map: `for (kv in m.iter_mut()) { *kv.value += 1; }`. |
+| `Map.values_mut` | fn | `pub fn Map.values_mut(self: &mut Self): ValuesMut<K, V> from self` | The values in `iter` order, writable, borrowing the map. |
+| `KeyValueMut` | ref struct | `pub ref struct KeyValueMut<K, V>` | One entry seen through `Map.iter_mut`: the key read-only, the value writable. |
+| `MapIterMut` | ref struct | `pub ref struct MapIterMut<K, V> impl iter::Iterator` | Iterator over a map's entries with writable values (`Map.iter_mut`). |
+| `MapIterMut.next` | fn | `pub fn MapIterMut.next(self: &mut Self): KeyValueMut<K, V>? from self.slots` | The next full slot's key and writable value, or `null` at the end. |
+| `ValuesMut` | ref struct | `pub ref struct ValuesMut<K, V> impl iter::Iterator` | Iterator over a map's writable values (`Map.values_mut`). |
+| `ValuesMut.next` | fn | `pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots` | The next writable value, or `null` at the end. |
 
 ## `std::collection::hash_set`
 
@@ -184,7 +203,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Set.is_superset` | fn | `pub fn Set.is_superset(self: &Self, other: &Set<T>): bool` | True when every value of `other` is in `self`. |
 | `Set.is_disjoint` | fn | `pub fn Set.is_disjoint(self: &Self, other: &Set<T>): bool` | True when `self` and `other` share no value. |
 | `Set.iter` | fn | `pub fn Set.iter(self: &Self): SetIter<T> from self` | The values in slot order (unspecified, stable while the set is unchanged), borrowing the set: `for (v in set) { .. |
-| `Set.intersection` | fn | `pub fn Set.intersection(self: &Self, other: &Set<T>): Intersection<T> from self, other` | The values of `self` that are also in `other` (Rust `intersection`), borrowing both sets. |
+| `Set.intersection` | fn | `pub fn Set.intersection(self: &Self, other: &Set<T>): Intersection<T> from self, other` | The values in both `self` and `other` (Rust `intersection`), borrowing both sets. |
 | `Set.difference` | fn | `pub fn Set.difference(self: &Self, other: &Set<T>): Difference<T> from self, other` | The values of `self` that are not in `other` (Rust `difference`), borrowing both sets. |
 | `SetIter` | ref struct | `pub ref struct SetIter<T> impl iter::Iterator` | Iterator over a set's values (`Set.iter`); items borrow the set. |
 | `SetIter.next` | fn | `pub fn SetIter.next(self: &mut Self): &T? from self.inner` | The next value, or `null` at the end. |

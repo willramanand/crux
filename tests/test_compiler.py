@@ -17366,6 +17366,164 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=42, mode=mode)
 
+    def test_std_map_entry(self):
+        # R5.10b slice 2: entry API (or_insert / try_or_insert / or_insert_with / and_modify /
+        # get_mut / insert / remove), retain, iter_mut / values_mut, and the D963 SWAR group
+        # probe under a constant-hash key (every key on one probe run across groups, with
+        # tombstones) vs a model. Value drop log for retain / entry insert / remove;
+        # try_or_insert under Failing at every request k < 12 leaves the map unchanged and
+        # Counting sees no leak. O0 + O2.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Map;
+        import std::memory::AllocRef;
+        import std::memory::Heap;
+        import std::memory::testing::Counting;
+        import std::memory::testing::Failing;
+        import std::shared::Shared;
+        import std::cell::Cell;
+        import std::hash;
+        import std::hash::Hash;
+        import std::hash::SipHash13;
+        import std::memory::AllocError;
+        import std::ops;
+
+        // Every key hashes alike: one probe run, tags all equal, keys told apart only by eq.
+        struct Same impl Hash, ops::Eq { id: u32; }
+        fn Same.hash(self: &Self, state: &mut SipHash13) { let z: u32 = 0; z.hash(state); }
+        fn Same.eq(self: &Self, other: &Self): bool { return self.id == other.id; }
+
+        struct Probe { log: Shared<Cell<i32>>; n: i32; }
+        drop fn Probe(self: &mut Probe) { self.log.get().set(self.log.get().get() + 1); }
+
+        fn next(state: &mut u64): u64 {
+            *state = *state *% 6364136223846793005 +% 1442695040888963407;
+            return *state >> 33;
+        }
+
+        // `match` on a generic `&mut V fails E` is E9000 today (friction-log R5.10b): `try` it here.
+        // Returns whether the entry is still vacant after a successful try_or_insert (never).
+        fn put(t: &mut Map<u64, u64>, q: u64): bool fails AllocError {
+            var en = t.entry(q);
+            let v = try en.try_or_insert(q + 1);
+            *v += 0;
+            return ok(en.is_vacant());
+        }
+
+        fn main(): i32 {
+            // Word count: entry().or_insert(0) += 1.
+            var m = Map<u64, i32>.new();
+            var i: u64 = 0;
+            while (i < 1000) { *m.entry(i % 37).or_insert(0) += 1; i += 1; }
+            if (m.len() != 37) { return 1; }
+            let k: u64 = 5;
+            if let g = m.get(&k) { if (*g != 27) { return 2; } } else { return 3; }
+            // and_modify runs only when occupied; or_insert_with runs make only when vacant.
+            var e = m.entry(5);
+            e.and_modify(fn(v: &mut i32) { *v += 100; });
+            if (*e.or_insert(0) != 127) { return 4; }
+            var f = m.entry(500);
+            f.and_modify(fn(v: &mut i32) { *v += 100; });
+            if (!f.is_vacant() || f.get_mut() != null) { return 5; }
+            if (*f.or_insert_with(fn(): i32 => 7) != 7 || !f.is_occupied()) { return 6; }
+            if (*m.entry(500).or_insert_with(fn(): i32 => 99) != 7) { return 7; }
+            if ((m.entry(500).insert(8) ?? 0) != 7 || m.entry(501).insert(9) != null) { return 8; }
+            var r = m.entry(501);
+            if ((r.remove() ?? 0) != 9 || r.is_occupied()) { return 9; }
+            if (*r.or_insert(10) != 10) { return 10; }
+            if (m.len() != 39) { return 11; }
+            // iter_mut / values_mut write every value; retain keeps the even keys.
+            {
+                var it = m.iter_mut();
+                // Reading `kv.key` here is E0202 today (friction-log 2026-11-24 R5.10b s2).
+                while let kv = it.next() { *kv.value += 5; }
+            }
+            {
+                var vs = m.values_mut();
+                for (v in move vs) { *v += 1; }
+            }
+            if let g = m.get(&k) { if (*g != 133) { return 12; } } else { return 13; }
+            m.retain(fn(key: &u64, v: &mut i32): bool => *key % 2 == 0);
+            if (m.len() != 20 || m.contains_key(&k)) { return 14; }
+
+            // SWAR probe: constant hash, 300 random ops on 40 keys vs a model (runs cross groups).
+            var model: u32[40] = [0; 40];
+            var present: bool[40] = [false; 40];
+            var s = Map<Same, u32>.new();
+            var st: u64 = 99;
+            var step: u32 = 0;
+            while (step < 3000) {
+                let op = next(&mut st) % 3;
+                let id = (next(&mut st) % 40) as u32;
+                let key = Same { id: id };
+                if (op == 0) {
+                    *s.entry(Same { id: id }).or_insert(0) += 1;
+                    if (!present[id as usize]) { model[id as usize] = 0; }
+                    model[id as usize] += 1;
+                    present[id as usize] = true;
+                } else if (op == 1) {
+                    if ((s.remove(&key) != null) != present[id as usize]) { return 20; }
+                    present[id as usize] = false;
+                } else {
+                    if let g = s.get(&key) {
+                        if (!present[id as usize] || *g != model[id as usize]) { return 21; }
+                    } else if (present[id as usize]) { return 22; }
+                }
+                step += 1;
+            }
+            var seen: usize = 0;
+            for (kv in s) { if (!present[kv.key.id as usize]) { return 23; } seen += 1; }
+            if (seen != s.len()) { return 24; }
+
+            // Drop log: retain drops the rejected values; entry insert drops the old value.
+            let log = Shared.new(Cell.new(0));
+            {
+                var p = Map<u32, Probe>.new();
+                var j: u32 = 0;
+                while (j < 50) { let o = p.insert(j, Probe { log: log.clone(), n: j as i32 }); j += 1; }
+                p.retain(fn(key: &u32, v: &mut Probe): bool => v.n < 20);
+                if (log.get().get() != 30 || p.len() != 20) { return 30; }
+                { let old = p.entry(3).insert(Probe { log: log.clone(), n: 3 }); }
+                if (log.get().get() != 31) { return 31; }
+                { let gone = p.entry(4).remove(); }
+                if (log.get().get() != 32) { return 32; }
+            }
+            if (log.get().get() != 51) { return 33; }
+
+            // Failing sweep: try_or_insert fails at request k, map unchanged; Counting: no leak.
+            var n: usize = 0;
+            while (n < 12) {
+                let c = Shared.new(Counting.new(Failing.new(Heap {}, n)));
+                {
+                    var t = Map<u64, u64>.using(AllocRef.shared(c.clone()));
+                    var q: u64 = 0;
+                    var failed = false;
+                    while (q < 200 && !failed) {
+                        let before = t.len();
+                        match put(&mut t, q) {
+                            ok(vacant) => { if (vacant) { return 40; } },
+                            err(x) => { failed = true; },
+                        }
+                        if (failed && t.len() != before) { return 41; }
+                        q += 1;
+                    }
+                    var w: u64 = 0;
+                    while (w < t.len() as u64) { if let g = t.get(&w) { if (*g != w + 1) { return 45; } } else { return 43; } w += 1; }
+                }
+                if (c.get().live_blocks() != 0) { return 44; }
+                n += 1;
+            }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        head = "module m; import std::collection::Map; "
+        # A live entry holds the map's exclusive loan (E0202).
+        self.reject(head + "fn main() { var m = Map<u32, u32>.new(); var e = m.entry(1);"
+                    " let n = m.len(); let v = e.or_insert(2); }", "E0202")
+
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
         # take / for / is_subset / is_superset / is_disjoint / intersection / difference /

@@ -546,3 +546,39 @@ Entry format:
 - Proposal: ROADMAP H7.1 (bit intrinsics + endian methods); then `lowest` = `trailing_zeros() / 8`
   and `load_group` = `from_le`.
 - Outcome:
+
+## 2026-11-24 R5.10b s2 severity high: by-value ref struct cannot return its `&mut` loan
+
+- Context: Rust `map.entry(k).or_insert(v)` consumes the entry and returns `&'a mut V`.
+- Repro (`cruxc check`): `module main; ref struct H { p: &mut i32; }`
+  `fn H.get(self: H): &mut i32 from self.p { return self.p; }` -> E0204 "a mutable returned borrow
+  requires an exclusive input" (checker.cpp: `contains_mutable_borrow` of the by-value ref struct
+  parameter is false at signature time; the `from self.p` field check itself passes).
+- Workaround: `Entry` methods take `self: &mut Self` and return `from self.map`; `Entry.and_modify`
+  returns nothing (`&mut Entry` result = E0902 "returning a reference to a ref struct"), so the
+  Rust chain `.and_modify(f).or_insert(v)` is two statements on a `var e = m.entry(k)`.
+- Proposal: count a by-value ref struct parameter with a `&mut` field as an exclusive input
+  (lane A, DF.3c); then by-value `or_insert` + chaining `and_modify`. ROADMAP R5.10 carry row.
+- Outcome:
+
+## 2026-11-24 R5.10b s2 severity medium: `for` over a non-Copy iterator value
+
+- Context: `for (v in m.values_mut()) { *v += 1; }` (Rust `for v in m.values_mut()`).
+- Repro: `module main; import std::collection::Map; fn main(): i32 { var m = Map<u32, i32>.new();`
+  `for (v in m.values_mut()) { *v += 1; } return 42; }` -> E0205 "an existing noncopyable value
+  requires explicit move" on the call (an rvalue); `Keys` (Copy) works.
+- Workaround: `var vs = m.values_mut(); for (v in move vs) { .. }` or `while let`.
+- Proposal: L1 `for` lowering moves an rvalue iterable without `move`; ROADMAP R5.10 carry row.
+- Outcome:
+
+## 2026-11-24 R5.10b s2 severity medium: reading the shared field of an `iter_mut` item
+
+- Context: `for (kv in m.iter_mut()) { *kv.value += *kv.key; }` (Rust `for (k, v) in m.iter_mut()`).
+- Repro: `var it = m.iter_mut(); while let kv = it.next() { let k = *kv.key; *kv.value += k; }`
+  on a `Map<u32, u32>` -> E0202 "access may conflict: exclusive loan live on a path through" the
+  `it.next()` call: `KeyValueMut { key: &K, value: &mut V }` carries one exclusive loan, and a read
+  through its shared `key` field counts as a conflicting access.
+- Workaround: none for key-dependent updates inside `iter_mut`; `retain(fn(k, v) ..)` sees both;
+  else `get_mut` per key.
+- Proposal: per-field loans for ref struct items (lane A, DF.3c); ROADMAP R5.10 carry row.
+- Outcome:

@@ -90,12 +90,12 @@ pub fn Set.insert(self: &mut Self, value: T): bool {
 /// `insert`, returning the `AllocError` instead; on failure the set is unchanged and `value`
 /// is dropped.
 pub fn Set.try_insert(self: &mut Self, value: T): bool fails AllocError {
-    if (self.map.contains_key(&value)) {
+    // One probe: the entry remembers the slot (or the hash for a vacant insert).
+    var entry = self.map.entry(move value);
+    if (entry.is_occupied()) {
         return ok(false);
     }
-    // After `try_reserve(1)` the insert cannot allocate.
-    try self.map.try_reserve(1);
-    let old = self.map.insert(move value, Present {});
+    let stored = try entry.try_or_insert(Present {});
     return ok(true);
 }
 

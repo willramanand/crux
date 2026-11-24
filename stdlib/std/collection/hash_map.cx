@@ -22,6 +22,8 @@
 ///   program when the allocator fails (D830); their `try_` twins return the `AllocError` and
 ///   leave the map unchanged (the moved-in key and value are dropped).
 /// - `get` / `iter` borrow the map, so an insert while a reference lives is a borrow error.
+/// - `entry(k)` probes once for "add or update" (`*m.entry(k).or_insert(0) += 1`); `retain`,
+///   `iter_mut` and `values_mut` change entries in place without allocating.
 /// - Dropping the map drops every key and value once, then frees both blocks.
 module std::collection::hash_map;
 
@@ -457,6 +459,51 @@ pub fn Map.get_or_insert(self: &mut Self, key: K, value: V): &mut V from self {
     return &mut self.slot_mut(at).value;
 }
 
+/// The entry for `key` after one probe (Rust `entry`, C# `CollectionsMarshal`
+/// `GetValueRefOrAddDefault`): `*m.entry(k).or_insert(0) += 1;`. The entry borrows the map.
+pub fn Map.entry(self: &mut Self, key: K): Entry<K, V> from self {
+    let h = self.hash_of(&key);
+    let found = self.find(h, &key);
+    return Entry<K, V> {
+        map: &mut *self,
+        wanted: move key,
+        hash: h,
+        at: found ?? 0,
+        occupied: found != null,
+    };
+}
+
+/// Keeps only the entries for which `keep(&key, &mut value)` is true (Rust `retain`); the
+/// others are dropped in slot order. Never allocates.
+pub fn Map.retain<F: Fn(&K, &mut V): bool>(self: &mut Self, keep: F) {
+    var i: usize = 0;
+    while (i < self.room) {
+        if (self.tag(i) < 0x80) {
+            let slot = self.slot_mut(i);
+            if (!keep(&slot.key, &mut slot.value)) {
+                let gone = self.take_slot(i);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+/// Empties slot `i` (full) and returns its entry; tombstone rule as `remove_entry`.
+fn Map.take_slot(self: &mut Self, i: usize): KeyValue<K, V> {
+    // A group with an `EMPTY` byte ends every probe that reaches it, so no stored key's run
+    // passes it: the slot may become `EMPTY`. Else a tombstone keeps runs intact.
+    if (match_empty(load_group(self.ctrl, i / GROUP)) != 0) {
+        self.set_tag(i, EMPTY);
+    } else {
+        self.set_tag(i, DELETED);
+        self.tombs = self.tombs + 1;
+    }
+    self.count = self.count - 1;
+    unsafe {
+        return self.slots.add(i).read();
+    }
+}
+
 /// Removes `key`; returns its value, or `null` when absent. The stored key is dropped.
 pub fn Map.remove(self: &mut Self, key: &K): V? {
     if let entry = self.remove_entry(key) {
@@ -477,18 +524,7 @@ pub fn Map.get_entry(self: &Self, key: &K): &KeyValue<K, V>? from self {
 /// `remove_entry`).
 pub fn Map.remove_entry(self: &mut Self, key: &K): KeyValue<K, V>? {
     if let i = self.find(self.hash_of(key), key) {
-        // A group with an `EMPTY` byte ends every probe that reaches it, so no stored key's
-        // run passes it: the slot may become `EMPTY`. Else a tombstone keeps runs intact.
-        if (match_empty(load_group(self.ctrl, i / GROUP)) != 0) {
-            self.set_tag(i, EMPTY);
-        } else {
-            self.set_tag(i, DELETED);
-            self.tombs = self.tombs + 1;
-        }
-        self.count = self.count - 1;
-        unsafe {
-            return self.slots.add(i).read();
-        }
+        return self.take_slot(i);
     }
     return null;
 }
@@ -591,7 +627,205 @@ pub fn Values.next(self: &mut Self): &V? from self.inner.slots {
     return null;
 }
 
-/// Drops every entry (slot order), then frees both blocks.
+/// Moves (`key`, `value`) into a free slot on hash `h`'s run (`key` absent), growing first when
+/// the table is at its load limit; returns the slot.
+fn Map.try_add(self: &mut Self, h: u64, key: K, value: V): usize fails AllocError {
+    if (self.count + self.tombs >= limit(self.room)) {
+        try self.try_reserve(1);
+    }
+    let at = self.free_slot(h);
+    self.place(at, h, KeyValue<K, V> { key: move key, value: move value });
+    return ok(at);
+}
+
+/// One key's place in a map after one probe (`Map.entry`): occupied (the key is stored) or
+/// vacant. Holds the map's exclusive loan; a vacant entry owns the key until it is inserted.
+/// Methods take `&mut self` (a by-value ref struct cannot hand its `&mut` loan to a result
+/// yet, friction-log 2026-11-24 R5.10b s2).
+pub ref struct Entry<K: hash::Hash + ops::Eq, V> {
+    map: &mut Map<K, V>;
+    wanted: K?;
+    hash: u64;
+    at: usize;
+    occupied: bool;
+}
+
+/// True when the key is stored.
+pub fn Entry.is_occupied(self: &Self): bool {
+    return self.occupied;
+}
+
+/// True when the key is absent.
+pub fn Entry.is_vacant(self: &Self): bool {
+    return !self.occupied;
+}
+
+/// The stored value of an occupied entry.
+fn Entry.stored(self: &mut Self): &mut V from self.map {
+    let at = self.at;
+    let map = &mut *self.map;
+    return &mut map.slot_mut(at).value;
+}
+
+/// Inserts the owned key with `value` when vacant; the entry is occupied afterwards.
+fn Entry.try_fill(self: &mut Self, value: V) fails AllocError {
+    if (self.occupied) {
+        return ok();
+    }
+    if let key = memory::replace(&mut self.wanted, null) {
+        let h = self.hash;
+        let map = &mut *self.map;
+        self.at = try map.try_add(h, move key, move value);
+        self.occupied = true;
+    }
+    return ok();
+}
+
+/// The stored value, inserting `value` first when vacant (`value` is dropped when occupied).
+/// Stops the program when the allocator fails (D830).
+pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self.map {
+    let filled = match self.try_fill(move value) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(filled, "Map: allocation failed");
+    return self.stored();
+}
+
+/// `or_insert`, returning the `AllocError` instead; on failure the map is unchanged, the entry
+/// stays vacant and `value` is dropped.
+pub fn Entry.try_or_insert(self: &mut Self, value: V): &mut V fails AllocError from self.map {
+    try self.try_fill(move value);
+    return ok(self.stored());
+}
+
+/// The stored value, inserting `make()` first when vacant (`make` runs only then).
+pub fn Entry.or_insert_with<F: Fn(): V>(self: &mut Self, make: F): &mut V from self.map {
+    if (!self.occupied) {
+        return self.or_insert(make());
+    }
+    return self.stored();
+}
+
+/// The stored value when occupied, else `null` (Rust `OccupiedEntry::get_mut`).
+pub fn Entry.get_mut(self: &mut Self): &mut V? from self.map {
+    if (self.occupied) {
+        return self.stored();
+    }
+    return null;
+}
+
+/// Runs `change` on the stored value when occupied. Rust chains `.and_modify(f).or_insert(v)`;
+/// returning `&mut Entry` is E0902 today, so write `var e = m.entry(k); e.and_modify(f);
+/// e.or_insert(v);` (friction-log 2026-11-24 R5.10b s2).
+pub fn Entry.and_modify<F: Fn(&mut V)>(self: &mut Self, change: F) {
+    if (self.occupied) {
+        change(self.stored());
+    }
+}
+
+/// Sets the value; returns the old one when occupied (the stored key stays, like
+/// `Map.insert`). Stops the program when the allocator fails (D830).
+pub fn Entry.insert(self: &mut Self, value: V): V? {
+    if (self.occupied) {
+        return memory::replace(self.stored(), move value);
+    }
+    let r = self.or_insert(move value);
+    return null;
+}
+
+/// Removes the stored entry and returns its value; `null` when vacant. The entry is vacant
+/// afterwards and owns the removed key (a later `or_insert` puts it back).
+pub fn Entry.remove(self: &mut Self): V? {
+    if (!self.occupied) {
+        return null;
+    }
+    self.occupied = false;
+    let at = self.at;
+    let map = &mut *self.map;
+    let entry = map.take_slot(at);
+    let kv = move entry;
+    self.wanted = move kv.key;
+    return move kv.value;
+}
+
+/// The entries in `iter` order with writable values, borrowing the map:
+/// `for (kv in m.iter_mut()) { *kv.value += 1; }`. Keys stay read-only.
+pub fn Map.iter_mut(self: &mut Self): MapIterMut<K, V> from self {
+    let ctrl = self.ctrl;
+    let room = self.room;
+    let p = self.slots;
+    unsafe {
+        return MapIterMut<K, V> {
+            ctrl: ctrl,
+            slots: SliceMut.from_raw_parts_mut(self, p, room),
+            at: 0,
+        };
+    }
+}
+
+/// The values in `iter` order, writable, borrowing the map.
+pub fn Map.values_mut(self: &mut Self): ValuesMut<K, V> from self {
+    return ValuesMut<K, V> { inner: self.iter_mut() };
+}
+
+/// One entry seen through `Map.iter_mut`: the key read-only, the value writable.
+pub ref struct KeyValueMut<K, V> {
+    /// The stored key.
+    pub key: &K;
+    /// The value.
+    pub value: &mut V;
+}
+
+/// Iterator over a map's entries with writable values (`Map.iter_mut`).
+pub ref struct MapIterMut<K, V> impl iter::Iterator {
+    ctrl: u8*;
+    slots: SliceMut<KeyValue<K, V>>;
+    at: usize;
+}
+
+type MapIterMut.Item = KeyValueMut<K, V>;
+
+/// The index of the next full slot, or `null` at the end.
+fn MapIterMut.advance(self: &mut Self): usize? {
+    while (self.at < self.slots.len()) {
+        let i = self.at;
+        self.at = i + 1;
+        unsafe {
+            if (self.ctrl.add(i).read() < 0x80) {
+                return i;
+            }
+        }
+    }
+    return null;
+}
+
+/// The next full slot's key and writable value, or `null` at the end.
+pub fn MapIterMut.next(self: &mut Self): KeyValueMut<K, V>? from self.slots {
+    if let i = self.advance() {
+        // Each full slot is yielded once, so the writable borrows never overlap.
+        let kv = &mut self.slots[i];
+        return KeyValueMut<K, V> { key: &kv.key, value: &mut kv.value };
+    }
+    return null;
+}
+
+/// Iterator over a map's writable values (`Map.values_mut`).
+pub ref struct ValuesMut<K, V> impl iter::Iterator {
+    inner: MapIterMut<K, V>;
+}
+
+type ValuesMut.Item = &mut V;
+
+/// The next writable value, or `null` at the end.
+pub fn ValuesMut.next(self: &mut Self): &mut V? from self.inner.slots {
+    if let i = self.inner.advance() {
+        return &mut self.inner.slots[i].value;
+    }
+    return null;
+}
+
+// Drops every entry (slot order), then frees both blocks.
 drop fn Map(self: &mut Self) {
     var i: usize = 0;
     while (i < self.room) {

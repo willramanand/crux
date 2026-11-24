@@ -393,6 +393,47 @@ Holding a `get` result or looping over the map while inserting is a borrow error
 hashes with a fixed SipHash key for now (OS randomness comes with R6a), so a map that holds keys an
 attacker picks should take a secret key: `Map<K, V>.with_seed(k0, k1)`.
 
+`entry(key)` probes once and remembers the slot: `or_insert` / `or_insert_with` add the value only
+when the key is missing, `and_modify` changes a stored value, `insert` / `remove` replace or take it
+(Rust's entry API). `retain` keeps the entries a function accepts, and `values_mut()` /
+`iter_mut()` write values in place.
+
+```crux run expect-exit=0
+module collections::map_entries;
+
+import std::collection::Map;
+
+fn main(): i32 {
+    var counts = Map<u8, i32>.new();
+    for (c in "banana".bytes()) {
+        *counts.entry(*c).or_insert(0) += 1;
+    }
+    var a = counts.entry('a' as u8);
+    a.and_modify(fn(n: &mut i32) { *n *= 10; });   // only runs when 'a' is stored
+    if (*a.or_insert(0) != 30) {
+        return 1;
+    }
+    counts.retain(fn(c: &u8, n: &mut i32): bool => *n > 1);   // drops 'b'
+    var vs = counts.values_mut();
+    for (n in move vs) {
+        *n += 1;
+    }
+    let n: u8 = 'n' as u8;
+    if (counts.len() != 2) {
+        return 2;
+    }
+    if let got = counts.get(&n) {
+        if (*got != 3) {
+            return 3;
+        }
+    }
+    return 0;
+}
+```
+
+The Rust chain `entry(k).and_modify(f).or_insert(v)` is two statements for now, and a `for` over
+`values_mut()` names the iterator and moves it in (`for (n in move vs)`).
+
 ## Hash sets: `Set`
 
 `Set<T>` holds each value once (Rust `HashSet`, C# `HashSet`). It is a `Map<T, ..>` underneath, so the
