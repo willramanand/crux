@@ -13610,6 +13610,48 @@ fn main(): i32 {
                 data = self.reject(head + text + "\n", code)
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
 
+    def test_main_thread(self):
+        # R8.5 (D-C128 / D-C129): `MainThread.with` on main hands out `&mut T` (T neither Share
+        # nor Transfer); off-main and re-entry panic; never Transfer (E0863).
+        program = """module main;
+import std::cell::Cell; import std::thread; import std::thread::MainThread; import std::env;
+struct Ui { clicks: u32; label: Cell<u32>; }
+static UI: MainThread<Ui> = MainThread.new(Ui { clicks: 1, label: Cell.new(2) });
+fn main(): i32 {
+    let n = UI.with(fn(ui: &mut Ui): u32 { ui.clicks += 10; ui.label.set(5); return ui.clicks; });
+    if (n != 11 || UI.with(fn(ui: &mut Ui): u32 { return ui.label.get(); }) != 5) { return 1; }
+    let mode = env::args().len();
+    if (mode == 2) {
+        thread::scope(fn(s: &thread::Scope) {
+            let a = s.start(fn(): u32 { return UI.with(fn(ui: &mut Ui): u32 { return ui.clicks; }); });
+            discard (move a).join(); }); }
+    if (mode == 3) {
+        UI.with(fn(ui: &mut Ui): u32 { return UI.with(fn(inner: &mut Ui): u32 { return 0; }); }); }
+    return 42; }
+"""
+        source = self.fixture(program)
+        executable = source.parent / ("main_thread.exe" if os.name == "nt" else "main_thread")
+        for mode in ([], ["--release"]):
+            with self.subTest(mode=mode):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                for args, code, needle in ([], 42, None), (["a"], None, "called off the main thread"), \
+                        (["a", "b"], None, "re-entered"):
+                    run = subprocess.run([str(executable), *args], capture_output=True, text=True,
+                                         timeout=10 * SCALE)
+                    if needle is None:
+                        self.assertEqual(run.returncode, code, run.stderr)
+                    else:
+                        self.assertNotIn(run.returncode, (0, 42))
+                        self.assertIn(needle, run.stderr)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        data = self.reject("module main; import std::thread; import std::thread::MainThread;\n"
+                           "fn main() { let m = MainThread.new(1);"
+                           " let h = thread::start(fn [move m](): i32 { return 0; });"
+                           " (move h).join(); }\n", "E0863")
+        self.assertTrue(any("MainThread" in d["message"] and "Transfer" in d["message"]
+                            for d in data["diagnostics"]), data)
+
     def test_static_aggregates_and_locks(self):
         # R8.5 (D878): struct / array literal statics and the std lock constructors as const
         # init: a static Mutex 8 threads bump, a static Once, Condvar, nested Atomic.

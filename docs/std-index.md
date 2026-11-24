@@ -39,7 +39,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
 - `std::sys::posix` (53 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (45 items, `stdlib/std/sys/windows.cx`)
-- `std::thread` (19 items, `stdlib/std/thread.cx`)
+- `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
 
 ## `std::arena`
@@ -932,6 +932,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Scope` | struct | `pub struct Scope` | A thread scope (R8.3, concurrency.md section 2): `scope(f)` hands `f` a `&Scope`; every thread `Scope.start` starts inside it has ended before `scope` returns, so those threads may borrow what live... |
 | `scope` | fn | `pub fn scope<linear R, F: FnOnce(&Scope): R>(f: F): R` | Runs `f` with a fresh scope, then waits for every thread started in it (also those its threads started), and returns what `f` returned. |
 | `Scope.start` | fn | `pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F): JoinHandle<R>` | Runs `f` on a new thread of this scope (unnamed, 2 MiB stack); it may borrow what lives outside the scope body (see `scope`). |
+| `MainThread` | struct | `pub struct MainThread<T>` | State only the main thread may touch (R8.5, D-C128 / D-C129, game-ergonomics.md GE.1): a `static UI: MainThread<Ui> = MainThread.new(..)` holds a `T` that need not be `Share` or `Transfer` (a windo... |
+| `MainThread.new` | fn | `pub fn MainThread.new(value: T): Self` | A main-thread cell holding `value` (const: fits a `static`). |
+| `MainThread.with` | fn | `pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with `&mut T`. |
 
 ## `std::time`
 

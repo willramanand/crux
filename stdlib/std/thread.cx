@@ -19,6 +19,7 @@ import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::io;
 import std::memory;
+import std::memory::InteriorMut;
 import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
@@ -522,4 +523,57 @@ pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Sel
     }
     assert(false, "Scope.start: the OS could not start a thread");
     while (true) {}
+}
+
+/// State only the main thread may touch (R8.5, D-C128 / D-C129, game-ergonomics.md GE.1): a
+/// `static UI: MainThread<Ui> = MainThread.new(..)` holds a `T` that need not be `Share` or
+/// `Transfer` (a window, a GPU context). `with` is the only access: it hands the closure
+/// `&mut T` on the main thread and panics anywhere else, or when re-entered on the same value.
+/// The main thread is the one that ran `main`; in a library build (no Crux entry) it is the
+/// first thread that calls `with` on any `MainThread`.
+pub struct MainThread<T> {
+    busy: Atomic<u32>;
+    value: InteriorMut<T>;
+}
+
+/// Invariant: `value` is reached only inside `with`, which first checks that the calling
+/// thread is the main thread (any other thread panics before touching `busy` or `value`) and
+/// then sets `busy` (a nested `with` on this value panics), so at most one `&mut T` exists,
+/// only on the main thread, and no `T` reaches another thread: no bound on `T`. Never
+/// `Transfer` (no impl): a moved `MainThread` would carry its `T` to another thread.
+MainThread<T> impl unsafe Share;
+
+/// A main-thread cell holding `value` (const: fits a `static`).
+pub fn MainThread.new(value: T): Self {
+    return MainThread<T> { busy: Atomic<u32>.new(0), value: InteriorMut<T>.new(move value) };
+}
+
+/// Runs `f` with `&mut T`. Panics off the main thread (D-C129: before anything else) and when
+/// called again from inside `f` on the same value (D-C128: one exclusive flag).
+pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R {
+    assert(on_main_thread(), "MainThread.with called off the main thread");
+    assert(self.busy.load_explicit(.relaxed) == 0,
+           "MainThread.with re-entered: its value is already borrowed");
+    self.busy.store_explicit(1, .relaxed);
+    // SAFETY: the Share invariant above: main thread only, `busy` set, one `&mut T` at a time.
+    unsafe {
+        let result = f(&mut *self.value.get_ptr());
+        self.busy.store_explicit(0, .relaxed);
+        return move result;
+    }
+}
+
+// R8.5: runtime/panic.c; the main thread's id, claimed by `id` when none was recorded yet.
+extern C fn crux_rt_claim_main_thread(id: u64): u64;
+
+/// Whether the calling thread is the main thread: the one the entry shim recorded, else (a
+/// library build) the first caller claims it.
+fn on_main_thread(): bool {
+    let me = sys::current_thread_id();
+    var main: u64 = 0;
+    // SAFETY: a plain value argument; one compare-exchange in the runtime.
+    unsafe {
+        main = crux_rt_claim_main_thread(me);
+    }
+    return main == me;
 }

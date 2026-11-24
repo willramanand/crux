@@ -203,6 +203,16 @@ void crux_rt_threads_started(CruxThreadLabel label, CruxThreadCurrent current,
 uint64_t crux_rt_main_thread(void) {
     return __atomic_load_n(&crux_main_thread, __ATOMIC_ACQUIRE);
 }
+// R8.5: std::thread's MainThread.with. Returns the main thread's id; when none was recorded yet
+// (a library build before any start), `id` claims it first.
+uint64_t crux_rt_claim_main_thread(uint64_t id) {
+    uint64_t main_thread = 0;
+    if (__atomic_compare_exchange_n(&crux_main_thread, &main_thread, id, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+        return id;
+    }
+    return main_thread;
+}
 // A panicking thread that lost the race waits here until the winner's abort ends the process.
 static _Noreturn void crux_panic_park(void) {
     for (;;) {
