@@ -1174,6 +1174,17 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         bind-c only, functions / scalars / structs / typedefs / pointers, include-root + name trust (`r6a-9a-bind-c`,
         D-C251 / D-C252, ctest `bind-c`); [x] 9b enums / unions / opaque / fn ptrs / macros / bit-fields / record arrays / handles as `distinct` (`r6a-9b-bind-c-kinds`, D-C253, per-target goldens + layout parity); [x] 9c manifest +
         skip report + cache key (`r6a-9c-bind-c-manifest`, D-C254 / D-C255, manifest / skip goldens, hit / miss, malformed-manifest table); [x] 9d real SDKs (`r6a-9d-bind-c-sdks`, D-C256 / D-C257, ctest `bind-c-sdk`: Vulkan + Windows.h 0 layout diffs, window + vkCreateInstance run); [ ] 9e `[c-import]` + trust seeds
+  - [ ] R6a.9f C string literals + owned C strings (user 2026-11-23: tests write `let app_name: c_char[5] =
+        [99, 114, 117, 120, 0]` - no way to pass a literal to `const c_char*`; wants a `_bstr_t("Test")`-like helper).
+        Defaults (D-C262, user review): `c"crux"` literal -> `CStr` (static, NUL appended, interior `\0` = compile
+        error), `.ptr(): const c_char*`, `.len()`, `.bytes()`; `w"crux"` -> `WStr` (UTF-16, NUL-terminated,
+        `.ptr(): const u16*`) for Win32 `*W`; owned `std::ffi::CString.from(s: StringView) fails NulError` /
+        `StringView.to_cstring()`, `.as_cstr()`, and `WString` twin (reuse std::string::utf16 wide buffer). No
+        implicit String -> pointer conversion (explicit `.ptr()`, spec rule 11). Rewrite tests/bind_c sdk_main.cx +
+        test_bind_c.py byte arrays, Rhift-facing samples. fmt-cx + C++ fmt + LSP tokens + Zed grammar learn `c""` /
+        `w""`. Check: literal bytes test (NUL, escapes, UTF-8, interior NUL E-code), printf / vkCreateInstance
+        run with `c""`, CString round trip + NulError, conformance rejects (`c""` to `StringView` no coercion),
+        manual 03-types + interop section. Lane C, before 9e.
   - [x] R6a.8 link inputs: `crux.toml [target.<name>] libraries` -> link line (bare names, D988) + `@link::name` on extern / export C items (`r6a-8-link-inputs`, D-C242 / D-C243, user32 `MessageBeep` twin, rejected-name table + mutant, cache key)
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
