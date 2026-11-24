@@ -25021,6 +25021,9 @@ def run_parallel(jobs):
     # Single tests vary from milliseconds to tens of seconds; small chunks keep workers balanced.
     chunk = max(1, int(os.environ.get("CRUX_TEST_CHUNK", "1")))
     chunks = [names[i:i + chunk] for i in range(0, len(names), chunk)]
+    # The first failing worker stops the run (fast feedback) unless CRUX_TEST_NO_FAILFAST=1: the full
+    # ctest gates (conformance, ir-sink-equivalence) set it so one failure cannot hide later ones.
+    no_failfast = os.environ.get("CRUX_TEST_NO_FAILFAST") == "1"
     stop = threading.Event()
     lock = threading.Lock()
     totals = {"ran": 0, "skipped": 0, "failed": 0}
@@ -25039,7 +25042,8 @@ def run_parallel(jobs):
             if result.returncode != 0 or not ran:
                 # Crashed or failing workers (including interpreter crashes) fail the suite.
                 totals["failed"] += 1
-                stop.set()
+                if not no_failfast:
+                    stop.set()
                 sys.stderr.write(f"--- worker failed (exit {result.returncode}): {' '.join(batch)}\n")
                 sys.stderr.write(result.stdout + result.stderr)
             else:
@@ -25070,4 +25074,4 @@ if __name__ == "__main__":
         except OSError:
             pass
         sys.exit(run_parallel(jobs))
-    unittest.main(verbosity=2, failfast=True)
+    unittest.main(verbosity=2, failfast=os.environ.get("CRUX_TEST_NO_FAILFAST") != "1")
