@@ -559,6 +559,10 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         // D347: the open file's doc checks (`cruxc check --doc-check`) as warnings, once the
         // program checked clean; W0700 (missing docs) stays a CI lint, not an as-you-type one.
         if (!probing && result->complete && source.diagnostics.empty() && result->program) {
+            // D-C219: lints of the open file (W0920 counting `for`, with a quick fix).
+            for (auto& d : lint(*result->program, &source)) {
+                source.warnings.push_back(std::move(d));
+            }
             for (auto& d : doc::check_docs(*result->program, {}, &source)) {
                 if (d.code != "W0700") {
                     source.warnings.push_back(std::move(d));

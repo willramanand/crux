@@ -53,7 +53,7 @@ namespace {
 const char* const host = host_target().name;
 void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
-                 "  cruxc check FILE.cx [--format json] [--doc-check] [--std-root DIR]\n"
+                 "  cruxc check FILE.cx [--format json] [--doc-check] [--lint] [--std-root DIR]\n"
                  "  cruxc doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
                  "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
@@ -421,7 +421,7 @@ void write_borrow_facts(const std::string& path, const BorrowFacts& facts) {
 } // namespace
 static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false, emit_llvm = false,
-         doc_check = false;
+         doc_check = false, lint_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path, doc_out, std_root,
         layout_path;
@@ -483,6 +483,8 @@ static int run_compiler(int argc, char** argv) {
                 release = true;
             } else if (arg == "--doc-check") {
                 doc_check = true;
+            } else if (arg == "--lint") {
+                lint_check = true;
             } else if (arg == "--trace-resources") {
                 trace_resources = true;
             } else if (arg == "--emit-llvm") {
@@ -641,6 +643,9 @@ static int run_compiler(int argc, char** argv) {
         if (doc_check && command != "check") {
             source.fail("E0005", "--doc-check is a check option (cruxc check FILE --doc-check)",
                         {0, 0});
+        }
+        if (lint_check && command != "check") {
+            source.fail("E0005", "--lint is a check option (cruxc check FILE --lint)", {0, 0});
         }
         if (command == "check" && debug_level != LoweringOptions::Debug::None) {
             source.fail("E0005", "--debug is a build option (check emits no code)", {0, 0});
@@ -968,6 +973,12 @@ static int run_compiler(int argc, char** argv) {
         active.clear();
         if (!layout_path.empty()) {
             write_file(layout_path, layout_report(program));
+        }
+        if (lint_check) {
+            // D-C266: opt-in on the command line (the editor always lints the open file).
+            for (auto& d : lint(program)) {
+                source.warnings.push_back(std::move(d));
+            }
         }
         if (doc_check) {
             // Opt-in (D309): plain checks and builds never build doc data.

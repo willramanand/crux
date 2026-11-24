@@ -37,6 +37,8 @@ struct Diagnostic {
     // Report order on this thread (Source::fail numbers each diagnostic); merges across units
     // keep it, so the first diagnostic is the first one reported (editor-tooling-r3.md D202).
     uint64_t sequence = 0;
+    // A machine-applicable rewrite of `span` (lint quick fixes, D-C219): the replacement text.
+    std::optional<std::string> fix = {};
 };
 struct Stop final : std::exception {
     const char* what() const noexcept override {
@@ -1854,6 +1856,9 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 void select_target(Source& source, Module& module, const TargetDescription& target,
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
+// Lints of the entry package's units after a clean check (src/lint.cpp): warnings, each with
+// its location; W0920 (D-C219) carries a fix. `only` = just that unit (the editor).
+std::vector<Diagnostic> lint(const Program& program, const Source* only = nullptr);
 // D266: respells the item paths in root's diagnostics from `start` on (messages + notes) the way
 // source writes them: `lib.Point` -> `lib::Point`, `p_<id>.a.b.Item.method` ->
 // `p_<id>::a::b::Item.method` (user_text then spells the identity), an import alias `d.Value` ->

@@ -4414,6 +4414,92 @@ fn main():i32{
             decls + "fn f() { var d = Drain { l: ArrayList<i32>.new(), at: 0 };"
             " for (x in d) { } } fn main() {}", "E0205")
 
+    def test_l1_counting_for_lint(self):
+        # L1 slice 3 (D-C219, D-C266): `cruxc check --lint` reports W0920 on a counting C-style
+        # `for` the range form says the same way, naming the rewrite of its head; loops whose
+        # body steps the counter or changes the bound, or whose type the range would change
+        # (D-C264), are left alone. Warnings never fail the check; plain checks never lint.
+        source = self.fixture(
+            "module main;\n"
+            "fn sum(xs: Slice<i32>): i32 { var t = 0;"
+            " for (var i: usize = 0; i < xs.len(); i += 1) { t += xs[i]; } return t; }\n"
+            "fn main(): i32 { var t = 0;\n"
+            "for (var i = 0; i < 10; i += 1) { t += i; }\n"
+            "let n: i32 = 3; outer: for (var j = 1; j <= n; j = j + 1) { t += j; break outer; }\n"
+            "for (var k = 0; k < 10; k += 1) { k += 1; }\n"
+            "for (var b: u8 = 0; b < 4; b += 1) { t += 1; }\n"
+            "var m = 5; for (var q = 0; q < m; q += 1) { m -= 1; }\n"
+            "for (var s = 0; s < 10; s += 2) { t += 1; }\n"
+            "let a: i32[2] = [1, 2]; return t + sum(a[..]); }\n"
+            # The bound is read through a `&mut` the body hands to a call: `bump(p)` changes
+            # `p.n`, so the once-read range form would run more times (quiet).
+            "struct S { n: i32; }\n"
+            "fn bump(s: &mut S) { s.n -= 1; }\n"
+            "fn run(p: &mut S): i32 { var t = 0;"
+            " for (var i = 0; i < p.n; i += 1) { bump(p); t += 1; } return t; }\n"
+            # A user `len()` method bound (a MethodCall, not a slice Length) roots at its
+            # receiver: `&B` is safe to read once (warns), `&mut B` handed to a call is not.
+            "struct B { n: usize; }\n"
+            "fn B.len(self: &Self): usize { return self.n; }\n"
+            "fn look(b: &B) { }\n"
+            "fn grow(b: &mut B) { b.n += 1; }\n"
+            "fn runb(b: &B): usize { var t: usize = 0;"
+            " for (var i: usize = 0; i < b.len(); i += 1) { look(b); t += 1; } return t; }\n"
+            "fn runm(b: &mut B): usize { var t: usize = 0;"
+            " for (var i: usize = 0; i < b.len(); i += 1) { grow(b); t += 1; } return t; }\n")
+        result = self.invoke("check", source, "--lint", "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual((result.returncode, data["status"]), (0, "success"), data)
+        text = source.read_text()
+        got = [(d["code"], d["severity"], d["primary_span"]["start_line"],
+                text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]], d["message"])
+               for d in data["diagnostics"]]
+        self.assertEqual(got, [
+            ("W0920", "warning", 2, "(var i: usize = 0; i < xs.len(); i += 1)",
+             "counting `for` loop: write `for (i in 0..xs.len())`"),
+            ("W0920", "warning", 4, "(var i = 0; i < 10; i += 1)",
+             "counting `for` loop: write `for (i in 0..10)`"),
+            ("W0920", "warning", 5, "(var j = 1; j <= n; j = j + 1)",
+             "counting `for` loop: write `for (j in 1..=n)`"),
+            ("W0920", "warning", 18, "(var i: usize = 0; i < b.len(); i += 1)",
+             "counting `for` loop: write `for (i in 0..b.len())`")])
+        plain = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(plain["diagnostics"], [])
+        self.assertIn("--lint is a check option",
+                      self.invoke("build", source, "--lint").stderr)
+
+    def test_l1_view_for_o2_drops_bounds_check(self):
+        # L1 slice 3 (D631 filter (c)): `for (x in xs)` lowers to an index loop whose in-body
+        # bounds check (P0006) the O2 pipeline removes: the emitted IR run through clang -O2
+        # has no panic call in the loop function and vectorizes it.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        source = self.fixture(
+            "module main;\n"
+            "noinline fn sum(xs: Slice<i32>): i32 { var t = 0; for (x in xs) { t +%= *x; } return t; }\n"
+            "fn main(): i32 { let a: i32[3] = [1, 2, 3]; return sum(a[..]) + sum(a[1..]); }\n")
+        executable = source.parent / ("view_for.exe" if os.name == "nt" else "view_for")
+        result = self.invoke("build", source, "-o", executable, "--release", "--emit-llvm",
+                             "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 11)
+        slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertEqual(len(slots), 1)
+        emitted = source.parent / "view_for.ll"
+        emitted.write_text(slot_ir(slots[0]))
+        optimized = source.parent / "view_for.o2.ll"
+        subprocess.run([clang, "-O2", "-S", "-emit-llvm", "-Wno-override-module", str(emitted),
+                        "-o", str(optimized)], check=True)
+        before = function_body(emitted.read_text(), "crux_fn_main$sum")  # clang -O2 quotes it
+        self.assertIn("@crux_panic", before)  # the unoptimized loop checks each index
+        body = function_body(optimized.read_text(), '"crux_fn_main$sum"')
+        self.assertNotIn("crux_panic", body)
+        self.assertIn("<4 x i32>", body)
+
     def test_l8_half_open_ranges_and_if_let_patterns(self):
         # L8 slice 1: half-open `a..b` range patterns (D-C220) fold to `a..=b-1` for coverage,
         # overlap and lowering; `if let PATTERN = v` (D-C221) is a statement match with a `_`

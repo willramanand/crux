@@ -974,7 +974,9 @@ Json Server::code_actions(Document& document, const Json& params) {
             span.start >= span.end) {
             continue;
         }
-        if (warning.code == "W0701") {
+        if (warning.code == "W0920" && warning.fix) {
+            action("Rewrite as a range `for`", source.path, text, {{span, *warning.fix}}, true);
+        } else if (warning.code == "W0701") {
             std::vector<std::pair<Span, std::string>> edits;
             for (auto at = span.start; at < span.end;) {
                 const auto mark = first_non_blank(at);

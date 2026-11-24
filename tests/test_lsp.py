@@ -4787,6 +4787,24 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
                 self.assertEqual(client.stop(),0)
 
+    def test_code_action_counting_for_to_range(self):
+        # L1 slice 3 (D-C219): a counting C-style `for` gets W0920 (warning) and a quick fix to
+        # the range `for`; the fixed file checks clean.
+        text=('module main;\nfn main(): i32 {\n    var t = 0;\n'
+              '    for (var i = 0; i < 10; i += 1) { t += i; }\n    return t;\n}\n')
+        main=self.write('countfor/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        got_diags=client.diagnostics(main)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in got_diags],[('W0920',2)])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),['Rewrite as a range `for`'])
+        fixed=self.applied(text,got['Rewrite as a range `for`'][0])
+        self.assertIn('    for (i in 0..10) { t += i; }\n',fixed)
+        self.change(client,main,2,fixed)
+        self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_let_to_var(self):
         text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
         main=self.write('main.cx',text)

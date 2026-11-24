@@ -277,6 +277,29 @@ fn main(): i32 {
 }
 ```
 
+The C-style `for (init; condition; step)` stays for loops that are not plain counting. A loop
+that only counts, `for (var i = a; i < b; i += 1)` (or `<=`), whose body changes neither `i` nor
+`b`, says the same as `for (i in a..b)`: `cruxc check FILE --lint` and the editor report it as
+warning `W0920`, and the editor's quick fix rewrites the head. The lint stays quiet when the range
+would count in another type (`var i: u8 = 0; i < 4` counts in `u8`, `0..4` in `i32`). Both loops
+below run the same steps:
+
+```crux run expect-exit=20
+module arrays::counting;
+
+fn main(): i32 {
+    var a = 0;
+    for (var i = 0; i < 5; i += 1) {
+        a += i;
+    }
+    var b = 0;
+    for (i in 0..5) {
+        b += i;
+    }
+    return a + b;
+}
+```
+
 ## Variadic `params`
 
 A last parameter written `params name: Slice<T>` takes any number of trailing arguments. The caller packs
