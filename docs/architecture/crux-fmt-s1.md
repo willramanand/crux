@@ -248,7 +248,15 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   a borrowing `Split` iterator yielding `StringView` pieces can not be written, and validated text
   can not be bound as a `StringView` local / passed on (test harnesses call `layout::parse(&src)`
   with bytes). Both stay bytes until lane A gives StringView loans. Alt: `split` yielding byte
-  ranges now (not Rust parity), or an owned `String` text.
+  ranges now (not Rust parity), or an owned `String` text. Lifted by D776 (StringView loans), done
+  in slice 3 (D777).
+- D777 (S1.9b slice 3, lead default, user-overridable): `string::split(text, sep): Split from text,
+  sep` is a free function (R5c.1 flips it to `text.split(sep)`), `Split` a `ref struct impl Iterator`
+  with `Item = StringView` borrowing `text` only (`next ... from self.rest`). Rust `str::split(&str)`
+  parity for non-empty `sep`; an empty `sep` stops the program (`split: empty separator`, Rust splits
+  between scalars: a `chars` iterator is the right tool). fmt-cx lexer / layout / writer take the
+  source as `StringView`; raw file / stdin bytes become text only through `writer::format_bytes`
+  (`check_utf8` first, else E0001). Alt: Rust's scalar-split on an empty pattern.
 - D-C284 (S1.9b): std can not declare methods on built-in types (`fn u8.m` / `fn StringView.m`
   are E0100 `Self`; R5c.1), so the S1.9b std helpers are free functions named after Rust:
   `slice::eq / starts_with / ends_with / find<T: ops::Eq>`, `string::starts_with / ends_with /
@@ -531,3 +539,19 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - Left (slice 3, after D557 lift): `string::split` (`ref struct Split impl iter::Iterator`, Item
   `StringView`), fmt-cx text as `StringView` after `check_utf8` (lex / layout / writer + the
   tests/test_fmt_cx.py harness programs).
+
+### S1.9b slice 3 (`s1-9b3`): split + StringView source
+- std (D777): stdlib/std/string.cx `split` / `Split` (see Calls); test `test_std_string_split` (Rust
+  parity pieces O0 + O2 + RECHECK, empty-separator stop, rejects: String write under a live piece
+  E0202, piece of a local String returned E0204).
+- fmt-cx: lex / layout / writer `src` parameters are `StringView` (bytes via `src.bytes()`);
+  `check_utf8` / `utf8_width` stay on `Slice<u8>` (they establish the guarantee). New
+  `writer::format_bytes(bytes, ..)` = `check_utf8` then `format_checked`; main.cx `format_one` uses
+  it. The safety-net output view goes through `trusted_text` (format re-validates). Harness programs
+  in tests/test_fmt_cx.py wrap the byte array with a `view()` helper; the refuse program calls
+  `format_bytes`.
+- Check: fmt-cx lexer / layout / render / cli / fuzz pass. Not re-measured: Release perf A/B
+  (hardening-debt row).
+- Left (slice 4): `word: Slice<u8>` params (`is` / `at` / `eat` / `piece_is` / `text_equals`) ->
+  `StringView` (drops the `"x".bytes()` call-site noise), main.cx names / config text as
+  `StringView` after validation, `string::split` for the config / response-file line loops.

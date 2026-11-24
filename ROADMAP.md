@@ -1459,8 +1459,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
       Check: fmt-cx tests + corpus diff 0 + fuzz 0 mismatch + fmt-cx perf no regression vs slice 9a numbers
       [x] slice 1 `s1-9b-clean` (D-C284): std slice / string / ascii free fns, fmt-cx same / starts / ascii
       sweep, help_text raw literal + `--help` pin, R6a.9g ids -> D-C280..D-C283. [x] slice 2 `s1-9b2`: D-C263
-      ship fmt-cx (install beside crux, ctest `stage-install`), review nits. [ ] slice 3 (blocked on StringView
-      loans, D-C285): StringView text after check_utf8, `string::split` (crux-fmt-s1.md `### S1.9b slice 2` Left).
+      ship fmt-cx (install beside crux, ctest `stage-install`), review nits. [x] slice 3 `s1-9b3` (D777): `string::split`
+      iterator, lex / layout / writer source as `StringView` after `check_utf8` (`writer::format_bytes`). [ ] slice 4:
+      `word` params + main.cx names / config text as `StringView`, split for line loops (crux-fmt-s1.md `### S1.9b slice 3` Left).
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
       string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b
