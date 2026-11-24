@@ -950,8 +950,23 @@ pub fn thread_set_name(name: Slice<u8>) {
 @target::os("windows")
 pub fn thread_set_name(name: Slice<u8>) {}
 
-/// Appends the calling thread's name to `out`; false when it has none.
-pub fn thread_name(out: &mut ArrayList<u8>): bool {
+/// Clears the name a new thread inherited: Linux threads start with their creator's name, so an
+/// unnamed thread would read back as its creator. macOS threads start unnamed.
+@target::os("linux")
+pub fn thread_clear_inherited_name() {
+    thread_set_name("".bytes());
+}
+
+@target::os("macos")
+pub fn thread_clear_inherited_name() {}
+
+/// Windows stub, like `thread_set_name`.
+@target::os("windows")
+pub fn thread_clear_inherited_name() {}
+
+/// Writes the calling thread's name to `out`, at most `capacity` bytes and never a cut
+/// character; the byte count, 0 when it has none. Nothing on the heap: the panic path calls it.
+pub fn thread_name_into(out: u8*, capacity: usize): usize {
     var buffer: u8[64] = [0; 64];
     var code: c_int = 0;
     // SAFETY: `buffer` is live and writable for 64 bytes; the OS NUL-terminates within it.
@@ -959,12 +974,34 @@ pub fn thread_name(out: &mut ArrayList<u8>): bool {
         code = pthread_getname_np(pthread_self(), &raw mut buffer[0], 64);
     }
     if (code != 0) {
-        return false;
+        return 0;
     }
     var end: usize = 0;
     while (end < 63 && buffer[end] != 0) {
         end += 1;
     }
+    if (end > capacity) {
+        end = capacity;
+        // Back off continuation bytes (10xxxxxx) so a character is never split.
+        while (end > 0 && (buffer[end] & 192) == 128) {
+            end -= 1;
+        }
+    }
+    var i: usize = 0;
+    while (i < end) {
+        // SAFETY: the caller passes `capacity` writable bytes at `out`; `i < end <= capacity`.
+        unsafe {
+            out.add(i).write(buffer[i]);
+        }
+        i += 1;
+    }
+    return end;
+}
+
+/// Appends the calling thread's name to `out`; false when it has none.
+pub fn thread_name(out: &mut ArrayList<u8>): bool {
+    var buffer: u8[64] = [0; 64];
+    let end = thread_name_into(&raw mut buffer[0], 64);
     if (end == 0) {
         return false;
     }

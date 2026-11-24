@@ -52,37 +52,34 @@ extern C fn crux_rt_threads_started(label: extern C fn(u8*, usize): usize,
                                     current: extern C fn(): u64, main_thread: u64);
 extern C fn crux_rt_main_thread(): u64;
 
-/// Appends the calling thread's name to `out`: `main` for the thread that started the first
-/// thread, else its OS name; false when it has none.
-fn name_into(out: &mut ArrayList<u8>): bool {
+/// Whether the calling thread is the main thread the runtime recorded.
+fn is_main_thread(): bool {
     var main: u64 = 0;
     // SAFETY: no arguments; reads the runtime's main-thread id.
     unsafe {
         main = crux_rt_main_thread();
     }
-    if (main != 0 && main == sys::current_thread_id()) {
-        push_bytes(out, "main".bytes());
+    return main != 0 && main == sys::current_thread_id();
+}
+
+/// Appends the calling thread's name to `out`: `main` for the main thread, else its OS name;
+/// false when it has none.
+fn name_into(out: &mut ArrayList<u8>): bool {
+    if (is_main_thread()) {
+        let text = "main".bytes();
+        var i: usize = 0;
+        while (i < text.len()) {
+            out.push(text[i]);
+            i += 1;
+        }
         return true;
     }
     return sys::thread_name(out);
 }
 
-/// Appends `text` to `out`.
-fn push_bytes(out: &mut ArrayList<u8>, text: Slice<u8>) {
-    var i: usize = 0;
-    while (i < text.len()) {
-        out.push(text[i]);
-        i += 1;
-    }
-}
-
-/// The panic line's thread name (`<unnamed>` when it has none), at most `capacity` bytes.
-export C fn crux_rt_thread_label(out: u8*, capacity: usize): usize {
-    var bytes = ArrayList<u8>.new();
-    if (!name_into(&mut bytes)) {
-        push_bytes(&mut bytes, "<unnamed>".bytes());
-    }
-    var size = bytes.len();
+/// Copies `text` (ASCII) to `out`, at most `capacity` bytes; the count.
+fn put_label(out: u8*, capacity: usize, text: Slice<u8>): usize {
+    var size = text.len();
     if (size > capacity) {
         size = capacity;
     }
@@ -90,11 +87,25 @@ export C fn crux_rt_thread_label(out: u8*, capacity: usize): usize {
     while (i < size) {
         // SAFETY: the runtime passes `capacity` writable bytes at `out`; `i < capacity`.
         unsafe {
-            out.add(i).write(bytes.as_slice()[i]);
+            out.add(i).write(text[i]);
         }
         i += 1;
     }
     return size;
+}
+
+/// The panic line's thread name (`<unnamed>` when it has none), at most `capacity` bytes and
+/// never a cut character. Allocation-free: it runs inside a panic, where an allocation failure
+/// would panic again.
+export C fn crux_rt_thread_label(out: u8*, capacity: usize): usize {
+    if (is_main_thread()) {
+        return put_label(out, capacity, "main".bytes());
+    }
+    let size = sys::thread_name_into(out, capacity);
+    if (size > 0) {
+        return size;
+    }
+    return put_label(out, capacity, "<unnamed>".bytes());
 }
 
 /// The calling thread's OS id, for the runtime's panic owner.
@@ -139,9 +150,10 @@ fn run_job(parameter: void*) {
             sys::thread_set_name(Slice.from_raw_parts(text, job.name_len));
             memory::free(name, job.name_len, 1);
         } else {
-            // Linux threads inherit their creator's name: clear it, so an unnamed thread reads
-            // back as unnamed (`current_name() == null`, `<unnamed>` in a panic line).
-            sys::thread_set_name("".bytes());
+            // An unnamed thread reads back as unnamed (`current_name() == null`, `<unnamed>`
+            // in a panic line): Linux threads inherit their creator's name, so this clears it
+            // there (no call elsewhere).
+            sys::thread_clear_inherited_name();
         }
         let run = move job.run;
         run();

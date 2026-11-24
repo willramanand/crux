@@ -213,8 +213,13 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
             abort();
         }
         crux_rt_flush_stdout(); // (not serialized against other writers until R8.5)
+        // The label hook writes into this fixed buffer and allocates nothing, so it cannot
+        // panic again (a panic inside it would land in the owner branch above and abort).
         char name[64];
-        const size_t size = label(name, sizeof name);
+        size_t size = label(name, sizeof name);
+        if (size > sizeof name) {
+            size = sizeof name;
+        }
         fprintf(stderr, "thread '%.*s' panicked at %s:%u:%u: %s\n", (int)size, name, file, line,
                 column, category);
     } else {

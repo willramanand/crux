@@ -163,7 +163,8 @@ def main():
     # no OS thread import, no std::thread panic hooks.
     image = exe.read_bytes()
     threads = [name for name in (b"CreateThread", b"pthread_create") if name in image]
-    threads += [name for name in ("crux_rt_threads_started", "crux_rt_thread_label",
+    threads += [name for name in ("crux_rt_threads_started", "crux_rt_main_thread",
+                                  "crux_rt_thread_label", "crux_rt_thread_current",
                                   "crux_rt_thread_start") if name in release_map]
     expect("hello: no thread runtime linked", not threads, f"{threads}")
     inputs = crux_inputs(line, work)

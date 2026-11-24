@@ -13996,6 +13996,18 @@ fn main():i32{
                       " assert(false, \"lost\"); return 1; }); return (move h).join(); }\n")
         self.assertEqual(unnamed.returncode, plain.returncode, unnamed.stderr)
         self.assertRegex(unnamed.stderr, r"^thread '<unnamed>' panicked at main\.cx:2:")
+        # R8.1 slice 4: the label goes straight into the runtime's 64-byte buffer (no heap)
+        # and never cuts a character: 63 ASCII bytes + a 2-byte char print the 63 (Linux keeps
+        # 15 of them at set time). Old code: a lone 0xC3 lead byte in the line.
+        long_name = "a" * 63 + "é"
+        cut = run("cut", "module main; import std::thread::Builder;\n"
+                  "fn main(): i32 {\n"
+                  f"    match Builder.new().name(\"{long_name}\").start(fn (): i32 {{"
+                  " assert(false, \"cut\"); return 1; }) {\n"
+                  "        ok(h) => { return (move h).join(); }, err(e) => {}, }\n"
+                  "    return 7; }\n")
+        self.assertEqual(cut.returncode, plain.returncode, cut.stderr)
+        self.assertRegex(cut.stderr, r"^thread 'a{15,63}' panicked at main\.cx:3:")
         late = run("late", "module main; import std::thread;\n"
                    "fn main(): i32 {\n"
                    "    let h = thread::start(fn (): bool { return thread::current_name() == null; });\n"

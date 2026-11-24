@@ -1146,10 +1146,19 @@ pub fn thread_sleep(secs: u64, nanos: u32) {
 }
 
 /// Names the calling thread (`SetThreadDescription`: debuggers and `thread_name` read it).
-/// `name` is UTF-8 without NUL (the caller checks).
+/// `name` is UTF-8 without NUL (the caller checks); a name past MAX_THREAD_NAME bytes is cut on
+/// a character boundary, so `thread_name` always reads the whole description back.
 pub fn thread_set_name(name: Slice<u8>) {
+    var end = name.len();
+    if (end > MAX_THREAD_NAME) {
+        end = MAX_THREAD_NAME;
+        // Back off continuation bytes (10xxxxxx) so a character is never split.
+        while (end > 0 && (name[end] & 192) == 128) {
+            end -= 1;
+        }
+    }
     var wide = ArrayList<u16>.new();
-    if (!put_wide(name, &mut wide)) {
+    if (!put_wide(name[0..end], &mut wide)) {
         return;
     }
     match wide.try_push(0) {
@@ -1164,6 +1173,104 @@ pub fn thread_set_name(name: Slice<u8>) {
     }
 }
 
+/// Nothing to clear: Windows threads start without a description.
+pub fn thread_clear_inherited_name() {}
+
+/// Unit count of the NUL-terminated description at `text`, at most MAX_THREAD_NAME (a cut never
+/// ends on the first half of a surrogate pair).
+fn description_len(text: ConstU16Ptr): usize {
+    var size: usize = 0;
+    var last: u16 = 0;
+    while (size < MAX_THREAD_NAME) {
+        var unit: u16 = 0;
+        // SAFETY: `text` is NUL-terminated and the loop stops at the NUL (or the cap).
+        unsafe {
+            unit = text.add(size).read();
+        }
+        if (unit == 0) {
+            return size;
+        }
+        last = unit;
+        size += 1;
+    }
+    if (last >= 55296 && last <= 56319) {
+        size -= 1;
+    }
+    return size;
+}
+
+/// `value` (a code point or a lone surrogate) as WTF-8 in `out`; the byte count.
+fn wtf8_bytes(value: u32, out: &mut u8[4]): usize {
+    if (value < 128) {
+        out[0] = value as u8;
+        return 1;
+    }
+    if (value < 2048) {
+        out[0] = (192 | (value >> 6)) as u8;
+        out[1] = (128 | (value & 63)) as u8;
+        return 2;
+    }
+    if (value < 65536) {
+        out[0] = (224 | (value >> 12)) as u8;
+        out[1] = (128 | ((value >> 6) & 63)) as u8;
+        out[2] = (128 | (value & 63)) as u8;
+        return 3;
+    }
+    out[0] = (240 | (value >> 18)) as u8;
+    out[1] = (128 | ((value >> 12) & 63)) as u8;
+    out[2] = (128 | ((value >> 6) & 63)) as u8;
+    out[3] = (128 | (value & 63)) as u8;
+    return 4;
+}
+
+/// Writes the calling thread's name (its description, WTF-8) to `out`, at most `capacity`
+/// bytes and never a cut character; the byte count, 0 when it has none. Nothing on the Crux
+/// heap: the panic path calls it (an allocation failure there would panic again).
+pub fn thread_name_into(out: u8*, capacity: usize): usize {
+    var found: c_size = 0;
+    var status: i32 = 0;
+    // SAFETY: `found` is a live local; the OS stores a LocalAlloc'd string there on success.
+    unsafe {
+        status = GetThreadDescription(GetCurrentThread(), &raw mut found);
+    }
+    if (status < 0) {
+        return 0;
+    }
+    var size: usize = 0;
+    if (found != 0) {
+        // SAFETY: a non-zero `found` is the NUL-terminated string's address; the view covers
+        // only units before the NUL and ends before the LocalFree below.
+        unsafe {
+            let text = memory::transmute<ConstU16Ptr>(found);
+            let units = Slice.from_raw_parts(text, description_len(text));
+            var at: usize = 0;
+            var bytes: u8[4] = [0; 4];
+            while (at < units.len()) {
+                if let point = utf16::decode_next(units, at) {
+                    let count = wtf8_bytes(point.value, &mut bytes);
+                    if (count > capacity - size) {
+                        break;
+                    }
+                    var i: usize = 0;
+                    while (i < count) {
+                        out.add(size + i).write(bytes[i]);
+                        i += 1;
+                    }
+                    size += count;
+                    at += point.length;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    // SAFETY: `found` came from GetThreadDescription and is freed once here.
+    unsafe {
+        LocalFree(found);
+    }
+    return size;
+}
+
 /// Appends the calling thread's name (its description, WTF-8) to `out`; false when it has none.
 pub fn thread_name(out: &mut ArrayList<u8>): bool {
     var found: c_size = 0;
@@ -1175,39 +1282,22 @@ pub fn thread_name(out: &mut ArrayList<u8>): bool {
     if (status < 0) {
         return false;
     }
-    var units = ArrayList<u16>.new();
-    var whole = true;
+    var named = false;
     if (found != 0) {
-        var i: usize = 0;
-        while (i < MAX_THREAD_NAME) {
-            var unit: u16 = 0;
-            // SAFETY: a non-zero `found` is the string's address; it is NUL-terminated and the
-            // loop stops at the NUL (or the cap).
-            unsafe {
-                let text = memory::transmute<ConstU16Ptr>(found);
-                unit = text.add(i).read();
+        // SAFETY: as in `thread_name_into`.
+        unsafe {
+            let text = memory::transmute<ConstU16Ptr>(found);
+            let units = Slice.from_raw_parts(text, description_len(text));
+            if (units.len() > 0) {
+                named = match utf16::to_wtf8(units, out) { ok() => true, err(e) => false, };
             }
-            if (unit == 0) {
-                break;
-            }
-            match units.try_push(unit) {
-                ok() => {},
-                err(e) => {
-                    whole = false;
-                    break;
-                },
-            }
-            i += 1;
         }
     }
     // SAFETY: `found` came from GetThreadDescription and is freed once here.
     unsafe {
         LocalFree(found);
     }
-    if (!whole || units.len() == 0) {
-        return false;
-    }
-    return match utf16::to_wtf8(units.as_slice(), out) { ok() => true, err(e) => false, };
+    return named;
 }
 
 /// Blocks this thread for at least `millis` milliseconds (`Sleep` takes at most `INFINITE - 1`
