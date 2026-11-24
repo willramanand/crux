@@ -13555,6 +13555,19 @@ fn main():i32{
         data = self.reject("module main; import std::atomic::barrier; fn main() {}", "E0110")
         self.assertTrue(any("declares no symbol 'barrier'" in d["message"]
                             for d in data["diagnostics"]), data)
+        # Alias import (`as f`) and a `pub import` re-export through a facade bind the same fence.
+        self.native("module main; import std::atomic::fence as f;"
+                    "fn main(): i32 { f(.acquire); return 42; }", 42)
+        data = self.reject("module main; import std::atomic::fence as f; fn main() { f(.relaxed); }",
+                           "E0861")
+        source = self.module_fixture({
+            "main.cx": "module app; import facade::fence; import facade::fence as g;"
+                       "fn main(): i32 { fence(.release); g(.seq_cst); return 42; }",
+            "facade.cx": "module facade; pub import std::atomic::fence;"})
+        output = source.parent / ("fence-facade.exe" if os.name == "nt" else "fence-facade")
+        report = self.envelope(self.invoke("build", source, "-o", output, "--format", "json"))
+        self.assertEqual(report["status"], "success", report)
+        self.assertEqual(subprocess.run([str(output)], timeout=10 * SCALE).returncode, 42)
 
     def test_atomic_rejections(self):
         # E0861 table (memory-model.md B), E0860 widths, E0102 op / T mismatches.

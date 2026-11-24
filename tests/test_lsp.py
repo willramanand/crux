@@ -6131,8 +6131,11 @@ class LspTests(unittest.TestCase):
     def test_atomic_completion(self):
         # H4.2b: `a.` on an Atomic<T> lists the compiler-provided ops (and `_explicit` forms with
         # their MemoryOrder parameters) from the checker's table; `atomic::` lists the fences.
-        text=('module main;\nimport std::atomic;\nimport std::atomic::Atomic;\n\n'
+        # T through an alias (`Flag` = bool) filters like bool; a generic T lists every op.
+        text=('module main;\nimport std::atomic;\nimport std::atomic::Atomic;\n\ntype Flag = bool;\n\n'
+              'fn peek<T: Copy>(g: &Atomic<T>): T {\n    return g.load();\n}\n\n'
               'fn main(): i32 {\n    let a = Atomic<u32>.new(1);\n    let b = Atomic<bool>.new(false);\n'
+              '    let c = Atomic<Flag>.new(true);\n'
               '    var x: i32 = 1;\n    let p = Atomic<i32*>.new(&raw mut x);\n'
               '    return a.load() as i32;\n}\n')
         path=self.write('main.cx',text)
@@ -6167,6 +6170,23 @@ class LspTests(unittest.TestCase):
             self.assertIn(label,listed)
         for label in ('fetch_and','fetch_add_wrapping','fetch_sub_wrapping_explicit','fetch_min'):
             self.assertNotIn(label,listed)
+        listed=complete('c.')
+        for label in ('load','swap','fetch_or','fetch_xor_explicit'):
+            self.assertIn(label,listed)
+        for label in ('fetch_add_wrapping','fetch_nand','fetch_max'):
+            self.assertNotIn(label,listed)
+        def complete_generic(fragment):
+            edited=text.replace('    return g.load();','    let r = %s;\n    return g.load();'%fragment)
+            client.version=getattr(client,'version',1)+1
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                    'contentChanges':[{'text':edited}]})
+            at=edited.index('let r = %s'%fragment)+8+len(fragment)
+            items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                           'position':position(edited,at,False)})['items']
+            return {i['label'] for i in items}
+        listed=complete_generic('g.')
+        for label in ('load','swap','fetch_or','fetch_add_wrapping','fetch_max_explicit'):
+            self.assertIn(label,listed)
         listed=complete('atomic::')
         for label in ('fence','compiler_fence','MemoryOrder'):
             self.assertIn(label,listed)
