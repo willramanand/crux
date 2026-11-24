@@ -64,6 +64,11 @@ module.exports = grammar({
 
   word: $ => $.identifier,
 
+  // `float_literal` (`1.5`, `1.`, `1._0`, `1e5`, suffixes) comes from src/scanner.c, which
+  // mirrors lex() in src/parser.cpp: a `.` not followed by `.` makes a float, so `0..10` stays
+  // an integer + range. A regex token cannot look ahead past the `.`.
+  externals: $ => [$.float_literal],
+
   extras: $ => [/\s/, $.line_comment, $.block_comment],
 
   supertypes: $ => [$._declaration, $._statement, $._expression, $._type, $._pattern],
@@ -1028,11 +1033,6 @@ module.exports = grammar({
     // Mirrors lex() in src/parser.cpp: `0x`/`0b` bodies and alphanumeric type suffixes
     // (`0x2a_i32`, `42u8`) belong to the token; the checker validates them.
     integer_literal: _ => token(/[0-9][0-9A-Za-z_]*/),
-
-    float_literal: _ => token(prec(1, choice(
-      /[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?[A-Za-z0-9_]*/,
-      /[0-9][0-9_]*[eE][+-]?[0-9_]+[A-Za-z0-9_]*/,
-    ))),
 
     // R6a.9f: `c"..."` (CStr) / `w"..."` (WStr) C string literals share the plain form;
     // R6a.9g: so does `b"..."` (a static `Slice<u8>`; `\xNN` is an escape_sequence + content).

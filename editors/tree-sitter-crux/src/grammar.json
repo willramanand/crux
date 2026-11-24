@@ -6307,26 +6307,6 @@
         "value": "[0-9][0-9A-Za-z_]*"
       }
     },
-    "float_literal": {
-      "type": "TOKEN",
-      "content": {
-        "type": "PREC",
-        "value": 1,
-        "content": {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "PATTERN",
-              "value": "[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?[A-Za-z0-9_]*"
-            },
-            {
-              "type": "PATTERN",
-              "value": "[0-9][0-9_]*[eE][+-]?[0-9_]+[A-Za-z0-9_]*"
-            }
-          ]
-        }
-      }
-    },
     "string_literal": {
       "type": "SEQ",
       "members": [
@@ -6785,7 +6765,12 @@
     ]
   ],
   "precedences": [],
-  "externals": [],
+  "externals": [
+    {
+      "type": "SYMBOL",
+      "name": "float_literal"
+    }
+  ],
   "inline": [],
   "supertypes": [
     "_declaration",
