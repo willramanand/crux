@@ -2541,9 +2541,9 @@ class CompilerTests(unittest.TestCase):
         for body,code in cases:
             with self.subTest(body=body): self.reject("module bad_refs; "+body,code)
         # DF.3b slice 3 (D765): `&(&i32)` is a reference to a borrow-carrying value now
-        # (test_refs_to_borrow_carrying_values); a local holding one stays E0902.
+        # (test_refs_to_borrow_carrying_values); DF.3b slice 7 (D769): a local may hold one too.
         self.accept("module deep_refs;fn inspect(x:&(&i32)){}fn main(){}")
-        self.reject("module deep_refs;fn main(){var a=1;let r=&a;let rr=&r;}","E0902","unsupported")
+        self.accept("module deep_refs;fn main(){var a=1;let r=&a;let rr=&r;}")
 
     def test_native_methods(self):
         prefix="module methods;struct Counter{value:i32;}fn Counter.create(n:i32):Counter{return {value:n};}fn Counter.add(self:&mut Counter,n:i32){self.value+=n;}fn Counter.get(self:&Counter):i32{return self.value;}"
@@ -7834,9 +7834,6 @@ fn main():i32{
             "self and its field": ("fn two(a: &mut M, b: &mut i32) {}\n"
                                    "fn M.bad(self: &mut M) { two(self, &mut *self.m); }\n"
                                    "fn main() {}", "E0202"),
-            # slice 1: a local referent's loans are pruned at its last direct use.
-            "bound reference": ("fn main(): i32 { let x = 1; let p = P { a: &x, b: &x }; "
-                                "let r = &p; return *r.a; }", "E0902"),
             "callee wrong field": ("fn P.get(self: &P): &i32 from self.a { return self.b; }\n"
                                    "fn main() {}", "E0204"),
             "callee wrong field by value": ("fn first(p: P): &i32 from p.a { return p.b; }\n"
