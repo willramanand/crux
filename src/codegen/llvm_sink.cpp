@@ -362,6 +362,19 @@ lowering::Ref LlvmSink::external_global(const std::string& name, lowering::IrTyp
     return make_address(variable);
 }
 
+lowering::Ref LlvmSink::static_storage(const std::string& name, lowering::IrType ir,
+                                       const lowering::Init* init, bool writable, uint64_t align) {
+    auto* variable = api.LLVMAddGlobal(module, type(ir), unsigiled(name).c_str());
+    if (init) {
+        api.LLVMSetInitializer(variable, init_value(ir, *init));
+        api.LLVMSetGlobalConstant(variable, writable ? 0 : 1);
+    }
+    api.LLVMSetLinkage(variable, LLVMExternalLinkage);
+    api.LLVMSetVisibility(variable, LLVMHiddenVisibility);
+    api.LLVMSetAlignment(variable, static_cast<unsigned>(align));
+    return make_address(variable);
+}
+
 unsigned LlvmSink::attribute_kind(const char* name) {
     auto found = attribute_kinds.find(name);
     if (found == attribute_kinds.end()) {

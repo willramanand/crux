@@ -876,7 +876,7 @@ Lane C (tooling):
       ops, ctest c-atomic-twins, bare `fence` import D867, lldb atomics)
 - [ ] H4.2c [O] `T*?` null-niche storage layout (one word, as at the C boundary) -> `Atomic<T*?>` (D866;
       friction-log 2026-11-24). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
-- [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
+- [x] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
       Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests
 - [ ] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;
       aarch64 rows open until an ARM host runs them. Check: forbidden outcomes 0 in 10^6 runs

@@ -52,7 +52,7 @@ constexpr std::array<Entry, 16> table = {{
      Argument::PowerOfTwo,
      {},
      "struct, c struct, c union, their fields, static",
-     Struct | CStruct | CUnion | Field,
+     Struct | CStruct | CUnion | Field | Static,
      "H4.3"},
     {"layout",
      "packed",
@@ -168,10 +168,6 @@ const Entry* find(std::string_view space, std::string_view name) {
 std::string_view pending(const Entry& entry, unsigned target) {
     if ((entry.effective & target) != 0) {
         return {};
-    }
-    // D696: `@layout::align` on a static lands with statics layout (H4.3).
-    if (entry.space == "layout" && entry.name == "align" && target == Static) {
-        return "H4.3";
     }
     return entry.lands;
 }

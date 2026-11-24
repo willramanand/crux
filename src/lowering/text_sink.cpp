@@ -87,6 +87,17 @@ Ref TextSink::external_global(const std::string& name, IrType type, bool dllimpo
             << type.text() << '\n';
     return named(name);
 }
+Ref TextSink::static_storage(const std::string& name, IrType type, const Init* init, bool writable,
+                             uint64_t align) {
+    if (init) {
+        globals << name << " = hidden " << (writable ? "global " : "constant ") << type.text()
+                << ' ' << init_spelling(*init);
+    } else {
+        globals << name << " = external hidden global " << type.text();
+    }
+    globals << ", align " << align << '\n';
+    return named(name);
+}
 void TextSink::declare(const Callee& callee) {
     declarations << "declare " << callee.result.text() << ' ' << function_name(callee.name) << '('
                  << join(callee.params) << ")\n";

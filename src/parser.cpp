@@ -17,12 +17,12 @@ static bool digit(char c) {
 }
 bool reserved_word(std::string_view word) {
     static const std::set<std::string, std::less<>> reserved = {
-        "fn",       "pub",     "public",  "module", "import",  "let",    "var",       "const",
-        "type",     "if",      "else",    "while",  "for",     "return", "break",     "continue",
-        "true",     "false",   "null",    "as",     "mut",     "own",    "move",      "new",
-        "struct",   "enum",    "match",   "fails",  "try",     "defer",  "drop",      "unsafe",
-        "extern",   "export",  "async",   "await",  "spawn",   "tasks",  "interface", "impl",
-        "distinct", "discard", "reflect", "inline", "noinline"};
+        "fn",       "pub",     "public",  "module", "import",   "let",    "var",       "const",
+        "type",     "if",      "else",    "while",  "for",      "return", "break",     "continue",
+        "true",     "false",   "null",    "as",     "mut",      "own",    "move",      "new",
+        "struct",   "enum",    "match",   "fails",  "try",      "defer",  "drop",      "unsafe",
+        "extern",   "export",  "async",   "await",  "spawn",    "tasks",  "interface", "impl",
+        "distinct", "discard", "reflect", "inline", "noinline", "static"};
     return reserved.contains(word);
 }
 bool valid_identifier(std::string_view word) {
@@ -1118,8 +1118,9 @@ class Parser {
         // SA.6 slice 3: `[pub] [unsafe] fn` takes `@runtime::builtin`.
         const bool function = word == "fn" || (word == "unsafe" && at_token + 1 < ts.size() &&
                                                ts[at_token + 1].text == "fn");
-        return word == "struct" || word == "let" || word == "var" || c_record || ref_record ||
-               function;
+        // H4.3: `[pub] static NAME: T = init;` takes the Static directives.
+        return word == "struct" || word == "let" || word == "var" || word == "static" || c_record ||
+               ref_record || function;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
@@ -3161,6 +3162,36 @@ class Parser {
                     }
                 }
                 if (!at("fn")) {
+                    if (at("thread_local")) {
+                        s.fail("E0901", "`thread_local static` is not implemented (R8)",
+                               peek().span);
+                    }
+                    if (at("static") && !c_storage) {
+                        // H4.3 (spec 12 rule 8): `[pub] static NAME: T = init;`, one global the
+                        // program shares; T Share + constant init are checked (E0862).
+                        GlobalDeclaration global;
+                        global.span.start = declaration_start;
+                        take();
+                        global.is_static = true;
+                        global.public_symbol = f.public_symbol;
+                        global.target_conditions = std::move(f.target_conditions);
+                        attach_builtins(global.annotations, annotations::Static);
+                        for (const auto& a : global.annotations) {
+                            if (a.space == "link") {
+                                s.fail("E0901",
+                                       "@link:: directives on a static are not implemented (H6.2)",
+                                       a.span);
+                            }
+                        }
+                        global.name = identifier().text;
+                        need(":");
+                        global.annotation = type();
+                        need("=");
+                        global.initializer = expr();
+                        global.span.end = need(";").span.end;
+                        m.globals.push_back(std::move(global));
+                        continue;
+                    }
                     if (at("var") || at("let")) {
                         GlobalDeclaration global;
                         global.span.start = declaration_start;
@@ -3169,6 +3200,13 @@ class Parser {
                         global.target_conditions = std::move(f.target_conditions);
                         attach_builtins(global.annotations, annotations::Static);
                         for (const auto& a : global.annotations) {
+                            if (a.space == "layout" && a.name == "align") {
+                                // H4.3: only a `static` has storage to align.
+                                s.fail("E0801",
+                                       "'@layout::align' attaches to a `static`, not a module "
+                                       "let / var",
+                                       a.span);
+                            }
                             if (!c_storage && a.space == "link" && a.name == "name") {
                                 // Spec 15: `@link::name` only on `export` / `extern` items.
                                 s.fail("E0801",

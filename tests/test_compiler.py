@@ -13403,6 +13403,91 @@ fn main():i32{
     ATOMIC_PRELUDE = ("module main; import std::atomic; import std::atomic::Atomic;"
                       "import std::atomic::MemoryOrder;")
 
+    def test_static_atomic_counter_modules(self):
+        # H4.3 (memory-model.md F): one global per static, defined once (the owning unit's first
+        # CGU) and shared across CGUs: two modules bump one counter. O0 = a CGU per unit
+        # (external hidden declaration in main's), O2 = the whole-program CGU.
+        source=self.module_fixture({
+            "main.cx":'module app; import std::atomic::Atomic; import counter;'
+                      ' static TICKS: Atomic<u64> = Atomic.new(5); static LIMIT: u32 = 40 + 2;'
+                      ' @layout::align(64) static WIDE: i64 = -3;'
+                      ' fn main(): i32 { TICKS.fetch_add_wrapping(1); counter::bump(); counter::bump();'
+                      ' let total = TICKS.load() + counter::HITS.load() + (LIMIT as u64) + ((WIDE + 3) as u64);'
+                      ' return total as i32; }',
+            "counter.cx":'module counter; import std::atomic::Atomic;'
+                         ' pub static HITS: Atomic<u64> = Atomic.new(0);'
+                         ' pub fn bump() { HITS.fetch_add_wrapping(1); }',
+        })
+        executable=source.parent/("statics.exe" if os.name=="nt" else "statics")
+        for flags in ([],["--release"]):
+            with self.subTest(flags=flags):
+                result=self.invoke("build",source,"-o",executable,"--format","json","--emit-llvm",*flags)
+                self.assertEqual(result.returncode,0,self.envelope(result))
+                self.assertEqual(subprocess.run([str(executable)]).returncode,50)
+        records=[path for path in (WORK/".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"]==str(executable)]
+        ir="".join(slot_ir(path.parent) for path in records)
+        # No InteriorMut inside -> read-only (`constant`), else writable; all-zero -> zeroinitializer.
+        self.assertIn("@crux_static_app$LIMIT = hidden constant [4 x i8] [i8 42, i8 0, i8 0, i8 0], align 4",ir)
+        self.assertIn("@crux_static_app$TICKS = hidden global [8 x i8] [i8 5,",ir)
+        self.assertIn("@crux_static_counter$HITS = hidden global [8 x i8] zeroinitializer, align 8",ir)
+        self.assertIn("@crux_static_counter$HITS = external hidden global [8 x i8], align 8",ir)
+        self.assertRegex(ir,r"@crux_static_app\$WIDE = hidden constant \[8 x i8\] [^\n]*, align 64")
+        # No load-time constructor: statics are plain data (no .init_array / .CRT$XC* entry).
+        self.assertNotIn("llvm.global_ctors",ir)
+
+    def test_bucketed_generic_only_module_builds(self):
+        # H4.3 regression: a unit over one bucket (64 KB) whose functions are all generic has no
+        # non-empty bucket; its CGUs are all dropped and the first-CGU `statics` write ran out of
+        # range (compiler crash). With a static, bucket 0 stays and defines it.
+        padding="// "+"x"*(70*1024)+"\n"
+        cases=[
+            ("plain","pub fn id<T>(x: &T): i32 { return 4; }\n","let v: i32 = 3; return lib::id(&v);",4),
+            ("static","pub static K: i32 = 6; pub fn id<T>(x: &T): i32 { return 4; }\n",
+             "let v: i32 = lib::K; return lib::id(&v) + v;",10),
+        ]
+        for name,body,main_body,expected in cases:
+            with self.subTest(name=name):
+                source=self.module_fixture({
+                    "main.cx":"module app; import lib; "+
+                             "fn main(): i32 { "+main_body+" }",
+                    "lib.cx":"module lib;\n"+padding+body,
+                })
+                executable=source.parent/("bucketed_"+name+(".exe" if os.name=="nt" else ""))
+                for flags in ([],["--release"]):
+                    result=self.invoke("build",source,"-o",executable,"--format","json",*flags)
+                    self.assertEqual(result.returncode,0,self.envelope(result))
+                    self.assertEqual(subprocess.run([str(executable)]).returncode,expected)
+
+    def test_static_rejections(self):
+        # H4.3: T Share, constant init, never assigned (E0862); D-C298 aggregates wait (E0901).
+        cases=[
+            ("import std::cell::Cell; static C: Cell<i32> = Cell.new(1); fn main(){}","E0862","is not Share"),
+            ("static X: i32 = 1; fn main(){ X = 2; }","E0862","a static is never assigned"),
+            ("static A: i32 = 1; static X: i32 = A + 1; fn main(){}","E0862","not constant"),
+            # A call waits for const fn (D-H4.6): the constant evaluator refuses it.
+            ("fn f(): i32 { return 1; } static X: i32 = f(); fn main(){}","E0901","function evaluation"),
+            ("thread_local static X: i32 = 1; fn main(){}","E0901","thread_local"),
+            # No `from static` contract yet: returning `&NAME` needs a borrowed input (E0204).
+            ("import std::atomic::Atomic; static A: Atomic<u32> = Atomic.new(1);"
+             " fn get(): &Atomic<u32> { return &A; } fn main(){}","E0204","borrowed input"),
+            ("@layout::align(8) let X: i32 = 1; fn main(){}","E0801","attaches to a `static`"),
+            ("struct P { a: i32; } static X: P = P { a: 1 }; fn main(){}","E0901","aggregate static"),
+        ]
+        for text,code,message in cases:
+            with self.subTest(text=text):
+                status='unsupported' if code=='E0901' else 'error'
+                data=self.reject('module bad; '+text,code,status)
+                hit=[d for d in data['diagnostics'] if d['code']==code]
+                self.assertIn(message,hit[0]['message'],data)
+        # A private static stays in its module (E0111).
+        source=self.module_fixture({
+            "main.cx":'module app; import counter; fn main(): i32 { return counter::HIDDEN; }',
+            "counter.cx":'module counter; static HIDDEN: i32 = 1;',
+        })
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0111",data)
+
     def test_atomic_operations(self):
         # H4.2 (spec 12 Atomics rules 2-5, memory-model.md B / C): compiler-provided Atomic<T>
         # ops, plain = seq_cst, `_explicit` orders, fences; one atomic instruction each.
@@ -16597,10 +16682,11 @@ fn main():i32{
         # H3.1a: every non-target directive goes through src/annotations.cpp. Before it all of
         # these were E0901 (only @target parsed). D695: a valid layout directive whose engine has
         # not landed is refused (E0901 naming the step), never accepted with no effect.
-        # H3.1b: align is effective on struct, H3.1b2 on fields; static (H4.3) stays refused.
+        # H3.1b: align is effective on struct, H3.1b2 on fields, H4.3 on `static` (a module
+        # let / var is E0801, test_static_rejections); no layout row is pending now.
         # H3.2b: packed effective on c struct too (test_layout_c_packed_vs_clang).
         # H3.3b: bits effective on native struct fields too (D-C58, test_layout_bitfields_*).
-        not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3')]
+        not_yet=[]
         for text,name,step in not_yet:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}','E0901','unsupported')
@@ -16647,9 +16733,10 @@ fn main():i32{
         # longer drops it (old: E0003 only).
         data=self.reject('module bad; @layout::align(8) fn f(){ ) } fn main(){}','E0801')
         self.assertEqual(data['diagnostics'][0]['code'],'E0801',data)
-        # h3-1a nit: a static's directive is the D695 refusal (the parser's), pinned by message.
-        data=self.reject('module bad; @layout::align(8) let X: i32 = 1; fn main(){}','E0901','unsupported')
-        self.assertIn("'@layout::align' parsed but has no layout effect yet (H4.3)",
+        # h3-1a nit pinned the D695 refusal on `@layout::align let X` (H4.3); H4.3 landed align on
+        # `static`, and a module let / var has no storage to align (E0801).
+        data=self.reject('module bad; @layout::align(8) let X: i32 = 1; fn main(){}','E0801')
+        self.assertIn("'@layout::align' attaches to a `static`",
                       data['diagnostics'][0]['message'],data)
         # h3-1a nit: a stacked declaration's span starts at its first `@` (old: at `@target`, 31).
         data=self.reject('module bad; @layout::align(16) @target::os("windows") struct S{x:i32;}'

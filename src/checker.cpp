@@ -3961,8 +3961,21 @@ class Checker {
         scope[g.name] = {g.type, id, g.mutable_binding, {}, {}, g.link_name, false, true};
         foreign_symbols.insert(id);
     }
+    // H4.3: a `static` binds at module scope, never assignable; a Name naming it carries its
+    // global as link_name (lowering: the defining CGU's global, else a hidden declaration).
+    void bind_static(const GlobalDeclaration& g) {
+        auto& scope = scopes.front();
+        if (scope.contains(g.name)) {
+            s.fail("E0101", "duplicate module item '" + g.name + "'", g.span);
+        }
+        const int id = fresh_id(g.span);
+        scope[g.name] = {g.type, id, false, {}, {}, g.link_name};
+        static_symbols.insert(id);
+    }
 
   private:
+    // H4.3: binding ids of this module's statics (E0862 on assignment).
+    std::unordered_set<int> static_symbols;
     // Binding ids of `extern C let / var` (E0601 / E0602 checks on a place's root Name).
     std::unordered_set<int> foreign_symbols;
     // The `extern C let / var` binding id at the root of place `e`, or -1.
@@ -4952,7 +4965,66 @@ class Checker {
         e->type_args = nullptr;
         e->type_args_on_type = false;
     }
+    // H4.3: `m::S.rest` / `m::S.rest(..)` with `S` another module's static -> a member /
+    // method chain on the place `m::S` (a qualified constant's members stay a value path).
+    void static_path(Expr& e) {
+        if ((e.kind != Expr::Name && e.kind != Expr::Call) || e.module_segments == 0) {
+            return;
+        }
+        size_t boundary = e.text.find('.');
+        for (size_t i = 1; i < e.module_segments && boundary != std::string::npos; ++i) {
+            boundary = e.text.find('.', boundary + 1);
+        }
+        const auto member_end =
+            boundary == std::string::npos ? boundary : e.text.find('.', boundary + 1);
+        if (member_end == std::string::npos) {
+            return;
+        }
+        const auto path = e.text.substr(0, member_end);
+        const auto imported = module_member(program, unit, path);
+        if (!imported || !imported->first) {
+            return;
+        }
+        const auto& [target, member] = *imported;
+        const bool is_static = std::ranges::any_of(
+            target->globals, [&](const auto& g) { return g.is_static && g.name == member; });
+        if (!is_static) {
+            return;
+        }
+        auto chain = std::make_unique<Expr>();
+        chain->kind = Expr::Name;
+        chain->text = path;
+        chain->module_segments = e.module_segments;
+        chain->span = e.span;
+        std::string rest = e.text.substr(member_end + 1);
+        std::string method;
+        if (e.kind == Expr::Call) {
+            const auto last = rest.rfind('.');
+            method = last == std::string::npos ? rest : rest.substr(last + 1);
+            rest = last == std::string::npos ? std::string() : rest.substr(0, last);
+        }
+        size_t start = 0;
+        while (!rest.empty() && start <= rest.size()) {
+            const auto end = std::min(rest.find('.', start), rest.size());
+            auto field = std::make_unique<Expr>();
+            field->kind = Expr::Member;
+            field->text = rest.substr(start, end - start);
+            field->span = e.span;
+            field->args.push_back(std::move(chain));
+            chain = std::move(field);
+            start = end + 1;
+        }
+        if (e.kind == Expr::Call) {
+            e.args.insert(e.args.begin(), std::move(chain));
+            e.kind = Expr::MethodCall;
+            e.text = method;
+            e.module_segments = 0;
+        } else {
+            e = std::move(*chain);
+        }
+    }
     void validate_qualification(const E& e) {
+        static_path(*e);
         qualified_member_call(e);
         alias_owner_call(e);
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
@@ -7205,6 +7277,20 @@ class Checker {
                 }
                 return {c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
                         c.link_name};
+            }
+            for (const auto& g : target->globals) {
+                if (!g.is_static || g.name != member) {
+                    continue;
+                }
+                // H4.3: another module's static (`m::TICKS`).
+                if (target != &module && !g.public_symbol) {
+                    s.fail("E0111", "static '" + name + "' is private to module " + target->name,
+                           span);
+                }
+                if (g.poisoned) {
+                    throw Poisoned{};
+                }
+                return {g.type, -1, false, {}, {}, g.link_name};
             }
             probe_name(name);
             s.fail("E0100", "unknown constant '" + name + "'", span);
@@ -12704,6 +12790,13 @@ class Checker {
                            "`extern C var`",
                            st.place->span);
                 }
+                if (root->kind == Expr::Name && root->link_name.starts_with("crux_static_")) {
+                    // H4.3 (spec 4): no `static mut`; T's own API mutates it.
+                    s.fail("E0862",
+                           "a static is never assigned; mutate it through its type's API "
+                           "(`Atomic`, `Mutex`, ..)",
+                           st.place->span);
+                }
                 s.fail("E0104", "cannot assign through an immutable place", st.place->span);
             }
             st.type = st.place->type;
@@ -13406,6 +13499,100 @@ class Checker {
         }
         late_constants.clear();
     }
+    // H4.3 (spec 12 rule 8, memory-model.md F): T must be Share and the initializer constant
+    // (E0862). Fills what lowering emits: the byte image (empty = all zero: .bss), size,
+    // alignment (`@layout::align` raises it) and placement (an InteriorMut inside = writable).
+    void static_value(GlobalDeclaration& g) {
+        if (!marker_type(program, g.type, true)) {
+            s.fail("E0862",
+                   "static type '" + display_type(g.type) + "' is not Share" +
+                       marker_failure_tail(program, g.type, true) +
+                       "; wrap the state in a synchronized type (`Atomic`, `Mutex`)",
+                   g.span);
+        }
+        lowering::IrTypes types;
+        std::set<std::string> open;
+        const auto laid = laid_out(types, program, g.type, open);
+        if (!laid) {
+            s.fail("E0862", "static type '" + display_type(g.type) + "' has no fixed layout",
+                   g.span);
+        }
+        g.size = types.alloc_size(*laid);
+        g.align = std::max<uint64_t>(types.alignment(*laid), 1);
+        for (const auto& a : g.annotations) {
+            if (a.space == "layout" && a.name == "align" && a.number) {
+                g.align = std::max<uint64_t>(g.align, *a.number);
+            }
+        }
+        g.writable = g.type.traits && g.type.traits->interior;
+        g.image.assign(g.size, '\0');
+        static_image(g.initializer, g.type, 0, g);
+        if (std::ranges::all_of(g.image, [](char byte) { return byte == 0; })) {
+            g.image.clear();
+        }
+    }
+    // Writes the constant `init` of `type` into `g.image` at `offset`. `Atomic.new(c)` /
+    // `InteriorMut.new(c)` are compiler-known constant constructors until `const fn` (D-H4.6):
+    // their one field holds `c` at offset 0.
+    void static_image(E& init, const Type& type, uint64_t offset, GlobalDeclaration& g) {
+        if (init->kind == Expr::Call && init->args.size() == 1 && type.form == Type::Named) {
+            const auto found = program.structures->find(type.name);
+            if (found != program.structures->end() && !found->second->instance_args.empty()) {
+                const auto* own =
+                    found->second->instance_of ? found->second->instance_of : found->second;
+                const bool known =
+                    (own->module_name == "std.atomic" && own->name == "Atomic") ||
+                    (is_memory_module(own->module_name) && own->name == "InteriorMut");
+                const auto dot = init->text.rfind('.');
+                const auto head =
+                    dot == std::string::npos ? std::string{} : init->text.substr(0, dot);
+                const auto leaf =
+                    head.substr(head.rfind('.') == std::string::npos ? 0 : head.rfind('.') + 1);
+                if (known && dot != std::string::npos &&
+                    init->text.compare(dot + 1, std::string::npos, "new") == 0 &&
+                    leaf == own->name) {
+                    static_image(init->args[0], found->second->instance_args[0], offset, g);
+                    return;
+                }
+            }
+        }
+        if (composite_value(*init)) {
+            s.fail("E0901",
+                   "aggregate static initializers are not implemented yet; use scalars, const "
+                   "items, `Atomic.new(c)` or `InteriorMut.new(c)`",
+                   init->span);
+        }
+        constant_initializer = true;
+        expression(init, type);
+        constant_initializer = false;
+        lowering::IrTypes types;
+        std::set<std::string> open;
+        const auto laid = laid_out(types, program, type, open);
+        const uint64_t width = laid ? types.alloc_size(*laid) : 0;
+        if (offset + width > g.image.size()) {
+            s.fail("E0862", "static initializer does not fit its type", init->span);
+        }
+        if (init->constant) {
+            const Wide value = *init->constant;
+            for (uint64_t i = 0; i < width && i < 32; ++i) {
+                g.image[offset + i] =
+                    static_cast<char>(static_cast<unsigned>(value >> (8 * i)) & 0xFFU);
+            }
+        } else if (init->floating_constant) {
+            const double value = *init->floating_constant;
+            if (width == 4) {
+                const auto narrow = static_cast<float>(value);
+                std::memcpy(g.image.data() + offset, &narrow, sizeof narrow);
+            } else if (width == 8) {
+                std::memcpy(g.image.data() + offset, &value, sizeof value);
+            }
+        } else {
+            s.fail("E0862",
+                   "static initializer is not constant; use literals, const items, "
+                   "`Atomic.new(c)` or `InteriorMut.new(c)`",
+                   init->span);
+        }
+    }
     void constant(Constant& c) {
         if (functions.contains(c.name)) {
             s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
@@ -13461,6 +13648,11 @@ class Checker {
                            f.span);
                 }
             });
+        }
+        for (auto& g : module.globals) {
+            if (g.is_static && !g.poisoned && !recover(s, [&] { static_value(g); })) {
+                g.poisoned = true;
+            }
         }
         // A body-scoped probe recheck (D270) checks only the root body holding the cursor.
         auto* index = program.resolutions;
@@ -13644,6 +13836,17 @@ class Phases {
     // C-compatible type: a C scalar (not native `bool`), raw / C fn / nullable pointer, c enum,
     // a sized `c struct` / `c union`, `i128` / `u128`, or a fixed array of those (E0609). Its
     // name is the C symbol (E0603 / E0611 as for functions).
+    // H4.3 (spec 12 rule 8): a static's type; Share and the initializer are checked with the
+    // module's bodies (Checker::static_value), once traits settle.
+    void static_signature(Unit& unit, GlobalDeclaration& g, size_t index) {
+        g.unit = index;
+        g.type = resolve_type(program, unit, *g.annotation, g.span);
+        if (g.type.contains_ref_struct()) {
+            unit.source->fail("E0207", "a ref struct cannot be stored in a static", g.span);
+        } else if (g.type.contains_borrow()) {
+            unit.source->fail("E0204", "borrowed references cannot be stored in a static", g.span);
+        }
+    }
     void c_storage(Unit& unit, GlobalDeclaration& g) {
         g.link_name = link_symbol(g.annotations, g.name);
         c_symbol_name(unit, g.link_name, g.span, true, "global");
@@ -14437,7 +14640,7 @@ class Phases {
             // An `extern C let / var` shares the module item namespace (a function or constant of
             // the same name is E0101); bind_foreign binds the scope entry later.
             for (auto& global : module.globals) {
-                if (global.c_extern) {
+                if (global.c_extern || global.is_static) {
                     recover(source, [&] { declare(global.name, global.span, false); });
                 }
             }
@@ -14587,6 +14790,11 @@ class Phases {
             }
             for (auto& c : unit->module.constants) {
                 c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
+            }
+            for (auto& g : unit->module.globals) {
+                if (g.is_static) {
+                    g.link_name = "crux_static_" + unit->module.name + '$' + g.name; // H4.3
+                }
             }
         }
     }
@@ -15182,6 +15390,12 @@ class Phases {
                     each(*unit->source, global, [&] {
                         c_storage(*unit, global);
                         checkers[index]->bind_foreign(global);
+                    });
+                }
+                if (global.is_static && checkers[index]) {
+                    each(*unit->source, global, [&] {
+                        static_signature(*unit, global, index);
+                        checkers[index]->bind_static(global);
                     });
                 }
             }

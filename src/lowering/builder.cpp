@@ -654,6 +654,26 @@ Addr ModuleBuilder::external_global(const std::string& name, IrType type, bool d
     const auto ref = sink.external_global(name, type, dllimport);
     return {ref, type, ref};
 }
+Addr ModuleBuilder::static_storage(const std::string& name, IrType value, uint64_t size,
+                                   const std::string* image, bool define, bool writable,
+                                   uint64_t align) {
+    const auto storage = types.array(size, types.i8());
+    // The image byte by byte (Init::bytes would append a NUL); an empty image is all zero.
+    Init init = Init::zero();
+    if (image && !image->empty()) {
+        std::vector<Init> bytes;
+        bytes.reserve(image->size());
+        for (const char byte : *image) {
+            bytes.push_back(Init::integer(std::to_string(static_cast<unsigned char>(byte))));
+        }
+        init = Init::array(types.i8(), std::move(bytes));
+    }
+    if (define) {
+        check_init(types, storage, init);
+    }
+    const auto ref = sink.static_storage(name, storage, define ? &init : nullptr, writable, align);
+    return {ref, value, ref};
+}
 Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
                            const std::vector<uint64_t>& words) {
     const auto type = types.array(slots.size() + words.size(), types.ptr());

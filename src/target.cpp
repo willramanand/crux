@@ -251,9 +251,10 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     declarations(module.constants);
     declarations(module.globals);
     declarations(module.aliases);
-    // R6a.7 slice 4: `extern C let / var` (foreign storage) is the one global storage form.
+    // R6a.7 slice 4 + H4.3: `extern C let / var` (foreign storage) and `static` are the global
+    // storage forms; a plain module `let` / `var` stays refused (spec 4: no `static mut`).
     for (const auto& global : module.globals) {
-        if (!global.c_extern) {
+        if (!global.c_extern && !global.is_static) {
             source.fail("E0901",
                         "active global variable storage is not implemented; use const or "
                         "explicit local state",

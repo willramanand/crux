@@ -26,12 +26,16 @@ Partition partition(const Program& program, bool optimize) {
             if (g.c_extern) {
                 result.foreign_globals.emplace(g.link_name.empty() ? g.name : g.link_name, &g);
             }
+            if (g.is_static) {
+                result.statics.emplace(g.link_name, &g);
+            }
         }
     }
     if (optimize) {
         Cgu whole;
         whole.whole_program = true;
         whole.entry = true;
+        whole.statics = true;
         for (size_t index : program.order) {
             for (const auto& f : program.units[index]->module.functions) {
                 if (!f.generics.empty()) {
@@ -71,13 +75,23 @@ Partition partition(const Program& program, bool optimize) {
         }
         if (buckets > 1) {
             // Empty buckets are dropped, except that a unit without any function keeps its
-            // (empty) bucket 0, so every unit still has a CGU.
+            // (empty) bucket 0, so every unit still has a CGU. H4.3: a unit that declares a
+            // static also keeps bucket 0, which defines it.
             const bool any_function = !functions.empty();
+            const bool has_static =
+                std::any_of(unit.module.globals.begin(), unit.module.globals.end(),
+                            [](const auto& g) { return g.is_static; });
             const auto begin = result.cgus.begin() + static_cast<std::ptrdiff_t>(first);
             const auto kept = std::remove_if(begin, result.cgus.end(), [&](const Cgu& cgu) {
-                return cgu.fns.empty() && (any_function || cgu.bucket != 0);
+                return cgu.fns.empty() && (any_function || cgu.bucket != 0) &&
+                       !(has_static && cgu.bucket == 0);
             });
             result.cgus.erase(kept, result.cgus.end());
+        }
+        // H4.3: the unit's first kept CGU defines its statics. A bucketed unit of only generic
+        // functions and no static can have no CGU left (its instances live in the users' CGUs).
+        if (first < result.cgus.size()) {
+            result.cgus[first].statics = true;
         }
     }
     // The entry point (and the fault hooks) go to the first CGU of unit 0.

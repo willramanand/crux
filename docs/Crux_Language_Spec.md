@@ -830,6 +830,8 @@ Rules:
    - Statics are emitted as initialized data, with no constructors and no exit-time destructors. Gate:
      `.init_array` and `.CRT$XC*` are empty. [T11]
    - `@layout::align` and the `@link::` directives apply. There is still no `static mut`.
+   - Another module reaches a `pub` static as `m::NAME` (a private one is E0111); a module `let` / `var`
+     takes no `@layout::align` (E0801).
 9. Volatile is not atomic (section 15 Raw memory rule 6). MMIO uses volatile; synchronization between contexts uses atomics + fences.
 
 ```c

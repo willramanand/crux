@@ -1468,6 +1468,13 @@ struct GlobalDeclaration {
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     bool mutable_binding = false, public_symbol = false;
     bool c_extern = false, dllimport = false, poisoned = false;
+    // H4.3 (spec 12 rule 8): `static NAME: T = init;`. The checker fills `image` (the
+    // initializer's bytes, size_of<T> long; empty = all zero), `align` (T's alignment raised by
+    // `@layout::align`) and `writable` (T holds an InteriorMut: .data / .bss, else .rodata).
+    bool is_static = false, writable = false;
+    std::uint64_t size = 0, align = 1;
+    std::string image = {};
+    size_t unit = 0; // the defining unit (program.units index), set by the checker
 };
 // R4c c2 (spec 11): `type Name;` in an interface (no type) / `type Name = T;` in an impl.
 struct AssociatedType {

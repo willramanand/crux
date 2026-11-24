@@ -404,6 +404,25 @@ void Backend::declare_constants(const Unit& unit) {
             module.global('@' + c.link_name, "internal constant", ir(c.type), constant_value(c));
     }
 }
+Addr Backend::static_storage(const GlobalDeclaration& g, bool define) {
+    return module.static_storage('@' + g.link_name, ir(g.type), g.size, &g.image, define,
+                                 g.writable, g.align);
+}
+void Backend::define_statics() {
+    if (!cgu.statics) {
+        return;
+    }
+    for (size_t index = 0; index < program.units.size(); ++index) {
+        if (!cgu.whole_program && index != cgu.unit) {
+            continue;
+        }
+        for (const auto& g : program.units[index]->module.globals) {
+            if (g.is_static) {
+                constants[g.link_name] = static_storage(g, true);
+            }
+        }
+    }
+}
 const Addr& Backend::constant(const std::string& link_name) {
     auto found = constants.find(link_name);
     if (found != constants.end()) {
@@ -419,6 +438,11 @@ const Addr& Backend::constant(const std::string& link_name) {
             const bool dllimport = g.dllimport && std::string_view{program.target->os} == "windows";
             return constants[link_name] =
                        module.external_global('@' + link_name, ir(g.type), dllimport);
+        }
+        // H4.3: a static another CGU defines.
+        if (const auto other = partition.statics.find(link_name);
+            other != partition.statics.end()) {
+            return constants[link_name] = static_storage(*other->second, false);
         }
         throw std::logic_error("internal error: IR type mismatch: unknown constant @" + link_name);
     }

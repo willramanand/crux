@@ -188,6 +188,30 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   `@runtime::builtin` bodiless std declarations (D-C296) were not on main yet; once they land, declare both
   fences that way in std/atomic.cx and drop the hook. Alt: wait for D-C296.
 
+## H4.3 implementation notes
+- Code: parser `static` item (reserved word; `thread_local` E0901 until R8, `@link::` E0901 until H6.2) ->
+  `GlobalDeclaration::is_static`; checker `static_signature` / `bind_static` (module-scope binding carrying the
+  link name `crux_static_<module>$<NAME>`), qualified `m::NAME` in `lookup` (E0111 when private), `static_path`
+  (`m::S.x` / `m::S.m()` -> member / method chain on the place), assignment E0862, `static_value` / `static_image`
+  (Share, layout, `@layout::align`, byte image, writable = InteriorMut inside); `Partition::statics` +
+  `Cgu::statics` (`src/codegen/cgu.cpp`); `Backend::define_statics` / `constant()` external route
+  (`src/lowering/types.cpp`); `ModuleBuilder::static_storage` -> `Sink::static_storage` (TextSink, LlvmSink:
+  hidden visibility, `LLVMSetGlobalConstant`, `LLVMSetAlignment`).
+- Tests: `test_static_atomic_counter_modules` (two modules, one counter, O0 + O2, IR shapes, no
+  `llvm.global_ctors`), `test_static_rejections`; registry test: align effective on `static`.
+- D-C297: statics are always `hidden` (doc said private -> internal): a unit over 64 KB splits into bucket CGUs
+  (D36) that share its private statics. Privacy stays a checker rule (E0111).
+- D-C298: aggregate initializers (struct / array literals) are E0901 in this slice; scalars, const items,
+  `Atomic.new(c)`, `InteriorMut.new(c)`. A call stays the constant evaluator's E0901 until `const fn` (D-H4.6).
+- D-C299: the compiler-known constructors match by struct identity (`std.atomic` Atomic, memory-module InteriorMut)
+  plus a one-argument `.new`; the argument's image lands at offset 0 (both are laid out like `T`).
+- D-C300: storage is a `[size x i8]` byte image (little-endian targets), not a typed initializer: one shape for
+  every `T`, empty image -> `zeroinitializer` (.bss when writable). The place is read as `T` through the address.
+- D-C301: `@layout::align` on a module `let` / `var` is E0801 (only a `static` has storage to align); the D695
+  "(H4.3)" refusal is gone, no layout row is pending.
+- Left (hardening-debt.md): fmt-cx / formatter / LSP `static`, `import m::NAME` of a static, object-level
+  `.init_array` gate, interface-text cache test, move out of a non-Copy static, destructor statics.
+
 ## H4.2 implementation notes
 - Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /
   `atomic_fence` / `atomic_order` (E0861) / `atomic_width` (E0860) beside `c_string_method`

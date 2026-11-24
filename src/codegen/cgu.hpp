@@ -34,6 +34,9 @@ struct Cgu {
     // Every function of the program in one module (O2, D33): everything stays `internal`, as
     // before CGUs existed. Otherwise functions other CGUs call are `external hidden` (D34).
     bool whole_program = false;
+    // H4.3: this CGU defines the statics of `unit` (its first kept CGU; the whole-program CGU
+    // defines every unit's).
+    bool statics = false;
     // The functions this CGU defines, in program.order and declaration order, then the generic
     // instances it uses (R4c c4, D116).
     std::vector<CguFunction> fns;
@@ -52,6 +55,9 @@ struct Partition {
     std::unordered_map<std::string_view, const Constant*> constants;
     // R6a.7 slice 4: `extern C let / var` by C symbol, declared external on first use.
     std::unordered_map<std::string_view, const GlobalDeclaration*> foreign_globals;
+    // H4.3: `static` items by global name. The first CGU of the defining unit (`Cgu::statics`)
+    // defines one; every other CGU declares it external hidden on first use.
+    std::unordered_map<std::string_view, const GlobalDeclaration*> statics;
     // R4c c4 (D116): the monomorphized instances (owned here; CGUs point into them) and the unit
     // declaring each one's generic fn.
     std::vector<std::unique_ptr<Function>> instances;

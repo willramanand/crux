@@ -384,6 +384,7 @@ void Backend::run() {
     }
     // The constants of the CGU's units (internal); imported ones are copied on first use.
     // (Instances, R4c c4, may return to a unit already seen: each unit's globals come once.)
+    define_statics();
     std::unordered_map<size_t, Addr> unit_sources;
     for (size_t i = 0; i < cgu.fns.size(); ++i) {
         if (!unit_sources.contains(cgu.fns[i].unit)) {

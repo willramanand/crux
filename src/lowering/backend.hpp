@@ -225,6 +225,9 @@ class Backend {
     // (an enum is `{ i32, {variant 0 fields}, ... }`, a struct `{field, ...}`).
     void define_named(IrType named);
     void declare_constants(const Unit& unit);
+    // H4.3: defines the statics of every unit this CGU owns (Cgu::statics).
+    void define_statics();
+    Addr static_storage(const GlobalDeclaration& g, bool define);
     // The global of the module constant `link_name`; an imported one is copied into this CGU
     // as a `private constant` on first use.
     const Addr& constant(const std::string& link_name);

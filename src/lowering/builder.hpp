@@ -400,6 +400,9 @@ class ModuleBuilder {
     Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
     // R6a.7 slice 4: `name = external [dllimport] global T`, defined by C code.
     Addr external_global(const std::string& name, IrType type, bool dllimport);
+    // H4.3: a static's `[size x i8]` storage (Sink::static_storage), addressed as `value`.
+    Addr static_storage(const std::string& name, IrType value, uint64_t size,
+                        const std::string* image, bool define, bool writable, uint64_t align);
     // R4d d1: the constant `[N x ptr]` vtable `name` over `slots` (an empty name = a null slot):
     // linkonce_odr hidden in its own comdat when `comdat`, else internal. Its address.
     // d1b (D828): `words` (size, align) follow the slots as inttoptr constants.
