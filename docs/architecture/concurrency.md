@@ -167,3 +167,23 @@ Debug at step end; R8.8 = all gates + reviewer high.
 - D-R8.12 Minimal `std::time::Duration` lands in R8.1 (Rust names).
 - D-R8.13 RwLock deferred until a corpus need.
 - D-R8.14 Default thread stack 2 MiB.
+- D861 (R8.1) `F: FnOnce(): R + Transfer`: markers may join a closure bound; a Transfer closure bound drops the
+  implied `ref` (owned captures only, E0204 for a borrowing closure); closure-bound signatures infer their type
+  parameters from the argument closure. Alt: a separate `'static`-like "owns" bound.
+- D862 (R8.1) `thread::start(f)`, not `thread::spawn`: `spawn` is a reserved async keyword (spec grammar
+  `spawn_expr`). Alt: let keywords name functions / follow `::` (then `thread::spawn`, `Scope.spawn`).
+
+## R8.1 implementation notes
+- Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
+  `available_parallelism`), `stdlib/std/time.cx` (`Duration`), OS layer `thread_*` / `current_thread_id` /
+  `processor_count` at the end of `stdlib/std/sys/windows.cx` and `stdlib/std/sys/posix.cx`. Start = one
+  `Packet<R>` block (atomic refs 2 + `R?` slot; last release frees, drops an unclaimed result) + one `Job`
+  block (`own FnOnce(): void`, taken and freed by the child) passed to `crux_rt_thread_start` (per-target
+  `export C`). Generic fns cannot become pointers yet, hence the boxed closure. Checker: `resolve_bounds`
+  marker + Fn bound, `fn_argument_signature` inference pass, E0204 for borrowing Transfer closures.
+- Tests: `test_std_thread_start` (debug + release run, 1000 start-join, ids, owned result, detach,
+  RECHECK_INSTANCES, linux-x64 check, rejects E0204 / E0863 x3, D861 accept + E0901), manual 23 doctests.
+- Left (R8.1 slice 2): `Builder` (name, stack size, `io::Error`), thread names + panic serialization
+  (runtime/panic.c atomic flag, child panic message + exit code), Linux run (G4) + posix stack size
+  (pthread_attr), `ThreadId` type instead of `u64`, sub-ms sleep, link-size pin check that hello world
+  imports no CreateThread (checked once by hand: link-size passes), `JoinHandle` linear when R is linear.
