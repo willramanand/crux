@@ -660,6 +660,9 @@ class Collector {
                  {},
                  snippets && call_snippets ? "len()$0" : ""});
         } // L1 (D-C205): no `slice` method; `xs[a..b]` slices
+        if (!static_only) {
+            sealed_members(key, array);
+        }
         const auto found = program.structures->find(key);
         if (found == program.structures->end()) {
             return;
@@ -717,6 +720,34 @@ class Collector {
                 add({std::move(name), MethodItem, Items, std::move(detail), {}, {}});
             }
         }
+    }
+    // R5c.1 slice 3: the sealed std methods on built-in types (`fn Slice.first`, bounded
+    // `fn Slice<T: ops::Eq>.contains`, scalar owners): any array / view receiver lists the
+    // Slice / SliceMut ones (one entry per name, as Checker::sealed_method answers), a scalar
+    // its own.
+    void sealed_members(const std::string& key, bool array) {
+        for (const auto& [name, candidates] : program.sealed_methods) {
+            for (const Function* f : candidates) {
+                if (!f->method_type || (array ? f->method_type->form != Type::Array
+                                              : f->method_type->form == Type::Array ||
+                                                    display_type(*f->method_type) != key)) {
+                    continue;
+                }
+                if (const auto* owner = unit_holding(*f)) {
+                    function(*owner, *f, name, true);
+                    break;
+                }
+            }
+        }
+    }
+    const Unit* unit_holding(const Function& f) const {
+        for (const auto& unit : program.units) {
+            if (std::ranges::any_of(unit->module.functions,
+                                    [&](const Function& g) { return &g == &f; })) {
+                return unit.get();
+            }
+        }
+        return nullptr;
     }
     void variants(const std::string& key) {
         const auto found = program.enumerations->find(key);

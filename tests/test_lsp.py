@@ -850,6 +850,31 @@ class LspTests(unittest.TestCase):
         self.assertIn('i32',hover('v * 2'))
         self.assertEqual(client.stop(),0)
 
+    def test_sealed_method_completion_and_hover(self):
+        # R5c.1 slice 3: `view.` / `array.` list the sealed std methods (plain + bounded members of
+        # Slice / SliceMut); a sealed call hovers with its signature.
+        text=('module main;\nimport std::slice;\n\n'
+              'fn main(): i32 {\n    let xs: i32[3] = [1, 2, 3];\n    let v: Slice<i32> = &xs;\n'
+              '    let f = v.is_empty();\n    let n = 1;\n    return n;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        got=(self.hover_at(client,path,text,'v.is_empty',inside=4) or {}).get('contents',{}).get('value','')
+        self.assertIn('Slice.is_empty',got)
+        for receiver in ('v.','xs.'):
+            with self.subTest(receiver=receiver):
+                edited=text.replace('    return n;','    let r = %s;\n    return n;'%receiver)
+                client.version=getattr(client,'version',1)+1
+                client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                        'contentChanges':[{'text':edited}]})
+                at=edited.index('let r = %s'%receiver)+8+len(receiver)
+                items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                               'position':position(edited,at,False)})['items']
+                labels={i['label'] for i in items}
+                self.assertTrue({'len','is_empty','first','last','contains','starts_with','find'}<=labels,labels)
+        self.assertEqual(client.stop(),0)
+
     def test_std_collection_and_string_hover_and_completion(self):
         # R5.4c / R5.5c: `ArrayList<T>` and `String` (generic + plain owners in std) hover as types,
         # methods and locals, and `list.` / `text.` complete their methods with signatures.
