@@ -166,6 +166,10 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   (type, marker) across list + statement (E0418); a bounded head on any other interface = E0102.
   Generic bodies check parametric instances on substituted fields (no "depends on a type parameter").
   Alt: fresh head names (Rust `impl<T>`) -> `Wrap<i32>` reads as one instance; fallback to fields.
+- D859 (H4.1b lead call) Keep the `ArrayList<T: Share/Transfer>` opt-ins (String / Path / ... gain both markers)
+  although `AllocRef.shared` (non-atomic Shared count) makes them unsound for shared-allocator lists; no API
+  consumes Transfer yet. R8.1 first commit closes it before spawn lands: split AllocRef (heap-only vs shared)
+  or allocator param on ArrayList; fallback = drop the opt-ins. Alt (A): drop opt-ins now, std loses markers.
 
 ## H4.2 implementation notes
 - Code: table `atomic_methods` / `atomic_fences` in `src/memory_ops.hpp`; checker `atomic_method` /
