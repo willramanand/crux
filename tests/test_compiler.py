@@ -520,8 +520,9 @@ class CompilerTests(unittest.TestCase):
             # A custom destructor sees the whole value: no partial moves (spec l.340).
             ("struct D{a:own Item;} drop fn D(self:&mut D){} fn main(){"
              "let d:D={a:new Item{value:1}};take(move d.a);}", "E0206"),
-            # Through a reference or an owned allocation: not implemented.
-            ("fn f(p:&mut Pair){take(move p.a);}", "E0902"),
+            # DF.3c slice 3 (K16a): a move out through `&mut` must be restored before exit.
+            ("fn f(p:&mut Pair){take(move p.a);}", "E0206"),
+            # Through an owned allocation: not implemented.
             ("fn main(){let p=new Pair{a:new Item{value:1},b:new Item{value:2}};take(move p.a);}",
              "E0902"),
             # The target's base is the moved value: overlapping move / reassignment.
