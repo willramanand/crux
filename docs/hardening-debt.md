@@ -1504,3 +1504,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] markers | H4.1 FAST: E0863 path text shows module-qualified names (`main::Job.counter`), one level shows `::field`; doc wants `Job.counter: Cell<i32>` | src/checker.cpp marker_rule | HX
 - [ ] markers | H4.1 FAST: `///` check is textual (line above first token); an annotation line between declaration and doc fails it | src/checker.cpp doc_comment_above | HX
 - [ ] markers | H4.1 FAST: marker_rule recomputes per query (no memo); fine now, cache if R8 spawn sites call it hot | src/checker.cpp marker_rule | R8
+- [ ] checker | H4.1 review nit: marker_rule coinductive `open` set keyed by type name only; `&T` switches Transfer -> Share query but reuses the set (key by (type, marker)).
+- [ ] diag | H4.1 review nit: E0863 field path text stacks prefixes ("its element its referent `main::X.c`" for `&X?` field); flatten to one path.
+- [ ] checker | H4.1 review nit: check_instance_bounds `declared` picks last param of a name, marker_rule picks first non-const one; unify lookup.
+- [ ] checker | H4.1 review nit: resolve_bounds treats any unqualified `Share` / `Transfer` as builtin even when a user item shadows it; resolve via scope first.
