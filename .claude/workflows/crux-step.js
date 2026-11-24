@@ -58,9 +58,22 @@ const REVIEW = {
 const common = `Repo C:\\repos\\cairn. rules: docs/agents/brief.md (read once). Worktree ${wt} on branch ${branch}` +
   ` (create from local main tip with \`git -C C:/repos/cairn worktree add ${wt} -b ${branch} main\` if missing; reuse if present).`
 
+// resume (string): prior session died mid-step; builder inspects branch + worktree, finishes, never redoes.
+// verifyOnly ({gates, review, fixes}): build + review already passed; run only the verifier.
+if (a.verifyOnly) {
+  phase('Verify')
+  const v = await agent(
+    `Repo C:\\repos\\cairn. rules: docs/agents/brief.md "Reviewers / verifiers". Verify step **${step}** on ` +
+    `${branch} vs main: re-check the fixed findings + gates only. Prior reviewer ${a.verifyOnly.review || 'did not test'}. ` +
+    `Fixed findings: ${a.verifyOnly.fixes || 'see branch commits'}`,
+    { label: `verify:${step}`, phase: 'Verify', agentType: 'verifier', schema: REVIEW })
+  return { step, stage: 'ready', branch, verdict: v && { pass: v.pass, findings: v.findings.map(f => `${f.severity} ${f.where}: ${f.problem}`.slice(0, 220)) } }
+}
 phase('Build')
 const built = await agent(
-  `${common}\nImplement step **${step}** exactly per this plan. Plan gap -> stop, status blocked, say the gap.\n` +
+  `${common}\n${a.resume ? `RESUME, DON'T REDO: prior session died mid-step. ${a.resume} Inspect \`git -C ${wt} log main..${branch}\` + ` +
+  `\`git -C ${wt} status\` first; keep committed work, finish what is missing, run the exit gate, report.\n` : ''}` +
+  `Implement step **${step}** exactly per this plan. Plan gap -> stop, status blocked, say the gap.\n` +
   `PLAN:\n${a.plan}\n` +
   `Gates: run \`scripts/gates.ps1\` (one summary line per gate, logs in its log dir) instead of separate ` +
   `build / ctest / check-cpp calls; open a log only for a failing gate (grep, not whole file).\n` +
