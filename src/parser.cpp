@@ -300,6 +300,16 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
             kind = Token::Text;
             i = scan_plain_text(s, start);
             decode_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
+        } else if ((c == 'c' || c == 'w') && i + 1 < n && s.text[i + 1] == '"') {
+            // R6a.9f (D-C262 / D-C270): `c"..."` / `w"..."` C string literals; plain escapes
+            // only, no raw `c"""` form. One Text token whose text keeps the prefix.
+            kind = Token::Text;
+            if (s.text.compare(i + 1, 3, "\"\"\"") == 0) {
+                s.fail("E0007", "a C string literal has no raw form; write c\"...\" with escapes",
+                       {start, i + 4});
+            }
+            i = scan_plain_text(s, start + 1);
+            decode_c_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
         } else if (c == '\'' || (c == 'b' && s.text.compare(i, 2, "b'") == 0)) {
             kind = Token::Char;
             scan_char_literal(s, i);
@@ -2022,6 +2032,11 @@ class Parser {
                 left->literal = t.text.front() == 'b' ? Expr::Literal::Byte : Expr::Literal::Char;
                 size_t at = t.span.start;
                 left->text = std::to_string(scan_char_literal(s, at));
+            } else if (t.kind == Token::Text && (t.text.front() == 'c' || t.text.front() == 'w')) {
+                // R6a.9f: a C string literal (static CStr / WStr, NUL appended in lowering).
+                left->kind = Expr::Integer;
+                left->literal = t.text.front() == 'c' ? Expr::Literal::CText : Expr::Literal::WText;
+                left->text = decode_c_text(s, t);
             } else if (t.kind == Token::Text) {
                 // A string literal: a static StringView over its decoded UTF-8 bytes (R2 step
                 // 3). An Integer node like char literals, so borrow analysis sees a constant.

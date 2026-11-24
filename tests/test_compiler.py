@@ -4459,6 +4459,55 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(self.STRING_VIEW_PROGRAM, exit_code=21, mode=mode)
 
+    # R6a.9f (D-C262): `c"..."` CStr / `w"..."` WStr literals: bytes, escapes, UTF-8 / UTF-16,
+    # the appended NUL, and `.ptr()` into C (`strlen`).
+    C_STRING_PROGRAM = (
+        'module cstr;\n'
+        'import std::ffi::CStr;\n'
+        'extern C fn strlen(s: const c_char*): usize;\n'
+        'fn size(s: CStr): usize { return s.len(); }\n'
+        'fn id<T>(x: T): T { return move x; }\n'
+        'fn main(): i32 {\n'
+        '    if (id(c"xyz").len() != 3 || id(w"ab").len() != 2) { return 9; }\n'
+        '    let hello = c"hi \\u{e9}\\t\\"!";\n'
+        '    if (hello.len() != 8 || size(hello) != 8) { return 1; }\n'
+        '    let b = hello.bytes();\n'
+        '    if (b.len() != 8 || b[0] != 104 || b[3] != 0xC3 || b[5] != 9 || b[6] != 34) {\n'
+        '        return 2;\n'
+        '    }\n'
+        '    unsafe {\n'
+        '        if (strlen(hello.ptr()) != 8) { return 3; }\n'
+        '        if (hello.ptr().offset(8).read() != 0) { return 4; }\n'
+        '        if (strlen(c"".ptr()) != 0) { return 5; }\n'
+        '    }\n'
+        '    let w = w"A\\u{1F600}";\n'
+        '    if (w.len() != 3) { return 6; }\n'
+        '    let u = w.units();\n'
+        '    if (u[0] != 65 || u[1] != 0xD83D || u[2] != 0xDE00) { return 7; }\n'
+        '    unsafe {\n'
+        '        if (w.ptr().offset(3).read() != 0) { return 8; }\n'
+        '    }\n'
+        '    return 42;\n'
+        '}\n')
+
+    def test_c_string_literals(self):
+        self.native(self.C_STRING_PROGRAM, exit_code=42)
+        lexer = {'c"a\\0b"': "E0010", 'c"\\u{0}"': "E0010", 'w"x\\0"': "E0010",
+                 'c"""raw"""': "E0007", 'c"\\q"': "E0007", 'c"open': "E0007"}
+        for literal, code in lexer.items():
+            with self.subTest(literal=literal):
+                self.reject(f"module c; fn main() {{ let x = {literal}; }}", code)
+        # No implicit coercion: a CStr is not a StringView or a pointer (explicit `.ptr()`).
+        checker = {'let v: StringView = c"x";': "E0102",
+                   'let p: const c_char* = c"x";': "E0102",
+                   'let p: const u16* = w"x";': "E0102",
+                   'let s: CStr = w"x";': "E0102",
+                   'let n = c"x".byte_len();': "E0102"}
+        for statement, code in checker.items():
+            with self.subTest(statement=statement):
+                self.reject("module c; import std::ffi::CStr; import std::string::StringView;\n"
+                            f"fn main() {{ {statement} }}", code)
+
     RAW_TEXT_PROGRAM = (
         'module raw;\r\n'
         'fn main(): i32 {\n'

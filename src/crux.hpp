@@ -277,6 +277,9 @@ struct Token {
 // `at` moves past the closing quote. The lexer and the parser share it (R2 step 1).
 uint32_t scan_char_literal(Source& source, size_t& at);
 std::string decode_text(Source& source, const Token& token);
+// R6a.9f: decodes a `c"..."` / `w"..."` token (text keeps the prefix) like a plain literal;
+// an interior NUL (`\0`) is E0010, since C would see the string end there (D-C262).
+std::string decode_c_text(Source& source, const Token& token);
 // Interpolated raw literal `"""..."""` (token.text) with each hole masked to one U+0001 byte:
 // mark i sits at text offset `at` and stands for `length` source bytes, so error offsets map
 // back to the source (a hole costs one byte per level, not its whole nested extent).
@@ -696,6 +699,15 @@ struct Type {
     bool string_view() const {
         return form == Named && name == string_view_name;
     }
+    // R6a.9f (D-C262): `c"..."` is a `std::ffi::CStr` (NUL-terminated bytes, `.ptr(): const
+    // c_char*`) and `w"..."` a `std::ffi::WStr` (NUL-terminated UTF-16 units, `.ptr(): const
+    // u16*`); compiler-known `{ptr, len}` like StringView, len excludes the NUL. Static only
+    // in slice 1, so no borrow facts (D-C271).
+    static constexpr const char* cstr_name = "std.ffi.CStr";
+    static constexpr const char* wstr_name = "std.ffi.WStr";
+    bool c_string() const {
+        return form == Named && (name == cstr_name || name == wstr_name);
+    }
     bool integer() const {
         return bits() != 0 && name != "bool" && !floating() && !character();
     }
@@ -913,7 +925,17 @@ struct Expr {
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
     // UTF-8 bytes and there is no integer constant. `@build::embed_text` is one too.
     // Bytes: `@build::embed("file")` typed `Slice<u8>`; `text` holds the file's bytes (L4).
-    enum class Literal : uint8_t { Number, Char, Byte, Text, Bytes } literal = Literal::Number;
+    // CText / WText: `c"..."` / `w"..."` (R6a.9f) typed CStr / WStr; `text` holds the decoded
+    // UTF-8 bytes without the NUL (lowering appends it; WText encodes UTF-16 there).
+    enum class Literal : uint8_t {
+        Number,
+        Char,
+        Byte,
+        Text,
+        Bytes,
+        CText,
+        WText
+    } literal = Literal::Number;
     // The `type_args` (below) were written before a later `.member` (`Pair<u8>.make()`): they
     // belong to the type, not to a generic method (`Holder.pick<i32>()`, D468).
     bool type_args_on_type = false;

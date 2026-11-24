@@ -78,6 +78,12 @@ std::string display_type(const Type& type) {
         if (type.name == Type::string_view_name) {
             return "StringView";
         }
+        if (type.name == Type::cstr_name) {
+            return "CStr";
+        }
+        if (type.name == Type::wstr_name) {
+            return "WStr";
+        }
         return display_name(type.name.str());
     case Type::Optional:
         return type.element->form == Type::Optional || type.element->form == Type::ConstPointer ||

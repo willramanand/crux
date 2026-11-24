@@ -28,7 +28,26 @@ fn main(): i32 {
 }
 ```
 
-The program links against the C runtime, so `abs` resolves there. Libraries of your own reach
+A C string argument is a [`c"..."` literal](03-types.md#c-string-literals-c-and-w) passed with
+`.ptr()`: `strlen(c"crux".ptr())`, `CreateWindowExW(0, w"Class".ptr(), ...)`. The literal carries
+its NUL; there is no implicit conversion from `StringView` or `CStr` to a pointer.
+
+```crux run expect-exit=4
+module interop::strlen;
+
+extern C fn strlen(s: const c_char*): usize;
+
+fn main(): i32 {
+    var n: usize = 0;
+    // SAFETY: a c"..." literal is NUL-terminated static data.
+    unsafe {
+        n = strlen(c"crux".ptr());
+    }
+    return n as i32;
+}
+```
+
+Both programs link against the C runtime, so `abs` and `strlen` resolve there. Libraries of your own reach
 the link line with `crux.toml` `libraries` (R6a.8, not landed yet).
 
 ```crux expect-error=E0830

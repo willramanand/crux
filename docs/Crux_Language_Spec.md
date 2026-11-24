@@ -554,6 +554,8 @@ An array length is a compile-time integer constant expression of type `usize`: i
 
 String literals have type `std::string::StringView` without any import. Naming `StringView` or `String` in source requires an explicit import (`import std::string::StringView;`) or a qualified path. The only implicit names are primitive types and compiler-known views (`Slice<T>`, `SliceMut<T>`).
 
+C string literals (R6a.9f, D-C262): `c"..."` has type `std::ffi::CStr` and `w"..."` type `std::ffi::WStr`, both without an import; the prefix is part of the token. The body uses the `"..."` escapes (no raw form, D-C270); the value is static, NUL-terminated data (UTF-8 bytes / UTF-16 units), and a decoded NUL inside is E0010. Accessors: `ptr()` (`const c_char*` / `const u16*`, pointing at NUL-terminated data), `len()` (units without the NUL), `bytes()` (`CStr`, `Slice<u8>`) / `units()` (`WStr`, `Slice<u16>`). Neither converts implicitly to `StringView` or to a pointer (rule 11: the C boundary is spelled `.ptr()`).
+
 ## 11. Generics, interfaces, and closures â€” later milestone
 
 ```c

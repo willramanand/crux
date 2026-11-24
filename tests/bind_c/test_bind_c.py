@@ -184,8 +184,7 @@ fn main(): i32 {
         if (p.x != 7 || p.y != -2) { return 3; }
         let r: shapes::Rect = { origin: p, size: { width: 2.0, height: 3.0 }, tag: [1, 2, 3, 4] };
         if (shapes::shapes_area(r) != 17.0) { return 4; }
-        let text: c_char[4] = [104, 105, 33, 0];
-        if (shapes::shapes_length(&raw text[0]) != 3) { return 5; }
+        if (shapes::shapes_length(c"hi!".ptr()) != 3) { return 5; }
         if (shapes::shapes_length(null) != 0) { return 6; }
         if (shapes::shapes_count(null) != 0) { return 7; }
         var buffer: c_int[3] = [0, 0, 0];

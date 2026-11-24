@@ -545,6 +545,21 @@ std::string decode_text(Source& source, const Token& token) {
     }
     return result;
 }
+std::string decode_c_text(Source& source, const Token& token) {
+    if (token.kind != Token::Text || token.text.size() < 3 ||
+        (token.text.front() != 'c' && token.text.front() != 'w')) {
+        source.fail("E0007", "expected a complete C string literal", token.span);
+    }
+    const Token body{token.text.substr(1), {token.span.start + 1, token.span.end}, Token::Text};
+    auto result = decode_text(source, body);
+    if (const auto nul = result.find('\0'); nul != std::string::npos) {
+        source.fail("E0010",
+                    "a C string literal cannot contain a NUL (`\\0`): C reads it as the end; "
+                    "pass a byte slice and a length instead",
+                    token.span);
+    }
+    return result;
+}
 uint32_t scan_char_literal(Source& source, size_t& at) {
     const std::string& text = source.text;
     const size_t start = at;

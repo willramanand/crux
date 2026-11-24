@@ -1,6 +1,7 @@
 #include "../layout.hpp" // src/layout.hpp (H3.1b engine), not lowering/layout.hpp
 #include "lowering/backend.hpp"
 #include "lowering/layout.hpp"
+#include "utf8.h"
 
 namespace crux::lowering {
 std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& named,
@@ -22,7 +23,7 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
         return types.literal(
             {types.i32(), types.literal(value, false), types.literal({*error}, false)}, true);
     }
-    if (t.slice() || t.string_view()) {
+    if (t.slice() || t.string_view() || t.c_string()) {
         return types.literal({types.ptr(), types.i64()}, true);
     }
     if (t.interface_reference() || t.owned_closure()) {
@@ -259,6 +260,39 @@ Value Backend::text_view(const std::string& bytes) {
     auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
                           found->second.value(types), 0);
     return fn.insert(view, fn.integer(types.i64(), std::to_string(bytes.size())), 1);
+}
+// R6a.9f: a `w"..."` literal's {ptr, len}: the UTF-8 text re-encoded as UTF-16 units in a
+// `[n + 1 x i16]` constant (naturally 2-aligned, NUL unit last); len = n units.
+Value Backend::wide_text_view(const std::string& bytes) {
+    auto found = wide_constants.find(bytes);
+    if (found == wide_constants.end()) {
+        std::vector<Init> units;
+        const auto* data = reinterpret_cast<const unsigned char*>(bytes.data());
+        for (size_t at = 0; at < bytes.size();) {
+            const auto scalar = crux_utf8_decode(data + at, bytes.size() - at);
+            if (scalar.width == 0) {
+                throw std::logic_error("internal error: w\"\" literal is not valid UTF-8");
+            }
+            at += scalar.width;
+            if (scalar.value >= 0x10000) {
+                const uint32_t v = scalar.value - 0x10000;
+                units.push_back(Init::integer(std::to_string(0xD800 + (v >> 10))));
+                units.push_back(Init::integer(std::to_string(0xDC00 + (v & 0x3FF))));
+            } else {
+                units.push_back(Init::integer(std::to_string(scalar.value)));
+            }
+        }
+        units.push_back(Init::integer("0"));
+        const auto count = units.size() - 1;
+        auto name = "@.wtext." + std::to_string(wide_constants.size());
+        const auto unit = types.integer(16);
+        auto global = module.global(name, "private unnamed_addr constant",
+                                    types.array(units.size(), unit), Init::array(unit, units));
+        found = wide_constants.emplace(bytes, std::pair{global, count}).first;
+    }
+    auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
+                          found->second.first.value(types), 0);
+    return fn.insert(view, fn.integer(types.i64(), std::to_string(found->second.second)), 1);
 }
 Addr Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);

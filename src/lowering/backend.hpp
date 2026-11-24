@@ -110,6 +110,8 @@ class Backend {
     std::map<std::string, Addr> array_constants;
     // String literal bytes (NUL-terminated globals), each emitted once per module (R2 step 3).
     std::map<std::string, Addr> text_constants;
+    // R6a.9f `w"..."` literals by UTF-8 text: the UTF-16 global + its unit count.
+    std::map<std::string, std::pair<Addr, size_t>> wide_constants;
     // R4d d1: the `&T` -> `&I` vtables by symbol, each emitted once per module.
     std::map<std::string, Addr> vtables;
     // Module constants by link name: the CGU's own units' (internal), then imported ones copied
@@ -384,6 +386,7 @@ class Backend {
     Value expression_value(const Expr& e);
     // A string literal as a StringView {ptr, len} over a private constant (R2 step 3).
     Value text_view(const std::string& bytes);
+    Value wide_text_view(const std::string& bytes);
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.

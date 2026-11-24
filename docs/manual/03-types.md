@@ -312,6 +312,38 @@ fn main(): i32 {
 }
 ```
 
+### C string literals: `c"..."` and `w"..."`
+
+`c"..."` is a static `CStr` (`std::ffi::CStr`): the UTF-8 bytes plus a NUL that C reads as the end.
+`w"..."` is a static `WStr`: the same text as NUL-terminated UTF-16 units, for Win32 `*W` functions.
+Escapes are those of `"..."`; there is no raw form. A NUL inside (`\0`, `\u{0}`) is `E0010`, since
+C would stop there. Neither converts on its own: `.ptr()` gives the C pointer (`const c_char*` /
+`const u16*`), `.len()` the length without the NUL, `.bytes()` (CStr) / `.units()` (WStr) the view
+without the NUL. A `CStr` is not a `StringView` (`E0102`). `import std::ffi::CStr;` names the type.
+
+```crux run expect-exit=7
+module types::c_text;
+
+fn main(): i32 {
+    let name = c"crux";          // 4 bytes + NUL
+    let wide = w"\u{1F600}!";    // 3 UTF-16 units (a surrogate pair, '!') + NUL
+    if (name.bytes()[0] != 99) { // 'c'
+        return 1;
+    }
+    let p: const c_char* = name.ptr();
+    discard p;
+    return (name.len() + wide.len()) as i32;
+}
+```
+
+```crux expect-error=E0010
+module types::c_text_nul;
+
+fn main() {
+    let bad = c"a\0b";
+}
+```
+
 Interpolated text `$"..."` (and raw `$"""..."""`) puts expressions in `{...}` holes; `{{` and `}}`
 are literal braces. When every hole is constant text the compiler folds the whole literal, and
 `"a" + "b"` on constant text, into one static `StringView` (D601, D607). A runtime value in a

@@ -17,8 +17,7 @@ fn window(): i32 {
         let hmod = win::GetModuleHandleW(null);
         var instance = memory::without_provenance<win::HINSTANCE__>(0);
         if let m = hmod { instance = m; } else { return 40; }
-        // "CruxBindC9d"
-        let name: c_ushort[12] = [67, 114, 117, 120, 66, 105, 110, 100, 67, 57, 100, 0];
+        let name = w"CruxBindC9d".ptr();
         let cls: win::WNDCLASSEXW = {
             cbSize: 80,
             style: 0,
@@ -30,14 +29,14 @@ fn window(): i32 {
             hCursor: memory::without_provenance<win::HICON__>(0),
             hbrBackground: memory::without_provenance<win::HBRUSH__>(0),
             lpszMenuName: memory::without_provenance<c_ushort>(0),
-            lpszClassName: &raw name[0],
+            lpszClassName: name,
             hIconSm: memory::without_provenance<win::HICON__>(0),
         };
         let atom = win::RegisterClassExW(&raw cls);
         if (atom == 0) { return 41; }
         // WS_OVERLAPPEDWINDOW, not shown (no WS_VISIBLE): a hidden window.
-        let hwnd = win::CreateWindowExW(0, &raw name[0], &raw name[0], 13565952, 0, 0, 64, 64,
-                                        null, null, instance, null);
+        let hwnd = win::CreateWindowExW(0, name, name, 13565952, 0, 0, 64, 64, null, null,
+                                        instance, null);
         if let h = hwnd {
             var msg: win::MSG = {
                 hwnd: h, message: 0, wParam: 0, lParam: 0, time: 0, pt: { x: 0, y: 0 },
@@ -50,21 +49,20 @@ fn window(): i32 {
         } else {
             return 42;
         }
-        if (win::UnregisterClassW(&raw name[0], instance) == 0) { return 44; }
+        if (win::UnregisterClassW(name, instance) == 0) { return 44; }
     }
     return 0;
 }
 
 fn vulkan(): i32 {
     unsafe {
-        // "crux"
-        let app_name: c_char[5] = [99, 114, 117, 120, 0];
+        let app_name = c"crux".ptr();
         let app: vk::VkApplicationInfo = {
             sType: vk::VkStructureType.VK_STRUCTURE_TYPE_APPLICATION_INFO,
             pNext: memory::without_provenance<void>(0),
-            pApplicationName: &raw app_name[0],
+            pApplicationName: app_name,
             applicationVersion: 1,
-            pEngineName: &raw app_name[0],
+            pEngineName: app_name,
             engineVersion: 1,
             apiVersion: vk::VK_API_VERSION_1_0,
         };

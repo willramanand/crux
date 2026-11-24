@@ -414,6 +414,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0007` | malformed text literal (unterminated, raw newline) | |
 | `E0008` | malformed char or byte literal (empty, more than one scalar, bad escape, non-scalar `\u{..}`) | [3](03-types.md) |
 | `E0009` | byte literal outside ASCII | [3](03-types.md) |
+| `E0010` | C string literal (`c"..."` / `w"..."`) contains a NUL | [3](03-types.md) |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
 | `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected; an `FnMut` / `FnOnce` / mismatched closure, an `extern C fn` pointer or an `F: FnMut` parameter as `&Fn(A): R`; an `FnOnce`-bounded `F` called through `&F`) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |

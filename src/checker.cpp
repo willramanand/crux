@@ -923,7 +923,8 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
     const Wide limit = (Wide{1} << 64) - 1;
     switch (e.kind) {
     case Expr::Integer: {
-        if (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes) {
+        if (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes ||
+            e.literal == Expr::Literal::CText || e.literal == Expr::Literal::WText) {
             source.fail("E0102", "an array length must be an integer, not a string literal",
                         e.span);
         }
@@ -2416,7 +2417,14 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (type.form == Type::Named && type.name == "never") {
         unit.source->fail("E0102", "`never` is valid only as a function result type", span);
     }
-    if (type.name == Type::string_view_name || unit.builtin_types.contains(type.name.str())) {
+    if (type.name == Type::cstr_name || type.name == Type::wstr_name) {
+        return canonical_type(type.name.str()); // R6a.9f `std::ffi::CStr` / `WStr` by path
+    }
+    if (const auto builtin = unit.builtin_types.find(type.name.str());
+        builtin != unit.builtin_types.end()) {
+        return canonical_type(builtin->second); // an imported compiler-known type
+    }
+    if (type.name == Type::string_view_name) {
         // `std::string::StringView` by qualified path or explicit import (spec section 5).
         return canonical_type(Type::string_view_name);
     }
@@ -2715,7 +2723,8 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.error));
         return finish_record(out);
     }
-    if (type.slice() || type.string_view() || type.interface_reference() || type.owned_closure()) {
+    if (type.slice() || type.string_view() || type.c_string() || type.interface_reference() ||
+        type.owned_closure()) {
         return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
     if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer()) {
@@ -2933,7 +2942,8 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         return check({finish_record(out), depth + 1});
     }
     if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-        type.fn_pointer() || type.string_view() || type.form == Type::Parameter) {
+        type.fn_pointer() || type.string_view() || type.c_string() ||
+        type.form == Type::Parameter) {
         return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
     }
     if (type.form == Type::Array) {
@@ -7213,7 +7223,8 @@ class Checker {
     // unknown one (enum, impl, interface, missing) is conservatively mutating.
     bool mutating_method(const Type& type, const std::string& name) {
         // The built-in array / StringView accessors (`len`, `slice`, `bytes`, `byte_len`) read.
-        if ((type.form == Type::Array || type.string_view()) && array_method(type, name)) {
+        if (((type.form == Type::Array || type.string_view()) && array_method(type, name)) ||
+            c_string_result(type, name)) {
             return false;
         }
         if (type.form != Type::Named) {
@@ -7536,6 +7547,55 @@ class Checker {
             }
         }
         return value;
+    }
+    // R6a.9f (D-C262): `CStr` / `WStr` accessors, auto-deref like StringView. `ptr()` is the
+    // NUL-terminated data (`const c_char*` / `const u16*`), `len()` the length without the NUL,
+    // `bytes()` (CStr) / `units()` (WStr) the view without the NUL. A Cast node like
+    // `view.bytes()`, lowered from the {ptr, len} pair.
+    std::optional<Type> c_string_result(const Type& receiver, const std::string& name) {
+        auto viewed = receiver;
+        while (viewed.reference() || viewed.form == Type::Owner) {
+            viewed = *viewed.element;
+        }
+        if (!viewed.c_string()) {
+            return {};
+        }
+        const bool wide = viewed.name == Type::wstr_name;
+        Type element{"u16"};
+        if (!wide) {
+            element = canonical_type(c_scalar_type(*program.target, "c_char"));
+            element.spelling = "c_char";
+        }
+        if (name == "ptr") {
+            return Type::compose(Type::ConstPointer, element);
+        }
+        if (name == "len") {
+            return Type{"usize"};
+        }
+        if (name == (wide ? "units" : "bytes")) {
+            return Type::compose(Type::SharedReference,
+                                 Type::array(Type{wide ? "u16" : "u8"}, Type::unsized));
+        }
+        return {};
+    }
+    bool c_string_method(E& e) {
+        const auto receiver = hint(e->args[0]);
+        const auto accessor = receiver ? c_string_result(*receiver, e->text) : std::nullopt;
+        if (!accessor) {
+            return false;
+        }
+        if (e->args.size() != 1 || e->type_args) {
+            s.fail("E0102", e->text + "() takes no arguments", e->span);
+        }
+        expression(e->args[0]);
+        c_string_cast(e, *accessor);
+        return true;
+    }
+    void c_string_cast(E& e, const Type& accessor) {
+        dereference(e->args[0]);
+        e->kind = Expr::Cast;
+        e->type = accessor;
+        e->is_place = false;
     }
     // Built-in array/view methods: `len()` gives usize; `slice(start, end)` gives a view that is
     // mutable when the receiver is a mutable reference (the checker refines this by expectation).
@@ -9319,6 +9379,12 @@ class Checker {
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Bytes) {
             return embed_bytes_type();
         }
+        if (e->kind == Expr::Integer && e->literal == Expr::Literal::CText) {
+            return canonical_type(Type::cstr_name);
+        }
+        if (e->kind == Expr::Integer && e->literal == Expr::Literal::WText) {
+            return canonical_type(Type::wstr_name);
+        }
         if (e->kind == Expr::Integer && e->literal != Expr::Literal::Number) {
             return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
         }
@@ -9363,6 +9429,9 @@ class Checker {
                         type ? array_method(*type, e->text.substr(dot + 1)) : std::nullopt) {
                     return builtin;
                 }
+                if (auto c = type ? c_string_result(*type, method) : std::nullopt) {
+                    return c;
+                }
                 auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return method_hint(f, type);
             }
@@ -9402,6 +9471,9 @@ class Checker {
             }
             if (auto builtin = type ? array_method(*type, e->text) : std::nullopt) {
                 return builtin;
+            }
+            if (auto c = type ? c_string_result(*type, e->text) : std::nullopt) {
+                return c;
             }
             auto f = type ? any_method(*type, e->text, e->span) : nullptr;
             return method_hint(f, type);
@@ -10430,6 +10502,10 @@ class Checker {
             } else if (e->literal == Expr::Literal::Text) {
                 // A string literal is a static view: typed without importing StringView.
                 e->type = canonical_type(Type::string_view_name);
+            } else if (e->literal == Expr::Literal::CText || e->literal == Expr::Literal::WText) {
+                // R6a.9f: a C string literal is a static CStr / WStr, no import needed.
+                e->type = canonical_type(e->literal == Expr::Literal::CText ? Type::cstr_name
+                                                                            : Type::wstr_name);
             } else if (e->literal != Expr::Literal::Number) {
                 // The lexer already checked the scalar (E0008 / E0009); `text` is its value.
                 e->type = Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
@@ -10734,6 +10810,9 @@ class Checker {
                     break;
                 }
             }
+            if (instance && c_string_method(e)) {
+                break;
+            }
             if (instance && pointer_method_info(e->text)) {
                 if (auto receiver_type = hint(e->args[0]);
                     receiver_type && receiver_type->pointer()) {
@@ -10788,6 +10867,15 @@ class Checker {
                                            : std::optional<Type>{});
             } else if (instance) {
                 expression(e->args[0]);
+                // A receiver the hint cannot type (`id(c"x").len()`, a generic call result) is
+                // typed now: retry the CStr / WStr accessors on the real type.
+                if (const auto accessor = c_string_result(e->args[0]->type, e->text)) {
+                    if (e->args.size() != 1 || e->type_args) {
+                        s.fail("E0102", e->text + "() takes no arguments", e->span);
+                    }
+                    c_string_cast(e, *accessor);
+                    break;
+                }
                 function = any_method(e->args[0]->type, e->text, e->span);
                 if (function && !function->receiver) {
                     s.fail("E0102", "a factory/static method requires a type-qualified call",

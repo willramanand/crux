@@ -5219,6 +5219,17 @@ class BorrowChecker {
             // (writes stay E0104 in the checker), no local root, so it outlives every scope and
             // may be returned. Any other view (a bound local, a parameter, `*r`, a temporary)
             // borrows the view's own place: scoped like `&view`, so it never escapes as static.
+            // R6a.9f (D-C271): every CStr / WStr is a static literal so far, so its
+            // `.bytes()` / `.units()` view is a shared loan on the static-text root.
+            if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.c_string() &&
+                e.type.contains_borrow()) {
+                expression(*e.args[0], state);
+                if (state.reachable()) {
+                    const Access text{{global_root(static_text_name), {}}, {}, false, true};
+                    result.references.add(borrow(e, text, false, state));
+                }
+                return result;
+            }
             if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.string_view() &&
                 e.type.contains_borrow()) {
                 const auto& view = *e.args[0];

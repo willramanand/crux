@@ -153,6 +153,10 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
         // `view.bytes()` is the same {ptr, len}; `view.byte_len()` its length field.
         return to.slice() ? v : fn.extract(v, 1);
     }
+    if (from.c_string()) {
+        // R6a.9f `.bytes()` / `.units()` = the {ptr, len} pair, `.ptr()` / `.len()` a field.
+        return to.slice() ? v : fn.extract(v, to.pointer() ? 0 : 1);
+    }
     if (to.string_view() && from.slice()) {
         // D556 `StringView.from_utf8_unchecked`: same {ptr, len}, no copy.
         return v;
@@ -680,6 +684,12 @@ Value Backend::expression_value(const Expr& e) {
         (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes)) {
         // L4: `@build::embed` bytes share the static text constant ({ptr, len} like StringView).
         return text_view(e.text);
+    }
+    if (e.kind == Expr::Integer && e.literal == Expr::Literal::CText) {
+        return text_view(e.text); // R6a.9f: the same NUL-terminated global, len without NUL
+    }
+    if (e.kind == Expr::Integer && e.literal == Expr::Literal::WText) {
+        return wide_text_view(e.text);
     }
     switch (e.kind) {
     case Expr::Try:
