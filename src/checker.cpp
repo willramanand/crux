@@ -6041,16 +6041,16 @@ class Checker {
             e->link_name = instance_link_name(f.link_name, call->args);
         }
         e->instance_call = std::move(call);
-        Type result = substitute(f, f.result, bound);
+        Type made = substitute(f, f.result, bound);
         // H4.2: `Atomic<f32>.new(..)` makes its instance here, with no written `Atomic<f32>`
         // type for make_instance to check (the only way to a value, so E0860 stays complete).
-        if (const Structure* atomic = atomic_structure(result)) {
+        if (const Structure* atomic = atomic_structure(made)) {
             if (const auto why = atomic_lock_free(program, atomic->instance_args[0]);
                 !why.empty()) {
                 s.fail("E0860", why, e->span);
             }
         }
-        return result;
+        return made;
     }
     // R4c c2 slice 4 (D570): every method of an enum or a primitive comes from an impl. Lookup
     // searches this module, the enum's module and this module's imports (coherence keeps each
