@@ -189,6 +189,13 @@ RAW = {
            "cannot arise (D126, D128): no generic / fn-pointer types"),
     # K8 `&mut` invariance / store-through.
     "K8": ("module k8;\nfn f(x: &mut &i32, y: &i32) { *x = y; }\nfn main() { }\n", "E0204 (D128)"),
+    # K20 dropck (D763): a ref struct with a destructor uses its loan when dropped at scope end,
+    # so `n = 2` while g lives conflicts; the generic `<ref T>` instance holds it the same way.
+    "K20": ("module k20;\nref struct G { b: &i32; }\ndrop fn G(self: &mut G) { }\n"
+            "ref struct H<ref T> { t: T; }\n"
+            "fn f() { var n = 1; let g = G { b: &n }; n = 2; }\n"
+            "fn h() { var n = 1; let k = H<G> { t: G { b: &n } }; n = 2; }\n"
+            "fn main() { }\n", "E0202 (D763)"),
 }
 
 # R5.6a (D838): sealed fresh loans. `Arena.create` (`&self -> &mut T`) results are disjoint places
@@ -310,6 +317,8 @@ RECORDED = {
     # K7: R4c c3 (D115) checks the generic body; `return a` of an opaque T needs `move`.
     # K8: DF.3b slice 3 (D765) drops the type-level `&mut &T` E0902; DF.2 same-loan store -> E0204.
     "K7": "E0205", "K8": "E0204",
+    # K20: DF.3b slice 4 seed; D763 dropck use at scope end (old compiler: accept).
+    "K20": "E0202",
     # R4a.6 (D110): partial moves; every reject is the model's 'moved' or a dead loan.
     "P1": "accept", "P2": "E0206", "P3": "E0201", "P4": "E0203", "P5": "accept", "P6": "accept",
     "P7": "E0203", "P8": "accept", "P9": "E0202", "P10": "E0202", "P11": "accept", "P12": "E0206",

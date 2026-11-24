@@ -317,6 +317,9 @@ class Checker:
             else:
                 pointee = "Item" if p[0] == "whole" else "i32"
             return Ref(locs, held | {lid}, mut, pointee)
+        if k == "pass":
+            # DF.3b slice 4: `pass<ref T>(x: T): T from x` returns its argument (same loans).
+            return self.ref_expr(st, e[1])
         if k == "closure":
             # R4d d3 (D746): a borrowing closure literal holds a shared / exclusive loan on its
             # captured place (a whole owner for `x.a` captures) until its last call.

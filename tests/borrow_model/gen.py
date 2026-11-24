@@ -20,6 +20,8 @@ PRELUDE = (
     "fn bump(p: &mut i32) { *p += 1; }\n"
     "fn first(p: &i32, q: &i32): &i32 from p { return p; }\n"
     "fn take(x: own Item) { discard x.a; }\n"
+    # DF.3b slice 4: a `<ref T>` instance per reference type (identity: the result keeps x's loan).
+    "fn pass<ref T>(x: T): T from x { return move x; }\n"
 )
 
 I32S, I32M, ITS, ITM = ("&", "i32"), ("&mut", "i32"), ("&", "Item"), ("&mut", "Item")
@@ -75,6 +77,8 @@ def render_expr(e):
         return f"move {e[1]}"
     if k == "first":
         return f"first({render_expr(e[1])}, {render_expr(e[2])})"
+    if k == "pass":
+        return f"pass({render_expr(e[1])})"
     if k == "g":
         return f"g({render_expr(e[1])}, {render_expr(e[2])}, c)"
     if k == "closure":
@@ -351,6 +355,7 @@ class Gen:
             add_closures(random.Random(seed_closure(self.seed)), body)
             params = add_views(random.Random(seed_view(self.seed)), body, list(params))
             params = add_mviews(random.Random(f"mview:{self.seed}"), body, params)
+            body = add_refs(random.Random(f"ref:{self.seed}"), body)
         if ret is not None:
             e = self.ref_expr(scope, ret)
             while e is None or e[0] == "first":
@@ -459,6 +464,27 @@ def add_mviews(rng, body, params):
         body.insert(i, ("decl", "m1", I32M, ("mviewof", "x")))
         body.insert(rng.randrange(i + 1, len(body) + 1), ("bump", ("copy", "m1")))
     return [*params, ("x", ("&mut", "MView"))]
+
+
+def add_refs(rng, body):
+    """DF.3b slice 4: route some reference locals' fresh borrows through `pass<ref T>`
+    (`var r: &mut i32 = pass(&mut n);`), so each reference type gets a `ref T` instance whose
+    result must keep the argument's loan. Own stream, so a seed it skips keeps its program."""
+    if rng.random() >= 0.25:
+        return body
+
+    def walk(stmts):
+        out = []
+        for s in stmts:
+            if (s[0] == "decl" and isinstance(s[2], tuple) and s[2][1] in ("i32", "Item")
+                    and s[3][0] == "borrow" and rng.random() < 0.5):
+                s = (*s[:3], ("pass", s[3]))
+            else:
+                s = tuple(walk(part) if isinstance(part, list) else part for part in s)
+            out.append(s)
+        return out
+
+    return walk(body)
 
 
 def generate(seed):
