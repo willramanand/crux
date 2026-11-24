@@ -334,6 +334,20 @@ target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 install(TARGETS cruxc crux RUNTIME DESTINATION bin)
+# S1 slice 8: the Crux formatter CLI `fmt-cx` (tools/fmt-cx/main.cx), built by the in-tree cruxc.
+# D-C263 (S1.9b slice 2): every configuration builds it and installs it beside `crux`, so a
+# shipped `crux fmt` runs the Crux engine (src/format_main.cpp run_fmt_cx looks next to itself).
+file(GLOB CRUX_FMT_CX_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/*.cx")
+file(GLOB_RECURSE CRUX_FMT_CX_STD CONFIGURE_DEPENDS "${CRUX_STDLIB_DIR}/*.cx")
+set(CRUX_FMT_CX "${CMAKE_CURRENT_BINARY_DIR}/fmt-cx${CMAKE_EXECUTABLE_SUFFIX}")
+# S1 slice 9: Release configs build it at -O2 (`--release`): O0 fmt-cx is ~2.2x slower than
+# C++ `crux fmt`, O2 ~0.6x (crux-fmt-s1.md slice 9 notes).
+add_custom_command(OUTPUT "${CRUX_FMT_CX}"
+  COMMAND cruxc build "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/main.cx" "$<$<CONFIG:Release>:--release>" -o "${CRUX_FMT_CX}"
+  DEPENDS cruxc ${CRUX_FMT_CX_SOURCES} ${CRUX_FMT_CX_STD}
+  COMMENT "Building fmt-cx (Crux formatter CLI)" VERBATIM COMMAND_EXPAND_LISTS)
+add_custom_target(fmt-cx ALL DEPENDS "${CRUX_FMT_CX}")
+install(PROGRAMS "${CRUX_FMT_CX}" DESTINATION bin)
 # H1.3b debugger formatters (docs/TOOLCHAIN.md "Debugger formatters").
 install(FILES runtime/debug/crux.natvis runtime/debug/crux_lldb.py runtime/debug/crux_gdb.py
   DESTINATION share/crux/debug)
@@ -498,17 +512,6 @@ if(BUILD_TESTING)
   # S1 slice 3: Crux formatter layout parser (declarations) vs the C++ SyntaxLayout roles.
   add_test(NAME fmt-cx-layout COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --layout "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux-lex-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-layout-work")
   set_tests_properties(fmt-cx-layout PROPERTIES LABELS fast)
-  # S1 slice 8: the Crux formatter CLI `fmt-cx` (tools/fmt-cx/main.cx), built by the in-tree cruxc.
-  file(GLOB CRUX_FMT_CX_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/*.cx")
-  file(GLOB_RECURSE CRUX_FMT_CX_STD CONFIGURE_DEPENDS "${CRUX_STDLIB_DIR}/*.cx")
-  set(CRUX_FMT_CX "${CMAKE_CURRENT_BINARY_DIR}/fmt-cx${CMAKE_EXECUTABLE_SUFFIX}")
-  # S1 slice 9: Release configs build it at -O2 (`--release`): O0 fmt-cx is ~2.2x slower than
-  # C++ `crux fmt`, O2 ~0.6x (crux-fmt-s1.md slice 9 notes).
-  add_custom_command(OUTPUT "${CRUX_FMT_CX}"
-    COMMAND cruxc build "${CMAKE_CURRENT_SOURCE_DIR}/tools/fmt-cx/main.cx" "$<$<CONFIG:Release>:--release>" -o "${CRUX_FMT_CX}"
-    DEPENDS cruxc ${CRUX_FMT_CX_SOURCES} ${CRUX_FMT_CX_STD}
-    COMMENT "Building fmt-cx (Crux formatter CLI)" VERBATIM COMMAND_EXPAND_LISTS)
-  add_custom_target(fmt-cx ALL DEPENDS "${CRUX_FMT_CX}")
   # S1 slices 5-8: `fmt-cx` output bytes vs `crux fmt` (corpus x option sets), CLI behavior, and the
   # seeded fuzz differential over the crux-fuzz-formatter seeds.
   add_test(NAME fmt-cx-render COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --render "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CRUX_FMT_CX}" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-render-work")
@@ -517,6 +520,9 @@ if(BUILD_TESTING)
   set_tests_properties(fmt-cx-cli PROPERTIES LABELS fast)
   add_test(NAME fmt-cx-fuzz COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --fuzz "${CRUX_FMT_CX}" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-fuzz-work")
   set_tests_properties(fmt-cx-fuzz PROPERTIES LABELS fast)
+  # D-C263: a staged `cmake --install` ships fmt-cx beside crux and `crux fmt` runs it.
+  add_test(NAME stage-install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/stage_install.py" "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test-stage-install" --config "$<CONFIG>")
+  set_tests_properties(stage-install PROPERTIES LABELS fast)
   # L4: @build::embed accepts, package-escape refusals, cache invalidation (core-ergonomics.md section 4).
   add_test(NAME embed COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_embed.py" "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-embed-work")
   set_tests_properties(embed PROPERTIES LABELS fast)
