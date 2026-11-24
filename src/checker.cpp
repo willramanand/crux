@@ -3765,7 +3765,7 @@ static SealedOwner sealed_owner(const std::string& owner) {
     return named.numeric() || named.string_view() ? SealedOwner::Scalar : SealedOwner::None;
 }
 static const std::vector<GenericParam>& sealed_view_params() {
-    static const std::vector<GenericParam> params{GenericParam{.name = "T"}};
+    static const std::vector<GenericParam> params{GenericParam{.name = "T", .span = {}}};
     return params;
 }
 class Checker {
@@ -6196,7 +6196,7 @@ class Checker {
                 match_home = home;
             }
         }
-        if (!match && !qualified.empty()) {
+        if (!match && !qualified.empty() && qualified_home) {
             if (auto* f = qualified_candidate(qualified, *qualified_home, display_type(type), name,
                                               span)) {
                 return usable(f);
@@ -6292,24 +6292,20 @@ class Checker {
     }
     // R5c.1 (D-R5c.10): a sealed std method of a built-in receiver (`type` with references
     // stripped): a view (`Slice` / `SliceMut` methods both answer, the receiver's mutability
-    // is checked as an argument), an int / float or StringView. Any loaded std unit counts.
+    // is checked as an argument), an int / float or StringView. Any loaded std unit counts
+    // (D-C292); lookup goes through the signature pass's name index (`program.sealed_methods`).
     Function* sealed_method(const Type& type, const std::string& name) {
         const bool view = type.form == Type::Array && type.length == Type::unsized;
         if (!view && !(type.form == Type::Named && (type.numeric() || type.string_view()))) {
             return nullptr;
         }
-        for (const auto& target : program.units) {
-            if (!target->shipped_std) {
-                continue;
-            }
-            for (auto& f : target->module.functions) {
-                if (!f.sealed_builtin || !f.method_type ||
-                    f.name.substr(f.name.find('.') + 1) != name) {
-                    continue;
-                }
-                if (view ? f.method_type->form == Type::Array : *f.method_type == type) {
-                    return &f;
-                }
+        const auto found = program.sealed_methods.find(name);
+        if (found == program.sealed_methods.end()) {
+            return nullptr;
+        }
+        for (auto* f : found->second) {
+            if (view ? f->method_type->form == Type::Array : *f->method_type == type) {
+                return f;
             }
         }
         return nullptr;
@@ -6322,6 +6318,21 @@ class Checker {
             return bound_method(type, name, span);
         }
         if (auto* f = sealed_method(type, name)) {
+            // Precedence (R5c.1): a sealed method answers before a conformance / enum method;
+            // std keeps their names apart, so a scalar clash (`u32.eq` sealed + `ops::Eq`) is a
+            // std bug reported here instead of a silent shadow.
+            if (f->method_type->form == Type::Named) {
+                for (const auto& [key, value] : program.conformance_methods) {
+                    if (std::get<1>(key) == type.name && std::get<3>(key) == name) {
+                        std::string message = "method '";
+                        message += name;
+                        message += "' of ";
+                        message += type.name;
+                        message += " is both a sealed std method and a conformance method";
+                        s.fail("E0416", message, span);
+                    }
+                }
+            }
             return usable(f);
         }
         auto structure = program.structures->find(type.name);
@@ -14500,6 +14511,12 @@ class Phases {
                             }
                             f.method_type = receiver;
                             f.sealed_builtin = true;
+                            if (unit->shipped_std) {
+                                auto& index = program.sealed_methods[method];
+                                if (std::ranges::find(index, &f) == index.end()) {
+                                    index.push_back(&f);
+                                }
+                            }
                         } else if (f.conformance_statement) {
                             if (auto target = statement_method_type(*unit, f, method)) {
                                 f.method_type = *target;

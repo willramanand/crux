@@ -1757,6 +1757,9 @@ struct Program {
     // spellings).
     static constexpr int phase_constants = 1, phase_signatures = 2, phase_bodies = 3,
                          phase_other = 4, phase_never = 5;
+    // R5c.1 (D-R5c.10): the sealed std methods on built-in types by method name, filled by the
+    // signature pass (shipped std units only; they live as long as the program).
+    std::map<std::string, std::vector<Function*>> sealed_methods;
     bool phases_complete = false;
     bool borrows_checked = false;
     bool instance_bounds_ready = false; // D478, see instance_bound_checks

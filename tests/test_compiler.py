@@ -17923,6 +17923,13 @@ fn main():i32{
             data = self.reject("module m; " + text, "E0415")
             self.assertIn("methods on the built-in type " + owner + " are sealed (only std defines them)",
                           data["diagnostics"][0]["message"])
+        # Slice a review nits: the sealed path keeps the receiver + loan checks.
+        head = "module main; import std::slice; fn main() { var xs: u32[2] = [1, 2]; "
+        self.reject(head + "let s: Slice<u32> = &xs; s.reverse(); }", "E0102")
+        self.reject(head + "let m: SliceMut<u32> = &mut xs; let f = m.first(); m.reverse(); "
+                    "let g = f; }", "E0202")
+        self.reject(head + "let s: Slice<u32> = &xs; let f = s.first(); xs[0] = 7; let g = f; }",
+                    "E0202")
 
     def test_std_set(self):
         # R5.10c: Set<T: Hash + Eq> on Map<T, Present>. basic(): insert (bool) / contains / get / remove /
