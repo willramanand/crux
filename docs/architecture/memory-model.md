@@ -200,6 +200,29 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   "not bound" list (unchanged). The mapping (`clang_Type_getValueType`, `import std::atomic::Atomic`,
   D-H4.10 E0860 for non-lock-free) goes to the R6a bind-c work: lane A owns bind-c now (r6a-9e3). Alt:
   map it here.
+- D888 (H4.6) litmus SB rel / acq control stays in the `fast` label: a blind run reruns the whole
+  program up to 2 times (every check again, forbidden outcomes included); still blind on a host with
+  < 2 CPUs -> skip with a printed message, else fail. Moving the test off `fast` would drop the only
+  per-commit real-thread atomics check. Alt: label `full` only, or a fixed retry count without skip.
+
+## H4.6 phase end
+- Gates on the final tip: G1 build, G8 check-cpp, G2 fast ctest, G7 perf gate (Windows); Linux (WSL
+  mirror) by hand with `CRUX_INTERNAL_RECHECK_INSTANCES=1`: ctest `litmus` (C twin + Crux threads +
+  TSan part), `sanitize-thread`, `c-atomic-twins`, test_compiler std sync / channel / thread rows.
+  Hello world `--release` 156672 B (unchanged vs h4-4).
+- h4-4 review nits fixed: litmus C driver releases + joins started workers when a thread fails to
+  start (hook `CRUX_LITMUS_FAIL_THREAD`, part 1b; old driver hangs); blind control rerun / 1-CPU skip
+  (D888); stop path escapes quote / CR / LF in the Crux literal; `--icf=none` only when a sanitizer
+  runtime is linked (llvm-smoke). Debt BUG fixed: a `&mut T` capture passed to a `&mut T` parameter
+  reborrows exclusively (checker `passes_mutably`; other callee shapes = debt row).
+- Security review (spec security list, H4 scope): no network protocol, no persistence / file format
+  change (interface text gains share / transfer per type; cache keys change, no `crux-cache` bump,
+  section "Format bumps, security"), no untrusted-input parsing: atomics, statics, litmus and the TSan
+  runtime twins read only compiler-trusted source + toolchain archives. The only env inputs
+  (`CRUX_LITMUS_*`) are test-only, read by the test driver. Nothing to bound -> no mitigation tests.
+  Soundness (E0863 bypass hunt, static placement, order validation) = the phase-end reviewer (high).
+- Left: aarch64 litmus rows, bind-c `_Atomic` mapping (lane A), `Scope.start` with `R = void` (debt
+  rows); H4.2c null-niche `T*?` stays open.
 
 ## H4.4 / H4.5 implementation notes
 - H4.4: ctest `litmus` (tests/interop_twins/test_litmus.py, labels fast / interop / threads). One Crux

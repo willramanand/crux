@@ -883,7 +883,17 @@ Lane C (tooling):
       SB rel / acq control, <= 10 s per test + stop file D886; memory-model.md `## H4.4 / H4.5 implementation notes`)
 - [x] H4.5 [S] CI:23 / CI:83 C atomics import note, R8 pointer, manual chapter "Atomics and statics"
       (manual 22; bind-c `_Atomic` mapping = debt row, D887)
-- [ ] H4.6 [O] Phase end: reviewer high (memory model = soundness) + gates
+- [x] H4.6 [O] Phase end: reviewer high (memory model = soundness) + gates G1 G8 G2 G7, Linux threading
+      by hand, h4-4 nits, D888 (memory-model.md `## H4.6 phase end`); H4.2c stays open
+  - [ ] H4 sign-off (pending, user):
+    - Automated (Win): `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7`; Linux:
+      `pwsh -NoProfile -File scripts/gates.ps1 -MirrorOnly`, then in WSL `bash <mirror>/scripts/build-linux.sh`
+      + `CRUX_INTERNAL_RECHECK_INSTANCES=1 ctest --test-dir <mirror>/build-linux -R "litmus|sanitize-thread|c-atomic-twins"`
+    - Manual: read manual 22 "Atomics and statics"; write a small program with a `static` `Atomic<u64>`
+      counter bumped by 4 `thread::scope` workers (`fetch_add`), print the total; `crux build --release`
+      and run (Win + WSL); on Linux rebuild with `--sanitize=thread`: no ThreadSanitizer report
+    - Manual: put a `Cell<i32>` in a `static` -> E0862 (not Share); share a struct holding a raw pointer
+      across `thread::scope` without `impl unsafe Share` -> E0863 / Share error with a fix hint
 
 ## H5 Conditions + build configuration (after H4) — design: `docs/architecture/build-config.md`, spec: amendment §8.1 + §1 rule 2
 
