@@ -494,6 +494,11 @@ LAYOUT_SNIPPETS = {
     "bounded-member": (b"module m;\nimport std::ops;\nstruct Box<T, U> { v: T; w: U; }\n"
                        b"fn Box<T: ops::Eq + Copy, U>.same(self: &Self, o: &Self): bool { return self.v == o.v; }\n"
                        b"fn Box.plain(self: &Self): i32 { return 1; }\n"),
+    # R5c.1 slice 3: a plain owner head (E0419 program) + a conditional conformance head (D-C294).
+    "plain-owner-args": (b"module m;\nstruct Box<T> { v: T; }\nfn Box<T>.m(self: &Self): i32 { return 1; }\n"
+                         b"fn Box<u8, Box<T>>.n(self: &Self) {}\n"),
+    "conditional-conformance": (b"module m;\nimport std::ops;\nstruct Box<T, U> { v: T; w: U; }\n"
+                                b"Box<T: ops::Eq + ops::Order, U: ops::Eq> impl ops::Eq;\n"),
 }
 
 # Large tables (slice 7: growable, no capacity caps): 1000 `>>=` splits of nested generics,

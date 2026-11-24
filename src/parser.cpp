@@ -3268,6 +3268,12 @@ class Parser {
                     f.owner_bounds_span = peek().span;
                     f.owner_bounds = generic_params();
                     owner_args.reset();
+                } else if (owner_args && layout) {
+                    // R5c.1 slice 3: the formatter keeps a plain `fn Owner<T>.m` (E0419 in the
+                    // checker) as written, so its tokens go through the layout as type args
+                    // (fmt-cx `type_arguments`).
+                    pos = owner_start;
+                    type_arguments();
                 }
                 if (at(".")) {
                     // IS1 A1: `fn q::Sq.m` (module-qualified receiver) and
