@@ -12,6 +12,7 @@ module layout;
 import lex;
 import std::ascii;
 import std::collection::ArrayList;
+import std::string::StringView;
 
 // Roles as the C++ `SyntaxLayout::Role` numbers.
 pub const prefix: u32 = 1;
@@ -114,13 +115,13 @@ pub fn empty(): Layout {
     };
 }
 
-fn named(src: Slice<u8>, t: lex::Token, list: &ArrayList<lex::Token>): bool {
+fn named(src: StringView, t: lex::Token, list: &ArrayList<lex::Token>): bool {
     var i: usize = 0;
     while (i < list.len()) {
         let o = list[i];
         if (o.end - o.start == t.end - t.start) {
             var k: usize = 0;
-            while (k < t.end - t.start && src[o.start + k] == src[t.start + k]) {
+            while (k < t.end - t.start && src.bytes()[o.start + k] == src.bytes()[t.start + k]) {
                 k += 1;
             }
             if (k == t.end - t.start) {
@@ -184,7 +185,7 @@ fn mark_here(p: &mut Layout, role: u32) {
 }
 
 // `mark(need(word), role)`.
-fn mark_need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>, role: u32) {
+fn mark_need(src: StringView, p: &mut Layout, word: Slice<u8>, role: u32) {
     let at = need(src, p, word);
     mark(p, at, role);
 }
@@ -213,14 +214,14 @@ fn ended(p: &mut Layout): bool {
 }
 
 // True when the current token's text is exactly `word`.
-fn at(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): bool {
+fn at(src: StringView, p: &mut Layout, word: Slice<u8>): bool {
     let t = p.tok;
     if (t.end - t.start != word.len() || lex::code(t.kind) == 4) {
         return false;
     }
     var i: usize = 0;
     while (i < word.len()) {
-        if (src[t.start + i] != word[i]) {
+        if (src.bytes()[t.start + i] != word[i]) {
             return false;
         }
         i += 1;
@@ -228,7 +229,7 @@ fn at(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): bool {
     return true;
 }
 
-fn take(src: Slice<u8>, p: &mut Layout) {
+fn take(src: StringView, p: &mut Layout) {
     if (lex::code(p.tok.kind) == 4) {
         return;
     }
@@ -239,7 +240,7 @@ fn take(src: Slice<u8>, p: &mut Layout) {
     }
 }
 
-fn eat(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): bool {
+fn eat(src: StringView, p: &mut Layout, word: Slice<u8>): bool {
     if (at(src, p, word)) {
         take(src, p);
         return true;
@@ -248,7 +249,7 @@ fn eat(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): bool {
 }
 
 // `need`: the token start, or a parse failure.
-fn need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): usize {
+fn need(src: StringView, p: &mut Layout, word: Slice<u8>): usize {
     let start = p.tok.start;
     if (eat(src, p, word) == false) {
         fail(p);
@@ -257,11 +258,11 @@ fn need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): usize {
 }
 
 // C++ `reserved_word` (src/parser.cpp): words that never name anything, space-separated.
-fn reserved(src: Slice<u8>, p: &mut Layout): bool {
+fn reserved(src: StringView, p: &mut Layout): bool {
     return reserved_token(src, p.tok);
 }
 
-fn reserved_token(src: Slice<u8>, t: lex::Token): bool {
+fn reserved_token(src: StringView, t: lex::Token): bool {
     if (lex::code(t.kind) != 0) {
         return false;
     }
@@ -271,7 +272,7 @@ fn reserved_token(src: Slice<u8>, t: lex::Token): bool {
     while (i + n + 1 < words.len()) {
         if (words[i] == b' ' && words[i + n + 1] == b' ') {
             var j: usize = 0;
-            while (j < n && words[i + 1 + j] == src[t.start + j]) {
+            while (j < n && words[i + 1 + j] == src.bytes()[t.start + j]) {
                 j += 1;
             }
             if (j == n) {
@@ -283,7 +284,7 @@ fn reserved_token(src: Slice<u8>, t: lex::Token): bool {
     return false;
 }
 
-fn identifier(src: Slice<u8>, p: &mut Layout) {
+fn identifier(src: StringView, p: &mut Layout) {
     if (lex::code(p.tok.kind) != 0 || reserved(src, p)) {
         fail(p);
         return;
@@ -292,7 +293,7 @@ fn identifier(src: Slice<u8>, p: &mut Layout) {
 }
 
 // C++ `member_name` (D678): after `.`, the keyword `new` is a member name too.
-fn member_name(src: Slice<u8>, p: &mut Layout) {
+fn member_name(src: StringView, p: &mut Layout) {
     if (lex::code(p.tok.kind) == 0 && at(src, p, "new".bytes())) {
         take(src, p);
         return;
@@ -300,7 +301,7 @@ fn member_name(src: Slice<u8>, p: &mut Layout) {
     identifier(src, p);
 }
 
-fn path(src: Slice<u8>, p: &mut Layout) {
+fn path(src: StringView, p: &mut Layout) {
     identifier(src, p);
     while (p.failed == 0 && eat(src, p, "::".bytes())) {
         identifier(src, p);
@@ -308,13 +309,13 @@ fn path(src: Slice<u8>, p: &mut Layout) {
 }
 
 // True when token `t` has exactly the text `word`.
-fn is(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
+fn is(src: StringView, t: lex::Token, word: Slice<u8>): bool {
     if (t.end - t.start != word.len() || lex::code(t.kind) == 4) {
         return false;
     }
     var i: usize = 0;
     while (i < word.len()) {
-        if (src[t.start + i] != word[i]) {
+        if (src.bytes()[t.start + i] != word[i]) {
             return false;
         }
         i += 1;
@@ -323,18 +324,18 @@ fn is(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
 }
 
 // The token after the current one (C++ `ts[pos + 1]`).
-fn following(src: Slice<u8>, p: &mut Layout): lex::Token {
+fn following(src: StringView, p: &mut Layout): lex::Token {
     return lex::next(src, p.tok.end);
 }
 
 // Token `t` spells `word` exactly (any kind but end).
-fn spells(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
+fn spells(src: StringView, t: lex::Token, word: Slice<u8>): bool {
     if (t.end - t.start != word.len() || lex::code(t.kind) == 4) {
         return false;
     }
     var i: usize = 0;
     while (i < word.len()) {
-        if (src[t.start + i] != word[i]) {
+        if (src.bytes()[t.start + i] != word[i]) {
             return false;
         }
         i += 1;
@@ -343,14 +344,14 @@ fn spells(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
 }
 
 // A word that is not reserved (C++ `word` lambda in conformance_statement_start).
-fn plain_word(src: Slice<u8>, t: lex::Token): bool {
+fn plain_word(src: StringView, t: lex::Token): bool {
     return lex::code(t.kind) == 0 && reserved_token(src, t) == false;
 }
 
 // C++ `conformance_statement_start` (c-debt-batch1, is1-c12 nit): true at
 // `Word {:: Word} [<..>] impl`, so `c fn`, `c struct`, `union U`, `T* impl` keep the
 // declaration path like C++. Linear token scan, no recursion.
-fn statement_start(src: Slice<u8>, p: &mut Layout): bool {
+fn statement_start(src: StringView, p: &mut Layout): bool {
     var t = p.tok;
     if (plain_word(src, t) == false) {
         return false;
@@ -374,10 +375,10 @@ fn statement_start(src: Slice<u8>, p: &mut Layout): bool {
             }
             if (spells(src, t, "<".bytes())) {
                 depth += 1;
-            } else if (k == 3 && src[t.start] == b'>') {
+            } else if (k == 3 && src.bytes()[t.start] == b'>') {
                 var closes: usize = 0;
                 var i = t.start;
-                while (i < t.end && src[i] == b'>') {
+                while (i < t.end && src.bytes()[i] == b'>') {
                     closes += 1;
                     i += 1;
                 }
@@ -400,7 +401,7 @@ fn statement_start(src: Slice<u8>, p: &mut Layout): bool {
 
 // H4.1b (C++ `bounded_statement_head`): `Name<.. P: B ..> impl` = a bounded head (conditional
 // marker): a `:` right after a word inside the angle group. Linear token scan, no recursion.
-fn bounded_head(src: Slice<u8>, p: &mut Layout): bool {
+fn bounded_head(src: StringView, p: &mut Layout): bool {
     var t = lex::next(src, p.tok.end);
     if (spells(src, t, "<".bytes()) == false) {
         return false;
@@ -434,22 +435,22 @@ fn split_first(p: &mut Layout, role: u32) {
 }
 
 // `close_angle`: one closing angle, splitting `>>` / `>=` / `>>=` into `>` + rest.
-fn close_angle(src: Slice<u8>, p: &mut Layout) {
+fn close_angle(src: StringView, p: &mut Layout) {
     let t = p.tok;
-    if (lex::code(t.kind) == 3 && t.end - t.start > 1 && src[t.start] == b'>') {
+    if (lex::code(t.kind) == 3 && t.end - t.start > 1 && src.bytes()[t.start] == b'>') {
         split_first(p, angle_close);
         return;
     }
     mark_need(src, p, ">".bytes(), angle_close);
 }
 
-fn literal_argument(src: Slice<u8>, p: &mut Layout): bool {
+fn literal_argument(src: StringView, p: &mut Layout): bool {
     let kind = lex::code(p.tok.kind);
     return kind == 1 || kind == 6 || at(src, p, "-".bytes());
 }
 
 // `type_arguments`: `<A, B>`; a number / char literal (optionally negated) for a const parameter.
-fn type_arguments(src: Slice<u8>, p: &mut Layout) {
+fn type_arguments(src: StringView, p: &mut Layout) {
     mark_need(src, p, "<".bytes(), angle_open);
     while (p.failed == 0) {
         if (literal_argument(src, p)) {
@@ -468,7 +469,7 @@ fn type_arguments(src: Slice<u8>, p: &mut Layout) {
     close_angle(src, p);
 }
 
-fn generic_params(src: Slice<u8>, p: &mut Layout) {
+fn generic_params(src: StringView, p: &mut Layout) {
     if (at(src, p, "<".bytes()) == false) {
         return;
     }
@@ -519,13 +520,13 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
 }
 
 // True at `Fn(`, `FnMut(` or `FnOnce(` (C++ parser.cpp: the word, then `(` right after).
-fn at_fn_interface(src: Slice<u8>, p: &mut Layout): bool {
+fn at_fn_interface(src: StringView, p: &mut Layout): bool {
     let word = at(src, p, "Fn".bytes()) || at(src, p, "FnMut".bytes()) || at(src, p, "FnOnce".bytes());
     return word && is(src, lex::next(src, p.tok.end), "(".bytes());
 }
 
 // `(A, B): R` after `Fn` / `FnMut` / `FnOnce` (R4d d3: bounds and `&Fn(A): R` types).
-fn fn_interface_tail(src: Slice<u8>, p: &mut Layout) {
+fn fn_interface_tail(src: StringView, p: &mut Layout) {
     mark_need(src, p, "(".bytes(), list);
     if (at(src, p, ")".bytes()) == false) {
         while (p.failed == 0) {
@@ -542,7 +543,7 @@ fn fn_interface_tail(src: Slice<u8>, p: &mut Layout) {
 }
 
 // One generic bound: an interface path (`ops::Mul<f32>` args) or `Fn(A): R` (C++ generic_params).
-fn bound(src: Slice<u8>, p: &mut Layout) {
+fn bound(src: StringView, p: &mut Layout) {
     if (at_fn_interface(src, p)) {
         take(src, p);
         fn_interface_tail(src, p);
@@ -551,7 +552,7 @@ fn bound(src: Slice<u8>, p: &mut Layout) {
     path(src, p);
 }
 
-fn type_atom(src: Slice<u8>, p: &mut Layout) {
+fn type_atom(src: StringView, p: &mut Layout) {
     if (eat(src, p, "(".bytes())) {
         // D591: `x as (u8*)` parses the pointer suffix (C++ `CastTypeScope` false).
         let outer = p.in_cast;
@@ -634,7 +635,7 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
 // True when word `name` is one of the current fn's generic parameter names: a word right after
 // `<`, `,` or `const` at depth 1 of `params_start..params_end` (bounds, defaults and const types
 // never match, nor words nested in them: `<S: Into<Foo>>` names `S` only, like C++ `g.name`).
-fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
+fn type_parameter(src: StringView, p: &mut Layout, name: lex::Token): bool {
     var at_byte = p.params_start;
     var param_slot = false;
     var depth: usize = 0;
@@ -646,7 +647,7 @@ fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
         at_byte = t.end;
         if (param_slot && lex::code(t.kind) == 0 && t.end - t.start == name.end - name.start) {
             var i: usize = 0;
-            while (i < t.end - t.start && src[t.start + i] == src[name.start + i]) {
+            while (i < t.end - t.start && src.bytes()[t.start + i] == src.bytes()[name.start + i]) {
                 i += 1;
             }
             if (i == t.end - t.start) {
@@ -655,10 +656,10 @@ fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
         }
         if (is(src, t, "<".bytes())) {
             depth += 1;
-        } else if (lex::code(t.kind) == 3 && src[t.start] == b'>') {
+        } else if (lex::code(t.kind) == 3 && src.bytes()[t.start] == b'>') {
             // `>`, `>>`, `>=`, `>>=`: each leading `>` closes one list.
             var k = t.start;
-            while (k < t.end && src[k] == b'>' && depth > 0) {
+            while (k < t.end && src.bytes()[k] == b'>' && depth > 0) {
                 depth -= 1;
                 k += 1;
             }
@@ -672,7 +673,7 @@ fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
 }
 
 // One nesting level of a type: `type_level` with the depth cap around it.
-fn type_head(src: Slice<u8>, p: &mut Layout) {
+fn type_head(src: StringView, p: &mut Layout) {
     if (p.depth == max_depth) {
         p.failed = 3;
         return;
@@ -682,7 +683,7 @@ fn type_head(src: Slice<u8>, p: &mut Layout) {
     p.depth -= 1;
 }
 
-fn type_level(src: Slice<u8>, p: &mut Layout) {
+fn type_level(src: StringView, p: &mut Layout) {
     if (at(src, p, "&".bytes())) {
         mark_here(p, prefix);
         take(src, p);
@@ -739,7 +740,7 @@ fn type_level(src: Slice<u8>, p: &mut Layout) {
 }
 
 /// `Parser::type`: head + optional `?` (Suffix).
-fn parse_type(src: Slice<u8>, p: &mut Layout) {
+fn parse_type(src: StringView, p: &mut Layout) {
     if (p.failed != 0) {
         return;
     }
@@ -781,7 +782,7 @@ const arg_symbol: u32 = 6;
 
 // Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
 // n-th name here; `directive_row` holds its columns.
-fn directive(src: Slice<u8>, space: lex::Token, name: lex::Token): u32 {
+fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
     let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text ".bytes();
     let s = space.end - space.start;
     let n = name.end - name.start;
@@ -791,14 +792,14 @@ fn directive(src: Slice<u8>, space: lex::Token, name: lex::Token): u32 {
         if (rows[i] == b' ') {
             row += 1;
             var j: usize = 0;
-            while (j < s && i + 1 + j < rows.len() && rows[i + 1 + j] == src[space.start + j]) {
+            while (j < s && i + 1 + j < rows.len() && rows[i + 1 + j] == src.bytes()[space.start + j]) {
                 j += 1;
             }
             var k: usize = i + 1 + s;
             if (j == s && k + 2 + n < rows.len() && rows[k] == b':' && rows[k + 1] == b':') {
                 k += 2;
                 j = 0;
-                while (j < n && rows[k + j] == src[name.start + j]) {
+                while (j < n && rows[k + j] == src.bytes()[name.start + j]) {
                     j += 1;
                 }
                 if (j == n && rows[k + n] == b' ') {
@@ -831,12 +832,12 @@ fn directive_row(row: u32): u32 {
 
 // C++ `literal_number`: an unsuffixed integer (`_` separators, `0x` / `0o` / `0b`) that fits
 // u64; false otherwise. Sets `value`.
-fn literal_number(src: Slice<u8>, t: lex::Token, value: &mut u64): bool {
+fn literal_number(src: StringView, t: lex::Token, value: &mut u64): bool {
     var i = t.start;
     var digits: usize = 0;
     var c = t.start;
     while (c < t.end) {
-        if (src[c] != b'_') {
+        if (src.bytes()[c] != b'_') {
             digits += 1;
         }
         c += 1;
@@ -848,11 +849,11 @@ fn literal_number(src: Slice<u8>, t: lex::Token, value: &mut u64): bool {
     var seen: usize = 0;
     c = t.start;
     while (c < t.end && seen < 2) {
-        if (src[c] != b'_') {
+        if (src.bytes()[c] != b'_') {
             if (seen == 0) {
-                first = src[c];
+                first = src.bytes()[c];
             } else {
-                second = src[c];
+                second = src.bytes()[c];
             }
             seen += 1;
         }
@@ -876,7 +877,7 @@ fn literal_number(src: Slice<u8>, t: lex::Token, value: &mut u64): bool {
     }
     var v: u64 = 0;
     while (i < t.end) {
-        let b = src[i];
+        let b = src.bytes()[i];
         i += 1;
         if (b == b'_') {
             continue;
@@ -901,7 +902,7 @@ fn literal_number(src: Slice<u8>, t: lex::Token, value: &mut u64): bool {
 // C++ `builtin_annotation`, after `@` + a reserved non-target namespace: `::name[(arg)]`, the
 // registry lookup, repeats (E0803) and the argument check (E0802). Records the row in
 // `p.directives` for `attach`.
-fn builtin_annotation(src: Slice<u8>, p: &mut Layout, space: lex::Token) {
+fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
     need(src, p, "::".bytes());
     let name = p.tok;
     identifier(src, p);
@@ -937,7 +938,7 @@ fn builtin_annotation(src: Slice<u8>, p: &mut Layout, space: lex::Token) {
                 }
             } else if (kind == 5) {
                 text = true;
-                if (src[arg.start] == b'$') {
+                if (src.bytes()[arg.start] == b'$') {
                     fail(p); // C++ `decode_text` E0007: `$"..."` is not a complete text literal
                 }
             } else if (kind == 0) {
@@ -1012,7 +1013,7 @@ fn attach(p: &mut Layout, target: u32) {
 // C++ `directive_attachable` + the attach kind of the declaration at the current token
 // (`[pub] struct`, `c struct`, `c union`, `let` / `var`, `extern C let / var`, `extern` /
 // `export C fn`); 0 = no directive attaches (E0801 before it parses).
-fn directive_target(src: Slice<u8>, p: &mut Layout): u32 {
+fn directive_target(src: StringView, p: &mut Layout): u32 {
     var t = p.tok;
     if (spells(src, t, "pub".bytes())) {
         t = lex::next(src, t.end);
@@ -1046,7 +1047,7 @@ fn directive_target(src: Slice<u8>, p: &mut Layout): u32 {
 
 // `@build::embed("file")` / `@build::embed_text("file")` in an expression (C++
 // `Parser::embedding`, L4), at the `@`: one plain string literal, no options yet (E0901).
-fn embedding(src: Slice<u8>, p: &mut Layout) {
+fn embedding(src: StringView, p: &mut Layout) {
     mark_here(p, prefix);
     take(src, p);
     identifier(src, p); // `build`
@@ -1057,7 +1058,7 @@ fn embedding(src: Slice<u8>, p: &mut Layout) {
     }
     take(src, p);
     mark_need(src, p, "(".bytes(), tight);
-    if (lex::code(p.tok.kind) != 5 || src[p.tok.start] == b'$') {
+    if (lex::code(p.tok.kind) != 5 || src.bytes()[p.tok.start] == b'$') {
         fail(p); // C++ E0802: one string literal path
         return;
     }
@@ -1069,7 +1070,7 @@ fn embedding(src: Slice<u8>, p: &mut Layout) {
 }
 
 // C++ `annotations::reserved_namespace` minus `target`.
-fn reserved_namespace(src: Slice<u8>, t: lex::Token): bool {
+fn reserved_namespace(src: StringView, t: lex::Token): bool {
     return spells(src, t, "build".bytes()) || spells(src, t, "link".bytes()) ||
            spells(src, t, "codegen".bytes()) || spells(src, t, "layout".bytes()) ||
            spells(src, t, "runtime".bytes());
@@ -1078,7 +1079,7 @@ fn reserved_namespace(src: Slice<u8>, t: lex::Token): bool {
 // An `@` stack (C++ `target_annotations`): `@target::os("x")` conditions (each ends a line,
 // `target_conditions` span end) and built-in directives into `p.directives`. `@` Prefix,
 // `(` Tight. Sets `p.targeted` when a condition parsed.
-fn annotations(src: Slice<u8>, p: &mut Layout) {
+fn annotations(src: StringView, p: &mut Layout) {
     p.targeted = false;
     while (p.failed == 0 && at(src, p, "@".bytes())) {
         mark_here(p, prefix);
@@ -1132,7 +1133,7 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
     }
 }
 
-fn signature(src: Slice<u8>, p: &mut Layout) {
+fn signature(src: StringView, p: &mut Layout) {
     let from = p.tok.start;
     let generic = at(src, p, "<".bytes());
     generic_params(src, p);
@@ -1167,7 +1168,7 @@ fn signature(src: Slice<u8>, p: &mut Layout) {
             // C++ E0124: a `params` type is exactly `Slice<T>` (not `SliceMut<T>`, no suffix).
             if (p.variadic && (spells(src, type_start, "Slice".bytes()) == false ||
                                spells(src, lex::next(src, type_start.end), "<".bytes()) == false ||
-                               src[p.last_end - 1] != b'>')) {
+                               src.bytes()[p.last_end - 1] != b'>')) {
                 fail(p);
             }
             if (eat(src, p, ",".bytes()) == false || at(src, p, ")".bytes())) {
@@ -1195,7 +1196,7 @@ fn signature(src: Slice<u8>, p: &mut Layout) {
 }
 
 // `name: type` fields separated by `,` up to `}` (enum variant payloads).
-fn variant_fields(src: Slice<u8>, p: &mut Layout) {
+fn variant_fields(src: StringView, p: &mut Layout) {
     if (at(src, p, "}".bytes())) {
         return;
     }
@@ -1211,7 +1212,7 @@ fn variant_fields(src: Slice<u8>, p: &mut Layout) {
 }
 
 // IS1 C2 (C++ `conformance_list`): `[unsafe] I<..> {, [unsafe] I<..>}` after `impl`.
-fn conformance_list(src: Slice<u8>, p: &mut Layout) {
+fn conformance_list(src: StringView, p: &mut Layout) {
     while (p.failed == 0) {
         eat(src, p, "unsafe".bytes());
         parse_type(src, p);
@@ -1223,7 +1224,7 @@ fn conformance_list(src: Slice<u8>, p: &mut Layout) {
 
 // C++ `qualifier_follows`: at a `<` after a receiver segment, true when its matching `>` is
 // followed by `.` (`fn Vec3.Mul<f32>.mul`), false for a method's generics (`fn Pair.m<C>(`).
-fn qualifier_follows(src: Slice<u8>, p: &mut Layout): bool {
+fn qualifier_follows(src: StringView, p: &mut Layout): bool {
     var depth: i64 = 0;
     var t = p.tok;
     while (true) {
@@ -1235,9 +1236,9 @@ fn qualifier_follows(src: Slice<u8>, p: &mut Layout): bool {
         }
         if (is(src, t, "<".bytes())) {
             depth += 1;
-        } else if (kind == 3 && src[t.start] == b'>') {
+        } else if (kind == 3 && src.bytes()[t.start] == b'>') {
             var j = t.start;
-            while (j < t.end && src[j] == b'>') {
+            while (j < t.end && src.bytes()[j] == b'>') {
                 j += 1;
             }
             if (j != t.end) {
@@ -1278,7 +1279,7 @@ fn owner_bounded(src: Slice<u8>, p: &mut Layout): bool {
 }
 
 // C++ `receiver_tail`: `. [iface_ref .] name` after a receiver path.
-fn receiver_tail(src: Slice<u8>, p: &mut Layout) {
+fn receiver_tail(src: StringView, p: &mut Layout) {
     need(src, p, ".".bytes());
     member_name(src, p);
     var module_qualified = false;
@@ -1297,7 +1298,7 @@ fn receiver_tail(src: Slice<u8>, p: &mut Layout) {
     member_name(src, p);
 }
 
-fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
+fn enum_declaration(src: StringView, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
     if (eat(src, p, "impl".bytes())) {
@@ -1323,7 +1324,7 @@ fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
 
 // R6a.7 (C++ module loop): `E[: T] [impl I] { a = [-]1, .. }` after `c enum`; the `-` is a
 // Prefix.
-fn c_enum_declaration(src: Slice<u8>, p: &mut Layout) {
+fn c_enum_declaration(src: StringView, p: &mut Layout) {
     identifier(src, p);
     if (eat(src, p, ":".bytes())) {
         parse_type(src, p);
@@ -1347,7 +1348,7 @@ fn c_enum_declaration(src: Slice<u8>, p: &mut Layout) {
     need(src, p, "}".bytes());
 }
 
-fn struct_declaration(src: Slice<u8>, p: &mut Layout) {
+fn struct_declaration(src: StringView, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
     if (eat(src, p, "impl".bytes())) {
@@ -1377,7 +1378,7 @@ fn struct_declaration(src: Slice<u8>, p: &mut Layout) {
     need(src, p, "}".bytes());
 }
 
-fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
+fn interface_declaration(src: StringView, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
     mark_need(src, p, "{".bytes(), members);
@@ -1404,7 +1405,7 @@ fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
 // declaration keeps its annotation ends (D-C85: interfaces + conformance statements too).
 // IS1 C4: a legacy `impl I for T { .. }` block (C++ E0701) is no declaration: `impl` is
 // reserved, so it falls to the `fn` path and fails like C++ refuses it.
-fn declaration(src: Slice<u8>, p: &mut Layout) {
+fn declaration(src: StringView, p: &mut Layout) {
     var inlined = false;
     if (at(src, p, "inline".bytes()) || at(src, p, "noinline".bytes())) {
         take(src, p);
@@ -1588,7 +1589,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
 
 /// Parses a whole module into `p` (C++ `Parser::module`). `p.failed` != 0 on a parse error or a
 /// depth cap; the tables then hold what was parsed so far.
-pub fn parse(src: Slice<u8>, p: &mut Layout) {
+pub fn parse(src: StringView, p: &mut Layout) {
     p.failed = 0;
     p.locals.clear();
     p.mark_count = 0;
@@ -1664,7 +1665,7 @@ const shape_place: u32 = 7;
 
 // R4d d2 (C++ `Parser::closure_literal`), after `fn`: `(params): R { .. }` / `=> e` (no `;`).
 // R4d d4: an optional `[move a, move b]` capture list; type parameters E0003.
-fn closure_literal(src: Slice<u8>, p: &mut Layout) {
+fn closure_literal(src: StringView, p: &mut Layout) {
     var moves = ArrayList<lex::Token>.new();
     if (eat(src, p, "[".bytes())) {
         while (at(src, p, "]".bytes()) == false && ended(p) == false) {
@@ -1721,7 +1722,7 @@ fn closure_literal(src: Slice<u8>, p: &mut Layout) {
 }
 
 // C++ `precedence`: binary operator levels, 0 = not a binary operator.
-fn precedence(src: Slice<u8>, p: &mut Layout): u32 {
+fn precedence(src: StringView, p: &mut Layout): u32 {
     if (lex::code(p.tok.kind) != 3) {
         return 0;
     }
@@ -1765,7 +1766,7 @@ fn precedence(src: Slice<u8>, p: &mut Layout): u32 {
 }
 
 // `initializer`: after its `{` (already marked List and taken): `name: expr, ...` up to `}`.
-fn initializer(src: Slice<u8>, p: &mut Layout) {
+fn initializer(src: StringView, p: &mut Layout) {
     if (at(src, p, "}".bytes()) == false) {
         while (p.failed == 0) {
             identifier(src, p);
@@ -1780,7 +1781,7 @@ fn initializer(src: Slice<u8>, p: &mut Layout) {
 }
 
 // `pattern_literal`: an integer or char literal, optionally negated (a char never).
-fn pattern_literal(src: Slice<u8>, p: &mut Layout) {
+fn pattern_literal(src: StringView, p: &mut Layout) {
     let negative = eat(src, p, "-".bytes());
     let kind = lex::code(p.tok.kind);
     if (kind != 1 && kind != 6) {
@@ -1795,7 +1796,7 @@ fn pattern_literal(src: Slice<u8>, p: &mut Layout) {
 }
 
 // One match arm pattern + `=>` + body; true when the body is a block.
-fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
+fn match_arm(src: StringView, p: &mut Layout): bool {
     match_pattern(src, p);
     if (eat(src, p, "if".bytes())) { // L8 (D649) guard; C++ `arm->guard = expr(1, false)`
         expression(src, p, 1, false, false);
@@ -1812,7 +1813,7 @@ fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
 }
 
 // C++ `match_pattern`: one arm pattern (also the `if let PATTERN =` form, D-C221).
-fn match_pattern(src: Slice<u8>, p: &mut Layout) {
+fn match_pattern(src: StringView, p: &mut Layout) {
     if (eat(src, p, "_".bytes())) {
     } else if (at(src, p, "ok".bytes()) || at(src, p, "err".bytes())) {
         take(src, p);
@@ -1856,7 +1857,7 @@ fn match_pattern(src: Slice<u8>, p: &mut Layout) {
 }
 
 // `match value { arms }` after `match`; true when some arm body is a block.
-fn match_expression(src: Slice<u8>, p: &mut Layout): bool {
+fn match_expression(src: StringView, p: &mut Layout): bool {
     expression(src, p, 1, false, false);
     mark_need(src, p, "{".bytes(), match_role);
     var blocks = false;
@@ -1870,7 +1871,7 @@ fn match_expression(src: Slice<u8>, p: &mut Layout): bool {
 }
 
 // `[a, b]` / `[v; n]` after its `[` (marked List, taken).
-fn array_literal(src: Slice<u8>, p: &mut Layout) {
+fn array_literal(src: StringView, p: &mut Layout) {
     if (at(src, p, "]".bytes()) == false) {
         expression(src, p, 1, true, false);
         if (eat(src, p, ";".bytes())) {
@@ -1888,7 +1889,7 @@ fn array_literal(src: Slice<u8>, p: &mut Layout) {
 // C++ `raw_address_follows` (D595): after `&`, `raw` starts a raw address when an operand follows
 // it: `mut`, a non-keyword word, an operand keyword, a number / char / text literal, `*` or `(`
 // (H2.2c D661: `&raw (*p).f`).
-fn raw_address_follows(src: Slice<u8>, p: &mut Layout): bool {
+fn raw_address_follows(src: StringView, p: &mut Layout): bool {
     if (is(src, p.tok, "raw".bytes()) == false) {
         return false;
     }
@@ -1912,7 +1913,7 @@ fn raw_address_follows(src: Slice<u8>, p: &mut Layout): bool {
            is(src, next, "await".bytes());
 }
 
-fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): u32 {
+fn primary(src: StringView, p: &mut Layout, named: bool, statement_match: bool): u32 {
     let kind = lex::code(p.tok.kind);
     if (at(src, p, "@".bytes())) {
         if (spells(src, following(src, p), "build".bytes()) == false) {
@@ -2015,7 +2016,7 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
     // layout sink), char.
     if (kind == 1 || kind == 2 || kind == 5 || kind == 6 || at(src, p, "true".bytes()) ||
         at(src, p, "false".bytes()) || at(src, p, "null".bytes())) {
-        if (kind == 5 && src[p.tok.start] == b'$') {
+        if (kind == 5 && src.bytes()[p.tok.start] == b'$') {
             interpolation(src, p);
         }
         take(src, p);
@@ -2035,11 +2036,11 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
 // C++ `Parser::interpolated` on the current `$"` token: each hole of this level parses as one
 // expression, and a `$"""` literal keeps the raw shape rules (`decode_raw`) with each hole read
 // as one U+0001 byte. Nested `$"` literals are checked when their hole's parse reaches them.
-fn interpolation(src: Slice<u8>, p: &mut Layout) {
+fn interpolation(src: StringView, p: &mut Layout) {
     let t = p.tok;
     var i = t.start + 1;
     var quotes: usize = 0;
-    while (i < t.end && src[i] == b'"') {
+    while (i < t.end && src.bytes()[i] == b'"') {
         i += 1;
         quotes += 1;
     }
@@ -2052,16 +2053,16 @@ fn interpolation(src: Slice<u8>, p: &mut Layout) {
     var holes: usize = 0;
     var copied = t.start + 1;
     while (p.failed == 0 && i < body_end) {
-        let c = src[i];
+        let c = src.bytes()[i];
         if (raw == false && c == b'\\') {
             i += 1;
-            if (src[i] == b'u' && src[i + 1] == b'{') {
-                while (src[i] != b'}') {
+            if (src.bytes()[i] == b'u' && src.bytes()[i + 1] == b'{') {
+                while (src.bytes()[i] != b'}') {
                     i += 1;
                 }
             }
             i += 1;
-        } else if ((c == b'{' || c == b'}') && src[i + 1] == c) {
+        } else if ((c == b'{' || c == b'}') && src.bytes()[i + 1] == c) {
             i += 2;
         } else if (c == b'{') {
             let close = lex::hole_close(src, i);
@@ -2089,16 +2090,21 @@ fn interpolation(src: Slice<u8>, p: &mut Layout) {
             k += 1;
         }
         // C++ E0007: a U+0001 in the text itself, or a raw shape error.
-        if (ones != holes || lex::raw_shape_ok(masked.as_slice()) == false) {
-            fail(p);
+        // SAFETY: `masked` is `src` bytes with each hole replaced by U+0001; holes start and
+        // end at ASCII braces, so it stays well-formed UTF-8 when `src` is.
+        unsafe {
+            if (ones != holes ||
+                lex::raw_shape_ok(StringView.from_utf8_unchecked(masked.as_slice())) == false) {
+                fail(p);
+            }
         }
     }
 }
 
-fn masked_append(masked: &mut ArrayList<u8>, src: Slice<u8>, from: usize, to: usize) {
+fn masked_append(masked: &mut ArrayList<u8>, src: StringView, from: usize, to: usize) {
     var i = from;
     while (i < to) {
-        masked.push(src[i]);
+        masked.push(src.bytes()[i]);
         i += 1;
     }
 }
@@ -2106,7 +2112,7 @@ fn masked_append(masked: &mut ArrayList<u8>, src: Slice<u8>, from: usize, to: us
 // One hole `{` at `open`: tokens up to `limit` parse as exactly one expression (C++ E0007 when
 // empty, E0003 on a leftover token) in a fresh parser (no enclosing locals or type parameters),
 // and leave no layout marks, splits or statement ends behind.
-fn hole_expression(src: Slice<u8>, p: &mut Layout, open: usize, limit: usize, close: usize) {
+fn hole_expression(src: StringView, p: &mut Layout, open: usize, limit: usize, close: usize) {
     let last_end = p.last_end;
     let params_start = p.params_start;
     let params_end = p.params_end;
@@ -2178,13 +2184,13 @@ fn drop_hole_layout(p: &mut Layout, open: usize, close: usize) {
 }
 
 /// `Parser::expr(lowest, named_initializer, statement_match)`; returns the result's shape.
-fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statement_match: bool): u32 {
+fn expression(src: StringView, p: &mut Layout, lowest: u32, named: bool, statement_match: bool): u32 {
     if (p.failed != 0 || enter(p) == false) {
         return shape_other;
     }
     var shape = primary(src, p, named, statement_match);
     // A name path that took `<..>` (`Type<T>.m`) keeps them on the type: no method args after.
-    var name_args = shape == shape_name && p.last_end > 0 && src[p.last_end - 1] == b'>';
+    var name_args = shape == shape_name && p.last_end > 0 && src.bytes()[p.last_end - 1] == b'>';
     if (shape == shape_statement_match) {
         p.depth -= 1;
         return shape_match;
@@ -2357,7 +2363,7 @@ fn fail_open(p: &mut Layout, head: usize, count: usize) {
 }
 
 // True for a word the scan treats as ending a type argument list (reserved, not `mut` / `own`).
-fn scan_reserved(src: Slice<u8>, p: &mut Layout, t: lex::Token): bool {
+fn scan_reserved(src: StringView, p: &mut Layout, t: lex::Token): bool {
     let saved = p.tok;
     p.tok = t;
     let result = reserved(src, p) && is(src, t, "mut".bytes()) == false && is(src, t, "own".bytes()) == false;
@@ -2366,7 +2372,7 @@ fn scan_reserved(src: Slice<u8>, p: &mut Layout, t: lex::Token): bool {
 }
 
 // R4d d2: `fn(` of a function pointer type in a type argument (`size_of<fn(i32): i32>()`).
-fn scan_function_type(src: Slice<u8>, t: lex::Token, before: lex::Token): bool {
+fn scan_function_type(src: StringView, t: lex::Token, before: lex::Token): bool {
     if (is(src, t, "fn".bytes()) == false) {
         return false;
     }
@@ -2378,13 +2384,13 @@ fn scan_function_type(src: Slice<u8>, t: lex::Token, before: lex::Token): bool {
 }
 
 // R4d d2: the `): R` result colon of a function pointer type.
-fn scan_result_colon(src: Slice<u8>, t: lex::Token, before: lex::Token): bool {
+fn scan_result_colon(src: StringView, t: lex::Token, before: lex::Token): bool {
     return is(src, t, ":".bytes()) && is(src, before, ")".bytes());
 }
 
 // One scan from the current `<`: decides every `<` it passes (open candidates live in
 // `p.open[head..count]`, front = `head`), linear in the tokens visited.
-fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
+fn scan_type_arguments(src: StringView, p: &mut Layout) {
     var head: usize = 0;
     var count: usize = 0;
     var height: i64 = 0;
@@ -2403,11 +2409,11 @@ fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
             p.open[count] = Open { at: t.start, height: height, parens: parens };
             count += 1;
             height += 1;
-        } else if (kind == 3 && src[t.start] == b'>') {
+        } else if (kind == 3 && src.bytes()[t.start] == b'>') {
             var only = true;
             var k = t.start;
             while (k < t.end) {
-                if (src[k] != b'>') {
+                if (src.bytes()[k] != b'>') {
                     only = false;
                 }
                 k += 1;
@@ -2505,7 +2511,7 @@ fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
 
 // Spec section 11 (D560): after a name, `<` opens type arguments when the tokens up to its
 // matching `>` can form a list and that `>` is followed by `(`, `.`, `::` or `{`.
-fn type_arguments_follow(src: Slice<u8>, p: &mut Layout): bool {
+fn type_arguments_follow(src: StringView, p: &mut Layout): bool {
     if (at(src, p, "<".bytes()) == false) {
         return false;
     }
@@ -2520,7 +2526,7 @@ fn type_arguments_follow(src: Slice<u8>, p: &mut Layout): bool {
 // ---- Part 2: statements (C++ `block` / `simple` / `stmt`) ----
 
 /// `Parser::block`: `{` (Block) statements `}`.
-fn block_stmt(src: Slice<u8>, p: &mut Layout) {
+fn block_stmt(src: StringView, p: &mut Layout) {
     if (p.failed != 0 || enter(p) == false) {
         return;
     }
@@ -2536,7 +2542,7 @@ fn block_stmt(src: Slice<u8>, p: &mut Layout) {
     p.depth -= 1;
 }
 
-fn assignment(src: Slice<u8>, p: &mut Layout): bool {
+fn assignment(src: StringView, p: &mut Layout): bool {
     return at(src, p, "=".bytes()) || at(src, p, "+=".bytes()) || at(src, p, "-=".bytes()) ||
         at(src, p, "*=".bytes()) || at(src, p, "/=".bytes()) || at(src, p, "%=".bytes()) ||
         at(src, p, "&=".bytes()) || at(src, p, "|=".bytes()) || at(src, p, "^=".bytes()) ||
@@ -2545,7 +2551,7 @@ fn assignment(src: Slice<u8>, p: &mut Layout): bool {
 }
 
 /// `Parser::simple`: a binding, an expression or an assignment, `;` when `semicolon`.
-fn simple(src: Slice<u8>, p: &mut Layout, semicolon: bool) {
+fn simple(src: StringView, p: &mut Layout, semicolon: bool) {
     if (eat(src, p, "let".bytes()) || eat(src, p, "var".bytes())) {
         p.locals.push(p.tok);
         identifier(src, p);
@@ -2570,7 +2576,7 @@ fn simple(src: Slice<u8>, p: &mut Layout, semicolon: bool) {
 }
 
 // Statement words `stmt` refuses before `simple` (C++ `later`).
-fn later(src: Slice<u8>, p: &mut Layout): bool {
+fn later(src: StringView, p: &mut Layout): bool {
     return at(src, p, "unsafe".bytes()) || at(src, p, "tasks".bytes()) || at(src, p, "match".bytes()) ||
         at(src, p, "discard".bytes()) || at(src, p, "drop".bytes()) || at(src, p, "const".bytes());
 }
@@ -2578,7 +2584,7 @@ fn later(src: Slice<u8>, p: &mut Layout): bool {
 /// `Parser::stmt`.
 // After `if let` / `while let`: C++ `let_name_form` (`let name = optional`); any other pattern
 // is D-C221's form.
-fn let_condition(src: Slice<u8>, p: &mut Layout) {
+fn let_condition(src: StringView, p: &mut Layout) {
     let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_".bytes()) == false &&
                     at(src, p, "ok".bytes()) == false &&
                     at(src, p, "err".bytes()) == false &&
@@ -2596,7 +2602,7 @@ fn let_condition(src: Slice<u8>, p: &mut Layout) {
     expression(src, p, 1, false, false);
 }
 
-fn statement(src: Slice<u8>, p: &mut Layout) {
+fn statement(src: StringView, p: &mut Layout) {
     if (p.failed != 0 || enter(p) == false) {
         return;
     }
@@ -2604,7 +2610,7 @@ fn statement(src: Slice<u8>, p: &mut Layout) {
     p.depth -= 1;
 }
 
-fn statement_body(src: Slice<u8>, p: &mut Layout) {
+fn statement_body(src: StringView, p: &mut Layout) {
     if (at(src, p, "{".bytes())) {
         block_stmt(src, p);
         return;

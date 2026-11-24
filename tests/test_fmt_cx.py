@@ -135,11 +135,18 @@ CAP_CASES = {"cap-32": (nested(32), 0), "cap-33": (nested(33), 2)}
 
 CAP_PROGRAM = """module fmt_cx_check;
 import lex;
+import std::string::StringView;
+// SAFETY: every harness source is well-formed UTF-8 where it reaches `view`.
+fn view(bytes: Slice<u8>): StringView {{
+    unsafe {{
+        return StringView.from_utf8_unchecked(bytes);
+    }}
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var at: usize = 0;
     while (true) {{
-        let t = lex::piece(&src, at);
+        let t = lex::piece(view(&src), at);
         if (lex::code(t.kind) == 7) {{
             return t.error as i32;
         }}
@@ -165,6 +172,13 @@ def check_cap(cruxc, work, name, data, want):
 
 PROGRAM = """module fmt_cx_check;
 import lex;
+import std::string::StringView;
+// SAFETY: every harness source is well-formed UTF-8 where it reaches `view`.
+fn view(bytes: Slice<u8>): StringView {{
+    unsafe {{
+        return StringView.from_utf8_unchecked(bytes);
+    }}
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var want: u32[{m}] = [{want}];
@@ -174,7 +188,7 @@ fn main(): i32 {{
     var at: usize = 0;
     var i: usize = 0;
     while (true) {{
-        let t = lex::piece(&src, at);
+        let t = lex::piece(view(&src), at);
         if (i + 2 >= want.len()) {{
             return 1;
         }}
@@ -201,12 +215,19 @@ fn main(): i32 {{
 
 ERROR_PROGRAM = """module fmt_cx_check;
 import lex;
+import std::string::StringView;
+// SAFETY: every harness source is well-formed UTF-8 where it reaches `view`.
+fn view(bytes: Slice<u8>): StringView {{
+    unsafe {{
+        return StringView.from_utf8_unchecked(bytes);
+    }}
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var t = lex::check_utf8(&src);
     var at: usize = 0;
     while (lex::code(t.kind) != 7) {{
-        t = lex::piece(&src, at);
+        t = lex::piece(view(&src), at);
         if (lex::code(t.kind) == 4) {{
             return 3;
         }}
@@ -227,13 +248,20 @@ fn main(): i32 {{
 LAYOUT_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
+import std::string::StringView;
+// SAFETY: every harness source is well-formed UTF-8 where it reaches `view`.
+fn view(bytes: Slice<u8>): StringView {{
+    unsafe {{
+        return StringView.from_utf8_unchecked(bytes);
+    }}
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var roles: u32[{m}] = [{roles}];
     var splits: u32[{k}] = [{splits}];
     var ends: u32[{e}] = [{ends}];
     var p = layout::empty();
-    layout::parse(&src, &mut p);
+    layout::parse(view(&src), &mut p);
     if (p.failed != 0) {{
         return (5 + p.failed) as i32;
     }}
@@ -591,10 +619,17 @@ RENDER_SNIPPETS = {
 DEEP_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
+import std::string::StringView;
+// SAFETY: every harness source is well-formed UTF-8 where it reaches `view`.
+fn view(bytes: Slice<u8>): StringView {{
+    unsafe {{
+        return StringView.from_utf8_unchecked(bytes);
+    }}
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var p = layout::empty();
-    layout::parse(&src, &mut p);
+    layout::parse(view(&src), &mut p);
     if (p.failed == 0) {{
         return 1;
     }}
@@ -683,7 +718,7 @@ fn main(): i32 {{
     var p = layout::empty();
     var f = writer::empty();
     var c = writer::check_empty();
-    writer::format_checked(&src, &mut p, &mut f, &mut c);
+    writer::format_bytes(&src, &mut p, &mut f, &mut c);
     if ({refused} == false) {{
         return 1;
     }}
@@ -697,22 +732,29 @@ NET_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
 import writer;
+import std::string::StringView;
+// SAFETY: every harness source is well-formed UTF-8 where it reaches `view`.
+fn view(bytes: Slice<u8>): StringView {{
+    unsafe {{
+        return StringView.from_utf8_unchecked(bytes);
+    }}
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var p = layout::empty();
     var f = writer::empty();
     var c = writer::check_empty();
-    writer::format(&src, &mut p, &mut f);
+    writer::format(view(&src), &mut p, &mut f);
     if (f.failed != 0 || f.out[{at}] != {old}) {{
         return 1;
     }}
     f.out[{at}] = {new};
-    writer::safety_net(&src, &mut p, &mut f, &mut c);
+    writer::safety_net(view(&src), &mut p, &mut f, &mut c);
     if (f.failed != 6) {{
         return 2;
     }}
     // An untouched output passes.
-    writer::format_checked(&src, &mut p, &mut f, &mut c);
+    writer::format_checked(view(&src), &mut p, &mut f, &mut c);
     if (f.failed != 0) {{
         return 3;
     }}
@@ -754,8 +796,8 @@ def check_bad_options(cruxc, work, name, assign):
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     data = b"module m;\n"
-    program = RENDER_REFUSE_PROGRAM.replace("    writer::format_checked",
-                                            f"    {assign}\n    writer::format_checked")
+    program = RENDER_REFUSE_PROGRAM.replace("    writer::format_bytes",
+                                            f"    {assign}\n    writer::format_bytes")
     status, detail = build_and_run(cruxc, folder, program.format(
         n=len(data), src=", ".join(str(b) for b in data), refused="(f.failed == 7)"))
     if status != 0:

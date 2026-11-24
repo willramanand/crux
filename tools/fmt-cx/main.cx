@@ -634,7 +634,7 @@ fn format_one(
     c: &mut writer::Check
 ): void fails Stop {
     f.options = options;
-    writer::format_checked(src, p, f, c);
+    writer::format_bytes(src, p, f, c);
     if (f.failed == 0) {
         return ok();
     }

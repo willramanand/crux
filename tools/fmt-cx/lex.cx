@@ -8,6 +8,7 @@
 module lex;
 import std::ascii;
 import std::slice;
+import std::string::StringView;
 
 /// Piece kinds: tokens numbered as the C++ `Token::Kind` (0..6), `invalid` = lex error, then
 /// trivia numbered 8 + the C++ `Trivia::Kind`.
@@ -112,14 +113,14 @@ fn scalar(value: u32): bool {
     return value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF);
 }
 
-// True when src[at..] starts with the bytes of `word`.
-fn starts(src: Slice<u8>, at: usize, word: Slice<u8>): bool {
-    return at <= src.len() && slice::starts_with<u8>(src[at..src.len()], word);
+// True when src.bytes()[at..] starts with the bytes of `word`.
+fn starts(src: StringView, at: usize, word: Slice<u8>): bool {
+    return at <= src.bytes().len() && slice::starts_with<u8>(src.bytes()[at..src.bytes().len()], word);
 }
 
-fn byte(src: Slice<u8>, at: usize): u8 {
-    if (at < src.len()) {
-        return src[at];
+fn byte(src: StringView, at: usize): u8 {
+    if (at < src.bytes().len()) {
+        return src.bytes()[at];
     }
     return 0;
 }
@@ -188,42 +189,42 @@ pub fn check_utf8(src: Slice<u8>): Token {
 }
 
 /// Where lexing starts: after a UTF-8 byte order mark, else 0.
-pub fn first(src: Slice<u8>): usize {
+pub fn first(src: StringView): usize {
     if (starts(src, 0, "\u{FEFF}".bytes())) {
         return 3;
     }
     return 0;
 }
 
-// Index of the first `*/` at or after `from`, `src.len()` when none.
-fn comment_close(src: Slice<u8>, from: usize): usize {
+// Index of the first `*/` at or after `from`, `src.bytes().len()` when none.
+fn comment_close(src: StringView, from: usize): usize {
     var i = from;
-    while (i + 1 < src.len()) {
-        if (src[i] == b'*' && src[i + 1] == b'/') {
+    while (i + 1 < src.bytes().len()) {
+        if (src.bytes()[i] == b'*' && src.bytes()[i + 1] == b'/') {
             return i;
         }
         i += 1;
     }
-    return src.len();
+    return src.bytes().len();
 }
 
 // `scan_raw_text`: `"""...."""` with N >= 3 opening quotes closes at exactly N quotes.
-fn raw_text(src: Slice<u8>, start: usize): Scan {
+fn raw_text(src: StringView, start: usize): Scan {
     var i = start;
     var quotes: usize = 0;
-    while (i < src.len() && src[i] == b'"') {
+    while (i < src.bytes().len() && src.bytes()[i] == b'"') {
         i += 1;
         quotes += 1;
     }
     while (true) {
-        if (i >= src.len()) {
+        if (i >= src.bytes().len()) {
             return fail(7, start, i);
         }
-        if (src[i] != b'"') {
+        if (src.bytes()[i] != b'"') {
             i += 1;
         } else {
             var run: usize = 0;
-            while (i < src.len() && src[i] == b'"') {
+            while (i < src.bytes().len() && src.bytes()[i] == b'"') {
                 i += 1;
                 run += 1;
             }
@@ -239,50 +240,50 @@ fn raw_text(src: Slice<u8>, start: usize): Scan {
 }
 
 // `scan_plain_text`: one-line `"..."` from its quote.
-fn plain_text(src: Slice<u8>, start: usize): Scan {
+fn plain_text(src: StringView, start: usize): Scan {
     var i = start + 1;
-    while (i < src.len() && src[i] != b'"') {
-        if (newline(src[i])) {
+    while (i < src.bytes().len() && src.bytes()[i] != b'"') {
+        if (newline(src.bytes()[i])) {
             return fail(7, start, i);
         }
-        if (src[i] == b'\\') {
+        if (src.bytes()[i] == b'\\') {
             i += 1;
-            if (i >= src.len()) {
+            if (i >= src.bytes().len()) {
                 break;
             }
-            if (newline(src[i])) {
+            if (newline(src.bytes()[i])) {
                 return fail(7, start, i);
             }
         }
         i += 1;
     }
-    if (i >= src.len()) {
+    if (i >= src.bytes().len()) {
         return fail(7, start, i);
     }
     return ok(i + 1);
 }
 
 // `decode_text` escape checks on the plain literal [start, end): E0007 spans the escape.
-fn plain_escapes(src: Slice<u8>, start: usize, end: usize): Scan {
+fn plain_escapes(src: StringView, start: usize, end: usize): Scan {
     var i = start + 1;
     while (i + 1 < end) {
-        if (src[i] != b'\\') {
+        if (src.bytes()[i] != b'\\') {
             i += 1;
             continue;
         }
         let escape = i;
         i += 1;
-        let c = src[i];
+        let c = src.bytes()[i];
         if (c == b'u') {
             i += 1;
-            if (i + 1 >= end || src[i] != b'{') {
+            if (i + 1 >= end || src.bytes()[i] != b'{') {
                 return fail(7, escape, escape_end(i, end));
             }
             var point: u32 = 0;
             var digits: usize = 0;
             i += 1;
-            while (i + 1 < end && src[i] != b'}') {
-                let d = hex(src[i]);
+            while (i + 1 < end && src.bytes()[i] != b'}') {
+                let d = hex(src.bytes()[i]);
                 digits += 1;
                 if (d == 16 || digits > 6) {
                     return fail(7, escape, escape_end(i, end));
@@ -305,24 +306,24 @@ fn plain_escapes(src: Slice<u8>, start: usize, end: usize): Scan {
 /// C++ `decode_text` of a plain `"..."` text token (escapes already checked by `plain_escapes`)
 /// compared with `want`; `$"` and `"""` texts never equal (callers refuse them where C++
 /// `decode_text` does).
-pub fn text_equals(src: Slice<u8>, t: Token, want: Slice<u8>): bool {
-    if (t.end - t.start < 2 || src[t.start] != b'"' || starts(src, t.start, "\"\"\"".bytes())) {
+pub fn text_equals(src: StringView, t: Token, want: Slice<u8>): bool {
+    if (t.end - t.start < 2 || src.bytes()[t.start] != b'"' || starts(src, t.start, "\"\"\"".bytes())) {
         return false;
     }
     var i = t.start + 1;
     var k: usize = 0;
     let last = t.end - 1;
     while (i < last) {
-        var c = src[i];
+        var c = src.bytes()[i];
         i += 1;
         if (c == b'\\') {
-            c = src[i];
+            c = src.bytes()[i];
             i += 1;
             if (c == b'u') {
                 i += 1; // `{`
                 var point: u32 = 0;
-                while (src[i] != b'}') {
-                    point = point * 16 + hex(src[i]);
+                while (src.bytes()[i] != b'}') {
+                    point = point * 16 + hex(src.bytes()[i]);
                     i += 1;
                 }
                 i += 1;
@@ -383,26 +384,26 @@ fn escape_end(i: usize, end: usize): usize {
 }
 
 // First CR / LF in [from, limit), else `limit`.
-fn line_break(src: Slice<u8>, from: usize, limit: usize): usize {
+fn line_break(src: StringView, from: usize, limit: usize): usize {
     var i = from;
-    while (i < limit && newline(src[i]) == false) {
+    while (i < limit && newline(src.bytes()[i]) == false) {
         i += 1;
     }
     return i;
 }
 
 // Start of the line after the break at `at` (CRLF = one break) inside [.., limit).
-fn after_break(src: Slice<u8>, at: usize, limit: usize): usize {
-    if (src[at] == b'\r' && at + 1 < limit && src[at + 1] == b'\n') {
+fn after_break(src: StringView, at: usize, limit: usize): usize {
+    if (src.bytes()[at] == b'\r' && at + 1 < limit && src.bytes()[at + 1] == b'\n') {
         return at + 2;
     }
     return at + 1;
 }
 
 // `decode_raw` shape checks on the raw literal [start, end) (C# 11 rules, D561).
-fn raw_shape(src: Slice<u8>, start: usize, end: usize): Scan {
+fn raw_shape(src: StringView, start: usize, end: usize): Scan {
     var quotes: usize = 0;
-    while (src[start + quotes] == b'"') {
+    while (src.bytes()[start + quotes] == b'"') {
         quotes += 1;
     }
     let body = start + quotes;
@@ -416,14 +417,14 @@ fn raw_shape(src: Slice<u8>, start: usize, end: usize): Scan {
     }
     var i = body;
     while (i < first_break) {
-        if (blank(src[i]) == false) {
+        if (blank(src.bytes()[i]) == false) {
             return fail(7, body, first_break);
         }
         i += 1;
     }
     i = body;
     while (i < limit) {
-        if (src[i] == b'\r' && (i + 1 >= limit || src[i + 1] != b'\n')) {
+        if (src.bytes()[i] == b'\r' && (i + 1 >= limit || src.bytes()[i + 1] != b'\n')) {
             return fail(7, i, i + 1);
         }
         i += 1;
@@ -443,7 +444,7 @@ fn raw_shape(src: Slice<u8>, start: usize, end: usize): Scan {
     }
     i = closing;
     while (i < limit) {
-        if (blank(src[i]) == false) {
+        if (blank(src.bytes()[i]) == false) {
             return fail(7, closing, limit);
         }
         i += 1;
@@ -460,7 +461,7 @@ fn raw_shape(src: Slice<u8>, start: usize, end: usize): Scan {
         let length = to - from;
         // Same as: line starts with indent, or line is blank and a prefix of indent.
         var shared: usize = 0;
-        while (shared < length && shared < indent && src[from + shared] == src[closing + shared]) {
+        while (shared < length && shared < indent && src.bytes()[from + shared] == src.bytes()[closing + shared]) {
             shared += 1;
         }
         if (shared < indent && (shared < length || length > indent)) {
@@ -473,35 +474,35 @@ fn raw_shape(src: Slice<u8>, start: usize, end: usize): Scan {
 }
 
 // `scan_char_literal`: `'x'` / `b'x'` from `start`; E0008 shape errors, E0009 non-ASCII byte.
-fn char_literal(src: Slice<u8>, start: usize): Scan {
-    let n = src.len();
-    let is_byte = src[start] == b'b';
+fn char_literal(src: StringView, start: usize): Scan {
+    let n = src.bytes().len();
+    let is_byte = src.bytes()[start] == b'b';
     var at = start + 1;
     if (is_byte) {
         at = start + 2;
     }
-    if (at >= n || newline(src[at]) || src[at] == b'\'') {
+    if (at >= n || newline(src.bytes()[at]) || src.bytes()[at] == b'\'') {
         return fail(8, start, char_end(at, n));
     }
     var value: u32 = 0;
     var escaped_scalar = false;
     var hex_byte = false;
-    if (src[at] == b'\\') {
+    if (src.bytes()[at] == b'\\') {
         at += 1;
         if (at >= n) {
             return fail(8, start, char_end(at, n));
         }
-        let c = src[at];
+        let c = src.bytes()[at];
         at += 1;
         if (c == b'u') {
             escaped_scalar = true;
-            if (at >= n || src[at] != b'{') {
+            if (at >= n || src.bytes()[at] != b'{') {
                 return fail(8, start, char_end(at, n));
             }
             at += 1;
             var digits: usize = 0;
-            while (at < n && src[at] != b'}') {
-                let d = hex(src[at]);
+            while (at < n && src.bytes()[at] != b'}') {
+                let d = hex(src.bytes()[at]);
                 digits += 1;
                 if (d == 16 || digits > 6) {
                     return fail(8, start, char_end(at, n));
@@ -521,7 +522,7 @@ fn char_literal(src: Slice<u8>, start: usize): Scan {
             value = c as u32;
         } else if (c == b'x' && is_byte) {
             // R6a.9g `b'\xNN'`: any byte, exactly two hex digits.
-            if (at + 1 >= n || hex(src[at]) == 16 || hex(src[at + 1]) == 16) {
+            if (at + 1 >= n || hex(src.bytes()[at]) == 16 || hex(src.bytes()[at + 1]) == 16) {
                 return fail(8, start, char_end(at, n));
             }
             hex_byte = true;
@@ -530,18 +531,18 @@ fn char_literal(src: Slice<u8>, start: usize): Scan {
             return fail(8, start, char_end(at, n));
         }
     } else {
-        let width = utf8_width(src, at);
+        let width = utf8_width(src.bytes(), at);
         if (width == 0) {
             return fail(8, start, char_end(at, n));
         }
-        if (src[at] >= 0x80) {
+        if (src.bytes()[at] >= 0x80) {
             value = 0x80;
         } else {
-            value = src[at] as u32;
+            value = src.bytes()[at] as u32;
         }
         at += width;
     }
-    if (at >= n || src[at] != b'\'') {
+    if (at >= n || src.bytes()[at] != b'\'') {
         return fail(8, start, char_end(at, n));
     }
     at += 1;
@@ -561,8 +562,8 @@ fn char_end(at: usize, n: usize): usize {
 // `scan_hole`: the hole from its `{` at `at`; `end` = index of its closing `}`. Nested literals,
 // brackets and comments are skipped; `:` at depth 0 starts format text that runs to the `}`
 // (`from` = that `:`, or 0 when the hole has none).
-fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
-    let n = src.len();
+fn hole(src: StringView, at: usize, nesting: usize): Scan {
+    let n = src.bytes().len();
     var i = at + 1;
     var depth: usize = 0;
     var split: usize = 0;
@@ -570,9 +571,9 @@ fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
         if (i >= n) {
             return fail(7, at, i);
         }
-        let c = src[i];
+        let c = src.bytes()[i];
         if (c == b'/' && byte(src, i + 1) == b'/') {
-            while (i < n && src[i] != b'\n') {
+            while (i < n && src.bytes()[i] != b'\n') {
                 i += 1;
             }
         } else if (c == b'/' && byte(src, i + 1) == b'*') {
@@ -620,10 +621,10 @@ fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
             i += 2;
         } else if (depth == 0 && c == b':') {
             split = i;
-            while (i < n && src[i] != b'}' && src[i] != b'\n' && src[i] != b'"') {
+            while (i < n && src.bytes()[i] != b'}' && src.bytes()[i] != b'\n' && src.bytes()[i] != b'"') {
                 i += 1;
             }
-            if (i >= n || src[i] != b'}') {
+            if (i >= n || src.bytes()[i] != b'}') {
                 return fail(7, at, i);
             }
         } else {
@@ -635,11 +636,11 @@ fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
 
 /// The hole of a lexed `$"` literal opening at `open` (its `{`): the index of its closing `}`
 /// and where its expression ends (the depth-0 `:` of a format suffix, else that `}`).
-pub fn hole_close(src: Slice<u8>, open: usize): usize {
+pub fn hole_close(src: StringView, open: usize): usize {
     return hole(src, open, 0).end;
 }
 
-pub fn hole_limit(src: Slice<u8>, open: usize): usize {
+pub fn hole_limit(src: StringView, open: usize): usize {
     let scan = hole(src, open, 0);
     if (scan.from != 0) {
         return scan.from;
@@ -648,8 +649,8 @@ pub fn hole_limit(src: Slice<u8>, open: usize): usize {
 }
 
 /// C++ `decode_raw` shape rules on the raw literal `text` (from its first quote to the end).
-pub fn raw_shape_ok(text: Slice<u8>): bool {
-    return raw_shape(text, 0, text.len()).error == 0;
+pub fn raw_shape_ok(text: StringView): bool {
+    return raw_shape(text, 0, text.bytes().len()).error == 0;
 }
 
 /// Deepest `$"` nesting the lexer accepts (D-C48): a fixed cap, so hostile input cannot overflow
@@ -660,15 +661,15 @@ const max_nesting: usize = 32;
 // `scan_interpolated_body`: `$"..."` / `$"""..."""` from its `$`. `{{` / `}}` = literal braces,
 // a lone `}` = E0007; escapes only in `$"..."`. Nesting deeper than `max_nesting` = E0002 at the
 // `$"` (C++ span shape; the C++ limit itself is host-dependent).
-fn interpolated(src: Slice<u8>, start: usize, nesting: usize): Scan {
+fn interpolated(src: StringView, start: usize, nesting: usize): Scan {
     // `nesting` counts from 0 at the outermost `$"`, so `>=` accepts exactly `max_nesting` levels.
     if (nesting >= max_nesting) {
         return fail(2, start, start + 2);
     }
-    let n = src.len();
+    let n = src.bytes().len();
     var i = start + 1;
     var quotes: usize = 0;
-    while (i < n && src[i] == b'"') {
+    while (i < n && src.bytes()[i] == b'"') {
         i += 1;
         quotes += 1;
     }
@@ -680,13 +681,13 @@ fn interpolated(src: Slice<u8>, start: usize, nesting: usize): Scan {
         if (i >= n) {
             return fail(7, start, i);
         }
-        let c = src[i];
+        let c = src.bytes()[i];
         if (c == b'"') {
             if (raw == false) {
                 return ok(i + 1);
             }
             var run: usize = 0;
-            while (i < n && src[i] == b'"') {
+            while (i < n && src.bytes()[i] == b'"') {
                 i += 1;
                 run += 1;
             }
@@ -700,11 +701,11 @@ fn interpolated(src: Slice<u8>, start: usize, nesting: usize): Scan {
             return fail(7, start, i);
         } else if (raw == false && c == b'\\') {
             i += 1;
-            if (i >= n || newline(src[i])) {
+            if (i >= n || newline(src.bytes()[i])) {
                 return fail(7, start, i);
             }
-            if (src[i] == b'u' && byte(src, i + 1) == b'{') {
-                while (i < n && src[i] != b'}' && src[i] != b'"' && src[i] != b'\n') {
+            if (src.bytes()[i] == b'u' && byte(src, i + 1) == b'{') {
+                while (i < n && src.bytes()[i] != b'}' && src.bytes()[i] != b'"' && src.bytes()[i] != b'\n') {
                     i += 1;
                 }
             }
@@ -726,23 +727,23 @@ fn interpolated(src: Slice<u8>, start: usize, nesting: usize): Scan {
     return fail(7, start, i);
 }
 
-fn number(src: Slice<u8>, start: usize): Token {
+fn number(src: StringView, start: usize): Token {
     var i = start;
     var kind: Kind = .number;
-    if (src[i] == b'0' && (byte(src, i + 1) == b'x' || byte(src, i + 1) == b'b')) {
-        while (i < src.len() && (alpha(src[i]) || digit(src[i]))) {
+    if (src.bytes()[i] == b'0' && (byte(src, i + 1) == b'x' || byte(src, i + 1) == b'b')) {
+        while (i < src.bytes().len() && (alpha(src.bytes()[i]) || digit(src.bytes()[i]))) {
             i += 1;
         }
         return make(kind, start, i);
     }
-    while (i < src.len() && (digit(src[i]) || src[i] == b'_')) {
+    while (i < src.bytes().len() && (digit(src.bytes()[i]) || src.bytes()[i] == b'_')) {
         i += 1;
     }
     // `0..=9`: a `.` followed by `.` starts a range operator, not a fraction.
     if (byte(src, i) == b'.' && byte(src, i + 1) != b'.') {
         kind = .float_number;
         i += 1;
-        while (i < src.len() && (digit(src[i]) || src[i] == b'_')) {
+        while (i < src.bytes().len() && (digit(src.bytes()[i]) || src.bytes()[i] == b'_')) {
             i += 1;
         }
     }
@@ -752,11 +753,11 @@ fn number(src: Slice<u8>, start: usize): Token {
         if (byte(src, i) == b'+' || byte(src, i) == b'-') {
             i += 1;
         }
-        while (i < src.len() && (digit(src[i]) || src[i] == b'_')) {
+        while (i < src.bytes().len() && (digit(src.bytes()[i]) || src.bytes()[i] == b'_')) {
             i += 1;
         }
     }
-    while (i < src.len() && (alpha(src[i]) || digit(src[i]))) {
+    while (i < src.bytes().len() && (alpha(src.bytes()[i]) || digit(src.bytes()[i]))) {
         i += 1;
     }
     return make(kind, start, i);
@@ -764,7 +765,7 @@ fn number(src: Slice<u8>, start: usize): Token {
 
 // Operator length at `at`: the C++ pair table in the same order (longest first where it
 // matters), else 1 for a single symbol byte, 0 for a byte no token starts with.
-fn operator(src: Slice<u8>, at: usize): usize {
+fn operator(src: StringView, at: usize): usize {
     if (starts(src, at, "<<=".bytes()) || starts(src, at, ">>=".bytes()) ||
         starts(src, at, "+%=".bytes()) || starts(src, at, "-%=".bytes()) ||
         starts(src, at, "*%=".bytes())) {
@@ -792,7 +793,7 @@ fn operator(src: Slice<u8>, at: usize): usize {
     let symbols = "{}();,:.+-*/%<>=!~&|^?[]@".bytes();
     var i: usize = 0;
     while (i < symbols.len()) {
-        if (symbols[i] == src[at]) {
+        if (symbols[i] == src.bytes()[at]) {
             return 1;
         }
         i += 1;
@@ -802,10 +803,10 @@ fn operator(src: Slice<u8>, at: usize): usize {
 
 // C++ `decode_c_text`: does the body [from, to) of an escape-checked `c"..."` decode to a NUL
 // (a raw 0 byte, `\0`, or `\u{0}`)?
-fn c_text_nul(src: Slice<u8>, from: usize, to: usize): bool {
+fn c_text_nul(src: StringView, from: usize, to: usize): bool {
     var i = from;
     while (i < to) {
-        let c = src[i];
+        let c = src.bytes()[i];
         if (c == 0) {
             return true;
         }
@@ -813,7 +814,7 @@ fn c_text_nul(src: Slice<u8>, from: usize, to: usize): bool {
             i += 1;
             continue;
         }
-        let e = src[i + 1];
+        let e = src.bytes()[i + 1];
         if (e == b'0') {
             return true;
         }
@@ -821,8 +822,8 @@ fn c_text_nul(src: Slice<u8>, from: usize, to: usize): bool {
         if (e == b'u') {
             i += 1; // `{`
             var zero = true;
-            while (i < to && src[i] != b'}') {
-                if (src[i] != b'0') {
+            while (i < to && src.bytes()[i] != b'}') {
+                if (src.bytes()[i] != b'0') {
                     zero = false;
                 }
                 i += 1;
@@ -838,10 +839,10 @@ fn c_text_nul(src: Slice<u8>, from: usize, to: usize): bool {
 
 // C++ `decode_byte_text`: the body [from, to) of a `b"..."` token (quotes found by `plain_text`):
 // ASCII bytes (E0009 otherwise) and the escapes `\n \r \t \0 \\ \' \" \xNN` (E0007 otherwise).
-fn byte_escapes(src: Slice<u8>, from: usize, to: usize): Scan {
+fn byte_escapes(src: StringView, from: usize, to: usize): Scan {
     var i = from;
     while (i < to) {
-        let c = src[i];
+        let c = src.bytes()[i];
         if (c >= 0x80) {
             return fail(9, i, i + 1);
         }
@@ -854,9 +855,9 @@ fn byte_escapes(src: Slice<u8>, from: usize, to: usize): Scan {
         if (i >= to) {
             return fail(7, escape, i + 1);
         }
-        let e = src[i];
+        let e = src.bytes()[i];
         if (e == b'x') {
-            if (i + 2 >= to || hex(src[i + 1]) == 16 || hex(src[i + 2]) == 16) {
+            if (i + 2 >= to || hex(src.bytes()[i + 1]) == 16 || hex(src.bytes()[i + 2]) == 16) {
                 var end = i + 3;
                 if (end > to + 1) {
                     end = to + 1;
@@ -884,25 +885,25 @@ fn scanned(kind: Kind, start: usize, scan: Scan): Token {
 /// The token or trivia piece starting exactly at byte `at`: `.end` (empty span) at the source
 /// end, `.byte_order_mark` for a BOM at 0, `.invalid` (C++ code + span) where C++ fails. The
 /// source must pass `check_utf8` first (C++ validates before lexing).
-pub fn piece(src: Slice<u8>, at: usize): Token {
-    let n = src.len();
+pub fn piece(src: StringView, at: usize): Token {
+    let n = src.bytes().len();
     if (at >= n) {
         return make(.end, at, at);
     }
     if (at == 0 && first(src) == 3) {
         return make(.byte_order_mark, 0, 3);
     }
-    let c = src[at];
+    let c = src.bytes()[at];
     if (space(c)) {
         var i = at + 1;
-        while (i < n && space(src[i])) {
+        while (i < n && space(src.bytes()[i])) {
             i += 1;
         }
         return make(.whitespace, at, i);
     }
     if (c == b'/' && byte(src, at + 1) == b'/') {
         var i = at;
-        while (i < n && src[i] != b'\n') {
+        while (i < n && src.bytes()[i] != b'\n') {
             i += 1;
         }
         return make(.line_comment, at, i);
@@ -965,7 +966,7 @@ pub fn piece(src: Slice<u8>, at: usize): Token {
     }
     if (alpha(c)) {
         var i = at;
-        while (i < n && (alpha(src[i]) || digit(src[i]))) {
+        while (i < n && (alpha(src.bytes()[i]) || digit(src.bytes()[i]))) {
             i += 1;
         }
         return make(.word, at, i);
@@ -981,7 +982,7 @@ pub fn piece(src: Slice<u8>, at: usize): Token {
 }
 
 /// The token after any trivia from byte `at`: `piece` with trivia skipped.
-pub fn next(src: Slice<u8>, at: usize): Token {
+pub fn next(src: StringView, at: usize): Token {
     var i = at;
     while (true) {
         let t = piece(src, i);

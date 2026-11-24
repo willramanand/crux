@@ -10,6 +10,7 @@ import lex;
 import layout;
 import std::collection::ArrayList;
 import std::slice;
+import std::string::StringView;
 
 /// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
 pub const max_groups: usize = 512;
@@ -138,11 +139,11 @@ fn kind(it: Item): u32 {
 }
 
 // End of the item's text: a line comment drops trailing `\r` (C++ `comment_text`).
-fn text_end(src: Slice<u8>, it: Item): usize {
+fn text_end(src: StringView, it: Item): usize {
     let start = it.start as usize;
     var e = it.end as usize;
     if ((it.info & is_line_comment) != 0) {
-        while (e > start && src[e - 1] == b'\r') {
+        while (e > start && src.bytes()[e - 1] == b'\r') {
             e -= 1;
         }
     }
@@ -150,7 +151,7 @@ fn text_end(src: Slice<u8>, it: Item): usize {
 }
 
 // True when the item's text is exactly `word`.
-fn is(src: Slice<u8>, it: Item, word: Slice<u8>): bool {
+fn is(src: StringView, it: Item, word: Slice<u8>): bool {
     let start = it.start as usize;
     let e = text_end(src, it);
     if (e - start != word.len()) {
@@ -158,7 +159,7 @@ fn is(src: Slice<u8>, it: Item, word: Slice<u8>): bool {
     }
     var i: usize = 0;
     while (i < word.len()) {
-        if (src[start + i] != word[i]) {
+        if (src.bytes()[start + i] != word[i]) {
             return false;
         }
         i += 1;
@@ -167,11 +168,11 @@ fn is(src: Slice<u8>, it: Item, word: Slice<u8>): bool {
 }
 
 // C++ `columns`: code points, `\r` not counted.
-fn columns(src: Slice<u8>, start: usize, end: usize): usize {
+fn columns(src: StringView, start: usize, end: usize): usize {
     var n: usize = 0;
     var i = start;
     while (i < end) {
-        let c = src[i];
+        let c = src.bytes()[i];
         if ((c & 0xC0) != 0x80 && c != b'\r') {
             n += 1;
         }
@@ -180,12 +181,12 @@ fn columns(src: Slice<u8>, start: usize, end: usize): usize {
     return n;
 }
 
-// At least `minimum` line feeds in src[left, right).
-fn newlines(src: Slice<u8>, left: usize, right: usize, minimum: usize): bool {
+// At least `minimum` line feeds in src.bytes()[left, right).
+fn newlines(src: StringView, left: usize, right: usize, minimum: usize): bool {
     var n: usize = 0;
     var i = left;
     while (i < right) {
-        if (src[i] == b'\n') {
+        if (src.bytes()[i] == b'\n') {
             n += 1;
             if (n >= minimum) {
                 return true;
@@ -266,8 +267,8 @@ fn starts_line(f: &mut Format): bool {
     return f.pending_lines > 0 || f.column == 0;
 }
 
-// Writes src[start, end).
-fn write(src: Slice<u8>, f: &mut Format, start: usize, end: usize) {
+// Writes src.bytes()[start, end).
+fn write(src: StringView, f: &mut Format, start: usize, end: usize) {
     flush_lines(f);
     if (f.column == 0) {
         // Tabs: one per level; the column still counts `indent_width` per level (C++).
@@ -291,7 +292,7 @@ fn write(src: Slice<u8>, f: &mut Format, start: usize, end: usize) {
     var i = start;
     var newline = end;
     while (i < end) {
-        let c = src[i];
+        let c = src.bytes()[i];
         push(f, c);
         if (c == b'\n') {
             newline = i;
@@ -306,7 +307,7 @@ fn write(src: Slice<u8>, f: &mut Format, start: usize, end: usize) {
     }
 }
 
-fn write_item(src: Slice<u8>, f: &mut Format, index: usize) {
+fn write_item(src: StringView, f: &mut Format, index: usize) {
     let it = f.items[index];
     let start = it.start as usize;
     write(src, f, start, text_end(src, it));
@@ -314,7 +315,7 @@ fn write_item(src: Slice<u8>, f: &mut Format, index: usize) {
 
 // ---- Formatter (C++ `Formatter`) ----
 
-fn space_between(src: Slice<u8>, left: Item, right: Item): bool {
+fn space_between(src: StringView, left: Item, right: Item): bool {
     if (is(src, right, ",".bytes()) || is(src, right, ";".bytes()) || is(src, right, ":".bytes()) ||
         is(src, right, "::".bytes()) || role(right) == layout::suffix ||
         role(right) == layout::angle_close) {
@@ -352,7 +353,7 @@ fn hard(r: u32): bool {
 }
 
 // Flat width of the group begin..end (opener / closer included), 0 when it cannot be flat.
-fn flat_width(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): usize {
+fn flat_width(src: StringView, f: &mut Format, begin: usize, end: usize): usize {
     var length: usize = 2;
     var i = begin + 1;
     while (i < end) {
@@ -378,7 +379,7 @@ fn flat_width(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): usize {
     return length;
 }
 
-fn multiline(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): bool {
+fn multiline(src: StringView, f: &mut Format, begin: usize, end: usize): bool {
     if (end == begin + 1) {
         return false;
     }
@@ -416,7 +417,7 @@ fn multiline_commas(f: &mut Format): bool {
 
 // R4-14 (C++ `borrow_sources`): a signature's `from a, b` (contextual `from`: not a field `from:`,
 // a binding or a call).
-fn borrow_sources(src: Slice<u8>, f: &mut Format, i: usize, end: usize, has_previous: bool,
+fn borrow_sources(src: StringView, f: &mut Format, i: usize, end: usize, has_previous: bool,
                   previous: usize): bool {
     if (is(src, f.items[i], "from".bytes()) == false || has_previous == false || i + 1 >= end) {
         return false;
@@ -438,7 +439,7 @@ fn borrow_sources(src: Slice<u8>, f: &mut Format, i: usize, end: usize, has_prev
 }
 
 // `[value; count]` takes no trailing comma: its top level holds a `;`.
-fn repeat_literal(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): bool {
+fn repeat_literal(src: StringView, f: &mut Format, begin: usize, end: usize): bool {
     var i = begin + 1;
     while (i < end) {
         let it = f.items[i];
@@ -456,7 +457,7 @@ fn repeat_literal(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): boo
 fn suffix(f: &mut Format, index: usize, multi: bool) {
     if ((f.items[index].info & is_extra_comma) != 0) {
         tight(f);
-        write(",".bytes(), f, 0, 1);
+        write(",", f, 0, 1);
         if (multi) {
             line(f, 1);
         }
@@ -464,7 +465,7 @@ fn suffix(f: &mut Format, index: usize, multi: bool) {
 }
 
 // C++ `render(begin, end, context, multi)`.
-fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32, multi: bool) {
+fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u32, multi: bool) {
     if (f.failed != 0) {
         return;
     }
@@ -639,7 +640,7 @@ fn add(f: &mut Format, start: usize, end: usize, info: u32) {
     f.item_count += 1;
 }
 
-fn add_token(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, start: usize, end: usize, code: u32) {
+fn add_token(src: StringView, p: &mut layout::Layout, f: &mut Format, start: usize, end: usize, code: u32) {
     let r = role_at(p, start);
     var info = r | (code << 4);
     if (statement_end(p, end)) {
@@ -661,7 +662,7 @@ fn add_token(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, start: usiz
 
 // Logical tokens (lexer tokens cut at the layout's splits) + comments, in source order; the
 // D206 newline style from the first line end outside block comments.
-fn collect(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
+fn collect(src: StringView, p: &mut layout::Layout, f: &mut Format) {
     var at: usize = 0;
     var split: usize = 0;
     var newline_known = false;
@@ -677,16 +678,16 @@ fn collect(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
         }
         if (code == 8 && newline_known == false) {
             var i = t.start;
-            while (i < t.end && src[i] != b'\n') {
+            while (i < t.end && src.bytes()[i] != b'\n') {
                 i += 1;
             }
             if (i < t.end) {
-                f.crlf = i > 0 && src[i - 1] == b'\r';
+                f.crlf = i > 0 && src.bytes()[i - 1] == b'\r';
                 newline_known = true;
             }
         }
-        if (code == 9 && newline_known == false && t.end < src.len()) {
-            f.crlf = t.end > 0 && src[t.end - 1] == b'\r';
+        if (code == 9 && newline_known == false && t.end < src.bytes().len()) {
+            f.crlf = t.end > 0 && src.bytes()[t.end - 1] == b'\r';
             newline_known = true;
         }
         if (code == 9 || code == 10) {
@@ -718,7 +719,7 @@ fn collect(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
 
 // C++ `mark_pattern_signs`: a pattern bound's `-` carries no role; mark it Prefix when it starts
 // a pattern alternative or range end so `-5..=-1` prints tight.
-fn mark_pattern_signs(src: Slice<u8>, f: &mut Format) {
+fn mark_pattern_signs(src: StringView, f: &mut Format) {
     var has_before = false;
     var before: usize = 0;
     var i: usize = 0;
@@ -770,7 +771,7 @@ fn match_brackets(f: &mut Format) {
 /// Formats `src` with `f.options` (C++ `format_source` without the safety net: use
 /// `format_checked`): parses into `p`, renders into `f.out[0, f.len)`. `f.failed` != 0 = refused
 /// (no output).
-pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
+pub fn format(src: StringView, p: &mut layout::Layout, f: &mut Format) {
     f.failed = 0;
     f.item_count = 0;
     f.len = 0;
@@ -787,7 +788,7 @@ pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
         f.failed = 7;
         return;
     }
-    if (src.len() >= none as usize || lex::code(lex::check_utf8(src).kind) == 7) {
+    if (src.bytes().len() >= none as usize || lex::code(lex::check_utf8(src.bytes()).kind) == 7) {
         f.failed = 1;
         return;
     }
@@ -855,13 +856,13 @@ struct Cursor {
 
 const trivia: u32 = 99;
 
-fn piece_is(src: Slice<u8>, pc: Piece, word: Slice<u8>): bool {
+fn piece_is(src: StringView, pc: Piece, word: Slice<u8>): bool {
     if (pc.end - pc.start != word.len()) {
         return false;
     }
     var i: usize = 0;
     while (i < word.len()) {
-        if (src[pc.start + i] != word[i]) {
+        if (src.bytes()[pc.start + i] != word[i]) {
             return false;
         }
         i += 1;
@@ -871,7 +872,7 @@ fn piece_is(src: Slice<u8>, pc: Piece, word: Slice<u8>): bool {
 
 // The next logical token (a lexer token cut at `splits`) or non-whitespace trivia piece (line
 // comments without trailing `\r`, C++ `comment_text`).
-fn logical(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
+fn logical(src: StringView, splits: Slice<usize>, cur: &mut Cursor): Piece {
     while (true) {
         let t = lex::piece(src, cur.at);
         let code = lex::code(t.kind);
@@ -886,7 +887,7 @@ fn logical(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
             cur.at = t.end;
             var e = t.end;
             if (code == 9) {
-                while (e > t.start && src[e - 1] == b'\r') {
+                while (e > t.start && src.bytes()[e - 1] == b'\r') {
                     e -= 1;
                 }
             }
@@ -906,7 +907,7 @@ fn logical(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
 }
 
 // C++ `signature` order (token / trivia pieces by position) minus a `,` right before a closer.
-fn signature_next(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
+fn signature_next(src: StringView, splits: Slice<usize>, cur: &mut Cursor): Piece {
     while (true) {
         let pc = logical(src, splits, cur);
         if (pc.code == 3 && piece_is(src, pc, ",".bytes())) {
@@ -925,7 +926,7 @@ fn signature_next(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece
 }
 
 // C++ `signature(source) == signature(formatted)`: same pieces, kinds and texts in order.
-fn same_signature(a: Slice<u8>, a_splits: Slice<usize>, b: Slice<u8>, b_splits: Slice<usize>): bool {
+fn same_signature(a: StringView, a_splits: Slice<usize>, b: StringView, b_splits: Slice<usize>): bool {
     var ca = Cursor { at: 0, split: 0 };
     var cb = Cursor { at: 0, split: 0 };
     while (true) {
@@ -934,7 +935,7 @@ fn same_signature(a: Slice<u8>, a_splits: Slice<usize>, b: Slice<u8>, b_splits: 
         if (pa.code != pb.code || pa.code == 7 || pa.end - pa.start != pb.end - pb.start) {
             return false;
         }
-        if (!slice::eq<u8>(a[pa.start..pa.end], b[pb.start..pb.end])) {
+        if (!slice::eq<u8>(a.bytes()[pa.start..pa.end], b.bytes()[pb.start..pb.end])) {
             return false;
         }
         if (pa.code == 4) {
@@ -951,11 +952,19 @@ fn net_code(failed: u32): u32 {
     return 6;
 }
 
+// The formatter's own output as text. SAFETY: `format` runs `check_utf8` first and refuses
+// (`f.failed`) a non-UTF-8 input, so the view is never read as text unchecked.
+fn trusted_text(bytes: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(bytes);
+    }
+}
+
 /// The C++ safety net on a finished `format(src, p, f)` (`p` = the parse of `src`, `f.out` its
 /// output): the output must reparse, carry the same token / comment signature as `src`, and
 /// format to itself (fixpoint). Pass: `f.out` holds the output again. Else `f.failed` 6 (C++
 /// E0902, source unchanged) or a depth cap code (3 / 5) the reformat hit.
-pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
+pub fn safety_net(src: StringView, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
     var i: usize = 0;
     while (i < p.split_count) {
         layout::room<usize>(&mut c.splits, i, 0);
@@ -970,7 +979,7 @@ pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mu
         i += 1;
     }
     c.len = f.len;
-    let out = c.out.as_slice()[0..c.len];
+    let out = trusted_text(c.out.as_slice()[0..c.len]);
     // Newline `auto` again on the output picks the line end the first pass wrote (C++ `resolve`).
     format(out, p, f);
     if (f.failed != 0) {
@@ -985,7 +994,7 @@ pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mu
     }
     i = 0;
     while (i < f.len) {
-        if (f.out[i] != out[i]) {
+        if (f.out[i] != out.bytes()[i]) {
             f.failed = 6;
             return;
         }
@@ -993,8 +1002,18 @@ pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mu
     }
 }
 
+/// `format_checked` on raw bytes (a file or standard input): they become `StringView` text only
+/// after `check_utf8` passes; else `f.failed` 1 (C++ E0001), no output.
+pub fn format_bytes(bytes: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
+    if (lex::code(lex::check_utf8(bytes).kind) == 7) {
+        f.failed = 1;
+        return;
+    }
+    format_checked(trusted_text(bytes), p, f, c);
+}
+
 /// `format` + `safety_net`: C++ `format_source` (refusal = `f.failed` != 0, no output).
-pub fn format_checked(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
+pub fn format_checked(src: StringView, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
     format(src, p, f);
     if (f.failed != 0) {
         return;
