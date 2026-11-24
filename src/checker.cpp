@@ -7291,7 +7291,11 @@ class Checker {
                 env.fields.push_back(std::move(field));
                 continue;
             }
-            if (c.consumed && !b.type.copyable() && !b.type.contains_borrow()) {
+            // DF.3b slice 5 (D766): a noncopyable `ref F` value (an `Fn..`-bounded parameter)
+            // is captured by reference like an owned value (`&f` / `&mut f` env field); its
+            // opaque loans sit one carried level below the env's (borrowing.cpp, D767).
+            const bool opaque = b.type.borrow_parameter() && !b.type.copyable();
+            if (c.consumed && !b.type.copyable() && (!b.type.contains_borrow() || opaque)) {
                 s.fail("E0205",
                        "closure moves captured '" + c.name +
                            "' out of its borrow; capture it by value with `fn [move " + c.name +
@@ -7326,7 +7330,7 @@ class Checker {
                 env.fields.push_back(std::move(field));
                 continue;
             }
-            if (b.type.contains_borrow()) {
+            if (b.type.contains_borrow() && !opaque) {
                 // d3 slice 3 (D748): a shared borrow (`&T`, `self: &S`, `Slice<T>`,
                 // StringView) is copied into the env as-is; its loans become the env's.
                 // d3 slice 4 (D749): any copyable borrow-holding value (a shared-only ref
@@ -14701,9 +14705,11 @@ class Phases {
                 p.interfaces.emplace_back(owner, interface);
                 p.interface_args.push_back(std::move(arguments));
             }
-            if (p.ref) {
+            if (p.ref || p.fn_signature) {
                 // DF.3a (D122): a `ref T` value carries an opaque loan set, stored only where a
                 // ref struct may be. Without `Copy` it may hold an exclusive loan.
+                // DF.3b slice 5 (D766): an `Fn..` bound implies `ref` (a closure may borrow its
+                // captures), so `<F: Fn(): i32>` takes borrowing closures without the prefix.
                 const bool copies = p.copy_bound || p.plain_bound;
                 if (!p.type.traits) {
                     p.type.traits = std::make_shared<TypeTraits>();

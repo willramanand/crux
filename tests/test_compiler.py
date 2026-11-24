@@ -6437,7 +6437,9 @@ fn main():i32{
                                   "E0204", "cannot escape through the result"),
             "store in param type": ("struct H<T> { t: T; }\n"
                                     "fn put<F: Fn(): i32>(h: &mut H<F>, f: F) { }\nfn main() {}",
-                                    "E0204", "whole parameter type"),
+                                    # DF.3b slice 5 (D766): F is `ref` now, so the
+                                    # general `<ref T>` admission rule reports it.
+                                    "E0204", "does not admit borrowed types"),
             "mutate during call": ("fn ap<F: Fn(): i32>(f: F, p: &mut i32): i32 { return f(); }\n"
                                    "fn main() { var x = 1; let c = fn(): i32 => x; "
                                    "ap(c, &mut x); }", "E0202", "access may conflict"),
@@ -7196,6 +7198,63 @@ fn main():i32{
         data = self.reject("module main;\nfn c<F: FnMut(): i32>(f: F): i32 {\n"
                            "var g = fn(): i32 => f(); return g(); }\nfn main() {}\n", "E0104")
         self.assertTrue(any("mutable place" in d["message"] for d in data["diagnostics"]), data)
+
+    def test_fn_bound_implies_ref_runs(self):
+        # DF.3b slice 5 (D766, D767): an `Fn..` bound implies `ref`, so F's opaque loans are
+        # tracked; a closure capturing F (`&f` env field) or `f: &mut F` reborrows it from a
+        # second carried level of its `&Env` (`&*(*$env).f`, `&mut *(*$env).f`).
+        source = (
+            "module main;\n"
+            "ref struct Holder<ref T> { t: T; }\n"
+            "fn pass<ref T>(x: T): T from x { return move x; }\n"
+            "fn one<G: FnMut(): i32>(a: &mut G): i32 { return a() + a(); }\n"
+            "fn look<G: Fn(): i32>(a: &G, b: &G): i32 { return a() + b(); }\n"
+            "fn twice<F: FnMut(): i32>(f: &mut F): i32 {\n"
+            "    var g = fn(): i32 => one(&mut *f) + one(&mut *f);\n"
+            "    return g();\n"
+            "}\n"
+            "fn shared<F: Fn(): i32>(f: F): i32 {\n"
+            "    let g = fn(): i32 => look(&f, &f);\n"
+            "    let h = fn(): i32 => g() + f();\n"
+            "    return h();\n"
+            "}\n"
+            "fn held<F: Fn(): i32>(f: F): i32 {\n"
+            "    let g = pass(move f);\n"
+            "    let h = Holder<F> { t: move g };\n"
+            "    let t = move h.t;\n"
+            "    return t() + 1;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var n = 0;\n"
+            "    var c = fn(): i32 { n += 1; return n; };\n"
+            "    if (twice(&mut c) != 10) { return 1; }\n"
+            "    let k = 3;\n"
+            "    if (shared(fn(): i32 => k) != 9) { return 2; }\n"
+            "    if (held(fn(): i32 => k) != 4) { return 3; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        rejects = {
+            # Alias: two exclusive reborrows of the captured `&mut F` in one call.
+            "alias": ("fn both<G: FnMut(): i32>(a: &mut G, b: &mut G): i32 "
+                      "{ return a() + b(); }\n"
+                      "fn twice<F: FnMut(): i32>(f: &mut F): i32 {\n"
+                      "    var g = fn(): i32 => both(&mut *f, &mut *f); return g(); }\n", "E0202"),
+            # Escape: a boxed closure may not keep the by-reference capture of F.
+            "boxed": ("fn esc<F: Fn(): i32>(f: F): own Fn(): i32 {\n"
+                      "    return new fn(): i32 => f(); }\n", "E0207"),
+            # Escape: F itself stays out of the result (D747 kept).
+            "result": ("fn keep<F: Fn(): i32>(f: F): F from f { return move f; }\n", "E0204"),
+            # A borrowed FnOnce capture cannot be consumed (the old non-ref rule holds).
+            "once": ("fn o<F: FnOnce(): i32>(f: F): i32 "
+                     "{ let g = fn(): i32 => f(); return g(); }\n", "E0205"),
+        }
+        for name, (body, code) in rejects.items():
+            with self.subTest(reject=name):
+                self.reject("module main;\n" + body + "fn main() {}\n", code)
 
     def test_move_closure_nested_in_once_runs(self):
         # R4d d4 fix: a closure nested in an FnOnce closure (env by value) reads the outer

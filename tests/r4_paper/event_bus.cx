@@ -52,7 +52,10 @@ fn Bus.emit(self: &mut Bus, e: &Event) {
     }
 }
 
-fn wrap<T, F: Fn(&mut T, &Event)>(state: T, apply: F): own FnMut(&Event) {
+// DF.3b slice 5 (D766): an `Fn..`-bounded F may borrow, so it cannot be boxed into an
+// `own FnMut` (E0207); no "owns its captures" bound yet and no `fn(&mut T, ..)` pointer over a
+// type parameter (friction log), so take a concrete fn pointer.
+fn wrap(state: Counter, apply: fn(&mut Counter, &Event)): own FnMut(&Event) {
     return new fn [move state, move apply](e: &Event) {
         apply(&mut state, e);
     };

@@ -2080,6 +2080,11 @@ class BorrowChecker {
     // R4b b7 (D745): per `&R` parameter symbol, the references its referent carries (`at` = the
     // borrowed field path inside R); each loan is a child of the parameter's own loan.
     std::unordered_map<int, std::vector<Reference>> carried_parameters;
+    // DF.3b slice 5 (D767): the second carried level. Per `&R` parameter symbol, for each
+    // reference field of R whose referent carries loans (`f: &F`, F a `ref` parameter), the
+    // referent's loans at {parameter, [carried_loans, field.., carried_loans, at..]}, each a child
+    // of that field's carried loan. `first` = the reference field's path inside R.
+    std::unordered_map<int, std::vector<std::pair<Projection, Reference>>> carried_nested;
     // R4b b7: per loan of a `&t` borrow of a ref struct local, the references t carried then.
     std::unordered_map<int, std::vector<Reference>> borrowed_carried;
     std::set<ReplacementCall> replacement_edges;
@@ -2350,12 +2355,42 @@ class BorrowChecker {
                                                              const Type& type) const {
         Projection fields = path.fields;
         fields.insert(fields.end(), extra.begin(), extra.end());
-        if (std::any_of(fields.begin(), fields.end(), [](size_t field) {
-                return field == carried_loans || field == owner_deref || returned_origin(field);
-            })) {
+        const auto special = [](size_t field) {
+            return field == carried_loans || field == owner_deref || returned_origin(field);
+        };
+        std::vector<Reference> result;
+        if (!fields.empty() && fields[0] == carried_loans && path.root.is_parameter() &&
+            std::none_of(fields.begin() + 1, fields.end(), special)) {
+            // DF.3b slice 5 (D767): inside a `&R` parameter's referent, below a reference
+            // field (`(*$env).f` of `f: &F`): that field's referent's loans (second level).
+            const auto found = carried_nested.find(path.root.symbol());
+            if (found == carried_nested.end()) {
+                return std::nullopt;
+            }
+            const Projection rest(fields.begin() + 1, fields.end());
+            bool matched = false;
+            for (const auto& [first, reference] : found->second) {
+                if (!within(rest, first)) {
+                    continue;
+                }
+                matched = true;
+                const Projection below(rest.begin() + static_cast<std::ptrdiff_t>(first.size()),
+                                       rest.end());
+                if (within(reference.at, below)) {
+                    auto inner = reference;
+                    inner.at.erase(inner.at.begin(),
+                                   inner.at.begin() + static_cast<std::ptrdiff_t>(below.size()));
+                    result.push_back(std::move(inner));
+                }
+            }
+            if (!matched) {
+                return std::nullopt;
+            }
+            return result;
+        }
+        if (std::any_of(fields.begin(), fields.end(), special)) {
             return std::nullopt;
         }
-        std::vector<Reference> result;
         if (const auto* local = local_find(state, path)) {
             for (const auto& reference : projection(local->value, fields, type).references.def()) {
                 result.push_back(reference);
@@ -6250,6 +6285,7 @@ class BorrowChecker {
         function.replacement_calls.clear();
         State state;
         carried_parameters.clear();
+        carried_nested.clear();
         borrowed_carried.clear();
         for (size_t index = 0; index < function.parameters.size(); ++index) {
             const auto& parameter = function.parameters[index];
@@ -6277,20 +6313,43 @@ class BorrowChecker {
                 std::vector<std::pair<Projection, Type::Form>> inner;
                 borrow_paths(*parameter.type.element, {}, inner);
                 auto& carried = carried_parameters[parameter.symbol];
+                const auto child = [&](int parent, int id) {
+                    if (child_edges
+                            .insert((static_cast<uint64_t>(static_cast<uint32_t>(parent)) << 32) |
+                                    static_cast<uint32_t>(id))
+                            .second) {
+                        loan_children[parent].push_back(id);
+                    }
+                };
                 for (auto& [at, kind] : inner) {
                     Projection fields{carried_loans};
                     fields.insert(fields.end(), at.begin(), at.end());
+                    const bool exclusive = kind == Type::MutableReference &&
+                                           parameter.type.form == Type::MutableReference;
                     int id = next_loan(parameter.span);
-                    add_loan({{Root::parameter(parameter.symbol), std::move(fields)},
-                              kind == Type::MutableReference &&
-                                  parameter.type.form == Type::MutableReference,
-                              parameter.span},
-                             true);
-                    if (child_edges
-                            .insert((static_cast<uint64_t>(static_cast<uint32_t>(outer)) << 32) |
-                                    static_cast<uint32_t>(id))
-                            .second) {
-                        loan_children[outer].push_back(id);
+                    add_loan(
+                        {{Root::parameter(parameter.symbol), fields}, exclusive, parameter.span},
+                        true);
+                    child(outer, id);
+                    // DF.3b slice 5 (D767): a reference field whose referent carries loans
+                    // (`f: &F` / `f: &mut F` in a closure env) gets a second carried level.
+                    const Type& held = reference_type(*parameter.type.element, at);
+                    if (held.reference() && held.element->contains_borrow()) {
+                        std::vector<std::pair<Projection, Type::Form>> nested;
+                        borrow_paths(*held.element, {}, nested);
+                        for (auto& [below, form] : nested) {
+                            Projection deeper = fields;
+                            deeper.push_back(carried_loans);
+                            deeper.insert(deeper.end(), below.begin(), below.end());
+                            int inner_id = next_loan(parameter.span);
+                            add_loan({{Root::parameter(parameter.symbol), std::move(deeper)},
+                                      exclusive && form == Type::MutableReference,
+                                      parameter.span},
+                                     true);
+                            child(id, inner_id);
+                            carried_nested[parameter.symbol].push_back(
+                                {at, {inner_id, {inner_id, id, outer}, std::move(below)}});
+                        }
                     }
                     carried.push_back({id, {id, outer}, std::move(at)});
                 }
