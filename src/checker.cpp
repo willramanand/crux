@@ -18686,7 +18686,11 @@ bool projection_expr(const Function& f, const Expr& e) {
 void projection_spell(const Function& f, const Expr& e, std::string& out) {
     out += std::to_string(static_cast<int>(e.kind));
     out += ':';
-    out += e.text;
+    // A parameter read spells its index (below), not its name: renaming a parameter is not an
+    // interface change and must not rekey importers.
+    if (e.kind != Expr::Name) {
+        out += e.text;
+    }
     out += ':';
     out += e.type.name.str();
     for (const size_t index : e.field_indices) {
