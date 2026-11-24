@@ -1051,14 +1051,20 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [ ] R5.10 carry: unary `*` / `-` bind tighter than `as` (`*p as u64`; friction-log 2026-11-24 R5.10a)
   - [ ] R5.10 carry (R5c.1): `StringView` / `Slice<u8>` impl Hash once std may conform compound built-ins
   - [x] R5.10b slice 1 `std::collection::Map<K: Hash + Eq, V>` (branch r5-10b; r5-alloc-collections.md `### R5.10b`)
-  - [ ] R5.10b slice 2: SWAR group probe (D963), bench vs hashbrown / absl / unordered_map (P1-P6, C1), `iter_mut` /
-        `retain` / `drain` / `extend` / entry API, X3 LSP + X4 debugger views (r5-alloc-collections.md `### R5.10b` Left)
+  - [x] R5.10b slice 2: SWAR group probe (D963), entry API, `retain` / `iter_mut` / `values_mut`, R5.10c review nits
+        (branch r5-10b2; r5-alloc-collections.md `### R5.10b` slice 2, D-C290)
+  - [ ] R5.10b slice 3: `drain` / `extend`, bench vs hashbrown / absl / unordered_map (P1-P6, C1, Map + Set rows),
+        X3 LSP + X4 debugger views + X5 names test (r5-alloc-collections.md `### R5.10b` Left)
+  - [ ] R5.10 carry: by-value ref struct with a `&mut` field = exclusive input (E0204) + `&mut` ref struct results
+        (E0902) -> consuming `Entry` methods, chained `and_modify` (friction-log 2026-11-24 R5.10b s2; lane A DF.3c)
+  - [ ] R5.10 carry: `iter_mut` item `kv.key` read (per-field loans, E0202) + `for` over a non-Copy rvalue iterator
+        without `move` (E0205) (friction-log 2026-11-24 R5.10b s2)
   - [ ] R5.10 carry: generic `T fails E` result shape not registered on substitution -> E9000 (friction-log 2026-11-24 R5.10b);
         then `Map.try_insert(..): V? fails AllocError` + `try_get_or_insert`
   - [ ] R5.10 carry: `char` (built-ins with `==`) conform to `ops::Eq` (friction-log 2026-11-24 R5.10b)
   - [x] R5.10c slice 1 `std::collection::Set<T: Hash + Eq>` on `Map<T, Present>` + R5.10b review shoulds
         (branch r5-10c; r5-alloc-collections.md `### R5.10c`, D-C289)
-  - [ ] R5.10c slice 2 (with R5.10b slice 2): bench project vs hashbrown / absl / unordered_map, Set rows
+  - [ ] R5.10c slice 2 (with R5.10b slice 3): bench project vs hashbrown / absl / unordered_map, Set rows
         (r5-alloc-collections.md `### R5.10c` Left)
   - [ ] R5.10 carry: std `Clone` interface -> owned `Set` union / intersection / symmetric_difference
         (friction-log 2026-11-24 R5.10c)

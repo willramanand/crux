@@ -343,6 +343,12 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   set ops = borrowing `intersection` / `difference` iterators + `is_subset` / `is_superset` /
   `is_disjoint`; owned `union` / `intersection` sets wait for a `Clone` interface (friction-log
   2026-11-24 R5.10c). Alt: a raw table shared by both (only worth it if `Set` needs its own layout).
+- D-C290 (R5.10b slice 2 builder) `Map.entry(k)` returns one `Entry` ref struct (occupied flag +
+  slot + hash + owned key) instead of Rust's `Occupied` / `Vacant` enum, with `&mut self` methods
+  (`or_insert` returns `&mut V from self.map`): a by-value ref struct cannot return its `&mut`
+  loan yet (E0204, friction-log 2026-11-24 R5.10b s2). `iter_mut` yields `KeyValueMut { key: &K,
+  value: &mut V }` (no tuples before L2). Alt: Rust's enum + consuming methods once the checker
+  takes a by-value ref struct as an exclusive input.
 
 Estimate: 13 steps / 30 slices
 
@@ -755,10 +761,32 @@ every request k < 12 leaves the map unchanged, `Counting` no leak; O0 + O2; E020
 `for` loan + insert / clear, E0414 for a key without `Hash`). Manual ch19 "Hash maps: `Map`"
 (doctested). Perf: not measured in slice 1 (no gate on the bar line; bench project = R5.10c).
 
-Left (slice 2, debt R5.10b): D963 scalar 8-byte group probe (SWAR match on tags) and SIMD at H7; P1-P6
-bench vs hashbrown / absl `flat_hash_map` / `std::unordered_map` + C1 code size; `iter_mut` /
-`values_mut` / `retain` / `drain` / `extend` / full entry API; X3 LSP row, X4 natvis / lldb / gdb views,
-X5 names test; `char` keys (no `ops::Eq`); Linux + ASan + fuzz (FAST MODE).
+Slice 2 (branch r5-10b2, D963, D-C290). First the R5.10c review nits: `Set.insert` = one
+`Map.insert` (its `null` result says "new"), `Set.try_insert` = one `Map.entry` probe,
+`Set.intersection` walks the smaller set. SWAR probe: the control block is 8-aligned; `find` loads
+one `u64` per aligned group, matches the tag in all 8 bytes (`(x - 0x01..) & !x & 0x80..`, false
+positives only on full bytes, so keys are compared), stops at a group with an `EMPTY` byte
+(`EMPTY` = 0x80 has bit 6 clear, `DELETED` = 0xfe set), and steps triangularly over groups.
+`free_slot` / `rebuild` share `free_in`; `remove` writes `EMPTY` when the slot's group already has
+an `EMPTY` byte, else a tombstone (an 8-slot table never gets one; `test_std_map_hardening` now
+builds its tombstone with 28 keys in 4 groups). Lowest match byte = isolate the low bit and
+multiply by `0x0001020304050607` (spec `trailing_zeros` / `from_le` missing, H7.1, friction-log).
+
+API added: `entry(k): Entry` (one probe; `is_occupied` / `is_vacant` / `or_insert` /
+`try_or_insert` / `or_insert_with` / `get_mut` / `and_modify` / `insert` / `remove`), `retain(f)`
+(`Fn(&K, &mut V): bool`, never allocates), `iter_mut()` (items `KeyValueMut { key: &K, value: &mut
+V }`), `values_mut()`. Deviations (friction-log 2026-11-24 R5.10b s2, D-C290): entry methods take
+`&mut self`, `and_modify` returns nothing (no chain), `iter_mut` items cannot read `kv.key`, and a
+`for` over `values_mut()` needs a named iterator moved in. Tests: `test_std_map_entry` (word
+count, lazy `or_insert_with`, entry insert / remove, `retain` + `iter_mut` / `values_mut`, 3000
+ops on a constant-hash key vs a model (one run across groups + tombstones), value drop log,
+`try_or_insert` Failing sweep k < 12 + Counting no leak, O0 + O2, E0202 for a live entry). Manual
+ch19 "Hash maps" entry example (doctested). Perf: no A/B (FAST MODE; bench = slice 3).
+
+Left (slice 3, debt R5.10b s2): `drain` / `extend`; bench project P1-P6 vs hashbrown / absl
+`flat_hash_map` / `std::unordered_map` + C1 code size (Map + Set rows, `### R5.10c` Left); X3 LSP
+row, X4 natvis / lldb / gdb views, X5 names test; SIMD groups at H7; `char` keys (no `ops::Eq`);
+Linux + ASan + fuzz (FAST MODE).
 
 ### R5.10c
 Slice 1 (branch r5-10c, D-C289). First the R5.10b review shoulds: `Map.rebuild` computes both layouts
