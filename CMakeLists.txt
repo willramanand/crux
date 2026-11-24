@@ -749,6 +749,12 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-atomic-twins")
   set_tests_properties(c-atomic-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # H4.4 + R8.2 slice 2: litmus MP / SB / LB / CoRR / IRIW + SB rel/acq control on a C-twin
+  # thread driver and on Crux threads (+ TSan on Linux); <= 10 s per test, stop file.
+  add_test(NAME litmus COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_litmus.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-litmus")
+  set_tests_properties(litmus PROPERTIES LABELS "fast;interop;threads" TIMEOUT 600
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # R6a.9a: `crux bind-c` fixture -> golden, golden runs against C, D985 refusals, libclang
   # absent. Only where configure found libclang.
   if(CRUX_LIBCLANG_LIBRARY)
