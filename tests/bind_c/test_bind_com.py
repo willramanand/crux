@@ -1,0 +1,292 @@
+"""ctest bind-c-com (H9.3b, native-interop.md `### COM`, D-C71 / D-C72 / D-C75): `crux bind-c --com`.
+
+Usage: python -I tests/bind_c/test_bind_com.py <crux> <cruxc> <work_dir>
+
+Windows: binds tests/bind_c/fixture/com.h (CINTERFACE shape) with com-overlay.toml, compares the
+output with the golden, then calls a C++ implementation (virtual methods: the real MSVC member
+ABI, so the 8-byte `Pair` result proves the member form) through the generated wrappers, O0 and
+O2: HRESULT -> `fails`, `status` value, member-form + explicit `RetVal` records (56 B `Desc`),
+typed and `riid` / `void**` out-parameters adopted as `Com<T>` with exact reference counts.
+Every OS: `--com` with a non-Windows target is a clean refusal, nothing written; a conflicting
+DEFINE_GUID drops the IID (never guessed).
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+FIXTURE = HERE / "fixture"
+sys.path.insert(0, str(REPO / "scripts"))
+import vendor_c  # noqa: E402
+
+EXE = ".exe" if os.name == "nt" else ""
+
+TWIN = r"""
+#include <stdint.h>
+
+struct Guid { uint32_t d1; uint16_t d2, d3; uint8_t d4[8]; };
+struct Pair { int32_t x, y; };
+struct Desc { uint64_t a; uint32_t b, c; uint64_t d[5]; };
+
+static const Guid IID_IUnknown = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const Guid IID_ICounter = {0x11223344, 0x5566, 0x7788, {1, 2, 3, 4, 5, 6, 7, 8}};
+static uint32_t g_refs;
+
+static bool same(const Guid *a, const Guid *b) {
+    const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+    for (unsigned i = 0; i < sizeof(Guid); ++i)
+        if (x[i] != y[i]) return false;
+    return true;
+}
+
+/* Declared like the C++ half of a MIDL header: the vtable order is com.h's ICounterVtbl. */
+struct Counter {
+    virtual int32_t __stdcall QueryInterface(const Guid *iid, void **out) {
+        if (same(iid, &IID_IUnknown) || same(iid, &IID_ICounter)) {
+            AddRef();
+            *out = this;
+            return 0;
+        }
+        *out = nullptr;
+        return (int32_t)0x80004002;
+    }
+    virtual uint32_t __stdcall AddRef() { return g_refs = ++refs; }
+    virtual uint32_t __stdcall Release() { return g_refs = --refs; }
+    virtual int32_t __stdcall Add(int n, int *out) {
+        if (n < 0) return (int32_t)0x80070057;
+        total += n;
+        *out = total;
+        return 0;
+    }
+    virtual int32_t __stdcall Poll() { return total > 10 ? 0x087A0001 : 0; }
+    virtual Pair __stdcall GetPair(int scale) { return Pair{total * scale, -7}; }
+    virtual Desc __stdcall GetDesc() {
+        return Desc{0x1122334455667788ull, (uint32_t)total, 56, {0, 0, 0, 0, 99}};
+    }
+    virtual uint32_t __stdcall Count() { return (uint32_t)total; }
+    virtual void __stdcall Reset() { total = 0; }
+    virtual int32_t __stdcall Clone(Counter **out) {
+        AddRef();
+        *out = this;
+        return 0;
+    }
+    virtual int32_t __stdcall Query(int tag, const Guid *iid, void **out) {
+        if (tag == 0) {
+            *out = nullptr;
+            return (int32_t)0x80004005; /* E_FAIL */
+        }
+        return QueryInterface(iid, out);
+    }
+    uint32_t refs = 0;
+    int32_t total = 0;
+};
+
+static Counter the_counter;
+
+extern "C" Counter *counter_make() {
+    the_counter.refs = g_refs = 1;
+    return &the_counter;
+}
+extern "C" uint32_t counter_refs() { return g_refs; }
+"""
+
+MAIN = """module main;
+
+import bound::Desc;
+import bound::ICounter;
+import bound::Pair;
+import std::win::com;
+import std::win::com::Com;
+import std::win::com::IUnknown;
+
+extern C fn counter_make(): ICounter*;
+extern C fn counter_refs(): u32;
+
+fn refs(): u32 {
+    // SAFETY: reads a C counter.
+    unsafe {
+        return counter_refs();
+    }
+}
+
+fn make(): Com<ICounter> {
+    // SAFETY: a fresh reference for us.
+    unsafe {
+        return Com<ICounter>.from_raw(counter_make());
+    }
+}
+
+// ok(index of the first failing check), 0 = all pass.
+fn run(): i32 fails com::HResult {
+    let c = make();
+    var total: c_int = 0;
+    try c.get().Add(5, &raw mut total);
+    if (total != 5) {
+        return ok(1);
+    }
+    if ((try c.get().Poll()).code() != com::S_OK) {
+        return ok(2);
+    }
+    try c.get().Add(10, &raw mut total);
+    if ((try c.get().Poll()).code() != 0x087A0001) {
+        return ok(3);
+    }
+    match c.get().Add(-1, &raw mut total) {
+        ok() => {
+            return ok(4);
+        },
+        err(e) => {
+            if (e.code() != -2147024809) {
+                return ok(5);
+            }
+        },
+    }
+    let p = c.get().GetPair(3);
+    if (p.x != 45 || p.y != -7) {
+        return ok(6);
+    }
+    let d = c.get().GetDesc();
+    if (d.a != 0x1122334455667788 || d.b != 15 || d.c != 56 || d.d[4] != 99) {
+        return ok(7);
+    }
+    if (c.get().Count() != 15) {
+        return ok(8);
+    }
+    c.get().Reset();
+    if (c.get().Count() != 0) {
+        return ok(9);
+    }
+    {
+        let k = try c.get().Clone();
+        if (refs() != 2) {
+            return ok(10);
+        }
+    }
+    if (refs() != 1) {
+        return ok(11);
+    }
+    {
+        let u = try c.get().Query<IUnknown>(1);
+        if (refs() != 2) {
+            return ok(12);
+        }
+    }
+    match c.get().Query<ICounter>(0) {
+        ok(q) => {
+            return ok(13);
+        },
+        err(e) => {
+            if (e.code() != com::E_FAIL) {
+                return ok(14);
+            }
+        },
+    }
+    if (refs() != 1) {
+        return ok(15);
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(v) => {
+            return v;
+        },
+        err(e) => {
+            return 100;
+        },
+    }
+}
+"""
+
+failures = []
+
+
+def expect(name, condition, detail=""):
+    if condition:
+        print(f"ok   {name}")
+        return True
+    failures.append(name)
+    print(f"FAIL {name}")
+    if detail:
+        print(detail[-4000:])
+    return False
+
+
+def bind(crux, out, target, extra=()):
+    args = [str(crux), "bind-c", "--header", str(FIXTURE / "com.h"), "--module", "bound",
+            "--target", target, "--out", str(out), "--overlay",
+            str(FIXTURE / "com-overlay.toml")] + list(extra)
+    return subprocess.run(args, capture_output=True, text=True, timeout=120)
+
+
+def main():
+    crux, cruxc, work = (Path(a).resolve() for a in sys.argv[1:4])
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    linux = bind(crux, work / "linux.cx", "linux-x64", ["--com"])
+    expect("--com with a linux target refused, nothing written",
+           linux.returncode == 1 and "--com binds Windows COM interfaces" in linux.stderr and
+           not (work / "linux.cx").exists(), linux.stdout + linux.stderr)
+    plain = bind(crux, work / "plain.cx", "linux-x64")
+    expect("same header binds without --com on linux", plain.returncode == 0, plain.stderr)
+    if os.name != "nt":
+        print("SKIP Windows legs (COM objects need a Windows host)")
+    else:
+        windows_legs(crux, cruxc, work)
+    if failures:
+        print(f"{len(failures)} failure(s)")
+        return 1
+    print("all bind-c --com checks pass")
+    return 0
+
+
+def windows_legs(crux, cruxc, work):
+    bound = work / "bound.cx"
+    ran = bind(crux, bound, "windows-x64", ["--com"])
+    if not expect("bind-c --com windows-x64", ran.returncode == 0, ran.stdout + ran.stderr):
+        return
+    golden = FIXTURE / "com.windows-x64.cx.golden"
+    text = bound.read_text(encoding="utf-8")
+    expect("output == golden", text == golden.read_text(encoding="utf-8"),
+           f"re-record: copy {bound} to {golden}")
+    expect("conflicting DEFINE_GUID drops the IID",
+           "IID_IOrphan is defined twice with different values" in text and
+           "IOrphan impl com::Interface" not in text and "IOrphan.iid" not in text)
+    expect("no Share without a citation; Transfer with it",
+           "ICounter impl unsafe Share" not in text and
+           "/// Invariant: test twin: refcounts are touched only by the thread holding the "
+           "reference\nICounter impl unsafe Transfer;" in text)
+    clang = vendor_c.find_tool(None, ["clang"])
+    ar = vendor_c.find_tool(None, ["llvm-ar"])
+    (work / "twin.cpp").write_text(TWIN, encoding="utf-8")
+    (work / "main.cx").write_text(MAIN, encoding="utf-8")
+    lib = work / "vendor" / "ccom"
+    lib.mkdir(parents=True)
+    subprocess.run([clang, "-x", "c++", "-std=c++17", "-O2", "-fno-exceptions", "-fno-rtti", "-c",
+                    str(work / "twin.cpp"), "-o", str(work / "twin.o")], check=True)
+    subprocess.run([ar, "rcs", str(lib / "ccom-1.0.a"), str(work / "twin.o")], check=True)
+    (lib / "ARCHIVES").write_text("ccom-1.0.a\n", encoding="utf-8")
+    (lib / "DEPS").write_text("", encoding="utf-8")
+    (lib / "NOTICE.txt").write_text("test twin\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
+    env["CRUX_INTERNAL_VENDOR_LINKS"] = "main=ccom"
+    for level, flags in (("O0", []), ("O2", ["--release"])):
+        exe = work / f"com-{level}{EXE}"
+        built = subprocess.run([str(cruxc), "build", str(work / "main.cx"), "-o", str(exe),
+                                "--cache-root", str(work / f"cache-{level}")] + flags,
+                               capture_output=True, text=True, timeout=300, cwd=work, env=env)
+        if not expect(f"{level} builds against the generated binding", built.returncode == 0,
+                      built.stdout + built.stderr):
+            continue
+        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        expect(f"{level} wrappers vs the C++ member ABI (exit = failing check)",
+               result.returncode == 0, f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

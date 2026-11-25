@@ -114,6 +114,53 @@ pub fn check(code: i32): i32 fails HResult {
     return ok(code);
 }
 
+/// Fails with the code when it is negative; drops success codes (generated wrappers of
+/// methods returning `HRESULT`).
+pub fn require(code: i32) fails HResult {
+    if (code < 0) {
+        return err(HResult.from_repr(code));
+    }
+    return ok();
+}
+
+/// A `status` method's result (D-C72): the success code itself (`S_FALSE`,
+/// `DXGI_STATUS_OCCLUDED`) as the value, a negative code as the failure.
+pub fn status(code: i32): HResult fails HResult {
+    if (code < 0) {
+        return err(HResult.from_repr(code));
+    }
+    return ok(HResult.from_repr(code));
+}
+
+/// The interface pointer behind an interface-struct reference (the `this` a generated wrapper
+/// passes). Unsafe: `r` must be the interface struct a live COM object starts with.
+pub unsafe fn this_ptr<T>(r: &T): T* {
+    // SAFETY: the caller's contract; only the pointer's constness changes.
+    unsafe {
+        return memory::transmute<TPtr<T>>(&raw *r);
+    }
+}
+
+/// The `void**` out slot over `out` (`QueryInterface`-shaped `riid, ppv` calls).
+/// Unsafe: the callee must write a pointer or null.
+pub unsafe fn void_slot(out: &mut (void*?)): void** {
+    // SAFETY: `void*?` and `void*` share the pointer representation (null = None).
+    unsafe {
+        return memory::transmute<VoidPtrPtr>(&raw mut *out);
+    }
+}
+
+/// The `T**` out slot over `out` (a typed `_COM_Outptr_` parameter).
+/// Unsafe: the callee must write a `T` pointer carrying a reference, or null.
+pub unsafe fn out_slot<T>(out: &mut (T*?)): T** {
+    // SAFETY: `T*?` and `T*` share the pointer representation (null = None).
+    unsafe {
+        return memory::transmute<TPtrPtr<T>>(&raw mut *out);
+    }
+}
+
+type TPtrPtr<T> = T**;
+
 /// A COM interface struct: its first field is the vtable pointer, whose first three slots are
 /// IUnknown's. `crux bind-c --com` emits the conformance with the interface's IID.
 pub interface Interface {
@@ -233,6 +280,21 @@ pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult {
         // SAFETY: the caller's contract: `p` is a `T` pointer carrying one reference.
         unsafe {
             return ok(Com<T>.from_raw(memory::transmute<TPtr<T>>(p)));
+        }
+    }
+    return err(HResult.from_repr(E_POINTER));
+}
+
+/// Adopts the reference a typed out-parameter call wrote to `out` (as `adopt_out`).
+/// Unsafe: on success `out` must be a `T` pointer carrying one reference.
+pub unsafe fn Com.adopt_ptr(hr: i32, out: T*?): Com<T> fails HResult {
+    if (hr < 0) {
+        return err(HResult.from_repr(hr));
+    }
+    if let p = out {
+        // SAFETY: the caller's contract.
+        unsafe {
+            return ok(Com<T>.from_raw(p));
         }
     }
     return err(HResult.from_repr(E_POINTER));

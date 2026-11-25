@@ -1,0 +1,68 @@
+/* H9.3b `bind-c --com` fixture: a CINTERFACE-style COM declaration (the shape MIDL writes for
+   C), self-contained (no SDK headers). tests/bind_c/test_bind_com.py implements it in C++ with
+   virtual methods (the real MSVC member ABI) and calls it through the generated wrappers. */
+typedef long HRESULT;
+typedef unsigned long ULONG;
+typedef unsigned int UINT;
+typedef struct _GUID {
+    unsigned long Data1;
+    unsigned short Data2;
+    unsigned short Data3;
+    unsigned char Data4[8];
+} GUID;
+typedef GUID IID;
+typedef const IID *REFIID;
+#define STDMETHODCALLTYPE __stdcall
+#define DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) extern const GUID name
+
+DEFINE_GUID(IID_ICounter, 0x11223344, 0x5566, 0x7788, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08);
+/* A second, different definition of one name: the IID is dropped, never guessed. */
+DEFINE_GUID(IID_IOrphan, 0x1, 0x2, 0x3, 0, 0, 0, 0, 0, 0, 0, 1);
+DEFINE_GUID(IID_IOrphan, 0x1, 0x2, 0x3, 0, 0, 0, 0, 0, 0, 0, 2);
+
+/* 8 bytes: a C function returns it in RAX, a member function through a hidden pointer. */
+typedef struct Pair {
+    int x;
+    int y;
+} Pair;
+
+/* 56 bytes, like D3D12_RESOURCE_DESC. */
+typedef struct Desc {
+    unsigned long long a;
+    unsigned int b;
+    unsigned int c;
+    unsigned long long d[5];
+} Desc;
+
+typedef struct ICounter ICounter;
+
+typedef struct ICounterVtbl {
+    HRESULT(STDMETHODCALLTYPE *QueryInterface)(ICounter *This, REFIID riid, void **ppvObject);
+    ULONG(STDMETHODCALLTYPE *AddRef)(ICounter *This);
+    ULONG(STDMETHODCALLTYPE *Release)(ICounter *This);
+    HRESULT(STDMETHODCALLTYPE *Add)(ICounter *This, int n, int *total);
+    HRESULT(STDMETHODCALLTYPE *Poll)(ICounter *This);
+    Pair(STDMETHODCALLTYPE *GetPair)(ICounter *This, int scale);
+    /* The SDK's explicit form for C on _WIN32 (d3d12.h GetDesc). */
+    Desc *(STDMETHODCALLTYPE *GetDesc)(ICounter *This, Desc *RetVal);
+    UINT(STDMETHODCALLTYPE *Count)(ICounter *This);
+    void(STDMETHODCALLTYPE *Reset)(ICounter *This);
+    HRESULT(STDMETHODCALLTYPE *Clone)(ICounter *This, ICounter **ppCounter);
+    HRESULT(STDMETHODCALLTYPE *Query)(ICounter *This, int tag, REFIID riid, void **ppv);
+} ICounterVtbl;
+
+struct ICounter {
+    const struct ICounterVtbl *lpVtbl;
+};
+
+typedef struct IOrphan IOrphan;
+
+typedef struct IOrphanVtbl {
+    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IOrphan *This, REFIID riid, void **ppvObject);
+    ULONG(STDMETHODCALLTYPE *AddRef)(IOrphan *This);
+    ULONG(STDMETHODCALLTYPE *Release)(IOrphan *This);
+} IOrphanVtbl;
+
+struct IOrphan {
+    const struct IOrphanVtbl *lpVtbl;
+};

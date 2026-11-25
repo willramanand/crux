@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <array>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -55,6 +57,8 @@ struct Options {
     // H9.3a (D-C74): annotation overlay TOML (hand-written or scripts/vk_overlay.py output).
     std::optional<fs::path> overlay;
     std::string overlay_digest; // set by generate(): part of the cache key
+    // H9.3b (D-C71): bind CINTERFACE COM declarations as interfaces + wrappers (Windows only).
+    bool com = false;
 };
 
 struct Failure : std::runtime_error {
@@ -162,6 +166,8 @@ Options parse_options(int argc, char** argv) {
                 throw Failure("--overlay is given at most once");
             }
             options.overlay = fs::path(take());
+        } else if (arg == "--com" && !has_value) {
+            options.com = true;
         } else if (arg == "--clang-builtins" && !has_value) {
             options.clang_builtins = true;
         } else if (arg == "--out") {
@@ -231,9 +237,9 @@ std::string evaluated_literal(const LibClang& clang, CXEvalResult result) {
 class Generator {
   public:
     Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound,
-              const Overlay* overlay)
+              const Overlay* overlay, bool com)
         : clang_(clang), windows_(std::string_view(target.os) == "windows"),
-          bound_(std::move(bound)), overlay_(overlay) {}
+          bound_(std::move(bound)), overlay_(overlay), com_(com) {}
 
     // H9.3a (D-C74): a SAL annotation and the overlay disagree (E0803).
     const std::vector<std::string>& conflicts() const {
@@ -262,6 +268,9 @@ class Generator {
             if (!enums_.contains(where)) {
                 enum_constants(cursor);
             }
+        }
+        if (com_) {
+            com_finish();
         }
     }
 
@@ -305,6 +314,9 @@ class Generator {
             out << banner_from << header_name;
         }
         out << banner_end << "\nmodule " << module << ";\n";
+        if (!com_interfaces_.empty()) {
+            out << (com_memory_ ? "\nimport std::memory;\n" : "\n") << "import std::win::com;\n";
+        }
         for (const std::string& item : items_) {
             out << "\n" << item;
         }
@@ -368,6 +380,13 @@ class Generator {
     struct SalSite {
         std::string name;
         std::vector<std::string> args;
+    };
+
+    // H9.3b: one COM vtable slot (a function-pointer field of `XVtbl`).
+    struct ComSlot {
+        std::string name;
+        CXType function;
+        std::vector<std::string> params; // C parameter names (empty = unnamed)
     };
 
     Location location(CXCursor cursor) const {
@@ -572,6 +591,8 @@ class Generator {
             const std::string name = spelling(cursor);
             if (name == "VK_DEFINE_NON_DISPATCHABLE_HANDLE") {
                 handle_sites_.insert(location(cursor));
+            } else if (com_ && name == "DEFINE_GUID" && in_bound_file(cursor)) {
+                define_guid(macro_args(cursor, 12));
             } else if (sal_kind(name) && in_bound_file(cursor)) {
                 const Location where = location(cursor);
                 sal_[where.file][where.offset] = {name, macro_args(cursor)};
@@ -626,14 +647,15 @@ class Generator {
     }
 
     // The top-level comma-separated arguments of a function-like macro use, each as its
-    // tokens' spellings joined without spaces (`_In_reads_(a->n)` -> {"a->n"}); at most 8.
-    std::vector<std::string> macro_args(CXCursor cursor) const {
+    // tokens' spellings joined without spaces (`_In_reads_(a->n)` -> {"a->n"}); at most `most`
+    // (one more collected so a caller sees "too many").
+    std::vector<std::string> macro_args(CXCursor cursor, size_t most = 8) const {
         CXToken* tokens = nullptr;
         unsigned count = 0;
         clang_.clang_tokenize(unit_, clang_.clang_getCursorExtent(cursor), &tokens, &count);
         std::vector<std::string> args;
         int depth = 0;
-        for (unsigned i = 1; i < count && args.size() <= 8; ++i) {
+        for (unsigned i = 1; i < count && args.size() <= most; ++i) {
             const std::string token = text(clang_, clang_.clang_getTokenSpelling(unit_, tokens[i]));
             if (token == "(" && depth++ == 0) {
                 args.emplace_back();
@@ -979,16 +1001,50 @@ class Generator {
         }
         std::string result = "extern C fn(";
         const int count = clang_.clang_getNumArgTypes(function);
+        // H9.3b: a COM vtable slot (`com_this_` set) takes a non-null `this: X*`, and an
+        // aggregate result is the member form (D-C71): MSVC methods return records through a
+        // hidden pointer after `this` and hand it back, unlike a C function's register return.
+        const std::string this_type = com_this_.empty() ? "" : com_this_ + "*";
+        // Nested function types (a callback parameter) are plain C again.
+        struct Restore {
+            std::string& slot;
+            std::string value;
+            ~Restore() {
+                slot = std::move(value);
+            }
+        } restore{com_this_, std::exchange(com_this_, std::string())};
+        const CXType result_type = clang_.clang_getResultType(function);
+        std::string member_result;
+        if (!this_type.empty() &&
+            clang_.clang_getCanonicalType(result_type).kind == CXType_Record) {
+            const auto record = map_type(result_type, Use::Pointee, reason);
+            if (!record) {
+                return std::nullopt;
+            }
+            member_result = *record + "*";
+        }
         for (int i = 0; i < count; ++i) {
-            const auto mapped =
+            auto mapped =
                 map_param(clang_.clang_getArgType(function, static_cast<unsigned>(i)), reason);
             if (!mapped) {
                 return std::nullopt;
             }
+            if (i == 0 && !this_type.empty()) {
+                if (*mapped != this_type + "?") {
+                    reason = "COM method whose first parameter is not " + this_type;
+                    return std::nullopt;
+                }
+                mapped = this_type;
+            }
             result += (i ? ", " : "") + *mapped;
+            if (i == 0 && !member_result.empty()) {
+                result += ", " + member_result;
+            }
         }
         result += ')';
-        const CXType result_type = clang_.clang_getResultType(function);
+        if (!member_result.empty()) {
+            return result + ": " + member_result;
+        }
         if (clang_.clang_getCanonicalType(result_type).kind != CXType_Void) {
             const auto mapped = map_type(result_type, Use::Value, reason);
             if (!mapped) {
@@ -1300,9 +1356,20 @@ class Generator {
             skip(kind, crux_source, "name is not an ASCII C identifier");
             return;
         }
+        if (com_ && kind == "struct" && crux_source == "_GUID") {
+            // H9.3b: the SDK GUID is std::win::com::Guid (same C layout), so IIDs and
+            // `REFIID` parameters meet `Interface.iid()` without a cast.
+            records_[where] = "com::Guid";
+            return;
+        }
         const std::string crux = crux_name(crux_source);
         // Registered first so a self-referential field (`struct Node* next`) resolves.
         records_[where] = crux;
+        // H9.3b: `XVtbl` in COM mode: its function-pointer fields are X's method slots.
+        const std::string vtbl_of = com_ && kind == "struct" && crux.size() > 4 &&
+                                            crux.ends_with("Vtbl")
+                                        ? crux.substr(0, crux.size() - 4)
+                                        : std::string();
         struct Fields {
             Generator* self;
             std::ostringstream body;
@@ -1318,7 +1385,9 @@ class Generator {
                 long long width; // bit-field width, -1 for an ordinary field
             };
             std::vector<Placed> offsets;
-        } fields{this, {}, {}, {}, {}, cursor.kind == CXCursor_UnionDecl, true, 1, {}};
+            std::string vtbl_of;        // H9.3b: the interface whose vtable this is
+            std::vector<ComSlot> slots; // its method slots
+        } fields{this, {}, {}, {}, {}, cursor.kind == CXCursor_UnionDecl, true, 1, {}, vtbl_of, {}};
         clang_.clang_visitChildren(
             cursor,
             [](CXCursor child, CXCursor, CXClientData data) {
@@ -1373,6 +1442,27 @@ class Generator {
                     } else {
                         state.reason = "an enum bit-field has no Crux integer type";
                     }
+                } else if (!state.vtbl_of.empty() && canonical.kind == CXType_Pointer &&
+                           g.clang_.clang_getCanonicalType(g.clang_.clang_getPointeeType(canonical))
+                                   .kind == CXType_FunctionProto) {
+                    // H9.3b: a method slot: never null in a live vtable, `this` non-null.
+                    const CXType function = g.unwrap(g.clang_.clang_getPointeeType(field_type));
+                    g.com_this_ = state.vtbl_of;
+                    mapped = g.fn_pointer(function, state.reason);
+                    g.com_this_.clear();
+                    ComSlot slot{field, function, {}};
+                    std::pair<Generator*, ComSlot*> names{&g, &slot};
+                    g.clang_.clang_visitChildren(
+                        child,
+                        [](CXCursor parm, CXCursor, CXClientData data) {
+                            auto& s = *static_cast<std::pair<Generator*, ComSlot*>*>(data);
+                            if (parm.kind == CXCursor_ParmDecl) {
+                                s.second->params.push_back(s.first->spelling(parm));
+                            }
+                            return CXChildVisit_Continue;
+                        },
+                        &names);
+                    state.slots.push_back(std::move(slot));
                 } else {
                     mapped = g.map_type(field_type, Use::Field, state.reason);
                 }
@@ -1469,8 +1559,23 @@ class Generator {
             records_[where] = "";
             return;
         }
-        items_.push_back(directive + "pub c " + kind + " " + crux + " {\n" + fields.body.str() +
-                         "}\n");
+        std::string head = "pub c " + kind + " " + crux;
+        std::string body = fields.body.str();
+        if (!vtbl_of.empty()) {
+            com_vtbls_[crux] = std::move(fields.slots);
+        }
+        // H9.3b: `X { lpVtbl: XVtbl* }` is a COM interface: the vtable pointer is never null,
+        // and with an IID (DEFINE_GUID IID_X) X conforms to com::Interface.
+        if (com_ && kind == "struct" && (body == "    pub lpVtbl: (const " + crux + "Vtbl*)?;\n" ||
+                                         body == "    pub lpVtbl: " + crux + "Vtbl*?;\n")) {
+            body = "    pub lpVtbl: const " + crux + "Vtbl*;\n";
+            com_interfaces_.push_back(crux);
+            if (guids_.contains(crux) && !bad_guids_.contains(crux)) {
+                head += " impl com::Interface";
+                com_with_iid_.insert(crux);
+            }
+        }
+        items_.push_back(directive + head + " {\n" + body + "}\n");
         note(kind, crux, c_name.empty() ? crux_source : c_name, origin(cursor),
              "size = " + std::to_string(size) + "\nalign = " + std::to_string(align) +
                  "\nfields = [" + fields.layout + "]\n");
@@ -1593,6 +1698,276 @@ class Generator {
              null.empty() ? std::string() : "nullability = " + toml_quote(null) + "\n");
     }
 
+    // H9.3b: `DEFINE_GUID(IID_X, l, w1, w2, b1, .., b8)` in a bound header: X's IID. Header text
+    // is untrusted: exactly 12 arguments, each part an integer literal within its C type, the
+    // name an `IID_` identifier; two different values for one name drop the IID (no guessing).
+    void define_guid(const std::vector<std::string>& args) {
+        if (args.size() != 12 || !args[0].starts_with("IID_") || !ascii_c_identifier(args[0])) {
+            return;
+        }
+        std::array<unsigned long long, 11> parts{};
+        for (size_t i = 0; i < 11; ++i) {
+            std::string_view literal = args[i + 1];
+            while (!literal.empty() && std::string_view("uUlL").find(literal.back()) !=
+                                           std::string_view::npos) {
+                literal.remove_suffix(1);
+            }
+            int base = 10;
+            if (literal.starts_with("0x") || literal.starts_with("0X")) {
+                literal.remove_prefix(2);
+                base = 16;
+            }
+            const unsigned long long limit = i == 0 ? 0xFFFFFFFFull : i < 3 ? 0xFFFFull : 0xFFull;
+            const auto [end, error] =
+                std::from_chars(literal.data(), literal.data() + literal.size(), parts[i], base);
+            if (literal.empty() || error != std::errc() ||
+                end != literal.data() + literal.size() || parts[i] > limit) {
+                return;
+            }
+        }
+        const std::string name = args[0].substr(4);
+        if (const auto [it, fresh] = guids_.emplace(name, parts); !fresh && it->second != parts) {
+            bad_guids_.insert(name);
+        }
+    }
+
+    static std::string hex(unsigned long long value) {
+        char buffer[24];
+        std::snprintf(buffer, sizeof buffer, "0x%llx", value);
+        return buffer;
+    }
+
+    // H9.3b: after the visit (slots and interfaces are both known): per interface its IID,
+    // the overlay's Share / Transfer grants, and one wrapper method per non-IUnknown slot.
+    void com_finish() {
+        for (const std::string& iface : com_interfaces_) {
+            if (com_with_iid_.contains(iface)) {
+                const auto& g = guids_.at(iface);
+                std::string bytes;
+                for (size_t i = 3; i < 11; ++i) {
+                    bytes += (i > 3 ? ", " : "") + hex(g[i]);
+                }
+                items_.push_back("pub fn " + iface + ".iid(): com::Guid {\n    return com::Guid { " +
+                                 "data1: " + hex(g[0]) + ", data2: " + hex(g[1]) +
+                                 ", data3: " + hex(g[2]) + ", data4: [" + bytes + "] };\n}\n");
+            } else {
+                skip("interface", iface,
+                     bad_guids_.contains(iface)
+                         ? "IID_" + iface + " is defined twice with different values: no com::Interface"
+                         : "no DEFINE_GUID IID_" + iface +
+                               " in the bound headers: no com::Interface");
+            }
+            if (overlay_) {
+                if (const auto it = overlay_->interfaces.find(iface);
+                    it != overlay_->interfaces.end()) {
+                    // D-C75: the citation is the invariant (overlay strings are printable, one
+                    // line, bounded by the reader).
+                    if (!it->second.transfer.empty()) {
+                        items_.push_back("/// Invariant: " + it->second.transfer + "\n" + iface +
+                                         " impl unsafe Transfer;\n");
+                    }
+                    if (!it->second.share.empty()) {
+                        items_.push_back("/// Invariant: " + it->second.share + "\n" + iface +
+                                         " impl unsafe Share;\n");
+                    }
+                }
+            }
+            const auto slots = com_vtbls_.find(iface + "Vtbl");
+            if (slots == com_vtbls_.end()) {
+                continue;
+            }
+            std::set<std::string> methods{"iid"};
+            for (const ComSlot& slot : slots->second) {
+                if (slot.name == "QueryInterface" || slot.name == "AddRef" ||
+                    slot.name == "Release") {
+                    continue; // Com<T> owns these
+                }
+                if (!methods.insert(crux_name(slot.name)).second) {
+                    skip("method", iface + "." + slot.name, "a second slot with this name");
+                    continue;
+                }
+                std::string reason;
+                if (auto wrapper = com_wrapper(iface, slot, reason)) {
+                    items_.push_back(std::move(*wrapper));
+                } else {
+                    skip("method", iface + "." + slot.name, reason);
+                }
+            }
+        }
+    }
+
+    // `X**` (pointer to pointer to a bound COM interface with an IID): that interface's name.
+    std::string com_out_interface(CXType type) {
+        const CXType outer = clang_.clang_getCanonicalType(type);
+        if (outer.kind != CXType_Pointer) {
+            return "";
+        }
+        const CXType inner = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(outer));
+        if (inner.kind != CXType_Pointer) {
+            return "";
+        }
+        const CXType record = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(inner));
+        if (record.kind != CXType_Record) {
+            return "";
+        }
+        const CXCursor definition =
+            clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(record));
+        const auto it = records_.find(location(definition));
+        return it != records_.end() && com_with_iid_.contains(it->second) ? it->second : "";
+    }
+
+    bool guid_pointer(CXType type) {
+        const CXType outer = clang_.clang_getCanonicalType(type);
+        if (outer.kind != CXType_Pointer) {
+            return false;
+        }
+        const CXType record = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(outer));
+        return record.kind == CXType_Record &&
+               spelling(clang_.clang_getTypeDeclaration(record)) == "_GUID";
+    }
+
+    bool void_out(CXType type) {
+        const CXType outer = clang_.clang_getCanonicalType(type);
+        if (outer.kind != CXType_Pointer) {
+            return false;
+        }
+        const CXType inner = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(outer));
+        return inner.kind == CXType_Pointer &&
+               clang_.clang_getCanonicalType(clang_.clang_getPointeeType(inner)).kind ==
+                   CXType_Void;
+    }
+
+    // One wrapper `pub fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72):
+    // - HRESULT + trailing `REFIID, void**` -> `<U: com::Interface>` returning `com::Com<U>`;
+    // - HRESULT + trailing `Y**` (Y a COM interface) -> `com::Com<Y>`;
+    // - HRESULT + overlay `status` -> the success code as `com::HResult`;
+    // - other HRESULT -> `fails com::HResult` without a value;
+    // - an aggregate result (member form, or the SDK's explicit `R* (X*, R* RetVal)`) -> `R`;
+    // - anything else -> the slot's own result.
+    std::optional<std::string> com_wrapper(const std::string& iface, const ComSlot& slot,
+                                           std::string& reason) {
+        const CXType function = slot.function;
+        const int count = clang_.clang_getNumArgTypes(function);
+        const CXType result = clang_.clang_getResultType(function);
+        const CXType canonical_result = clang_.clang_getCanonicalType(result);
+        const bool hresult = text(clang_, clang_.clang_getTypeSpelling(result)) == "HRESULT";
+        const std::string method = iface + "." + slot.name;
+        enum class Shape { Plain, Void, Status, Require, Generic, Typed, Member, RetVal } shape;
+        std::string out_iface;
+        std::string record; // Member / RetVal result type
+        int last = count;   // parameters 1..last-1 are the wrapper's own
+        if (canonical_result.kind == CXType_Record) {
+            shape = Shape::Member;
+            const auto mapped = map_type(result, Use::Pointee, reason);
+            if (!mapped) {
+                return std::nullopt;
+            }
+            record = *mapped;
+        } else if (count == 2 && slot.params.size() == 2 && slot.params[1] == "RetVal" &&
+                   canonical_result.kind == CXType_Pointer) {
+            shape = Shape::RetVal;
+            const auto mapped =
+                map_type(clang_.clang_getPointeeType(result), Use::Pointee, reason);
+            if (!mapped) {
+                return std::nullopt;
+            }
+            record = *mapped;
+            last = 1;
+        } else if (hresult && overlay_ && overlay_->status.contains(method)) {
+            shape = Shape::Status;
+        } else if (hresult && count >= 3 &&
+                   guid_pointer(clang_.clang_getArgType(function, unsigned(count - 2))) &&
+                   void_out(clang_.clang_getArgType(function, unsigned(count - 1)))) {
+            shape = Shape::Generic;
+            last = count - 2;
+        } else if (hresult && count >= 2 &&
+                   !(out_iface = com_out_interface(
+                         clang_.clang_getArgType(function, unsigned(count - 1))))
+                        .empty()) {
+            shape = Shape::Typed;
+            last = count - 1;
+        } else if (hresult) {
+            shape = Shape::Require;
+        } else {
+            shape = canonical_result.kind == CXType_Void ? Shape::Void : Shape::Plain;
+        }
+        std::string params = "self: &" + iface;
+        std::string args = "com_this";
+        std::set<std::string> taken{"self"};
+        for (int i = 1; i < last; ++i) {
+            const auto mapped = map_param(clang_.clang_getArgType(function, unsigned(i)), reason);
+            if (!mapped) {
+                return std::nullopt;
+            }
+            std::string name = size_t(i) < slot.params.size() ? slot.params[size_t(i)] : "";
+            name = ascii_c_identifier(name) && !name.starts_with("com_") ? crux_name(name) : "";
+            if (name.empty() || !taken.insert(name).second) {
+                name = "a" + std::to_string(i);
+                if (!taken.insert(name).second) {
+                    reason = "parameter names collide";
+                    return std::nullopt;
+                }
+            }
+            params += ", " + name + ": " + *mapped;
+            args += ", " + name;
+        }
+        const std::string call = "((*self.lpVtbl)." + crux_name(slot.name) + ")(";
+        std::string signature = "pub fn " + iface + "." + crux_name(slot.name);
+        std::string body = "        let com_this = com::this_ptr(self);\n";
+        std::string after;
+        switch (shape) {
+        case Shape::Plain: {
+            const auto mapped = map_type(result, Use::Value, reason);
+            if (!mapped) {
+                return std::nullopt;
+            }
+            signature += "(" + params + "): " + *mapped;
+            body += "        return " + call + args + ");\n";
+            break;
+        }
+        case Shape::Void:
+            signature += "(" + params + ")";
+            body += "        " + call + args + ");\n";
+            break;
+        case Shape::Status:
+            signature += "(" + params + "): com::HResult fails com::HResult";
+            body += "        return com::status(" + call + args + ") as i32);\n";
+            break;
+        case Shape::Require:
+            signature += "(" + params + ") fails com::HResult";
+            body += "        try com::require(" + call + args + ") as i32);\n";
+            after = "    return ok();\n";
+            break;
+        case Shape::Generic:
+            signature += "<U: com::Interface>(" + params + "): com::Com<U> fails com::HResult";
+            body += "        let com_iid = U.iid();\n        var com_out: void*? = null;\n"
+                    "        let com_hr = " +
+                    call + args + ", &raw com_iid, com::void_slot(&mut com_out));\n" +
+                    "        return com::Com<U>.adopt_out(com_hr as i32, com_out);\n";
+            break;
+        case Shape::Typed:
+            signature +=
+                "(" + params + "): com::Com<" + out_iface + "> fails com::HResult";
+            body += "        var com_out: " + out_iface + "*? = null;\n        let com_hr = " + call +
+                    args + ", com::out_slot(&mut com_out));\n        return com::Com<" +
+                    out_iface + ">.adopt_ptr(com_hr as i32, com_out);\n";
+            break;
+        case Shape::Member:
+        case Shape::RetVal:
+            com_memory_ = true;
+            signature += "(" + params + "): " + record;
+            body = "        let com_this = com::this_ptr(self);\n"
+                   "        var com_ret: " + record + " = memory::zeroed<" + record + ">();\n" +
+                   "        discard " + call + "com_this, &raw mut com_ret" +
+                   args.substr(std::string("com_this").size()) + ");\n" +
+                   "        return com_ret;\n";
+            break;
+        }
+        return signature + " {\n    // SAFETY: generated (bind-c --com): `self` is the interface of a live object\n" +
+               "    // (reached through com::Com.get()), the call is its vtable slot.\n    unsafe {\n" +
+               body + "    }\n" + after + "}\n";
+    }
+
     const LibClang& clang_;
     bool windows_;
     std::map<std::string, std::string> typedef_texts_; // Crux typedef name -> its mapped type
@@ -1628,6 +2003,17 @@ class Generator {
     std::map<std::string, unsigned> sal_floor_; // per file: end of the last function bound
     const Overlay* overlay_ = nullptr;
     std::vector<std::string> conflicts_;
+    // H9.3b (D-C71): `--com` mode. Interface `X { lpVtbl: XVtbl* }` + `XVtbl` slots -> a
+    // non-null vtable with `this: X*`, member-form aggregate returns, `X impl com::Interface`
+    // with the DEFINE_GUID IID, typed wrapper methods on `X`.
+    bool com_ = false;
+    bool com_memory_ = false;   // a wrapper uses memory::zeroed (member-form return)
+    std::string com_this_;      // while mapping a vtable: its interface's Crux name
+    std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots
+    std::vector<std::string> com_interfaces_;                // in binding order
+    std::set<std::string> com_with_iid_;                     // interfaces given `impl Interface`
+    std::map<std::string, std::array<unsigned long long, 11>> guids_; // interface -> IID parts
+    std::set<std::string> bad_guids_;                                 // conflicting definitions
 };
 
 std::string float_literal(double value) {
@@ -1734,7 +2120,7 @@ void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
            "                   [--system-include DIR].. [--clang-builtins] [--timeout SECONDS]\n"
-           "                   [--confine DIR].. [--overlay FILE.toml]\n"
+           "                   [--confine DIR].. [--overlay FILE.toml] [--com]\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
            "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
@@ -1744,7 +2130,9 @@ void usage(std::ostream& out) {
            "  --confine: the header and every --include / --system-include must resolve (links\n"
            "  followed, at bind-c time) under one of these directories.\n"
            "  --overlay: pointer contracts (SAL / vk.xml / hand) and COM config; a contract the\n"
-           "  header's SAL contradicts is E0803 (native-interop.md Binding overlays).\n";
+           "  header's SAL contradicts is E0803 (native-interop.md Binding overlays).\n"
+           "  --com (windows targets): CINTERFACE `X` / `XVtbl` pairs bind as std::win::com\n"
+           "  interfaces (DEFINE_GUID IID, member-form record returns, wrapper methods on X).\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -1813,6 +2201,9 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
         field(define);
     }
     field(options.overlay_digest);
+    if (options.com) {
+        field("com"); // absent otherwise: non-COM cache keys stay as before
+    }
     std::error_code error;
     const fs::path library = libclang_path();
     field(library.generic_string());
@@ -1909,6 +2300,10 @@ int generate(const Options& options, const Overlay* overlay) {
     const TargetDescription* target = find_target(options.target);
     if (!target) {
         throw Failure("unknown target profile (crux capabilities lists them)");
+    }
+    if (options.com && std::string_view(target->os) != "windows") {
+        // COM is Windows-only (H9.3b): the Linux leg binds the same headers without --com.
+        throw Failure("--com binds Windows COM interfaces: use a windows target profile");
     }
     std::error_code error;
     if (!fs::is_regular_file(options.header, error)) {
@@ -2092,7 +2487,7 @@ int generate(const Options& options, const Overlay* overlay) {
         throw Failure("the header has C errors; nothing written");
     }
 
-    Generator generator(*clang, *target, bound, overlay);
+    Generator generator(*clang, *target, bound, overlay, options.com);
     generator.collect(unit);
     evaluate_macros(*clang, index, header, arguments, generator);
     if (!generator.conflicts().empty()) {

@@ -1,0 +1,11 @@
+# H9.3b COM config for com.h (D-C72, D-C75): Poll returns its success code; ICounter may move
+# between threads (citation = the invariant comment), not be shared.
+schema = 1
+
+[[interface]]
+name = "ICounter"
+transfer = "test twin: refcounts are touched only by the thread holding the reference"
+
+[[status]]
+interface = "ICounter"
+method = "Poll"

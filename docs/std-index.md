@@ -43,7 +43,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
-- `std::win::com` (24 items, `stdlib/std/win/com.cx`)
+- `std::win::com` (30 items, `stdlib/std/win/com.cx`)
 - `std::win::ole` (3 items, `stdlib/std/win/ole.cx`)
 
 ## `std::arena`
@@ -1052,6 +1052,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `HResult.failed` | fn | `pub fn HResult.failed(self: HResult): bool` | Whether the code is a failure (negative). |
 | `HResult.message` | fn | `pub fn HResult.message(self: HResult): String` | The system text for the code (`FormatMessageW`, at most 512 UTF-16 units; empty when the OS has none, and always empty off Windows). |
 | `check` | fn | `pub fn check(code: i32): i32 fails HResult` | `Ok(())`-style check: fails with the code when it is negative. |
+| `require` | fn | `pub fn require(code: i32) fails HResult` | Fails with the code when it is negative; drops success codes (generated wrappers of methods returning `HRESULT`). |
+| `status` | fn | `pub fn status(code: i32): HResult fails HResult` | A `status` method's result (D-C72): the success code itself (`S_FALSE`, `DXGI_STATUS_OCCLUDED`) as the value, a negative code as the failure. |
+| `this_ptr` | fn | `pub unsafe fn this_ptr<T>(r: &T): T*` | The interface pointer behind an interface-struct reference (the `this` a generated wrapper passes). |
+| `void_slot` | fn | `pub unsafe fn void_slot(out: &mut (void*?)): void**` | The `void**` out slot over `out` (`QueryInterface`-shaped `riid, ppv` calls). |
+| `out_slot` | fn | `pub unsafe fn out_slot<T>(out: &mut (T*?)): T**` | The `T**` out slot over `out` (a typed `_COM_Outptr_` parameter). |
 | `Interface` | interface | `pub interface Interface` | A COM interface struct: its first field is the vtable pointer, whose first three slots are IUnknown's. |
 | `IUnknownVtbl` | c struct | `pub c struct IUnknownVtbl` | IUnknown's vtable (every interface's first three slots). |
 | `IUnknown` | c struct | `pub c struct IUnknown impl Interface` | `IUnknown`: the root interface. |
@@ -1064,6 +1069,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Com.clone` | fn | `pub fn Com.clone(self: &Self): Self` | Another reference to the same object (AddRef). |
 | `Com.cast` | fn | `pub fn Com.cast<U: Interface>(self: &Self): Com<U> fails HResult` | The same object through interface `U` (QueryInterface with `U`'s IID): fails with the HRESULT (`E_NOINTERFACE`) when the object does not implement it; nothing leaks either way. |
 | `Com.adopt_out` | fn | `pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult` | Adopts the reference an out-parameter call (`QueryInterface`, `CoCreateInstance`, a generated `_COM_Outptr_` wrapper) wrote to `out`: fails with `hr` when it is negative, with `E_POINTER` when the... |
+| `Com.adopt_ptr` | fn | `pub unsafe fn Com.adopt_ptr(hr: i32, out: T*?): Com<T> fails HResult` | Adopts the reference a typed out-parameter call wrote to `out` (as `adopt_out`). |
 
 ## `std::win::ole`
 

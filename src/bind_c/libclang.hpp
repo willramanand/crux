@@ -60,6 +60,7 @@ enum : int {
     CXCursor_EnumConstantDecl = 7,
     CXCursor_FunctionDecl = 8,
     CXCursor_VarDecl = 9,
+    CXCursor_ParmDecl = 10,
     CXCursor_TypedefDecl = 20,
     CXCursor_MacroDefinition = 501,
     CXCursor_MacroExpansion = 502,

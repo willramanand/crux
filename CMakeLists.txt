@@ -821,6 +821,12 @@ if(BUILD_TESTING)
     add_test(NAME bind-c-overlay COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_overlay.py"
       "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c-overlay")
     set_tests_properties(bind-c-overlay PROPERTIES LABELS "fast;interop" TIMEOUT 300)
+    # H9.3b (D-C71): `bind-c --com` golden + generated wrappers vs a C++ (MSVC member ABI) twin,
+    # O0 + O2 on Windows; non-Windows --com refusal everywhere.
+    add_test(NAME bind-c-com COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_com.py"
+      "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c-com")
+    set_tests_properties(bind-c-com PROPERTIES LABELS "fast;interop" TIMEOUT 300
+      ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
     # R6a.9d: real SDK headers found on the host (Vulkan via $VULKAN_SDK, Win32, xcb on
     # Linux), check + layout parity + Win32 / vkCreateInstance run; a missing SDK is a SKIP.
     add_test(NAME bind-c-sdk COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_c_sdk.py"
