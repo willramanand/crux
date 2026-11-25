@@ -89,6 +89,15 @@ bool reserved_type_name(const std::string& name) {
            name == "SliceMut";
 }
 
+// Joins the parts into one string with a single allocation (a `+` chain makes a temporary per
+// operator: clang-tidy performance-inefficient-string-concatenation).
+template <typename... Parts> std::string cat(const Parts&... parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + 0));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+
 // D985: a C name that is a Crux reserved word or built-in type name gets a trailing `_`
 // (`type` -> `type_`, `u8` -> `u8_`).
 std::string crux_name(const std::string& c_name) {
@@ -658,6 +667,9 @@ class Generator {
             } else if (sal_kind(name) && in_bound_file(cursor)) {
                 const Location where = location(cursor);
                 sal_[where.file][where.offset] = {name, macro_args(cursor)};
+            } else if (sal_sized_name(name) && in_bound_file(cursor)) {
+                const Location where = location(cursor);
+                sal_sized_[where.file].insert(where.offset);
             }
             return;
         }
@@ -706,6 +718,18 @@ class Generator {
         };
         const auto found = table.find(name);
         return found == table.end() ? nullptr : found->second;
+    }
+
+    // A sized buffer annotation the contract table does not read (`_Inout_updates_(n)`,
+    // `_Outptr_result_buffer_(n)`, `_Out_writes_opt_(n)`, ..): it only tells a slot's pointer
+    // parameter is an array, never a single `Com<Y>` out slot (slot_sized), so it carries no
+    // contract.
+    static bool sal_sized_name(std::string_view name) {
+        const auto has = [&](std::string_view part) { return name.find(part) != name.npos; };
+        return (name.starts_with("_In_") || name.starts_with("_Out_") ||
+                name.starts_with("_Inout_") || name.starts_with("_Outptr_")) &&
+               (has("reads_") || has("writes_") || has("updates_") || has("result_buffer") ||
+                has("result_bytebuffer"));
     }
 
     // The top-level comma-separated arguments of a function-like macro use, each as its
@@ -1347,7 +1371,7 @@ class Generator {
                     contract = sal_contract(site->second, c_params, why);
                     if (!why.empty()) {
                         skip("contract", name,
-                             "parameter " + c_param + ": " + why + " (raw declaration only)");
+                             cat("parameter ", c_param, ": ", why, " (raw declaration only)"));
                     }
                 }
                 window = std::max(window, end);
@@ -1361,7 +1385,7 @@ class Generator {
                              " names no parameter (raw declaration only)");
                     over = {"unknown", ""};
                 }
-                contract = merge_contract(name + "." + c_param, contract, over);
+                contract = merge_contract(cat(name, ".", c_param), contract, over);
             }
             if (contract && contract->kind == "unknown" && stated && stated->contains(c_param) &&
                 stated->at(c_param).kind == "unknown") {
@@ -1921,17 +1945,17 @@ class Generator {
                 for (size_t i = 3; i < 11; ++i) {
                     bytes += (i > 3 ? ", " : "") + hex(g[i]);
                 }
-                items_.push_back("pub fn " + iface +
-                                 ".iid(): com::Guid {\n    return com::Guid { " +
-                                 "data1: " + hex(g[0]) + ", data2: " + hex(g[1]) +
-                                 ", data3: " + hex(g[2]) + ", data4: [" + bytes + "] };\n}\n");
+                items_.push_back(cat("pub fn ", iface,
+                                     ".iid(): com::Guid {\n    return com::Guid { ",
+                                     "data1: ", hex(g[0]), ", data2: ", hex(g[1]),
+                                     ", data3: ", hex(g[2]), ", data4: [", bytes, "] };\n}\n"));
             } else {
                 skip("interface", iface,
                      bad_guids_.contains(iface)
-                         ? "IID_" + iface +
-                               " is defined twice with different values: no com::Interface"
-                         : "no DEFINE_GUID IID_" + iface + " or MIDL_INTERFACE(..) " + iface +
-                               " in the bound headers: no com::Interface");
+                         ? cat("IID_", iface,
+                               " is defined twice with different values: no com::Interface")
+                         : cat("no DEFINE_GUID IID_", iface, " or MIDL_INTERFACE(..) ", iface,
+                               " in the bound headers: no com::Interface"));
             }
             if (overlay_) {
                 if (const auto it = overlay_->interfaces.find(iface);
@@ -1969,7 +1993,7 @@ class Generator {
                 if (wrapper) {
                     items_.push_back(std::move(*wrapper));
                 } else {
-                    skip("method", slot.name, "of " + iface + ": " + reason);
+                    skip("method", slot.name, cat("of ", iface, ": ", reason));
                 }
             }
         }
@@ -1996,8 +2020,9 @@ class Generator {
         return it != records_.end() && com_with_iid_.contains(it->second) ? it->second : "";
     }
 
-    // Whether parameter `index` of a slot carries a sized SAL contract (`_Out_writes_(n)`,
-    // `_In_reads_(n)`): an array, never the single out slot a `Com<Y>` wrapper passes.
+    // Whether parameter `index` of a slot carries a sized SAL annotation (`_Out_writes_(n)`,
+    // `_In_reads_(n)`, `_Inout_updates_(n)`, `_Outptr_result_buffer_(n)`, ..): an array, never
+    // the single out slot a `Com<Y>` wrapper passes.
     bool slot_sized(const ComSlot& slot, int index) {
         if (index < 0 || size_t(index) >= slot.windows.size()) {
             return false;
@@ -2012,7 +2037,9 @@ class Generator {
                 return true;
             }
         }
-        return false;
+        const auto& sized = sal_sized_[slot.file];
+        const auto first = sized.upper_bound(from);
+        return first != sized.end() && *first <= to;
     }
 
     bool guid_pointer(CXType type) {
@@ -2055,7 +2082,11 @@ class Generator {
         const bool hresult = text(clang_, clang_.clang_getTypeSpelling(result)) == "HRESULT";
         const std::string method = iface + "." + slot.name;
         enum class Shape { Plain, Void, Status, Require, Generic, Typed, Member, RetVal } shape;
-        std::string out_iface;
+        // The `Y` of a trailing `Y**` out-parameter (a bound COM interface), else empty.
+        const std::string out_iface =
+            hresult && count >= 2
+                ? com_out_interface(clang_.clang_getArgType(function, unsigned(count - 1)))
+                : std::string();
         std::string record; // Member / RetVal result type
         int last = count;   // parameters 1..last-1 are the wrapper's own
         if (canonical_result.kind == CXType_Record) {
@@ -2082,10 +2113,7 @@ class Generator {
                    !slot_sized(slot, count - 1)) {
             shape = Shape::Generic;
             last = count - 2;
-        } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) &&
-                   !(out_iface =
-                         com_out_interface(clang_.clang_getArgType(function, unsigned(count - 1))))
-                        .empty()) {
+        } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) && !out_iface.empty()) {
             shape = Shape::Typed;
             last = count - 1;
         } else if (hresult) {
@@ -2206,6 +2234,8 @@ class Generator {
     std::set<std::string> seen_functions_;
     // H9.3a: SAL expansions per bound file, by offset; contracts from the overlay.
     std::map<std::string, std::map<unsigned, SalSite>> sal_;
+    // Offsets of the sized-buffer annotations sal_kind does not read (sal_sized_name).
+    std::map<std::string, std::set<unsigned>> sal_sized_;
     std::map<std::string, unsigned> sal_floor_; // per file: end of the last function bound
     const Overlay* overlay_ = nullptr;
     std::vector<std::string> conflicts_;

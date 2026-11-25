@@ -312,6 +312,17 @@ def windows_legs(crux, cruxc, work):
            "com::HResult" in text and
            "pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult"
            in text, text)
+    sized = work / "sized" / "bound.cx"
+    sized.parent.mkdir()
+    ran = bind(crux, sized, "windows-x64", ["--com"], header="com-sized.h")
+    sized_text = sized.read_text(encoding="utf-8") if ran.returncode == 0 else ""
+    expect("`_Inout_updates_(n)` / `_Outptr_result_buffer_(n)` slots keep raw parameters too",
+           "pub unsafe fn IBuf.Update(self: &IBuf, n: UINT, items: IBuf**?) fails com::HResult"
+           in sized_text and
+           "pub unsafe fn IBuf.Fill(self: &IBuf, n: UINT, items: IBuf**?) fails com::HResult"
+           in sized_text and
+           "pub unsafe fn IBuf.GetOne(self: &IBuf): com::Com<IBuf> fails com::HResult"
+           in sized_text, ran.stdout + ran.stderr + sized_text)
     typo = work / "typo.cx"
     ran = bind(crux, typo, "windows-x64", ["--com"], overlay="com-typo-overlay.toml")
     typo_text = typo.read_text(encoding="utf-8") if ran.returncode == 0 else ""

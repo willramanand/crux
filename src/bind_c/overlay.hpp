@@ -33,6 +33,8 @@ struct ComInterfaceConfig {
     std::string transfer; // SDK citation; empty = not Transfer
 };
 
+// Implicit move: std::map / std::set move allocates on MSVC (bad_alloc only; as Program, crux.hpp).
+// NOLINTNEXTLINE(bugprone-exception-escape): no sane alternative, the members are the layout
 struct Overlay {
     // function -> parameter -> contract.
     std::map<std::string, std::map<std::string, Contract>> params;
