@@ -234,20 +234,20 @@ Keep. Tuples raise demand for R4-14; no further borrow notation beyond `from` an
 
 Counting method: distinct user-facing forms or rules a learner must hold, landed + planned. Same method for every column; the numbers are a trend, not a metric.
 
-| Area | Crux | C | Rust | Crux items (planned in italics) |
-|---|---|---|---|---|
-| functions + calls | 16 | 4 | 11 | fn, `fn T.m`, receiver forms, *`=>`*, `from`, *defaults*, *named*, *`params`*, qualified calls, *closures*, *`[move]`*, fn ptr, *Fn/FnMut/FnOnce*, *`&Fn`*, *`own Fn`*, *views* |
-| control flow + patterns | 18 | 7 | 17 | if, while, C-for, *range-for*, *index-for*, *ranges*, *labels*, match, *guards*, *or*, *range pats*, *slice pats*, *destructuring*, if let, *while let*, `??`, never, discard |
-| data types | 19 | 6 | 10 | struct, enum, c struct / union / enum / opaque, *ref struct*, *linear struct*, *linear ref struct*, reflect struct, *ref enum*, distinct, alias, *tuples*, `T[N]`, `T?`, Result, field defaults, SIMD / f16 |
-| ownership + borrowing | 17 | 3 | 16 | value, move, copy eligibility, `own`/`new`, `&`, `&mut`, views, `from` (+field, *+multi*), *ref struct one-scope*, *`ref T`*, *linear*, partial moves, *Store/Handle*, *Shared/Weak*, clone, owner coercion, *views* |
-| interior mut + sharing | 11 | 3 | 10 | InteriorMut, *Cell*, Atomic, Mutex, Once, MainThread, thread_local, static, Share/Transfer, `impl unsafe Share`, AtomicShared/Weak |
-| errors | 13 | 3 | 8 | fails, Result, ok/err, try, *wraps*, map_error, return-forward, discard, traces, panic, *assert*, *debug_assert*, static_assert |
-| cleanup | 4 | 0 | 1 | *drop T {}*, defer, *errdefer*, *linear* (Zig: 2) |
-| generics + interfaces | 18 | 1 | 16 | generics, bounds `+`, const generics, interfaces, listed/statement impl, coherence, assoc types, qualified members, Self, `Rhs = Self`, *default bodies*, ops interfaces, `&I`, object safety, markers, *conditional conformance*, *phantom params*, *receiver-less fns* |
-| text + format | 10 | 3 | 7 | StringView, String, char, raw `"""`, *`$"..."`*, *`$"""`*, align/format, *`{x:?}`*, *handlers*, const `+` |
-| unsafe + raw | 10 | 2 | 8 | unsafe, `T*`/`const T*`, `T*?`, `&raw`, provenance ops, ptr methods, Uninit, Plain, bitcast/transmute, unsafe checks |
-| compile time + annotations | 13 | 5 | 8 | @target, @build, @link, @codegen, @layout, @runtime, *@embed*, static_assert, size_of etc., const fn, inline/noinline, reflect, *test* |
-| **total** | **~149** | **~37** | **~112** | |
+| Area | Crux | HX1 | C | Rust | Crux items (planned in italics) |
+|---|---|---|---|---|---|
+| functions + calls | 16 | 16 | 4 | 11 | fn, `fn T.m`, receiver forms, *`=>`*, `from`, *defaults*, *named*, *`params`*, qualified calls, *closures*, *`[move]`*, fn ptr, *Fn/FnMut/FnOnce*, *`&Fn`*, *`own Fn`*, *views* |
+| control flow + patterns | 18 | 18 | 7 | 17 | if, while, C-for, *range-for*, *index-for*, *ranges*, *labels*, match, *guards*, *or*, *range pats*, *slice pats*, *destructuring*, if let, *while let*, `??`, never, discard |
+| data types | 19 | 19 | 6 | 10 | struct, enum, c struct / union / enum / opaque, *ref struct*, *linear struct*, *linear ref struct*, reflect struct, *ref enum*, distinct, alias, *tuples*, `T[N]`, `T?`, Result, field defaults, SIMD / f16 |
+| ownership + borrowing | 17 | 18 | 3 | 16 | value, move, copy eligibility, `own`/`new`, `&`, `&mut`, views, `from` (+field, *+multi*), *ref struct one-scope*, *`ref T`*, *linear*, partial moves, *Store/Handle*, *Shared/Weak*, clone, owner coercion, *views* |
+| interior mut + sharing | 11 | 12 | 3 | 10 | InteriorMut, *Cell*, Atomic, Mutex, Once, MainThread, thread_local, static, Share/Transfer, `impl unsafe Share`, AtomicShared/Weak |
+| errors | 13 | 13 | 3 | 8 | fails, Result, ok/err, try, *wraps*, map_error, return-forward, discard, traces, panic, *assert*, *debug_assert*, static_assert |
+| cleanup | 4 | 3 | 0 | 1 | *drop T {}*, defer, *errdefer*, *linear* (Zig: 2) |
+| generics + interfaces | 18 | 20 | 1 | 16 | generics, bounds `+`, const generics, interfaces, listed/statement impl, coherence, assoc types, qualified members, Self, `Rhs = Self`, *default bodies*, ops interfaces, `&I`, object safety, markers, *conditional conformance*, *phantom params*, *receiver-less fns* |
+| text + format | 10 | 11 | 3 | 7 | StringView, String, char, raw `"""`, *`$"..."`*, *`$"""`*, align/format, *`{x:?}`*, *handlers*, const `+` |
+| unsafe + raw | 10 | 11 | 2 | 8 | unsafe, `T*`/`const T*`, `T*?`, `&raw`, provenance ops, ptr methods, Uninit, Plain, bitcast/transmute, unsafe checks |
+| compile time + annotations | 13 | 14 | 5 | 8 | @target, @build, @link, @codegen, @layout, @runtime, *@embed*, static_assert, size_of etc., const fn, inline/noinline, reflect, *test* |
+| **total** | **~149** | **~155** | **~37** | **~112** | |
 
 Reading:
 - **Ownership:** Crux is not simpler than Rust here. It trades named lifetimes for 5 smaller mechanisms (`from`, `from self.field`, `ref struct` one-scope, `<ref T>`, views + inference). Each is easier than `'a`, but the total is the same size. Stop adding borrow notations after `from a, b` (R4-14) and written views. Persistent relations -> handles.
@@ -255,6 +255,24 @@ Reading:
 - **Calls:** with L6 + V0 + qualified calls + views, the call surface is C#-sized, not C-sized. That is the biggest clash with the "C simplicity" north star, and it lands right before R5 freezes std signatures.
 - **Cleanup:** 4 mechanisms is more than every peer. Each is justified alone; together they need tight rules (D-C212, D-C213).
 - **Cuts here save ~8 concepts** (L6 -2, index-for -1, assignment destructuring -1, `.slice` -1, tuple names -1, library wrapping -1, `T: Linear` merged -1). The rest is systems breadth, which a low-level language needs.
+
+HX1 column (D-C222 ledger, hx1-8; features landed since this doc, a780a913 2026-11-22, through main cd80307b; same
+counting method, planned items that landed are not new):
+- Landed as planned (no change): L1 range-for / `for` over views / `while let` / slicing, closures + `[move]` + `own Fn`
+  (R4d), `params` (V0), `from a, b` (R4-14), destructuring `let` (R4-4), `ref enum` (R4-13), `<ref T>` (DF.3a),
+  conditional conformance, receiver-less interface fns (R4-1), statics / thread_local / Mutex / Once / MainThread
+  (H4.3, R8), Atomic (H4.2), f16 / bf16 / `Simd<T, N>` (H7), linear struct (DF.4a), Share / Transfer inference.
+- Added (+8): `ref type` associated types (DF.3b, ownership), `unsafe interface` declarations (D840, sharing), interface
+  `const NAME: T` (R4-11) and associated-type bounds `type Dev: Device` (R4-2) (generics +2), `b"..."` and `c"..."` /
+  `w"..."` literals (text +2), C variadic imports (H9.1a, unsafe + raw), `@target::feature` + conditions on block
+  statements / variants / arms (H5.2, compile time).
+- Retired (-2): `errdefer` (SA.8, cleanup), `{x:?}` / handler split folded into one `fmt::Describe` (SA.7, text). Legacy
+  impl blocks / `.crn` (SA.9) were never counted here.
+- Not counted (std or tooling, no new language form): std::dylib, channels, thread::scope, Map / Set, io / fs / path,
+  bind-c, W0920 lint, sealed std methods on built-ins, R4-10 Copy reasons, D1014-D1016 checks.
+- Net ~149 -> ~155 (+6); audit target ~145 (simplicity-audit.md `## SA.1 Concept inventory` totals) exceeded by ~10 with 2 retirements
+  for 8 additions -> user call D1017 (does not block HX1 exit). Candidates to retire: `b"..."` into `c"..."` byte form,
+  `@target::feature` into `@target` predicates.
 
 ## 5. Recommendations
 
