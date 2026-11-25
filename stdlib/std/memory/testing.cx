@@ -122,6 +122,13 @@ fn Counting.grow(self: &Self, size: usize) {
     discard self.peak.fetch_max_explicit(live, .relaxed);
 }
 
+/// Takes `size` live bytes off; panics (P0009) when fewer are live, as the old checked
+/// `bytes.get() - size` did (a free / realloc of a block this allocator never counted).
+fn Counting.shrink(self: &Self, size: usize) {
+    let live = self.bytes.fetch_sub_wrapping_explicit(size, .relaxed);
+    assert(live >= size, "Counting: freed more bytes than are live");
+}
+
 /// `inner.alloc`; a success adds one live block of `layout.size()` bytes.
 pub fn Counting.alloc(self: &Self, layout: Layout): u8* fails AllocError {
     let block = try self.wrapped.alloc(layout);
@@ -136,8 +143,9 @@ pub unsafe fn Counting.free(self: &Self, block: u8*, layout: Layout) {
     unsafe {
         self.wrapped.free(block, layout);
     }
-    discard self.blocks.fetch_sub_wrapping_explicit(1, .relaxed);
-    discard self.bytes.fetch_sub_wrapping_explicit(layout.size(), .relaxed);
+    let blocks = self.blocks.fetch_sub_wrapping_explicit(1, .relaxed);
+    assert(blocks >= 1, "Counting: freed more blocks than are live");
+    self.shrink(layout.size());
 }
 
 /// `inner.realloc`; a success moves the block's bytes from `old.size()` to `new_size`.
@@ -145,7 +153,7 @@ pub unsafe fn Counting.realloc(self: &Self, block: u8*, old: Layout, new_size: u
     fails AllocError {
     unsafe {
         let moved = try self.wrapped.realloc(block, old, new_size);
-        discard self.bytes.fetch_sub_wrapping_explicit(old.size(), .relaxed);
+        self.shrink(old.size());
         self.grow(new_size);
         return ok(moved);
     }

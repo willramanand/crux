@@ -8258,6 +8258,24 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
 
+    def test_closure_captures_binding_in_match_guard(self):
+        # r8-c review nit: the arm bindings are locals for the guard too (parser puts them in
+        # local_names before `if`), so a guard closure may capture one.
+        source = (
+            "module main;\n"
+            "fn check<F: Fn(): bool>(f: F): bool { return f(); }\n"
+            "fn pick(ok: bool): i32 fails i32 { if (ok) { return ok(5); } return err(7); }\n"
+            "fn main(): i32 {\n"
+            "    var total = 0;\n"
+            "    match pick(false) {\n"
+            "        ok(v) => { total += 100; },\n"
+            "        err(e) if check(fn [move e](): bool => e == 7) => { total += 42; },\n"
+            "        err(e) => { total += 1000; },\n"
+            "    }\n"
+            "    return total;\n"
+            "}\n")
+        self.native(source, 42)
+
     def test_pointer_method_on_transmute_result(self):
         # R8 carry (friction-log 2026-11-24 R8.1 slice 2): a pointer method on a generic call
         # result whose type comes from an explicit argument. Old code: E0102 "type 'u32*' has
@@ -8275,6 +8293,20 @@ fn main():i32{
             "    return v as i32;\n"
             "}\n")
         self.native(source, 42)
+        # r8-c review nit: the same explicit-type-argument result path for a user generic fn.
+        user = (
+            "module main;\n"
+            "fn id<T>(x: T): T { return move x; }\n"
+            "fn main(): i32 {\n"
+            "    var xs: u32[3] = [1, 2, 42];\n"
+            "    var v: u32 = 0;\n"
+            "    unsafe {\n"
+            "        let p = &raw mut xs[0];\n"
+            "        v = id<u32*>(p).add(2).read();\n"
+            "    }\n"
+            "    return v as i32;\n"
+            "}\n")
+        self.native(user, 42)
 
     def test_closure_nested_chain_captures_run(self):
         # R4d d3 slice 5 (D750): a closure nested in a closure captures a name from beyond the
@@ -21333,6 +21365,23 @@ fn main(): i32 {
             ' if (c.peak_bytes() != 112 || c.allocations() != 4) { return 6; }'
             ' return 42; }')
         self.native(program, 42)
+
+    def test_std_counting_underflow(self):
+        # r8-c review nit: Counting moved to atomics (fetch_sub_wrapping) lost the checked
+        # `get() - n`; a free of an uncounted block must still stop the program (P0009).
+        source = self.fixture(self.ALLOC_PRELUDE + (
+            'fn run(): i32 fails AllocError { let c = Counting.new(Heap {}); let h = Heap {};'
+            ' let l = try Layout.from_size_align(16, 8); let p = try h.alloc(l);'
+            ' unsafe { c.free(p, l); } return ok(0); } '
+            'fn main(): i32 { return match run() { ok(v) => v, err(e) => 1, }; }\n'))
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True,
+                             timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 3, run.stderr)
+        self.assertIn("P0009", run.stderr)
+        self.assertIn("Counting: freed more blocks than are live", run.stderr)
 
     SHARED_PRELUDE = ('module main; import std::shared::Shared; import std::shared::Weak;'
                       ' import std::cell::Cell; ')
