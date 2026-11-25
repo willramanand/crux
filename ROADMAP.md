@@ -921,8 +921,9 @@ edits + TARGETS.md table. Needs only H4.3 statics. D-H5.1..12 in doc.
 Doc saved 2026-11-23 (planner): steps H6.0-H6.6 (H6.3 split a / b); H6.0 = LLVM-C feasibility audit. Pull H6.1
 (extern ABI fn bodies) ahead of H9.3d COM thunks. D-H6.1..10 in doc.
 
-- [ ] H6.0 [O] Design doc + feasibility audit: LLVM-C calls (call conv, section, linkage, visibility, inline asm
-      dialect, naked attr, `!srcloc` + diagnostic handler), lld options per object format
+- [x] H6.0 [O] Design doc + feasibility audit: LLVM-C calls (call conv, section, linkage, visibility, inline asm
+      dialect, naked attr, `!srcloc` + diagnostic handler), lld options per object format (h9-6: all reachable via
+      LLVM-C 23.1.1; audit table + D-C347-D-C351 in codegen-control.md; asm needs AsmParser inits)
 - [ ] H6.1 [O] ABI names `extern <abi> fn` (decl, body, type): C, sysv64, win64, efiapi, vectorcall; E0608.
       Check: C twin calls both ways per convention, incl. win64 on Linux + sysv64 on Windows
 - [ ] H6.2 [O] `@link::section/weak/visibility/name/used`, weak import as optional fn pointer, E0825.

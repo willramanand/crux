@@ -1,6 +1,7 @@
 # H6 Codegen control
 
-Status: H6.0 design (planner, 2026-11-23); feasibility audit = step H6.0. Spec: `docs/Crux_Language_Spec.md` §15
+Status: design (planner, 2026-11-23); H6.0 feasibility audit done (h9-6, Implementation notes: every feature
+reachable through LLVM-C 23.1.1, D-C347-D-C351); next H6.1. Spec: `docs/Crux_Language_Spec.md` §15
 "Codegen control" (= amendment §2, SH8-SH11), §19 E0608 / E0611 / E0803 / E0816 / E0821-E0825 / PKG0011. Roadmap
 `ROADMAP.md` `## H6` ("before R6 C interop" stale: R6a already running). Consumers: H9.3d COM thunks
 (`docs/architecture/native-interop.md:113-117` need body form), Rhift H6-1 hidden visibility
@@ -96,7 +97,7 @@ Status: H6.0 design (planner, 2026-11-23); feasibility audit = step H6.0. Spec: 
 | `docs/manual/17-c-interop.md`, `docs/TOOLCHAIN.md` | ABI names; new manual chapter "Codegen control" |
 
 ## Steps (ROADMAP ids kept; H6.3 split a / b)
-- H6.0 [O] Save this doc + feasibility audit: spike (scratch dir) per LLVM-C call: conv on fn + call, section, weak /
+- H6.0 [x] [O] Save this doc + feasibility audit: spike (scratch dir) per LLVM-C call: conv on fn + call, section, weak /
   extern_weak ELF + COFF + lld, visibility, `LLVMGetInlineAsm` dialects, `naked`, `!srcloc` + handler text for ISel
   and assembler errors, lld `-T`. Check: audit table (LLVM version, outcome) in Implementation notes; spike deleted.
 - H6.1 [O] ABI names, body form, rule-by-ABI, bind_c conventions. Needs R4c generics for generic thunks (else
@@ -144,3 +145,49 @@ Status: H6.0 design (planner, 2026-11-23); feasibility audit = step H6.0. Spec: 
 - D-H6.8 `InterruptFrame` hand-written in `std::arch::x86_64`, generator (H7.5) preserves it.
 - D-H6.9 Weak import COFF = weak external with null default; Mach-O `weak_import`; audit may revise.
 - D-H6.10 `out` = early-clobber, `lateout` may share an input register (Rust semantics).
+- D-C347 (H6.0) Asm / codegen errors are detected by the diagnostic handler, not the emit result:
+  `LLVMTargetMachineEmitToFile` returned success (rc 0) for every bad-asm case. cruxc counts `LLVMDSError`
+  diagnostics per CGU and fails the build on any; `LLVMDSRemark` / `Note` (per-function instruction-count remarks
+  arrive once a handler is set) are dropped.
+- D-C348 (H6.0) Assembler-error line numbers are not template lines (Intel templates gain a dialect prologue line:
+  template line 2 reported as `<inline asm>:3:1`; aarch64 matches). Mapping uses only the `crux-asm:<id>:<line>`
+  marker in the echoed source line (D-H6.4 confirmed); ISel errors use the `at line <cookie>` suffix. Register
+  allocation repeats the error without a cookie: the follow-ups attach to the last cookie'd error of that function.
+- D-C349 (H6.0) `interrupt` bodies use `target-features` `-x87,-mmx,-sse,-sse2,-avx,-avx512f` (LLVM X86 has no
+  `general-regs-only` feature; `+general-regs-only` is ignored with a warning). Revises the H6.4 "per-fn
+  general-regs-only" wording.
+- D-C350 (H6.0) vectorcall: LLVM decorates the symbol itself (`callee@@16`); `@link::name` collision checks
+  (E0611) and bind_c imports use the decorated name, which matches MSVC headers.
+- D-C351 (H6.0) `link::visibility(hidden)` on COFF is accepted as a no-op (COFF has no visibility; hidden = not
+  exported = COFF default); Mach-O hidden = private extern; `protected` stays E0825 off ELF.
+
+## Implementation notes
+### H6.0 feasibility audit (h9-6; LLVM 23.1.1 LLVM-C.dll, C API only, spike in a scratch dir, deleted)
+Spike = C program over the vendored llvm-c headers, linked to LLVM-C.lib; objects checked with llvm-objdump /
+llvm-readobj, links with ld.lld / lld-link.
+
+| Feature | LLVM-C calls | Outcome |
+|---|---|---|
+| sysv64 on windows-x64 | `LLVMSetFunctionCallConv` / `LLVMSetInstructionCallConv` 78 | callee reads `edi` / `esi`; caller saves `xmm6`-`xmm15` around the call |
+| win64 on linux-x64 | same, 79 | args in `ecx` / `edx`, 0x28 shadow space |
+| vectorcall (Win) | same, 80 | args `ecx` / `edx`; symbol decorated `callee@@16` (D-C350) |
+| interrupt | conv 83 + `LLVMCreateTypeAttribute(byval)` + per-fn `target-features` | linux-x64 object = `iretq`; feature list per D-C349 |
+| section | `LLVMSetSection` | ELF `.text.boot`, COFF `.text$boot`, Mach-O `__TEXT,__boot` all emitted |
+| weak def | `LLVMSetLinkage(WeakAny)` | ELF `Weak`; COFF WeakExternal -> `.weak.X.default` alias; Mach-O `WeakDef` |
+| weak import | `LLVMSetLinkage(ExternalWeak)` | ELF weak undef = 0 after ld.lld; COFF WeakExternal with absolute-0 default: lld-link exe ran the null path; Mach-O `WeakRef` (D-H6.9 confirmed) |
+| visibility | `LLVMSetVisibility` | ELF `STV_HIDDEN` / `STV_PROTECTED`; COFF ignores (D-C351) |
+| `@link::used` | `llvm.used` appending global, section `llvm.metadata` | ELF `SHF_GNU_RETAIN`, survives `ld.lld --gc-sections`; Mach-O `NoDeadStrip` |
+| module asm | `LLVMAppendModuleInlineAsm` (`.intel_syntax noprefix` .. `.att_syntax`) | symbol defined, `jmp` to a Crux fn resolves |
+| statement asm | `LLVMGetInlineAsm(.., LLVMInlineAsmDialectIntel, ..)` | `=&r` got a register distinct from the input, `=r` lateout shared freely; Intel operands `${n}` |
+| naked | enum attr `naked` + `noinline`, body asm + `unreachable` | no prologue: `mov eax, 42; ret` only |
+| `!srcloc` | `LLVMGetMDKindIDInContext("srcloc")` + `LLVMSetMetadata` | ISel: `... than available at line 11`, `could not allocate output register for constraint '{xmm99}' at line 13` |
+| asm errors | `LLVMContextSetDiagnosticHandler` + `LLVMGetDiagInfoDescription` / `Severity` | x86 + aarch64 bad mnemonic: error text echoes the template line with its marker; no crash, no abort; emit rc 0 (D-C347, D-C348) |
+| linker script | ld.lld `-T` | `.text.boot` at 0x100000 (`KEEP`), `ENTRY(boot)` |
+
+New `llvm_api.def` rows for H6.1-H6.4: `LLVMSetFunctionCallConv`, `LLVMSetInstructionCallConv`,
+`LLVMGetInlineAsm`, `LLVMAppendModuleInlineAsm`, `LLVMGetMDKindIDInContext`, `LLVMSetMetadata`,
+`LLVMMDNodeInContext2`, `LLVMValueAsMetadata`, `LLVMMetadataAsValue`, `LLVMContextSetDiagnosticHandler`,
+`LLVMGetDiagInfoDescription`, `LLVMGetDiagInfoSeverity` (`LLVMCreateTypeAttribute` is bound already), and the
+`LLVMInitialize{X86,AArch64,RISCV}AsmParser` inits: inline asm needs each target's asm parser, which cruxc does not
+bind today (the "add AArch64 init" line under Inline asm is stale: H7.0b added AArch64 / RISC-V codegen inits,
+the asm parsers are the missing part).
