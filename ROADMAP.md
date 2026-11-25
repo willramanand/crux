@@ -1156,7 +1156,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
-- [ ] V1 calls to C variadics = spec §14 C variadic imports (no implicit promotion, E0870 / E0871;
+- [x] V1 calls to C variadics = spec §14 C variadic imports (no implicit promotion, E0870 / E0871;
       `variadics.md` defers to it). Check: printf c_int / f64 / pointer Win + Linux, f32 / bool / slice -> E0870
 - [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
@@ -1347,8 +1347,8 @@ D-H8.1..12 in doc.
 
 - [x] H9.0 [O] Design doc: varargs ABI per target, dylib API, COM + ObjC binding-tool modes, Block ABI (`h9-0-doc`,
       D-C65-D-C77; slices H9.1a-H9.5b in native-interop.md Steps, Win / Linux first; Rhift H9-1..H9-4 answered)
-- [ ] H9.1 [O] C variadic imports (E0870 / E0871; = R6 V1, D-C65). Check: printf / snprintf twins Win (UCRT) + Linux (glibc)
-- [ ] H9.2 [O] `std::dylib` (unsafe open / symbol, loans, safe search, E0872). Check: symbol outliving library
+- [x] H9.1 [O] C variadic imports (E0870 / E0871; = R6 V1, D-C65). Check: printf / snprintf twins Win (UCRT) + Linux (glibc)
+- [x] H9.2 [O] `std::dylib` (unsafe open / symbol, loans, safe search, E0872). Check: symbol outliving library
       rejected; load / call / close; no current-directory search
 - [ ] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
       WIC decodes a PNG via `CoCreateInstance`; WIC consumes a Crux `IStream`
@@ -1378,7 +1378,7 @@ D-H8.1..12 in doc.
       inputs) + reviewer high + gates
 - [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run
 - [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a; + D-C238 ownership pairs -> linear owners, error conventions -> `fails`, WinMD input (user 2026-11-23; G1 needs vk parts only)
-- [ ] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b
+- [x] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b
 - [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c
 - Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7)
 

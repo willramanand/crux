@@ -321,5 +321,47 @@ Each row: case — expected — test (step).
   E0871 stays for definitions / `export C`. Alternative: refuse (forces a C shim per variadic symbol).
 - D-C73 note (s1-fmt-4, H9.0 review): Crux COM thunk panic = abort (spec "Panics abort"), not `E_UNEXPECTED`.
 
+- D-C332 [L] (H9.2a) `DylibError` = struct `{ kind: DylibErrorKind, name: String, os_message: String }` with a
+  snake_case kind enum (`relative_path`, `unsafe_search_path`, `invalid_name`, `missing`, `out_of_memory`), not
+  payload variants: one shape to match and print; `os_message` capped at 1 KiB (`dlerror`) / 512 UTF-16 units
+  (`FormatMessageW`). `Missing { name }` of D-C69 = kind `missing` + `name`.
+- D-C333 (H9.2a) E0872 sealed by path (`std.dylib` `Library.symbol` / `load_table` / `resolve_table`, like
+  `Arena.create`), no user-visible bound kind; checked per call with a concrete type argument. Alternative: a
+  `ForeignSymbol` marker bound (needs bound syntax for "fn pointer or raw pointer").
+- D-C334 (H9.2a) Windows: `\` and `:` count as separators, so `C:x.dll` (drive-relative) is `relative_path`;
+  `open_beside_exe` also refuses `.` / `..` and any separator (`invalid_name`).
+- D-C335 [L] (H9.2b) No general reflection: the table shape comes from a `@runtime::builtin` in std::dylib,
+  `link_table<T>(): StringView`, a static descriptor (`r`/`o` + symbol + NUL per field) built per instance in
+  lowering. Every field is one pointer word (E0872), so field i = word i. Alternative: wait for `reflect` (ROADMAP
+  Rhift L-7).
+- D-C336 (H9.2b) `@link::name` on fields of a `c struct` only (new `CField` target); a plain struct / c union field
+  is E0801.
+- D-C337 (H9.2b) `resolve_table` lookup = `&mut FnMut(const c_char*): void*?` (names point into the static
+  descriptor, NUL-terminated); a missing required field is `missing` with an empty `os_message` (a resolver gives no
+  text). `load_table` takes `self: Library` (call as `(move lib).load_table<T>()`).
+
 ## Implementation notes
-(filled per step)
+### H9.1 (h9-1: e93bd029, f4ce38cf)
+- Parser: `...` last in `extern C fn` params and in `extern C fn(..)` pointer types (D-C78); E0871 on definitions,
+  `export C fn`, native fn types, not last. Calls lower to `call <ret> (<fixed>, ...) @f(..)`; E0870 promotion table
+  as D-C66 (integer literals -> `c_int`). Fix hints spell typed `let` / `.repr()`, not `as` (N4 / N5).
+- Twins: ctest `c-variadic-twins` (printf / snprintf / va_list C callees, O0 + O2, N7 5 doubles win64, N8 9 doubles
+  sysv) Windows + Linux; `c-variadic-ir` vs `clang -S -emit-llvm` on 6 profiles (`crux-c-abi-probe --calls`).
+- Type-argument scan (parser + fmt-cx) accepts `extern C fn(A, ...)` (`lib.symbol<extern C fn(c_int, ...): c_int>`).
+### H9.2 (h9-1: 4f2496fe, dc3df930)
+- `stdlib/std/dylib.cx` (one file; OS calls in `std/sys/windows.cx` / `posix.cx` "Dynamic libraries" sections, not
+  separate `sys/*/dylib.cx` files). `Symbol<F>` = `ref struct` holding `&Library` (N16 = E0202); `Loaded<T>` owns
+  table + library, `fns(): &T from self` (N20 = E0202).
+- Search: Windows `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32` (+ `DLL_LOAD_DIR` for absolute); Linux
+  `dlopen(RTLD_NOW | RTLD_LOCAL)` after `dylib_search_path_safe` (`:` and `;` split, empty / non-`/` element =
+  unsafe, empty whole value = safe); macOS fixed list. `dlerror` cleared before `dlsym`.
+- Fixes on the way: fn-pointer instance mangling dropped the parameters (`canonical_type_text`, E9000 when two
+  pointer signatures met); POSIX `open` is now the variadic import (debt R6a.4ab row ticked).
+- Tests: ctest `std-dylib` (C library built by clang, no CRT; Windows + Linux, O0 + O2): load / call / close
+  (delete-after-drop proves FreeLibrary), N13 / N14 (planted in cwd + PATH) / N15 (6 unsafe `LD_LIBRARY_PATH`
+  values) / N18, N19 tables + fake `vkGetInstanceProcAddr`; `test_std_dylib` E0872 rows, N16, N20.
+- Security review (D-C68 boundary): names bounded by their own length, NUL refused before any OS call (no
+  truncated lookup); OS text copied into fixed buffers; current directory never searched (Windows flags, Linux
+  env check, macOS absolute candidates); `exe_path` buffer doubles to a 32768-unit / 64 KiB cap. Each mitigation
+  mutated once and its test went RED (N13 absolute check, N14 SYSTEM32 flag, N15 env check, N18 NUL check).
+- Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
