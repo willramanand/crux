@@ -247,7 +247,8 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   done R6a.4c, D849).
 - D848 (R6a.4a) paths: `PathView` borrows a `Slice<u8>` (no StringView constructor: view loans are
   untracked, D557); style = target unless `posix` / `windows` / `with_style`. Rust `std::path` rules for
-  components / parent / file_name / extension / push / join (verbatim push not normalized, like Rust).
+  components / parent / file_name / extension / push / join (HX1.6: push onto a verbatim path resolves
+  the pushed `.` / `..` / root, as Rust's `PathBuf::push` does; was appended literally).
   `normalize()` is Crux's own and lexical: drops `.`, folds `name/..`, keeps leading `..` of a relative
   path, drops `..` at a root, empty -> `.`, verbatim unchanged. Windows long paths: absolute drive / UNC
   >= 248 bytes -> normalize then `\\?\` / `\\?\UNC\` at the OS call; relative ones not prefixed (debt).

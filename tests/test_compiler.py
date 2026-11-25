@@ -21811,6 +21811,24 @@ fn main(): i32 {
          "\\\\?\\UNC\\server\\share\\a\\x"),
         ("w", "\\\\?\\foo\\bar", "x", ["P\\\\?\\foo", "R\\", "Nbar"], "\\\\?\\foo\\", "bar", None,
          "bar", 1, 1, "\\\\?\\foo\\bar", "\\\\?\\foo\\bar\\x"),
+    ] + [
+        # HX1.6 (D848 revised, Rust's PathBuf::push): pushing onto a verbatim path resolves `.`,
+        # `..` (pops a name, else dropped) and a root of the pushed path; names join with `\`
+        # (old: `\\?\C:\foo\..\b`, a file literally named `..`).
+        ("w", "\\\\?\\C:\\foo", arg, ["P\\\\?\\C:", "R\\", "Nfoo"], "\\\\?\\C:\\", "foo", None,
+         "foo", 1, 1, "\\\\?\\C:\\foo", want)
+        for arg, want in (("..\\b", "\\\\?\\C:\\b"), ("./c/../d", "\\\\?\\C:\\foo\\d"),
+                          ("../../x", "\\\\?\\C:\\x"), ("\\y\\..\\z", "\\\\?\\C:\\z"),
+                          ("a/b", "\\\\?\\C:\\foo\\a\\b"), ("..", "\\\\?\\C:\\"))
+    ] + [
+        ("w", "\\\\?\\C:", "..\\foo\\.", ["P\\\\?\\C:"], None, None, None, None, 1, 1, "\\\\?\\C:",
+         "\\\\?\\C:\\foo"),
+        ("w", "\\\\?\\C:\\foo\\.\\..", "..\\y", ["P\\\\?\\C:", "R\\", "Nfoo", "C.", "D.."],
+         "\\\\?\\C:\\foo\\.", None, None, None, 1, 1, "\\\\?\\C:\\foo\\.\\..",
+         "\\\\?\\C:\\foo\\.\\..\\y"),
+        ("w", "\\\\?\\UNC\\server\\share\\a", "..\\b", ["P\\\\?\\UNC\\server\\share", "R\\", "Na"],
+         "\\\\?\\UNC\\server\\share\\", "a", None, "a", 1, 1, "\\\\?\\UNC\\server\\share\\a",
+         "\\\\?\\UNC\\server\\share\\b"),
         ("w", "\\\\?\\a/b", "x", ["P\\\\?\\a/b"], None, None, None, None, 1, 1, "\\\\?\\a/b",
          "\\\\?\\a/b\\x"),
         ("w", "\\\\.\\COM1\\a", "x", ["P\\\\.\\COM1", "R\\", "Na"], "\\\\.\\COM1\\", "a", None,

@@ -605,7 +605,8 @@ fn separator(win: bool): u8 {
 
 /// Appends `other` the way Rust's `PathBuf::push` does: an absolute `other` (or, on Windows,
 /// one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`)
-/// keeps only this path's prefix; otherwise `other` joins after a separator.
+/// keeps only this path's prefix; otherwise `other` joins after a separator. Onto a verbatim
+/// path (`\\?\..`) `other`'s `.` / `..` are resolved first (the OS would read them literally).
 pub fn Path.push(self: &mut Self, other: PathView) {
     let o = other.layout();
     var replace = other.is_absolute();
@@ -617,6 +618,10 @@ pub fn Path.push(self: &mut Self, other: PathView) {
     if (!replace) {
         let me = PathView { bytes: mine, win: self.win };
         let l = me.layout();
+        if (self.win && l.verbatim) {
+            self.os = OsString.from_bytes(push_verbatim(me, other));
+            return;
+        }
         if (self.win && o.has_root) {
             collection::extend_from_slice(&mut bytes, mine[0..l.prefix.len]);
         } else {
@@ -638,6 +643,91 @@ pub fn Path.push(self: &mut Self, other: PathView) {
     }
     collection::extend_from_slice(&mut bytes, other.bytes);
     self.os = OsString.from_bytes(move bytes);
+}
+
+/// `Path.push` onto a verbatim path (D848 revised, HX1.6; Rust's `PathBuf::push`): the OS reads
+/// a verbatim path literally, so `other` (relative, or rooted without a prefix) is resolved
+/// here: `.` dropped, `..` pops the last name (none left: dropped), a root keeps only the
+/// prefix, names join with `\`. This path's own components stay as written.
+fn push_verbatim(me: PathView, other: PathView): ArrayList<u8> {
+    let l = me.layout();
+    var out = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut out, me.bytes[0..l.prefix.len]);
+    out.push(BACKSLASH);
+    let base = out.len();
+    // Start of each component in `out` past `base`, and whether it is a name `..` may pop.
+    var starts = ArrayList<usize>.new();
+    var names = ArrayList<bool>.new();
+    var cursor = me.cursor();
+    while (true) {
+        if let c = me.next_component(&mut cursor) {
+            match (c.kind) {
+                .prefix => {
+                    continue;
+                },
+                .root => {
+                    continue;
+                },
+                _ => {},
+            }
+            var is_name = false;
+            match (c.kind) {
+                .normal => {
+                    is_name = true;
+                },
+                _ => {},
+            }
+            if (out.len() > base) {
+                out.push(BACKSLASH);
+            }
+            starts.push(out.len());
+            names.push(is_name);
+            collection::extend_from_slice(&mut out, me.bytes[c.start..c.end]);
+        } else {
+            break;
+        }
+    }
+    var at = other.cursor();
+    while (true) {
+        if let c = other.next_component(&mut at) {
+            match (c.kind) {
+                .root => {
+                    out.truncate(base);
+                    starts.clear();
+                    names.clear();
+                    continue;
+                },
+                .parent_dir => {
+                    let k = names.len();
+                    if (k > 0 && names[k - 1]) {
+                        if let s = starts.pop() {
+                            // Drop the name and the `\` before it (none for the first name).
+                            var cut = s;
+                            if (cut > base) {
+                                cut -= 1;
+                            }
+                            out.truncate(cut);
+                        }
+                        if let n = names.pop() {}
+                    }
+                    continue;
+                },
+                .normal => {},
+                _ => {
+                    continue;
+                },
+            }
+            if (out.len() > base) {
+                out.push(BACKSLASH);
+            }
+            starts.push(out.len());
+            names.push(true);
+            collection::extend_from_slice(&mut out, other.bytes[c.start..c.end]);
+        } else {
+            break;
+        }
+    }
+    return move out;
 }
 
 /// This path followed by `other` (see `Path.push`).
