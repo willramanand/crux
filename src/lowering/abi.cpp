@@ -459,7 +459,8 @@ Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Add
     if (f.dyn_slot == Expr::fn_pointer_slot) {
         return pointer_call(f, operands, dest);
     }
-    const auto& callee = module.callee(f.link_name);
+    const auto* variadic = module.callee(f.link_name).variadic ? c_callee(f) : nullptr;
+    const auto& callee = variadic ? *variadic : module.callee(f.link_name);
     auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);
     return result ? *result : Value{};
 }

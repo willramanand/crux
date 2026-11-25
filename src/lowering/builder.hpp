@@ -339,6 +339,10 @@ struct Callee {
     bool c_abi = false;
     std::vector<CPass> c_params = {};
     CPass c_result = {};
+    // H9.1a: a C variadic (`i32 (ptr, ...)`): the declaration's type has the first `fixed`
+    // params; a call's copy (Backend::c_callee) appends one param per extra argument.
+    bool variadic = false;
+    size_t fixed = 0;
     bool operator==(const Callee& other) const = default;
 };
 

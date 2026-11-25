@@ -391,7 +391,24 @@ Callee Backend::c_signature(const Function& f) {
         callee.pointees.push_back(IrType());
         callee.param_attributes.push_back(extension(p.type));
     }
+    callee.variadic = f.c_variadic;
+    callee.fixed = callee.params.size();
     return callee;
+}
+// H9.1a: a variadic call's own signature: the declaration's params plus one per extra argument
+// (promoted scalars, pointers, `T*?`; the checker's E0870 admits nothing else), no attributes:
+// promoted types need no extension (clang emits none either).
+Callee Backend::c_variadic_call(const Callee& declared, const Expr& call, size_t first_extra) {
+    Callee out = declared;
+    for (size_t i = first_extra; i < call.args.size(); ++i) {
+        const auto& type = call.args[i]->type;
+        const auto how = c_pass(type, false, nullptr);
+        out.c_params.push_back(how);
+        out.params.push_back(how.kind == CPass::Kind::Coerce ? how.coerce : ir(type));
+        out.pointees.push_back(IrType());
+        out.param_attributes.emplace_back();
+    }
+    return out;
 }
 const Callee* Backend::c_callee(const Expr& call) {
     if (call.kind == Expr::Call && call.dyn_slot == Expr::fn_pointer_slot && !call.args.empty() &&
@@ -410,8 +427,13 @@ const Callee* Backend::c_callee(const Expr& call) {
                 p.type = type;
                 shape.parameters.push_back(std::move(p));
             }
+            shape.c_variadic = pointer.c_variadic();
             auto signature = c_signature(shape);
             signature.c_params.insert(signature.c_params.begin(), CPass{});
+            if (signature.variadic) {
+                // args[0] is the pointer: extras start after it and the fixed arguments.
+                signature = c_variadic_call(signature, call, pointer.params->size() + 1);
+            }
             found = c_pointer_callees.emplace(&call, std::move(signature)).first;
         }
         return &found->second;
@@ -420,6 +442,15 @@ const Callee* Backend::c_callee(const Expr& call) {
         return nullptr;
     }
     const auto& callee = module.callee(call.link_name);
+    if (callee.variadic && call.args.size() > callee.c_params.size()) {
+        auto found = c_pointer_callees.find(&call);
+        if (found == c_pointer_callees.end()) {
+            found = c_pointer_callees
+                        .emplace(&call, c_variadic_call(callee, call, callee.c_params.size()))
+                        .first;
+        }
+        return &found->second;
+    }
     return callee.c_abi ? &callee : nullptr;
 }
 // The pointer to byte 8 of the record at `base` (a SysV second eightbyte).

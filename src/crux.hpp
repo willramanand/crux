@@ -615,7 +615,9 @@ struct Type {
     // R4d d2: `fn(params): result` (not interned: equality is by the spelled name).
     // R6a.7: `c_abi` = `extern C fn(params): result`, called with the C convention (the name
     // starts with "extern C ", so a C and a native pointer of one signature differ).
-    static Type function_pointer(std::vector<Type> params, Type result, bool c_abi = false);
+    // H9.1a (D-C78): `variadic` = `extern C fn(A, ...)` (C only), spelled with a `...` row.
+    static Type function_pointer(std::vector<Type> params, Type result, bool c_abi = false,
+                                 bool variadic = false);
     // R4d d3 slice 3: the `Fn(params): result` interface leaf (`kind` = Fn / FnMut / FnOnce).
     static Type fn_interface_type(const std::string& kind, std::vector<Type> params, Type result);
     bool fn_pointer() const {
@@ -624,6 +626,8 @@ struct Type {
     bool c_fn_pointer() const {
         return form == FnPointer && name.str().starts_with("extern C ");
     }
+    // H9.1a (D-C78): an `extern C fn(A, ...)` pointer: its own parameter list ends in `...`.
+    bool c_variadic() const;
     // H4.2c (D889): `T*?` / `(const T*)?` / `(extern C fn ..)?` is one pointer word with a null
     // niche (None = null; a `T*` / C code pointer is never null by type), as C stores it.
     bool null_niche() const {
@@ -1319,6 +1323,9 @@ struct Function {
     // DF.3b slice 8 (D770): a bound `Self.X` (X `ref`) requirement result lies in the loans the
     // `&Self` receiver's referent holds (impls are `from self.field`), like an empty field path.
     bool borrow_carried = false;
+    // H9.1a (spec 14, native-interop.md D-C65): `extern C fn f(a: A, ...)`, a C variadic
+    // import; calls pass extra arguments checked by the promotion table (E0870).
+    bool c_variadic = false;
     std::optional<size_t> borrow_source;
     // R4-14 (D949): `from a, b, ..` names after the first (borrow_from) and their parameter
     // indices; the result carries the union of every listed input's loans.

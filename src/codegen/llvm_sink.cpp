@@ -458,11 +458,14 @@ LLVMValueRef LlvmSink::function(const lowering::Callee& callee) {
     if (callee.sret) {
         params.push_back(api.LLVMPointerTypeInContext(context, 0));
     }
-    for (auto param : callee.params) {
-        params.push_back(type(param));
+    // H9.1a: a variadic declares only its fixed params (`i32 (ptr, ...)`).
+    const size_t count = callee.variadic ? callee.fixed : callee.params.size();
+    for (size_t i = 0; i < count; ++i) {
+        params.push_back(type(callee.params[i]));
     }
-    auto* signature = api.LLVMFunctionType(type(callee.result), params.data(),
-                                           static_cast<unsigned>(params.size()), 0);
+    auto* signature =
+        api.LLVMFunctionType(type(callee.result), params.data(),
+                             static_cast<unsigned>(params.size()), callee.variadic ? 1 : 0);
     auto* created = api.LLVMAddFunction(module, callee.name.c_str(), signature);
     add_signature_attributes(created, nullptr, callee);
     return created;
@@ -1278,11 +1281,13 @@ Ref LlvmSink::call_indirect(const lowering::Callee& callee, Ref target,
     if (callee.sret) {
         params.push_back(api.LLVMPointerTypeInContext(context, 0));
     }
-    for (auto param : callee.params) {
-        params.push_back(type(param));
+    const size_t count = callee.variadic ? callee.fixed : callee.params.size();
+    for (size_t i = 0; i < count; ++i) {
+        params.push_back(type(callee.params[i]));
     }
-    auto* signature = api.LLVMFunctionType(type(callee.result), params.data(),
-                                           static_cast<unsigned>(params.size()), 0);
+    auto* signature =
+        api.LLVMFunctionType(type(callee.result), params.data(),
+                             static_cast<unsigned>(params.size()), callee.variadic ? 1 : 0);
     std::vector<LLVMValueRef> operands;
     operands.reserve(arguments.size() + 1);
     if (callee.sret) {

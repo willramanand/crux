@@ -113,11 +113,12 @@ void TextSink::declare_external(const Callee& callee) {
         declarations << "ptr noalias sret(" << callee.sret.text() << ')';
         separator = ", ";
     }
-    for (size_t i = 0; i < callee.params.size(); ++i) {
+    const size_t count = callee.variadic ? callee.fixed : callee.params.size();
+    for (size_t i = 0; i < count; ++i) {
         declarations << separator << param_text(callee, i);
         separator = ", ";
     }
-    declarations << ")\n";
+    declarations << (callee.variadic ? std::string(separator) + "...)\n" : ")\n");
 }
 namespace {
 // ` <attributes>` after a header, or nothing.
@@ -435,7 +436,19 @@ Ref TextSink::call_text(const Callee& callee, const std::string& target,
             .append(" ")
             .append(spelling(arguments[i]));
     }
-    auto instruction_text = "call " + result_text(callee) + ' ' + target + "(" + args + ")";
+    std::string shape;
+    if (callee.variadic) {
+        // H9.1a: a variadic call spells the callee's function type: `call i32 (ptr, ...) @f(..)`.
+        shape = " (";
+        if (callee.sret) {
+            shape += "ptr, ";
+        }
+        for (size_t i = 0; i < callee.fixed; ++i) {
+            shape += callee.params[i].text() + ", ";
+        }
+        shape += "...)";
+    }
+    auto instruction_text = "call " + result_text(callee) + shape + ' ' + target + "(" + args + ")";
     if (callee.result == types.void_type()) {
         line(instruction_text);
         return {};

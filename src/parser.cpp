@@ -362,9 +362,9 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
             }
         } else {
             static const std::vector<std::string> pairs = {
-                "<<=", ">>=", "+%=", "-%=", "*%=", "::", "==", "!=",  "<=", ">=",
-                "&&",  "||",  "<<",  ">>",  "+%",  "-%", "*%", "+=",  "-=", "*=",
-                "/=",  "%=",  "&=",  "|=",  "^=",  "??", "=>", "..=", ".."};
+                "<<=", ">>=", "+%=", "-%=", "*%=", "::", "==", "!=",  "<=",  ">=",
+                "&&",  "||",  "<<",  ">>",  "+%",  "-%", "*%", "+=",  "-=",  "*=",
+                "/=",  "%=",  "&=",  "|=",  "^=",  "??", "=>", "...", "..=", ".."};
             bool found = false;
             for (const auto& op : pairs) {
                 if (s.text.compare(i, op.size(), op) == 0) {
@@ -1604,8 +1604,23 @@ class Parser {
             take();
             mark(need("("), SyntaxLayout::List);
             std::vector<Type> params;
+            bool variadic = false;
             if (!at(")")) {
                 do {
+                    if (at("...")) {
+                        // H9.1a (D-C78): `extern C fn(A, ...)`, call-only (dlsym'd variadics).
+                        const auto dots = take();
+                        if (!c_abi) {
+                            s.fail("E0871",
+                                   "`...` is only allowed in an `extern C fn(..)` pointer type",
+                                   dots.span);
+                        }
+                        if (!at(")")) {
+                            s.fail("E0871", "`...` must be the last parameter", peek().span);
+                        }
+                        variadic = true;
+                        break;
+                    }
                     params.push_back(type());
                 } while (eat(",") && !at(")"));
             }
@@ -1621,7 +1636,7 @@ class Parser {
                        "'(fn(..))[N]'",
                        peek().span);
             }
-            return Type::function_pointer(std::move(params), std::move(result), c_abi);
+            return Type::function_pointer(std::move(params), std::move(result), c_abi, variadic);
         }
         const auto path_start = peek().span.start;
         if (const auto& word = peek().text; (word == "Fn" || word == "FnMut" || word == "FnOnce") &&
@@ -3888,6 +3903,23 @@ class Parser {
         mark(need("("), SyntaxLayout::List);
         if (!at(")")) {
             do {
+                if (at("...")) {
+                    // H9.1a (spec 14, D-C65): `...` ends an `extern C fn` import's parameters;
+                    // Crux defines no variadic C functions (va_list deferred, E0871).
+                    const auto dots = take();
+                    if (f.c_abi != Function::CAbi::Extern) {
+                        s.fail("E0871",
+                               "`...` is only allowed on an `extern C fn` import (Crux defines "
+                               "no C variadic functions; take a `params name: Slice<T>` or a "
+                               "`Slice` parameter instead)",
+                               dots.span);
+                    }
+                    f.c_variadic = true;
+                    if (!at(")")) {
+                        s.fail("E0871", "`...` must be the last parameter", peek().span);
+                    }
+                    break;
+                }
                 // R5.8a (D615): `params` is contextual: a keyword only before a parameter name.
                 const bool variadic = at("params") && pos + 1 < ts.size() && !type_remainder &&
                                       ts[pos + 1].kind == Token::Word &&

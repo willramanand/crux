@@ -2859,8 +2859,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             }
             c_part(result, *type.element, true);
         }
-        auto made =
-            Type::function_pointer(std::move(params), std::move(result), type.c_fn_pointer());
+        auto made = Type::function_pointer(std::move(params), std::move(result),
+                                           type.c_fn_pointer(), type.c_variadic());
         const auto mentions = [](const auto& self, const Type& t) -> bool {
             if (t.form == Type::Parameter || (t.traits && t.traits->parametric)) {
                 return true;
@@ -7403,7 +7403,8 @@ class Checker {
         }
         // R6a.7: a C-convention fn is an `extern C fn(A): R` (a native `fn(A): R` call would
         // use the Crux signature lowering: sret / aggregates differ).
-        return Type::function_pointer(std::move(params), f.result, f.c_abi != Function::CAbi::None);
+        return Type::function_pointer(std::move(params), f.result, f.c_abi != Function::CAbi::None,
+                                      f.c_variadic);
     }
     // R4d d2: `f(x)` through a local fn pointer, `(e)(x)` / `a[i](x)` (parser: text "", args[0]
     // = the callee). False for every other call.
@@ -7685,20 +7686,74 @@ class Checker {
                    e->span);
         }
         const auto& params = *pointer.params;
-        if (e->args.size() - 1 != params.size()) {
+        const bool variadic = pointer.c_variadic();
+        if (variadic ? e->args.size() - 1 < params.size() : e->args.size() - 1 != params.size()) {
             s.fail("E0102",
                    "wrong argument count for a call through " + display(pointer) + ": expected " +
-                       std::to_string(params.size()) + ", found " +
+                       (variadic ? "at least " : "") + std::to_string(params.size()) + ", found " +
                        std::to_string(e->args.size() - 1),
                    e->span);
         }
         for (size_t i = 0; i < params.size(); ++i) {
             expression(e->args[i + 1], params[i]);
         }
+        for (size_t i = params.size() + 1; i < e->args.size(); ++i) {
+            variadic_argument(e->args[i]); // H9.1a (D-C78)
+        }
         e->type = *pointer.element;
         e->link_name.clear();
         e->dyn_slot = Expr::fn_pointer_slot;
         return true;
+    }
+    // H9.1a (spec 14 C variadic imports, D-C66): an argument in a `...` slot must already have a
+    // C default-promoted type; Crux never promotes implicitly (E0870 names the explicit fix).
+    void variadic_argument(E& arg) {
+        if (arg->kind == Expr::Null) {
+            s.fail("E0870",
+                   "untyped `null` cannot be a C variadic argument (its type is unknown); pass a "
+                   "typed null such as `let none: void*? = null;`",
+                   arg->span);
+        }
+        const bool literal = arg->kind == Expr::Integer && arg->literal == Expr::Literal::Number;
+        if (literal) {
+            // An integer literal types to `c_int` there; a larger one needs its C type.
+            expression(arg, Type{"u64"});
+            if (arg->constant && *arg->constant > maximum(Type{"i32"})) {
+                s.fail("E0870",
+                       "integer literal does not fit `c_int` in a C variadic slot; give it a C "
+                       "type first: `let v: c_longlong = " +
+                           arg->text + ";` (or the C type the format expects)",
+                       arg->span);
+            }
+            arg->type = Type{"i32"};
+            return;
+        }
+        expression(arg);
+        const Type& t = arg->type;
+        std::string fix;
+        if (t.form == Type::Named && t.name == "f32") {
+            fix = "`as f64` (C promotes float to double)";
+        } else if (t.form == Type::Named && (t.name == "bool" || t.character())) {
+            fix = "`as c_int`";
+        } else if (t.form == Type::Named && t.integer() && t.bits() < 32) {
+            fix = "`as c_int` (C promotes 8 / 16-bit integers to int)";
+        } else if ((t.form == Type::Named &&
+                    ((t.integer() && t.bits() <= 64) || t.name == "f64")) ||
+                   t.pointer() || t.c_fn_pointer() || t.null_niche()) {
+            // c_int / c_uint and every wider C integer, double, raw / nullable pointers,
+            // `extern C fn` pointers: these cross `...` as written.
+            return;
+        } else if (const auto* d = distinct_structure(program, t)) {
+            fix = d->c_enum ? "`.repr() as c_int` (a c enum crosses as its representation)"
+                            : "`.repr()` (a distinct crosses as its representation)";
+        } else if (t.string_view() || t.c_string() || t.slice() || t.reference()) {
+            fix = "a raw pointer (`.c_str()` / `.ptr()` / `&raw x`; no automatic pointer)";
+        } else {
+            fix = "a C scalar or raw pointer (aggregates and Crux-only types do not cross `...`)";
+        }
+        s.fail("E0870",
+               "argument of type '" + display(t) + "' cannot be passed to a C variadic; use " + fix,
+               arg->span);
     }
     Binding lookup(const std::string& name, Span span) {
         refuse_capture(name, span);
@@ -13277,9 +13332,27 @@ class Checker {
                 e->args.size() + 1 >= f.parameters.size()) {
                 params_arguments(e, f);
             }
+            if (f.c_variadic && e->args.size() > f.parameters.size()) {
+                // H9.1a (spec 14): the fixed arguments as usual, the rest by E0870.
+                for (size_t i = 0; i < f.parameters.size(); ++i) {
+                    expression(e->args[i], f.parameters[i].type);
+                }
+                for (size_t i = f.parameters.size(); i < e->args.size(); ++i) {
+                    variadic_argument(e->args[i]);
+                }
+                e->type = f.result;
+                e->kind = Expr::Call;
+                e->terminates = f.never_result;
+                break;
+            }
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);
-                s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
+                s.fail("E0102",
+                       "wrong argument count for '" + e->text + "'" +
+                           (f.c_variadic
+                                ? " (expected at least " + std::to_string(f.parameters.size()) + ")"
+                                : std::string()),
+                       e->span);
             }
             Type result_type = f.result;
             if (e->type_args && f.generics.empty()) {
@@ -20059,6 +20132,9 @@ std::string interface_text(const Module& module) {
             out << '(';
             for (const auto& p : f.parameters) {
                 out << p.type.name << ',';
+            }
+            if (f.c_variadic) {
+                out << "...,";
             }
             out << "):" << f.result.name << " receiver=" << f.receiver << " references=";
             if (f.borrow_source) {

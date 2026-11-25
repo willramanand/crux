@@ -271,6 +271,7 @@ class Backend {
     Callee signature(const Function& f);
     // R6a.1: an `extern C` / `export C` fn's C-convention signature (c_abi.cpp).
     Callee c_signature(const Function& f);
+    Callee c_variadic_call(const Callee& declared, const Expr& call, size_t first_extra);
     // R6a.6 (c_abi.cpp): how a C parameter / result of `type` crosses on this target.
     // `registers` (SysV only): the argument registers still free, consumed by this element.
     struct CRegisters {

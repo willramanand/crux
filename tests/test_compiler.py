@@ -9672,6 +9672,63 @@ fn main():i32{
                 self.reject(f"module main;\ndistinct H: u64;\ndistinct D: {repr};\n"
                             "extern C fn reg(cb: extern C fn(D));\nfn main() {}\n", "E0609")
 
+    def test_c_variadic_imports(self):
+        # H9.1a (spec 14, native-interop.md D-C66 / D-C78): `...` on `extern C fn` imports and
+        # `extern C fn(.., ...)` pointer types; variadic arguments already C-promoted (E0870),
+        # `...` anywhere else E0871 (N1-N6). Run + IR twins: ctest c-variadic-twins / -ir.
+        head = ("module main;\nimport std::string::StringView;\n"
+                "extern C fn printf(f: const c_char*, ...): c_int;\n"
+                "c enum Mode { a = 1 }\ndistinct Id: u32;\nc struct P { x: c_int; }\n")
+        ok = ("fn main(): i32 {\n"
+              "    let s = c\"%d\";\n    let d: f32 = 1.5;\n    let wide: u64 = 5;\n"
+              "    let none: void*? = null;\n"
+              "    let p: extern C fn(const c_char*, ...): c_int = printf;\n"
+              "    var n: c_int = 0;\n"
+              "    unsafe {\n"
+              "        n = printf(s.ptr());\n"
+              "        n = printf(s.ptr(), 1, -2, 3.0, d as f64, wide, s.ptr(), none,\n"
+              "                   Mode.a.repr() as c_int, Id.from_repr(3).repr(), p);\n"
+              "        n = p(s.ptr(), 7, 2147483647);\n"
+              "    }\n"
+              "    return n;\n}\n")
+        self.accept(head + ok)
+        bad = {
+            "d": "let d: f32 = 1.5;",  # N1
+            "b": "let b: u8 = 1;",  # N2
+            "t": "let t = true;",
+            "c": "let c: c_char = 65;",
+            "v": "let v: StringView = \"x\";",  # N3
+            "null": "",  # N4
+            "4294967296": "",  # N5
+            "m": "let m = Mode.a;",
+            "i": "let i = Id.from_repr(3);",
+            "r": "let r = P { x: 1 };",
+            "q": "let q = 1; let rq = &q;",
+        }
+        for arg, setup in bad.items():
+            with self.subTest(arg=arg):
+                use = "rq" if arg == "q" else arg
+                data = self.reject(head + "fn main() {\n    " + setup + "\n"
+                                   "    unsafe { printf(c\"%d\".ptr(), " + use + "); }\n}\n",
+                                   "E0870")
+                if arg == "d":
+                    self.assertIn("as f64", data["diagnostics"][0]["message"])
+                if arg in ("b", "c"):
+                    self.assertIn("as c_int", data["diagnostics"][0]["message"])
+                if arg == "null":
+                    self.assertIn("void*? = null", data["diagnostics"][0]["message"])
+        # Through a variadic pointer: the same table (D-C78).
+        self.reject(head + "fn f(p: extern C fn(const c_char*, ...): c_int) {\n"
+                    "    let b: u8 = 1;\n    unsafe { p(c\"%d\".ptr(), b); }\n}\nfn main() {}\n",
+                    "E0870")
+        # Fewer than the fixed arguments is still a count error.
+        self.reject(head + "fn main() { unsafe { printf(); } }\n", "E0102")
+        # N6: `...` on a definition, an `export C fn`, a native fn type, or not last -> E0871.
+        for decl in ("fn f(a: c_int, ...) {}", "export C fn f(a: c_int, ...) {}",
+                     "fn g(p: fn(c_int, ...)) {}", "extern C fn h(..., a: c_int);"):
+            with self.subTest(decl=decl):
+                self.reject("module main;\n" + decl + "\nfn main() {}\n", "E0871")
+
     def test_c_foreign_storage(self):
         # R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var` C globals, accessed only
         # in unsafe code, `let` read-only, C-compatible types, no initializer, no safe

@@ -173,6 +173,44 @@ fn main(): i32 {
 A `c struct` or `c union` field may be an `extern C fn(T): R` (an ops table, a window class's
 procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never native `bool`.
 
+## C variadics: `...`
+
+An `extern C fn` import may end its parameters with `...` (`printf`, `snprintf`, `open`). A call
+passes the fixed arguments as usual, then any number of extra ones; LLVM applies each target's
+variadic convention. Crux never promotes an extra argument implicitly: it must already have a C
+default-promoted type, which is `c_int` / `c_uint` or a wider integer, `f64`, a raw or nullable
+pointer, or an `extern C fn(..)` pointer (`E0870` names the fix otherwise). An integer literal
+there is a `c_int`.
+
+```crux
+module interop::variadic;
+
+extern C fn printf(format: const c_char*, ...): c_int;
+
+fn report(count: u8, ratio: f32, total: u64) {
+    unsafe {
+        printf(c"%d %f %llu\n".ptr(), count as c_int, ratio as f64, total);
+    }
+}
+```
+
+```crux expect-error=E0870
+module interop::variadic_float;
+
+extern C fn printf(format: const c_char*, ...): c_int;
+
+fn report(ratio: f32) {
+    unsafe { printf(c"%f\n".ptr(), ratio); }
+}
+```
+
+`f32` needs `as f64`; `bool`, `c_char` and 8 / 16-bit integers need `as c_int`; a `c enum` or
+`distinct` needs `.repr()`; a `StringView`, slice or reference needs an explicit pointer
+(`.ptr()`, `&raw x`); untyped `null` needs a type (`let none: void*? = null;`). `...` is refused
+on a Crux definition or `export C fn` (`E0871`): Crux defines no C variadic functions. An
+`extern C fn(const c_char*, ...): c_int` pointer type (a variadic looked up at run time) is
+allowed and called with the same rules.
+
 ## Nullable pointers at the C boundary: `T*?`
 
 A C pointer that may be `NULL` is `T*?` in Crux (a const one `(const T*)?`, a callback that
