@@ -400,6 +400,35 @@ Estimate: 11 steps / 27 slices
 - Calls: none new (psABI + clang 23 decide every rule).
 - Debt: `docs/hardening-debt.md` rows `abi | R6a.6 slice 2`.
 
+### R6a.6 slice 3 (branch `r6a-6c`, implementation notes)
+- Scope: 6c AArch64 (AAPCS64 linux, Apple arm64, Windows ARM64; non-variadic). `c_aggregate_rule`
+  -> `Aapcs64` for every aarch64 target, so no target refuses records by value any more
+  (`Unsupported` kept for future arches).
+- `Backend::aapcs64_pass` (c_abi.cpp) = clang 23 `AArch64ABIInfo`: HFA / HVA walk like
+  isHomogeneousAggregate (base = first leaf: f16 / bf16 / f32 / f64 or a 64 / 128-bit Simd;
+  every leaf same vector-ness + size, so f16 + bf16 mix; struct sums, union max, array
+  multiplies; any bitfield / integer / padding = no aggregate; 1-4 members). HFA param
+  `[N x base]` + `alignstack(8 | 16)` on linux only (Apple / Windows spell none); HFA result =
+  literal `{ leaf at each slot }` (clang returns its named record; same leaves = same v0-v3).
+  Else <= 16 B: param `i64` / `[2 x i64]` / `i128` (align 16, even x pair), result `iN` of the
+  record's bits (<= 8 B) / `[2 x i64]` / `i128`; > 16 B: Indirect (caller copy, no byval;
+  result sret = x8, the backend's choice for `sret`). Register exhaustion is the backend's (no
+  signature change, unlike SysV).
+- CPass gained `bytes` (record size when the Coerce type is wider: `i64` for 1-7 B, `[2 x i64]`
+  for 9-15 B): `c_load_coerced` reads only the record bytes + zext, `c_store_coerced` truncs, so
+  no load / store past the record. `stack_align` -> Attributes `alignstack(N)` (text sink + LLVM C
+  API enum attribute). FunctionBuilder extract / insert accept arrays.
+- Checker: f16 / bf16 records accepted on AArch64 only; x86_64 keeps E0609; SysV now also
+  refuses a record holding a `Simd` (E0609) — before it reached lowering and threw "C record field
+  without a SysV class" (bug, twin `simd.cx` row fails on old code).
+- Tests: `c-struct-twins` probe leg on all 6 targets (84 shapes + 19 AArch64-only ARM_SHAPES:
+  f16 / bf16 / Simd HFA + HVA, mixes, HVA of 4, near misses, align-16 pair) vs
+  `clang --target=<triple> -S -emit-llvm`; result structs compare by leaves; `--full` probe IR of
+  both sources per arm64 target compiled by `clang --target=<triple> -c` (IR verifier +
+  AArch64 backend). No run leg: no AArch64 runner (no qemu in WSL, no arm64 host) -> debt.
+- Calls: none new (AAPCS64 + clang 23 decide every rule).
+- Debt: `docs/hardening-debt.md` rows `abi | R6a.6 slice 3`.
+
 ### R6a.7 (branch `r6a-7-callbacks`, implementation notes)
 
 - Slice 1 = 7a without the nullable boundary. Type: `Type::FnPointer` with `name` prefixed `extern C ` (so a C

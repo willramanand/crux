@@ -672,6 +672,14 @@ export C fn point_flip(p: Point): Point {
 }
 ```
 
-ARM64 targets refuse records by value for now (`E0609`, "pass a pointer"); their rule (AAPCS64)
-follows in R6a.6 slice 3. The compiler never
-guesses a convention it does not implement.
+On ARM64 (Linux, macOS and Windows, the AAPCS64 convention) a record of one to four members of
+the same floating-point type (`f16`, `bf16`, `f32`, `f64`, mixing `f16` and `bf16` is allowed)
+or the same 8- or 16-byte `Simd` size, with no padding, travels in that many vector registers
+(`v0`-`v7`). Any other record of at most 16 bytes uses one or two integer registers (a
+16-byte-aligned one an even pair, like `i128`); a larger record passes as a pointer to a caller
+copy and comes back through a hidden pointer (`x8`). The IR of every shape is checked against
+clang on all three ARM64 targets.
+
+On x86_64 a record holding `f16` / `bf16` (and on Linux / macOS one holding a `Simd`) is refused
+by value for now (`E0609`, "pass a pointer"). The compiler never guesses a convention it does
+not implement.

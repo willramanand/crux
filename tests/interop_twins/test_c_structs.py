@@ -18,9 +18,10 @@ SysV registers: the record moves to the stack whole (byval, or `iN` once no INTE
 left) and a scalar after it still takes the register left over. A failing check calls `c_fail`,
 which prints its index (Linux exit status keeps 8 bits).
 The run leg is the host's convention (Win64 on Windows, SysV on Linux under G4). With the probe
-(crux-c-abi-probe) every x86_64 target's signatures (windows-x64, linux-x64, macos-x64) are also
-compared with `clang --target=<triple> -S -emit-llvm`, so the SysV IR is checked on any host.
-AArch64 targets refuse records by value (E0609), checked with `cruxc check --target`.
+(crux-c-abi-probe) every target's signatures (3 x86_64 + 3 arm64) are also compared with
+`clang --target=<triple> -S -emit-llvm`, so the SysV and AAPCS64 IR is checked on any host;
+ARM_SHAPES adds AArch64-only records (f16 / bf16 / Simd HFA / HVA and near misses) to that
+IR leg. No AArch64 run leg yet (no runner on the hosts; hardening-debt R6a.6 slice 3).
 """
 import os
 import re
@@ -477,20 +478,55 @@ def expect(name, condition, detail=""):
 
 
 
-TOKEN = re.compile(r"\{[^}]*\}|<[^>]*>|\S+")
+TOKEN = re.compile(r"\{[^}]*\}|<[^>]*>|\[[^\]]*\]|\S+")
 SKIP = ("dso_local", "noundef", "internal", "hidden", "dllexport", "dllimport", "zeroext",
         "signext", "external", "local_unnamed_addr")
 X86_TARGETS = ("windows-x64", "linux-x64", "macos-x64")
+ARM_TARGETS = ("linux-arm64", "macos-arm64", "windows-arm64")
+TYPEDEF = re.compile(r"^(%[\w.$\"]+) = type (\{.*\})\s*$", re.M)
 
 
-def shape(header):
+def split_top(text):
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        depth += ch in "({[<"
+        depth -= ch in ")}]>"
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+def flat(ty, defs):
+    """The leaf types of an IR struct (named ones resolved, arrays inside expanded): clang
+    returns an AArch64 HFA as its named record, Crux as the literal `{ base.. }`; the
+    registers are the leaves either way."""
+    ty = ty.strip()
+    if ty in defs:
+        return flat(defs[ty], defs)
+    if ty.startswith("{"):
+        return [leaf for part in split_top(ty[1:-1]) for leaf in flat(part, defs)]
+    m = re.match(r"\[(\d+) x (.*)\]$", ty)
+    if m:
+        return flat(m.group(2), defs) * int(m.group(1))
+    return [ty]
+
+
+def shape(header, defs=None):
     """`define|declare [attrs] T @name(params)` -> (result type, [(param type, attrs)]).
-    Attributes compared: sret, signext, zeroext, and byval with its alignment."""
+    Attributes compared: sret, signext, zeroext, alignstack, and byval with its alignment.
+    A struct result compares by its leaves (see flat)."""
     m = re.match(r"(?:define|declare)\s+(.*?)\s*@\"?([\w$]+)\"?\((.*)\)", header)
     if not m:
         return None
     result_words = [w for w in TOKEN.findall(m.group(1)) if w not in SKIP]
     result = result_words[-1] if result_words else "?"
+    if result.startswith(("{", "%")):
+        result = "{ " + ", ".join(flat(result, defs or {})) + " }"
     params = []
     depth = 0
     cur = ""
@@ -507,7 +543,7 @@ def shape(header):
     out = []
     for p in params:
         p = p.strip()
-        attrs = re.findall(r"\b(sret|signext|zeroext)\b", p)
+        attrs = re.findall(r"\b(sret|signext|zeroext|alignstack\(\d+\))", p)
         byval = re.search(r"\bbyval\([^)]*\)\s+align (\d+)", p)
         if byval:
             attrs.append("byval align " + byval.group(1))
@@ -517,52 +553,141 @@ def shape(header):
 
 def headers(ir, kind):
     found = {}
+    defs = {m.group(1): m.group(2) for m in TYPEDEF.finditer(ir)}
     for line in ir.splitlines():
         m = re.match(rf"{kind}\b[^@]*@\"?([\w$]+)\"?\(", line)
         if m:
-            found[m.group(1)] = shape(line)
+            found[m.group(1)] = shape(line, defs)
     return found
 
 
-def compare_ir(label, ir, c_defs, c_decls, require_decls):
+def compare_ir(label, ir, c_defs, c_decls, require_decls, names=None):
     defs, decls = headers(ir, "define"), headers(ir, "declare")
-    names = [f"{stem}_{n}" for n, *_ in SHAPES
-             for stem in ("sum", "make", "echo", "mix", *EXHAUST)]
-    for name in names + ["wide", "wmul", "umix"]:
+    if names is None:
+        names = [f"{stem}_{n}" for n, *_ in SHAPES
+                 for stem in ("sum", "make", "echo", "mix", *EXHAUST)] + ["wide", "wmul", "umix"]
+    for name in names:
         x = f"x_{name}"
-        expect(f"{label} {x} shape matches clang", defs.get(x) == c_decls.get(x),
+        expect(f"{label} {x} shape matches clang",
+               x in defs and defs.get(x) == c_decls.get(x),
                f"crux {defs.get(x)} clang {c_decls.get(x)}")
         c = f"c_{name}"
         if c in decls or require_decls:
-            expect(f"{label} {c} shape matches clang", decls.get(c) == c_defs.get(c),
+            expect(f"{label} {c} shape matches clang",
+                   c in decls and decls.get(c) == c_defs.get(c),
                    f"crux {decls.get(c)} clang {c_defs.get(c)}")
 
 
 def refusals(cruxc, work):
-    """Targets without an implemented record rule refuse by value, never guess (E0609)."""
+    """Every target has a record rule (R6a.6c AArch64); an f16 / bf16 record is AArch64 only
+    (HFA rule), x86_64 refuses it by value, never guesses (E0609)."""
     src = work / "refuse.cx"
     src.write_text("module app;\nc struct P { a: i32; b: i32; }\n"
                    "extern C fn f(p: P): i32;\nextern C fn g(): P;\n"
                    "extern C fn w(): i128;\nfn main(): i32 { return 0; }\n", encoding="utf-8")
-    for target in ("linux-arm64", "macos-arm64", "windows-arm64"):
-        r = subprocess.run([str(cruxc), "check", str(src), "--target", target],
-                           capture_output=True, text=True, timeout=120)
-        text = r.stdout + r.stderr
-        expect(f"{target} refuses c struct by value (E0609)",
-               r.returncode != 0 and text.count("E0609") == 2 and "pass a pointer" in text, text)
-    for target in X86_TARGETS:
+    half = work / "half.cx"
+    half.write_text("module app;\nc struct H { a: f16; b: f16; }\n"
+                    "extern C fn h(x: H): H;\nfn main(): i32 { return 0; }\n", encoding="utf-8")
+    simd = work / "simd.cx"
+    simd.write_text("module app;\nc struct V { a: Simd<f32, 4>; }\n"
+                    "export C fn v(x: V): V { return x; }\nfn main(): i32 { return 0; }\n",
+                    encoding="utf-8")
+    for target in X86_TARGETS + ARM_TARGETS:
         r = subprocess.run([str(cruxc), "check", str(src), "--target", target],
                            capture_output=True, text=True, timeout=120)
         expect(f"{target} accepts records and an i128 result by value", r.returncode == 0,
                r.stdout + r.stderr)
+        r = subprocess.run([str(cruxc), "check", str(half), "--target", target],
+                           capture_output=True, text=True, timeout=120)
+        text = r.stdout + r.stderr
+        if target in ARM_TARGETS:
+            expect(f"{target} accepts an f16 record by value", r.returncode == 0, text)
+        else:
+            expect(f"{target} refuses an f16 record by value (E0609)",
+                   r.returncode != 0 and "E0609" in text and "f16 / bf16" in text, text)
+        # SysV has no vector class yet: refused (E0609), never an internal error in lowering.
+        r = subprocess.run([str(cruxc), "check", str(simd), "--target", target],
+                           capture_output=True, text=True, timeout=120)
+        text = r.stdout + r.stderr
+        if target in ("linux-x64", "macos-x64"):
+            expect(f"{target} refuses a Simd record by value (E0609)",
+                   r.returncode != 0 and "E0609" in text and "a Simd field" in text, text)
+        else:
+            expect(f"{target} accepts a Simd record by value", r.returncode == 0, text)
 
 
-def probe_ir(probe, clang, work):
-    """Every x86_64 target's signatures (crux-c-abi-probe, no linking) vs clang --target."""
-    r = subprocess.run([str(probe), str(work / "main.cx"), *X86_TARGETS],
+# R6a.6c AArch64-only shapes (f16 / bf16 records are refused on x86_64, Simd fields have no
+# SysV class yet): HFA / HVA of every base, the f16 + bf16 mix (base = the first), HVA of four,
+# and the near misses (vector + scalar, padding, union of mixed sizes, five members).
+ARM_SHAPES = [
+    ("H2", "struct", [("a", "f16"), ("b", "f16")]),
+    ("H3", "struct", [("a", "f16"), ("b", "f16"), ("c", "f16")]),
+    ("HB", "struct", [("a", "f16"), ("b", "bf16")]),
+    ("B4", "struct", [("a", ("arr", "bf16", 4))]),
+    ("F4", "struct", [("a", ("arr", "f32", 4))]),
+    ("V2", "struct", [("a", "v4f"), ("b", "v4f")]),
+    ("V3", "struct", [("a", "v2f"), ("b", "v2f"), ("c", "v2f")]),
+    ("VI", "struct", [("a", "v4f"), ("b", "v4i")]),
+    ("V4", "struct", [("a", ("arr", "v4f", 4))]),
+    ("V5", "struct", [("a", ("arr", "v2f", 5))]),
+    ("VD", "struct", [("a", "v2f"), ("b", "f64")]),
+    ("HF", "struct", [("a", "f16"), ("b", "f32")]),
+    ("UH", "union", [("a", ("arr", "f16", 2)), ("b", "f32")]),
+    ("UF", "union", [("a", ("arr", "f32", 2)), ("b", "f32")]),
+    ("D5", "struct", [("a", ("arr", "f64", 5))]),
+    ("AF", "struct", [("a", "f32"), ("b", "f32", 8)]),
+    ("B12", "struct", [("a", ("arr", "u8", 12))]),
+    ("B5", "struct", [("a", ("arr", "u8", 5))]),
+    ("WA", "struct", [("a", "u64", 16), ("b", "u32")]),
+]
+ARM_CRUX = {"f16": "f16", "bf16": "bf16", "f32": "f32", "f64": "f64", "u8": "u8", "u32": "u32",
+            "u64": "u64", "v4f": "Simd<f32, 4>", "v2f": "Simd<f32, 2>", "v4i": "Simd<i32, 4>"}
+ARM_C = {"f16": "_Float16", "bf16": "__bf16", "f32": "float", "f64": "double",
+         "u8": "unsigned char", "u32": "unsigned int", "u64": "unsigned long long",
+         "v4f": "v4f", "v2f": "v2f", "v4i": "v4i"}
+
+
+def arm_sources():
+    """(Crux, C) sources: per shape `echo` and a `mix` with an i128 before the record (even
+    register pair), each Crux export calling the C twin so both directions are declared."""
+    cx, c = ["module app;"], ["typedef float v4f __attribute__((vector_size(16)));",
+                              "typedef float v2f __attribute__((vector_size(8)));",
+                              "typedef int v4i __attribute__((vector_size(16)));"]
+    for name, kind, fields in ARM_SHAPES:
+        cf, xf = [], []
+        for fname, ty, *align in fields:
+            arr = isinstance(ty, tuple)
+            base = ty[1] if arr else ty
+            xa = f"@layout::align({align[0]}) " if align else ""
+            ca = f"_Alignas({align[0]}) " if align else ""
+            xf.append(f"{xa}{fname}: {ARM_CRUX[base]}{f'[{ty[2]}]' if arr else ''};")
+            cf.append(f"{ca}{ARM_C[base]} {fname}{f'[{ty[2]}]' if arr else ''};")
+        cx.append(f"c {kind} {name} {{ {' '.join(xf)} }}")
+        c.append(f"typedef {kind} {name} {{ {' '.join(cf)} }} {name};")
+        cx.append(f"extern C fn c_echo_{name}(x: {name}): {name};")
+        cx.append(f"extern C fn c_mix_{name}(a: u8, w: i128, x: {name}, d: f64, y: {name}): u64;")
+        cx.append(f"export C fn x_echo_{name}(x: {name}): {name} {{ unsafe {{ "
+                  f"return c_echo_{name}(x); }} }}")
+        cx.append(f"export C fn x_mix_{name}(a: u8, w: i128, x: {name}, d: f64, y: {name}): u64 "
+                  f"{{ unsafe {{ return c_mix_{name}(a, w, x, d, y); }} }}")
+        c.append(f"{name} c_echo_{name}({name} x) {{ return x; }}")
+        c.append(f"unsigned long long c_mix_{name}(unsigned char a, __int128 w, {name} x, "
+                 f"double d, {name} y) {{ return a + (unsigned long long)w; }}")
+        c.append(f"{name} x_echo_{name}({name} x);")
+        c.append(f"unsigned long long x_mix_{name}(unsigned char a, __int128 w, {name} x, "
+                 f"double d, {name} y);")
+        c.append(f"{name} drive_{name}({name} x) {{ x_mix_{name}(1, 2, x, 3.0, x); "
+                 f"return x_echo_{name}(x); }}")
+    cx.append("fn main(): i32 { return 0; }")
+    return "\n".join(cx) + "\n", "\n".join(c) + "\n"
+
+
+def probe_groups(probe, source, targets):
+    r = subprocess.run([str(probe), str(source), *targets],
                        capture_output=True, text=True, timeout=600)
-    if not expect("probe lowers every x86_64 target", r.returncode == 0, r.stdout + r.stderr):
-        return
+    if not expect(f"probe lowers {source.name} for {', '.join(targets)}", r.returncode == 0,
+                  r.stdout + r.stderr):
+        return {}
     groups = {}
     current = None
     for line in r.stdout.splitlines():
@@ -571,7 +696,60 @@ def probe_ir(probe, clang, work):
             current = groups.setdefault(name, [triple, []])
         elif current is not None:
             current[1].append(line)
-    for name in X86_TARGETS:
+    return groups
+
+
+def probe_arm(probe, clang, work):
+    """AArch64-only shapes on the three arm64 targets vs clang --target."""
+    cx, c = arm_sources()
+    (work / "arm.cx").write_text(cx, encoding="utf-8")
+    (work / "arm.c").write_text(c, encoding="utf-8")
+    groups = probe_groups(probe, work / "arm.cx", ARM_TARGETS)
+    names = [f"{stem}_{n}" for n, *_ in ARM_SHAPES for stem in ("echo", "mix")]
+    for name in ARM_TARGETS:
+        if not expect(f"probe printed {name} (arm shapes)", name in groups):
+            continue
+        triple, lines = groups[name]
+        clang_ir = subprocess.run([clang, f"--target={triple}", "-S", "-emit-llvm", "-O0", "-o",
+                                   "-", str(work / "arm.c")],
+                                  capture_output=True, text=True, check=True).stdout
+        compare_ir(f"probe {name} arm", "\n".join(lines), headers(clang_ir, "define"),
+                   headers(clang_ir, "declare"), True, names)
+    for source in ("main.cx", "arm.cx"):
+        for name in ARM_TARGETS:
+            backend_accepts(probe, clang, work, source, name)
+
+
+def backend_accepts(probe, clang, work, source, target):
+    """No AArch64 runner: the whole module (bodies: coercion loads / stores, zext / trunc,
+    `[2 x i64]` insert / extract) must pass clang's IR verifier and that target's backend."""
+    r = subprocess.run([str(probe), "--full", str(work / source), target],
+                       capture_output=True, text=True, timeout=600)
+    if not expect(f"probe --full {source} {target}", r.returncode == 0, r.stderr):
+        return
+    lines = r.stdout.splitlines()
+    triple = lines[0].split()[2]
+    units = []  # one module per `cgu N` line
+    for line in lines[1:]:
+        if re.match(r"cgu \d+$", line):
+            units.append([])
+        elif units:
+            units[-1].append(line)
+    expect(f"probe --full {source} {target} printed modules", len(units) > 0)
+    for i, unit in enumerate(units):
+        ll = work / f"{Path(source).stem}-{target}-{i}.ll"
+        ll.write_text("\n".join(unit) + "\n", encoding="utf-8")
+        built = subprocess.run([clang, f"--target={triple}", "-c", "-Wno-override-module", "-o",
+                                str(ll.with_suffix(".o")), str(ll)],
+                               capture_output=True, text=True, timeout=600)
+        expect(f"{source} {target} cgu {i} IR compiles for {triple}", built.returncode == 0,
+               built.stdout + built.stderr)
+
+
+def probe_ir(probe, clang, work):
+    """Every target's signatures (crux-c-abi-probe, no linking) vs clang --target."""
+    groups = probe_groups(probe, work / "main.cx", X86_TARGETS + ARM_TARGETS)
+    for name in X86_TARGETS + ARM_TARGETS:
         if not expect(f"probe printed {name}", name in groups):
             continue
         triple, lines = groups[name]
@@ -594,6 +772,7 @@ def main():
     (work / "main.cx").write_text(crux_source(), encoding="utf-8")
     if probe:
         probe_ir(probe, clang, work)
+        probe_arm(probe, clang, work)
     lib = work / "vendor" / "ctwin"
     lib.mkdir(parents=True)
     subprocess.run([clang, "-O2", "-c", str(work / "twin.c"), "-o", str(work / "twin.o")],
@@ -630,7 +809,8 @@ def finish():
         print(f"{len(failures)} failure(s)")
         return 1
     print(f"all c struct twins pass ({len(SHAPES)} shapes x 7 fns x 2 directions, O0 + O2, "
-          f"IR vs clang on {', '.join(X86_TARGETS)})")
+          f"IR vs clang on {', '.join(X86_TARGETS + ARM_TARGETS)} + {len(ARM_SHAPES)} "
+          f"AArch64-only shapes)")
     return 0
 
 

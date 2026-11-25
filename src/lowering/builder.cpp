@@ -54,6 +54,12 @@ std::string attributes_text(const Attributes& attributes) {
             .append(") align ")
             .append(std::to_string(attributes.byval_align));
     }
+    if (attributes.stack_align != 0) {
+        out.append(out.empty() ? "" : " ")
+            .append("alignstack(")
+            .append(std::to_string(attributes.stack_align))
+            .append(")");
+    }
     return out;
 }
 std::string join(const std::vector<IrType>& types) {
@@ -1356,6 +1362,10 @@ Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
     return {whole, emit().cast(op, value.type, value.ref, whole)};
 }
 Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
+    if (aggregate.type->kind == IrTypeNode::Array && index < aggregate.type->length) {
+        // R6a.6c: an AArch64 `[2 x i64]` C coercion.
+        return {aggregate.type->element, emit().extract(aggregate.type, aggregate.ref, index)};
+    }
     const auto* fields = types.fields(aggregate.type);
     if (!fields || index >= fields->size()) {
         mismatch("extractvalue " + std::to_string(index), "a struct with that field",
@@ -1364,6 +1374,11 @@ Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
     return {(*fields)[index], emit().extract(aggregate.type, aggregate.ref, index)};
 }
 Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t index) {
+    if (aggregate.type->kind == IrTypeNode::Array && index < aggregate.type->length) {
+        expect("insertvalue", aggregate.type->element, value.type);
+        return {aggregate.type,
+                emit().insert(aggregate.type, aggregate.ref, value.type, value.ref, index)};
+    }
     const auto* fields = types.fields(aggregate.type);
     if (!fields || index >= fields->size()) {
         mismatch("insertvalue " + std::to_string(index), "a struct with that field",

@@ -536,16 +536,20 @@ const Structure* c_record(const Program& program, const Type& t) {
                ? found->second
                : nullptr;
 }
-// H7.2: an `f16` / `bf16` anywhere inside a c struct / c union / fixed array (lowering/c_abi.cpp
-// classifies no 16-bit float part yet, so such a record cannot pass by value).
-static bool c_record_holds_half(const Program& program, const Type& root) {
+// H7.2: an `f16` / `bf16` (or, with `simd`, a `Simd`) anywhere inside a c struct / c union /
+// fixed array: the x86_64 rules in lowering/c_abi.cpp classify no 16-bit float part (and SysV
+// no vector part) yet, so such a record cannot pass by value there. Returns what it holds.
+static const char* c_record_holds(const Program& program, const Type& root, bool simd) {
     std::vector<const Type*> pending{&root};
     std::set<std::string> seen;
     while (!pending.empty()) {
         const Type& t = *pending.back();
         pending.pop_back();
         if (t.form == Type::Named && t.half()) {
-            return true;
+            return "an f16 / bf16";
+        }
+        if (simd && t.simd()) {
+            return "a Simd";
         }
         if (t.form == Type::Array && t.element) {
             pending.push_back(t.element.get());
@@ -556,7 +560,7 @@ static bool c_record_holds_half(const Program& program, const Type& root) {
             }
         }
     }
-    return false;
+    return nullptr;
 }
 // H3.1c: the `distinct D: T` declaration `t` names, else null.
 const Structure* distinct_structure(const Program& program, const Type& t) {
@@ -15584,12 +15588,19 @@ class Phases {
                                       span);
                     return;
                 }
-                if (c_record_holds_half(program, resolved)) {
+                // R6a.6c: AArch64 passes f16 / bf16 and Simd records (HFA / HVA rule); x86_64
+                // has no f16 class yet, SysV no Simd (SSEUP / AVX) class (Win64 needs none).
+                const char* held =
+                    rule == CAggregateRule::Aapcs64
+                        ? nullptr
+                        : c_record_holds(program, resolved, rule == CAggregateRule::SysV);
+                if (held) {
                     unit.source->fail("E0609",
                                       std::string(record->c_union ? "c union" : "c struct") + " '" +
-                                          display_name(resolved.name.str()) +
-                                          "' holds an f16 / bf16 field and cannot pass by value "
-                                          "in a C signature yet; pass a pointer",
+                                          display_name(resolved.name.str()) + "' holds " + held +
+                                          " field and cannot pass by value in a C signature on "
+                                          "target " +
+                                          target_name + " yet; pass a pointer",
                                       span);
                     return;
                 }
@@ -15601,7 +15612,7 @@ class Phases {
                                       display_name(resolved.name.str()) +
                                       "' cannot pass by value in a C signature on target " +
                                       target_name +
-                                      " yet (only x86_64 Windows / SysV so far); pass a pointer",
+                                      " yet (only x86_64 and aarch64 so far); pass a pointer",
                                   span);
                 return;
             }

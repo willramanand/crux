@@ -290,8 +290,9 @@ struct Attributes {
     std::vector<std::pair<std::string, std::string>> strings = {};
     IrType byval = {};
     uint64_t byval_align = 0;
+    uint64_t stack_align = 0; // R6a.6c: `alignstack(N)` (an AAPCS64 HFA / HVA parameter)
     bool empty() const {
-        return kinds.empty() && strings.empty() && !byval;
+        return kinds.empty() && strings.empty() && !byval && stack_align == 0;
     }
     bool operator==(const Attributes& other) const = default;
 };
@@ -315,6 +316,11 @@ struct CPass {
     // R6a.7 slice 2: a `T*?` / `(extern C fn ..)?` (IR `{i1, ptr}`) crossing as one C
     // pointer, None = null (Coerce with `coerce` = ptr; the helpers convert both ways).
     bool nullable = false;
+    // R6a.6c AArch64: `bytes` = the record's size when the Coerce type is wider (`i64` for 1-7
+    // bytes, `[2 x i64]` for 9-15): loads read only the record's bytes and zero-extend, stores
+    // truncate. `stack_align` = the AAPCS64 HFA / HVA `alignstack(8 | 16)` (not Apple / Windows).
+    uint64_t bytes = 0;
+    uint64_t stack_align = 0;
     bool operator==(const CPass& other) const = default;
 };
 

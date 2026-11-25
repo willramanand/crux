@@ -1270,10 +1270,12 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
         `more`; lines show at once in the console, all text arrives through the pipe.
   - [x] R6a.5 fix-g3 (`fix-g3-main`): G3 on main green again: W1b constant GEP on a global (std::io
         out_flush) spelled alike by both sinks, DF.1a-stale E0901 rows, env name D855, symlink row not silent.
-  - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
+  - [x] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
-        IR vs clang on 3 x86_64 targets); [ ] slice 3 AArch64
+        IR vs clang on 3 x86_64 targets); [x] slice 3 AArch64 (`r6a-6c`, AAPCS64 HFA / HVA incl
+        f16 / bf16 / Simd, Apple + Windows ARM64, IR vs clang on 3 arm64 targets + clang -c of the
+        module; no run leg = debt; SysV Simd record E0609 fix)
   - [x] R6a.7 M3b types + callbacks: [x] slice 1 `extern C fn(T): R` + export / extern C fn values + C-conv
         indirect calls (`r6a-7-callbacks`, D-C239, ctest `c-callback-twins`, manual ch17); [x] slice 2 nullable
         `T*?` / `(..)?` at the C boundary (`r6a-7b-ctypes`, null-niche Coerce row); [x] slice 3 7b `c opaque` /

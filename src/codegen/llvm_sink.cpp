@@ -429,6 +429,10 @@ void LlvmSink::add_attributes(LLVMValueRef function_value, LLVMValueRef call_val
         add(api.LLVMCreateTypeAttribute(context, attribute_kind("byval"), type(attributes.byval)));
         add(api.LLVMCreateEnumAttribute(context, attribute_kind("align"), attributes.byval_align));
     }
+    if (attributes.stack_align != 0) {
+        add(api.LLVMCreateEnumAttribute(context, attribute_kind("alignstack"),
+                                        attributes.stack_align));
+    }
 }
 void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRef call_value,
                                         const lowering::Callee& callee) {

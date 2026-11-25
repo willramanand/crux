@@ -279,6 +279,9 @@ class Backend {
     };
     CPass c_pass(const Type& type, bool result, CRegisters* registers);
     CPass sysv_pass(const Type& type, bool result, CRegisters* registers);
+    CPass aapcs64_pass(const Type& type, bool result);
+    Value c_load_coerced(const CPass& how, const Value& base, unsigned align);
+    void c_store_coerced(const CPass& how, const Value& value, const Value& base, unsigned align);
     // The callee of a direct call to an `extern C` / `export C` fn, else null.
     const Callee* c_callee(const Expr& call);
     // R6a.7: the C signature of each call through an `extern C fn(..)` pointer.

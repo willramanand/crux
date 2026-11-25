@@ -101,6 +101,9 @@ bool c_bool_zeroext(const TargetDescription& target) {
 }
 CAggregateRule c_aggregate_rule(const TargetDescription& target) {
     const std::string_view os = target.os, arch = target.arch;
+    if (arch == "aarch64") {
+        return CAggregateRule::Aapcs64;
+    }
     if (arch != "x86_64") {
         return CAggregateRule::Unsupported;
     }

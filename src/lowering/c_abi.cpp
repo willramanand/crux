@@ -25,6 +25,14 @@
 //   RAX / RDX / XMM0 / XMM1 as `{ lo, hi }`, MEMORY -> sret. `i128` stays the plain scalar, and
 //   a record whose IR shape starts with one travels as that `i128`. A union's shape is its
 //   best member plus `[N x i8]` padding, which types the second eightbyte (`i8`).
+// - AArch64 (R6a.6c, AAPCS64 as clang `AArch64ABIInfo` lowers it; Apple arm64 and Windows ARM64
+//   spell it alike for non-variadic calls): a homogeneous aggregate (HFA / HVA: 1-4 members of
+//   one f16 / bf16 / f32 / f64 or 64 / 128-bit Simd base, no padding) travels as `[N x base]`
+//   (linux adds `alignstack(8 | 16)`) and comes back as the literal `{ base.. }` (v0-v3). Other
+//   records of <= 16 bytes: parameters `i64` / `[2 x i64]` (16-aligned: `i128`, an even x-register
+//   pair), results `iN` of the record's bits / `[2 x i64]` / `i128`; only the record's own bytes
+//   are read or written (CPass::bytes). Larger records: a pointer to a caller copy (x0-x7 or the
+//   stack, no byval) and a result through sret (x8). Register exhaustion is the backend's.
 // - Every other target: the checker refuses records by value (E0609).
 #include "../layout.hpp" // src/layout.hpp (H3.1b engine), not lowering/layout.hpp
 #include "lowering/backend.hpp"
@@ -94,6 +102,9 @@ CPass Backend::c_pass(const Type& type, bool result, CRegisters* registers) {
     const uint64_t size = layout.size;
     if (rule == CAggregateRule::SysV) {
         return sysv_pass(type, result, registers);
+    }
+    if (rule == CAggregateRule::Aapcs64) {
+        return aapcs64_pass(type, result);
     }
     if (rule != CAggregateRule::Win64) {
         throw std::logic_error("internal error: C record by value on a target without the rule");
@@ -298,6 +309,156 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
     }
     return out;
 }
+CPass Backend::aapcs64_pass(const Type& type, bool result) {
+    const auto layout = storage_layout(program, type);
+    const uint64_t size = layout.size;
+    // clang isHomogeneousAggregate: the first base fixes vector-ness and size; every leaf must
+    // match both (so f16 + bf16 mix, the base type is the first). Members add up in a struct,
+    // take the max in a union, multiply in an array; a record with padding is no aggregate.
+    IrType base;
+    uint64_t base_size = 0;
+    bool base_vector = false;
+    std::vector<std::pair<uint64_t, IrType>> slots; // first leaf at each base-sized offset
+    std::function<bool(const Type&, uint64_t, uint64_t&)> walk = [&](const Type& t, uint64_t at,
+                                                                     uint64_t& members) {
+        members = 0;
+        if (t.form == Type::Array) {
+            const auto element = storage_layout(program, *t.element);
+            for (uint64_t i = 0; i < t.length; ++i) {
+                uint64_t one = 0;
+                if (!walk(*t.element, at + i * element.size, one)) {
+                    return false;
+                }
+                members += one;
+            }
+            return members > 0;
+        }
+        if (t.form != Type::Named) {
+            return false;
+        }
+        const Structure* record = nullptr;
+        if (!t.args && program.structures) {
+            const auto found = program.structures->find(t.name.str());
+            record = found != program.structures->end() ? found->second : nullptr;
+        }
+        if (record && record->distinct) {
+            return walk(record->fields.at(0).type, at, members);
+        }
+        if (record && record->c_layout) {
+            if (layout::has_bitfields(*record) || record->fields.empty()) {
+                return false;
+            }
+            uint64_t offset = 0;
+            for (const auto& field : record->fields) {
+                const auto own = layout::field_layout(storage_layout(program, field.type), *record,
+                                                      field, *program.target);
+                uint64_t one = 0;
+                offset = record->c_union ? 0 : round_up(offset, own.align);
+                if (!walk(field.type, at + offset, one)) {
+                    return false;
+                }
+                members = record->c_union ? std::max(members, one) : members + one;
+                offset += own.size;
+            }
+            return base_size * members == storage_layout(program, t).size;
+        }
+        IrType leaf;
+        const bool vector = t.simd();
+        const uint64_t bytes = storage_layout(program, t).size;
+        if (vector && (bytes == 8 || bytes == 16)) {
+            leaf = ir(t);
+        } else if (!vector && t.floating()) {
+            leaf = t.name == "f16"    ? types.f16()
+                   : t.name == "bf16" ? types.bf16()
+                   : t.name == "f32"  ? types.f32()
+                                      : types.f64();
+        } else {
+            return false;
+        }
+        if (!base) {
+            base = leaf;
+            base_size = bytes;
+            base_vector = vector;
+        } else if (vector != base_vector || bytes != base_size) {
+            return false;
+        }
+        if (std::none_of(slots.begin(), slots.end(),
+                         [&](const auto& s) { return s.first == at; })) {
+            slots.emplace_back(at, leaf);
+        }
+        members = 1;
+        return true;
+    };
+    uint64_t members = 0;
+    if (walk(type, 0, members) && members >= 1 && members <= 4 && slots.size() == members) {
+        if (result) {
+            std::sort(slots.begin(), slots.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<IrType> fields;
+            fields.reserve(slots.size());
+            for (const auto& slot : slots) {
+                fields.push_back(slot.second);
+            }
+            return {CPass::Kind::Coerce, types.literal(fields, true), layout.align};
+        }
+        CPass out{CPass::Kind::Coerce, types.array(members, base), layout.align};
+        const std::string_view os = program.target->os;
+        if (os != "macos" && os != "windows") {
+            out.stack_align = layout.align >= 16 ? 16 : 8; // AAPCS64 C.? NSAA rounding
+        }
+        return out;
+    }
+    if (size > 16) {
+        return {CPass::Kind::Indirect, {}, layout.align}; // caller copy / sret in x8
+    }
+    if (result && size <= 8) {
+        return {CPass::Kind::Coerce, types.integer(static_cast<unsigned>(size * 8)), layout.align};
+    }
+    if (layout.align >= 16) {
+        return {CPass::Kind::Coerce, types.integer(128), layout.align};
+    }
+    CPass out{CPass::Kind::Coerce, size <= 8 ? types.i64() : types.array(2, types.i64()),
+              layout.align};
+    out.bytes = size == 8 || size == 16 ? 0 : size;
+    return out;
+}
+// The Coerce value from the record bytes at `base` (CPass::bytes: only the record's own bytes,
+// zero-extended into the wider AArch64 type).
+Value Backend::c_load_coerced(const CPass& how, const Value& base, unsigned align) {
+    if (how.bytes == 0) {
+        return fn.raw_load(how.coerce, base, align, false);
+    }
+    const auto tail = [&](const Value& at, uint64_t bytes) {
+        auto part = fn.raw_load(types.integer(static_cast<unsigned>(bytes * 8)), at, align, false);
+        return bytes == 8 ? part : fn.cast(CastOp::Zext, part, types.i64());
+    };
+    if (how.coerce->kind == IrTypeNode::Int) {
+        return tail(base, how.bytes);
+    }
+    auto pair = fn.poison(how.coerce);
+    pair = fn.insert(pair, fn.raw_load(types.i64(), base, align, false), 0);
+    return fn.insert(pair, tail(c_high_half(base), how.bytes - 8), 1);
+}
+// Stores the Coerce value `value` as the record bytes at `base` (CPass::bytes: truncated).
+void Backend::c_store_coerced(const CPass& how, const Value& value, const Value& base,
+                              unsigned align) {
+    if (how.bytes == 0) {
+        fn.raw_store(value, base, align, false);
+        return;
+    }
+    const auto tail = [&](const Value& part, const Value& at, uint64_t bytes) {
+        fn.raw_store(bytes == 8 ? part
+                                : fn.cast(CastOp::Trunc, part,
+                                          types.integer(static_cast<unsigned>(bytes * 8))),
+                     at, align, false);
+    };
+    if (how.coerce->kind == IrTypeNode::Int) {
+        tail(value, base, how.bytes);
+        return;
+    }
+    fn.raw_store(fn.extract(value, 0), base, align, false);
+    tail(fn.extract(value, 1), c_high_half(base), how.bytes - 8);
+}
 Callee Backend::c_signature(const Function& f) {
     const bool extend = c_extends_small_integers(*program.target);
     const bool extend_bool = c_bool_zeroext(*program.target);
@@ -365,6 +526,7 @@ Callee Backend::c_signature(const Function& f) {
             callee.params.push_back(how.coerce);
             callee.pointees.push_back(IrType());
             callee.param_attributes.emplace_back();
+            callee.param_attributes.back().stack_align = how.stack_align;
             if (how.coerce_hi) {
                 callee.params.push_back(how.coerce_hi);
                 callee.pointees.push_back(IrType());
@@ -466,7 +628,7 @@ void Backend::c_arguments(const CPass& how, const Addr& copy, std::vector<Arg>& 
     switch (how.kind) {
     case CPass::Kind::Coerce: {
         const auto base = copy.value(types);
-        out.emplace_back(fn.raw_load(how.coerce, base, static_cast<unsigned>(how.align), false));
+        out.emplace_back(c_load_coerced(how, base, static_cast<unsigned>(how.align)));
         if (how.coerce_hi) {
             out.emplace_back(fn.raw_load(how.coerce_hi, c_high_half(base),
                                          static_cast<unsigned>(std::min<uint64_t>(how.align, 8)),
@@ -492,7 +654,7 @@ void Backend::c_store_parts(const CPass& how, const Value& lo, const Value* hi, 
     }
     const auto align = dest.align != 0 && dest.align < how.align ? dest.align : how.align;
     const auto base = dest.value(types);
-    fn.raw_store(lo, base, static_cast<unsigned>(align), false);
+    c_store_coerced(how, lo, base, static_cast<unsigned>(align));
     if (hi) {
         fn.raw_store(*hi, c_high_half(base), static_cast<unsigned>(std::min<uint64_t>(align, 8)),
                      false);
@@ -514,7 +676,7 @@ Value Backend::c_load_result(const CPass& how, const Addr& slot) {
         return fn.load(slot);
     }
     const auto base = slot.value(types);
-    auto lo = fn.raw_load(how.coerce, base, static_cast<unsigned>(how.align), false);
+    auto lo = c_load_coerced(how, base, static_cast<unsigned>(how.align));
     if (!how.coerce_hi) {
         return lo;
     }

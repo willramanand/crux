@@ -118,9 +118,10 @@ bool c_extends_small_integers(const TargetDescription& target);
 // R6a.1: `_Bool` arguments and results are `zeroext` (every x86_64 target, Apple arm64).
 bool c_bool_zeroext(const TargetDescription& target);
 // R6a.6: the rule a target's C convention passes records (`c struct` / `c union`) and 128-bit
-// integers by: Win64 (x86_64 Windows), SysV (x86_64 others, R6a.6b), or none implemented yet
+// integers by: Win64 (x86_64 Windows), SysV (x86_64 others, R6a.6b), Aapcs64 (every aarch64
+// target, R6a.6c: AAPCS64 with the Apple / Windows ARM64 spellings), or none implemented yet
 // (by-value records refused E0609, never miscompiled).
-enum class CAggregateRule { Win64, SysV, Unsupported };
+enum class CAggregateRule { Win64, SysV, Aapcs64, Unsupported };
 CAggregateRule c_aggregate_rule(const TargetDescription& target);
 // R6a.8 (D988): a system library named by `crux.toml [target.<alias>] libraries` or cruxc
 // `--link-lib=`: `[A-Za-z0-9_.+-]+`, at most `max_link_library_name` bytes, no leading `-` or
