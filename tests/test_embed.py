@@ -77,10 +77,10 @@ class Embed(unittest.TestCase):
                        "    let bytes = @build::embed(\"assets/deep/blob.bin\");\n"
                        "    let checked = total(@build::embed(\"assets/deep/blob.bin\"));\n"
                        "    let text = @build::embed_text(\"./help.txt\");\n"
-                       "    return checked * 10 + (bytes[2] as i32) + (text.byte_len() as i32) * 100;\n}\n",
+                       "    return checked * 10 + (bytes[2] as i32) + (text.byte_len() as i32) * 50;\n}\n",
             "assets/deep/blob.bin": bytes([0, 255, 7, 13]),
             "help.txt": "h\u00e9!"})  # 4 UTF-8 bytes
-        self.assertEqual(self.run_exit(main), 4 * 100 + 4 * 10 + 7)
+        self.assertEqual(self.run_exit(main), 4 * 50 + 4 * 10 + 7)  # < 256: POSIX status = 1 byte
 
     def test_imported_module_relative_to_its_file(self):
         main = self.package("imported", {
@@ -123,7 +123,9 @@ class Embed(unittest.TestCase):
 
     def test_absolute(self):
         outside = str((WORK / "absolute" / "outside.txt").as_posix())
-        self.refuse("absolute", '@build::embed("' + outside + '")', "E0890", "':' (drive")
+        # Windows refuses the drive colon first; POSIX refuses the leading '/'.
+        why = "':' (drive" if os.name == "nt" else "absolute path"
+        self.refuse("absolute", '@build::embed("' + outside + '")', "E0890", why)
         self.refuse("rooted", '@build::embed("/etc/passwd")', "E0890", "absolute path")
 
     def test_backslash_and_unc(self):
