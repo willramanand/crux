@@ -13834,6 +13834,13 @@ class Checker {
         loop.increment->place = range_field("start", head);
         auto& element = *loop.body->statements[0];
         element.expr = range_field("start", element.span);
+        if (inclusive) {
+            // HX1.4 (L627, L1636): a RangeInclusive value ending at the type max stops there.
+            auto flag = inclusive_range_step(
+                loop, [&](Span span) { return range_field("start", span); },
+                [&](Span span) { return range_field("end", span); }, counter + "$g", head);
+            st.statements.insert(st.statements.end() - 1, std::move(flag));
+        }
     }
     void for_in_form(Stmt& st, size_t at, const std::optional<Type>& told) {
         st.for_in = false;

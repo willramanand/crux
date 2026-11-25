@@ -1896,6 +1896,14 @@ class Parser {
         step->place = synthetic(Expr::Name, index, head);
         step->expr = synthetic(Expr::Integer, "1", head);
         loop->increment = std::move(step);
+        if (inclusive) {
+            // HX1.4 (L627): `a..=MAX` must not step past the end (`+= 1` overflowed: a debug
+            // panic, an endless loop at release).
+            const auto end = "$end" + tag;
+            wrapper->statements.push_back(inclusive_range_step(
+                *loop, [&](Span span) { return synthetic(Expr::Name, index, span); },
+                [&](Span span) { return synthetic(Expr::Name, end, span); }, "$g" + tag, head));
+        }
         auto body = std::make_unique<Stmt>();
         body->kind = Stmt::Block;
         body->span = user->span;
@@ -4177,6 +4185,51 @@ class Parser {
         }
     }
 };
+S inclusive_range_step(Stmt& loop, const std::function<E(Span)>& counter,
+                       const std::function<E(Span)>& end, const std::string& flag, Span head) {
+    const auto make = [&](Expr::Kind kind, std::string text) {
+        auto e = std::make_unique<Expr>();
+        e->kind = kind;
+        e->text = std::move(text);
+        e->span = head;
+        return e;
+    };
+    const auto block = [&](S inner) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = Stmt::Block;
+        st->span = head;
+        st->statements.push_back(std::move(inner));
+        return st;
+    };
+    auto both = make(Expr::Binary, "&&");
+    both->args.push_back(make(Expr::Name, flag));
+    both->args.push_back(std::move(loop.condition));
+    loop.condition = std::move(both);
+    auto below = make(Expr::Binary, "<");
+    below->args.push_back(counter(head));
+    below->args.push_back(end(head));
+    auto stop = std::make_unique<Stmt>();
+    stop->kind = Stmt::Assign;
+    stop->op = "=";
+    stop->span = head;
+    stop->place = make(Expr::Name, flag);
+    stop->expr = make(Expr::Boolean, "false");
+    auto step = std::make_unique<Stmt>();
+    step->kind = Stmt::If;
+    step->span = head;
+    step->condition = std::move(below);
+    step->body = block(std::move(loop.increment));
+    step->otherwise = block(std::move(stop));
+    loop.increment = std::move(step);
+    auto binding = std::make_unique<Stmt>();
+    binding->kind = Stmt::Binding;
+    binding->name = flag;
+    binding->mutable_binding = true;
+    binding->expr = make(Expr::Boolean, "true");
+    binding->span = head;
+    return binding;
+}
+
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
     Parser parser(source, tokens, layout);
     auto result = parser.module();

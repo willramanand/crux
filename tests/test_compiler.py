@@ -4739,6 +4739,23 @@ fn main():i32{
                 self.native(program, exit_code=18 + 60 + 3 + 2 + 5 + 3 + 6, mode=mode)
         self.reject("module m; fn main() { let r = 0.5..2.5; for (x in r) { } }", "E0102")
 
+    def test_l1_inclusive_range_at_type_max(self):
+        # HX1.4 (L627, L1636): `a..=MAX` (a literal range and a RangeInclusive value) stops at
+        # the type max: the step `+= 1` overflowed (debug panic, release endless loop). Empty
+        # (`5..=4`), one-element and `continue` shapes keep their counts.
+        program = (
+            "module main;\n"
+            "fn main(): i32 { var n: u32 = 0; let top: u8 = 255;\n"
+            "for (i in 250..=top) { n += 1; }\n"
+            "let r: std::ops::RangeInclusive<u8> = 253..=255; for (i in r) { n += 10; }\n"
+            "let lo: i8 = -128; let hi: i8 = -127; for (i in lo..=hi) { n += 100; }\n"
+            "for (i in 5..=4) { n += 1000; } for (i in 7..=7) { n += 1000; }\n"
+            "for (i in 0..=4) { if (i % 2 == 0) { continue; } n += 10000; }\n"
+            "return n as i32; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=6 + 30 + 200 + 1000 + 20000, mode=mode)
+
     def test_l1_range_value_borrowed_for(self):
         # L1 slice 5 review carry: `for (i in &r)` and a `&Range<T>` parameter count a copy of
         # the range (was E0104: the counter bound the reference and stepped `start` through it).
