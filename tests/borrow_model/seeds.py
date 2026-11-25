@@ -75,7 +75,7 @@ K = {
                   ("while", [("if", [("return", ("mover", "r1"))], None),
                              ("assign_ref", "r1", bor(True, DEREF("r1")))]),
                   ("return", ("mover", "r1"))), f()), True),
-    # K6 two-phase `v.push(v.len())`: an exclusive argument then a read of the same place.
+    # K6 two-phase `v.push(v.byte_len())`: an exclusive argument then a read of the same place.
     "K6": (prog(g(I32M, I32S, ("return", ("mover", "p"))),
                 f(n("n1"), ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n1")))))), False),
 }
@@ -254,6 +254,96 @@ RAW["A9"] = ("module a9;\nstruct Arena { n: i32; }\n"
              "fn Arena.create(self: &Arena, v: i32): &mut i32 { return &mut self.n; }\n"
              "fn main() { }\n", "reject: E0204 (sealed list)")
 
+# HX1.3 matrices (hx1-hardening.md HX1.3): shapes outside the model AST, as raw text with the
+# sound verdict as target. id -> (module text, target). RS: ref struct fields + `&R` two-level
+# loans; SN: store_through on nested fields / Slice / SliceMut; MS: move_restore shapes; CL:
+# closure captures; SP: split items; SV: StringView loans.
+RS_HEAD = ("ref struct R {{ a: &mut i32; }}\nfn get(r: &R): i32 {{ return *r.a; }}\n"
+           "fn reb(p: &mut R): &mut i32 from p {{ return &mut *p.a; }}\n"
+           "fn main() {{ var x: i32 = 1; var y: i32 = 2; {body} }}\n")
+HX13 = {
+    "RS1": ("var r = R { a: &mut x }; let rr = &r; let k = get(rr); x = 2;", "accept: rr dead"),
+    "RS2": ("var r = R { a: &mut x }; let rr = &r; x = 2; let k = get(rr);",
+            "reject: rr reads x through r"),
+    "RS3": ("var r = R { a: &mut x }; let q = reb(&mut r); *q = 2; *r.a = 3;", "accept: q dead"),
+    "RS4": ("var r = R { a: &mut x }; let q = reb(&mut r); *r.a = 3; *q = 2;",
+            "reject: r.a under the live reborrow q"),
+    "RS5": ("var r = R { a: &mut x }; let q = reb(&mut r); x = 5; *q = 2;",
+            "reject: q carries r's loan on x (second level)"),
+    "RS6": ("var r = R { a: &mut x }; let rr = &mut r; *rr.a = 4; r = R { a: &mut y }; *r.a = 1; x = 3;",
+            "accept: overwrite after rr's last use"),
+    "RS7": ("var r = R { a: &mut x }; let rr = &mut r; r = R { a: &mut y }; *rr.a = 4;",
+            "reject: overwrite under the live rr"),
+}
+for _k, (_body, _target) in HX13.items():
+    RAW[_k] = (f"module {_k.lower()};\n" + RS_HEAD.format(body=_body), _target)
+SN_HEAD = ("import std::slice;\nref struct In { v: &i32; }\nref struct Out { i: In; }\n"
+           "ref struct SV { s: Slice<i32>; }\nref struct MV { s: SliceMut<i32>; }\n"
+           "ref struct MO { m: MV; n: usize; }\n")
+SN = {
+    "SN1": ("fn f(o: &mut Out) { o.i.v = o.i.v; }", "accept: same loan, nested field"),
+    "SN2": ("fn f(o: &mut Out, y: &i32) { o.i.v = y; }", "reject: E0204 foreign loan, nested field"),
+    "SN3": ("fn f(w: &mut SV) { if (w.s.len() > 0) { w.s = w.s[1..w.s.len()]; } }",
+            "accept: same-loan sub-view of a Slice field"),
+    "SN4": ("fn f(w: &mut SV, t: Slice<i32>) { w.s = t; }", "reject: E0204 foreign Slice"),
+    "SN5": ("fn f(w: &mut MV, t: SliceMut<i32>) { w.s = move t; }", "reject: E0204 foreign SliceMut"),
+    "SN6": ("fn f(o: &mut Out) { let k = o.i.v; o.i.v = k; }", "accept: same loan through a local copy"),
+    "MS1": ("fn f(w: &mut MV) { let n = w.s.len(); if (n > 0) { w.s = (move w.s)[1..n]; } }",
+            "accept: move-restore re-slice"),
+    "MS2": ("fn f(o: &mut MO) { let n = o.n; o.m.s = (move o.m.s)[0..n]; }",
+            "accept: move-restore through a nested field"),
+    "MS3": ("fn f(w: &mut MV) { let p = &mut w.s[0]; w.s = move w.s; *p = 1; }",
+            "reject: restore under a live element borrow"),
+    "MS4": ("fn f(w: &mut MV, t: &mut MV) { w.s = move t.s; }",
+            "reject: E0206 move out of another root's field"),
+}
+for _k, (_body, _target) in SN.items():
+    RAW[_k] = (f"module {_k.lower()};\n{SN_HEAD}{_body}\nfn main() {{ }}\n", _target)
+CL = {
+    "CL1": ("var x: i32 = 1; let m = &mut x; var c = fn() { *m += 1; }; c(); c(); *m += 1;",
+            "accept: &mut reborrow capture dead before m's use"),
+    "CL2": ("var x: i32 = 1; let m = &mut x; var c = fn() { *m += 1; }; *m += 1; c();",
+            "reject: m used under the closure's reborrow"),
+    "CL3": ("var x: i32 = 1; let r = &x; let c = fn(): i32 => *r; let k = c(); x = 2;",
+            "accept: by-copy &T capture dead"),
+    "CL4": ("var x: i32 = 1; let r = &x; let c = fn(): i32 => *r; x = 2; let k = c();",
+            "reject: write under a by-copy &T capture"),
+    "CL5": ("var x: i32 = 1; let c = fn(): i32 { let d = fn(): i32 => x; return d(); }; x = 2; "
+            "let k = c();", "reject: nested closure keeps the outer capture"),
+    "CL6": ("var x: i32 = 1; let c = fn(): i32 => x; let k = ap(&c); x = 2;",
+            "accept: &Fn argument dead after the call"),
+    "CL7": ("var x: i32 = 1; let c = fn(): i32 => x; let h = &c; x = 2; let k = ap(h);",
+            "reject: a reference to the closure keeps its loan"),
+    "CL8": ("var b = Box { v: 1 }; let c = fn [move b](): i32 => b.v; let k = once(move c);",
+            "accept: own FnOnce consumes the closure"),
+    "CL9": ("var b = Box { v: 1 }; let c = fn [move b](): i32 => b.v; let k = once(move c); "
+            "let j = once(move c);", "reject: FnOnce moved twice (E0201)"),
+}
+CL_HEAD = ("struct Box { v: i32; }\ndrop fn Box(self: &mut Box) { }\n"
+           "fn ap(f: &Fn(): i32): i32 { return f(); }\n"
+           "fn once<F: FnOnce(): i32>(f: F): i32 { return f(); }\n")
+for _k, (_body, _target) in CL.items():
+    RAW[_k] = (f"module {_k.lower()};\n{CL_HEAD}fn main() {{ {_body} }}\n", _target)
+SPV = {
+    "SP1": ("var xs: i32[3] = [1, 2, 3]; let s = slice::split_at_mut<i32>(&mut xs, 1); "
+            "s.left[0] += 1; s.right[0] += 1; xs[0] = 5;", "accept: split parts dead"),
+    "SP2": ("var xs: i32[3] = [1, 2, 3]; let s = slice::split_at_mut<i32>(&mut xs, 1); xs[0] = 5; "
+            "s.right[0] += 1;", "reject: owner write under a live split part"),
+    "SP3": ("var xs: i32[3] = [1, 2, 3]; let s = slice::split_first_mut<i32>(&mut xs); "
+            "let p = move s.first; let q = move s.rest; *p += 1; q[0] += 1; *p += 1;",
+            "accept: split items are disjoint"),
+    "SV1": ("var t: String = String.from(\"abc\"); let v = t.view(); let n = v.byte_len(); t.push('d');",
+            "accept: view dead before the push"),
+    "SV2": ("var t: String = String.from(\"abc\"); let v = t.view(); t.push('d'); let n = v.byte_len();",
+            "reject: push under a live view"),
+    "SV3": ("var t: String = String.from(\"abc\"); var v: StringView = \"x\"; "
+            "if (t.view().byte_len() > 1) { v = t.view(); } t.push('d'); let n = v.byte_len();",
+            "reject: view joined from a String loan"),
+}
+SPV_HEAD = "import std::slice;\nimport std::string::String;\nimport std::string::StringView;\n"
+for _k, (_body, _target) in SPV.items():
+    RAW[_k] = (f"module {_k.lower()};\n{SPV_HEAD}fn main() {{ {_body} }}\n", _target)
+
 # D110 partial moves (R4a.6): a local `Pair { a: own Item; b: own Item; }` in `f(c: bool)`; each case
 # is a model program (pair / pfield / pwhole / take_field / assign_field) and the same body as Crux
 # text, so the model's verdict and cruxc's sit side by side. id -> (model body, Crux body, accept?).
@@ -371,6 +461,14 @@ RECORDED = {
     # DF.3c slice 4 (D124): split items; K16b / K16d E0204 at the impl (old: accept, sound only
     # because the caller conflicted), K16c two live items (old: E0202), K16c2 owner write.
     "K16b": "E0204", "K16c": "accept", "K16c2": "E0202", "K16d": "E0204",
+    # HX1.3 matrices (HX13 / SN / CL / SPV above): every verdict is the sound target.
+    "RS1": "accept", "RS2": "E0202", "RS3": "accept", "RS4": "E0202", "RS5": "E0202",
+    "RS6": "accept", "RS7": "E0202",
+    "SN1": "accept", "SN2": "E0204", "SN3": "accept", "SN4": "E0204", "SN5": "E0204", "SN6": "accept",
+    "MS1": "accept", "MS2": "accept", "MS3": "E0202", "MS4": "E0206",
+    "CL1": "accept", "CL2": "E0202", "CL3": "accept", "CL4": "E0202", "CL5": "E0202",
+    "CL6": "accept", "CL7": "E0202", "CL8": "accept", "CL9": "E0201",
+    "SP1": "accept", "SP2": "E0202", "SP3": "accept", "SV1": "accept", "SV2": "E0202", "SV3": "E0202",
 }
 
 
