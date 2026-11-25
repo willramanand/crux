@@ -27,6 +27,9 @@ import std::string::utf16;
 extern C fn SysAllocStringLen(units: (const u16*)?, len: u32): u16*?;
 extern C fn SysFreeString(text: u16*?);
 
+/// Most UTF-16 units one `BSTR` holds: its prefix is the byte count (`2 * units`) as a `u32`.
+pub const MAX_UNITS: usize = 2147483647;
+
 /// One owned `BSTR` (null = empty).
 pub struct Bstr {
     raw: u16*?;
@@ -44,14 +47,15 @@ pub fn Bstr.empty(): Bstr {
     return Bstr { raw: null };
 }
 
-/// A copy of `units` (embedded NULs kept). Fails with `invalid_layout` past `u32::MAX` units,
-/// `out_of_memory` when `SysAllocStringLen` returns null. An empty `units` gives a null `Bstr`.
+/// A copy of `units` (embedded NULs kept). Fails with `invalid_layout` past `MAX_UNITS` (the
+/// byte-count prefix is a `u32`), `out_of_memory` when `SysAllocStringLen` returns null. An
+/// empty `units` gives a null `Bstr`.
 pub fn Bstr.from_units(units: Slice<u16>): Bstr fails AllocError {
     let n = units.len();
     if (n == 0) {
         return ok(Bstr.empty());
     }
-    if (n > 4294967295) {
+    if (n > MAX_UNITS) {
         return err(AllocError.invalid_layout);
     }
     var raw: u16*? = null;
@@ -128,10 +132,30 @@ pub fn Bstr.view(self: &Self): Utf16View fails Utf16Error from self {
     return utf16::view(self.units());
 }
 
-/// The text as UTF-8 (WTF-8 for unpaired surrogates).
+/// The text as UTF-8, lossy: each unpaired surrogate becomes one U+FFFD (`units()` / `view()`
+/// keep the exact units).
 pub fn Bstr.to_string(self: &Self): String {
+    let units = self.units();
+    var clean = ArrayList<u16>.new();
+    var i: usize = 0;
+    while (i < units.len()) {
+        let u = units[i];
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < units.len() && units[i + 1] >= 0xDC00 &&
+            units[i + 1] <= 0xDFFF) {
+            clean.push(u);
+            clean.push(units[i + 1]);
+            i += 2;
+        } else {
+            if (u >= 0xD800 && u <= 0xDFFF) {
+                clean.push(0xFFFD);
+            } else {
+                clean.push(u);
+            }
+            i += 1;
+        }
+    }
     var bytes = ArrayList<u8>.new();
-    match utf16::to_wtf8(self.units(), &mut bytes) {
+    match utf16::to_wtf8(clean.as_slice(), &mut bytes) {
         ok() => {},
         err(e) => {},
     }

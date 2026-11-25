@@ -304,6 +304,28 @@ fn text_checks(): i32 fails com::HResult {
         if (name.to_string() != "twin") {
             return ok(36);
         }
+        // to_string is lossy: one U+FFFD per unpaired surrogate (a pair stays one code point).
+        let lone: u16[6] = [104, 0xD800, 105, 0xD83D, 0xDE00, 0xDC00];
+        let l = text(lone[..]);
+        if (l.to_string() != "h\\u{FFFD}i\\u{1F600}\\u{FFFD}") {
+            return ok(39);
+        }
+        // Past MAX_UNITS the u32 byte prefix would overflow: refused before any unit is read
+        // (the over-long slice is never touched).
+        let huge = Slice.from_raw_parts(&lone, &raw lone[0], 2147483648);
+        match Bstr.from_units(huge) {
+            ok(v) => {
+                return ok(40);
+            },
+            err(e) => {
+                match e {
+                    .out_of_memory => {
+                        return ok(41);
+                    },
+                    .invalid_layout => {},
+                }
+            },
+        }
         var big = ArrayList<u16>.new();
         for (var i: usize = 0; i < 8192; i += 1) {
             big.push(97);
