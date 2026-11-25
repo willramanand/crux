@@ -33,7 +33,8 @@ Line by line:
 - `var total = 0;` declares a mutable local. The type comes from the initializer (`i32` for an integer
   literal with nothing else to go on).
 - `for (init; condition; step) { ... }` is the C loop. The parentheses are required, and so are the braces.
-- `main(): i32` returns the process exit code. A `fn main()` with no result exits with 0.
+- `main(): i32` returns the process exit code; any integer type works (`main(): i64`, `main(): u8`), the
+  OS keeps the low bits. A `fn main()` with no result exits with 0.
 - `//` starts a line comment.
 
 Build and run it with `cruxc run sum.cx`, or put it in a project and use `crux run` (chapter 2). The exit

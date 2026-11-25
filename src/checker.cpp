@@ -8997,12 +8997,17 @@ class Checker {
         index_binding(name, type, mut, span, id);
         return id;
     }
+    // Lossless widening is implicit: same signedness to wider, or unsigned to a wider signed
+    // type (SO.2 D935: `u8` -> `i16`). Narrowing and signed -> unsigned keep `as`.
+    static bool widens(const Type& from, const Type& to) {
+        return from.integer() && to.integer() && from.bits() < to.bits() &&
+               (from.signed_int() == to.signed_int() || to.signed_int());
+    }
     void coerce(E& e, const Type& target) {
         if (e->type == target) {
             return;
         }
-        if (e->type.integer() && target.integer() && e->type.signed_int() == target.signed_int() &&
-            e->type.bits() < target.bits()) {
+        if (widens(e->type, target)) {
             auto cast = std::make_unique<Expr>();
             cast->kind = Expr::Cast;
             cast->type = target;
@@ -12500,8 +12505,8 @@ class Checker {
             if (auto output = operator_hint(op, a, b, &e->args[1])) {
                 return output;
             }
-            if (a && b && a->integer() && b->integer() && a->signed_int() == b->signed_int()) {
-                return a->bits() > b->bits() ? a : b;
+            if (a && b && (widens(*a, *b) || widens(*b, *a))) {
+                return widens(*a, *b) ? b : a; // D935: the operand the other widens into
             }
             if (b && b->simd() && !(a && a->simd())) {
                 return b; // H7.7f: `s * v` is a Simd
@@ -14221,7 +14226,8 @@ class Checker {
                               ? *expected
                               : a.value_or(b.value_or(fallback));
             if (!logical && !shift && a && b && a->integer() && b->integer() &&
-                a->signed_int() == b->signed_int() && b->bits() > target.bits()) {
+                (a->signed_int() == b->signed_int() || widens(*a, *b)) &&
+                b->bits() > target.bits()) {
                 target = *b;
             }
             if (!logical && !(a && a->simd()) && b && b->simd()) {
@@ -15773,20 +15779,23 @@ class Checker {
             recover(s, [&] {
                 auto it = functions.find("main");
                 if (it == functions.end()) {
-                    s.fail(
-                        "E0107",
-                        "executable requires fn main() or fn main(): i32 (either may add fails E)",
-                        {0, 0});
+                    s.fail("E0107",
+                           "executable requires fn main() or fn main(): <integer> (either may add "
+                           "fails E)",
+                           {0, 0});
                 }
                 auto& f = *it->second;
                 if (f.poisoned) {
                     throw Poisoned{};
                 }
+                // SO.2 (D-B4): any integer result is the exit code, truncated by the platform;
+                // `bool` is no integer (`true` = 1 = failure would read wrong).
+                const bool status = f.result.form == Type::Named && f.result.integer();
                 if (!f.parameters.empty() || !f.generics.empty() ||
-                    (f.result.name != "void" && f.result.name != "i32")) {
+                    (f.result.name != "void" && !status)) {
                     s.fail("E0107",
-                           "main must take no parameters and return void or i32 (either may add "
-                           "fails E)",
+                           "main must take no parameters and return void or an integer type "
+                           "(either may add fails E)",
                            f.span);
                 }
             });

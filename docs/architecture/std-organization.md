@@ -138,6 +138,15 @@ SO.1 calls (lane B):
   case-insensitive FS `import std::time::Duration` hit the new leaf file `time/duration.cx` (E0112). Leaf paths
   now show in type names (hover, debugger: `std::collection::array_list::ArrayList`); facade import paths unchanged.
 
+SO.2 calls (lane B):
+- D-B4 `main` returns any integer type (friction fix 6): the entry shim converts the result to the C `int`
+  status (wider: `trunc`; narrower: `sext` signed / `zext` unsigned), so the platform sees the low 32 bits
+  (POSIX parents the low 8). `fails E` main keeps `T` (the synthesized wrapper returns `T`, `1` on error).
+  `bool` stays E0107. Alt: `as i32` in a synthesized wrapper (traps on a value outside `i32`).
+- D-B5 `process::exit(code: i64)`: every integer up to `i64` / `u32` passes without `as` (D935); `u64` /
+  `usize` still cast (no integer bound to be generic over). Status = low 32 bits, same as D-B4. Alt: keep
+  `i32`.
+
 ## Call-site friction audit
 
 `python scripts/std_friction_scan.py` over 48,519 Crux lines (std, fmt-cx, examples, manual / agent fences,

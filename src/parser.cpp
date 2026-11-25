@@ -3731,21 +3731,23 @@ class Parser {
         }
         return m;
     }
-    // R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or i32) keeps its body as
-    // `$main`; a synthesized `fn main(): i32` runs it and on `err(e)` does
+    // R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or an integer, SO.2 D-B4) keeps
+    // its body as `$main`; a synthesized `fn main(): T` (i32 for void) runs it and on `err(e)` does
     // `discard $io.eprintln($"error: {e}"); return 1;` (hidden `import std::io as $io`), so E
     // must be a hole type (`description()` for named types, D851). Every node spans `main`.
     void failing_main(Module& m) {
         auto user = std::ranges::find_if(m.functions, [](const Function& f) {
             return f.name == "main" && f.result.form == Type::Result && f.parameters.empty() &&
                    f.generics.empty() && !f.receiver && !f.poisoned && f.result.element &&
-                   (f.result.element->name == "void" || f.result.element->name == "i32");
+                   (f.result.element->name == "void" ||
+                    (f.result.element->form == Type::Named && f.result.element->integer()));
         });
         if (user == m.functions.end()) {
             return;
         }
         const Span span = user->span;
-        const bool status = user->result.element->name == "i32";
+        const Type result = *user->result.element;
+        const bool status = result.name != "void";
         user->name = "$main";
         m.imports.push_back({"std.io", "$io", span, {}, false});
         const auto node = [&](Expr::Kind kind, std::string text) {
@@ -3806,7 +3808,7 @@ class Parser {
         Function wrapper;
         wrapper.name = "main";
         wrapper.span = span;
-        wrapper.result = Type{"i32"};
+        wrapper.result = status ? result : Type{"i32"};
         wrapper.body = block(std::move(body));
         m.functions.push_back(std::move(wrapper));
     }

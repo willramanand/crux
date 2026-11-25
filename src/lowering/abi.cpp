@@ -545,6 +545,7 @@ void Backend::emit_entry_point() {
     }
     for (const auto& f : program.units[0]->module.functions) {
         if (f.name == "main") {
+            hooks.signed_status = !f.result.integer() || f.result.signed_int();
             module.entry_point(module.callee(f.link_name), hooks);
         }
     }

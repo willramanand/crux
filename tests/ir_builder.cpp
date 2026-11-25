@@ -552,10 +552,10 @@ void mismatches() {
         "define @one: expected its registered signature", "define signature");
     expect_mismatch(
         [](Fixture& f) {
-            f.module.declare({"wide", f.types.i64(), {}, {}, {}});
+            f.module.declare({"wide", f.types.f64(), {}, {}, {}});
             f.module.entry_point(f.module.callee("wide"));
         },
-        "entry point @wide: expected () -> void or i32, got i64", "entry point result");
+        "entry point @wide: expected () -> void or an integer, got double", "entry point result");
     expect_mismatch([](Fixture& f) { f.module.callee("missing"); }, "undeclared @missing",
                     "undeclared callee");
     // A default Addr/Value carries a null type: an internal error, not a crash.

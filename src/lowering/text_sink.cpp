@@ -163,6 +163,13 @@ void TextSink::entry_point(const Callee& main, const Attributes& attributes,
     }
     if (returns_status) {
         code << "  %status = call i32 " << function_name(main.name) << "()\n  ret i32 %status\n";
+    } else if (main.result->kind == IrTypeNode::Int) {
+        // SO.2 (D-B4): any integer status, converted to the C `int` exit code.
+        const auto bits = main.result->bits;
+        const char* convert = bits > 32 ? "trunc" : hooks.signed_status ? "sext" : "zext";
+        code << "  %result = call " << main.result.text() << ' ' << function_name(main.name)
+             << "()\n  %status = " << convert << ' ' << main.result.text()
+             << " %result to i32\n  ret i32 %status\n";
     } else {
         code << "  call void " << function_name(main.name) << "()\n  ret i32 0\n";
     }

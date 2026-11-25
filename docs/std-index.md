@@ -829,7 +829,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `exit` | fn | `pub fn exit(code: i32): never` | Ends the process at once with exit status `code`. |
+| `exit` | fn | `pub fn exit(code: i64): never` | Ends the process at once with exit status `code`. |
 
 ## `std::shared`
 

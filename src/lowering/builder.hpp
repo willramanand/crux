@@ -37,6 +37,9 @@ struct StartupHooks {
     bool args = false;
     bool ignore_sigpipe = false;
     bool main_thread = false;
+    // SO.2 (D-B4): `main` returns a signed integer; a status narrower than i32 sign-extends
+    // (zero-extends when unsigned), a wider one truncates.
+    bool signed_status = true;
     // Whether the shim takes `(argc, argv)`.
     bool takes_arguments() const {
         return args || ignore_sigpipe;

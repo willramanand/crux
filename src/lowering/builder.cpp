@@ -734,15 +734,16 @@ Value ModuleBuilder::function_address(const Callee& callee) {
     return {types.ptr(), sink.function_address(callee)};
 }
 void ModuleBuilder::entry_point(const Callee& main, const StartupHooks& hooks) {
-    const bool returns_status = main.result == types.i32();
+    const bool returns_status = main.result && main.result->kind == IrTypeNode::Int;
     if (!main.params.empty() || main.sret ||
         (!returns_status && main.result != types.void_type())) {
-        type_mismatch("entry point @" + main.name, "() -> void or i32",
+        type_mismatch("entry point @" + main.name, "() -> void or an integer",
                       main.result ? main.result.text() : "nothing", "main");
     }
     // `define i32 @main()`: the call and the `ret`, plus one call per startup hook.
     ++counted.functions;
-    counted.instructions += 2 + static_cast<size_t>(hooks.args) +
+    const bool converts = returns_status && main.result->bits != 32; // sext / zext / trunc
+    counted.instructions += 2 + static_cast<size_t>(converts) + static_cast<size_t>(hooks.args) +
                             static_cast<size_t>(hooks.ignore_sigpipe) +
                             static_cast<size_t>(hooks.main_thread);
     sink.entry_point(main, every_function, hooks);

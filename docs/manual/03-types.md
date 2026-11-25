@@ -50,8 +50,9 @@ fn main(): i32 {
 
 ## Conversions
 
-Widening that keeps every value and the same signedness is implicit: `i32` to `i64`, `u8` to `u32`. That
-also applies to mixed operands: `a + b` with `a: i32` and `b: i64` is an `i64`.
+Widening that keeps every value is implicit: `i32` to `i64`, `u8` to `u32`, and unsigned to a wider signed
+type (`u8` to `i16`, `u32` to `i64`). That also applies to mixed operands: `a + b` with `a: i32` and
+`b: i64` is an `i64`, and so is `a: u32` plus `b: i64`.
 
 ```crux run expect-exit=9
 module types::widen;
@@ -66,7 +67,7 @@ fn main(): i32 {
 }
 ```
 
-Everything else needs `as`: narrowing (`i64` to `i32`), a signedness change (`u32` to `i64`), integer to
+Everything else needs `as`: narrowing (`i64` to `i32`), a signedness change (`i32` to `u64`, `u32` to `i32`), integer to
 float, float to integer, and `f32` to `f64`. Without it the type checker rejects the program and suggests
 the cast:
 

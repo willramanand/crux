@@ -818,10 +818,21 @@ void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attribu
     }
     auto* callee = function(main);
     auto* signature = api.LLVMGlobalGetValueType(callee);
-    const bool returns_status = main.result->kind == IrTypeNode::Int && main.result->bits == 32;
+    const bool integer = main.result->kind == IrTypeNode::Int;
+    const bool returns_status = integer && main.result->bits == 32;
     auto* status = api.LLVMBuildCall2(builder, signature, callee, nullptr, 0,
-                                      returns_status ? local_name("%status") : "");
-    api.LLVMBuildRet(builder, returns_status ? status : api.LLVMConstInt(i32, 0, 0));
+                                      returns_status ? local_name("%status")
+                                      : integer      ? local_name("%result")
+                                                     : "");
+    if (integer && !returns_status) {
+        // SO.2 (D-B4): any integer status, converted to the C `int` exit code.
+        const auto* name = local_name("%status");
+        const auto op = main.result->bits > 32 ? LLVMTrunc
+                        : hooks.signed_status  ? LLVMSExt
+                                               : LLVMZExt;
+        status = api.LLVMBuildCast(builder, op, status, i32, name);
+    }
+    api.LLVMBuildRet(builder, integer ? status : api.LLVMConstInt(i32, 0, 0));
 }
 void LlvmSink::test_entry_point(const std::vector<lowering::Callee>& tests, const std::string& list,
                                 const lowering::Attributes& attributes) {

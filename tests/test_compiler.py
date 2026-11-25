@@ -4314,7 +4314,7 @@ fn main():i32{
             ("fn f():i32{} fn main(){}", "E0108"),
             ("fn main(){break;}", "E0105"),
             ("fn main(){return 1;}", "E0102"),
-            ("fn main(){let x:u8=1; let y:i32=x;}", "E0102"),
+            ("fn main(){let x:i8=1; let y:u32=x;}", "E0102"),
             ("fn f(x:i32){} fn main(){f();}", "E0102"),
             ("fn main(){let x=1<2<3;}", "E0004"),
             ("fn main(){let x=0x_;}", "E0003"),
@@ -6300,7 +6300,7 @@ fn main():i32{
             (f"const M:u128={umax}; fn main(){{let f=M as f32;}}", "E0501"),
             (f"const M:u128={f32_inf}; fn main(){{let f=M as f32;}}", "E0501"),
             (f"fn main(){{let x={umax} as u64;}}", "E0501"),
-            ("fn main(){let a:u64=1; let b:i128=a;}", "E0102"),
+            ("fn main(){let a:i64=1; let b:u128=a;}", "E0102"),
             ("fn main(){let a:i128=1; let b:i64=a;}", "E0102"),
         ]
         for body, code in rejected:
@@ -12590,7 +12590,7 @@ fn main():i32{
             "unknown name": ("fn f<T: Source>(x: T.Nope) {} fn main() {}", "E0100"),
             "no bound": ("fn f<T>(x: T.Item) {} fn main() {}", "E0100"),
             "opaque in body": ("fn f<T: Source>(s: &T): u8 { return s.get(); } fn main() {}", "E0102"),
-            "mapped per instance": ("fn main() { let b = Bytes { v: 1 }; let q: i64 = pull(&b); }", "E0102"),
+            "mapped per instance": ("fn main() { let b = Bytes { v: 1 }; let q: i8 = pull(&b); }", "E0102"),
         }
         for name, (body, code) in cases.items():
             with self.subTest(case=name):
@@ -19535,10 +19535,25 @@ fn main(): i32 {
         self.reject("module floats; fn main(){let x=1e+;}","E0003")
 
     def test_entry_contract(self):
-        for text in ("module entry; fn main(x:i32){}", "module entry; fn main():u32{return 1;}", "module entry; fn helper(){}"):
+        for text in ("module entry; fn main(x:i32){}", "module entry; fn main():bool{return true;}",
+                     "module entry; fn main():f64{return 1.0;}", "module entry; fn helper(){}"):
             source=self.fixture(text)
             data=self.envelope(self.invoke("build",source,"--format","json"))
             self.assertIn("E0107",[d["code"] for d in data["diagnostics"]])
+
+    def test_entry_any_integer_status(self):
+        # SO.2 (D-B4): main returns any integer type (exit code = low 32 bits; narrower
+        # unsigned zero-extends), fails E too; D935 widens u8 / u32 into i64 params.
+        self.native("module entry; fn main(): u8 { return 200; }", 200)
+        self.native("module entry; fn main(): i64 { let n: i64 = 4294967298; return n; }", 2)
+        self.native("module entry; fn main(): u64 fails i32 { return ok(9); }", 9)
+        self.native("module entry; fn f(x: i64): i64 { return x; }\n"
+                    "fn main(): i64 { let b: u8 = 40; let c: u32 = 2; return f(b) + f(c); }", 42)
+        self.native("module entry; fn main(): i64 { let a: u32 = 2; let b: i64 = 40; return a + b; }", 42)
+        self.native("module entry; import std::process;\n"
+                    "fn main() { let n: u16 = 7; process::exit(n); }", 7)
+        self.reject("module entry; fn f(x: u64): u64 { return x; }\n"
+                    "fn main() { let s: i32 = 1; discard f(s); }", "E0102")
 
     @unittest.skipUnless(os.name=="nt","Windows SDK environment regression")
     def test_build_without_developer_environment(self):

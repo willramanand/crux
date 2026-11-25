@@ -10,11 +10,17 @@ import std::sys::rt;
 /// Ends the process at once with exit status `code`. Nothing after the call runs, cleanup
 /// (`drop`) of live values included: a live `io::BufWriter` loses the bytes it holds (call its
 /// `flush` first). What `print` / `println` buffered is written out first (R6a.4f). On POSIX
-/// the parent sees `code & 0xFF`.
-pub fn exit(code: i32): never {
+/// the parent sees `code & 0xFF`, on Windows the low 32 bits. Any integer up to `i64` (or
+/// `u32`) passes without `as` (SO.2 D-B5, lossless widening D935): `process::exit(count)`.
+pub fn exit(code: i64): never {
     // SAFETY: runtime/stdout.c; never blocks, a no-op until print buffered something.
     unsafe {
         rt::crux_rt_flush_stdout();
     }
-    sys::exit_process(code);
+    // The low 32 bits as a C `int` (two's complement), like `main`'s status (D-B4).
+    var low = code & 0xFFFFFFFF;
+    if (low > 0x7FFFFFFF) {
+        low = low - 0x100000000;
+    }
+    sys::exit_process(low as i32);
 }
