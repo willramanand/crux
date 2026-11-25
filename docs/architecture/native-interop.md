@@ -129,8 +129,10 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
     MIDL spellings `__RPC__in` / `__RPC__in_opt` / `__RPC__out` / `__RPC__inout(_opt)`, D-C357):
     `_In_ const T*` -> `&T`, `_In_opt_ const T*` -> `(&T)?` (`com::opt_ptr`), `_Out_` / `_Inout_ T*` -> `&mut T`;
     a bound interface `_In_ X*` -> `&X` (`com::this_ptr`), `_In_opt_ X*` -> `(&X)?` (`com::opt_this`).
-    A callee that keeps such an interface (Advise sink, swap chain device, stub server) AddRefs it per COM
-    rules, so the borrow ends at the call.
+  - an interface borrow (`&X` / `(&X)?`, not `self`, not an out slot) proves the wrapper only under an
+    overlay `[[addref]]` entry for that method (`interface`, `method`, `reason`) or `method = "*"` (every
+    method of the interface): retention is not in the header, so default-deny (D-C363). Unvouched -> same
+    parameter types, `pub unsafe fn`. Entries no borrowed interface argument asked for are reported.
   - never a COM aggregation outer (D-C362): an interface parameter whose name contains (any case) `outer`,
     `ctrlunk`, `unkcontrol` or `controlling` (`pUnkOuter`, `pCtrlUnk`, `pUnkControlling`,
     `controllingUnknown`) keeps the raw pointer: the inner object holds it without AddRef.
@@ -441,8 +443,10 @@ Each row: case — expected — test (step).
   `tests/bind_c/sdk/com-overlay.toml` (`[[address]]` `D3D12_CPU_DESCRIPTOR_HANDLE`,
   `D3D12_GPU_DESCRIPTOR_HANDLE`, `D3D12_GPU_VIRTUAL_ADDRESS`; `[[unsafe]]` `IClassFactory.CreateInstance`,
   `ICallFactory.CreateCall`, `IPSFactoryBuffer.CreateProxy`, the aggregation methods D-C362 already catches by
-  name). A pointer the callee keeps past the call without AddRef is such a contract: a rule when the name shows
-  it (D-C362), else an `[[unsafe]]` entry.
+  name). The one widening key is `[[addref]]` (D-C363): it vouches for a callee's refcount discipline, which
+  bind-c cannot see; it never widens anything else (an aggregation outer stays raw under it). A pointer the
+  callee keeps past the call without AddRef was first handled here as a rule-or-`[[unsafe]]` exception; D-C363
+  inverts that for interface borrows (default `unsafe`, overlay vouches).
 - D-C356 (H9.3e) `_Out_ T*` maps to `&mut T` (caller passes an initialized value), not `&mut Uninit<T>`: simpler
   call sites; the cost is one zero-init per call.
 - D-C357 (H9.3e) MIDL-generated headers (wincodec.h, objidlbase.h) annotate slots with `__RPC__in` / `__RPC__in_opt`
@@ -477,10 +481,26 @@ Each row: case — expected — test (step).
   or `controlling` keeps the raw pointer -> `unsafe fn`; deliberately loose (a false hit only costs `unsafe`).
   The SDK overlay also lists the hits (`IClassFactory.CreateInstance`, `ICallFactory.CreateCall`,
   `IPSFactoryBuffer.CreateProxy`); ocidl.h `IClassFactory2.CreateInstanceLic` has the same contract (not in the
-  SDK leg's headers; the name rule covers it). Other retained interface parameters in the SDK leg (Advise-like
-  sinks, `CreateSwapChainFor*` `pDevice` / `pWindow`, `IRpcStubBuffer.Connect` / `CreateStub` `pUnkServer`,
-  `IGlobalInterfaceTable.RegisterInterfaceInGlobal`) are AddRef'd by the callee per COM rules: borrow stays
-  proved. Alternative rejected: overlay entries only (a new SDK aggregation method would be safe by default).
+  SDK leg's headers; the name rule covers it). Alternative rejected: overlay entries only (a new SDK aggregation
+  method would be safe by default). Superseded in part by D-C363: the premise "other retained interface
+  parameters are AddRef'd per COM rules, borrow stays proved" was wrong (D3D12 command lists); the outer rule
+  stays, and holds even under `[[addref]]`.
+- D-C363 (H9.3e verifier 3; user-review) Interface borrows are default-deny. Verifier 3 proved on WARP that D3D12
+  command lists keep interface pointers WITHOUT AddRef: safe `list.SetPipelineState(pso)` / `CopyResource` /
+  `EndQuery` / `ExecuteBundle` / `Reset(alloc, pso)`, then drop -> debug layer msg 921 "object referenced in the
+  command list being closed was deleted" = use-after-free in safe code. Premise change: D-C354 / D-C362 assumed
+  COM rules make any retaining callee AddRef, with name rules for the exceptions; but retention (and whether it
+  is counted) is never visible in a header, and each verifier round found a new uncounted case. Rule: a wrapper
+  with any non-`self`, non-out interface parameter (`&X` / `(&X)?`) is `pub unsafe fn` (types unchanged) unless
+  overlay `[[addref]]` vouches (`interface`, `method` or `*`, required `reason` = the citation; duplicates
+  refused, entries that vouch for nothing reported). The SDK overlay lists only cited families: DXGI
+  `CreateSwapChainForComposition` / `ForCoreWindow` (IDXGIFactory2/3/4; the swap chain hands `pDevice` /
+  `pWindow` / `pRestrictToOutput` back AddRef'd), WIC `CreateDecoderFromStream` (IWICImagingFactory / 3),
+  `IWICBitmapDecoder.Initialize`, `IWICBitmapEncoder.Initialize`, `IWICStream.InitializeFromIStream`; never D3D12
+  command lists / queues / `CreateCommandList` (comment in the file). `IConnectionPoint.Advise` qualifies but
+  ocidl.h is not in the leg. Alternatives rejected: per-method `[[unsafe]]` hunting (unsound by default for every
+  unknown method); a lifetime-carrying `Com` borrow tied to the callee (needs region typing across COM objects,
+  and the GPU side outlives any Crux scope: fence-bound, so a later typed D3D12 layer, not bind-c).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -554,6 +574,14 @@ Each row: case — expected — test (step).
   stays proved). SDK overlay `[[unsafe]]` x3; SDK leg asserts them `unsafe` and that no wrapper borrows an outer.
   Safe wrappers 1382 -> 1380 (non-generic 1115 -> 1114: `ICallFactory.CreateCall`; generic 267 -> 266:
   `IClassFactory.CreateInstance`; `IPSFactoryBuffer.CreateProxy` was already `unsafe`: raw `ppProxy` / `ppv` out slots).
+- Verifier round 3 (D-C363): `ComParam.borrow` + `addref_vouched` in `com_wrapper`; overlay `[[addref]]`
+  (`interface`, `method` | `*`, `reason`; duplicate / missing reason / bad method refused, unused reported).
+  Fixture `com-unsound.h` + `Keep` / `KeepOpt` / `Use` (unvouched -> `unsafe`, same types), `Advise` (per-method
+  entry -> safe), `IVouch` (`*` -> safe, its aggregation `Outer` still raw); `com-sized.h` `IBuf.Pick` -> `unsafe`.
+  SDK leg asserts `unsafe` for 13 command-list / queue / `CreateCommandList` / `CopyTileMappings` methods and no
+  safe command-list / queue method borrowing an `ID3D12*`. Safe wrappers (`^pub fn X.M(self: &`) 1380 -> 1043
+  without overlay -> 1054 with the SDK `[[addref]]` (11 entries restore 11 wrappers; an all-`*` probe shows 337
+  restorable, the rest stay `unsafe` by design). WARP + WIC run unchanged (`CreateDecoderFromStream` vouched).
 
 ### H9.6 Win / Linux phase end (h9-6: 6831d436, bcc142e9, afee9b15, 96fc11f7, nits + H9.3e)
 - H9.3 Bstr part: `stdlib/std/win/bstr.cx` `Bstr` (SysAllocStringLen / SysFreeString; null = empty, embedded NULs

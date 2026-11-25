@@ -74,6 +74,7 @@ whose drop is `CoUninitialize` (it never leaves its thread). `ole::create_instan
 let apartment = try ole::initialize();
 let factory = try ole::create_instance<IWICImagingFactory>(&clsid_wic_imaging_factory());
 let stream = try factory.get().CreateStream();          // safe: proved wrapper
+// Safe: the binding's overlay vouches the decoder AddRefs the stream it keeps ([[addref]]).
 let decoder = try factory.get().CreateDecoderFromStream(istream.get(), null, options);
 var width: c_uint = 0;
 var height: c_uint = 0;
@@ -141,7 +142,22 @@ its use. `_In_ const T*` / `__RPC__in` is `&T`, the `_opt_` forms are `(&T)?`, `
 (a sized buffer `_In_reads_(n)` / `__RPC__in_ecount_full(n)`, an unannotated pointer, a union, a
 character buffer such as `__RPC__in LPCWSTR` or `_Out_ LPWSTR`, whose callee reads or writes past one
 element) keeps the raw parameter and makes the wrapper `pub unsafe fn`; so does an overlay
-`[[unsafe]]` entry. SAL does not count elements, so two more rules keep a wrapper unsafe:
+`[[unsafe]]` entry. An interface argument (`&Y` / `(&Y)?`) is a borrow only for the call, but a
+callee may keep the pointer without `AddRef` (D3D12 command lists record `SetPipelineState(pso)`,
+`CopyResource(dst, src)`, `EndQuery(heap, ..)` uncounted: drop `pso` before the list is done and
+the GPU reads freed memory). No header shows which callees do, so a wrapper with an interface
+argument stays `pub unsafe fn` (same parameter types) unless an overlay `[[addref]]` entry vouches
+that the callee AddRefs what it keeps. The caller of such an `unsafe` call keeps the object alive
+as long as the callee may use it:
+
+```crux ignore
+// SAFETY: `pso` outlives the command list's execution (fence waited below).
+unsafe {
+    list.get().SetPipelineState(pso.get());
+}
+```
+
+SAL does not count elements, so two more rules keep a wrapper unsafe:
 
 - a count-like integer parameter (`NumViews`, `cCount`, `nItems`, `BufferSize`) beside a pointer:
   the pointer may be that many elements (`OMSetRenderTargets`). An overlay `[[single]]` entry
@@ -185,11 +201,18 @@ method = "Present"
 [[unsafe]]  # the header's annotations under-state this method's contract
 interface = "ID3D12GraphicsCommandList"
 method = "Close"
+
+[[addref]]  # the callee AddRefs any interface argument it keeps; method = "*" = every method
+interface = "IWICBitmapDecoder"
+method = "Initialize"
+reason = "wincodec.h: the decoder keeps pIStream per the COM default AddRef rule"
 ```
 
 `share` / `transfer` emit `X impl unsafe Share;` / `X impl unsafe Transfer;` with the citation as
-the `///` invariant (`E0863` requires one). Entries that name nothing bound are reported in the
-output, not dropped.
+the `///` invariant (`E0863` requires one). `[[addref]]` needs a `reason` (the citation); never
+list a callee that keeps pointers uncounted (D3D12 command lists and queues). Entries that name
+nothing bound, or a method with no borrowed interface argument, are reported in the output, not
+dropped.
 
 Both inputs are untrusted. The overlay reader refuses files over 8 MiB, arrays over 262144 entries,
 strings over 1024 bytes or with control characters, unknown keys and duplicate entries.
