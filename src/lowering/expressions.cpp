@@ -1050,6 +1050,84 @@ AtomicOrder atomic_order(std::string_view name) {
     return AtomicOrder::SeqCst;
 }
 } // namespace
+// D931: whether the target computes `feature`'s instructions itself. Only x86-64 lacks any of
+// them at its baseline (aarch64 has frintm / frintp / frintz / frinta and fmadd).
+bool Backend::target_native(std::string_view feature) {
+    const auto* target = program.build.target;
+    if (target && std::string_view(target->arch) != "x86_64") {
+        return true;
+    }
+    auto found = native_features.find(feature);
+    if (found == native_features.end()) {
+        found = native_features
+                    .emplace(std::string(feature), target && program.build.target_feature(feature))
+                    .first;
+    }
+    return found->second;
+}
+// D931: `llvm.floor` / `ceil` / `trunc` / `round` without SSE4.1 become libm calls, which Linux
+// programs do not link. Inline instead: |x| < 2^(p-1) converts to an integer exactly
+// (cvttsd2si), sign restored (-0.4 -> -0.0); floor / ceil step one from that, round adds +-1
+// when the exact fraction |x| - |t| >= 0.5 (half away from zero); larger, inf and NaN stay.
+Value Backend::float_rounding(std::string_view op, const Value& x) {
+    const IrType type = x.type;
+    const bool vector = type->kind == IrTypeNode::Vector;
+    const IrType scalar = vector ? type->element : type;
+    const bool f32 = scalar->kind == IrTypeNode::Float;
+    const auto call = [&](std::string_view name, const std::vector<Value>& args) {
+        return fn.intrinsic_call("llvm." + std::string(name) + "." + intrinsic_suffix(type), type,
+                                 args);
+    };
+    if (target_native("sse4.1")) {
+        return call(op, {x});
+    }
+    const auto constant = [&](double value) {
+        const auto c = fn.floating_constant(scalar, floating_bits(value));
+        return vector ? fn.splat(c, type->length) : c;
+    };
+    const IrType whole = f32 ? types.i32() : types.i64();
+    const auto a = call("fabs", {x});
+    const auto t = call(
+        "copysign",
+        {fn.cast(CastOp::SIToFP,
+                 fn.cast(CastOp::FPToSI, x, vector ? types.vector(type->length, whole) : whole),
+                 type),
+         x});
+    Value r = t;
+    if (op == "floor") {
+        r = fn.select(fn.fcmp(FPred::Ogt, t, x), fn.binary(BinOp::FSub, t, constant(1.0)), t);
+    } else if (op == "ceil") {
+        r = fn.select(fn.fcmp(FPred::Olt, t, x), fn.binary(BinOp::FAdd, t, constant(1.0)), t);
+    } else if (op == "round") {
+        const auto fraction = fn.binary(BinOp::FSub, a, call("fabs", {t}));
+        r = fn.select(fn.fcmp(FPred::Oge, fraction, constant(0.5)),
+                      fn.binary(BinOp::FAdd, t, call("copysign", {constant(1.0), x})), t);
+    }
+    return fn.select(fn.fcmp(FPred::Olt, a, constant(f32 ? 0x1p23 : 0x1p52)), r, x);
+}
+// D931: `llvm.fma` without the FMA feature becomes a libm `fma` call: call the exact software
+// fma member of builtins.a instead (crux_math_fma{f}, runtime/math.cpp), lane by lane.
+Value Backend::float_fma(const Value& a, const Value& b, const Value& c) {
+    const IrType type = a.type;
+    if (target_native("fma")) {
+        return fn.intrinsic_call("llvm.fma." + intrinsic_suffix(type), type, {a, b, c});
+    }
+    const bool vector = type->kind == IrTypeNode::Vector;
+    const IrType scalar = vector ? type->element : type;
+    const auto& callee =
+        module.callee(scalar->kind == IrTypeNode::Float ? "crux_math_fmaf" : "crux_math_fma");
+    if (!vector) {
+        return *fn.call(callee, {a, b, c});
+    }
+    Value r = fn.poison(type);
+    for (uint64_t i = 0; i < type->length; ++i) {
+        const auto at = fn.integer(types.i64(), std::to_string(i));
+        const auto lane = *fn.call(callee, {fn.extract_element(a, at), fn.extract_element(b, at),
+                                            fn.extract_element(c, at)});
+        r = fn.insert_element(r, lane, at);
+    }
+    return r;
+}
 Value Backend::float_method(const Expr& e) {
     // H7.7 (simd.md D-H7.10, D920-D923): `float.<op>` on an f32 / f64 receiver.
     const std::string_view op = std::string_view(e.text).substr(std::string_view("float.").size());
@@ -1072,12 +1150,11 @@ Value Backend::float_method(const Expr& e) {
         std::vector<Arg> passed(args.begin(), args.end());
         return *fn.call(callee, passed);
     };
-    static const std::map<std::string, std::string, std::less<>> exact{
-        {"sqrt", "sqrt"},   {"floor", "floor"}, {"ceil", "ceil"},
-        {"round", "round"}, {"trunc", "trunc"}, {"abs", "fabs"},
-    };
-    if (const auto found = exact.find(op); found != exact.end()) {
-        return intrinsic(found->second, {x});
+    if (op == "floor" || op == "ceil" || op == "round" || op == "trunc") {
+        return float_rounding(op, x);
+    }
+    if (op == "sqrt" || op == "abs") {
+        return intrinsic(op == "abs" ? "fabs" : "sqrt", {x});
     }
     if (op == "copysign") {
         return intrinsic("copysign", {x, operand(1)});
@@ -1093,10 +1170,10 @@ Value Backend::float_method(const Expr& e) {
     }
     if (op == "mul_add") {
         const auto b = operand(1);
-        return intrinsic("fma", {x, b, operand(2)});
+        return float_fma(x, b, operand(2));
     }
     if (op == "fract") {
-        return fn.binary(BinOp::FSub, x, intrinsic("trunc", {x})); // exact (Rust fract)
+        return fn.binary(BinOp::FSub, x, float_rounding("trunc", x)); // exact (Rust fract)
     }
     if (op == "signum") {
         // NaN stays NaN, else +-1 by the sign bit (Rust signum: -0.0 -> -1.0).

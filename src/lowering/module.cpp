@@ -344,6 +344,9 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
                     name.starts_with("crux_math_atan2")) {
                     return Callee{name, t, {t, t}, {}, {}};
                 }
+                if (name.starts_with("crux_math_fma")) {
+                    return Callee{name, t, {t, t, t}, {}, {}}; // D931
+                }
                 return Callee{name, t, {t}, {}, {}};
             }
             if (name == "crux_rt_allocate") {

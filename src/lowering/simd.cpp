@@ -294,9 +294,13 @@ Value Backend::simd_method(const Expr& e) {
         return fn.intrinsic_call("llvm.abs." + intrinsic_suffix(v.type), v.type,
                                  {v, fn.boolean(false)});
     }
-    if (op == "sqrt" || op == "floor" || op == "ceil" || op == "round" || op == "trunc") {
-        // `round` = half away from zero (llvm.round); f16 / bf16 lanes are exact through f32.
-        return lanes_narrow(lane_intrinsic(std::string(op), {lanes_wide(v, t)}), t);
+    if (op == "sqrt") {
+        return lanes_narrow(lane_intrinsic("sqrt", {lanes_wide(v, t)}), t);
+    }
+    if (op == "floor" || op == "ceil" || op == "round" || op == "trunc") {
+        // `round` = half away from zero; f16 / bf16 lanes are exact through f32; no libm call
+        // below SSE4.1 (D931).
+        return lanes_narrow(float_rounding(op, lanes_wide(v, t)), t);
     }
     if (op == "mul_add") {
         const auto b = expression(*e.args[1]);
@@ -304,12 +308,12 @@ Value Backend::simd_method(const Expr& e) {
         if (lane.half()) {
             // D-H7.5: through f64 (the product is exact, 53 >= 2p + 2).
             const auto f64s = types.vector(t.length, types.f64());
-            const auto r = lane_intrinsic("fma", {fn.cast(CastOp::FPExt, v, f64s),
-                                                  fn.cast(CastOp::FPExt, b, f64s),
-                                                  fn.cast(CastOp::FPExt, c, f64s)});
+            const auto r =
+                float_fma(fn.cast(CastOp::FPExt, v, f64s), fn.cast(CastOp::FPExt, b, f64s),
+                          fn.cast(CastOp::FPExt, c, f64s));
             return fn.cast(CastOp::FPTrunc, r, ir(t));
         }
-        return lane_intrinsic("fma", {v, b, c});
+        return float_fma(v, b, c);
     }
     if (op == "reduce_add") {
         if (lane.floating()) {

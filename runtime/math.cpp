@@ -17,6 +17,8 @@
 #define CRUX_MATH_F32_SINCOS 5
 #define CRUX_MATH_F64_SINCOS 6
 #define CRUX_MATH_CORE_MATH 7
+#define CRUX_MATH_F32_FMA 8
+#define CRUX_MATH_F64_FMA 9
 
 #if CRUX_MATH_KIND == CRUX_MATH_F32_1
 extern "C" float CRUX_MATH_SYMBOL(float x) {
@@ -56,6 +58,20 @@ extern "C" void CRUX_MATH_SYMBOL(double x, double* sin_out, double* cos_out) {
 extern "C" {
 #include CRUX_MATH_STR(CRUX_MATH_NAME.c) // -I third_party/core-math/src/binary64/<name>
 }
+#elif CRUX_MATH_KIND == CRUX_MATH_F32_FMA || CRUX_MATH_KIND == CRUX_MATH_F64_FMA
+// D931: `mul_add` on a target without the FMA instruction (x86-64 below v3) calls this exact
+// software fma (LLVM libc fputil::fma) instead of the libm `fma` llvm.fma lowers to: Linux
+// programs link no libm.
+#include "src/__support/FPUtil/FMA.h"
+#if CRUX_MATH_KIND == CRUX_MATH_F32_FMA
+extern "C" float CRUX_MATH_SYMBOL(float x, float y, float z) {
+    return LIBC_NAMESPACE::fputil::fma<float>(x, y, z);
+}
+#else
+extern "C" double CRUX_MATH_SYMBOL(double x, double y, double z) {
+    return LIBC_NAMESPACE::fputil::fma<double>(x, y, z);
+}
+#endif
 #else
 #error "runtime/math.cpp: CRUX_MATH_KIND must name a signature"
 #endif

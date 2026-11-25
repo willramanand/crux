@@ -16387,6 +16387,82 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(ok, 0, mode=mode)
 
+    def test_float_rounding_links_without_libm(self):
+        # D931: floor / ceil / trunc / round / mul_add (+ fract) on f32 / f64 scalars and Simd lanes
+        # link with no libm (Linux O0 used to fail: undefined `round` / `floor` / `fma`) and match
+        # exact references at O0 / O2 and with SSE4.1 (x86-64-v2: llvm intrinsics stay).
+        def bits(v, single):
+            return struct.unpack("<I", struct.pack("<f", v))[0] if single else \
+                struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        def rounded(op, v):
+            if not math.isfinite(v):
+                return v
+            exact = Fraction(v)
+            whole = int(exact)  # toward zero
+            if op == "floor" and whole > exact:
+                whole -= 1
+            elif op == "ceil" and whole < exact:
+                whole += 1
+            elif op == "round" and abs(exact - whole) >= Fraction(1, 2):
+                whole += 1 if v > 0 else -1
+            return math.copysign(float(whole), v) if whole == 0 else float(whole)
+
+        inf, nan = math.inf, math.nan
+        values = [-2.5, -1.5, -0.5, -0.4, -0.0, 0.0, 0.4, 0.5, 0.49999999999999994, 1.5, 2.5,
+                  -7.25, 4503599627370495.5, -4503599627370495.5, 4503599627370497.0,
+                  9007199254740994.0, inf, -inf, nan]
+        values32 = [-2.5, -0.5, -0.4, -0.0, 0.4, 0.5, 2.5, 8388607.5, -8388607.5, 33554436.0,
+                    inf, nan]
+        cases = []
+        for op in ("floor", "ceil", "trunc", "round"):
+            cases += [(f"id({v!r}).{op}()", rounded(op, v), False) for v in values]
+            cases += [(f"idf({v!r} as f32).{op}()", rounded(op, v), True) for v in values32]
+        cases = [(e.replace("inf", "(1.0 as f64 / 0.0)").replace("nan", "(0.0 as f64 / 0.0)"), w, s)
+                 for e, w, s in cases]
+        cases += [("id(-1.75).fract()", -0.75, False), ("idf(-1.75).fract()", -0.75, True)]
+        for a, b, c in ((0.1, 10.0, -1.0), (1.5, 2.5, 0.25), (-3.0, 7.0, 0.001)):
+            cases.append((f"id({a!r}).mul_add({b!r}, {c!r})",
+                          float(Fraction(a) * Fraction(b) + Fraction(c)), False))
+            a32, b32, c32 = (struct.unpack("<f", struct.pack("<f", x))[0] for x in (a, b, c))
+            exact = Fraction(a32) * Fraction(b32) + Fraction(c32)
+            self.assertEqual(Fraction(float(exact)), exact)  # one rounding to f32 below
+            cases.append((f"idf({a!r} as f32).mul_add({b!r}, {c!r})", float(exact), True))
+        for name, single in (("v4", True), ("v2", False)):
+            for op in ("floor", "ceil", "trunc", "round"):
+                for lane, v in enumerate((-2.5, 0.5)):
+                    cases.append((f"{name}.{op}()[{lane}]", rounded(op, v), single))
+            cases.append((f"{name}.mul_add({name}, {name})[0]", 3.75, single))
+        cases += [("vh.round()[2] as f32", -3.0, True), ("vh.floor()[3] as f32", 0.0, True)]
+        lines = ["module rounding;", "import std::io;", "import std::memory;",
+                 "fn id(x: f64): f64 { return x; }", "fn idf(x: f32): f32 { return x; }",
+                 "fn main() fails io::Error {",
+                 "    let v4: f32x4 = [idf(-2.5), 0.5, -0.4, 1.5];",
+                 "    let v2: f64x2 = [id(-2.5), 0.5];",
+                 "    let vh: f16x4 = [1.5, 2.5, -2.5, 0.4];"]
+        for expr, _, single in cases:
+            lines.append(f'    try io::println($"{{memory::bitcast<{"u32" if single else "u64"}>({expr})}}");')
+        lines += ["    return ok();", "}"]
+        source = self.fixture("\n".join(lines) + "\n")
+        x86 = platform.machine().lower() in ("amd64", "x86_64")
+        for mode in ((), ("--release",)) + ((("--cpu=x86-64-v2",),) if x86 else ()):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", source, *mode)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                got = [int(v) for v in result.stdout.split()]
+                self.assertEqual(len(got), len(cases))
+                for (expr, want, single), value in zip(cases, got):
+                    if math.isnan(want):
+                        exponent = 0x7F800000 if single else 0x7FF0000000000000
+                        self.assertEqual(value & exponent, exponent, expr)
+                    else:
+                        self.assertEqual(value, bits(want, single), expr)
+        if x86:
+            # The FMA path (llvm.fma stays an instruction) links too; built, not run (AVX2 host).
+            executable = source.parent / ("rounding-v3" + (".exe" if os.name == "nt" else ""))
+            built = self.invoke("build", source, "--cpu=x86-64-v3", "-o", executable)
+            self.assertEqual(built.returncode, 0, built.stderr[-2000:])
+
     def test_float_math_lowering(self):
         # H7.7: transcendentals call crux_math_* (declared on use; no libm name), exact methods
         # are intrinsics, and a program without math links no math member (lazy archive).
@@ -16402,7 +16478,9 @@ fn main(): i32 {
         self.assertTrue(records)
         ir = "".join(slot_ir(path.parent) for path in records)
         self.assertRegex(ir, r"declare (hidden )?float @crux_math_sinf\(float\)")
-        self.assertIn("@llvm.fma.f32", ir)
+        # D931: no FMA at the default CPU -> the exact software fma member, not llvm.fma's libm call.
+        self.assertRegex(ir, r"declare (hidden )?float @crux_math_fmaf\(float, float, float\)")
+        self.assertNotIn("@llvm.fma", ir)
         self.assertNotIn("roundeven", ir)
         self.assertNotRegex(ir, r"@(sinf|sin|expf|powf)\(")
         sizes = {}

@@ -230,7 +230,16 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   `fma` libcall, `llvm-nm -u` = `_fltused` only; `-Dcr_<name>=crux_math_<name>`, one member per function.
   0 ulp on the 160-case vectors O0 + O2; MATH_DERIVED_XOR pins dropped (reference XOR). Alt: compile as C
   + a separate `crux_math_fma` member (one more member, an extra call per fma).
-- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
+- D931 (so-0) no libm calls from rounding / fma: x86-64 below SSE4.1 lowers `llvm.floor / ceil / trunc /
+  round` to `floor` / `round` / .. libcalls and below FMA `llvm.fma` to `fma` / `fmaf`; Linux links no libm
+  (Debug `x.round()` failed `ld.lld: undefined symbol`). Lowering (`Backend::float_rounding` /
+  `float_fma`, scalars + Simd lanes, f16 / bf16 lanes through f32 / f64): with the feature (aarch64 always)
+  the intrinsic stays; else floor / ceil / trunc / round expand inline (|x| < 2^(p-1): fptosi + sitofp +
+  copysign, floor / ceil step 1, round adds +-1 when the exact fraction >= 0.5; else x) and mul_add calls
+  builtins.a `crux_math_fma{f}` (LLVM libc `fputil::fma`, kinds 8 / 9, lane by lane for Simd). Hello
+  world unchanged (lazy members). Test `test_float_rounding_links_without_libm` (O0, O2, x86-64-v2 run;
+  v3 build). Alt: `floor` / `fma` named members in builtins.a (clash with libm / ucrt when C code links
+  it) or always the intrinsic + `-lm` (pulls libm, D920 stop rule).- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
 ## File map

@@ -260,7 +260,7 @@ if(CRUX_RUNTIME_TRIPLE)
       sinhf:1 coshf:1 tanhf:1 asinhf:1 acoshf:1 atanhf:1
       cbrt:3 hypot:4 exp:3 exp2:3 expm1:3 log:3 log2:3 log10:3 log1p:3 pow:4
       sin:3 cos:3 tan:3 sincos:6 asin:3 acos:3 atan:3 atan2:4
-      sinh:7 cosh:7 tanh:7 asinh:7 acosh:7 atanh:7)
+      sinh:7 cosh:7 tanh:7 asinh:7 acosh:7 atanh:7 fmaf:8 fma:9)
   foreach(entry IN LISTS CRUX_MATH_FUNCTIONS)
     string(REPLACE ":" ";" parts "${entry}")
     list(GET parts 0 name)
@@ -272,6 +272,10 @@ if(CRUX_RUNTIME_TRIPLE)
     if(kind EQUAL 7)
       set(header "-I${CRUX_CORE_MATH_DIR}/${name}" "-Dcr_${name}=crux_math_${name}")
       set(header_file "${CRUX_CORE_MATH_DIR}/${name}/${name}.c")
+    elseif(kind EQUAL 8 OR kind EQUAL 9)
+      # D931: the software fma behind `mul_add` below the FMA feature (no shared/math header).
+      set(header "")
+      set(header_file "${CRUX_LIBC_DIR}/src/__support/FPUtil/generic/FMA.h")
     endif()
     set(member "${CRUX_RUNTIME_DIR}/math/crux_math_${name}.o")
     add_custom_command(

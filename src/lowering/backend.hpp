@@ -36,6 +36,8 @@ class Backend {
     FunctionBuilder fn{types, module};
     // One panic message global per category per module (`@.panic.Pxxxx`).
     std::map<std::string, Addr> panic_messages;
+    // D931: target features asked by float_rounding / float_fma, cached per CGU.
+    std::map<std::string, bool, std::less<>> native_features;
     // L3 (D638): `@.assert.<n>` message globals, one per assert site in the CGU.
     size_t assert_messages = 0;
     std::vector<std::pair<std::string, std::string>> loops;
@@ -389,6 +391,11 @@ class Backend {
     Value int_method(const Expr& e);
     Value float_method(const Expr& e);
     void float_sin_cos(const Expr& e, const Addr& dest);
+    // D931: floor / ceil / trunc / round and fma of an f32 / f64 scalar or `<N x T>` without a
+    // libm call (x86-64 below SSE4.1 / FMA lowers the llvm intrinsics to `floor` / `fma`).
+    bool target_native(std::string_view feature);
+    Value float_rounding(std::string_view op, const Value& x);
+    Value float_fma(const Value& a, const Value& b, const Value& c);
     // H7.3 Simd<T, N> (src/lowering/simd.cpp): lane-wise operators, `simd.<op>` methods, the
     // expected-type literal and `to_array` into an array place.
     Value simd_arithmetic(const Expr& e, const Value& x, const Value& y);
