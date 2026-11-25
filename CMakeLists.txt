@@ -833,6 +833,13 @@ if(BUILD_TESTING)
       "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c-sdk")
     set_tests_properties(bind-c-sdk PROPERTIES LABELS "interop" TIMEOUT 900
       ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+    # H9.3b/c (N10-N12, N21): `bind-c --com` over the host's d3d12.h / dxgi1_4.h / wincodec.h,
+    # then D3D12 on WARP (GetAdapterLuid, 56 B GetDesc) + WIC PNG decode, O0 + O2; SKIP without
+    # a Windows SDK.
+    add_test(NAME bind-c-com-sdk COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_com_sdk.py"
+      "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c-com-sdk")
+    set_tests_properties(bind-c-com-sdk PROPERTIES LABELS "interop" TIMEOUT 900
+      ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   endif()
   # R6a.1 fix: the C ABI extension attributes of all six targets vs clang's IR (no linking, so
   # the targets this host cannot build are covered too).

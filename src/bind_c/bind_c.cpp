@@ -9,6 +9,7 @@
 #include "target.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <array>
@@ -244,6 +245,13 @@ class Generator {
     // H9.3a (D-C74): a SAL annotation and the overlay disagree (E0803).
     const std::vector<std::string>& conflicts() const {
         return conflicts_;
+    }
+
+    // H9.3b: one bound file's raw text, before collect() (COM mode only).
+    void scan_midl_text(std::string_view text) {
+        if (com_) {
+            scan_midl(text);
+        }
     }
 
     void collect(CXTranslationUnit unit) {
@@ -919,10 +927,17 @@ class Generator {
                 inner = "void";
             } else {
                 const auto mapped = map_type(pointee, Use::Pointee, reason);
-                if (!mapped) {
+                if (mapped) {
+                    inner = *mapped;
+                } else if (com_slot_ && canonical.kind == CXType_Record) {
+                    // H9.3b: a COM method taking a pointer to a record bind-c cannot express
+                    // yet (D3D12_CLEAR_VALUE: anonymous union) keeps the method callable with an
+                    // untyped pointer (null, or memory the caller lays out).
+                    inner = "void";
+                    reason.clear();
+                } else {
                     return std::nullopt;
                 }
-                inner = *mapped;
             }
             std::string pointer;
             if (clang_.clang_isConstQualifiedType(pointee)) {
@@ -1448,8 +1463,20 @@ class Generator {
                     // H9.3b: a method slot: never null in a live vtable, `this` non-null.
                     const CXType function = g.unwrap(g.clang_.clang_getPointeeType(field_type));
                     g.com_this_ = state.vtbl_of;
+                    g.com_slot_ = true;
                     mapped = g.fn_pointer(function, state.reason);
+                    g.com_slot_ = false;
                     g.com_this_.clear();
+                    const bool typed = mapped.has_value();
+                    if (!typed) {
+                        // One unbindable method (an unbound parameter type) must not drop the
+                        // interface: every slot is one pointer, so the slot stays as an untyped
+                        // `void*?` (same layout) and only that method gets no wrapper.
+                        g.skip("method", field, "of " + state.vtbl_of + ": " + state.reason);
+                        state.reason.clear();
+                        mapped = "void*?";
+                        state.body << "    /// Not bound (see the skip line); layout only.\n";
+                    }
                     ComSlot slot{field, function, {}};
                     std::pair<Generator*, ComSlot*> names{&g, &slot};
                     g.clang_.clang_visitChildren(
@@ -1462,7 +1489,9 @@ class Generator {
                             return CXChildVisit_Continue;
                         },
                         &names);
-                    state.slots.push_back(std::move(slot));
+                    if (typed) {
+                        state.slots.push_back(std::move(slot));
+                    }
                 } else {
                     mapped = g.map_type(field_type, Use::Field, state.reason);
                 }
@@ -1678,8 +1707,13 @@ class Generator {
         const std::string crux = crux_name(name);
         // C11 6.7p3: a typedef may be restated with the same type (windows.h `INT`,
         // `__C_ASSERT__`); the restatement aliases the first item, a different type is E0611.
+        // Same type = same mapped text or same canonical C type (wtypes.h `typedef USHORT
+        // LANGID;` vs winnt.h `typedef WORD LANGID;`, both `unsigned short`).
+        const std::string canonical =
+            text(clang_, clang_.clang_getTypeSpelling(clang_.clang_getCanonicalType(declared)));
         if (const auto it = typedef_texts_.find(crux);
-            it != typedef_texts_.end() && it->second == *mapped) {
+            it != typedef_texts_.end() &&
+            (it->second == *mapped || typedef_canonical_.at(crux) == canonical)) {
             typedefs_[where] = crux;
             return;
         }
@@ -1688,6 +1722,7 @@ class Generator {
             return;
         }
         typedef_texts_[crux] = *mapped;
+        typedef_canonical_[crux] = canonical;
         if (opaque_alias) {
             opaque_names_.insert(crux);
         }
@@ -1725,10 +1760,77 @@ class Generator {
                 return;
             }
         }
-        const std::string name = args[0].substr(4);
+        record_guid(args[0].substr(4), parts);
+    }
+
+    void record_guid(const std::string& name, const std::array<unsigned long long, 11>& parts) {
         if (const auto [it, fresh] = guids_.emplace(name, parts); !fresh && it->second != parts) {
             bad_guids_.insert(name);
         }
+    }
+
+    // H9.3b: MIDL headers (wincodec.h, objidlbase.h) carry most IIDs only as
+    // `MIDL_INTERFACE("8-4-4-4-12") X` in their C++ section, which a C parse never expands; the
+    // bound file's raw text is scanned for that exact shape. Untrusted text: the uuid is exactly
+    // 36 characters of hex digits and dashes at fixed positions, the name an ASCII identifier of
+    // at most 256 bytes; anything else is ignored. Same conflict rule as DEFINE_GUID.
+    void scan_midl(std::string_view text) {
+        static constexpr std::string_view open = "MIDL_INTERFACE(\"";
+        for (size_t at = text.find(open); at != std::string_view::npos;
+             at = text.find(open, at + 1)) {
+            size_t i = at + open.size();
+            if (text.size() - i < 38 || text.substr(i + 36, 2) != "\")") {
+                continue;
+            }
+            const std::string_view uuid = text.substr(i, 36);
+            i += 38;
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' ||
+                                       text[i] == '\n')) {
+                ++i;
+            }
+            size_t end = i;
+            while (end < text.size() && end - i <= 256 &&
+                   (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) {
+                ++end;
+            }
+            const std::string name(text.substr(i, end - i));
+            if (name.empty() || name.size() > 256 || !ascii_c_identifier(name)) {
+                continue;
+            }
+            std::array<unsigned long long, 11> parts{};
+            if (parse_uuid(uuid, parts)) {
+                record_guid(name, parts);
+            }
+        }
+    }
+
+    static bool parse_uuid(std::string_view uuid, std::array<unsigned long long, 11>& parts) {
+        // Groups: 8-4-4-4-12; parts 3..10 are the last 16 digits as bytes.
+        static constexpr std::array<std::pair<size_t, size_t>, 11> spans{{{0, 8},
+                                                                          {9, 4},
+                                                                          {14, 4},
+                                                                          {19, 2},
+                                                                          {21, 2},
+                                                                          {24, 2},
+                                                                          {26, 2},
+                                                                          {28, 2},
+                                                                          {30, 2},
+                                                                          {32, 2},
+                                                                          {34, 2}}};
+        if (uuid.size() != 36 || uuid[8] != '-' || uuid[13] != '-' || uuid[18] != '-' ||
+            uuid[23] != '-') {
+            return false;
+        }
+        for (size_t k = 0; k < spans.size(); ++k) {
+            const std::string_view digits = uuid.substr(spans[k].first, spans[k].second);
+            for (const char c : digits) {
+                if (!std::isxdigit(static_cast<unsigned char>(c))) {
+                    return false;
+                }
+            }
+            std::from_chars(digits.data(), digits.data() + digits.size(), parts[k], 16);
+        }
+        return true;
     }
 
     static std::string hex(unsigned long long value) {
@@ -1754,7 +1856,7 @@ class Generator {
                 skip("interface", iface,
                      bad_guids_.contains(iface)
                          ? "IID_" + iface + " is defined twice with different values: no com::Interface"
-                         : "no DEFINE_GUID IID_" + iface +
+                         : "no DEFINE_GUID IID_" + iface + " or MIDL_INTERFACE(..) " + iface +
                                " in the bound headers: no com::Interface");
             }
             if (overlay_) {
@@ -1783,27 +1885,31 @@ class Generator {
                     continue; // Com<T> owns these
                 }
                 if (!methods.insert(crux_name(slot.name)).second) {
-                    skip("method", iface + "." + slot.name, "a second slot with this name");
+                    skip("method", slot.name, "of " + iface + ": a second slot with this name");
                     continue;
                 }
                 std::string reason;
-                if (auto wrapper = com_wrapper(iface, slot, reason)) {
+                com_slot_ = true;
+                auto wrapper = com_wrapper(iface, slot, reason);
+                com_slot_ = false;
+                if (wrapper) {
                     items_.push_back(std::move(*wrapper));
                 } else {
-                    skip("method", iface + "." + slot.name, reason);
+                    skip("method", slot.name, "of " + iface + ": " + reason);
                 }
             }
         }
     }
 
     // `X**` (pointer to pointer to a bound COM interface with an IID): that interface's name.
+    // `X* const*` is an input array (ID3D12Device.Evict), never an out-parameter.
     std::string com_out_interface(CXType type) {
         const CXType outer = clang_.clang_getCanonicalType(type);
         if (outer.kind != CXType_Pointer) {
             return "";
         }
         const CXType inner = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(outer));
-        if (inner.kind != CXType_Pointer) {
+        if (inner.kind != CXType_Pointer || clang_.clang_isConstQualifiedType(inner)) {
             return "";
         }
         const CXType record = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(inner));
@@ -1832,7 +1938,7 @@ class Generator {
             return false;
         }
         const CXType inner = clang_.clang_getCanonicalType(clang_.clang_getPointeeType(outer));
-        return inner.kind == CXType_Pointer &&
+        return inner.kind == CXType_Pointer && !clang_.clang_isConstQualifiedType(inner) &&
                clang_.clang_getCanonicalType(clang_.clang_getPointeeType(inner)).kind ==
                    CXType_Void;
     }
@@ -1957,10 +2063,10 @@ class Generator {
             com_memory_ = true;
             signature += "(" + params + "): " + record;
             body = "        let com_this = com::this_ptr(self);\n"
-                   "        var com_ret: " + record + " = memory::zeroed<" + record + ">();\n" +
-                   "        discard " + call + "com_this, &raw mut com_ret" +
+                   "        var com_ret = memory::Uninit<" + record + ">.new();\n" +
+                   "        discard " + call + "com_this, com_ret.as_mut_ptr()" +
                    args.substr(std::string("com_this").size()) + ");\n" +
-                   "        return com_ret;\n";
+                   "        return com_ret.assume_init();\n";
             break;
         }
         return signature + " {\n    // SAFETY: generated (bind-c --com): `self` is the interface of a live object\n" +
@@ -1971,6 +2077,7 @@ class Generator {
     const LibClang& clang_;
     bool windows_;
     std::map<std::string, std::string> typedef_texts_; // Crux typedef name -> its mapped type
+    std::map<std::string, std::string> typedef_canonical_; // -> its canonical C type spelling
     CXTranslationUnit unit_ = nullptr;
     std::vector<fs::path> bound_;
     std::vector<std::string> items_;
@@ -2007,7 +2114,8 @@ class Generator {
     // non-null vtable with `this: X*`, member-form aggregate returns, `X impl com::Interface`
     // with the DEFINE_GUID IID, typed wrapper methods on `X`.
     bool com_ = false;
-    bool com_memory_ = false;   // a wrapper uses memory::zeroed (member-form return)
+    bool com_memory_ = false;   // a wrapper uses memory::Uninit (member-form return)
+    bool com_slot_ = false;     // mapping a COM slot / wrapper: unbound record pointee -> void
     std::string com_this_;      // while mapping a vtable: its interface's Crux name
     std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots
     std::vector<std::string> com_interfaces_;                // in binding order
@@ -2488,6 +2596,14 @@ int generate(const Options& options, const Overlay* overlay) {
     }
 
     Generator generator(*clang, *target, bound, overlay, options.com);
+    if (options.com) {
+        for (const auto& [root, relative] : inclusions.inside) {
+            const BoundedRead bytes = read_bounded(roots[root] / relative, header_max_bytes);
+            if (bytes.status == BoundedRead::Ok) {
+                generator.scan_midl_text(bytes.text);
+            }
+        }
+    }
     generator.collect(unit);
     evaluate_macros(*clang, index, header, arguments, generator);
     if (!generator.conflicts().empty()) {

@@ -256,6 +256,19 @@ def windows_legs(crux, cruxc, work):
     expect("conflicting DEFINE_GUID drops the IID",
            "IID_IOrphan is defined twice with different values" in text and
            "IOrphan impl com::Interface" not in text and "IOrphan.iid" not in text)
+    expect("MIDL_INTERFACE text gives IMidl's IID",
+           "IMidl impl com::Interface" in text and
+           "data1: 0xa1b2c3d4, data2: 0xe5f6, data3: 0x718, data4: [0x29, 0x3a, 0x4b, 0x5c, "
+           "0x6d, 0x7e, 0x8f, 0x90]" in text)
+    expect("an unbindable slot stays layout-only; later slots keep their wrappers",
+           "    /// Not bound (see the skip line); layout only.\n    pub Take: void*?;\n" in text
+           and "pub fn IMidl.After(" in text and "pub fn IMidl.Take(" not in text, text)
+    expect("a pointer to an unbound record degrades to an untyped pointer in a slot",
+           "pub fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult" in text,
+           text)
+    expect("malformed MIDL_INTERFACE uuids give no IID",
+           "IBadHex impl com::Interface" not in text and "IShort impl com::Interface" not in text
+           and "no DEFINE_GUID IID_IShort or MIDL_INTERFACE(..) IShort" in text)
     expect("no Share without a citation; Transfer with it",
            "ICounter impl unsafe Share" not in text and
            "/// Invariant: test twin: refcounts are touched only by the thread holding the "

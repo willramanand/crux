@@ -66,3 +66,58 @@ typedef struct IOrphanVtbl {
 struct IOrphan {
     const struct IOrphanVtbl *lpVtbl;
 };
+
+/* MIDL headers (wincodec.h) give most IIDs only in their C++ section: the raw text is scanned.
+   IMidl's is well formed; IBadHex's has a non-hex digit and IShort's is one digit short, so
+   both stay without an IID. */
+#if defined(__cplusplus) && !defined(CINTERFACE)
+MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90")
+IMidl : public IUnknown {};
+MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8fzz")
+IBadHex : public IUnknown {};
+MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f9")
+IShort : public IUnknown {};
+#endif
+
+/* An anonymous member is not bound, so a slot taking Split by value cannot be typed: it stays a
+   layout-only `void*?` and the interface (with its later slots) is still bound. */
+typedef struct Split {
+    union {
+        unsigned int whole;
+        unsigned short half;
+    };
+} Split;
+
+typedef struct IMidl IMidl;
+typedef struct IMidlVtbl {
+    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IMidl *This, REFIID riid, void **ppvObject);
+    ULONG(STDMETHODCALLTYPE *AddRef)(IMidl *This);
+    ULONG(STDMETHODCALLTYPE *Release)(IMidl *This);
+    HRESULT(STDMETHODCALLTYPE *Take)(IMidl *This, Split value);
+    UINT(STDMETHODCALLTYPE *After)(IMidl *This);
+    /* By pointer it stays callable: the slot and wrapper take an untyped pointer. */
+    HRESULT(STDMETHODCALLTYPE *Peek)(IMidl *This, const Split *value);
+} IMidlVtbl;
+struct IMidl {
+    const struct IMidlVtbl *lpVtbl;
+};
+
+typedef struct IBadHex IBadHex;
+typedef struct IBadHexVtbl {
+    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IBadHex *This, REFIID riid, void **ppvObject);
+    ULONG(STDMETHODCALLTYPE *AddRef)(IBadHex *This);
+    ULONG(STDMETHODCALLTYPE *Release)(IBadHex *This);
+} IBadHexVtbl;
+struct IBadHex {
+    const struct IBadHexVtbl *lpVtbl;
+};
+
+typedef struct IShort IShort;
+typedef struct IShortVtbl {
+    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IShort *This, REFIID riid, void **ppvObject);
+    ULONG(STDMETHODCALLTYPE *AddRef)(IShort *This);
+    ULONG(STDMETHODCALLTYPE *Release)(IShort *This);
+} IShortVtbl;
+struct IShort {
+    const struct IShortVtbl *lpVtbl;
+};

@@ -56,6 +56,40 @@ pub c struct IOrphan {
     pub lpVtbl: const IOrphanVtbl*;
 }
 
+pub c struct IMidlVtbl {
+    pub QueryInterface: extern C fn(IMidl*, REFIID?, void**?): HRESULT;
+    pub AddRef: extern C fn(IMidl*): ULONG;
+    pub Release: extern C fn(IMidl*): ULONG;
+    /// Not bound (see the skip line); layout only.
+    pub Take: void*?;
+    pub After: extern C fn(IMidl*): UINT;
+    pub Peek: extern C fn(IMidl*, (const void*)?): HRESULT;
+}
+
+pub c struct IMidl impl com::Interface {
+    pub lpVtbl: const IMidlVtbl*;
+}
+
+pub c struct IBadHexVtbl {
+    pub QueryInterface: extern C fn(IBadHex*, REFIID?, void**?): HRESULT;
+    pub AddRef: extern C fn(IBadHex*): ULONG;
+    pub Release: extern C fn(IBadHex*): ULONG;
+}
+
+pub c struct IBadHex {
+    pub lpVtbl: const IBadHexVtbl*;
+}
+
+pub c struct IShortVtbl {
+    pub QueryInterface: extern C fn(IShort*, REFIID?, void**?): HRESULT;
+    pub AddRef: extern C fn(IShort*): ULONG;
+    pub Release: extern C fn(IShort*): ULONG;
+}
+
+pub c struct IShort {
+    pub lpVtbl: const IShortVtbl*;
+}
+
 pub fn ICounter.iid(): com::Guid {
     return com::Guid { data1: 0x11223344, data2: 0x5566, data3: 0x7788, data4: [0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8] };
 }
@@ -87,9 +121,9 @@ pub fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
     // (reached through com::Com.get()), the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
-        var com_ret: Pair = memory::zeroed<Pair>();
-        discard ((*self.lpVtbl).GetPair)(com_this, &raw mut com_ret, scale);
-        return com_ret;
+        var com_ret = memory::Uninit<Pair>.new();
+        discard ((*self.lpVtbl).GetPair)(com_this, com_ret.as_mut_ptr(), scale);
+        return com_ret.assume_init();
     }
 }
 
@@ -98,9 +132,9 @@ pub fn ICounter.GetDesc(self: &ICounter): Desc {
     // (reached through com::Com.get()), the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
-        var com_ret: Desc = memory::zeroed<Desc>();
-        discard ((*self.lpVtbl).GetDesc)(com_this, &raw mut com_ret);
-        return com_ret;
+        var com_ret = memory::Uninit<Desc>.new();
+        discard ((*self.lpVtbl).GetDesc)(com_this, com_ret.as_mut_ptr());
+        return com_ret.assume_init();
     }
 }
 
@@ -145,10 +179,38 @@ pub fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<
     }
 }
 
+pub fn IMidl.iid(): com::Guid {
+    return com::Guid { data1: 0xa1b2c3d4, data2: 0xe5f6, data3: 0x718, data4: [0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90] };
+}
+
+pub fn IMidl.After(self: &IMidl): UINT {
+    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
+    // (reached through com::Com.get()), the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        return ((*self.lpVtbl).After)(com_this);
+    }
+}
+
+pub fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
+    // (reached through com::Com.get()), the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        try com::require(((*self.lpVtbl).Peek)(com_this, value) as i32);
+    }
+    return ok();
+}
+
 // Not bound:
 // macro DEFINE_GUID: function-like macros are not bound
 // variable IID_ICounter: C globals are not bound yet
 // variable IID_IOrphan: C globals are not bound yet
 // variable IID_IOrphan: C globals are not bound yet
+// struct Split: an anonymous struct / union member is not bound yet
+// typedef Split: uses struct Split, which is not bound
+// method Take: of IMidl: uses typedef Split, which is not bound
 // interface IOrphan: IID_IOrphan is defined twice with different values: no com::Interface
+// interface IBadHex: no DEFINE_GUID IID_IBadHex or MIDL_INTERFACE(..) IBadHex in the bound headers: no com::Interface
+// interface IShort: no DEFINE_GUID IID_IShort or MIDL_INTERFACE(..) IShort in the bound headers: no com::Interface
 // macro STDMETHODCALLTYPE: E0606 not an integer or floating constant
