@@ -7,5 +7,5 @@ typedef struct _GUID {
     unsigned char Data4[8];
 } GUID;
 typedef GUID IID;
-typedef const IID *REFIID;
+typedef const IID* REFIID;
 int use_iid(REFIID id);

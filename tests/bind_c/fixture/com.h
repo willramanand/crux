@@ -11,11 +11,12 @@ typedef struct _GUID {
     unsigned char Data4[8];
 } GUID;
 typedef GUID IID;
-typedef const IID *REFIID;
+typedef const IID* REFIID;
 #define STDMETHODCALLTYPE __stdcall
 #define DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) extern const GUID name
 
-DEFINE_GUID(IID_ICounter, 0x11223344, 0x5566, 0x7788, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08);
+DEFINE_GUID(IID_ICounter, 0x11223344, 0x5566, 0x7788, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+            0x08);
 /* A second, different definition of one name: the IID is dropped, never guessed. */
 DEFINE_GUID(IID_IOrphan, 0x1, 0x2, 0x3, 0, 0, 0, 0, 0, 0, 0, 1);
 DEFINE_GUID(IID_IOrphan, 0x1, 0x2, 0x3, 0, 0, 0, 0, 0, 0, 0, 2);
@@ -35,39 +36,39 @@ typedef struct Desc {
 } Desc;
 
 /* A free function: the typo overlay misspells its parameter. */
-int com_poke(int *value);
+int com_poke(int* value);
 
 typedef struct ICounter ICounter;
 
 typedef struct ICounterVtbl {
-    HRESULT(STDMETHODCALLTYPE *QueryInterface)(ICounter *This, REFIID riid, void **ppvObject);
-    ULONG(STDMETHODCALLTYPE *AddRef)(ICounter *This);
-    ULONG(STDMETHODCALLTYPE *Release)(ICounter *This);
-    HRESULT(STDMETHODCALLTYPE *Add)(ICounter *This, int n, int *total);
-    HRESULT(STDMETHODCALLTYPE *Poll)(ICounter *This);
-    Pair(STDMETHODCALLTYPE *GetPair)(ICounter *This, int scale);
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(ICounter* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(ICounter* This);
+    ULONG(STDMETHODCALLTYPE* Release)(ICounter* This);
+    HRESULT(STDMETHODCALLTYPE* Add)(ICounter* This, int n, int* total);
+    HRESULT(STDMETHODCALLTYPE* Poll)(ICounter* This);
+    Pair(STDMETHODCALLTYPE* GetPair)(ICounter* This, int scale);
     /* The SDK's explicit form for C on _WIN32 (d3d12.h GetDesc). */
-    Desc *(STDMETHODCALLTYPE *GetDesc)(ICounter *This, Desc *RetVal);
-    UINT(STDMETHODCALLTYPE *Count)(ICounter *This);
-    void(STDMETHODCALLTYPE *Reset)(ICounter *This);
-    HRESULT(STDMETHODCALLTYPE *Clone)(ICounter *This, ICounter **ppCounter);
-    HRESULT(STDMETHODCALLTYPE *Query)(ICounter *This, int tag, REFIID riid, void **ppv);
+    Desc*(STDMETHODCALLTYPE* GetDesc)(ICounter* This, Desc* RetVal);
+    UINT(STDMETHODCALLTYPE* Count)(ICounter* This);
+    void(STDMETHODCALLTYPE* Reset)(ICounter* This);
+    HRESULT(STDMETHODCALLTYPE* Clone)(ICounter* This, ICounter** ppCounter);
+    HRESULT(STDMETHODCALLTYPE* Query)(ICounter* This, int tag, REFIID riid, void** ppv);
 } ICounterVtbl;
 
 struct ICounter {
-    const struct ICounterVtbl *lpVtbl;
+    const struct ICounterVtbl* lpVtbl;
 };
 
 typedef struct IOrphan IOrphan;
 
 typedef struct IOrphanVtbl {
-    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IOrphan *This, REFIID riid, void **ppvObject);
-    ULONG(STDMETHODCALLTYPE *AddRef)(IOrphan *This);
-    ULONG(STDMETHODCALLTYPE *Release)(IOrphan *This);
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IOrphan* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IOrphan* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IOrphan* This);
 } IOrphanVtbl;
 
 struct IOrphan {
-    const struct IOrphanVtbl *lpVtbl;
+    const struct IOrphanVtbl* lpVtbl;
 };
 
 /* MIDL headers (wincodec.h) give most IIDs only in their C++ section: the raw text is scanned.
@@ -75,11 +76,11 @@ struct IOrphan {
    both stay without an IID. */
 #if defined(__cplusplus) && !defined(CINTERFACE)
 MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90")
-IMidl : public IUnknown {};
+IMidl : public IUnknown{};
 MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8fzz")
-IBadHex : public IUnknown {};
+IBadHex : public IUnknown{};
 MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f9")
-IShort : public IUnknown {};
+IShort : public IUnknown{};
 #endif
 
 /* An anonymous member is not bound, so a slot taking Split by value cannot be typed: it stays a
@@ -93,36 +94,36 @@ typedef struct Split {
 
 typedef struct IMidl IMidl;
 typedef struct IMidlVtbl {
-    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IMidl *This, REFIID riid, void **ppvObject);
-    ULONG(STDMETHODCALLTYPE *AddRef)(IMidl *This);
-    ULONG(STDMETHODCALLTYPE *Release)(IMidl *This);
-    HRESULT(STDMETHODCALLTYPE *Take)(IMidl *This, Split value);
-    UINT(STDMETHODCALLTYPE *After)(IMidl *This);
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IMidl* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IMidl* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IMidl* This);
+    HRESULT(STDMETHODCALLTYPE* Take)(IMidl* This, Split value);
+    UINT(STDMETHODCALLTYPE* After)(IMidl* This);
     /* By pointer it stays callable: the slot and wrapper take an untyped pointer. */
-    HRESULT(STDMETHODCALLTYPE *Peek)(IMidl *This, const Split *value);
+    HRESULT(STDMETHODCALLTYPE* Peek)(IMidl* This, const Split* value);
 } IMidlVtbl;
 struct IMidl {
-    const struct IMidlVtbl *lpVtbl;
+    const struct IMidlVtbl* lpVtbl;
 };
 
 typedef struct IBadHex IBadHex;
 typedef struct IBadHexVtbl {
-    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IBadHex *This, REFIID riid, void **ppvObject);
-    ULONG(STDMETHODCALLTYPE *AddRef)(IBadHex *This);
-    ULONG(STDMETHODCALLTYPE *Release)(IBadHex *This);
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IBadHex* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IBadHex* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IBadHex* This);
 } IBadHexVtbl;
 struct IBadHex {
-    const struct IBadHexVtbl *lpVtbl;
+    const struct IBadHexVtbl* lpVtbl;
 };
 
 typedef struct IShort IShort;
 typedef struct IShortVtbl {
-    HRESULT(STDMETHODCALLTYPE *QueryInterface)(IShort *This, REFIID riid, void **ppvObject);
-    ULONG(STDMETHODCALLTYPE *AddRef)(IShort *This);
-    ULONG(STDMETHODCALLTYPE *Release)(IShort *This);
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IShort* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IShort* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IShort* This);
 } IShortVtbl;
 struct IShort {
-    const struct IShortVtbl *lpVtbl;
+    const struct IShortVtbl* lpVtbl;
 };
 
 /* SAL on slots (sal.h spelling, defined empty): a sized out-array `_Out_writes_(n) Y**` is not
@@ -134,12 +135,12 @@ DEFINE_GUID(IID_ISized, 0x55667788, 0x99aa, 0xbbcc, 0x0f, 0x0e, 0x0d, 0x0c, 0x0b
 
 typedef struct ISized ISized;
 typedef struct ISizedVtbl {
-    HRESULT(STDMETHODCALLTYPE *QueryInterface)(ISized *This, REFIID riid, void **ppvObject);
-    ULONG(STDMETHODCALLTYPE *AddRef)(ISized *This);
-    ULONG(STDMETHODCALLTYPE *Release)(ISized *This);
-    HRESULT(STDMETHODCALLTYPE *GetMany)(ISized *This, UINT n, _Out_writes_(n) ISized **items);
-    HRESULT(STDMETHODCALLTYPE *GetOne)(ISized *This, _COM_Outptr_ ISized **item);
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(ISized* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(ISized* This);
+    ULONG(STDMETHODCALLTYPE* Release)(ISized* This);
+    HRESULT(STDMETHODCALLTYPE* GetMany)(ISized* This, UINT n, _Out_writes_(n) ISized** items);
+    HRESULT(STDMETHODCALLTYPE* GetOne)(ISized* This, _COM_Outptr_ ISized** item);
 } ISizedVtbl;
 struct ISized {
-    const struct ISizedVtbl *lpVtbl;
+    const struct ISizedVtbl* lpVtbl;
 };
