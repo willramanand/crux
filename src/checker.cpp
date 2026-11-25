@@ -11635,6 +11635,10 @@ class Checker {
             }
         }
         if (e->kind == Expr::New) {
+            // HX1.4: `new fn [..]` has no written type to read; its owner forms when checked.
+            if (e->args[0]->kind == Expr::Name && e->args[0]->text.starts_with("$closure")) {
+                return std::nullopt;
+            }
             auto value = literal_type(*e->args[0], {});
             return Type::compose(Type::Owner, std::move(value));
         }

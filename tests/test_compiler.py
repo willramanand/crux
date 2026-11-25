@@ -7593,6 +7593,33 @@ fn main():i32{
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
 
+    def test_new_closure_into_optional_owner(self):
+        # HX1.4 (DF.1a): `new fn [..]` initializes an `(own FnMut(..))?` local, slot or argument
+        # (was E0100 "unknown type '$closure0'": the optional hint read the closure as a type).
+        self.native(
+            "module main;\n"
+            "fn take(h: (own FnMut(i32): i32)?): i32 {\n"
+            "    if let f = move h { var g = move f; return g(4); }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var k = 1;\n"
+            "    var h: (own FnMut(i32): i32)? = null;\n"
+            "    h = new fn [move k](x: i32): i32 { k += x; return k; };\n"
+            "    var t = 0;\n"
+            "    if let f = &mut h { t += f(2); }\n"
+            "    var j = 1;\n"
+            "    var slots: ((own FnMut(i32): i32)?)[2] = [null, null];\n"
+            "    slots[1] = new fn [move j](x: i32): i32 { j += x; return j; };\n"
+            "    let n: usize = 2;\n"
+            "    for (i in 0..n) { if let s = &mut slots[i] { t += s(2); t += s(3); } }\n"
+            "    var m = 0;\n"
+            "    t += take(new fn [move m](x: i32): i32 { m += x; return m; });\n"
+            "    return t;\n"
+            "}\n",
+            3 + 9 + 4,
+        )
+
     def test_owned_closure_in_container(self):
         # HX1.4 (L1442): an `own FnMut` held in a container is callable by index and through a
         # `&mut` binding (`h(x)` = `(*h)(x)`); a shared binding cannot call an FnMut.
