@@ -1791,10 +1791,12 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] R8.6 [O] Channels + AtomicShared (concurrency.md Steps R8.6): `sync::channel` bounded MPSC (Mutex + 2
       Condvar ring; 4 x 10^6 ordered, backpressure, disconnect both ways, D882 surface), `AtomicShared` /
       `AtomicWeak` (differential vs `Shared`, clone / upgrade races, TSan clean); LSP lists statics
-- [ ] R8.1 friction carry: `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
+- [x] R8.1 friction carry (done `r8-c`: arm / `if let` bindings capturable, pointer methods on explicit generic
+      call results, std::sys::windows `((const u16*)?)*` out-param): `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
       cannot capture a match-arm binding (E0100, same date) -> pattern bindings are locals for capture lists
-- [ ] D860 carry (R8.1): std buffers (`ArrayList` / `String` / `Path` / `Map` ...) are neither Share nor Transfer
+- [x] D860 carry (R8.1; done `r8-c`: AllocRef.shared over AtomicShared, std::sync::atomic_shared module, atomic
+      testing allocators): std buffers (`ArrayList` / `String` / `Path` / `Map` ...) are neither Share nor Transfer
       because `AllocRef.shared` keeps a non-atomic `Shared` count -> after `AtomicShared` (R8.6) make
       `AllocRef.shared` take an atomic count + `A: Share + Transfer`, AllocRef both, restore the ArrayList
       opt-ins (memory-model.md D860; friction-log 2026-11-24 R8.1)
