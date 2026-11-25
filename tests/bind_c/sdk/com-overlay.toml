@@ -14,3 +14,20 @@ type = "D3D12_GPU_DESCRIPTOR_HANDLE"
 
 [[address]]
 type = "D3D12_GPU_VIRTUAL_ADDRESS"
+
+# D-C362: COM aggregation. The new inner object keeps the controlling outer unknown WITHOUT
+# AddRef, so a borrowed outer could be dropped while the inner still delegates to it. bind-c's
+# outer-name rule already keeps these `unsafe`; the entries pin them should the rule narrow.
+# ocidl.h IClassFactory2.CreateInstanceLic has the same contract; ocidl.h is not in this leg's
+# header set (an entry for an unbound method is reported), so the name rule alone covers it.
+[[unsafe]]
+interface = "IClassFactory"
+method = "CreateInstance"
+
+[[unsafe]]
+interface = "ICallFactory"
+method = "CreateCall"
+
+[[unsafe]]
+interface = "IPSFactoryBuffer"
+method = "CreateProxy"

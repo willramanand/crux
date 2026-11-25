@@ -92,6 +92,25 @@ typedef struct IHoleVtbl {
     HRESULT(STDMETHODCALLTYPE* Rename)(IHole* This, __RPC__inout LPWSTR name);
     HRESULT(STDMETHODCALLTYPE* Fill)(IHole* This, _Out_ WCHAR* text);
     HRESULT(STDMETHODCALLTYPE* Mark)(IHole* This, _Inout_ char* text);
+    /* 5. COM aggregation (D-C362): the callee keeps the controlling outer unknown without
+       AddRef (objidlbase.h IClassFactory::CreateInstance, ICallFactory::CreateCall,
+       ocidl.h IClassFactory2::CreateInstanceLic), so dropping it frees what the inner object
+       still calls into. Never a proved borrow, `_In_` or `_In_opt_`, whatever the spelling. */
+    HRESULT(STDMETHODCALLTYPE* Make)(IHole* This, _In_opt_ IHole* pUnkOuter, REFIID riid,
+                                     _COM_Outptr_ void** ppvObject);
+    HRESULT(STDMETHODCALLTYPE* MakeCall)(IHole* This, REFIID riid, _In_opt_ IHole* pCtrlUnk,
+                                         REFIID riid2, _COM_Outptr_ IHole** ppv);
+    HRESULT(STDMETHODCALLTYPE* MakeLic)(IHole* This, _In_opt_ IHole* pUnkOuter_,
+                                        _In_opt_ IHole* pUnkReserved, REFIID riid,
+                                        _COM_Outptr_ void** ppvObj);
+    void(STDMETHODCALLTYPE* Aggregate)(IHole* This, _In_ IHole* punkOuter);
+    void(STDMETHODCALLTYPE* Control)(IHole* This, _In_ IHole* pUnkControlling);
+    void(STDMETHODCALLTYPE* Controlled)(IHole* This, _In_ IHole* controllingUnknown);
+    void(STDMETHODCALLTYPE* Wrap)(IHole* This, _In_opt_ IHole* OuterObject);
+    void(STDMETHODCALLTYPE* WrapOuter)(IHole* This, _In_ IHole* pOuter);
+    /* An ordinary interface argument (Advise sink, device): COM rules make a callee that keeps
+       it AddRef it, so the borrow stays proved. */
+    void(STDMETHODCALLTYPE* Use)(IHole* This, _In_ IHole* pSink);
 } IHoleVtbl;
 struct IHole {
     const struct IHoleVtbl* lpVtbl;

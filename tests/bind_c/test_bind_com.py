@@ -515,11 +515,23 @@ def unsound_legs(crux, work):
     expect("non-const character pointers stay raw in every direction",
            unsafe("Rename") and unsafe("Fill") and unsafe("Mark") and
            "&mut WCHAR" not in text and "&mut c_char" not in text, text)
+    # D-C362: the aggregation outer unknown is kept by the callee without AddRef.
+    for method, outer in (("Make", "pUnkOuter"), ("MakeCall", "pCtrlUnk"),
+                          ("MakeLic", "pUnkOuter_"), ("Aggregate", "punkOuter"),
+                          ("Control", "pUnkControlling"), ("Controlled", "controllingUnknown"),
+                          ("Wrap", "OuterObject"), ("WrapOuter", "pOuter")):
+        expect(f"aggregation outer keeps IHole.{method} unsafe, `{outer}` a raw pointer",
+               unsafe(method) and f"{outer}: IHole*?" in wrapper_line(text, f"IHole.{method}"),
+               wrapper_line(text, f"IHole.{method}"))
+    expect("an ordinary interface argument stays a proved borrow",
+           wrapper_line(text, "IHole.Use") == "pub fn IHole.Use(self: &IHole, pSink: &IHole) {",
+           wrapper_line(text, "IHole.Use"))
     expect("every IHole wrapper is accounted for",
            all(wrapper_line(text, f"IHole.{m}") for m in (
                "SetMany", "Names", "Bare", "BareText", "One", "OneText", "SetTargets",
                "SetSized", "GetCounted", "SetOne", "SetAt", "Write", "View", "Jump", "Slot",
-               "Token", "GetHandle", "Rename", "Fill", "Mark")), text)
+               "Token", "GetHandle", "Rename", "Fill", "Mark", "Make", "MakeCall", "MakeLic",
+               "Aggregate", "Control", "Controlled", "Wrap", "WrapOuter", "Use")), text)
     typo = work / "unsound" / "typo.toml"
     typo.write_text('schema = 1\n[[single]]\ninterface = "IHole"\nmethod = "SetOne"\n'
                     'param = "pTargte"\n[[address]]\ntype = "HOLE_TOKNE"\n', encoding="utf-8")

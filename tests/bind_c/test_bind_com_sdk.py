@@ -307,6 +307,16 @@ def main():
                    "ID3D12Device.CreateConstantBufferView", "ID3D12Device.CopyDescriptorsSimple"):
         expect(f"unsafe: {method}", f"\npub unsafe fn {method}(" in text and
                f"\npub fn {method}(" not in text)
+    # D-C362: the aggregation outer unknown is kept without AddRef; never a safe borrow.
+    for method in ("IClassFactory.CreateInstance", "ICallFactory.CreateCall",
+                   "IPSFactoryBuffer.CreateProxy"):
+        expect(f"unsafe: {method} (aggregation outer)",
+               re.search(rf"\npub unsafe fn {re.escape(method)}[(<]", text) is not None and
+               re.search(rf"\npub fn {re.escape(method)}[(<]", text) is None)
+    outer_param = re.compile(r", \w*(?i:outer|ctrlunk|unkcontrol|controlling)\w*: \(?&")
+    expect("no wrapper borrows an aggregation outer (`pUnkOuter: &X` / `(&X)?`)",
+           not [line for line in text.splitlines()
+                if line.startswith(("pub fn ", "pub unsafe fn ")) and outer_param.search(line)])
     # A parameter (`, name: T`), not a result (`): T`): returning an address reads nothing.
     address_param = re.compile(r", \w+: [^,):]*(DESCRIPTOR_HANDLE|GPU_VIRTUAL_ADDRESS)")
     expect("no safe wrapper takes an address-like D3D12 value",

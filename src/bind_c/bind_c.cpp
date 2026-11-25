@@ -2214,6 +2214,21 @@ class Generator {
         return false;
     }
 
+    // H9.3e (D-C362): an interface parameter whose name says it is a COM aggregation's
+    // controlling unknown (`pUnkOuter`, `punkOuter`, `pCtrlUnk`, `pUnkControlling`,
+    // `controllingUnknown`, `OuterObject`). The inner object keeps that pointer WITHOUT AddRef
+    // (COM aggregation rules), so a borrow would let safe code drop the outer while the inner
+    // still delegates AddRef / QueryInterface to it. Matched loosely: a false hit only costs
+    // an `unsafe fn`.
+    static bool aggregation_outer_name(std::string_view name) {
+        std::string lower(name);
+        for (char& c : lower) {
+            c = char(std::tolower(static_cast<unsigned char>(c)));
+        }
+        const auto has = [&](std::string_view part) { return lower.find(part) != lower.npos; };
+        return has("outer") || has("ctrlunk") || has("unkcontrol") || has("controlling");
+    }
+
     bool integer_type(CXType type) {
         switch (clang_.clang_getCanonicalType(type).kind) {
         case CXType_Char_U:
@@ -2453,8 +2468,14 @@ class Generator {
         const bool in = slot_sal(slot, index, "_In_");
         const bool in_opt = slot_sal(slot, index, "_In_opt_");
         const bool out = slot_sal(slot, index, "_Out_") || slot_sal(slot, index, "_Inout_");
-        if (const std::string iface = com_interface_name(pointee);
-            !iface.empty() && !read_only && (in || in_opt)) {
+        // D-C362: an aggregation outer is retained without AddRef: never a proved borrow.
+        const bool outer = size_t(index) < slot.params.size() &&
+                           aggregation_outer_name(slot.params[size_t(index)]);
+        const std::string iface = com_interface_name(pointee);
+        if (!iface.empty() && outer) {
+            return raw();
+        }
+        if (!iface.empty() && !read_only && (in || in_opt)) {
             return in ? ComParam{"&" + iface, "com::this_ptr(#)"}
                       : ComParam{"(&" + iface + ")?", "com::opt_this(#)"};
         }
