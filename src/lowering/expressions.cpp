@@ -561,10 +561,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             return;
         }
         if (e.text.starts_with("atomic.")) {
-            // H4.2 compare_exchange*: `T fails T`; H4.2c: a `T*?` load / swap is a memory value.
-            if (const auto value = atomic_operation(e, &dest)) {
-                fn.store(value, dest);
-            }
+            // H4.2 compare_exchange*: `T fails T` is the only memory-valued atomic (a niche
+            // `T*?` load / swap is an SSA word, H4.2c), written straight into `dest`.
+            atomic_operation(e, &dest);
             return;
         }
         if (e.text.starts_with("read")) {
