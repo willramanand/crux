@@ -109,7 +109,10 @@ fn uninit_value<T>(): T;
 /// A `T` that borrows (a ref struct, a reference, a view) is checked as the store `*dest =
 /// value` at the call (SA.12, spec section 6): a local `dest` takes `value`'s loans; through a
 /// parameter's reference `value` may carry only loans `*dest` already holds (`null` takes an
-/// item out: `memory::replace(&mut self.it, null)`). `old` holds `*dest`'s loans.
+/// item out: `memory::replace(&mut self.it, null)`). `old` holds `*dest`'s old loans and also
+/// the loans `value` stored: the signature `T from dest` cannot tell `old` from the stored
+/// value, so a set-and-get (`replace(&mut d, v)` then using `old` past `v`'s source) is checked
+/// as if `old` were `value`.
 pub fn replace<ref T>(dest: &mut T, value: T): T from dest {
     unsafe {
         var old = uninit_value<T>();
