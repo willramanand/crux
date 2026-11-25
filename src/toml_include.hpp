@@ -11,7 +11,11 @@
                                                  int line) noexcept {
     std::fprintf(stderr, "internal error: toml++ assertion failed: %s (%s:%d)\n", expr, file, line);
     std::fflush(stderr);
+#ifdef CRUX_TOML_ASSERT_ABORT
+    std::abort(); // CRUX_FUZZ builds: libFuzzer saves the input only on a signal
+#else
     std::_Exit(70);
+#endif
 }
 
 #ifndef TOML_ASSERT

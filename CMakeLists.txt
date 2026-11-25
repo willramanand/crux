@@ -103,6 +103,8 @@ if(CRUX_SANITIZE_THREAD)
 endif()
 if(CRUX_FUZZ)
   add_compile_options(-fsanitize=fuzzer-no-link)
+  # toml++ internal asserts abort (not _Exit) so libFuzzer writes the crash-* reproducer.
+  add_compile_definitions(CRUX_TOML_ASSERT_ABORT)
 endif()
 # H1.6 (D85, D514): llvm-symbolizer beside the configured clang; `crux symbolize` spawns it by
 # argv and the ASan variants bake it (below).
