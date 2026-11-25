@@ -200,6 +200,37 @@ fn main(): i32 {
 A `c struct` or `c union` field may be an `extern C fn(T): R` (an ops table, a window class's
 procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never native `bool`.
 
+## Other calling conventions: `extern <abi> fn`
+
+`C` is the target's own C convention. The other names pick a fixed x86-64 convention on any
+host, for declarations, `export` definitions and pointer types alike:
+
+| Name | Meaning |
+|---|---|
+| `C` | the target's C convention |
+| `sysv64` | System V x86-64 (`__attribute__((sysv_abi))`), x86-64 only |
+| `win64` | Microsoft x64 (`__attribute__((ms_abi))`), x86-64 only |
+| `efiapi` | UEFI: `win64` on x86-64, `C` on aarch64 |
+| `vectorcall` | Microsoft `__vectorcall`, windows-x64 only; records and `i128` by value wait (`E0609`) |
+
+```crux
+module app;
+extern win64 fn ms_entry(a: c_int): c_int;          // a Windows-convention symbol on Linux
+export sysv64 fn sysv_entry(a: c_int): c_int { return a + 1; }
+extern sysv64 fn on_event(code: c_int): c_int { return code * 2; }   // body form
+```
+
+The body form `extern <abi> fn f(..) { .. }` is a Crux-local function (no C symbol, so no
+`@link::name`: `E0603`) that is safe to call and whose address is an `extern <abi> fn(..)`
+pointer: a callback for C without exporting a name. Write `extern <abi> unsafe fn` to make
+calling it unsafe (its address is still an `extern <abi> fn(..)` pointer). The convention is part of the pointer type: `extern C fn(c_int): c_int` and
+`extern win64 fn(c_int): c_int` never convert, even on Windows where both use the same
+registers (`E0102`). An unknown name, a 32-bit-only convention (`stdcall`, `fastcall`,
+`thiscall`, `cdecl`: write `C` on x86-64), or a name the target lacks is `E0608`; `...` needs
+`extern C` (`E0871`). Generic body-form functions are not implemented yet (`E0901`).
+`crux bind-c` binds `ms_abi` / `sysv_abi` / `__vectorcall` declarations and pointers under
+these names.
+
 ## C variadics: `...`
 
 An `extern C fn` import may end its parameters with `...` (`printf`, `snprintf`, `open`). A call

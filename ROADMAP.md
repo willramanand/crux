@@ -924,8 +924,11 @@ Doc saved 2026-11-23 (planner): steps H6.0-H6.6 (H6.3 split a / b); H6.0 = LLVM-
 - [x] H6.0 [O] Design doc + feasibility audit: LLVM-C calls (call conv, section, linkage, visibility, inline asm
       dialect, naked attr, `!srcloc` + diagnostic handler), lld options per object format (h9-6: all reachable via
       LLVM-C 23.1.1; audit table + D-C347-D-C351 in codegen-control.md; asm needs AsmParser inits)
-- [ ] H6.1 [O] ABI names `extern <abi> fn` (decl, body, type): C, sysv64, win64, efiapi, vectorcall; E0608.
-      Check: C twin calls both ways per convention, incl. win64 on Linux + sysv64 on Windows
+- [x] H6.1 [O] ABI names `extern <abi> fn` (decl, body, type): C, sysv64, win64, efiapi, vectorcall; E0608.
+      Check: C twin calls both ways per convention, incl. win64 on Linux + sysv64 on Windows (h6-1: ctest
+      c-abi-twins, bind-c `ms_abi` / `sysv_abi`; D-C364-D-C367; generic body form -> H9.3d)
+- [ ] H6.1b [O] vectorcall records (HFA / HVA in XMM, by reference past 6 regs) + `i128`; drops E0609 (D-C364).
+      Check: vectorcall HFA twin both ways (Win)
 - [ ] H6.2 [O] `@link::section/weak/visibility/name/used`, weak import as optional fn pointer, E0825.
       Check: `llvm-readobj` section / symbol tests ELF + COFF; weak-absent call path test
 - [ ] H6.3 [O] Inline asm (statement + module level), operands / classes / options, E0821 / E0822 incl. assembler
