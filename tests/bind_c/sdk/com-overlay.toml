@@ -31,3 +31,76 @@ method = "CreateCall"
 [[unsafe]]
 interface = "IPSFactoryBuffer"
 method = "CreateProxy"
+
+# D-C363: a callee may keep a borrowed interface pointer WITHOUT AddRef, and no header shows it,
+# so a wrapper with an interface argument is safe only when an entry here vouches that the callee
+# follows the COM default rule ("AddRef must be called for every new copy of an interface
+# pointer", learn.microsoft.com com/rules-for-managing-reference-counts). Only families whose
+# contract can be cited are listed.
+#
+# NEVER list D3D12 command lists / queues (ID3D12GraphicsCommandList*, ID3D12CommandList,
+# ID3D12CommandQueue) nor ID3D12Device.CreateCommandList: they record interface pointers
+# WITHOUT AddRef (verifier 3 on WARP: debug layer msg 921 "object referenced in the command list
+# being closed was deleted"; d3d12 docs make the app keep referenced objects alive until the GPU
+# is done). IConnectionPoint.Advise (ocidl.h) qualifies but is not in this leg's header set.
+
+# DXGI swap chains keep pDevice (D3D12: the command queue), pWindow and pRestrictToOutput and
+# hand them back from GetDevice / GetCoreWindow / GetRestrictToOutput, which the COM rule
+# "retrieving a copy of an internally stored pointer" makes AddRef: the stored copies are counted.
+[[addref]]
+interface = "IDXGIFactory2"
+method = "CreateSwapChainForComposition"
+reason = "dxgi1_2.h: the swap chain stores pDevice / pRestrictToOutput as counted references (IDXGIDeviceSubObject::GetDevice, IDXGISwapChain1::GetRestrictToOutput return them AddRef'd)"
+
+[[addref]]
+interface = "IDXGIFactory2"
+method = "CreateSwapChainForCoreWindow"
+reason = "dxgi1_2.h: the swap chain stores pDevice / pWindow / pRestrictToOutput as counted references (GetDevice, GetCoreWindow, GetRestrictToOutput return them AddRef'd)"
+
+[[addref]]
+interface = "IDXGIFactory3"
+method = "CreateSwapChainForComposition"
+reason = "inherited IDXGIFactory2 slot: the swap chain stores pDevice / pRestrictToOutput as counted references"
+
+[[addref]]
+interface = "IDXGIFactory3"
+method = "CreateSwapChainForCoreWindow"
+reason = "inherited IDXGIFactory2 slot: the swap chain stores pDevice / pWindow / pRestrictToOutput as counted references"
+
+[[addref]]
+interface = "IDXGIFactory4"
+method = "CreateSwapChainForComposition"
+reason = "inherited IDXGIFactory2 slot: the swap chain stores pDevice / pRestrictToOutput as counted references"
+
+[[addref]]
+interface = "IDXGIFactory4"
+method = "CreateSwapChainForCoreWindow"
+reason = "inherited IDXGIFactory2 slot: the swap chain stores pDevice / pWindow / pRestrictToOutput as counted references"
+
+# WIC codecs (windowscodecs.dll) are classic COM objects with no documented exception to the
+# default rule: a decoder / encoder initialized from a stream keeps it (frames decode / encode
+# later, WICDecodeMetadataCacheOnDemand reads on demand) as a counted reference.
+[[addref]]
+interface = "IWICImagingFactory"
+method = "CreateDecoderFromStream"
+reason = "wincodec.h: the new decoder is initialized from pIStream (IWICBitmapDecoder::Initialize) and keeps it per the COM default AddRef rule"
+
+[[addref]]
+interface = "IWICImagingFactory3"
+method = "CreateDecoderFromStream"
+reason = "inherited IWICImagingFactory slot: the new decoder keeps pIStream per the COM default AddRef rule"
+
+[[addref]]
+interface = "IWICBitmapDecoder"
+method = "Initialize"
+reason = "wincodec.h: the decoder reads pIStream for later frames and metadata, keeping it per the COM default AddRef rule"
+
+[[addref]]
+interface = "IWICBitmapEncoder"
+method = "Initialize"
+reason = "wincodec.h: pIStream is the output stream the encoder writes at Commit, kept per the COM default AddRef rule"
+
+[[addref]]
+interface = "IWICStream"
+method = "InitializeFromIStream"
+reason = "wincodec.h: the WIC stream wraps pIStream and forwards every later call to it, keeping it per the COM default AddRef rule"

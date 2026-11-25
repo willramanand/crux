@@ -108,10 +108,33 @@ typedef struct IHoleVtbl {
     void(STDMETHODCALLTYPE* Controlled)(IHole* This, _In_ IHole* controllingUnknown);
     void(STDMETHODCALLTYPE* Wrap)(IHole* This, _In_opt_ IHole* OuterObject);
     void(STDMETHODCALLTYPE* WrapOuter)(IHole* This, _In_ IHole* pOuter);
-    /* An ordinary interface argument (Advise sink, device): COM rules make a callee that keeps
-       it AddRef it, so the borrow stays proved. */
+    /* 6. Retention (D-C363): a callee may keep a borrowed interface pointer WITHOUT AddRef
+       (d3d12.h ID3D12GraphicsCommandList::SetPipelineState / CopyResource / EndQuery: debug
+       layer msg 921 when the object dies before the list closes). No header shows it, so an
+       interface argument is unproved unless the overlay's [[addref]] vouches for the method
+       (Advise) or the whole interface (IVouch). */
+    void(STDMETHODCALLTYPE* Keep)(IHole* This, _In_ IHole* pObject);
+    void(STDMETHODCALLTYPE* KeepOpt)(IHole* This, _In_opt_ IHole* pObject);
     void(STDMETHODCALLTYPE* Use)(IHole* This, _In_ IHole* pSink);
+    HRESULT(STDMETHODCALLTYPE* Advise)(IHole* This, _In_ IHole* pSink, _Out_ ULONG* pCookie);
 } IHoleVtbl;
 struct IHole {
     const struct IHoleVtbl* lpVtbl;
+};
+
+DEFINE_GUID(IID_IVouch, 0x21222324, 0x2526, 0x2728, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30);
+
+/* Every method vouched by one `method = "*"` entry. */
+typedef struct IVouch IVouch;
+typedef struct IVouchVtbl {
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IVouch* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IVouch* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IVouch* This);
+    void(STDMETHODCALLTYPE* Attach)(IVouch* This, _In_ IHole* pHole);
+    void(STDMETHODCALLTYPE* AttachOpt)(IVouch* This, _In_opt_ IHole* pHole);
+    /* Still an aggregation outer: [[addref]] never proves one (D-C362). */
+    void(STDMETHODCALLTYPE* Outer)(IVouch* This, _In_ IHole* pUnkOuter);
+} IVouchVtbl;
+struct IVouch {
+    const struct IVouchVtbl* lpVtbl;
 };

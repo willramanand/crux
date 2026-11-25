@@ -375,6 +375,15 @@ class Generator {
                      "the spelling");
             }
         }
+        // `[[addref]]`: a typo, an unbound method, or a method with no borrowed interface
+        // argument (the entry vouches for nothing).
+        for (const auto& [key, reason] : overlay_->addref) {
+            if (!addref_used_.contains(key)) {
+                skip("overlay", key.substr(0, key.find('.')),
+                     cat("no borrowed interface argument of ", key,
+                         " (--com): its addref entry is not applied"));
+            }
+        }
     }
 
     // Object-like macros with a body, in bound files, in definition order (R6a.9b).
@@ -2432,7 +2441,26 @@ class Generator {
     struct ComParam {
         std::string type;
         std::string pass;
+        // A borrowed interface (`&X` / `(&X)?`): proved only under an [[addref]] entry (D-C363).
+        bool borrow = false;
     };
+
+    // H9.3e (D-C363): whether the overlay vouches that `iface.method` AddRefs every interface
+    // argument it keeps (`[[addref]]` per method or `iface.*`). A callee may retain a borrowed
+    // interface pointer WITHOUT AddRef (d3d12.h command lists: debug layer msg 921), and no
+    // header shows it, so an unvouched interface borrow keeps the wrapper `unsafe fn`.
+    bool addref_vouched(const std::string& iface, const std::string& method) {
+        if (!overlay_) {
+            return false;
+        }
+        for (const std::string& key : {iface + "." + method, iface + ".*"}) {
+            if (overlay_->addref.contains(key)) {
+                addref_used_.insert(key);
+                return true;
+            }
+        }
+        return false;
+    }
 
     // `counted`: the method has a count-like integer parameter (count_name, D-C359), so a
     // pointer is proved only when overlay `[[single]]` names it (`single`).
@@ -2476,8 +2504,8 @@ class Generator {
             return raw();
         }
         if (!iface.empty() && !read_only && (in || in_opt)) {
-            return in ? ComParam{"&" + iface, "com::this_ptr(#)"}
-                      : ComParam{"(&" + iface + ")?", "com::opt_this(#)"};
+            return in ? ComParam{"&" + iface, "com::this_ptr(#)", true}
+                      : ComParam{"(&" + iface + ")?", "com::opt_this(#)", true};
         }
         if (!pointer_free(pointee) || !(read_only ? in || in_opt : out)) {
             return raw();
@@ -2514,7 +2542,8 @@ class Generator {
     // One wrapper `pub fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72). H9.3e
     // (D-C352..D-C357): `self` is a sealed struct only a live COM object yields, so the wrapper
     // is safe iff every parameter is proved (com_param: values, references SAL / MIDL annotate,
-    // Bstr, Com results) and the overlay has no `[[unsafe]]` entry; else `pub unsafe fn`:
+    // Bstr, Com results; an interface borrow only under `[[addref]]`, D-C363) and the overlay
+    // has no `[[unsafe]]` entry; else `pub unsafe fn`:
     // - HRESULT + trailing `REFIID, void**` -> `<U: com::Interface>` returning `com::Com<U>`;
     // - HRESULT + trailing `Y**` (Y a COM interface) -> `com::Com<Y>`;
     // - HRESULT + overlay `status` -> the success code as `com::HResult`;
@@ -2621,7 +2650,9 @@ class Generator {
                 return std::nullopt;
             }
             const std::optional<std::string> mapped = form.type;
-            proved = proved && (text_in || !form.pass.empty());
+            // Asked even when already unproved: the entry is then used, not reported stale.
+            const bool vouched = !form.borrow || addref_vouched(iface, slot.name);
+            proved = proved && (text_in || !form.pass.empty()) && vouched;
             uses_bstr = uses_bstr || text_in;
             std::string name = size_t(i) < slot.params.size() ? slot.params[size_t(i)] : "";
             name = ascii_c_identifier(name) && !name.starts_with("com_") ? crux_name(name) : "";
@@ -2755,6 +2786,8 @@ class Generator {
     std::map<std::string, std::set<unsigned>> out_slot_;
     // H9.3e (D-C360): overlay `[[address]]` names a type walk reached (the rest are reported).
     std::set<std::string> address_seen_;
+    // H9.3e (D-C363): overlay `[[addref]]` keys a borrowed interface argument asked for.
+    std::set<std::string> addref_used_;
     std::map<std::string, unsigned> sal_floor_; // per file: end of the last function bound
     const Overlay* overlay_ = nullptr;
     std::vector<std::string> conflicts_;

@@ -317,6 +317,34 @@ def main():
     expect("no wrapper borrows an aggregation outer (`pUnkOuter: &X` / `(&X)?`)",
            not [line for line in text.splitlines()
                 if line.startswith(("pub fn ", "pub unsafe fn ")) and outer_param.search(line)])
+    # D-C363 (verifier 3, WARP debug layer msg 921): D3D12 command lists / queues keep interface
+    # pointers WITHOUT AddRef, so a borrowed interface argument is unproved unless [[addref]]
+    # vouches for the callee; these never are.
+    for method in ("ID3D12GraphicsCommandList.EndQuery", "ID3D12GraphicsCommandList.BeginQuery",
+                   "ID3D12GraphicsCommandList.SetPipelineState",
+                   "ID3D12GraphicsCommandList.SetGraphicsRootSignature",
+                   "ID3D12GraphicsCommandList.CopyResource",
+                   "ID3D12GraphicsCommandList.CopyBufferRegion",
+                   "ID3D12GraphicsCommandList.ExecuteBundle", "ID3D12GraphicsCommandList.Reset",
+                   "ID3D12GraphicsCommandList.ClearState",
+                   "ID3D12GraphicsCommandList4.SetPipelineState1",
+                   "ID3D12GraphicsCommandList10.CopyResource", "ID3D12Device.CreateCommandList",
+                   "ID3D12CommandQueue.CopyTileMappings"):
+        expect(f"unsafe: {method} (retention)",
+               re.search(rf"\npub unsafe fn {re.escape(method)}[(<]", text) is not None and
+               re.search(rf"\npub fn {re.escape(method)}[(<]", text) is None)
+    expect("no D3D12 command list / queue method borrows an interface in safe code",
+           not [line for line in text.splitlines()
+                if re.match(r"pub fn ID3D12(GraphicsCommandList\d*|CommandQueue)\.", line) and
+                re.search(r", \w+: \(?&ID3D12", line)])
+    # [[addref]]-vouched (sdk/com-overlay.toml): the callee AddRefs what it keeps.
+    for method in ("IWICImagingFactory.CreateDecoderFromStream", "IWICBitmapDecoder.Initialize",
+                   "IWICBitmapEncoder.Initialize"):
+        expect(f"safe: {method} ([[addref]])",
+               re.search(rf"\npub fn {re.escape(method)}[(<]", text) is not None)
+    expect("every [[addref]] entry vouches for a bound method", "[[addref]]" not in text and
+           "addref entry" not in text, "\n".join(line for line in text.splitlines()
+                                                 if "addref" in line.lower())[:4000])
     # A parameter (`, name: T`), not a result (`): T`): returning an address reads nothing.
     address_param = re.compile(r", \w+: [^,):]*(DESCRIPTOR_HANDLE|GPU_VIRTUAL_ADDRESS)")
     expect("no safe wrapper takes an address-like D3D12 value",

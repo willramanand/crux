@@ -52,6 +52,10 @@ struct Overlay {
     // C type names (typedef or record tag) whose integer value is an address (D-C360): never
     // part of a proved COM wrapper parameter.
     std::set<std::string> address_types;
+    // "Interface.Method" or "Interface.*" -> the SDK citation that the callee AddRefs every
+    // interface pointer it keeps (D-C363): only these wrappers may borrow an interface argument
+    // in safe code (retention is not visible in a header).
+    std::map<std::string, std::string> addref;
 };
 
 // Whether `kind` is a contract kind an overlay may state.

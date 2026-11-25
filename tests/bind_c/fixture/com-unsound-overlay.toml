@@ -1,6 +1,7 @@
 # H9.3e soundness config for com-unsound.h: SetOne's pointer is one element despite the
 # count-like `NumViews` (D-C359); HOLE_TOKEN is an address although its name and layout do not
-# say so (D-C360).
+# say so (D-C360); IHole.Advise and every IVouch method keep interface arguments only with an
+# AddRef (D-C363).
 schema = 1
 
 [[single]]
@@ -10,3 +11,14 @@ param = "pTarget"
 
 [[address]]
 type = "HOLE_TOKEN"
+
+# D-C363: the callee AddRefs any interface pointer it keeps (COM reference-counting rules).
+[[addref]]
+interface = "IHole"
+method = "Advise"
+reason = "test twin: Advise AddRefs the sink it stores (IConnectionPoint::Advise contract)"
+
+[[addref]]
+interface = "IVouch"
+method = "*"
+reason = "test twin: every IVouch method AddRefs the interface it keeps"

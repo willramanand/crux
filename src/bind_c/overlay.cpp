@@ -156,9 +156,9 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
         return std::nullopt;
     }
     Reader read{error};
-    if (!read.keys(
-            doc, "overlay",
-            {"schema", "param", "result", "interface", "status", "unsafe", "single", "address"})) {
+    if (!read.keys(doc, "overlay",
+                   {"schema", "param", "result", "interface", "status", "unsafe", "single",
+                    "address", "addref"})) {
         return std::nullopt;
     }
     if (doc["schema"].value_exact<int64_t>() != int64_t{1}) {
@@ -167,7 +167,7 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
     }
     Overlay overlay;
     for (std::string_view array_key :
-         {"param", "result", "interface", "status", "unsafe", "single", "address"}) {
+         {"param", "result", "interface", "status", "unsafe", "single", "address", "addref"}) {
         if (doc.get(array_key) && !read.tables(doc, array_key)) {
             return std::nullopt;
         }
@@ -295,6 +295,41 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
                 return std::nullopt;
             }
             overlay.address_types.insert(*type);
+        }
+    }
+    // `[[addref]]` (D-C363): the callee AddRefs every interface argument it keeps. `method` is
+    // one method or `*` (every method of the interface); `reason` (the SDK citation) is required.
+    if (const toml::array* vouched = read.tables(doc, "addref")) {
+        for (const toml::node& node : *vouched) {
+            const toml::table& entry = *node.as_table();
+            if (!read.keys(entry, "[[addref]]", {"interface", "method", "reason"})) {
+                return std::nullopt;
+            }
+            const auto interface = read.name(entry, "interface", "[[addref]]");
+            if (!interface) {
+                return std::nullopt;
+            }
+            const bool every = entry["method"].value_exact<std::string>() == std::string("*");
+            const auto method =
+                every ? std::optional<std::string>("*") : read.name(entry, "method", "[[addref]]");
+            if (!method) {
+                error = "[[addref]]: method must be an ASCII C identifier or *";
+                return std::nullopt;
+            }
+            bool ok = true;
+            const auto reason = read.text(entry, "reason", "[[addref]]", ok);
+            if (!ok || !reason) {
+                return std::nullopt;
+            }
+            if (reason->empty()) {
+                error = "[[addref]]: reason (the SDK citation) is required";
+                return std::nullopt;
+            }
+            const std::string key = *interface + "." + *method;
+            if (!overlay.addref.emplace(key, *reason).second) {
+                error = "[[addref]]: " + key + " is listed twice";
+                return std::nullopt;
+            }
         }
     }
     return overlay;

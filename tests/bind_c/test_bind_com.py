@@ -523,18 +523,42 @@ def unsound_legs(crux, work):
         expect(f"aggregation outer keeps IHole.{method} unsafe, `{outer}` a raw pointer",
                unsafe(method) and f"{outer}: IHole*?" in wrapper_line(text, f"IHole.{method}"),
                wrapper_line(text, f"IHole.{method}"))
-    expect("an ordinary interface argument stays a proved borrow",
-           wrapper_line(text, "IHole.Use") == "pub fn IHole.Use(self: &IHole, pSink: &IHole) {",
-           wrapper_line(text, "IHole.Use"))
+    # D-C363: retention is not in a header, so an interface borrow is default-deny; the borrow
+    # type stays (`&X` / `(&X)?`), only an [[addref]] entry makes the wrapper safe.
+    expect("an interface argument without [[addref]] keeps the wrapper unsafe (retention)",
+           wrapper_line(text, "IHole.Keep") ==
+           "pub unsafe fn IHole.Keep(self: &IHole, pObject: &IHole) {" and
+           wrapper_line(text, "IHole.KeepOpt") ==
+           "pub unsafe fn IHole.KeepOpt(self: &IHole, pObject: (&IHole)?) {" and
+           wrapper_line(text, "IHole.Use") ==
+           "pub unsafe fn IHole.Use(self: &IHole, pSink: &IHole) {",
+           text)
+    expect("[[addref]] per method / per interface (`*`) proves the borrow",
+           wrapper_line(text, "IHole.Advise") ==
+           "pub fn IHole.Advise(self: &IHole, pSink: &IHole, pCookie: &mut ULONG) fails "
+           "com::HResult {" and
+           wrapper_line(text, "IVouch.Attach") ==
+           "pub fn IVouch.Attach(self: &IVouch, pHole: &IHole) {" and
+           wrapper_line(text, "IVouch.AttachOpt") ==
+           "pub fn IVouch.AttachOpt(self: &IVouch, pHole: (&IHole)?) {", text)
+    expect("[[addref]] never proves an aggregation outer",
+           wrapper_line(text, "IVouch.Outer") ==
+           "pub unsafe fn IVouch.Outer(self: &IVouch, pUnkOuter: IHole*?) {",
+           wrapper_line(text, "IVouch.Outer"))
     expect("every IHole wrapper is accounted for",
            all(wrapper_line(text, f"IHole.{m}") for m in (
                "SetMany", "Names", "Bare", "BareText", "One", "OneText", "SetTargets",
                "SetSized", "GetCounted", "SetOne", "SetAt", "Write", "View", "Jump", "Slot",
                "Token", "GetHandle", "Rename", "Fill", "Mark", "Make", "MakeCall", "MakeLic",
-               "Aggregate", "Control", "Controlled", "Wrap", "WrapOuter", "Use")), text)
+               "Aggregate", "Control", "Controlled", "Wrap", "WrapOuter", "Keep", "KeepOpt",
+               "Use", "Advise")), text)
     typo = work / "unsound" / "typo.toml"
     typo.write_text('schema = 1\n[[single]]\ninterface = "IHole"\nmethod = "SetOne"\n'
-                    'param = "pTargte"\n[[address]]\ntype = "HOLE_TOKNE"\n', encoding="utf-8")
+                    'param = "pTargte"\n[[address]]\ntype = "HOLE_TOKNE"\n'
+                    '[[addref]]\ninterface = "IHole"\nmethod = "Advize"\nreason = "typo"\n'
+                    '[[addref]]\ninterface = "IHole"\nmethod = "SetAt"\nreason = "no interface"\n'
+                    '[[addref]]\ninterface = "IVouhc"\nmethod = "*"\nreason = "typo"\n',
+                    encoding="utf-8")
     ran = bind(crux, work / "unsound" / "typo.cx", "windows-x64", ["--com"],
                header="com-unsound.h", overlay=typo)
     typo_text = ((work / "unsound" / "typo.cx").read_text(encoding="utf-8")
@@ -543,6 +567,25 @@ def unsound_legs(crux, work):
            "no such COM parameter IHole.SetOne.pTargte" in typo_text and
            "HOLE_TOKNE" in typo_text and wrapper_line(typo_text, "IHole.SetOne").startswith("pub unsafe fn "),
            ran.stdout + ran.stderr + typo_text)
+    expect("[[addref]] typos / entries vouching nothing are reported; nothing is proved",
+           "IHole.Advize" in typo_text and "IHole.SetAt" in typo_text and
+           "IVouhc.*" in typo_text and
+           wrapper_line(typo_text, "IHole.Advise").startswith("pub unsafe fn ") and
+           wrapper_line(typo_text, "IVouch.Attach").startswith("pub unsafe fn "),
+           ran.stdout + ran.stderr + typo_text)
+    for bad, why in (('method = "Advise"\n', "reason missing"),
+                     ('method = "Advise"\nreason = ""\n', "empty reason"),
+                     ('method = "A*"\nreason = "x"\n', "method not an identifier or *"),
+                     ('method = "Advise"\nreason = "x"\nparam = "p"\n', "unknown key"),
+                     ('method = "Advise"\nreason = "x"\n[[addref]]\ninterface = "IHole"\n'
+                      'method = "Advise"\nreason = "y"\n', "listed twice")):
+        bad_toml = work / "unsound" / "bad.toml"
+        bad_toml.write_text('schema = 1\n[[addref]]\ninterface = "IHole"\n' + bad,
+                            encoding="utf-8")
+        ran = bind(crux, work / "unsound" / "bad.cx", "windows-x64", ["--com"],
+                   header="com-unsound.h", overlay=bad_toml)
+        expect(f"[[addref]] refused: {why}", ran.returncode != 0 and "[[addref]]" in ran.stderr,
+               ran.stdout + ran.stderr)
 
 
 def windows_legs(crux, cruxc, work):
@@ -603,10 +646,11 @@ def windows_legs(crux, cruxc, work):
            "pub unsafe fn IBuf.Swap(self: &IBuf, text: BSTR*?) fails com::HResult" in sized_text
            and "pub fn IBuf.Take(self: &IBuf): bstr::Bstr fails com::HResult" in sized_text,
            sized_text)
+    # IBuf.Pick borrows an interface no [[addref]] vouches for (D-C363): unsafe, same types.
     expect("H9.3e: `__RPC__out` / `__RPC__in(_opt)` prove; sized or unannotated stay unsafe",
            "pub fn IBuf.Size(self: &IBuf, w: &mut UINT, h: &mut UINT) fails com::HResult"
            in sized_text and
-           "pub fn IBuf.Pick(self: &IBuf, other: (&IBuf)?, vendor: (&GUID)?, kind: &GUID) "
+           "pub unsafe fn IBuf.Pick(self: &IBuf, other: (&IBuf)?, vendor: (&GUID)?, kind: &GUID) "
            "fails com::HResult" in sized_text and
            "pub unsafe fn IBuf.Load(self: &IBuf, items: (const UINT*)?, n: UINT)" in sized_text
            and "pub unsafe fn IBuf.Note(self: &IBuf, noted: UINT*?)" in sized_text, sized_text)
