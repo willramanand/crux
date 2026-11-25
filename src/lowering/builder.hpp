@@ -638,9 +638,9 @@ class FunctionBuilder {
     Value shuffle(const Value& a, const Value& b, const std::vector<uint32_t>& mask);
     // `<lanes x T>` with every lane `lane`.
     Value splat(const Value& lane, uint64_t lanes);
-    // `call result @<name>(arguments..)` of an LLVM intrinsic (overloads named by the caller,
+    // `call returns @<intrinsic>(arguments..)` of an LLVM intrinsic (overloads named by the caller,
     // see intrinsic_suffix).
-    Value intrinsic_call(const std::string& name, IrType result,
+    Value intrinsic_call(const std::string& intrinsic, IrType returns,
                          const std::vector<Value>& arguments);
     Value phi(IrType type, const std::vector<std::pair<Value, std::string>>& incoming);
 

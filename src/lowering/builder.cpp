@@ -1413,15 +1413,15 @@ Value FunctionBuilder::shuffle(const Value& a, const Value& b, const std::vector
                      a.type);
         }
     }
-    const auto result = types.vector(mask.size(), a.type->element);
-    return {result, emit().shuffle(a.type, a.ref, b.ref, result, mask)};
+    const auto shuffled = types.vector(mask.size(), a.type->element);
+    return {shuffled, emit().shuffle(a.type, a.ref, b.ref, shuffled, mask)};
 }
 Value FunctionBuilder::splat(const Value& lane, uint64_t lanes) {
     const auto vector = types.vector(lanes, lane.type);
     const auto one = insert_element(poison(vector), lane, integer(types.i64(), "0"));
     return shuffle(one, poison(vector), std::vector<uint32_t>(lanes, 0));
 }
-Value FunctionBuilder::intrinsic_call(const std::string& name, IrType result,
+Value FunctionBuilder::intrinsic_call(const std::string& intrinsic, IrType returns,
                                       const std::vector<Value>& arguments) {
     std::vector<IrType> parameters;
     std::vector<Arg> args;
@@ -1430,8 +1430,8 @@ Value FunctionBuilder::intrinsic_call(const std::string& name, IrType result,
         parameters.push_back(argument.type);
         args.emplace_back(argument);
     }
-    const auto& callee =
-        module.intrinsic({name, result, parameters, std::vector<IrType>(arguments.size()), {}});
+    const auto& callee = module.intrinsic(
+        {intrinsic, returns, parameters, std::vector<IrType>(arguments.size()), {}});
     return *call(callee, args);
 }
 Value FunctionBuilder::phi(IrType type,

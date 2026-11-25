@@ -9909,7 +9909,7 @@ class Checker {
         dereference(e->args[0]);
         t = e->args[0]->type;
         const Type& lane = *t.element;
-        Type result = *simd_method_type(t, op);
+        Type produced = *simd_method_type(t, op);
         const auto same_operands = [&](size_t count) {
             simd_arity(e, count,
                        count == 1 ? "one " + display_type(t) + " argument"
@@ -9952,22 +9952,22 @@ class Checker {
             simd_arity(e, 2, "two Simd arguments of one type");
             expression(e->args[1]);
             dereference(e->args[1]);
-            result = e->args[1]->type;
-            if (!result.simd() || result.length != t.length ||
-                result.element->bits() != lane.bits()) {
+            produced = e->args[1]->type;
+            if (!produced.simd() || produced.length != t.length ||
+                produced.element->bits() != lane.bits()) {
                 s.fail("E0102",
                        "select on a `" + display_type(t) + "` mask needs Simd operands of " +
                            std::to_string(t.length) + " lanes of " + std::to_string(lane.bits()) +
-                           " bits, found `" + display_type(result) + "`",
+                           " bits, found `" + display_type(produced) + "`",
                        e->args[1]->span);
             }
-            expression(e->args[2], result);
+            expression(e->args[2], produced);
             dereference(e->args[2]);
         } else if (op == "shuffle") {
-            simd_shuffle(e, t, result);
+            simd_shuffle(e, t, produced);
         }
         e->kind = Expr::PointerMethod;
-        e->type = result;
+        e->type = produced;
         e->cast_type = t;
         e->is_place = false;
         e->text = "simd." + op;
@@ -9976,8 +9976,8 @@ class Checker {
     // `a.shuffle([i0, ..])` / `a.shuffle(b, [i0, ..])` (spec SIMD rule 4): a constant index
     // array of M = 1..64 entries, each < N (one input) or < 2N (lanes of a, then b), else
     // E0852. The two-input form keeps b; the one-input form passes a twice (lowering). The
-    // indices land in the array literal's constants; `result` becomes `Simd<T, M>`.
-    void simd_shuffle(E& e, const Type& t, Type& result) {
+    // indices land in the array literal's constants; `shuffled` becomes `Simd<T, M>`.
+    void simd_shuffle(E& e, const Type& t, Type& shuffled) {
         if (e->args.size() != 2 && e->args.size() != 3) {
             s.fail("E0102", "shuffle takes `[indices]` or `other, [indices]`", e->span);
         }
@@ -10008,7 +10008,7 @@ class Checker {
             }
         }
         indices->type = Type::array(Type{"usize"}, indices->args.size());
-        result = Type::simd_of(*t.element, indices->args.size());
+        shuffled = Type::simd_of(*t.element, indices->args.size());
     }
     // `T.from_le_bytes([1, 2, 3, 4])` with constant bytes: the folded T (little-endian targets
     // only, so `ne` = `le`); nothing when a byte is not constant.
