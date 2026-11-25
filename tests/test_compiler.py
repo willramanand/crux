@@ -7990,6 +7990,26 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(head + body + "\n", code)
 
+    def test_static_defs_parameter_reborrow(self):
+        # DF.4a debt: a write through a reborrow of a borrowing parameter's referent (a field
+        # reborrow, a `&mut` match payload of an enum / Result) updates the parameter's own
+        # local (its referent is no local), so its static-defs row must name the parameter.
+        # Old code: CROSSCHECK E9000 "static defs miss symbol 0" on every row.
+        crosscheck = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        head = ("module main;\nenum G { none, held { c: i32 } }\nstruct S { n: i32; }\n"
+                "fn g(p: &mut i32) {}\n")
+        for body in [
+            "fn f(s: &mut S) { let c = &mut s.n; *c = 1; }",
+            "fn f(s: &mut S) { let c = &mut s.n; g(c); *c = 2; }",
+            "fn f(s: &mut G) { match s { .held { c } => { *c += 10; }, .none => {} } }",
+            "fn f(s: &mut Result<i32, G>) { match s { ok(c) => { *c = 1; }, err(e) => {} } }",
+            # A place through a C call's pointer (std::sys::posix `clear_errno`) has no class:
+            # old code indexed class -1 (crash, exit 3, no envelope).
+            "extern C fn loc(): i32*;\nfn f() { unsafe { *loc() = 0; } }",
+        ]:
+            with self.subTest(body=body):
+                self.accept(head + body + "\nfn main() {}\n", env=crosscheck)
+
     def test_c_function_pointers(self):
         # R6a.7 slice 1 (spec 14): `extern C fn(T): R` holds an `export C fn` / `extern C fn`
         # address; calls through it use the C convention (records by value: R6a.6) and need

@@ -1252,6 +1252,9 @@ class MayDefs {
     explicit MayDefs(const Function& function) {
         for (const auto& parameter : function.parameters) {
             node(parameter.symbol);
+            if (parameter.symbol >= 0 && parameter.type.contains_borrow()) {
+                parameters.push_back(parameter.symbol);
+            }
         }
         if (function.body) {
             statement(*function.body);
@@ -1259,8 +1262,27 @@ class MayDefs {
     }
     // sp6h (sp6 §7): the locals of the indirect Assign `st`'s slot class (none: not indirect).
     void slot_members(const Stmt& st, std::vector<int>& out) {
-        if (auto slot = slots.find(&st); slot != slots.end()) {
-            append_members(find(static_cast<uint32_t>(slot->second)), out);
+        // A place through a value no reference reached (`*c_call() = 0`: class -1) names no
+        // local's storage.
+        if (auto slot = slots.find(&st); slot != slots.end() && slot->second >= 0) {
+            const uint32_t root = find(static_cast<uint32_t>(slot->second));
+            append_members(root, out);
+            // A parameter's referent is no local: its facts live on the parameter's own local,
+            // so a write through a reborrow of it (`let c = &mut s.n; *c = 1`, a `&mut` match
+            // payload) defines the parameter too (DF.4a debt: CROSSCHECK E9000 otherwise).
+            for (const int parameter : parameters) {
+                std::unordered_set<uint32_t> seen;
+                for (uint32_t c = find(nodes.at(parameter)); seen.insert(c).second;) {
+                    if (pointee[c] < 0) {
+                        break;
+                    }
+                    c = find(static_cast<uint32_t>(pointee[c]));
+                    if (c == root) {
+                        out.push_back(parameter);
+                        break;
+                    }
+                }
+            }
         }
     }
     // sp6h: the locals of `symbol`'s class and of every class its references reach (a call's
@@ -1309,6 +1331,7 @@ class MayDefs {
     std::vector<uint32_t> parent, size;
     std::vector<int32_t> pointee;
     std::unordered_map<int, uint32_t> nodes;
+    std::vector<int> parameters; // borrowing parameters (their referents live outside the body)
     std::unordered_map<const Stmt*, int32_t> slots;          // indirect Assign -> its place's class
     std::unordered_map<uint32_t, std::vector<int>> members_; // class root -> its locals (lazy)
 
