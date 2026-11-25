@@ -207,6 +207,12 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D926 (H7.7) `std::math` constants are `f64` only (19: PI, TAU, E, SQRT_2, FRAC_1_SQRT_2, LN_2, LN_10, LOG2_E,
   LOG10_E, LOG2_10, LOG10_2, FRAC_PI_2/3/4/6/8, FRAC_1_PI, FRAC_2_PI, FRAC_2_SQRT_PI); `as f32` rounds once to
   the nearest f32. Alt: `f32::PI` associated consts (needs builtin assoc consts) or `_F32` twins.
+- D927 (h7-3d) Debt routing after H7.7: f16 / bf16 math methods stay with H7.8 (widening to the f32 CR result
+  rounds twice; each function needs an exhaustive 2^16 oracle first), math const-fold stays refused until cruxc
+  links the vendored objects (HX), aarch64 Simd align cap 16 (D903) waits for the first aarch64 run (H9; needs
+  packed records or datalayout vector entries). Win == Linux: per-function XOR of result bits pinned in
+  `test_float_math_vectors` (reference XOR for CR, Windows-recorded for the D923 derived six). Alt: do the f16
+  methods now via widen + round and document "<= 0.5 ulp + double rounding".
 - D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
