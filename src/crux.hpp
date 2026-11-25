@@ -923,6 +923,22 @@ inline constexpr std::string_view closure_bound_call = "crux_closure_bound$";
 inline constexpr std::string_view fn_pointer_vtable = "crux_vt$fnptr";
 // D116: link name of a generic fn's instance = base + `$g` + 32 hex of BLAKE3(canonical args).
 std::string instance_link_name(const std::string& base, const std::vector<Type>& args);
+// SA.12 (sa12-store-loans.md, D-C314): a `d: &mut T` parameter (`T` a `ref` type parameter)
+// the callee may store any `T` it receives into, and the parameters that can deliver one.
+// `Value` sources are `T` (their loans), `Referent` ones `&T` / `&mut T` (their referent's
+// carried loans), `Other` ones mention `T` otherwise (no position map, D-C315). A dest whose
+// referent only mentions `T` (`&mut T?`) is not `exact`: every source is `Other` for it.
+struct StoreInto {
+    enum Kind : uint8_t { Value, Referent, Other };
+    struct Source {
+        size_t index;
+        Kind kind;
+    };
+    std::vector<Source> sources;
+    size_t dest;
+    bool exact;
+};
+using StorePlan = std::shared_ptr<const std::vector<StoreInto>>;
 struct Expr {
     enum Kind {
         Integer,
@@ -1056,8 +1072,10 @@ struct Expr {
     bool operands_first = false;
     // R5.6a (D838): a call to a sealed fresh-loan fn (Function::fresh_loan).
     bool fresh_loan = false;
-    // DF.3b slice 9 (D775): a call to the shipped std::memory replace (Function::store_through).
-    bool store_through = false;
+    // SA.12 (D-C314): the callee's store plan (Function::store_into) and its `T from d` result
+    // (Function::store_result).
+    StorePlan store_into;
+    bool store_result = false;
     // R8.3 (concurrency.md S1-S2): a call to the shipped `thread::Scope.start`
     // (Function::scoped_spawn): its closure's loans must be the scope body's inputs and stay
     // live until the body ends.
@@ -1219,10 +1237,13 @@ struct Function {
     // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped std::arena
     // only (sealed by path, no user annotation): `&self -> &mut T`, each result a fresh place.
     bool fresh_loan = false;
-    // DF.3b slice 9 (D775): the shipped `std::memory::replace<ref T>` (sealed by path): its
-    // body moves bitwise, so every call is checked as the store `*dest = value` (same-loan
-    // store, D758) and the result carries the loans `*dest` held.
-    bool store_through = false;
+    // SA.12 (D-C314, replaces D775's sealed `replace`): from the signature, every `d: &mut T`
+    // parameter (`T` ref) with parameters that can deliver a `T`; each call stores their loans
+    // into `*d` (a caller local takes them, else the same-loan store, D758). `store_result`: a
+    // result typed `T` declared `from d` holds the loans `*d` held (the old value) and the ones
+    // the call stores (it may return the new value).
+    StorePlan store_into;
+    bool store_result = false;
     // R8.3 (sealed by path, std::thread): `Scope.start` (scoped_spawn), `thread::scope`
     // (scope_entry); scope_body marks the closure literal given to `thread::scope`, the one
     // function whose inputs a scoped start may borrow (S1).

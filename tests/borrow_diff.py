@@ -103,6 +103,8 @@ def build_corpus(names, work, tier, seed_count):
                 program(f"shapes/{name}-{n}", "module scaling; " + body, lifted)
             program(f"shapes/chain-reject-{n}", borrow_shapes.loan_chain(n, "y = 1;"), lifted)
             program(f"shapes/chain-wrapped-{n}", borrow_shapes.loan_chain(n, "", 2), lifted)
+            program(f"shapes/stores-{n}", "module scaling; " + borrow_shapes.stores(n), lifted)
+            program(f"shapes/stores-reject-{n}", "module scaling; " + borrow_shapes.stores(n, True), lifted)
             for name, text in borrow_shapes.liveness_depth_cases(n).items():
                 program(f"shapes/depth-{name}-{n}", text, lifted)
     if "budget" in names:

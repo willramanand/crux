@@ -1685,6 +1685,98 @@ bool type_mentions_parameter(const Type& t) {
            (t.element && type_mentions_parameter(*t.element)) ||
            (t.error && type_mentions_parameter(*t.error));
 }
+// SA.12: whether `text` holds the identifier `name` as a whole token (`Fn(): T`, `T.Item`).
+bool names_token(std::string_view text, std::string_view name) {
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+    };
+    for (size_t at = text.find(name); at != std::string_view::npos; at = text.find(name, at + 1)) {
+        const size_t end = at + name.size();
+        if ((at == 0 || !word(text[at - 1])) && (end == text.size() || !word(text[end]))) {
+            return true;
+        }
+    }
+    return false;
+}
+// SA.12 (D-C314, D-C315): whether a parameter typed `t` may hand the callee a value of the ref
+// type parameter `name`: `t` mentions it (also as `name.X`), a bounded or unknown type
+// parameter (an `Fn(): T` bound), an interface / fn type naming it, or is a parametric
+// aggregate (no position map: counts). Conservative: a false positive only refuses more.
+// `strict` (a dest referent): only `name` itself, no other parameter, counts.
+bool may_deliver(const Type& t, const Function& f, std::string_view name, bool strict = false) {
+    if (t.form == Type::Parameter) {
+        const std::string_view text = t.name.str();
+        if (names_token(text, name)) {
+            return true;
+        }
+        const auto found = std::find_if(f.generics.begin(), f.generics.end(),
+                                        [&](const GenericParam& g) { return g.name == text; });
+        return !strict && (found == f.generics.end() || !found->bounds.empty());
+    }
+    if ((t.form == Type::Interface || t.form == Type::FnPointer) &&
+        names_token(t.name.str(), name)) {
+        return true;
+    }
+    if (t.traits && t.traits->parametric) {
+        return true;
+    }
+    if (t.params) {
+        for (const auto& param : *t.params) {
+            if (may_deliver(param, f, name, strict)) {
+                return true;
+            }
+        }
+    }
+    return (t.element && may_deliver(*t.element, f, name, strict)) ||
+           (t.error && may_deliver(*t.error, f, name, strict));
+}
+// SA.12 (D-C314): the store plan of `f`, from its declared signature only (no names): per
+// `&mut` parameter whose referent is (exact) or mentions a ref type parameter `T`, the other
+// parameters that may deliver a `T`.
+StorePlan store_plan(const Function& f) {
+    std::vector<StoreInto> plan;
+    for (size_t d = 0; d < f.parameters.size(); ++d) {
+        const auto& type = f.parameters[d].type;
+        if (type.form != Type::MutableReference) {
+            continue;
+        }
+        const Type& referent = *type.element;
+        for (const auto& generic : f.generics) {
+            // An `Fn`-family bound implies `ref` (spec 6), seen on the parameter's type.
+            if (!generic.ref && !generic.type.borrow_parameter()) {
+                continue;
+            }
+            const auto named = [&](const Type& t) {
+                return t.form == Type::Parameter && t.name.str() == generic.name;
+            };
+            const bool exact = named(referent);
+            if (!exact && !may_deliver(referent, f, generic.name, true)) {
+                continue;
+            }
+            StoreInto entry{{}, d, exact};
+            for (size_t s = 0; s < f.parameters.size(); ++s) {
+                const auto& source = f.parameters[s].type;
+                if (s == d || !may_deliver(source, f, generic.name)) {
+                    continue;
+                }
+                auto kind = StoreInto::Other;
+                if (exact && named(source)) {
+                    kind = StoreInto::Value;
+                } else if (exact && source.reference() && named(*source.element)) {
+                    kind = StoreInto::Referent;
+                }
+                entry.sources.push_back({s, kind});
+            }
+            if (!entry.sources.empty()) {
+                plan.push_back(std::move(entry));
+            }
+        }
+    }
+    if (plan.empty()) {
+        return nullptr;
+    }
+    return std::make_shared<const std::vector<StoreInto>>(std::move(plan));
+}
 // R4c c5: the generic struct / enum template a type path names (no reports; nulls when the
 // path names something else).
 std::pair<Structure*, Enumeration*> find_template(Program& program, Unit& unit,
@@ -12081,7 +12173,8 @@ class Checker {
             e->borrow_carried = f.borrow_carried;
             e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
-            e->store_through = f.store_through;
+            e->store_into = f.store_into;
+            e->store_result = f.store_result;
             e->scoped_spawn = f.scoped_spawn;
             if (!f.parameters.empty() && f.parameters.back().params &&
                 e->args.size() + 1 >= f.parameters.size()) {
@@ -15496,6 +15589,8 @@ class Phases {
                                      f.receiver && f.name == "Scope.start";
                     f.scope_entry = unit->shipped_std && unit->module.name == "std.thread" &&
                                     !f.receiver && f.name == "scope";
+                    // SA.12 (D-C314): stores into `&mut T` parameters, by signature.
+                    f.store_into = store_plan(f);
                     if (!f.result.contains_borrow()) {
                         if (!f.borrow_from.empty()) {
                             unit->source->fail("E0204", "'from' requires a borrowed result",
@@ -15611,8 +15706,17 @@ class Phases {
                                    f.receiver && f.borrow_from.empty() &&
                                    (f.name == "Arena.create" || f.name == "Arena.try_create") &&
                                    f.parameters[0].type.form == Type::SharedReference;
-                    f.store_through = unit->shipped_std && unit->module.name == "std.memory.core" &&
-                                      !f.receiver && f.name == "replace";
+                    // SA.12 (D-C314 rule 4): `fn r<ref T>(d: &mut T, ..): T from d` returns a
+                    // `T` the callee held: the loans `*d` held plus those the call stores.
+                    if (f.store_into && f.borrow_field.empty() && !f.borrow_sources_more &&
+                        f.result.form == Type::Parameter) {
+                        for (const auto& entry : *f.store_into) {
+                            f.store_result =
+                                f.store_result ||
+                                (entry.exact && entry.dest == *f.borrow_source &&
+                                 f.parameters[entry.dest].type.element->name == f.result.name);
+                        }
+                    }
                     // R4-14 (D949): with `from a, b`, any listed exclusive input will do.
                     bool exclusive_source =
                         f.parameters[*f.borrow_source].type.contains_mutable_borrow();

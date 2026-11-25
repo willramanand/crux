@@ -494,7 +494,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `swap` | fn | `pub fn swap<T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
+| `swap` | fn | `pub fn swap<ref T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
 | `size_of` | fn | `pub fn size_of<T>(): usize` | The size of `T` in bytes (a constant; `static_assert` may use it). |
 | `align_of` | fn | `pub fn align_of<T>(): usize` | The alignment of `T` in bytes (a constant). |
 | `offset_of` | fn | `pub fn offset_of<T>(): usize` | The byte offset of a (nested) field from the start of `T`, written `offset_of<T>(.field.path)` (a constant). |

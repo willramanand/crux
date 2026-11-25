@@ -8437,8 +8437,56 @@ fn main():i32{
             for env in (None, recheck):
                 with self.subTest(name, recheck=env is not None):
                     data = self.reject(self.REPLACE_HEAD + body, code, env=env)
-                    if code == "E0204" and name != "old escapes":
+                    # SA.12 (D-C314): a local dest takes the loans (then outlives `b`: the plain
+                    # escape E0204); only stores through a parameter are same-loan stores.
+                    if code == "E0204" and name not in ("old escapes", "new loan", "deferred local"):
                         self.assertIn("same-loan store", data["diagnostics"][0]["message"])
+
+    def test_store_into_mut_param(self):
+        # SA.12 (sa12-store-loans.md, D-C314..D-C317): any `d: &mut T` (`T` ref) parameter with
+        # parameters that can deliver a `T` makes each call the store `*d = value`: a caller
+        # local takes the loans, else the same-loan store. Old compiler: user `put` dangling
+        # accepted (unsound), `swap` of borrowed T E0204 "declare `<ref T>`", local replace E0204.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        sparse = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        put = ("fn put<ref T>(d:&mut T,v:T){unsafe{let p=&raw mut *d;"
+               "memory::copy_nonoverlapping(&raw v,p,1);memory::forget(move v);}} ")
+        setget = ("fn setget<ref T:Copy>(d:&mut T,v:T):T from d{unsafe{let p=&raw mut *d;"
+                  "memory::copy_nonoverlapping(&raw v,p,1);memory::forget(move v);}return *d;} ")
+        source = self.REPLACE_HEAD + put + (
+            "fn main():i32{let a:u32=30;let b:u32=12;var r=&a;let old=memory::replace(&mut r,&b);"
+            "var s=&b;var t=&a;memory::swap(&mut s,&mut t);var x:u32=1;var y:u32=0;"
+            "memory::swap(&mut x,&mut y);var q=&a;put(&mut q,&b);var it:It?=null;"
+            "let o=memory::replace(&mut it,It{rest:&a});var n:u32=0;if let i=it{n+=*i.rest;}"
+            "return (*r+*old+*s+*t+*q+y+n-85) as i32;}")
+        for env in (None, recheck, sparse):
+            self.accept(source, env=env)
+        self.native(source, exit_code=42)
+        self.native(source, exit_code=42, mode="release")
+        # The result may be the stored value: both borrows outlive their use here.
+        self.accept(self.REPLACE_HEAD + put + setget + "fn main():i32{let a:u32=1;let b:u32=2;"
+                    "var r=&a;let k=setget(&mut r,&b);return (*k+*r) as i32;}")
+        for name, (body, code) in {
+            "put dangles": ("fn main():i32{let a:u32=1;var r=&a;{let b:u32=2;put(&mut r,&b);}"
+                            "return (*r) as i32;}", "E0204"),
+            "swap dangles": ("fn main():i32{let a:u32=1;var r=&a;{let b:u32=2;var s=&b;"
+                             "memory::swap(&mut r,&mut s);}return (*r) as i32;}", "E0204"),
+            "replace then write": ("fn main():i32{var b:u32=2;let a:u32=1;var r=&a;"
+                                   "let o=memory::replace(&mut r,&b);b=3;return (*r) as i32;}", "E0202"),
+            "put through param": ("fn g(r:&mut &u32){let b:u32=2;put(r,&b);} fn main():i32{return 0;}",
+                                  "E0204"),
+            "swap through param": ("fn g(r:&mut &u32){let b:u32=2;var s=&b;memory::swap(r,&mut s);} "
+                                   "fn main():i32{return 0;}", "E0204"),
+            # `return *d` is safe: a `T from d` result may be the value just stored (review r1).
+            "setget returns stored": (setget + "fn main():i32{let a:u32=1;var keep=&a;{let b:u32=2;"
+                                      "var r=&a;keep=setget(&mut r,&b);}return (*keep) as i32;}",
+                                      "E0204"),
+            "other shape": ("fn put2<ref T>(d:&mut T,v:T?){} fn main():i32{let a:u32=1;var r=&a;"
+                            "let b:u32=2;put2(&mut r,&b);return 0;}", "E0204"),
+        }.items():
+            for env in (None, recheck, sparse):
+                with self.subTest(name, env=env is not None):
+                    self.reject(self.REPLACE_HEAD + put + body, code, env=env)
 
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is

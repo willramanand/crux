@@ -2513,44 +2513,135 @@ class BorrowChecker {
             }
         }
     }
-    // DF.3b slice 9 (D775): `memory::replace(dest, value)` of a borrow-carrying T is the store
-    // `*dest = value` at the caller (the std body moves bitwise, unseen by the checker). The
-    // caller keeps its view of what `*dest` carries, so as in same_loan_store (D758) every loan
-    // `value` carries must be one `*dest` already holds at the same position (or a split of
-    // it, returned_below); the result (the old value) takes those held loans (`from dest` as a
-    // carried path, see field_references), so it never outlives what `*dest` borrowed.
-    void replace_store(const Expr& e, const LoanSet& dest, const LoanSet& stored,
-                       const State& state) const {
+    // SA.12 (D-C314, was D775 for `memory::replace` only): a call whose callee may store a `T`
+    // into `*dest` (`dest: &mut T`, a signature StorePlan) is the store `*dest = value` at the
+    // caller (bodies of the shape move bitwise, unseen by the checker). `*dest` a caller local
+    // place: store_into_local. Otherwise the caller keeps its view of what `*dest` carries, so
+    // as in same_loan_store (D758) every stored loan must be one `*dest` already holds at the
+    // same position (or a split of it, returned_below); a `T from dest` result (the old value)
+    // takes those held loans (a carried path, see field_references), so it never outlives what
+    // `*dest` borrowed.
+    void same_loan_call_store(const Expr& e, const Reference& target, const Type& referent,
+                              const LoanSet& stored, Span span, const State& state) const {
         if (!region_checks || stored.empty()) {
             return;
         }
         constexpr const char* rule =
-            "`memory::replace` of a value that borrows may store only the loans `*dest` "
-            "already holds (same-loan store); assign a local directly (`r = value`) to "
-            "give it new loans";
-        for (const auto& target : dest) {
-            const auto& loan = loans.at(static_cast<size_t>(target.loan));
+            "a call that may store into `*dest` (a `&mut T` parameter) may store only the loans "
+            "`*dest` already holds (same-loan store); pass a local's `&mut` (or assign it "
+            "directly) to give it new loans";
+        const auto& loan = loans.at(static_cast<size_t>(target.loan));
+        std::optional<std::vector<Reference>> carried;
+        if (auto found = borrowed_carried.find(target.loan); found != borrowed_carried.end()) {
+            carried = found->second;
+        } else if (loan.path.root.is_parameter()) {
+            carried = carried_references(state, loan.path, {}, referent);
+        }
+        if (!carried) {
+            source.fail("E0204", rule, e.span);
+        }
+        for (const auto& reference : stored) {
+            const bool held =
+                std::any_of(carried->begin(), carried->end(), [&](const Reference& inner) {
+                    return inner.at == reference.at && (inner.loan == reference.loan ||
+                                                        returned_below(reference.loan, inner.loan));
+                });
+            if (!held) {
+                source.fail("E0204", rule, span);
+            }
+        }
+    }
+    // SA.12 (D-C314 rule 2): `*dest` is the caller local place `path`: it takes the stored
+    // loans beside its own (weak update: the callee may also not store), and its variant facts
+    // at and below the place become unknown, as an assignment of an unknown value there would.
+    void store_into_local(const Path& path, const LoanSet& stored, State& state) {
+        auto* local = local_at(state, path);
+        for (auto reference : stored) {
+            reference.at.insert(reference.at.begin(), path.fields.begin(), path.fields.end());
+            local->value.references.add(reference);
+        }
+        std::erase_if(local->value.tags,
+                      [&](const auto& fact) { return within(fact.first, path.fields); });
+        refresh_presence(local->value, local->type);
+        if (!local->value.references.empty()) {
+            state.add_borrower(path.root.symbol());
+            state.touch(path.root.symbol());
+            note_holder(local->value.references, path.root.symbol(), NoteSite::field);
+        }
+    }
+    // SA.12 (D-C314 rule 1): the loans source argument `kind` may deliver as a `T`: by value
+    // its own; `&T` / `&mut T` its referent's carried loans (E0902 when unknown, as for a
+    // `from p.field` result). Other shapes: every loan it carries (refused by the caller).
+    LoanSet store_source_loans(const Expr& arg, StoreInto::Kind kind, const Value& argument,
+                               const State& state) const {
+        if (kind != StoreInto::Referent) {
+            return argument.references.check();
+        }
+        LoanSet result;
+        for (const auto& reference : argument.references.def()) {
+            const auto& loan = loans.at(static_cast<size_t>(reference.loan));
             std::optional<std::vector<Reference>> carried;
-            if (auto found = borrowed_carried.find(target.loan); found != borrowed_carried.end()) {
+            if (auto found = borrowed_carried.find(reference.loan);
+                found != borrowed_carried.end()) {
                 carried = found->second;
             } else if (loan.path.root.is_parameter()) {
-                carried = carried_references(state, loan.path, {}, e.type);
+                carried = carried_references(state, loan.path, {}, *arg.type.element);
             }
             if (!carried) {
-                source.fail("E0204", rule, e.args[0]->span);
+                source.fail("E0902",
+                            "the loans this argument's referent carries could not be "
+                            "identified",
+                            arg.span);
             }
-            for (const auto& reference : stored) {
-                const bool held =
-                    std::any_of(carried->begin(), carried->end(), [&](const Reference& inner) {
-                        return inner.at == reference.at &&
-                               (inner.loan == reference.loan ||
-                                returned_below(reference.loan, inner.loan));
-                    });
-                if (!held) {
-                    source.fail("E0204", rule, e.args[1]->span);
+            for (const auto& inner : *carried) {
+                result.insert(inner);
+            }
+        }
+        return result;
+    }
+    // SA.12 (D-C314 rules 2-3, D-C315): run a call's store plan once its arguments are
+    // evaluated. `stored[i]` / `dests[i]` = argument i's source loans / references. Returns the
+    // loans stored into the `T from d` result's dest (what `*d` may hold after the call).
+    LoanSet store_call(const Expr& e, const std::vector<LoanSet>& stored,
+                       const std::vector<LoanSet>& dests, State& state) {
+        LoanSet result_stored;
+        for (const auto& entry : *e.store_into) {
+            const Type& referent = *e.args[entry.dest]->type.element;
+            if (!referent.contains_borrow()) {
+                continue;
+            }
+            LoanSet loans_in;
+            for (const auto& source_entry : entry.sources) {
+                const auto& from = stored[source_entry.index];
+                if (source_entry.kind == StoreInto::Other && !from.empty() && region_checks) {
+                    source.fail("E0204",
+                                "this call may store a borrow from an argument whose type only "
+                                "mentions `T` into a `&mut` parameter; only `T`, `&T` and `&mut "
+                                "T` arguments are tracked (pass the value itself)",
+                                e.args[source_entry.index]->span);
+                }
+                loans_in.merge(from);
+            }
+            if (loans_in.empty()) {
+                continue;
+            }
+            if (e.store_result && e.borrow_source && entry.exact &&
+                entry.dest == *e.borrow_source) {
+                result_stored.merge(loans_in);
+            }
+            for (const auto& target : dests[entry.dest]) {
+                const auto& loan = loans.at(static_cast<size_t>(target.loan));
+                if (loan.path.root.is_local() && borrowed_carried.contains(target.loan) &&
+                    local_find(state, loan.path)) {
+                    const Path path = loan.path;
+                    store_into_local(path, loans_in, state);
+                } else {
+                    same_loan_call_store(e, target, referent, loans_in,
+                                         e.args[entry.sources[0].index]->span, state);
                 }
             }
         }
+        return result_stored;
     }
     // DF.3c slice 3 (K16a): `loan` was taken by `from` calls directly on `held` itself (each
     // link a call result whose one input loan is the previous link, ending at `held`, e.g.
@@ -5242,10 +5333,14 @@ class BorrowChecker {
             bool more_absences = false;
             // `&mut` arguments into result-bearing storage, reinstated once the call runs (D149).
             std::vector<std::pair<Path, const Type*>> replaced;
-            // DF.3b slice 9 (D775): `memory::replace(dest, value)` of a borrow-carrying T.
-            const bool replace_borrows =
-                e.store_through && e.args.size() == 2 && e.type.contains_borrow();
-            LoanSet replace_stored;
+            // SA.12 (D-C314): a `T from d` store-plan result of a borrow-carrying T (the old
+            // value of `*d`, as D775's `replace`); per argument its stored / dest loans.
+            const bool store_borrows = e.store_result && e.type.contains_borrow();
+            std::vector<LoanSet> store_sources, store_dests;
+            if (e.store_into) {
+                store_sources.resize(e.args.size());
+                store_dests.resize(e.args.size());
+            }
             for (size_t step = 0; step < e.args.size(); ++step) {
                 // c7 slice 4: `operands_first` evaluates the arguments after the first, then the
                 // first.
@@ -5335,8 +5430,19 @@ class BorrowChecker {
                 if (e.borrow_source == argument_index) {
                     returned_input = argument;
                 }
-                if (replace_borrows && argument_index == 1) {
-                    replace_stored = argument.references.check();
+                if (e.store_into) {
+                    for (const auto& entry : *e.store_into) {
+                        if (entry.dest == argument_index) {
+                            store_dests[argument_index] = argument.references.def();
+                        }
+                        for (const auto& from : entry.sources) {
+                            if (from.index == argument_index &&
+                                e.args[entry.dest]->type.element->contains_borrow()) {
+                                store_sources[argument_index].merge(
+                                    store_source_loans(*arg, from.kind, argument, state));
+                            }
+                        }
+                    }
                 }
                 // R4-14 (D949): the result also carries every further listed input's loans.
                 if (e.borrow_sources_more &&
@@ -5409,11 +5515,12 @@ class BorrowChecker {
             }
             // Position-independent: a deferred replace is checked at registration too, since
             // the scope-exit run checks nothing (a loan on a scope local would dangle).
-            if (replace_borrows) {
-                replace_store(e, returned_input.references.def(), replace_stored, state);
+            LoanSet result_stored;
+            if (e.store_into) {
+                result_stored = store_call(e, store_sources, store_dests, state);
             }
             // A plain T keeps the old result: no loans, no origin (`from dest` is for ref T).
-            if (e.borrow_source && !capture && (!e.store_through || replace_borrows)) {
+            if (e.borrow_source && !capture && (!e.store_result || store_borrows)) {
                 if (!returned_origins.contains(&e) &&
                     returned_origins.size() >= split_origin_span) {
                     source.fail("E0002", "a function exceeds 2^61 returned-borrow origins", e.span);
@@ -5424,16 +5531,21 @@ class BorrowChecker {
                 // DF.3c slice 4 (K16c): a `from p.field` result through a reference on an
                 // exclusive loan of the field takes a split origin (disjoint per call).
                 const bool split_call =
-                    (!e.borrow_field.empty() || e.borrow_carried || replace_borrows) &&
+                    (!e.borrow_field.empty() || e.borrow_carried || store_borrows) &&
                     !e.fresh_loan && e.args[*e.borrow_source]->type.reference();
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
                 LoanSet returned_input_refs = returned_input.references.def();
                 // D770: a carried `Self.X` result is a `from self.field` with an empty field path.
                 const bool from_field =
-                    !e.borrow_field.empty() || e.borrow_carried || replace_borrows;
+                    !e.borrow_field.empty() || e.borrow_carried || store_borrows;
                 if (from_field) {
                     returned_input_refs = field_references(e, returned_input_refs, state);
+                }
+                // The callee may return the value it just stored (`return *d`, safe code), so a
+                // `T from d` result also holds the loans stored into `*d`, not only the old ones.
+                if (store_borrows) {
+                    returned_input_refs.merge(result_stored);
                 }
                 returned_input_refs.merge(more_input_refs);
                 for (const auto& reference : returned_input_refs) {

@@ -121,6 +121,19 @@ def repoint(n):
             +"".join(f"discard r{i}; " for i in range(n))+"}")
 
 
+def stores(n, reject=False):
+    """`g`: n references r_i = &x_i, each repointed through `memory::replace(&mut r_i, &y)` and
+    swapped with its neighbour (SA.12 store-into-`&mut` rule, sa12-store-loans.md): every r_i
+    ends up holding loans of x_i, x_(i+1) and y, all read at the end. `reject` writes y while
+    they live (E0202). A complete module body; not in scaling_probes (bench corpus unchanged)."""
+    return ("import std::memory; fn g() { var y: i32 = 0; "
+            +"".join(f"var x{i}: i32 = {i}; var r{i}: &i32 = &x{i}; " for i in range(n + 1))
+            +"".join(f"let o{i} = memory::replace(&mut r{i}, &y); memory::swap(&mut r{i}, &mut r{i + 1}); "
+                     for i in range(n))
+            +("y = 1; " if reject else "")
+            +"".join(f"discard r{i}; discard o{i}; " for i in range(n))+"} fn main() {}")
+
+
 def gated_probes(n):
     """scaling_probes(n) + the gate-only probes (repoint): {shape name: body}, same form."""
     return scaling_probes(n) | {"repoint":repoint(n)+" fn main() {}"}

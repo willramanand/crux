@@ -7,14 +7,16 @@ module std::memory::core;
 
 /// Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). The two
 /// `&mut` borrows are already disjoint, so `memory::swap(&mut front, &mut back)` is safe;
-/// two elements of one array or view use `slice::swap(view, i, j)`.
-pub fn swap<T>(a: &mut T, b: &mut T) {
+/// two elements of one array or view use `slice::swap(view, i, j)`. A `T` that borrows (two
+/// local views) is checked as the two stores at the call: each place takes the other's loans
+/// (SA.12, spec section 6); through a parameter's reference only loans it already holds.
+pub fn swap<ref T>(a: &mut T, b: &mut T) {
     unsafe {
-        let pa = &raw mut *a;
-        let pb = &raw mut *b;
-        let t = pa.read();
-        pa.write(pb.read());
-        pb.write(move t);
+        var t = uninit_value<T>();
+        copy_nonoverlapping(&raw *a, &raw mut t, 1);
+        copy_nonoverlapping(&raw *b, &raw mut *a, 1);
+        copy_nonoverlapping(&raw t, &raw mut *b, 1);
+        forget(move t);
     }
 }
 
@@ -105,8 +107,9 @@ fn uninit_value<T>(): T;
 /// nothing is dropped). It moves an element out of an array or view, which `move a[i]` cannot:
 /// `let old = memory::replace(&mut a[i], fresh);`. The caller owns `old` and drops it once.
 /// A `T` that borrows (a ref struct, a reference, a view) is checked as the store `*dest =
-/// value` at the call: `value` may carry only loans `*dest` already holds (`null` takes an
-/// item out: `memory::replace(&mut self.it, null)`), and `old` holds `*dest`'s loans.
+/// value` at the call (SA.12, spec section 6): a local `dest` takes `value`'s loans; through a
+/// parameter's reference `value` may carry only loans `*dest` already holds (`null` takes an
+/// item out: `memory::replace(&mut self.it, null)`). `old` holds `*dest`'s loans.
 pub fn replace<ref T>(dest: &mut T, value: T): T from dest {
     unsafe {
         var old = uninit_value<T>();
