@@ -1708,6 +1708,10 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
 - [x] G1 Crux calls Vulkan + D3D12 directly (header import + H9 COM): window + triangle, Windows + Linux (done
       2026-11-25 in rhift repo, tip c994945: D3D12 + Vulkan 1.3 triangle, Win + Linux lavapipe, offscreen golden;
       friction F-001..F-011 in rhift `docs/crux-friction.md`, 0 blockers -> RF1 below)
+- **G2 go (user 2026-11-25: Rhift G2 waits for friction fixes + needs):** lead tells user "go G2" when all done:
+  RF1 a-i, R4-5 slices 2-3, H5.5, H7.4-H7.6 + H7m math (vec/mat), R8 rest (threads, scoped jobs, mutex, channels,
+  R8-5 linear join), `Share` / `Transfer` impls for Rhift types (rhift-design.md G1 input) — then G1 G8 G2 G7 G3
+  green on main + pushed; rhift-cc worktree refreshed to that tip.
 - [ ] RF1 Rhift G1 friction (before Rhift G2; each row removes a Rhift `TEMP WORKAROUND`, then Rhift drops it):
   - [ ] RF1.a [lane A] F-004 struct field defaults (const) pulled forward from "Destruction redesign" (R4b b4 part):
         `{ width: 1280, .. }` literals; design-bar "defaults for everything optional"
