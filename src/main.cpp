@@ -1786,8 +1786,8 @@ static int run_compiler(int argc, char** argv) {
             for (const auto& library : link_libraries) {
                 link_extra.push_back(link_library_argument(*selected, library));
             }
-            // H9.6: shipped std modules' OS import libraries (ole32 for std::win::ole), once
-            // each, unless `--link-lib` named them already. A function of the program's module
+            // H9.6: shipped std modules' OS import libraries (ole32 for std::os::windows::ole),
+            // once each, unless `--link-lib` named them already. A function of the program's module
             // set, which the CGU keys already cover.
             std::vector<std::string> system_links;
             for (const auto& unit : program.units) {

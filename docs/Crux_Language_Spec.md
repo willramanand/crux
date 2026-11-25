@@ -1298,7 +1298,7 @@ There is no new syntax. [T7]
 - COM interfaces are `c struct` vtables of `extern C fn` pointers (`stdcall` is C on x64).
 - The binding tool gets a COM mode that generates interfaces, IIDs and typed method wrappers from SDK headers
   (`d3d12.h`, `dxgi.h`, ...).
-- `std::win::com::Com<T>` owns one reference: `clone()` = AddRef, drop = Release, and
+- `std::os::windows::com::Com<T>` owns one reference: `clone()` = AddRef, drop = Release, and
   `cast<U>(): Com<U> fails HResult` = QueryInterface. HRESULT failures map to `fails`. [T5: explicit refcount,
   section 1 rule 7]
 - Crux objects implement COM interfaces through static vtables of `extern C fn` definitions (section 15 Codegen control rule 2).

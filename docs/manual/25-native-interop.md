@@ -2,7 +2,7 @@
 
 Chapter 17 covers plain C: `extern C`, variadics (`E0870` / `E0871`), run-time loading with
 `std::dylib` (`E0872`) and `crux bind-c`. This chapter covers what sits on top of it on Windows and
-Linux: Windows COM objects (`std::win::com`, `std::win::ole`, `std::win::bstr`), `crux bind-c
+Linux: Windows COM objects (`std::os::windows::com`, `std::os::windows::ole`, `std::os::windows::bstr`), `crux bind-c
 --com`, and binding overlays that turn SAL / `vk.xml` annotations into pointer contracts.
 Objective-C and Blocks (macOS) are not in the compiler yet (ROADMAP H9.4 / H9.5).
 
@@ -34,7 +34,7 @@ wrappers use:
 ```crux run expect-exit=0
 module native::hresult;
 
-import std::win::com;
+import std::os::windows::com;
 
 fn first_failure(code: i32): i32 fails com::HResult {
     try com::require(code);
@@ -63,11 +63,11 @@ fn main(): i32 {
 `Com<T>` is `Share` / `Transfer` exactly when `T` is. Interfaces are neither unless the binding
 config grants them with an SDK citation (below), because COM threading is a per-interface promise.
 
-## Apartments and objects: `std::win::ole`
+## Apartments and objects: `std::os::windows::ole`
 
 `ole::initialize()` joins the thread to the multithreaded apartment and returns an `Apartment`
 whose drop is `CoUninitialize` (it never leaves its thread). `ole::create_instance<U>(&clsid)` is
-`CoCreateInstance` for an in-process server, asking for `U`'s IID. Importing `std::win::ole` links
+`CoCreateInstance` for an in-process server, asking for `U`'s IID. Importing `std::os::windows::ole` links
 `ole32` by itself; a program that only passes `Com<T>` values around links nothing extra.
 
 ```crux ignore
@@ -83,7 +83,7 @@ try frame.get().GetSize(&mut width, &mut height);       // `__RPC__out UINT*` ->
 
 ## Strings: `Bstr`
 
-`std::win::bstr::Bstr` owns one `BSTR`: length-prefixed UTF-16 from `SysAllocStringLen`, freed by
+`std::os::windows::bstr::Bstr` owns one `BSTR`: length-prefixed UTF-16 from `SysAllocStringLen`, freed by
 `SysFreeString` on drop. A null `BSTR` is the empty string, and embedded NULs are kept (the length
 is the prefix, not the first zero). `units()` borrows the UTF-16 units, `view()` checks them as a
 `Utf16View`, `to_string()` converts to UTF-8, lossy (U+FFFD per unpaired surrogate). Importing the
@@ -93,7 +93,7 @@ module links `oleaut32`.
 module native::bstr_units;
 
 import std::memory::AllocError;
-import std::win::bstr::Bstr;
+import std::os::windows::bstr::Bstr;
 
 fn units_with_nul(): usize fails AllocError {
     let units: u16[3] = [104, 0, 105];

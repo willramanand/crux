@@ -112,7 +112,7 @@ today); until then they stay `pub` and doc says "std-internal".
 | `std::sync` one file | leaves `sync::{mutex, once, barrier, arc, mpsc}` (facade paths unchanged) | done SO.1 (D942, D943) |
 | `std::sync::atomic_shared` (R8 D860) | `std::sync::arc` leaf (facade `std::sync::AtomicShared` unchanged) | done SO.1 |
 | `std::os::WaitHandle` | leaf `std::os::wait` (facade `std::os` = public platform APIs) | done SO.1 |
-| `std::win::{com, ole}` | `std::os::windows::{com, ole}` (Rust `std::os::windows` shape; user 2026-11-25) | SO.1b (after lane C h9-6) |
+| `std::win::{com, ole, bstr}` | `std::os::windows::{com, ole, bstr}` (Rust `std::os::windows` shape; user 2026-11-25) | done SO.1b |
 | `std::time` one file | `time::duration` (core) + `time::{instant, clock}` (os layer); facade unchanged | duration done SO.1 (D-B1) |
 | `std::sys::cmdline` | `std::sys::windows::cmdline` | done SO.1 |
 | `slice::eq(a, b)` / `slice::starts_with` | methods `a.equals(b)` / `a.starts_with(b)` (SO.2, D937) | SO.2 |

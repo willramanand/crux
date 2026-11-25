@@ -93,7 +93,7 @@ extern "C" Counter *counter_make() {
 extern "C" uint32_t counter_refs() { return g_refs; }
 
 /* H9.3 Bstr: IText over the real oleaut32 allocator (the Crux side links oleaut32 through
-   std::win::bstr; nothing here names the library). */
+   std::os::windows::bstr; nothing here names the library). */
 extern "C" __declspec(dllimport) wchar_t *__stdcall SysAllocStringLen(const wchar_t *, unsigned);
 extern "C" __declspec(dllimport) unsigned __stdcall SysStringLen(wchar_t *);
 struct MemoryCounters {
@@ -155,10 +155,10 @@ import bound::ICounter;
 import bound::IText;
 import bound::Pair;
 import std::collection::ArrayList;
-import std::win::bstr::Bstr;
-import std::win::com;
-import std::win::com::Com;
-import std::win::com::IUnknown;
+import std::os::windows::bstr::Bstr;
+import std::os::windows::com;
+import std::os::windows::com::Com;
+import std::os::windows::com::IUnknown;
 
 extern C fn counter_make(): ICounter*;
 extern C fn counter_refs(): u32;
@@ -386,8 +386,8 @@ UNSAFE_HEAD = """module main;
 
 import bound::ICounter;
 import bound::ISized;
-import std::win::com;
-import std::win::com::Com;
+import std::os::windows::com;
+import std::os::windows::com::Com;
 
 """
 
@@ -630,7 +630,7 @@ def windows_legs(crux, cruxc, work):
            "com::HResult" in text and
            "pub fn IText.Length(self: &IText, value: &bstr::Bstr): UINT" in text and
            "pub fn IText.Name(self: &IText): bstr::Bstr fails com::HResult" in text and
-           "import std::win::bstr;" in text, text)
+           "import std::os::windows::bstr;" in text, text)
     sized = work / "sized" / "bound.cx"
     sized.parent.mkdir()
     ran = bind(crux, sized, "windows-x64", ["--com"], header="com-sized.h")
@@ -668,7 +668,7 @@ def windows_legs(crux, cruxc, work):
     drop_text = drop.read_text(encoding="utf-8") if ran.returncode == 0 else ""
     expect("a dropped wrapper with a BSTR parameter leaves no bstr import",
            "method Mixed: of IDrop: parameter names collide" in drop_text and
-           "import std::win::bstr;" not in drop_text, ran.stdout + ran.stderr + drop_text)
+           "import std::os::windows::bstr;" not in drop_text, ran.stdout + ran.stderr + drop_text)
     typo = work / "typo.cx"
     ran = bind(crux, typo, "windows-x64", ["--com"], overlay="com-typo-overlay.toml")
     typo_text = typo.read_text(encoding="utf-8") if ran.returncode == 0 else ""
@@ -688,9 +688,9 @@ def windows_legs(crux, cruxc, work):
     guid = work / "guid" / "bound.cx"
     guid.parent.mkdir()
     ran = bind(crux, guid, "windows-x64", ["--com"], header="com-guid-only.h")
-    expect("--com over a header with GUID but no interface imports std::win::com",
+    expect("--com over a header with GUID but no interface imports std::os::windows::com",
            ran.returncode == 0 and "com::Guid" in guid.read_text(encoding="utf-8") and
-           "import std::win::com;" in guid.read_text(encoding="utf-8"),
+           "import std::os::windows::com;" in guid.read_text(encoding="utf-8"),
            ran.stdout + ran.stderr)
     (guid.parent / "main.cx").write_text(GUID_ONLY_MAIN, encoding="utf-8")
     built = subprocess.run([str(cruxc), "build", str(guid.parent / "main.cx"), "-o",

@@ -1,21 +1,21 @@
 /// COM apartments and object creation (Windows, `ole32`; H9.3c, native-interop.md `### COM`).
 ///
-/// Split from `std::win::com` so only programs that create objects link `ole32`: importing this
+/// Split from `std::os::windows::com` so only programs that create objects link `ole32`: importing this
 /// module links it (no `--link-lib` needed). `Com<T>` itself needs no library.
 ///
 /// ```crux
 /// let apartment = try ole::initialize();
 /// let factory = try ole::create_instance<IWICImagingFactory>(&clsid_wic_imaging_factory());
 /// ```
-module std::win::ole;
+module std::os::windows::ole;
 
 import std::memory;
-import std::win::com::Com;
-import std::win::com::Guid;
-import std::win::com::HResult;
-import std::win::com::IUnknown;
-import std::win::com::Interface;
-import std::win::com;
+import std::os::windows::com::Com;
+import std::os::windows::com::Guid;
+import std::os::windows::com::HResult;
+import std::os::windows::com::IUnknown;
+import std::os::windows::com::Interface;
+import std::os::windows::com;
 
 /// This thread's membership of the multithreaded apartment, from `initialize`;
 /// `CoUninitialize` on drop.

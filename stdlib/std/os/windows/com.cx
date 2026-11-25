@@ -27,11 +27,11 @@
 /// is; the binding tool grants those per interface from its config, with the SDK citation as the
 /// invariant. Unlisted interfaces are neither.
 ///
-/// Creating objects and apartments is `std::win::ole` (links `ole32` when imported); `BSTR` is
-/// `std::win::bstr` (links `oleaut32`). A program that only passes `Com<T>` around links nothing
+/// Creating objects and apartments is `std::os::windows::ole` (links `ole32` when imported); `BSTR` is
+/// `std::os::windows::bstr` (links `oleaut32`). A program that only passes `Com<T>` around links nothing
 /// extra. Off Windows only the platform-neutral
 /// part (`Guid`, `HResult`, `Interface`, `Com<T>` over pointers from elsewhere) exists.
-module std::win::com;
+module std::os::windows::com;
 
 import std::collection::ArrayList;
 import std::memory;

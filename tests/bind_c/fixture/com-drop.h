@@ -1,5 +1,5 @@
 /* H9.6 review nit 3: a slot whose BSTR parameter maps but whose wrapper is dropped later
-   (parameter names collide) leaves no `import std::win::bstr` behind. */
+   (parameter names collide) leaves no `import std::os::windows::bstr` behind. */
 typedef long HRESULT;
 typedef unsigned long ULONG;
 typedef struct _GUID {

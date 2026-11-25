@@ -13,7 +13,7 @@
 /// let name = try bstr::Bstr.from_str("WIC");
 /// let units = name.units(); // 3 UTF-16 units, no terminator
 /// ```
-module std::win::bstr;
+module std::os::windows::bstr;
 
 import std::collection::ArrayList;
 import std::memory::AllocError;

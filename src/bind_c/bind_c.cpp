@@ -428,7 +428,8 @@ class Generator {
         out << banner_end << "\nmodule " << module << ";\n";
         if (!com_interfaces_.empty() || com_guid_) {
             out << (com_memory_ ? "\nimport std::memory;\n" : "\n")
-                << (com_bstr_ ? "import std::win::bstr;\n" : "") << "import std::win::com;\n";
+                << (com_bstr_ ? "import std::os::windows::bstr;\n" : "")
+                << "import std::os::windows::com;\n";
         }
         for (const std::string& item : items_) {
             out << "\n" << item;
@@ -1602,7 +1603,7 @@ class Generator {
             return;
         }
         if (com_ && kind == "struct" && crux_source == "_GUID") {
-            // H9.3b: the SDK GUID is std::win::com::Guid (same C layout), so IIDs and
+            // H9.3b: the SDK GUID is std::os::windows::com::Guid (same C layout), so IIDs and
             // `REFIID` parameters meet `Interface.iid()` without a cast.
             records_[where] = "com::Guid";
             com_guid_ = true;
@@ -2825,8 +2826,8 @@ class Generator {
     // with the DEFINE_GUID IID, typed wrapper methods on `X`.
     bool com_ = false;
     bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
-    bool com_guid_ = false;   // the output names com::Guid (needs `import std::win::com`)
-    bool com_bstr_ = false;   // a wrapper uses bstr::Bstr (needs `import std::win::bstr`)
+    bool com_guid_ = false;   // the output names com::Guid (needs `import std::os::windows::com`)
+    bool com_bstr_ = false;   // a wrapper uses bstr::Bstr (needs `import std::os::windows::bstr`)
     bool com_slot_ = false;   // mapping a COM slot / wrapper: unbound record pointee -> void
     std::string com_this_;    // while mapping a vtable: its interface's Crux name
     std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots
@@ -2951,7 +2952,8 @@ void usage(std::ostream& out) {
            "  followed, at bind-c time) under one of these directories.\n"
            "  --overlay: pointer contracts (SAL / vk.xml / hand) and COM config; a contract the\n"
            "  header's SAL contradicts is E0803 (native-interop.md Binding overlays).\n"
-           "  --com (windows targets): CINTERFACE `X` / `XVtbl` pairs bind as std::win::com\n"
+           "  --com (windows targets): CINTERFACE `X` / `XVtbl` pairs bind as "
+           "std::os::windows::com\n"
            "  interfaces (DEFINE_GUID IID, member-form record returns, wrapper methods on X).\n";
 }
 

@@ -1,4 +1,4 @@
-"""ctest std-com (H9.3c, native-interop.md `### COM`, D-C72 / D-C75): `std::win::com::Com<T>` against a
+"""ctest std-com (H9.3c, native-interop.md `### COM`, D-C72 / D-C75): `std::os::windows::com::Com<T>` against a
 clang-compiled C counter object, at O0 and O2 (--release).
 
 Usage: python -I tests/interop_twins/test_com.py <cruxc> <work_dir>
@@ -104,12 +104,12 @@ uint32_t counter_freed(void) { return g_freed; }
 
 DECLS = """\
 import std::memory;
-import std::win::com;
-import std::win::com::Com;
-import std::win::com::Guid;
-import std::win::com::HResult;
-import std::win::com::IUnknown;
-import std::win::com::IUnknownVtbl;
+import std::os::windows::com;
+import std::os::windows::com::Com;
+import std::os::windows::com::Guid;
+import std::os::windows::com::HResult;
+import std::os::windows::com::IUnknown;
+import std::os::windows::com::IUnknownVtbl;
 
 // What `crux bind-c --com` emits for the C twin's ICounter.
 c struct ICounterVtbl {
@@ -373,8 +373,8 @@ fn main() {
     "apartment": """module main;
 
 import std::thread;
-import std::win::com;
-import std::win::ole;
+import std::os::windows::com;
+import std::os::windows::ole;
 
 fn run(): i32 fails com::HResult {
     let a = try ole::initialize();
@@ -394,14 +394,14 @@ fn main() {
 """,
 }
 
-# Windows only: `std::win::ole` against the system's WIC class (no C twin; ole32 import library).
+# Windows only: `std::os::windows::ole` against the system's WIC class (no C twin; ole32 import library).
 OLE_SOURCE = """module main;
 
-import std::win::com;
-import std::win::com::Com;
-import std::win::com::Guid;
-import std::win::com::IUnknown;
-import std::win::ole;
+import std::os::windows::com;
+import std::os::windows::com::Com;
+import std::os::windows::com::Guid;
+import std::os::windows::com::IUnknown;
+import std::os::windows::ole;
 
 fn wic_factory(): Guid {
     return Guid { data1: 0xcacaf262, data2: 0x9370, data3: 0x4615,
@@ -503,7 +503,7 @@ def main():
         ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
         expect(f"{level} N21-N24 counts / casts / status / thread move (exit = failing check)",
                ran.returncode == 0, f"exit {ran.returncode}\n{ran.stdout}{ran.stderr}")
-    # The other OS leg (cross-check): std::win::com is platform-neutral, std::win::ole type-checks.
+    # The other OS leg (cross-check): std::os::windows::com is platform-neutral, std::os::windows::ole type-checks.
     other = "linux-x64" if os.name == "nt" else "windows-x64"
     crossed = subprocess.run([str(cruxc), "check", str(work / "main.cx"), "--target", other],
                              capture_output=True, text=True, timeout=120, cwd=work)
@@ -514,7 +514,7 @@ def main():
         folder.mkdir()
         (folder / "main.cx").write_text(OLE_SOURCE, encoding="utf-8")
         exe = folder / f"ole{EXE}"
-        # H9.6: importing std::win::ole links ole32 by itself (no --link-lib); naming it too
+        # H9.6: importing std::os::windows::ole links ole32 by itself (no --link-lib); naming it too
         # links it once.
         built = subprocess.run([str(cruxc), "build", str(folder / "main.cx"), "-o", str(exe),
                                 "--cache-root", str(folder / "cache")],
@@ -545,7 +545,7 @@ def main():
     if failures:
         print(f"{len(failures)} failure(s)")
         return 1
-    print("all std::win::com checks pass")
+    print("all std::os::windows::com checks pass")
     return 0
 
 

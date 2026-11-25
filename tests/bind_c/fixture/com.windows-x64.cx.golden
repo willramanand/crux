@@ -2,8 +2,8 @@
 module bound;
 
 import std::memory;
-import std::win::bstr;
-import std::win::com;
+import std::os::windows::bstr;
+import std::os::windows::com;
 
 pub type HRESULT = c_long;
 

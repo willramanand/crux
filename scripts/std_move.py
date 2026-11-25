@@ -29,6 +29,9 @@ PATH_MOVES = [
     ("std::ascii", "std::string::ascii"),
     ("std::sys::cmdline", "std::sys::windows::cmdline"),
     ("std::sync::atomic_shared", "std::sync::arc"),
+    ("std::win::bstr", "std::os::windows::bstr"),
+    ("std::win::com", "std::os::windows::com"),
+    ("std::win::ole", "std::os::windows::ole"),
 ]
 
 # Imports a moved module must take from leaves instead of the facade that now re-exports it.

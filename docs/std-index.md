@@ -35,6 +35,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::os` (2 items, `stdlib/std/os.cx`)
 - `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
+- `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
+- `std::os::windows::com` (33 items, `stdlib/std/os/windows/com.cx`)
+- `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
@@ -56,9 +59,6 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (1 items, `stdlib/std/time.cx`)
 - `std::time::duration` (9 items, `stdlib/std/time/duration.cx`)
-- `std::win::bstr` (14 items, `stdlib/std/win/bstr.cx`)
-- `std::win::com` (33 items, `stdlib/std/win/com.cx`)
-- `std::win::ole` (3 items, `stdlib/std/win/ole.cx`)
 
 ## `std::atomic`
 
@@ -707,6 +707,71 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `WaitHandle.wait` | fn | `pub fn WaitHandle.wait(self: &Self, timeout: Duration): WaitResult fails io::Error` | Blocks until the object is signalled or `timeout` runs out (rounded up to whole milliseconds; a zero timeout polls). |
 | `WaitHandle.wait_forever` | fn | `pub fn WaitHandle.wait_forever(self: &Self) fails io::Error` | Blocks until the object is signalled (no timeout). |
 
+## `std::os::windows::bstr`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_UNITS:` | const | `pub const MAX_UNITS: usize = 2147483647` | Most UTF-16 units one `BSTR` holds: its prefix is the byte count (`2 * units`) as a `u32`. |
+| `Bstr` | struct | `pub struct Bstr` | One owned `BSTR` (null = empty). |
+| `Bstr.empty` | fn | `pub fn Bstr.empty(): Bstr` | The empty string (a null `BSTR`; nothing allocated). |
+| `Bstr.from_units` | fn | `pub fn Bstr.from_units(units: Slice<u16>): Bstr fails AllocError` | A copy of `units` (embedded NULs kept). |
+| `Bstr.from_str` | fn | `pub fn Bstr.from_str(text: StringView): Bstr fails AllocError` | `text` converted to UTF-16 (a WTF-8 / lone-surrogate-free UTF-8 `StringView` round-trips). |
+| `Bstr.from_raw` | fn | `pub unsafe fn Bstr.from_raw(raw: u16*?): Bstr` | Adopts a `BSTR` the caller owns (a callee-allocated `[out]` value); freed on drop. |
+| `Bstr.into_raw` | fn | `pub fn Bstr.into_raw(self: Self): u16*?` | Gives the string back as a raw `BSTR` (no free); the caller owns it. |
+| `Bstr.as_raw` | fn | `pub fn Bstr.as_raw(self: &Self): u16*?` | The `BSTR` for an `[in]` argument (borrowed: the callee must not free or keep it). |
+| `Bstr.len` | fn | `pub fn Bstr.len(self: &Self): usize` | Number of UTF-16 units (the length prefix; 0 for null). |
+| `Bstr.is_empty` | fn | `pub fn Bstr.is_empty(self: &Self): bool` | True when the string has no units. |
+| `Bstr.units` | fn | `pub fn Bstr.units(self: &Self): Slice<u16> from self` | The units (no terminator; embedded NULs included), borrowing the string. |
+| `Bstr.view` | fn | `pub fn Bstr.view(self: &Self): Utf16View fails Utf16Error from self` | The units as well-formed UTF-16, or the first unpaired surrogate. |
+| `Bstr.to_string` | fn | `pub fn Bstr.to_string(self: &Self): String` | The text as UTF-8, lossy: each unpaired surrogate becomes one U+FFFD (`units()` / `view()` keep the exact units). |
+| `out_slot` | fn | `pub unsafe fn out_slot(out: &mut (u16*?)): u16**` | The `BSTR*` out slot over `out` (a callee-allocated `[out]` parameter). |
+
+## `std::os::windows::com`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Guid` | c struct | `pub c struct Guid` | A COM interface / class identifier (`GUID`, C layout). |
+| `Guid.equals` | fn | `pub fn Guid.equals(self: &Guid, other: &Guid): bool` | Field-wise equality. |
+| `S_OK:` | const | `pub const S_OK: i32 = 0` | `S_OK`. |
+| `S_FALSE:` | const | `pub const S_FALSE: i32 = 1` | `S_FALSE`: success, "nothing done" / "false". |
+| `E_NOINTERFACE:` | const | `pub const E_NOINTERFACE: i32 = -2147467262` | `E_NOINTERFACE`: QueryInterface has no such interface. |
+| `E_POINTER:` | const | `pub const E_POINTER: i32 = -2147467261` | `E_POINTER`: a null pointer where an object was expected. |
+| `E_FAIL:` | const | `pub const E_FAIL: i32 = -2147467259` | `E_FAIL`: unspecified failure. |
+| `HResult.new` | fn | `pub fn HResult.new(code: i32): HResult` | The `HResult` for a raw code. |
+| `HResult.code` | fn | `pub fn HResult.code(self: HResult): i32` | The raw code. |
+| `HResult.failed` | fn | `pub fn HResult.failed(self: HResult): bool` | Whether the code is a failure (negative). |
+| `HResult.message` | fn | `pub fn HResult.message(self: HResult): String` | The system text for the code (`FormatMessageW`, at most 512 UTF-16 units; empty when the OS has none, and always empty off Windows). |
+| `check` | fn | `pub fn check(code: i32): i32 fails HResult` | `Ok(())`-style check: fails with the code when it is negative. |
+| `require` | fn | `pub fn require(code: i32) fails HResult` | Fails with the code when it is negative; drops success codes (generated wrappers of methods returning `HRESULT`). |
+| `status` | fn | `pub fn status(code: i32): HResult fails HResult` | A `status` method's result (D-C72): the success code itself (`S_FALSE`, `DXGI_STATUS_OCCLUDED`) as the value, a negative code as the failure. |
+| `this_ptr` | fn | `pub unsafe fn this_ptr<T>(r: &T): T*` | The interface pointer behind an interface-struct reference (the `this` a generated wrapper passes). |
+| `void_slot` | fn | `pub unsafe fn void_slot(out: &mut (void*?)): void**` | The `void**` out slot over `out` (`QueryInterface`-shaped `riid, ppv` calls). |
+| `out_slot` | fn | `pub unsafe fn out_slot<T>(out: &mut (T*?)): T**` | The `T**` out slot over `out` (a typed `_COM_Outptr_` parameter). |
+| `opt_ptr` | fn | `pub fn opt_ptr<T>(r: (&T)?): (const T*)?` | The C pointer for an optional borrowed argument (SAL `_In_opt_ const T*`): null for none. |
+| `opt_this` | fn | `pub unsafe fn opt_this<T>(r: (&T)?): T*?` | The interface pointer for an optional interface argument (SAL `_In_opt_ X*`): null for none. |
+| `Sealed` | struct | `pub struct Sealed` | The seal of an interface struct (H9.3e): a zero-sized field with a destructor, so the struct is not Copy and a `&IFoo` cannot be copied out to an address that is not the object. |
+| `Interface` | interface | `pub unsafe interface Interface` | A COM interface struct: a sealed struct (private fields + `Sealed`) whose first field is the vtable pointer, whose first three slots are IUnknown's. |
+| `IUnknownVtbl` | c struct | `pub c struct IUnknownVtbl` | IUnknown's vtable (every interface's first three slots). |
+| `IUnknown` | struct | `pub struct IUnknown impl unsafe Interface` | `IUnknown`: the root interface. |
+| `IUnknown.iid` | fn | `pub fn IUnknown.iid(): Guid` | `IID_IUnknown` = 00000000-0000-0000-C000-000000000046. |
+| `Com` | struct | `pub struct Com<T: Interface>` | One owned reference to a COM object through interface `T`. |
+| `Com.from_raw` | fn | `pub unsafe fn Com.from_raw(raw: T*): Com<T>` | Adopts one reference the caller owns (an out-parameter a COM call filled); released on drop. |
+| `Com.into_raw` | fn | `pub fn Com.into_raw(self: Self): T*` | Gives the reference back as a raw pointer (no Release); the caller owns it. |
+| `Com.as_raw` | fn | `pub fn Com.as_raw(self: &Self): T*` | The interface pointer (borrowed: no AddRef), for passing as a COM `this` / argument. |
+| `Com.get` | fn | `pub fn Com.get(self: &Self): &T from self` | The interface struct, to call its wrapper methods (`factory.get().CreateStream()`). |
+| `Com.clone` | fn | `pub fn Com.clone(self: &Self): Self` | Another reference to the same object (AddRef). |
+| `Com.cast` | fn | `pub fn Com.cast<U: Interface>(self: &Self): Com<U> fails HResult` | The same object through interface `U` (QueryInterface with `U`'s IID): fails with the HRESULT (`E_NOINTERFACE`) when the object does not implement it; nothing leaks either way. |
+| `Com.adopt_out` | fn | `pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult` | Adopts the reference an out-parameter call (`QueryInterface`, `CoCreateInstance`, a generated `_COM_Outptr_` wrapper) wrote to `out`: fails with `hr` when it is negative, with `E_POINTER` when the... |
+| `Com.adopt_ptr` | fn | `pub unsafe fn Com.adopt_ptr(hr: i32, out: T*?): Com<T> fails HResult` | Adopts the reference a typed out-parameter call wrote to `out` (as `adopt_out`). |
+
+## `std::os::windows::ole`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Apartment` | struct | `pub struct Apartment` | This thread's membership of the multithreaded apartment, from `initialize`; `CoUninitialize` on drop. |
+| `initialize` | fn | `pub fn initialize(): Apartment fails HResult` | Joins this thread to the multithreaded apartment (`CoInitializeEx(COINIT_MULTITHREADED)`); `S_FALSE` (already joined) succeeds too. |
+| `create_instance` | fn | `pub fn create_instance<U: Interface>(clsid: &Guid): Com<U> fails HResult` | Creates an in-process object of class `clsid` and asks it for interface `U` (`CoCreateInstance(CLSCTX_INPROC_SERVER)`); needs `initialize` on this thread. |
+
 ## `std::path`
 
 | Item | Kind | Signature | Doc |
@@ -1190,68 +1255,3 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Duration.subsec_nanos` | fn | `pub fn Duration.subsec_nanos(self: &Self): u32` | The nanoseconds past the whole seconds (below one second). |
 | `Duration.as_millis` | fn | `pub fn Duration.as_millis(self: &Self): u64` | The span in whole milliseconds, saturating at `u64::MAX`. |
 | `Duration.is_zero` | fn | `pub fn Duration.is_zero(self: &Self): bool` | True when the span is zero. |
-
-## `std::win::bstr`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `MAX_UNITS:` | const | `pub const MAX_UNITS: usize = 2147483647` | Most UTF-16 units one `BSTR` holds: its prefix is the byte count (`2 * units`) as a `u32`. |
-| `Bstr` | struct | `pub struct Bstr` | One owned `BSTR` (null = empty). |
-| `Bstr.empty` | fn | `pub fn Bstr.empty(): Bstr` | The empty string (a null `BSTR`; nothing allocated). |
-| `Bstr.from_units` | fn | `pub fn Bstr.from_units(units: Slice<u16>): Bstr fails AllocError` | A copy of `units` (embedded NULs kept). |
-| `Bstr.from_str` | fn | `pub fn Bstr.from_str(text: StringView): Bstr fails AllocError` | `text` converted to UTF-16 (a WTF-8 / lone-surrogate-free UTF-8 `StringView` round-trips). |
-| `Bstr.from_raw` | fn | `pub unsafe fn Bstr.from_raw(raw: u16*?): Bstr` | Adopts a `BSTR` the caller owns (a callee-allocated `[out]` value); freed on drop. |
-| `Bstr.into_raw` | fn | `pub fn Bstr.into_raw(self: Self): u16*?` | Gives the string back as a raw `BSTR` (no free); the caller owns it. |
-| `Bstr.as_raw` | fn | `pub fn Bstr.as_raw(self: &Self): u16*?` | The `BSTR` for an `[in]` argument (borrowed: the callee must not free or keep it). |
-| `Bstr.len` | fn | `pub fn Bstr.len(self: &Self): usize` | Number of UTF-16 units (the length prefix; 0 for null). |
-| `Bstr.is_empty` | fn | `pub fn Bstr.is_empty(self: &Self): bool` | True when the string has no units. |
-| `Bstr.units` | fn | `pub fn Bstr.units(self: &Self): Slice<u16> from self` | The units (no terminator; embedded NULs included), borrowing the string. |
-| `Bstr.view` | fn | `pub fn Bstr.view(self: &Self): Utf16View fails Utf16Error from self` | The units as well-formed UTF-16, or the first unpaired surrogate. |
-| `Bstr.to_string` | fn | `pub fn Bstr.to_string(self: &Self): String` | The text as UTF-8, lossy: each unpaired surrogate becomes one U+FFFD (`units()` / `view()` keep the exact units). |
-| `out_slot` | fn | `pub unsafe fn out_slot(out: &mut (u16*?)): u16**` | The `BSTR*` out slot over `out` (a callee-allocated `[out]` parameter). |
-
-## `std::win::com`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `Guid` | c struct | `pub c struct Guid` | A COM interface / class identifier (`GUID`, C layout). |
-| `Guid.equals` | fn | `pub fn Guid.equals(self: &Guid, other: &Guid): bool` | Field-wise equality. |
-| `S_OK:` | const | `pub const S_OK: i32 = 0` | `S_OK`. |
-| `S_FALSE:` | const | `pub const S_FALSE: i32 = 1` | `S_FALSE`: success, "nothing done" / "false". |
-| `E_NOINTERFACE:` | const | `pub const E_NOINTERFACE: i32 = -2147467262` | `E_NOINTERFACE`: QueryInterface has no such interface. |
-| `E_POINTER:` | const | `pub const E_POINTER: i32 = -2147467261` | `E_POINTER`: a null pointer where an object was expected. |
-| `E_FAIL:` | const | `pub const E_FAIL: i32 = -2147467259` | `E_FAIL`: unspecified failure. |
-| `HResult.new` | fn | `pub fn HResult.new(code: i32): HResult` | The `HResult` for a raw code. |
-| `HResult.code` | fn | `pub fn HResult.code(self: HResult): i32` | The raw code. |
-| `HResult.failed` | fn | `pub fn HResult.failed(self: HResult): bool` | Whether the code is a failure (negative). |
-| `HResult.message` | fn | `pub fn HResult.message(self: HResult): String` | The system text for the code (`FormatMessageW`, at most 512 UTF-16 units; empty when the OS has none, and always empty off Windows). |
-| `check` | fn | `pub fn check(code: i32): i32 fails HResult` | `Ok(())`-style check: fails with the code when it is negative. |
-| `require` | fn | `pub fn require(code: i32) fails HResult` | Fails with the code when it is negative; drops success codes (generated wrappers of methods returning `HRESULT`). |
-| `status` | fn | `pub fn status(code: i32): HResult fails HResult` | A `status` method's result (D-C72): the success code itself (`S_FALSE`, `DXGI_STATUS_OCCLUDED`) as the value, a negative code as the failure. |
-| `this_ptr` | fn | `pub unsafe fn this_ptr<T>(r: &T): T*` | The interface pointer behind an interface-struct reference (the `this` a generated wrapper passes). |
-| `void_slot` | fn | `pub unsafe fn void_slot(out: &mut (void*?)): void**` | The `void**` out slot over `out` (`QueryInterface`-shaped `riid, ppv` calls). |
-| `out_slot` | fn | `pub unsafe fn out_slot<T>(out: &mut (T*?)): T**` | The `T**` out slot over `out` (a typed `_COM_Outptr_` parameter). |
-| `opt_ptr` | fn | `pub fn opt_ptr<T>(r: (&T)?): (const T*)?` | The C pointer for an optional borrowed argument (SAL `_In_opt_ const T*`): null for none. |
-| `opt_this` | fn | `pub unsafe fn opt_this<T>(r: (&T)?): T*?` | The interface pointer for an optional interface argument (SAL `_In_opt_ X*`): null for none. |
-| `Sealed` | struct | `pub struct Sealed` | The seal of an interface struct (H9.3e): a zero-sized field with a destructor, so the struct is not Copy and a `&IFoo` cannot be copied out to an address that is not the object. |
-| `Interface` | interface | `pub unsafe interface Interface` | A COM interface struct: a sealed struct (private fields + `Sealed`) whose first field is the vtable pointer, whose first three slots are IUnknown's. |
-| `IUnknownVtbl` | c struct | `pub c struct IUnknownVtbl` | IUnknown's vtable (every interface's first three slots). |
-| `IUnknown` | struct | `pub struct IUnknown impl unsafe Interface` | `IUnknown`: the root interface. |
-| `IUnknown.iid` | fn | `pub fn IUnknown.iid(): Guid` | `IID_IUnknown` = 00000000-0000-0000-C000-000000000046. |
-| `Com` | struct | `pub struct Com<T: Interface>` | One owned reference to a COM object through interface `T`. |
-| `Com.from_raw` | fn | `pub unsafe fn Com.from_raw(raw: T*): Com<T>` | Adopts one reference the caller owns (an out-parameter a COM call filled); released on drop. |
-| `Com.into_raw` | fn | `pub fn Com.into_raw(self: Self): T*` | Gives the reference back as a raw pointer (no Release); the caller owns it. |
-| `Com.as_raw` | fn | `pub fn Com.as_raw(self: &Self): T*` | The interface pointer (borrowed: no AddRef), for passing as a COM `this` / argument. |
-| `Com.get` | fn | `pub fn Com.get(self: &Self): &T from self` | The interface struct, to call its wrapper methods (`factory.get().CreateStream()`). |
-| `Com.clone` | fn | `pub fn Com.clone(self: &Self): Self` | Another reference to the same object (AddRef). |
-| `Com.cast` | fn | `pub fn Com.cast<U: Interface>(self: &Self): Com<U> fails HResult` | The same object through interface `U` (QueryInterface with `U`'s IID): fails with the HRESULT (`E_NOINTERFACE`) when the object does not implement it; nothing leaks either way. |
-| `Com.adopt_out` | fn | `pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult` | Adopts the reference an out-parameter call (`QueryInterface`, `CoCreateInstance`, a generated `_COM_Outptr_` wrapper) wrote to `out`: fails with `hr` when it is negative, with `E_POINTER` when the... |
-| `Com.adopt_ptr` | fn | `pub unsafe fn Com.adopt_ptr(hr: i32, out: T*?): Com<T> fails HResult` | Adopts the reference a typed out-parameter call wrote to `out` (as `adopt_out`). |
-
-## `std::win::ole`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `Apartment` | struct | `pub struct Apartment` | This thread's membership of the multithreaded apartment, from `initialize`; `CoUninitialize` on drop. |
-| `initialize` | fn | `pub fn initialize(): Apartment fails HResult` | Joins this thread to the multithreaded apartment (`CoInitializeEx(COINIT_MULTITHREADED)`); `S_FALSE` (already joined) succeeds too. |
-| `create_instance` | fn | `pub fn create_instance<U: Interface>(clsid: &Guid): Com<U> fails HResult` | Creates an in-process object of class `clsid` and asks it for interface `U` (`CoCreateInstance(CLSCTX_INPROC_SERVER)`); needs `initialize` on this thread. |

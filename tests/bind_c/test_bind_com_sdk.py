@@ -68,9 +68,9 @@ MAIN = """module main;
 
 import bound;
 import std::memory;
-import std::win::com;
-import std::win::com::Com;
-import std::win::ole;
+import std::os::windows::com;
+import std::os::windows::com::Com;
+import std::os::windows::ole;
 
 fn png(): u8[@N@] {
     return [@BYTES@];

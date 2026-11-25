@@ -904,8 +904,8 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
     };
     // Bare names, resolved by the linker's own SDK search (link_library_argument).
     static constexpr std::array<Row, 2> table{{
-        {"std.win.ole", "windows", "ole32"},
-        {"std.win.bstr", "windows", "oleaut32"},
+        {"std.os.windows.ole", "windows", "ole32"},
+        {"std.os.windows.bstr", "windows", "oleaut32"},
     }};
     std::vector<std::string_view> libs;
     if (shipped_std) {

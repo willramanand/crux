@@ -1492,8 +1492,9 @@ few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-
 - [x] SO.1 [O] Mechanical moves by script (old -> new paths, imports, std-index, manual, tests, LSP / fmt fixtures);
       no behavior change; G1-G3 green, std-index regenerated. Done `so-1` (`scripts/std_move.py`, D942-D945, D-B1..D-B3);
       `std::win::*` move deferred to SO.1b.
-- [ ] SO.1b [O] `std::win::{com, ole}` -> `std::os::windows::{com, ole}` (add a row to `PATH_MOVES` in
-      `scripts/std_move.py`, plus bind-c `--com` output / goldens) after lane C h9-6 merges.
+- [x] SO.1b [O] `std::win::{com, ole}` -> `std::os::windows::{com, ole}` (add a row to `PATH_MOVES` in
+      `scripts/std_move.py`, plus bind-c `--com` output / goldens) after lane C h9-6 merges. Done `so-2`
+      (`bstr` moved too).
 - [ ] SO.2 [O] API naming + dedupe + call-site friction fixes per SO.0 rules (renames, merge duplicates, hide internals); spec / manual /
       diagnostics hints (`import std::...` suggestions) updated.
 - [ ] SO.3 [O] Module docs + std-index sections per layer; checker for the module doc header rule (ctest).

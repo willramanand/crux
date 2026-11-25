@@ -850,8 +850,8 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-dylib")
   set_tests_properties(std-dylib PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG}")
-  # H9.3c (D-C72, D-C75): std::win::com Com<T> / HResult vs a clang C counter object (N21-N24),
-  # O0 + O2; Windows: std::win::ole CoCreateInstance of the WIC factory.
+  # H9.3c (D-C72, D-C75): std::os::windows::com Com<T> / HResult vs a clang C counter object (N21-N24),
+  # O0 + O2; Windows: std::os::windows::ole CoCreateInstance of the WIC factory.
   add_test(NAME std-com COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_com.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-com")
   set_tests_properties(std-com PROPERTIES LABELS "fast;interop" TIMEOUT 300
