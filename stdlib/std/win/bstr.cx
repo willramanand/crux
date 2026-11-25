@@ -1,0 +1,157 @@
+/// `BSTR` (Windows, `oleaut32`; H9.3, native-interop.md `### COM`): COM's length-prefixed
+/// UTF-16 string, owned.
+///
+/// A `Bstr` owns one string from `SysAllocStringLen`; drop = `SysFreeString`. Null is the empty
+/// string (COM treats a null `BSTR` as `""`), and embedded NULs are kept: the length is the
+/// prefix, not the first zero. Programs that import this module link `oleaut32` automatically.
+///
+/// Binding-tool mapping (`crux bind-c --com`): a `BSTR` parameter is a caller-owned borrow
+/// (`&Bstr`, passed with `as_raw()`); a trailing `BSTR*` out-parameter of an HRESULT method is
+/// callee-allocated and returned as a `Bstr` the caller owns.
+///
+/// ```crux
+/// let name = try bstr::Bstr.from_str("WIC");
+/// let units = name.units(); // 3 UTF-16 units, no terminator
+/// ```
+module std::win::bstr;
+
+import std::collection::ArrayList;
+import std::memory::AllocError;
+import std::memory;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16::Utf16Error;
+import std::string::utf16::Utf16View;
+import std::string::utf16;
+
+extern C fn SysAllocStringLen(units: (const u16*)?, len: u32): u16*?;
+extern C fn SysFreeString(text: u16*?);
+
+/// One owned `BSTR` (null = empty).
+pub struct Bstr {
+    raw: u16*?;
+}
+
+/// Invariant: a `Bstr` is never written after allocation and `SysFreeString` may run on any
+/// thread (the OLE task allocator is thread-safe), so the owner may move and be read across
+/// threads.
+Bstr impl unsafe Transfer;
+/// Invariant: shared access only reads the units (see `Transfer`).
+Bstr impl unsafe Share;
+
+/// The empty string (a null `BSTR`; nothing allocated).
+pub fn Bstr.empty(): Bstr {
+    return Bstr { raw: null };
+}
+
+/// A copy of `units` (embedded NULs kept). Fails with `invalid_layout` past `u32::MAX` units,
+/// `out_of_memory` when `SysAllocStringLen` returns null. An empty `units` gives a null `Bstr`.
+pub fn Bstr.from_units(units: Slice<u16>): Bstr fails AllocError {
+    let n = units.len();
+    if (n == 0) {
+        return ok(Bstr.empty());
+    }
+    if (n > 4294967295) {
+        return err(AllocError.invalid_layout);
+    }
+    var raw: u16*? = null;
+    // SAFETY: `units` is `n` readable units; SysAllocStringLen copies them and adds the prefix
+    // and a terminator.
+    unsafe {
+        raw = SysAllocStringLen(units.as_ptr(), n as u32);
+    }
+    if (raw == null) {
+        return err(AllocError.out_of_memory);
+    }
+    return ok(Bstr { raw: raw });
+}
+
+/// `text` converted to UTF-16 (a WTF-8 / lone-surrogate-free UTF-8 `StringView` round-trips).
+pub fn Bstr.from_str(text: StringView): Bstr fails AllocError {
+    var wide = ArrayList<u16>.new();
+    try utf16::from_wtf8(text.bytes(), &mut wide);
+    return Bstr.from_units(wide.as_slice());
+}
+
+/// Adopts a `BSTR` the caller owns (a callee-allocated `[out]` value); freed on drop.
+/// Unsafe: `raw` must be null or a live `BSTR` from the OLE allocator nobody else frees.
+pub unsafe fn Bstr.from_raw(raw: u16*?): Bstr {
+    return Bstr { raw: raw };
+}
+
+/// Gives the string back as a raw `BSTR` (no free); the caller owns it.
+pub fn Bstr.into_raw(self: Self): u16*? {
+    let raw = self.raw;
+    memory::forget(move self);
+    return raw;
+}
+
+/// The `BSTR` for an `[in]` argument (borrowed: the callee must not free or keep it).
+pub fn Bstr.as_raw(self: &Self): u16*? {
+    return self.raw;
+}
+
+/// Number of UTF-16 units (the length prefix; 0 for null).
+pub fn Bstr.len(self: &Self): usize {
+    if let p = self.raw {
+        // SAFETY: a live BSTR: the u32 byte count sits in the 4 bytes before the first unit.
+        unsafe {
+            let prefix: const u32* = p.cast_const().sub(2).cast<u32>();
+            return (*prefix / 2) as usize;
+        }
+    }
+    return 0;
+}
+
+/// True when the string has no units.
+pub fn Bstr.is_empty(self: &Self): bool {
+    return self.len() == 0;
+}
+
+/// The units (no terminator; embedded NULs included), borrowing the string.
+pub fn Bstr.units(self: &Self): Slice<u16> from self {
+    let n = self.len();
+    if let p = self.raw {
+        // SAFETY: a live BSTR of `n` units, owned by `self` for the borrow.
+        unsafe {
+            return Slice.from_raw_parts(self, p.cast_const(), n);
+        }
+    }
+    // SAFETY: zero units are never read; the pointer only needs alignment.
+    unsafe {
+        return Slice.from_raw_parts(self, memory::without_provenance<u16>(2).cast_const(), 0);
+    }
+}
+
+/// The units as well-formed UTF-16, or the first unpaired surrogate.
+pub fn Bstr.view(self: &Self): Utf16View fails Utf16Error from self {
+    return utf16::view(self.units());
+}
+
+/// The text as UTF-8 (WTF-8 for unpaired surrogates).
+pub fn Bstr.to_string(self: &Self): String {
+    var bytes = ArrayList<u8>.new();
+    match utf16::to_wtf8(self.units(), &mut bytes) {
+        ok() => {},
+        err(e) => {},
+    }
+    return String.from_utf8_lossy(bytes.as_slice());
+}
+
+/// The `BSTR*` out slot over `out` (a callee-allocated `[out]` parameter).
+/// Unsafe: the callee must write null or a `BSTR` the caller then owns.
+pub unsafe fn out_slot(out: &mut (u16*?)): u16** {
+    // SAFETY: `u16*?` and `u16*` share the pointer representation (null = None).
+    unsafe {
+        return memory::transmute<U16PtrPtr>(&raw mut *out);
+    }
+}
+
+type U16PtrPtr = u16**;
+
+drop fn Bstr(self: &mut Bstr) {
+    // SAFETY: we own the string (null is a no-op).
+    unsafe {
+        SysFreeString(self.raw);
+    }
+}

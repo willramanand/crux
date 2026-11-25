@@ -92,19 +92,79 @@ extern "C" Counter *counter_make() {
     return &the_counter;
 }
 extern "C" uint32_t counter_refs() { return g_refs; }
+
+/* H9.3 Bstr: IText over the real oleaut32 allocator (the Crux side links oleaut32 through
+   std::win::bstr; nothing here names the library). */
+extern "C" __declspec(dllimport) wchar_t *__stdcall SysAllocStringLen(const wchar_t *, unsigned);
+extern "C" __declspec(dllimport) unsigned __stdcall SysStringLen(wchar_t *);
+struct MemoryCounters {
+    unsigned long cb, faults;
+    size_t peak_ws, ws, peak_paged, paged, peak_nonpaged, nonpaged, commit, peak_commit;
+};
+extern "C" __declspec(dllimport) void *__stdcall GetCurrentProcess();
+extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(void *, MemoryCounters *,
+                                                                     unsigned long);
+static const Guid IID_IText = {0x99aabbcc, 0xddee, 0xff00,
+                               {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80}};
+
+struct Text {
+    virtual int32_t __stdcall QueryInterface(const Guid *iid, void **out) {
+        if (same(iid, &IID_IUnknown) || same(iid, &IID_IText)) {
+            *out = this;
+            return 0;
+        }
+        *out = nullptr;
+        return (int32_t)0x80004002;
+    }
+    virtual uint32_t __stdcall AddRef() { return 2; }
+    virtual uint32_t __stdcall Release() { return 1; }
+    virtual int32_t __stdcall Echo(wchar_t *in, wchar_t **out) {
+        if (!in) {
+            *out = nullptr;
+            return 0;
+        }
+        unsigned n = SysStringLen(in);
+        if (n == 4 && in[0] == L'f' && in[1] == L'a' && in[2] == L'i' && in[3] == L'l') {
+            *out = nullptr;
+            return (int32_t)0x80004005;
+        }
+        *out = SysAllocStringLen(in, n);
+        return *out ? 0 : (int32_t)0x8007000E;
+    }
+    virtual uint32_t __stdcall Length(wchar_t *value) { return value ? SysStringLen(value) : 0; }
+    virtual int32_t __stdcall Name(wchar_t **out) {
+        *out = SysAllocStringLen(L"twin", 4);
+        return 0;
+    }
+};
+
+static Text the_text;
+extern "C" Text *text_make() { return &the_text; }
+/* Private commit in MiB (leak trace: a leaked BSTR per round trip shows up here). */
+extern "C" uint32_t text_commit_mib() {
+    MemoryCounters m = {};
+    m.cb = sizeof m;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m);
+    return (uint32_t)(m.commit >> 20);
+}
 """
 
 MAIN = """module main;
 
 import bound::Desc;
 import bound::ICounter;
+import bound::IText;
 import bound::Pair;
+import std::collection::ArrayList;
+import std::win::bstr::Bstr;
 import std::win::com;
 import std::win::com::Com;
 import std::win::com::IUnknown;
 
 extern C fn counter_make(): ICounter*;
 extern C fn counter_refs(): u32;
+extern C fn text_make(): IText*;
+extern C fn text_commit_mib(): u32;
 
 fn refs(): u32 {
     // SAFETY: reads a C counter.
@@ -189,6 +249,75 @@ fn run(): i32 fails com::HResult {
         }
         if (refs() != 1) {
             return ok(15);
+        }
+        return text_checks();
+    }
+}
+
+fn text(units: Slice<u16>): Bstr {
+    match Bstr.from_units(units) {
+        ok(b) => {
+            return move b;
+        },
+        err(e) => {
+            return Bstr.empty();
+        },
+    }
+}
+
+// H9.3 Bstr: [in] borrow, callee-allocated [out] (BSTR* and LPBSTR), embedded NUL, null, a
+// failing call, and a leak trace (20000 round trips of 16 KiB strings).
+fn text_checks(): i32 fails com::HResult {
+    // SAFETY: the wrappers are called on a live Com<IText>.
+    unsafe {
+        let t = Com<IText>.from_raw(text_make());
+        let nul: u16[3] = [104, 0, 105];
+        let b = text(nul[..]);
+        if (t.get().Length(&b) != 3) {
+            return ok(30);
+        }
+        let e = try t.get().Echo(&b);
+        if (e.len() != 3 || e.units()[1] != 0 || e.units()[2] != 105) {
+            return ok(31);
+        }
+        let empty = Bstr.empty();
+        let none = try t.get().Echo(&empty);
+        if (!none.is_empty() || none.as_raw() != null) {
+            return ok(32);
+        }
+        if (t.get().Length(&empty) != 0) {
+            return ok(33);
+        }
+        let fail: u16[4] = [102, 97, 105, 108];
+        let failing = text(fail[..]);
+        match t.get().Echo(&failing) {
+            ok(v) => {
+                return ok(34);
+            },
+            err(f) => {
+                if (f.code() != com::E_FAIL) {
+                    return ok(35);
+                }
+            },
+        }
+        let name = try t.get().Name();
+        if (name.to_string() != "twin") {
+            return ok(36);
+        }
+        var big = ArrayList<u16>.new();
+        for (var i: usize = 0; i < 8192; i += 1) {
+            big.push(97);
+        }
+        let before = text_commit_mib();
+        for (var round: u32 = 0; round < 20000; round += 1) {
+            let x = text(big.as_slice());
+            let y = try t.get().Echo(&x);
+            if (y.len() != 8192) {
+                return ok(37);
+            }
+        }
+        if (text_commit_mib() > before + 32) {
+            return ok(38);
         }
         return ok(0);
     }
@@ -312,6 +441,12 @@ def windows_legs(crux, cruxc, work):
            "com::HResult" in text and
            "pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult"
            in text, text)
+    expect("BSTR [in] = &bstr::Bstr borrow; BSTR* / LPBSTR [out] = owned bstr::Bstr",
+           "pub unsafe fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails "
+           "com::HResult" in text and
+           "pub unsafe fn IText.Length(self: &IText, value: &bstr::Bstr): UINT" in text and
+           "pub unsafe fn IText.Name(self: &IText): bstr::Bstr fails com::HResult" in text and
+           "import std::win::bstr;" in text, text)
     sized = work / "sized" / "bound.cx"
     sized.parent.mkdir()
     ran = bind(crux, sized, "windows-x64", ["--com"], header="com-sized.h")

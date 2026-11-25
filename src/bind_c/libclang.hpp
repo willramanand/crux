@@ -78,6 +78,7 @@ enum : int {
     CXType_UInt128 = 12,
     CXType_Char_S = 13,
     CXType_SChar = 14,
+    CXType_WChar = 15,
     CXType_Short = 16,
     CXType_Int = 17,
     CXType_Long = 18,

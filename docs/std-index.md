@@ -45,6 +45,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
+- `std::win::bstr` (13 items, `stdlib/std/win/bstr.cx`)
 - `std::win::com` (30 items, `stdlib/std/win/com.cx`)
 - `std::win::ole` (3 items, `stdlib/std/win/ole.cx`)
 
@@ -1076,6 +1077,24 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Duration.subsec_nanos` | fn | `pub fn Duration.subsec_nanos(self: &Self): u32` | The nanoseconds past the whole seconds (below one second). |
 | `Duration.as_millis` | fn | `pub fn Duration.as_millis(self: &Self): u64` | The span in whole milliseconds, saturating at `u64::MAX`. |
 | `Duration.is_zero` | fn | `pub fn Duration.is_zero(self: &Self): bool` | True when the span is zero. |
+
+## `std::win::bstr`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Bstr` | struct | `pub struct Bstr` | One owned `BSTR` (null = empty). |
+| `Bstr.empty` | fn | `pub fn Bstr.empty(): Bstr` | The empty string (a null `BSTR`; nothing allocated). |
+| `Bstr.from_units` | fn | `pub fn Bstr.from_units(units: Slice<u16>): Bstr fails AllocError` | A copy of `units` (embedded NULs kept). |
+| `Bstr.from_str` | fn | `pub fn Bstr.from_str(text: StringView): Bstr fails AllocError` | `text` converted to UTF-16 (a WTF-8 / lone-surrogate-free UTF-8 `StringView` round-trips). |
+| `Bstr.from_raw` | fn | `pub unsafe fn Bstr.from_raw(raw: u16*?): Bstr` | Adopts a `BSTR` the caller owns (a callee-allocated `[out]` value); freed on drop. |
+| `Bstr.into_raw` | fn | `pub fn Bstr.into_raw(self: Self): u16*?` | Gives the string back as a raw `BSTR` (no free); the caller owns it. |
+| `Bstr.as_raw` | fn | `pub fn Bstr.as_raw(self: &Self): u16*?` | The `BSTR` for an `[in]` argument (borrowed: the callee must not free or keep it). |
+| `Bstr.len` | fn | `pub fn Bstr.len(self: &Self): usize` | Number of UTF-16 units (the length prefix; 0 for null). |
+| `Bstr.is_empty` | fn | `pub fn Bstr.is_empty(self: &Self): bool` | True when the string has no units. |
+| `Bstr.units` | fn | `pub fn Bstr.units(self: &Self): Slice<u16> from self` | The units (no terminator; embedded NULs included), borrowing the string. |
+| `Bstr.view` | fn | `pub fn Bstr.view(self: &Self): Utf16View fails Utf16Error from self` | The units as well-formed UTF-16, or the first unpaired surrogate. |
+| `Bstr.to_string` | fn | `pub fn Bstr.to_string(self: &Self): String` | The text as UTF-8 (WTF-8 for unpaired surrogates). |
+| `out_slot` | fn | `pub unsafe fn out_slot(out: &mut (u16*?)): u16**` | The `BSTR*` out slot over `out` (a callee-allocated `[out]` parameter). |
 
 ## `std::win::com`
 

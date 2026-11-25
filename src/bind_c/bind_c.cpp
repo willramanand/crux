@@ -382,7 +382,8 @@ class Generator {
         }
         out << banner_end << "\nmodule " << module << ";\n";
         if (!com_interfaces_.empty() || com_guid_) {
-            out << (com_memory_ ? "\nimport std::memory;\n" : "\n") << "import std::win::com;\n";
+            out << (com_memory_ ? "\nimport std::memory;\n" : "\n")
+                << (com_bstr_ ? "import std::win::bstr;\n" : "") << "import std::win::com;\n";
         }
         for (const std::string& item : items_) {
             out << "\n" << item;
@@ -923,6 +924,11 @@ class Generator {
         type = unwrap(type);
         if (const char* name = scalar(type.kind)) {
             return std::string(name);
+        }
+        if (type.kind == CXType_WChar && clang_.clang_Type_getSizeOf(type) == 2) {
+            // H9.3 (Bstr): a 2-byte wchar_t (Windows: WCHAR / OLECHAR / BSTR) is a UTF-16
+            // unit. A 4-byte one (glibc) stays unbound.
+            return std::string("u16");
         }
         switch (type.kind) {
         case CXType_Typedef: {
@@ -2064,6 +2070,33 @@ class Generator {
                    CXType_Void;
     }
 
+    // The SDK `BSTR` typedef (`OLECHAR*`, wtypes.h), by name.
+    bool bstr_type(CXType type) {
+        type = unwrap(type);
+        return type.kind == CXType_Typedef &&
+               spelling(clang_.clang_getTypeDeclaration(type)) == "BSTR" &&
+               clang_.clang_getCanonicalType(type).kind == CXType_Pointer;
+    }
+
+    // `BSTR*` (non-const BSTR): a callee-allocated out-parameter the caller frees.
+    bool bstr_out(CXType type) {
+        type = unwrap(type);
+        if (type.kind == CXType_Typedef) {
+            const CXType canonical = clang_.clang_getCanonicalType(type);
+            if (canonical.kind != CXType_Pointer) {
+                return false;
+            }
+            // `LPBSTR` = `BSTR*`: look through to the declared pointee.
+            type = unwrap(
+                clang_.clang_getTypedefDeclUnderlyingType(clang_.clang_getTypeDeclaration(type)));
+        }
+        if (type.kind != CXType_Pointer) {
+            return false;
+        }
+        const CXType pointee = clang_.clang_getPointeeType(type);
+        return !clang_.clang_isConstQualifiedType(pointee) && bstr_type(pointee);
+    }
+
     // One wrapper `pub unsafe fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72).
     // Every wrapper is `unsafe`: the interface is a plain `c struct` safe code can forge, and a
     // raw pointer argument is the C method's contract, which no header proves (spec section 14: a
@@ -2071,7 +2104,9 @@ class Generator {
     // - HRESULT + trailing `REFIID, void**` -> `<U: com::Interface>` returning `com::Com<U>`;
     // - HRESULT + trailing `Y**` (Y a COM interface) -> `com::Com<Y>`;
     // - HRESULT + overlay `status` -> the success code as `com::HResult`;
+    // - HRESULT + trailing `BSTR*` -> the callee-allocated `bstr::Bstr`, caller-owned (H9.3);
     // - other HRESULT -> `fails com::HResult` without a value;
+    // - a `BSTR` parameter -> `&bstr::Bstr` (caller-owned borrow, passed with `as_raw()`);
     // - an aggregate result (member form, or the SDK's explicit `R* (X*, R* RetVal)`) -> `R`;
     // - anything else -> the slot's own result.
     std::optional<std::string> com_wrapper(const std::string& iface, const ComSlot& slot,
@@ -2082,7 +2117,17 @@ class Generator {
         const CXType canonical_result = clang_.clang_getCanonicalType(result);
         const bool hresult = text(clang_, clang_.clang_getTypeSpelling(result)) == "HRESULT";
         const std::string method = iface + "." + slot.name;
-        enum class Shape { Plain, Void, Status, Require, Generic, Typed, Member, RetVal } shape;
+        enum class Shape {
+            Plain,
+            Void,
+            Status,
+            Require,
+            Generic,
+            Typed,
+            Text,
+            Member,
+            RetVal
+        } shape;
         // The `Y` of a trailing `Y**` out-parameter (a bound COM interface), else empty.
         const std::string out_iface =
             hresult && count >= 2
@@ -2117,6 +2162,10 @@ class Generator {
         } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) && !out_iface.empty()) {
             shape = Shape::Typed;
             last = count - 1;
+        } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) &&
+                   bstr_out(clang_.clang_getArgType(function, unsigned(count - 1)))) {
+            shape = Shape::Text;
+            last = count - 1;
         } else if (hresult) {
             shape = Shape::Require;
         } else {
@@ -2126,10 +2175,14 @@ class Generator {
         std::string args = "com_this";
         std::set<std::string> taken{"self"};
         for (int i = 1; i < last; ++i) {
-            const auto mapped = map_param(clang_.clang_getArgType(function, unsigned(i)), reason);
+            const CXType arg = clang_.clang_getArgType(function, unsigned(i));
+            const bool text_in = bstr_type(arg);
+            const auto mapped =
+                text_in ? std::optional<std::string>("&bstr::Bstr") : map_param(arg, reason);
             if (!mapped) {
                 return std::nullopt;
             }
+            com_bstr_ = com_bstr_ || text_in;
             std::string name = size_t(i) < slot.params.size() ? slot.params[size_t(i)] : "";
             name = ascii_c_identifier(name) && !name.starts_with("com_") ? crux_name(name) : "";
             if (name.empty() || !taken.insert(name).second) {
@@ -2140,7 +2193,7 @@ class Generator {
                 }
             }
             params += ", " + name + ": " + *mapped;
-            args += ", " + name;
+            args += ", " + name + (text_in ? ".as_raw()" : "");
         }
         const std::string call = "((*self.lpVtbl)." + crux_name(slot.name) + ")(";
         std::string signature = "pub unsafe fn " + iface + "." + crux_name(slot.name);
@@ -2182,6 +2235,17 @@ class Generator {
                     "*? = null;\n        let com_hr = " + call + args +
                     ", com::out_slot(&mut com_out));\n        return com::Com<" + out_iface +
                     ">.adopt_ptr(com_hr as i32, com_out);\n";
+            break;
+        case Shape::Text:
+            // Adopted before the HRESULT check: a failing callee should leave null, and if it
+            // does not, the string is still freed.
+            com_bstr_ = true;
+            signature += "(" + params + "): bstr::Bstr fails com::HResult";
+            body += "        var com_out: u16*? = null;\n        let com_hr = " + call + args +
+                    ", bstr::out_slot(&mut com_out));\n"
+                    "        let com_text = bstr::Bstr.from_raw(com_out);\n"
+                    "        try com::require(com_hr as i32);\n"
+                    "        return ok(move com_text);\n";
             break;
         case Shape::Member:
         case Shape::RetVal:
@@ -2246,6 +2310,7 @@ class Generator {
     bool com_ = false;
     bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
     bool com_guid_ = false;   // the output names com::Guid (needs `import std::win::com`)
+    bool com_bstr_ = false;   // a wrapper uses bstr::Bstr (needs `import std::win::bstr`)
     bool com_slot_ = false;   // mapping a COM slot / wrapper: unbound record pointee -> void
     std::string com_this_;    // while mapping a vtable: its interface's Crux name
     std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots

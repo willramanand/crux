@@ -144,3 +144,26 @@ typedef struct ISizedVtbl {
 struct ISized {
     const struct ISizedVtbl* lpVtbl;
 };
+
+/* BSTR (wtypes.h spelling): an [in] BSTR is a caller-owned borrow (`&bstr::Bstr`), a trailing
+   BSTR* (or LPBSTR) of an HRESULT method is callee-allocated and returned as a `bstr::Bstr`. */
+typedef unsigned short WCHAR; /* C mode: the SDK's wchar_t is unsigned short */
+typedef WCHAR OLECHAR;
+typedef OLECHAR* BSTR;
+typedef BSTR* LPBSTR;
+DEFINE_GUID(IID_IText, 0x99aabbcc, 0xddee, 0xff00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80);
+
+typedef struct IText IText;
+typedef struct ITextVtbl {
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IText* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IText* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IText* This);
+    /* out = a fresh copy of in (embedded NULs kept); null in -> null out; "fail" -> E_FAIL. */
+    HRESULT(STDMETHODCALLTYPE* Echo)(IText* This, BSTR in, BSTR* out);
+    /* The callee's SysStringLen of value. */
+    UINT(STDMETHODCALLTYPE* Length)(IText* This, BSTR value);
+    HRESULT(STDMETHODCALLTYPE* Name)(IText* This, LPBSTR name);
+} ITextVtbl;
+struct IText {
+    const struct ITextVtbl* lpVtbl;
+};

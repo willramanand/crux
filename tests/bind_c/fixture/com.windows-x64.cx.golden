@@ -2,6 +2,7 @@
 module bound;
 
 import std::memory;
+import std::win::bstr;
 import std::win::com;
 
 pub type HRESULT = c_long;
@@ -102,6 +103,27 @@ pub c struct ISizedVtbl {
 
 pub c struct ISized impl com::Interface {
     pub lpVtbl: const ISizedVtbl*;
+}
+
+pub type WCHAR = c_ushort;
+
+pub type OLECHAR = WCHAR;
+
+pub type BSTR = OLECHAR*;
+
+pub type LPBSTR = BSTR*;
+
+pub c struct ITextVtbl {
+    pub QueryInterface: extern C fn(IText*, REFIID?, void**?): HRESULT;
+    pub AddRef: extern C fn(IText*): ULONG;
+    pub Release: extern C fn(IText*): ULONG;
+    pub Echo: extern C fn(IText*, BSTR?, BSTR*?): HRESULT;
+    pub Length: extern C fn(IText*, BSTR?): UINT;
+    pub Name: extern C fn(IText*, LPBSTR?): HRESULT;
+}
+
+pub c struct IText impl com::Interface {
+    pub lpVtbl: const ITextVtbl*;
 }
 
 pub fn ICounter.iid(): com::Guid {
@@ -253,6 +275,48 @@ pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult 
     }
 }
 
+pub fn IText.iid(): com::Guid {
+    return com::Guid { data1: 0x99aabbcc, data2: 0xddee, data3: 0xff00, data4: [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80] };
+}
+
+pub unsafe fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        var com_out: u16*? = null;
+        let com_hr = ((*self.lpVtbl).Echo)(com_this, in.as_raw(), bstr::out_slot(&mut com_out));
+        let com_text = bstr::Bstr.from_raw(com_out);
+        try com::require(com_hr as i32);
+        return ok(move com_text);
+    }
+}
+
+pub unsafe fn IText.Length(self: &IText, value: &bstr::Bstr): UINT {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        return ((*self.lpVtbl).Length)(com_this, value.as_raw());
+    }
+}
+
+pub unsafe fn IText.Name(self: &IText): bstr::Bstr fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        var com_out: u16*? = null;
+        let com_hr = ((*self.lpVtbl).Name)(com_this, bstr::out_slot(&mut com_out));
+        let com_text = bstr::Bstr.from_raw(com_out);
+        try com::require(com_hr as i32);
+        return ok(move com_text);
+    }
+}
+
 // Not bound:
 // macro DEFINE_GUID: function-like macros are not bound
 // macro _Out_writes_: function-like macros are not bound
@@ -263,6 +327,7 @@ pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult 
 // typedef Split: uses struct Split, which is not bound
 // method Take: of IMidl: uses typedef Split, which is not bound
 // variable IID_ISized: C globals are not bound yet
+// variable IID_IText: C globals are not bound yet
 // interface IOrphan: IID_IOrphan is defined twice with different values: no com::Interface
 // interface IBadHex: no DEFINE_GUID IID_IBadHex or MIDL_INTERFACE(..) IBadHex in the bound headers: no com::Interface
 // interface IShort: no DEFINE_GUID IID_IShort or MIDL_INTERFACE(..) IShort in the bound headers: no com::Interface
