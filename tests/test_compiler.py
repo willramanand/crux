@@ -25609,7 +25609,14 @@ fn main(): i32 {
                  # a distinct cycle as a c struct field must report, not recurse forever
                  ('distinct A: A; c struct S{a:A;} fn main(){}','E0102','recursive by-value'),
                  ('distinct A: B; distinct B: A; c struct S{a:A;} fn main(){}','E0102',
-                  'recursive by-value')]
+                  'recursive by-value'),
+                 # HX1.5 (L1505): a user method named like a built-in conversion is shadowed.
+                 (d+'fn Id.repr(self:Id):u64{ return 0; } fn main(){}','E0101',
+                  'field and method names cannot collide'),
+                 (d+'fn Id.from_repr(v:u64):Id{ return Id.from_repr(v); } fn main(){}','E0101',
+                  "'Id.from_repr' is the built-in conversion of distinct type 'Id'"),
+                 ('c enum K: u8 { a = 1 } fn K.from_raw(v:u8):K?{ return null; } fn main(){}',
+                  'E0101',"built-in conversion of c enum 'K'")]
         for text,code,needle in rejects:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text,code,'unsupported' if code=='E0901' else 'error')

@@ -19638,6 +19638,25 @@ class Phases {
                             checkers[index]->c_enum_ranges(structure);
                         }
                     }
+                    // HX1.5 (L1505): `D.from_repr` (and a c enum's `from_raw`) is built in; a
+                    // user method of that name would never be called (`repr` collides with
+                    // the representation field already, E0101).
+                    for (const auto& f : unit->module.functions) {
+                        const auto dot = f.name.rfind('.');
+                        if (dot == std::string::npos || f.name.substr(0, dot) != structure.name) {
+                            continue;
+                        }
+                        const auto method = f.name.substr(dot + 1);
+                        if (method == "from_repr" || (structure.c_enum && method == "from_raw")) {
+                            unit->source->fail(
+                                "E0101",
+                                "'" + f.name + "' is the built-in conversion of " +
+                                    (structure.c_enum ? "c enum '" : "distinct type '") +
+                                    structure.name +
+                                    "'; a method of that name would never be called",
+                                f.span);
+                        }
+                    }
                     if (structure.destructor) {
                         unit->source->fail("E0901",
                                            "a destructor on distinct type '" + structure.name +
