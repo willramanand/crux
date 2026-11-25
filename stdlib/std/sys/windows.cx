@@ -200,6 +200,9 @@ pub const NO_MEMORY: i32 = -1;
 // missing NUL never runs past it.
 const MAX_COMMAND_LINE: usize = 32768;
 const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+/// Buffer sizes a size-query loop tries before giving up (`grow_to`).
+const GROW_TRIES: u32 = 16;
 
 /// True when the OS can take `bytes` (a path or variable name) as they are: well-formed WTF-8.
 /// Anything else would reach the OS with U+FFFD in place of each bad stretch, so two different
@@ -249,6 +252,8 @@ pub fn args(out: &mut ArrayList<OsString>) fails i32 {
 // or (a value that changed between calls) a bit more than `size`; never wraps (an OS
 // string is far below 4 Gi units, and the allocation fails long before).
 fn grow_to(size: u32, needed: u32): u32 {
+    // HX1.6: callers stop after GROW_TRIES sizes (a value that grows between every call
+    // would otherwise spin forever) with ERROR_INSUFFICIENT_BUFFER.
     if (needed > size) {
         return needed;
     }
@@ -297,6 +302,7 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
     }
     var buf = ArrayList<u16>.new();
     var size: u32 = 256;
+    var tries: u32 = 0;
     while (true) {
         if (!zeroed(&mut buf, size as usize)) {
             return err(NO_MEMORY);
@@ -329,6 +335,10 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
             return ok(true);
         }
         // Too small: `got` is the size needed, NUL included.
+        tries = tries + 1;
+        if (tries == GROW_TRIES) {
+            return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
+        }
         size = grow_to(size, got);
     }
 }
@@ -337,6 +347,7 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
 pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
     var buf = ArrayList<u16>.new();
     var size: u32 = 260;
+    var tries: u32 = 0;
     while (true) {
         if (!zeroed(&mut buf, size as usize)) {
             return err(NO_MEMORY);
@@ -359,6 +370,10 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
                 return err(NO_MEMORY);
             }
             return ok();
+        }
+        tries = tries + 1;
+        if (tries == GROW_TRIES) {
+            return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
         }
         size = grow_to(size, got);
     }
@@ -706,6 +721,7 @@ fn full_units(path: Slice<u8>, buf: &mut ArrayList<u16>): usize fails i32 {
         return err(NO_MEMORY);
     }
     var size: u32 = 260;
+    var tries: u32 = 0;
     while (true) {
         if (!zeroed(buf, size as usize)) {
             return err(NO_MEMORY);
@@ -726,6 +742,10 @@ fn full_units(path: Slice<u8>, buf: &mut ArrayList<u16>): usize fails i32 {
         }
         if (got < size) {
             return ok(got as usize);
+        }
+        tries = tries + 1;
+        if (tries == GROW_TRIES) {
+            return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
         }
         size = grow_to(size, got);
     }
@@ -783,6 +803,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     var failed = false;
     var code: i32 = 0;
     var n: usize = 0;
+    var tries: u32 = 0;
     while (true) {
         if (!zeroed(&mut buf, size as usize)) {
             failed = true;
@@ -807,6 +828,12 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
         }
         if (got < size) {
             n = got as usize;
+            break;
+        }
+        tries = tries + 1;
+        if (tries == GROW_TRIES) {
+            failed = true;
+            code = win32_code(ERROR_INSUFFICIENT_BUFFER);
             break;
         }
         size = grow_to(size, got);
