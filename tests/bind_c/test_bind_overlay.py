@@ -118,6 +118,13 @@ def overlay_refusals(crux, work):
         "invalid TOML": 'schema = = 1\n',
         "control chars": 'schema = 1\n[[interface]]\nname = "I"\nshare = "a\\u001bb"\n',
         "not tables": 'schema = 1\nparam = 3\n',
+        # H9.6 security pass: each string / count bound of the reader, one over.
+        "citation over 1024 bytes": 'schema = 1\n[[interface]]\nname = "I"\nshare = "' +
+                                    "a" * 1025 + '"\n',
+        "name over 1024 bytes": 'schema = 1\n[[interface]]\nname = "' + "I" * 1025 +
+                                '"\nshare = "c"\n',
+        "over 262144 entries": 'schema = 1\nstatus = [' +
+                               '{interface="I",method="M"},' * 262145 + ']\n',
     }
     for name, text in cases.items():
         overlay = work / "bad.toml"
@@ -181,9 +188,11 @@ def vk_cases(crux, work):
     external = ('<?xml version="1.0"?>\n<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
                 '<registry>&x;</registry>\n')
     deep = "<registry>" + "<a>" * 80 + "</a>" * 80 + "</registry>\n"
+    wide = "<registry>" + "<a/>" * (4 * 1024 * 1024) + "</registry>\n"  # 4 Mi + 1 elements
     for name, text, needle in (("billion laughs", laughs, "ENTITY"),
                                ("external entity", external, "ENTITY"),
                                ("depth bomb", deep, "deeper"),
+                               ("element-count bomb", wide, "4 Mi elements"),
                                ("not well-formed", "<registry><a></registry>", "well-formed"),
                                ("not a registry", "<html/>", "registry")):
         ran, toml_out = vk(work, text)
