@@ -961,7 +961,7 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       (`docs/PERFORMANCE.md` "H7"); gates
 - [x] H7.7 [O] (H7m) CR scalar math f32 / f64: vendored LLVM libc in builtins.a, compiler-known methods,
       `std::math` constants, 0 ulp vectors (`h7-0b`, D920-D926; debt rows `H7.7`)
-- [ ] H7.7f [O] user overrules 2026-11-25 (lane B, next): D909 -> `Simd` x scalar broadcast (`v * 2.0`,
+- [x] H7.7f [O] user overrules 2026-11-25 (lane B; done h7-7f, D928-D930): D909 -> `Simd` x scalar broadcast (`v * 2.0`,
       `2.0 * v`; scalar of the lane type only, no implicit conversions; shifts by scalar count), D922 -> `clamp`
       traps on `lo > hi` or NaN bound (P-code, like Rust's panic), D923 -> vendor CORE-MATH (MIT) CR f64
       `sinh cosh tanh asinh acosh atanh` (one object per fn, lazy; replaces fdlibm-derived versions; 0 ulp
