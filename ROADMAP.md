@@ -1584,8 +1584,8 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
 - [ ] SA.10 (user call) `params` vs R5d collection literals `f(&[a, b])`: keep one (decide at R5d step 0)
 - [x] SA.11 (user approved 2026-11-24) Cut legacy `.crn` (E0115) + `impl` block (E0701) paths, drop retired E0843 row; one closure
       code split out of E0102 (done sa-7: impl block = E0003 + note D-C305, closure code E0423 D-C306)
-- [ ] SA.12 (user approved 2026-11-24) General "store into `&mut` param takes the value's loans" rule for `memory::replace` /
-      `swap` / `Cell.replace` (SA.2 #4; borrow design first)
+- [x] SA.12 (user approved 2026-11-24) General "store into `&mut` param takes the value's loans" rule for `memory::replace` /
+      `swap` / `Cell.replace` (SA.2 #4; borrow design first) (done sa-12, D-C314..D-C317: sa12-store-loans.md)
 - [ ] SA.2b Lint (crux check warning or std test): qualified `fn T.I.m` where `T` has one conformance declaring `m`
       -> "use `fn T.m`" (std-standards rule 9(g)); std clean
 - [ ] SA.4 checker.cpp split plan (modules by concern) -> refactor phase row if worth it
