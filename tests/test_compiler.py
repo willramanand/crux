@@ -4834,6 +4834,55 @@ fn main():i32{
         self.assertNotIn("crux_panic", body)
         self.assertIn("<4 x i32>", body)
 
+    def test_if_let_and_guard_flow_matrix(self):
+        # HX1.4 (L8): borrow / move flow through `if let PATTERN` and match guards. Runs: a
+        # moved payload, `if let ok(v)` / `err(e)` on a call result, a guard calling a fn, a
+        # guard's `&mut` of an outer that the false edge then reads.
+        head = ("module main;\nstruct Box2 { v: i32; }\n"
+                "enum Msg { text { b: own Box2 }, num { n: i32 }, none }\n"
+                "fn bump(x: &mut i32): bool { *x += 1; return true; }\nfn eat(m: Msg) {}\n"
+                "fn parse(n: i32): i32 fails i32 { if (n < 0) { return err(n); }"
+                " return ok(n * 2); }\nfn big(n: i32): bool { return n > 3; }\n")
+        self.native(
+            head + "fn main(): i32 {\n"
+            "    var total = 0;\n"
+            "    let m = Msg.text { b: new Box2 { v: 5 } };\n"
+            "    if let .text { b } = move m { total += b.v; }\n"
+            "    if let ok(v) = parse(4) { total += v; }\n"
+            "    if let err(e) = parse(-2) { total += e * -10; }\n"
+            "    let q = Msg.num { n: 7 }; match move q {\n"
+            "        .num { n } if big(n) => { total += n; }, _ => { total += 1000; }, }\n"
+            "    var k = 1;\n"
+            "    let q2 = Msg.num { n: 2 }; match move q2 {\n"
+            "        .num { n } if bump(&mut k) && n > 5 => { return 99; },\n"
+            "        _ => { total += k * 100; }, }\n"
+            "    let r: Result<i32, i32> = ok(3);\n"
+            "    if let ok(v) = r { total += v; }\n"
+            "    return total; }\n", 5 + 8 + 20 + 7 + 200 + 3)
+        rows = [
+            # The scrutinee `move m` moves on every edge, `else` included.
+            ("let m = Msg.num { n: 1 }; if let .num { n } = move m { } eat(move m); return 0;",
+             "E0201"),
+            ("let m = Msg.num { n: 1 }; if let .num { n } = move m { return n; }"
+             " else { eat(move m); } return 0;", "E0201"),
+            # Bindings of `if let .. = &m` are views; loans inside the arm still conflict.
+            ("var k = 1; let m = Msg.num { n: 1 }; if let .num { n } = &m {"
+             " let r = &mut k; let s = &mut k; *r += *n; } return k;", "E0202"),
+            # A guard's `&mut k` conflicts with an outer shared loan the arm then uses.
+            ("var k = 1; let r = &k; let q = Msg.num { n: 1 }; match move q {"
+             " .num { n } if bump(&mut k) => { return *r; }, _ => { return 0; }, }", "E0202"),
+            ("let o = Msg.none; let q = Msg.num { n: 1 }; match move q {"
+             " .num { n } if take2(move o) => { return n; }, _ => { return 0; }, }", "E0313"),
+            # The scrutinee is frozen through the guard.
+            ("var m = Msg.num { n: 1 }; match &mut m {"
+             " .num { n } if set(&mut m) => { return 1; }, _ => { return 0; }, }", "E0202"),
+        ]
+        tail = ("fn take2(m: Msg): bool { return true; }\n"
+                "fn set(m: &mut Msg): bool { return true; }\n")
+        for body, code in rows:
+            with self.subTest(body=body):
+                self.reject(head + tail + "fn main(): i32 { " + body + " }\n", code)
+
     def test_l8_half_open_ranges_and_if_let_patterns(self):
         # L8 slice 1: half-open `a..b` range patterns (D-C220) fold to `a..=b-1` for coverage,
         # overlap and lowering; `if let PATTERN = v` (D-C221) is a statement match with a `_`
