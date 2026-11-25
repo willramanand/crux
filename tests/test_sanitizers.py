@@ -179,7 +179,7 @@ fn main(): i32 {
 # R5.3a: Shared / Weak: clones, a Weak outliving the value (block freed by the Weak), the value's
 # own box dropped once, upgrade after the last strong -> null; exit 0 = clean under ASan.
 SHARED_SOURCE = """module main;
-import std::shared::Shared;
+import std::shared::Shared; import std::sync::AtomicShared;
 import std::shared::Weak;
 struct Item { v: i32; }
 struct Holder { item: own Item; }
@@ -202,12 +202,12 @@ ARRAYLIST_SOURCE = """module main;
 import std::memory::Heap;
 import std::memory::testing::Counting;
 import std::memory::AllocRef;
-import std::shared::Shared;
+import std::shared::Shared; import std::sync::AtomicShared;
 import std::collection::ArrayList;
 struct Value { v: i64; }
 struct Boxed { inner: own Value; }
 fn main(): i32 {
-    let c = Shared.new(Counting.new(Heap {}));
+    let c = AtomicShared.new(Counting.new(Heap {}));
     {
         var xs = ArrayList<Boxed>.using(AllocRef.shared(c.clone()));
         var i: i64 = 0;
@@ -237,7 +237,7 @@ import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::testing::Counting;
 import std::memory::AllocRef;
-import std::shared::Shared;
+import std::shared::Shared; import std::sync::AtomicShared;
 fn trip(a: &AllocRef): i32 fails AllocError {
     let layout = try Layout.from_size_align(16, 8);
     let p = try a.alloc(layout);
@@ -247,7 +247,7 @@ fn trip(a: &AllocRef): i32 fails AllocError {
     return ok(0);
 }
 fn main(): i32 {
-    let c = Shared.new(Counting.new(Heap {}));
+    let c = AtomicShared.new(Counting.new(Heap {}));
     {
         let r = AllocRef.shared(c.clone());
         if (match trip(&r) { ok(v) => false, err(e) => true, }) { return 1; }
@@ -263,11 +263,11 @@ import std::arena::Arena;
 import std::memory::Heap;
 import std::memory::testing::Counting;
 import std::memory::AllocRef;
-import std::shared::Shared;
+import std::shared::Shared; import std::sync::AtomicShared;
 @layout::align(4096) struct Page { v: u8; }
 struct Pair { a: i64; b: i32; }
 fn main(): i32 {
-    let c = Shared.new(Counting.new(Heap {}));
+    let c = AtomicShared.new(Counting.new(Heap {}));
     {
         var arena = Arena.new(AllocRef.shared(c.clone()));
         var round = 0;
@@ -293,11 +293,11 @@ STRING_SOURCE = """module main;
 import std::memory::Heap;
 import std::memory::testing::Counting;
 import std::memory::AllocRef;
-import std::shared::Shared;
+import std::shared::Shared; import std::sync::AtomicShared;
 import std::collection::ArrayList;
 import std::string::String;
 fn main(): i32 {
-    let c = Shared.new(Counting.new(Heap {}));
+    let c = AtomicShared.new(Counting.new(Heap {}));
     {
         var s = String.using(AllocRef.shared(c.clone()));
         var i = 0;

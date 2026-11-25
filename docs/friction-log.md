@@ -634,7 +634,8 @@ Entry format:
 - Workaround: pass scalars / plain structs to threads; build strings on the child thread.
 - Proposal: `AllocRef.shared` over an atomic count (after `AtomicShared`, R8.6), AllocRef both,
   restore the ArrayList opt-ins; ROADMAP R8 D860 carry row.
-- Outcome:
+- Outcome: fixed R8 carries: `AllocRef.shared` takes `AtomicShared<A: Share + Transfer>`, AllocRef
+  both, ArrayList opt-ins back (String / Path / ... both; memory-model.md D860).
 
 ## 2026-11-24 R8.1 slice 2 severity high: generic `R fails E` with R inferred crashed (fixed)
 

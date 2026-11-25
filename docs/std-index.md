@@ -38,7 +38,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
-- `std::sync` (48 items, `stdlib/std/sync.cx`)
+- `std::sync` (38 items, `stdlib/std/sync.cx`)
+- `std::sync::atomic_shared` (12 items, `stdlib/std/sync/atomic_shared.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
 - `std::sys::posix` (61 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
@@ -528,9 +529,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `AllocRef` | struct | `pub struct AllocRef impl unsafe Allocator` | An owned allocator: the global heap, or one strong reference to a `Shared` allocator. |
+| `AllocRef` | struct | `pub struct AllocRef impl unsafe Allocator` | An owned allocator: the global heap, or one strong reference to an `AtomicShared` allocator. |
 | `AllocRef.heap` | fn | `pub fn AllocRef.heap(): AllocRef` | The global heap. |
-| `AllocRef.shared` | fn | `pub fn AllocRef.shared<A: Allocator>(allocator: Shared<A>): AllocRef` | Takes one strong reference of `allocator` (moved in); requests go to the shared `A`. |
+| `AllocRef.shared` | fn | `pub fn AllocRef.shared<A: Allocator + Share + Transfer>(allocator: AtomicShared<A>): AllocRef` | Takes one strong reference of `allocator` (moved in); requests go to the shared `A`. |
 | `AllocRef.is_heap` | fn | `pub fn AllocRef.is_heap(self: &Self): bool` | True for the heap (no shared allocator held). |
 | `AllocRef.alloc` | fn | `pub fn AllocRef.alloc(self: &Self, layout: Layout): u8* fails AllocError` | `Heap.alloc`, or the shared allocator's `alloc`. |
 | `AllocRef.free` | fn | `pub unsafe fn AllocRef.free(self: &Self, block: u8*, layout: Layout)` | `Heap.free`, or the shared allocator's `free`. |
@@ -851,6 +852,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `AtomicShared` | re-export | `pub import std::sync::atomic_shared::AtomicShared` |  |
+| `AtomicWeak` | re-export | `pub import std::sync::atomic_shared::AtomicWeak` |  |
 | `Mutex` | struct | `pub struct Mutex<T>` | A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access. |
 | `Mutex.new` | fn | `pub fn Mutex.new(value: T): Self` | An unlocked mutex holding `value`. |
 | `Mutex.lock` | fn | `pub fn Mutex.lock(self: &Self): MutexGuard<T> from self` | Blocks until this thread holds the lock; the guard gives the `T` and unlocks when it drops. |
@@ -875,18 +878,6 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Barrier` | struct | `pub struct Barrier` | Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it can be used again for the next round (frame sync). |
 | `Barrier.new` | fn | `pub fn Barrier.new(n: usize): Barrier` | A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks). |
 | `Barrier.wait` | fn | `pub fn Barrier.wait(self: &Self): bool` | Blocks until `n` threads have called `wait` in this round. |
-| `AtomicShared` | struct | `pub struct AtomicShared<T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
-| `AtomicWeak` | struct | `pub struct AtomicWeak<T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
-| `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |
-| `AtomicShared.get` | fn | `pub fn AtomicShared.get(self: &Self): &T from self` | A shared borrow of the value (no count change). |
-| `AtomicShared.clone` | fn | `pub fn AtomicShared.clone(self: &Self): Self` | Another strong reference to the same value (strong + 1). |
-| `AtomicShared.downgrade` | fn | `pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T>` | A weak reference to the same block (weak + 1). |
-| `AtomicShared.strong_count` | fn | `pub fn AtomicShared.strong_count(self: &Self): usize` | The number of strong references (this one included); other threads may change it at once. |
-| `AtomicShared.weak_count` | fn | `pub fn AtomicShared.weak_count(self: &Self): usize` | The number of `AtomicWeak` references; other threads may change it at once. |
-| `AtomicShared.ptr_eq` | fn | `pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool` | True when both refer to the same block. |
-| `AtomicWeak.upgrade` | fn | `pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>?` | A new strong reference while the value lives, else `null`: a compare-exchange loop never raises a strong count that already reached 0. |
-| `AtomicWeak.clone` | fn | `pub fn AtomicWeak.clone(self: &Self): Self` | Another weak reference to the same block (weak + 1). |
-| `AtomicWeak.strong_count` | fn | `pub fn AtomicWeak.strong_count(self: &Self): usize` | The number of strong references left (0 once the value is gone). |
 | `Sender` | struct | `pub struct Sender<T>` | The sending end: cloneable, one per producer thread (each clone keeps the channel open). |
 | `Receiver` | struct | `pub struct Receiver<T>` | The receiving end; one per channel. |
 | `Channel` | struct | `pub struct Channel<T>` | Both ends of a new channel; move them out (`move ch.sender`). |
@@ -899,6 +890,23 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Sender.clone` | fn | `pub fn Sender.clone(self: &Self): Self` | Another sender on the same channel. |
 | `Receiver.recv` | fn | `pub fn Receiver.recv(self: &Self): T?` | The oldest queued value, blocking while the channel is empty; `null` once it is empty and every sender is gone. |
 | `Receiver.try_recv` | fn | `pub fn Receiver.try_recv(self: &Self): T fails TryRecvError` | The oldest queued value if there is one now (never blocks). |
+
+## `std::sync::atomic_shared`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AtomicShared` | struct | `pub struct AtomicShared<T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
+| `AtomicWeak` | struct | `pub struct AtomicWeak<T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
+| `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |
+| `AtomicShared.get` | fn | `pub fn AtomicShared.get(self: &Self): &T from self` | A shared borrow of the value (no count change). |
+| `AtomicShared.clone` | fn | `pub fn AtomicShared.clone(self: &Self): Self` | Another strong reference to the same value (strong + 1). |
+| `AtomicShared.downgrade` | fn | `pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T>` | A weak reference to the same block (weak + 1). |
+| `AtomicShared.strong_count` | fn | `pub fn AtomicShared.strong_count(self: &Self): usize` | The number of strong references (this one included); other threads may change it at once. |
+| `AtomicShared.weak_count` | fn | `pub fn AtomicShared.weak_count(self: &Self): usize` | The number of `AtomicWeak` references; other threads may change it at once. |
+| `AtomicShared.ptr_eq` | fn | `pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool` | True when both refer to the same block. |
+| `AtomicWeak.upgrade` | fn | `pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>?` | A new strong reference while the value lives, else `null`: a compare-exchange loop never raises a strong count that already reached 0. |
+| `AtomicWeak.clone` | fn | `pub fn AtomicWeak.clone(self: &Self): Self` | Another weak reference to the same block (weak + 1). |
+| `AtomicWeak.strong_count` | fn | `pub fn AtomicWeak.strong_count(self: &Self): usize` | The number of strong references left (0 once the value is gone). |
 
 ## `std::sys::cmdline`
 

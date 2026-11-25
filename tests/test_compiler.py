@@ -16861,21 +16861,22 @@ fn main(): i32 {
         for text, code, *status in rejects:
             with self.subTest(reject=text):
                 self.reject("module main;\n" + text + "fn main() {}\n", code, *status)
-        # D860 (closes D859): AllocRef may hold a shared allocator (non-atomic Shared count), so
-        # AllocRef and every list / buffer over it is neither Share nor Transfer.
+        # D860 carry (R8): AllocRef.shared holds an AtomicShared<A: Share + Transfer>, so
+        # AllocRef is both and ArrayList<T> follows T again; the buffers built on it are both.
         std = ("module main; import std::collection::ArrayList; import std::memory::AllocRef;"
                " import std::string::String; import std::ffi::OsString; import std::ffi::CString;"
-               " import std::ffi::WString; import std::path::Path; import std::fs::DirEntry;\n"
+               " import std::ffi::WString; import std::path::Path; import std::fs::DirEntry;"
+               " import std::cell::Cell;\n"
                "struct S<T: Share> { p: T*?; } struct X<T: Transfer> { p: T*?; }\n")
-        for name in ["AllocRef", "ArrayList<i32>", "String", "OsString", "CString", "WString",
-                     "Path", "DirEntry"]:
+        for name in ["AllocRef", "ArrayList<i32>", "ArrayList<ArrayList<u8>>", "String",
+                     "OsString", "CString", "WString", "Path", "DirEntry"]:
             for holder in ["S", "X"]:
                 with self.subTest(std=name, marker=holder):
-                    data = self.reject(std + "fn main() { let b = " + holder + "<" + name +
-                                       "> { p: null }; }\n", "E0863")
-                    self.assertTrue(any("thread_bound" in d["message"]
-                                        or "ArrayList" in d["message"]
-                                        for d in data["diagnostics"]), data)
+                    self.accept(std + "fn main() { let b = " + holder + "<" + name +
+                                "> { p: null }; }\n")
+        data = self.reject(std + "fn main() { let b = S<ArrayList<Cell<i32>>> { p: null }; }\n",
+                           "E0863")
+        self.assertTrue(any("InteriorMut" in d["message"] for d in data["diagnostics"]), data)
         # HX1.6 (R5.6b nit): Arena holds its AllocRef and Cell bump state, so `&Arena` never
         # crosses threads (neither Share nor Transfer).
         for holder in ["S", "X"]:
@@ -16883,16 +16884,16 @@ fn main(): i32 {
                 self.reject(std.replace("module main;", "module main; import std::arena::Arena;")
                             + "fn main() { let b = " + holder + "<Arena> { p: null }; }\n",
                             "E0863")
-        # The shared-allocator list D859 named: a list over AllocRef.shared moves nowhere.
-        data = self.reject("module main; import std::collection::ArrayList;"
-                           " import std::memory::AllocRef; import std::memory::Heap;"
-                           " import std::shared::Shared;\n"
-                           "fn t<T: Transfer>(x: T) {}\n"
-                           "fn main() { let h = Shared.new(Heap {});"
-                           " let l = ArrayList<u8>.using(AllocRef.shared(h.clone())); t(l); }\n",
-                           "E0863")
-        self.assertTrue(any("thread_bound" in d["message"] or "ptr" in d["message"]
-                            for d in data["diagnostics"]), data)
+        # The shared-allocator list D859 named: over an AtomicShared count it moves; a
+        # non-atomic Shared or a Cell-counting allocator never reaches AllocRef.shared.
+        shared = ("module main; import std::collection::ArrayList;"
+                  " import std::memory::AllocRef; import std::memory::Heap;"
+                  " import std::shared::Shared; import std::sync::AtomicShared;\n"
+                  "fn t<T: Transfer>(x: T) {}\n")
+        self.accept(shared + "fn main() { let h = AtomicShared.new(Heap {});"
+                    " let l = ArrayList<u8>.using(AllocRef.shared(h.clone())); t(move l); }\n")
+        self.reject(shared + "fn main() { let h = Shared.new(Heap {});"
+                    " let l = ArrayList<u8>.using(AllocRef.shared(h.clone())); }\n", "E0102")
         # The required `///` above a statement documents it (no W0701 under --doc-check).
         data = self.envelope(self.invoke("check", self.fixture(prelude + "fn main() {}"),
                                          "--format", "json", "--doc-check"))
@@ -16958,13 +16959,16 @@ fn main(): i32 {
              "InteriorMut"),
             ("fn main() { let h = thread::start(fn (): Shared<i32> { return Shared.new(1); }); }",
              "E0863", "raw pointer"),
-            ("fn main() { let s = String.new();"
-             " let h = thread::start(fn [move s](): i32 { return 1; }); }", "E0863", "ArrayList"),
         ]
         for text, code, needle in rejects:
             with self.subTest(reject=text):
                 data = self.reject(prelude + text + "\n", code)
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+        # D860 carry (R8): a String (ArrayList over AllocRef) moves to a thread and back.
+        self.native(prelude + "fn main(): i32 { var s = String.new(); s.push_str(\"ab\");\n"
+                    " let h = thread::start(fn [move s](): String { var t = move s; t.push('c');"
+                    " return move t; });\n"
+                    " let r = (move h).join(); if (r.len() != 3) { return 1; } return 42; }\n", 42)
         # D861 outside std: a Transfer closure bound joins the Fn bound and infers R.
         self.accept("module main;\n"
                     "fn run<R: Transfer, F: FnOnce(): R + Transfer>(f: F): R { return f(); }\n"
@@ -21164,7 +21168,7 @@ fn main(): i32 {
         # pushes before; now its conformance is E0422 and nothing else is reported.
         prelude = self.ALLOC_PRELUDE.replace(
             'module main;', 'module main; import std::memory; import std::memory::AllocRef;'
-            ' import std::collection::ArrayList; import std::shared::Shared;'
+            ' import std::collection::ArrayList; import std::shared::Shared; import std::sync::AtomicShared;'
             ' import std::cell::Cell;', 1)
         liar = ('struct Liar impl Allocator {} '
                 'fn Liar.alloc(self: &Self, l: Layout): u8* fails AllocError {'
@@ -21173,7 +21177,7 @@ fn main(): i32 {
                 'unsafe fn Liar.free(self: &Self, b: u8*, l: Layout) {} '
                 'unsafe fn Liar.realloc(self: &Self, b: u8*, o: Layout, n: usize): u8*'
                 ' fails AllocError { return ok(b); } '
-                'fn main(): i32 { var list = ArrayList<u64>.using(AllocRef.shared(Shared.new(Liar {})));'
+                'fn main(): i32 { var list = ArrayList<u64>.using(AllocRef.shared(AtomicShared.new(Liar {})));'
                 ' var i: u64 = 0; while (i < 100000) { list.push(i); i = i + 1; } return 42; }')
         data = self.reject(prelude + liar, 'E0422')
         self.assertEqual([d['code'] for d in data['diagnostics']], ['E0422'], data)
@@ -21200,22 +21204,31 @@ fn main(): i32 {
                     'fn twice<T: Raw>(x: &T): i32 { return x.get(); } '
                     'fn main(): i32 { let a = A {}; let b: u8 = 0; return twice(&a) + twice(&b); }', 42)
         # A correct user allocator: `impl unsafe Allocator` over the heap, behind ArrayList.
-        program = prelude + (
+        # D860 carry (R8): AllocRef.shared takes AtomicShared<A: Share + Transfer>, so the
+        # counter is atomic; the same allocator counting in a Cell is rejected there.
+        tally = (
             '/// Unsafe impl: forwards every request unchanged to Heap.\n'
-            'struct Tally impl unsafe Allocator { calls: Cell<i32>; } '
+            'struct Tally impl unsafe Allocator { calls: Atomic<i32>; } '
             'fn Tally.alloc(self: &Self, l: Layout): u8* fails AllocError {'
-            ' self.calls.set(self.calls.get() + 1); return Heap {}.alloc(l); } '
+            ' discard self.calls.fetch_add_wrapping(1); return Heap {}.alloc(l); } '
             'unsafe fn Tally.free(self: &Self, b: u8*, l: Layout) { unsafe { Heap {}.free(b, l); } } '
             'unsafe fn Tally.realloc(self: &Self, b: u8*, o: Layout, n: usize): u8* fails AllocError {'
-            ' self.calls.set(self.calls.get() + 1); unsafe { return Heap {}.realloc(b, o, n); } } '
-            'fn main(): i32 { let t = Shared.new(Tally { calls: Cell.new(0) });'
+            ' discard self.calls.fetch_add_wrapping(1); unsafe { return Heap {}.realloc(b, o, n); } } ')
+        program = prelude.replace('module main;', 'module main; import std::atomic::Atomic;', 1) + tally + (
+            'fn main(): i32 { let t = AtomicShared.new(Tally { calls: Atomic<i32>.new(0) });'
             ' { var list = ArrayList<u64>.using(AllocRef.shared(t.clone()));'
             '  var i: u64 = 0; while (i < 1000) { list.push(i); i = i + 1; }'
             '  if (list[999] != 999) { return 1; } }'
-            ' if (t.get().calls.get() < 2) { return 2; } return 42; }')
+            ' if (t.get().calls.load() < 2) { return 2; } return 42; }')
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
+        celled = prelude + tally.replace('Atomic<i32>', 'Cell<i32>').replace(
+            'discard self.calls.fetch_add_wrapping(1);', 'self.calls.set(self.calls.get() + 1);') + (
+            'fn main() { let t = AtomicShared.new(Tally { calls: Cell.new(0) });'
+            ' let r = AllocRef.shared(t.clone()); }')
+        data = self.reject(celled, 'E0863')
+        self.assertTrue(any('Share' in d['message'] for d in data['diagnostics']), data)
 
     def test_std_heap_realloc_rejects_invalid_size(self):
         # R5.7 security review: Heap.realloc checks new_size as a Layout before the runtime call:
@@ -21338,7 +21351,7 @@ fn main(): i32 {
     ALLOCREF_PRELUDE = (
         "module main; import std::memory::Layout; import std::memory::AllocError;"
         " import std::memory::Heap; import std::memory::testing::Failing;"
-        " import std::memory::AllocRef; import std::shared::Shared;\n"
+        " import std::memory::AllocRef; import std::sync::AtomicShared;\n"
         "fn one(a: &AllocRef): i32 fails AllocError {\n"
         "    let layout = try Layout.from_size_align(8, 8); let p = try a.alloc(layout);\n"
         "    var q = p; unsafe { q = try a.realloc(p, layout, 64); }\n"
@@ -21348,7 +21361,8 @@ fn main(): i32 {
         "        i = i + 1; } return -1; }\n")
 
     def test_std_alloc_ref(self):
-        # R5.3b (D950, D829): AllocRef.heap() and AllocRef.shared(Shared<A>). Failing through an
+        # R5.3b (D950, D829): AllocRef.heap() and AllocRef.shared(AtomicShared<A>, D860 carry).
+        # Failing through an
         # AllocRef fails at request k (each `one` makes 2 requests: alloc + realloc); the
         # holder's strong reference goes back through the vtable drop slot on drop.
         program = self.ALLOCREF_PRELUDE + (
@@ -21356,13 +21370,13 @@ fn main(): i32 {
             "    let h = AllocRef.heap(); if (!h.is_heap() || fails_at(&h, 4) != -1) { return 1; }\n"
             "    var k: usize = 0;\n"
             "    while (k < 6) {\n"
-            "        let f = Shared.new(Failing.new(Heap {}, k));\n"
+            "        let f = AtomicShared.new(Failing.new(Heap {}, k));\n"
             "        { let r = AllocRef.shared(f.clone()); if (r.is_heap()) { return 2; }\n"
             "          if (f.strong_count() != 2) { return 3; }\n"
             "          if (fails_at(&r, 4) != (k / 2) as i32) { return 4; } }\n"
             "        if (f.strong_count() != 1) { return 5; }\n"
             "        k = k + 1; }\n"
-            "    let g = Shared.new(Heap {}); let moved = AllocRef.shared(move g);\n"
+            "    let g = AtomicShared.new(Heap {}); let moved = AllocRef.shared(move g);\n"
             "    if (fails_at(&moved, 2) != -1) { return 6; }\n"
             "    return 42; }\n")
         for mode in ("debug", "release"):
@@ -21371,8 +21385,8 @@ fn main(): i32 {
         # The AllocRef drop runs the vtable drop slot: ByShared<A> -> its Shared<A> (the last
         # strong reference here, after the caller's own Shared dropped first).
         body = ("import std::memory::Heap; import std::memory::AllocRef;"
-                " import std::shared::Shared; import std::memory::testing::Counting;\n"
-                "fn main(): i32 { let c = Shared.new(Counting.new(Heap {}));"
+                " import std::sync::AtomicShared; import std::memory::testing::Counting;\n"
+                "fn main(): i32 { let c = AtomicShared.new(Counting.new(Heap {}));"
                 " let r = AllocRef.shared(c.clone()); { let gone = move c; }"
                 " if (r.is_heap()) { return 1; } return 42; }\n")
         for mode in ("debug", "release"):
@@ -21381,10 +21395,11 @@ fn main(): i32 {
                 drops = [line.split()[1] for line in run.stderr.splitlines()
                          if line.startswith("crux.drop")]
                 held = "std.memory.testing.Counting<std.memory.core.Heap>"
-                self.assertEqual(drops, ["std.shared.Shared<" + held + ">",
+                shared = "std.sync.atomic_shared.AtomicShared<" + held + ">"
+                self.assertEqual(drops, [shared,
                                          "std.memory.alloc_ref.AllocRef",
                                          "std.memory.alloc_ref.ByShared<" + held + ">",
-                                         "std.shared.Shared<" + held + ">"], run.stderr)
+                                         shared], run.stderr)
 
     def test_std_alloc_ref_parts_are_sealed(self):
         # R5.7 security review: AllocRef's erased words (data bits + vtable address) are private,
@@ -21431,7 +21446,7 @@ fn main(): i32 {
     ARRAYLIST_PRELUDE = (
         "module main; import std::memory::Heap; import std::memory::AllocError;"
         " import std::memory::AllocRef; import std::memory::testing::Counting;"
-        " import std::memory::testing::Failing; import std::shared::Shared; import std::cell::Cell;"
+        " import std::memory::testing::Failing; import std::shared::Shared; import std::sync::AtomicShared; import std::cell::Cell;"
         " import std::collection; import std::collection::ArrayList;\n"
         "struct Unit {}\n"
         "struct Tracked { id: i64; log: Shared<Cell<i64>>; }\n"
@@ -21467,7 +21482,7 @@ fn main(): i32 {
     FMT_PRELUDE = (
         "module main; import std::fmt::Buffer; import std::fmt::FormatOverflow;"
         " import std::fmt::Writer; import std::string::StringView; import std::string::String;"
-        " import std::memory::Heap; import std::memory::AllocRef; import std::shared::Shared;"
+        " import std::memory::Heap; import std::memory::AllocRef; import std::shared::Shared; import std::sync::AtomicShared;"
         " import std::memory::testing::Counting;\n"
         "fn same(a: Slice<u8>, b: StringView): bool {\n"
         "    let c = b.bytes(); if (a.len() != c.len()) { return false; }\n"
@@ -21496,7 +21511,7 @@ fn main(): i32 {
             "    var storage: u8[64] = [0; 64];\n"
             "    var buf = Buffer.over(&mut storage);\n"
             "    let x: i32 = -42; let b: u8 = 255; let name = String.from(\"bob\");\n"
-            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let c = AtomicShared.new(Counting.new(Heap {}));\n"
             "    let before = c.get().allocations();\n"
             "    if (!wrote(buf.try_write($\"a{x,5}|{x:X}|{true,-6}|{'\\u{E9}',+2}|{name}|{b:x4}"
             "|{b:B}|{x,-4:D3}|\"))) { return 1; }\n"
@@ -21699,7 +21714,7 @@ fn main(): i32 {
         'import std::memory::Heap;\n'
         'import std::memory::testing::Counting;\n'
         'import std::memory::testing::Failing;\n'
-        'import std::shared::Shared;\n'
+        'import std::shared::Shared; import std::sync::AtomicShared;\n'
         'import std::cell::Cell;\n'
         'import std::hash;\n'
         'import std::hash::Hash;\n'
@@ -21811,7 +21826,7 @@ fn main(): i32 {
         '    // Failing sweep: try_insert fails at each request k, map unchanged; Counting: no leak.\n'
         '    var k: usize = 0;\n'
         '    while (k < 12) {\n'
-        '        let c = Shared.new(Counting.new(Failing.new(Heap {}, k)));\n'
+        '        let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, k)));\n'
         '        {\n'
         '            var f = Map<u64, u64>.using(AllocRef.shared(c.clone()));\n'
         '            var i: u64 = 0;\n'
@@ -21860,7 +21875,7 @@ fn main(): i32 {
         import std::memory::Allocator;
         import std::memory::Layout;
         import std::memory::testing::Counting;
-        import std::shared::Shared;
+        import std::shared::Shared; import std::sync::AtomicShared;
         import std::cell::Cell;
         import std::hash;
         import std::hash::Hash;
@@ -21886,7 +21901,7 @@ fn main(): i32 {
 
         fn main(): i32 {
             // Rebuild: the slot layout overflows after the control layout passed -> nothing allocated.
-            let c = Shared.new(Counting.new(Liar {}));
+            let c = AtomicShared.new(Counting.new(Liar {}));
             {
                 var m = Map<u64, u64>.using(AllocRef.shared(c.clone()));
                 match m.try_reserve(2305843009213693952) {
@@ -21950,7 +21965,7 @@ fn main(): i32 {
         import std::memory::Heap;
         import std::memory::testing::Counting;
         import std::memory::testing::Failing;
-        import std::shared::Shared;
+        import std::shared::Shared; import std::sync::AtomicShared;
         import std::cell::Cell;
         import std::hash;
         import std::hash::Hash;
@@ -22063,7 +22078,7 @@ fn main(): i32 {
             // Failing sweep: try_or_insert fails at request k, map unchanged; Counting: no leak.
             var n: usize = 0;
             while (n < 12) {
-                let c = Shared.new(Counting.new(Failing.new(Heap {}, n)));
+                let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, n)));
                 {
                     var t = Map<u64, u64>.using(AllocRef.shared(c.clone()));
                     var q: u64 = 0;
@@ -22107,7 +22122,7 @@ fn main(): i32 {
         import std::memory::AllocError;
         import std::memory::Heap;
         import std::memory::testing::Failing;
-        import std::shared::Shared;
+        import std::shared::Shared; import std::sync::AtomicShared;
 
         // `match` on a generic `&mut V fails E` is E9000 today: `try` it inside a helper.
         fn fill(en: &mut Entry<u64, u64>, v: u64): bool fails AllocError {
@@ -22127,21 +22142,21 @@ fn main(): i32 {
 
         fn main(): i32 {
             {
-                var m = Map<u64, u64>.using(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));
+                var m = Map<u64, u64>.using(AllocRef.shared(AtomicShared.new(Failing.new(Heap {}, 0))));
                 var e = m.entry(7);
                 if (!failed(&mut e) || !e.is_vacant()) { return 1; }
                 if (*e.or_insert(5) != 5) { return 2; }
                 if (m.len() != 1 || val(&m) != 5) { return 3; }
             }
             {
-                var m = Map<u64, u64>.using(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));
+                var m = Map<u64, u64>.using(AllocRef.shared(AtomicShared.new(Failing.new(Heap {}, 0))));
                 var e = m.entry(7);
                 if (!failed(&mut e)) { return 4; }
                 if (e.insert(6) != null) { return 5; }
                 if (m.len() != 1 || val(&m) != 6) { return 6; }
             }
             {
-                var m = Map<u64, u64>.using(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));
+                var m = Map<u64, u64>.using(AllocRef.shared(AtomicShared.new(Failing.new(Heap {}, 0))));
                 var e = m.entry(7);
                 if (!failed(&mut e)) { return 7; }
                 if (*e.or_insert_with(fn(): u64 => 8) != 8) { return 8; }
@@ -22229,7 +22244,7 @@ fn main(): i32 {
         import std::memory;
         import std::memory::testing::Counting;
         import std::memory::testing::Failing;
-        import std::shared::Shared;
+        import std::shared::Shared; import std::sync::AtomicShared;
         import std::cell::Cell;
 
         struct Probe { log: Shared<Cell<i32>>; n: u64; }
@@ -22277,7 +22292,7 @@ fn main(): i32 {
 
             // forgotten partial drain: map stays valid, keeps the untaken entries (lookups
             // see past the taken slots), drops each once, Counting: no leak.
-            let fc = Shared.new(Counting.new(Heap {}));
+            let fc = AtomicShared.new(Counting.new(Heap {}));
             {
                 let flog = Shared.new(Cell.new(0));
                 var f = Map<u64, Probe>.using(AllocRef.shared(fc.clone()));
@@ -22326,7 +22341,7 @@ fn main(): i32 {
             // try_extend under Failing at request k: unchanged on failure; Counting: no leak.
             var n: usize = 0;
             while (n < 6) {
-                let c = Shared.new(Counting.new(Failing.new(Heap {}, n)));
+                let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, n)));
                 {
                     var t2 = Map<u64, u64>.using(AllocRef.shared(c.clone()));
                     var q: u64 = 1;
@@ -22367,7 +22382,7 @@ fn main(): i32 {
         import std::memory::Heap;
         import std::memory::testing::Counting;
         import std::memory::testing::Failing;
-        import std::shared::Shared;
+        import std::shared::Shared; import std::sync::AtomicShared;
 
         struct Model { present: bool[64]; vals: u64[64]; n: usize; }
 
@@ -22481,7 +22496,7 @@ fn main(): i32 {
         // The same walk through the try_* twins on an allocator failing at request `fail`:
         // a failed op leaves the map equal to the model; returns 0 once a failure was seen.
         fn sweep(fail: usize, seed: u64): i32 {
-            let c = Shared.new(Counting.new(Failing.new(Heap {}, fail)));
+            let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, fail)));
             var failed = false;
             {
                 var s = seed;
@@ -22840,7 +22855,7 @@ fn main(): i32 {
         import std::memory::Heap;
         import std::memory::testing::Counting;
         import std::memory::testing::Failing;
-        import std::shared::Shared;
+        import std::shared::Shared; import std::sync::AtomicShared;
         import std::cell::Cell;
         import std::hash;
         import std::hash::Hash;
@@ -22948,7 +22963,7 @@ fn main(): i32 {
             // Failing sweep: try_insert fails at each request k, set unchanged; Counting: no leak.
             var k: usize = 0;
             while (k < 12) {
-                let c = Shared.new(Counting.new(Failing.new(Heap {}, k)));
+                let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, k)));
                 {
                     var f = Set<u64>.using(AllocRef.shared(c.clone()));
                     var i: u64 = 0;
@@ -25203,7 +25218,7 @@ fn main(): i32 {
     STRING_PRELUDE = (
         "module main; import std::memory::Heap; import std::memory::AllocRef;"
         " import std::memory::testing::Counting; import std::memory::testing::Failing;"
-        " import std::shared::Shared; import std::collection::ArrayList;"
+        " import std::shared::Shared; import std::sync::AtomicShared; import std::collection::ArrayList;"
         " import std::string::String; import std::string::StringView; import std::string;"
         " import std::string::utf8;\n"
         "fn size(v: StringView): usize { return v.byte_len(); }\n")
@@ -25214,7 +25229,7 @@ fn main(): i32 {
         # without copying or drops them on error; clear keeps capacity; drop frees (live 0).
         program = self.STRING_PRELUDE + (
             "fn main(): i32 {\n"
-            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let c = AtomicShared.new(Counting.new(Heap {}));\n"
             "    { var s = String.using(AllocRef.shared(c.clone()));\n"
             "      if (s.len() != 0 || s.capacity() != 0 || !s.is_empty()"
             " || c.get().allocations() != 0) { return 1; }\n"
@@ -25291,7 +25306,7 @@ fn main(): i32 {
                      "s.push_utf8_lossy(\"ab\".bytes());"):
             with self.subTest(grow=grow):
                 source = self.fixture(self.STRING_PRELUDE + (
-                    "fn main(): i32 { let f = Shared.new(Failing.new(Heap {}, 0));"
+                    "fn main(): i32 { let f = AtomicShared.new(Failing.new(Heap {}, 0));"
                     " var s = String.using(AllocRef.shared(f.clone())); " + grow +
                     " return 0; }\n"))
                 executable = source.parent / ("program.exe" if os.name == "nt" else "program")
@@ -25385,7 +25400,7 @@ fn main(): i32 {
         for index, op in enumerate(ops, 1):
             sweeps.append(
                 "    k = 0; while (k < 4) {\n"
-                "        let f = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+                "        let f = AtomicShared.new(Failing.new(Counting.new(Heap {}), k));\n"
                 "        { var s = String.using(AllocRef.shared(f.clone())); var failed = false;"
                 " var rounds = 0;\n"
                 "          while (!failed && rounds < 200) { let before = s.len(); let cap = s.capacity();\n"
@@ -25436,7 +25451,7 @@ fn main(): i32 {
             "    if (xs[3] != 1000 || xs[4] != 5 || xs[5] != 7) { return 3; }\n"
             "    if ((xs.pop() ?? -1) != 99 || xs.len() != 99) { return 4; }\n"
             "    var empty = ArrayList<i64>.new(); if (empty.pop() != null) { return 5; }\n"
-            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let c = AtomicShared.new(Counting.new(Heap {}));\n"
             "    { var units = ArrayList<Unit>.using(AllocRef.shared(c.clone()));\n"
             "      var u = 0; while (u < 1000) { units.push(Unit {}); u = u + 1; }\n"
             "      if (units.len() != 1000 || c.get().allocations() != 0) { return 6; } }\n"
@@ -25453,7 +25468,7 @@ fn main(): i32 {
             "    if (log.get().get() != 12345 || c.get().live_blocks() != 0) { return 11; }\n"
             "    var k: usize = 0;\n"
             "    while (k < 4) {\n"
-            "        let f = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+            "        let f = AtomicShared.new(Failing.new(Counting.new(Heap {}), k));\n"
             "        let seen = Shared.new(Cell.new(0 as i64));\n"
             "        { var ts = ArrayList<Tracked>.using(AllocRef.shared(f.clone()));\n"
             "          var n: i64 = 0; var failed = false;\n"
@@ -25514,7 +25529,7 @@ fn main(): i32 {
             "    if (xs != ys) { return 7; }\n"
             "    ys[1] = 5; if (xs == ys) { return 8; }\n"
             "    ys.push(1); if (xs == ys) { return 9; }\n"
-            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let c = AtomicShared.new(Counting.new(Heap {}));\n"
             "    { var zs = ArrayList<i64>.using(AllocRef.shared(c.clone())); zs.push(1);\n"
             "      zs.clear(); zs.shrink_to_fit();\n"
             "      if (zs.capacity() != 0 || c.get().live_blocks() != 0) { return 10; }\n"
@@ -25532,7 +25547,7 @@ fn main(): i32 {
             "    if (log.get().get() != 456123 || c.get().live_blocks() != 0) { return 16; }\n"
             "    var k: usize = 0;\n"
             "    while (k < 4) {\n"
-            "        let f = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+            "        let f = AtomicShared.new(Failing.new(Counting.new(Heap {}), k));\n"
             "        let seen = Shared.new(Cell.new(0 as i64));\n"
             "        { var ts = ArrayList<Tracked>.using(AllocRef.shared(f.clone()));\n"
             "          var n: i64 = 0; var failed = false;\n"
@@ -25542,7 +25557,7 @@ fn main(): i32 {
             "              if (!failed) { n = n + 1; } }\n"
             "          if (!failed || ts.len() as i64 != n) { return 17; }\n"
             "          if (seen.get().get() != 1) { return 18; } }\n"
-            "        let g = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+            "        let g = AtomicShared.new(Failing.new(Counting.new(Heap {}), k));\n"
             "        { var vs = ArrayList<i64>.using(AllocRef.shared(g.clone()));\n"
             "          let chunk: i64[5] = [1, 2, 3, 4, 5]; var n: usize = 0; var failed = false;\n"
             "          while (n < 400 && !failed) {\n"
@@ -25555,7 +25570,7 @@ fn main(): i32 {
             "        k = k + 1; }\n"
             # HX1.6: a shrink the allocator refuses (request 1 = the realloc) keeps the block,
             # its elements and its capacity; the next shrink succeeds; nothing leaks.
-            "    let h = Shared.new(Failing.new(Counting.new(Heap {}), 1));\n"
+            "    let h = AtomicShared.new(Failing.new(Counting.new(Heap {}), 1));\n"
             "    { var ws = ArrayList<Tracked>.using(AllocRef.shared(h.clone()));\n"
             "      let kept = Shared.new(Cell.new(0 as i64));\n"
             "      ws.reserve(8); ws.push(tracked(7, &kept)); ws.push(tracked(8, &kept));\n"
@@ -25659,7 +25674,7 @@ fn main(): i32 {
         # index_mut), nested lists of Tracked drop outer first to last then inner first to last, and
         # every block comes back (Counting live 0).
         imports = ("module main; import std::memory::Heap; import std::memory::AllocRef;"
-                   " import std::memory::testing::Counting; import std::shared::Shared;"
+                   " import std::memory::testing::Counting; import std::shared::Shared; import std::sync::AtomicShared;"
                    " import std::cell::Cell; import std::collection::ArrayList;"
                    " import std::string::String;\n")
         program = imports + self.ARRAYLIST_PRELUDE.split("\n", 1)[1] + (
@@ -25669,7 +25684,7 @@ fn main(): i32 {
             " i = i + 1; }\n"
             "    return move out; }\n"
             "fn main(): i32 {\n"
-            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let c = AtomicShared.new(Counting.new(Heap {}));\n"
             "    { var names = ArrayList<String>.using(AllocRef.shared(c.clone()));\n"
             "      names.push(String.from(\"alpha\")); names.push(String.from(\"be\"));\n"
             "      var gamma = String.using(AllocRef.shared(c.clone())); gamma.push('g'); gamma.push_str(\"amma\");\n"
@@ -25733,7 +25748,7 @@ fn main(): i32 {
             "    if (strict != 1) { return 3; }\n"
             "    let raw: u8[3] = [0x61, 0xFF, 0x62];\n"
             "    if (String.from_utf8_lossy(raw[0..3]) != \"a\\u{FFFD}b\") { return 4; }\n"
-            "    let c = Shared.new(Counting.new(Failing.new(Heap {}, 0)));\n"
+            "    let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, 0)));\n"
             "    { var s = String.using(AllocRef.shared(c.clone()));\n"
             "      let failed = match s.try_push_str(\"hi\") { ok() => false, err(e) => true, };\n"
             "      if (!failed || s.len() != 0 || s != \"\") { return 5; } }\n"
@@ -25772,7 +25787,7 @@ fn main(): i32 {
         "module main; import std::arena::Arena; import std::memory; import std::memory::AllocRef;"
         " import std::memory::AllocError; import std::memory::Heap;"
         " import std::memory::testing::Counting; import std::memory::testing::Failing;"
-        " import std::shared::Shared;\n"
+        " import std::shared::Shared; import std::sync::AtomicShared;\n"
         + "".join("@layout::align(%d) struct A%d { v: u8; }\n" % (1 << n, n) for n in range(13))
         + "fn probe<T: Copy>(arena: &Arena, a: T, b: T): i32 {\n"
         "    let x = arena.create(a); let y = arena.create(b);\n"
@@ -25796,7 +25811,7 @@ fn main(): i32 {
         # chunk only (allocations per round stable), 10^6 creates run, drop frees every chunk.
         program = self.ARENA_PRELUDE + (
             "fn main(): i32 {\n"
-            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let c = AtomicShared.new(Counting.new(Heap {}));\n"
             "    { var arena = Arena.new(AllocRef.shared(c.clone()));\n"
             "      if (aligned(&arena) != 0) { return 1; }\n"
             "      arena.reset();\n"
@@ -25856,7 +25871,7 @@ fn main(): i32 {
             "fn main(): i32 {\n"
             "    var k: usize = 0;\n"
             "    while (k < 6) {\n"
-            "        let c = Shared.new(Counting.new(Failing.new(Heap {}, k)));\n"
+            "        let c = AtomicShared.new(Counting.new(Failing.new(Heap {}, k)));\n"
             "        { let arena = Arena.new(AllocRef.shared(c.clone()));\n"
             "          let errors = fill(&arena);\n"
             "          var want = 0; if (k < 4) { want = 1; }\n"
@@ -25868,7 +25883,7 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
         oom = self.ARENA_PRELUDE + (
-            "fn main(): i32 { let arena = Arena.new(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));"
+            "fn main(): i32 { let arena = Arena.new(AllocRef.shared(AtomicShared.new(Failing.new(Heap {}, 0))));"
             " let x = arena.create(1); return *x; }\n")
         source = self.fixture(oom)
         executable = source.parent / ("program.exe" if os.name == "nt" else "program")

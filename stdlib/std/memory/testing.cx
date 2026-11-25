@@ -7,10 +7,11 @@
 /// - `Counting<A>` tracks live blocks, live bytes and the peak of live bytes, so a test can
 ///   assert that nothing leaks (`live_blocks() == 0` once all owners are gone).
 ///
-/// Neither is `Share` (state in `std::cell::Cell`, D951).
+/// Both are `Share` + `Transfer` when `A` is (state in relaxed `Atomic<usize>` counters, R8 D860
+/// carry), so a test can hand one to `AllocRef.shared` through an `AtomicShared`.
 module std::memory::testing;
 
-import std::cell::Cell;
+import std::atomic::Atomic;
 import std::memory::core::Layout;
 import std::memory::core::AllocError;
 import std::memory::core::Allocator;
@@ -20,17 +21,17 @@ import std::memory::core::Allocator;
 pub struct Failing<A: Allocator> impl unsafe Allocator {
     wrapped: A;
     fail_at: usize;
-    seen: Cell<usize>;
+    seen: Atomic<usize>;
 }
 
 /// Wraps `inner`; request number `fail_at` (0-based) fails, every other one is forwarded.
 pub fn Failing.new(inner: A, fail_at: usize): Self {
-    return Failing<A> { wrapped: move inner, fail_at: fail_at, seen: Cell.new(0) };
+    return Failing<A> { wrapped: move inner, fail_at: fail_at, seen: Atomic<usize>.new(0) };
 }
 
 /// The number of `alloc` + `realloc` requests seen so far (the failed one included).
 pub fn Failing.requests(self: &Self): usize {
-    return self.seen.get();
+    return self.seen.load_explicit(.relaxed);
 }
 
 /// The wrapped allocator.
@@ -40,8 +41,7 @@ pub fn Failing.inner(self: &Self): &A from self {
 
 /// True when this request is the one chosen to fail; counts it either way.
 fn Failing.take_turn(self: &Self): bool {
-    let n = self.seen.get();
-    self.seen.set(n + 1);
+    let n = self.seen.fetch_add_wrapping_explicit(1, .relaxed);
     return n == self.fail_at;
 }
 
@@ -75,41 +75,41 @@ pub unsafe fn Failing.realloc(self: &Self, block: u8*, old: Layout, new_size: us
 /// Unsafe impl: forwards every request unchanged to `A`; the counters never touch blocks.
 pub struct Counting<A: Allocator> impl unsafe Allocator {
     wrapped: A;
-    blocks: Cell<usize>;
-    bytes: Cell<usize>;
-    peak: Cell<usize>;
-    allocated: Cell<usize>;
+    blocks: Atomic<usize>;
+    bytes: Atomic<usize>;
+    peak: Atomic<usize>;
+    allocated: Atomic<usize>;
 }
 
 /// Wraps `inner` with all counters at zero.
 pub fn Counting.new(inner: A): Self {
     return Counting<A> {
         wrapped: move inner,
-        blocks: Cell.new(0),
-        bytes: Cell.new(0),
-        peak: Cell.new(0),
-        allocated: Cell.new(0),
+        blocks: Atomic<usize>.new(0),
+        bytes: Atomic<usize>.new(0),
+        peak: Atomic<usize>.new(0),
+        allocated: Atomic<usize>.new(0),
     };
 }
 
 /// Blocks allocated and not yet deallocated.
 pub fn Counting.live_blocks(self: &Self): usize {
-    return self.blocks.get();
+    return self.blocks.load_explicit(.relaxed);
 }
 
 /// Bytes in the live blocks (sum of their layout sizes).
 pub fn Counting.live_bytes(self: &Self): usize {
-    return self.bytes.get();
+    return self.bytes.load_explicit(.relaxed);
 }
 
 /// The largest `live_bytes()` seen so far.
 pub fn Counting.peak_bytes(self: &Self): usize {
-    return self.peak.get();
+    return self.peak.load_explicit(.relaxed);
 }
 
 /// Successful `alloc` calls so far (a successful `realloc` is not a new block).
 pub fn Counting.allocations(self: &Self): usize {
-    return self.allocated.get();
+    return self.allocated.load_explicit(.relaxed);
 }
 
 /// The wrapped allocator.
@@ -118,18 +118,15 @@ pub fn Counting.inner(self: &Self): &A from self {
 }
 
 fn Counting.grow(self: &Self, size: usize) {
-    let live = self.bytes.get() + size;
-    self.bytes.set(live);
-    if (live > self.peak.get()) {
-        self.peak.set(live);
-    }
+    let live = self.bytes.fetch_add_wrapping_explicit(size, .relaxed) + size;
+    discard self.peak.fetch_max_explicit(live, .relaxed);
 }
 
 /// `inner.alloc`; a success adds one live block of `layout.size()` bytes.
 pub fn Counting.alloc(self: &Self, layout: Layout): u8* fails AllocError {
     let block = try self.wrapped.alloc(layout);
-    self.blocks.set(self.blocks.get() + 1);
-    self.allocated.set(self.allocated.get() + 1);
+    discard self.blocks.fetch_add_wrapping_explicit(1, .relaxed);
+    discard self.allocated.fetch_add_wrapping_explicit(1, .relaxed);
     self.grow(layout.size());
     return ok(block);
 }
@@ -139,8 +136,8 @@ pub unsafe fn Counting.free(self: &Self, block: u8*, layout: Layout) {
     unsafe {
         self.wrapped.free(block, layout);
     }
-    self.blocks.set(self.blocks.get() - 1);
-    self.bytes.set(self.bytes.get() - layout.size());
+    discard self.blocks.fetch_sub_wrapping_explicit(1, .relaxed);
+    discard self.bytes.fetch_sub_wrapping_explicit(layout.size(), .relaxed);
 }
 
 /// `inner.realloc`; a success moves the block's bytes from `old.size()` to `new_size`.
@@ -148,7 +145,7 @@ pub unsafe fn Counting.realloc(self: &Self, block: u8*, old: Layout, new_size: u
     fails AllocError {
     unsafe {
         let moved = try self.wrapped.realloc(block, old, new_size);
-        self.bytes.set(self.bytes.get() - old.size());
+        discard self.bytes.fetch_sub_wrapping_explicit(old.size(), .relaxed);
         self.grow(new_size);
         return ok(moved);
     }

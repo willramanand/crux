@@ -456,7 +456,8 @@ one instance per element type whatever allocator it uses. It is itself an `Alloc
 
 - `AllocRef.heap()` = the system heap. No state; each request tests one word and calls `Heap`
   directly, so an optimized Heap-only path holds no indirect call.
-- `AllocRef.shared(s)` takes a `Shared<A>` (any `A: Allocator`) and keeps that strong reference:
+- `AllocRef.shared(s)` takes an `AtomicShared<A>` (`A: Allocator + Share + Transfer`, so a list
+  over it may cross threads) and keeps that strong reference:
   requests go to the shared `A` through its `&Allocator` vtable. Dropping the `AllocRef` gives
   the reference back (the vtable's drop slot), so the count returns to what it was. Pass
   `s.clone()` to keep using the allocator yourself.
@@ -470,6 +471,7 @@ import std::memory::Heap;
 import std::memory::AllocRef;
 import std::memory::testing::Counting;
 import std::shared::Shared;
+import std::sync::AtomicShared;
 
 fn round_trip(a: &AllocRef): i32 fails AllocError {
     let layout = try Layout.array<u32>(4);
@@ -482,7 +484,7 @@ fn round_trip(a: &AllocRef): i32 fails AllocError {
 
 fn main(): i32 {
     let heap = AllocRef.heap();
-    let counting = Shared.new(Counting.new(Heap {}));
+    let counting = AtomicShared.new(Counting.new(Heap {}));
     {
         let handle = AllocRef.shared(counting.clone());
         if (counting.strong_count() != 2) {

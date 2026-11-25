@@ -22,6 +22,10 @@ import std::memory;
 import std::memory::InteriorMut;
 import std::memory::Uninit;
 import std::time::Duration;
+// AtomicShared / AtomicWeak (R8.6) live in std::sync::atomic_shared (R8 D860 carry: AllocRef
+// holds one, so they cannot sit behind this module's OS imports).
+pub import std::sync::atomic_shared::AtomicShared;
+pub import std::sync::atomic_shared::AtomicWeak;
 
 // Mutex states.
 const UNLOCKED: u32 = 0;
@@ -399,183 +403,11 @@ pub fn Barrier.wait(self: &Self): bool {
     return true;
 }
 
-// ---- AtomicShared / AtomicWeak (R8.6): `std::shared::Shared` with atomic counts. ----
-
-/// The heap block: `weak` counts the `AtomicWeak` values plus one for all strong ones together
-/// (as `std::shared`), so the block outlives the value while any weak reference exists.
-struct AtomicBlock<T> {
-    strong: Atomic<usize>;
-    weak: Atomic<usize>;
-    value: T;
-}
-
-/// Pointer spellings for `transmute` type arguments (fmt-cx, as `std::shared`).
+/// Pointer spelling for `transmute` type arguments (fmt-cx).
 type BytePtr = u8*;
-type AtomicBlockPtr<T> = AtomicBlock<T>*;
 
-/// Counts stop the program at `isize::MAX` (Rust's bound): far above any reachable number of
-/// live references, and the gap to `usize::MAX` absorbs racing increments before the stop.
-const MAX_REFS: usize = 9223372036854775807;
-
-/// One strong reference to a reference-counted `T` that several threads may hold at once:
-/// the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts,
-/// `ptr_eq`), with atomic counts (increment relaxed, decrement release, the last one then
-/// acquire-loads the count before dropping). The value is reached only by `&T`; mutate through a
-/// `Mutex` or `Atomic` inside.
-pub struct AtomicShared<T> {
-    block: AtomicBlock<T>*;
-}
-
-/// One weak reference: keeps the block, not the value; `upgrade` while a strong one lives.
-pub struct AtomicWeak<T> {
-    block: AtomicBlock<T>*;
-}
-
-/// Invariant: every thread holding a clone reaches the `T` only by `&T` (needs `T: Share`) and
-/// the last one, on whatever thread, drops it (needs `T: Transfer`); the counts are atomic, the
-/// final decrement (release) + acquire load orders every holder's use before the drop.
-AtomicShared<T: Share + Transfer> impl unsafe Share;
-/// Invariant: as the `Share` opt-in; moving a clone to a thread lets that thread drop the `T`.
-AtomicShared<T: Share + Transfer> impl unsafe Transfer;
-/// Invariant: a weak reference reaches the `T` only through `upgrade` (an `AtomicShared`), so
-/// it needs the same bounds.
-AtomicWeak<T: Share + Transfer> impl unsafe Share;
-/// Invariant: as `AtomicWeak`'s `Share` opt-in.
-AtomicWeak<T: Share + Transfer> impl unsafe Transfer;
-
-/// Adds one to a count (relaxed: the caller already holds a reference, so the block lives);
-/// stops the program before a count could wrap.
-fn add_ref(count: &Atomic<usize>) {
-    let old = count.fetch_add_wrapping_explicit(1, .relaxed);
-    assert(old < MAX_REFS, "reference count overflow");
-}
-
-/// Gives up one weak share; the last one frees the block (the value is already gone).
-fn release_weak<T>(block: AtomicBlock<T>*) {
-    unsafe {
-        if ((*block).weak.fetch_sub_wrapping_explicit(1, .release) != 1) {
-            return;
-        }
-        // An acquire load, not a fence: same edge (it reads this release sequence), and
-        // ThreadSanitizer models it (it misses standalone fences).
-        discard (*block).weak.load_explicit(.acquire);
-        memory::free(memory::transmute<BytePtr>(block), memory::size_of<AtomicBlock<T>>(),
-                     memory::align_of<AtomicBlock<T>>());
-    }
-}
-
-/// Moves `value` into a new block with strong 1. Allocation failure stops the program.
-pub fn AtomicShared.new(value: T): Self {
-    let found = memory::alloc(memory::size_of<AtomicBlock<T>>(), memory::align_of<AtomicBlock<T>>());
-    assert(found != null, "allocation failed");
-    unsafe {
-        let block = memory::transmute<AtomicBlockPtr<T>>(found ?? memory::without_provenance<u8>(0));
-        block.write(AtomicBlock<T> {
-            strong: Atomic<usize>.new(1),
-            weak: Atomic<usize>.new(1),
-            value: move value
-        });
-        return AtomicShared<T> { block: block };
-    }
-}
-
-/// The block as a one-element view anchored on `self` (as `Shared.inner`); a strong reference
-/// keeps the block and the value.
-fn AtomicShared.inner(self: &Self): &AtomicBlock<T> from self {
-    unsafe {
-        let view = Slice.from_raw_parts(self, self.block.cast_const(), 1);
-        return &view[0];
-    }
-}
-
-/// A shared borrow of the value (no count change).
-pub fn AtomicShared.get(self: &Self): &T from self {
-    return &self.inner().value;
-}
-
-/// Another strong reference to the same value (strong + 1).
-pub fn AtomicShared.clone(self: &Self): Self {
-    add_ref(&self.inner().strong);
-    return AtomicShared<T> { block: self.block };
-}
-
-/// A weak reference to the same block (weak + 1).
-pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T> {
-    add_ref(&self.inner().weak);
-    return AtomicWeak<T> { block: self.block };
-}
-
-/// The number of strong references (this one included); other threads may change it at once.
-pub fn AtomicShared.strong_count(self: &Self): usize {
-    return self.inner().strong.load_explicit(.acquire);
-}
-
-/// The number of `AtomicWeak` references; other threads may change it at once.
-pub fn AtomicShared.weak_count(self: &Self): usize {
-    return self.inner().weak.load_explicit(.acquire) - 1;
-}
-
-/// True when both refer to the same block.
-pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool {
-    return self.block == other.block;
-}
-
-/// Strong - 1; the last strong reference drops the value (after an acquire load, so every
-/// other holder's use happens before), then gives up the strong side's weak share.
-drop fn AtomicShared(self: &mut Self) {
-    let block = self.block;
-    if (self.inner().strong.fetch_sub_wrapping_explicit(1, .release) != 1) {
-        return;
-    }
-    discard self.inner().strong.load_explicit(.acquire);
-    unsafe {
-        let value = (&raw mut (*block).value).read();
-    }
-    release_weak(block);
-}
-
-/// The block (anchored view); only the counts are read through it, the value may be gone.
-fn AtomicWeak.inner(self: &Self): &AtomicBlock<T> from self {
-    unsafe {
-        let view = Slice.from_raw_parts(self, self.block.cast_const(), 1);
-        return &view[0];
-    }
-}
-
-/// A new strong reference while the value lives, else `null`: a compare-exchange loop never
-/// raises a strong count that already reached 0.
-pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>? {
-    let strong = &self.inner().strong;
-    var n = strong.load_explicit(.relaxed);
-    while (n != 0) {
-        assert(n < MAX_REFS, "reference count overflow");
-        match strong.compare_exchange_weak_explicit(n, n + 1, .acquire, .relaxed) {
-            ok(old) => {
-                return AtomicShared<T> { block: self.block };
-            },
-            err(current) => {
-                n = current;
-            },
-        }
-    }
-    return null;
-}
-
-/// Another weak reference to the same block (weak + 1).
-pub fn AtomicWeak.clone(self: &Self): Self {
-    add_ref(&self.inner().weak);
-    return AtomicWeak<T> { block: self.block };
-}
-
-/// The number of strong references left (0 once the value is gone).
-pub fn AtomicWeak.strong_count(self: &Self): usize {
-    return self.inner().strong.load_explicit(.acquire);
-}
-
-/// Weak - 1; the last reference of either kind frees the block.
-drop fn AtomicWeak(self: &mut Self) {
-    release_weak(self.block);
-}
+/// `isize::MAX`: the largest byte size one allocation may span (a channel ring stays below it).
+const MAX_RING_BYTES: usize = 9223372036854775807;
 
 // ---- Channels (R8.6, D-R8.6): bounded MPSC, a ring behind a Mutex + two Condvars. ----
 
@@ -612,7 +444,7 @@ fn Ring.with_room(room: usize): Ring<T> {
     // A zero-sized `T` needs no slots: a dangling aligned pointer (as `ArrayList`).
     var slots = dangling<T>();
     if (size != 0) {
-        assert(room <= MAX_REFS / size, "channel capacity too large");
+        assert(room <= MAX_RING_BYTES / size, "channel capacity too large");
         let found = memory::alloc(room * size, memory::align_of<T>());
         assert(found != null, "allocation failed");
         unsafe {

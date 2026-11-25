@@ -127,10 +127,11 @@ import std::memory::AllocRef;
 import std::memory::Heap;
 import std::memory::testing::Counting;
 import std::shared::Shared;
+import std::sync::AtomicShared;
 import std::string::String;
 
 fn main(): i32 {
-    let counting = Shared.new(Counting.new(Heap {}));
+    let counting = AtomicShared.new(Counting.new(Heap {}));
     {
         var names = ArrayList<String>.using(AllocRef.shared(counting.clone()));
         names.push(String.from("alpha"));
@@ -175,10 +176,11 @@ import std::memory::AllocRef;
 import std::memory::Heap;
 import std::memory::testing::Failing;
 import std::shared::Shared;
+import std::sync::AtomicShared;
 
 fn main(): i32 {
     // `Failing` makes allocation request 0 fail, like an out-of-memory machine.
-    let broken = Shared.new(Failing.new(Heap {}, 0));
+    let broken = AtomicShared.new(Failing.new(Heap {}, 0));
     var xs = ArrayList<i32>.using(AllocRef.shared(broken.clone()));
     let failed = match xs.try_push(1) {
         ok() => false,
@@ -209,9 +211,10 @@ import std::memory::AllocRef;
 import std::memory::Heap;
 import std::memory::testing::Failing;
 import std::shared::Shared;
+import std::sync::AtomicShared;
 
 fn main(): i32 {
-    let broken = Shared.new(Failing.new(Heap {}, 0));
+    let broken = AtomicShared.new(Failing.new(Heap {}, 0));
     var xs = ArrayList<i32>.using(AllocRef.shared(broken.clone()));
     xs.push(1);
     return 0;

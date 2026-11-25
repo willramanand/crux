@@ -747,10 +747,11 @@ import std::memory::AllocRef;
 import std::memory::Heap;
 import std::memory::testing::Failing;
 import std::shared::Shared;
+import std::sync::AtomicShared;
 import std::string::String;
 
 fn main(): i32 {
-    let broken = Shared.new(Failing.new(Heap {}, 0));
+    let broken = AtomicShared.new(Failing.new(Heap {}, 0));
     var s = String.using(AllocRef.shared(broken.clone()));
     let failed = match s.try_push_str("hello") {
         ok() => false,

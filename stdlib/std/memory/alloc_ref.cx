@@ -3,9 +3,13 @@
 ///
 /// - `AllocRef.heap()` is the global `Heap`: no state, no indirect call (each method tests one
 ///   word and calls `Heap` directly, so an O2 build of a Heap-only path holds no indirect call).
-/// - `AllocRef.shared(s)` keeps one strong reference of a `Shared<A>` and forwards every request
-///   to the shared `A` through its `&Allocator` vtable. Dropping the `AllocRef` gives the strong
-///   reference back (through the vtable's drop slot), so the strong count returns to what it was.
+/// - `AllocRef.shared(s)` keeps one strong reference of an `AtomicShared<A>` and forwards every
+///   request to the shared `A` through its `&Allocator` vtable. Dropping the `AllocRef` gives the
+///   strong reference back (through the vtable's drop slot), so the strong count returns to what
+///   it was.
+///
+/// `Share` + `Transfer` (D860 carry, R8): the shared count is atomic and `A` is `Share +
+/// Transfer`, so a list over a shared allocator may move to or be read from another thread.
 ///
 /// `AllocRef` is one allocator for any `T` (Zig style): one container instance per element type,
 /// whatever allocator it uses.
@@ -16,13 +20,13 @@ import std::memory::core::Layout;
 import std::memory::core::AllocError;
 import std::memory::core::Allocator;
 import std::memory::core::Heap;
-import std::shared::Shared;
+import std::sync::atomic_shared::AtomicShared;
 
-/// Forwards every request to the shared allocator. One pointer wide (the `Shared` block), so its
+/// Forwards every request to the shared allocator. One pointer wide (the `AtomicShared` block), so its
 /// bits fit `AllocRef.word` and `&AllocRef.word` is a valid `&ByShared<A>` (see `AllocRef`).
 /// Unsafe impl: forwards each request unchanged to `A`, which keeps the contract itself.
 struct ByShared<A: Allocator> impl unsafe Allocator {
-    inner: Shared<A>;
+    inner: AtomicShared<A>;
 }
 
 fn ByShared.alloc(self: &Self, layout: Layout): u8* fails AllocError {
@@ -61,34 +65,30 @@ const DROP_SLOT: usize = 3;
 const SIZE_SLOT: usize = 4;
 const ALIGN_SLOT: usize = 5;
 
-/// An owned allocator: the global heap, or one strong reference to a `Shared` allocator.
+/// An owned allocator: the global heap, or one strong reference to an `AtomicShared` allocator.
 ///
 /// Invariant (the one unsafe fact everything below relies on, D829): either `table` is 0 (the
 /// heap; `word` unused), or `table` is the exposed address of the `&Allocator` vtable of
 /// `ByShared<A>` for the `A` given to `AllocRef.shared`, and `word` holds the bits of that
-/// `ByShared<A>` (its `Shared` block pointer, provenance exposed), which this `AllocRef` owns.
+/// `ByShared<A>` (its `AtomicShared` block pointer, provenance exposed), which this `AllocRef` owns.
 /// `ByShared<A>` is one pointer (vtable size 8, align 8: checked in `shared`), so the address of
 /// `word` is a valid `&ByShared<A>` for the vtable's methods and its drop glue.
 /// Unsafe impl: forwards to `Heap` or to `ByShared<A>`, both of which keep the contract.
 ///
-/// Neither `Share` nor `Transfer` (D860): a shared `AllocRef` holds one strong reference of a
-/// `Shared<A>` whose count is not atomic, and other holders (the caller's own `Shared<A>`, other
-/// lists) may live on this thread; `A` may also count in a `Cell` (`Failing`, `Counting`). The
-/// zero-sized `thread_bound` field states that to the marker rule (its element is a raw
-/// pointer). A heap-only kind that is both lands once `AllocRef.shared` takes an atomic count.
+/// `Share` + `Transfer` (plain words; D860 carry): `shared` takes an `AtomicShared<A>` with
+/// `A: Share + Transfer`, so every holder may use or drop the allocator on any thread.
 pub struct AllocRef impl unsafe Allocator {
     word: usize;
     table: usize;
-    thread_bound: u8*[0];
 }
 
 /// The global heap.
 pub fn AllocRef.heap(): AllocRef {
-    return AllocRef { word: 0, table: 0, thread_bound: [] };
+    return AllocRef { word: 0, table: 0 };
 }
 
 /// Takes one strong reference of `allocator` (moved in); requests go to the shared `A`.
-pub fn AllocRef.shared<A: Allocator>(allocator: Shared<A>): AllocRef {
+pub fn AllocRef.shared<A: Allocator + Share + Transfer>(allocator: AtomicShared<A>): AllocRef {
     let holder = ByShared<A> { inner: move allocator };
     let erased: &Allocator = &holder;
     unsafe {
@@ -101,7 +101,6 @@ pub fn AllocRef.shared<A: Allocator>(allocator: Shared<A>): AllocRef {
         return AllocRef {
             word: bits.expose_provenance(),
             table: table.expose_provenance(),
-            thread_bound: [],
         };
     }
 }

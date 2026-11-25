@@ -178,6 +178,10 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   type params -> every `ArrayList<T>` spelling changes) and shared stays unsound without an atomic count. Re-gain
   path: R8.6 `AtomicShared` -> `AllocRef.shared` over an atomic count with `A: Share + Transfer` -> AllocRef both
   -> restore the two statements. Alt: allocator type param (`ArrayList<T, A>`) once default type params exist.
+  Done (R8 carry): `AllocRef.shared<A: Allocator + Share + Transfer>(AtomicShared<A>)`, `thread_bound` gone,
+  ArrayList opt-ins back; `AtomicShared` / `AtomicWeak` moved to `std::sync::atomic_shared` (re-exported by
+  `std::sync`; alloc_ref -> sync -> sys -> collection was an import cycle); `testing::Failing` / `Counting`
+  count in relaxed `Atomic<usize>` (both when `A` is).
 - D865 (H4.2b) `Atomic.is_lock_free(&self): bool` = std method returning `true` (a non-lock-free instance is
   E0860 where formed, so the answer never varies). Alt: compiler-provided associated const / `const fn`
   (`Atomic<T>.IS_LOCK_FREE`) once `const fn` lands (D-H4.6).
@@ -330,7 +334,7 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   `## Share and Transfer` doctests.
 - Std today (slice 1): Share + Transfer = `FormatOverflow`, `OpenOptions`, `File`, `FileKind`, `Metadata`,
   `io::ErrorKind` / `Error` / `Stdin` / `Stdout` / `Stderr` / `Printer`, `Uninit<i32>`, `AllocError`, `Layout`,
-  `Heap`, `AllocRef` (neither since D860), `Ordering`, `path::Style` / `PrefixKind` / `ComponentKind` / `Component` / `Cursor`.
+  `Heap`, `AllocRef` (neither D860, both again R8 carry), `Ordering`, `path::Style` / `PrefixKind` / `ComponentKind` / `Component` / `Cursor`.
   Neither (correct): `Cell`, `InteriorMut`, `Arena` (Cell inside), `Shared` / `Weak` (raw ptr, non-atomic count).
 - H4.1b (D858): parser `bounded_statement_head` -> `ConformanceDecl::statement_generics`;
   `register_marker_overrides` + `marker_needs` set `share_needs` / `transfer_needs` (MarkerNeed bits per

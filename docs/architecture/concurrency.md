@@ -468,4 +468,4 @@ Debug at step end; R8.8 = all gates + reviewer high.
 - R8.5 carries: `crux lsp` document symbols now list `static` / `thread_local static` / module
   `let` / `var` (Variable; old: missing); formatter test on `thread_local static`.
 - Left: quiet-host 26 ms println re-measure (R8.5 carry; host busy). Debt rows: closure `T` in
-  generic methods, lock-free channel (perf A/B vs Rust `sync_channel`), hover / go-to on module globals, `AllocRef.shared` atomic (D860 carry).
+  generic methods, lock-free channel (perf A/B vs Rust `sync_channel`), hover / go-to on module globals, `AllocRef.shared` atomic (D860 carry, done R8 carries).
