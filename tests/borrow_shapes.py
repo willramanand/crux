@@ -134,6 +134,48 @@ def stores(n, reject=False):
             +"".join(f"discard r{i}; discard o{i}; " for i in range(n))+"} fn main() {}")
 
 
+def matrix_shapes(n):
+    """HX1.3 matrix shapes at size n (hx1-hardening.md HX1.3), each an accept and a reject (one
+    conflicting access while everything is live): {name: complete module body}. Not in
+    scaling_probes (bench corpus unchanged); borrow_diff's shapes corpus diffs them.
+      ref_fields  n ref structs with a drop fn, a reborrow through each field, all written at the end
+                  (reject: a field overwrite drops one under its live reborrow)
+      closures    n `&i32` captured by copy + n `&mut i32` captured as reborrows, all called at the
+                  end (reject: a write under a live copy capture)
+      splits      split_first_mut peeled n times, every item written at the end (reject: an owner
+                  write under live items). Sound but E0202 today: a chained split's result loan
+                  covers the earlier items (precision row in hardening-debt.md, HX2)
+      views       n StringViews of one String, all read at the end (reject: a push under them)"""
+    def both(head, body, tail, bad):
+        return {"": head + body + tail, "-reject": head + body + bad + tail}
+    out = {}
+    ref = both("ref struct G { r: &mut i32; } drop fn G(self: &mut G) { *self.r += 1; } fn g() { "
+               + "".join(f"var x{i}: i32 = {i}; var y{i}: i32 = 0; var t{i} = G {{ r: &mut x{i} }}; "
+                         f"let p{i} = &mut *t{i}.r; " for i in range(n)),
+               "".join(f"*p{i} = 1; " for i in range(1, n)),
+               "*p0 = 1; } fn main() {}", "t0 = G { r: &mut y0 }; ")
+    clo = both("fn g() { "
+               + "".join(f"var a{i}: i32 = {i}; var b{i}: i32 = {i}; let r{i} = &a{i}; let m{i} = &mut b{i}; "
+                         f"let k{i} = fn(): i32 => *r{i}; var j{i} = fn() {{ *m{i} += 1; }}; "
+                         for i in range(n)),
+               "".join(f"j{i}(); " for i in range(n)),
+               "".join(f"discard k{i}(); " for i in range(n)) + "} fn main() {}", "a0 = 7; ")
+    spl = both("import std::slice; fn g() { var xs: i32[" + str(n + 1) + "] = [0; " + str(n + 1) + "]; "
+               "let s0 = slice::split_first_mut<i32>(&mut xs); let p0 = move s0.first; "
+               + "".join(f"let s{i} = slice::split_first_mut<i32>(move s{i - 1}.rest); "
+                         f"let p{i} = move s{i}.first; " for i in range(1, n)),
+               "",
+               "".join(f"*p{i} += 1; " for i in range(n)) + "} fn main() {}", "xs[0] = 5; ")
+    vw = both("import std::string::String; fn g() { var t: String = String.from(\"abc\"); "
+              + "".join(f"let v{i} = t.view(); " for i in range(n)),
+              "",
+              "".join(f"discard v{i}.byte_len(); " for i in range(n)) + "} fn main() {}", "t.push('d'); ")
+    for name, pair in (("ref_fields", ref), ("closures", clo), ("splits", spl), ("views", vw)):
+        for suffix, text in pair.items():
+            out[name + suffix] = text
+    return out
+
+
 def gated_probes(n):
     """scaling_probes(n) + the gate-only probes (repoint): {shape name: body}, same form."""
     return scaling_probes(n) | {"repoint":repoint(n)+" fn main() {}"}

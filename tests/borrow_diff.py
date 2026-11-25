@@ -107,6 +107,8 @@ def build_corpus(names, work, tier, seed_count):
             program(f"shapes/stores-reject-{n}", "module scaling; " + borrow_shapes.stores(n, True), lifted)
             for name, text in borrow_shapes.liveness_depth_cases(n).items():
                 program(f"shapes/depth-{name}-{n}", text, lifted)
+            for name, body in borrow_shapes.matrix_shapes(n).items():
+                program(f"shapes/{name}-{n}", "module matrix; " + body, lifted)
     if "budget" in names:
         for name, (_function, text) in borrow_shapes.budget_cases().items():
             program("budget/" + name.replace(" ", "-"), "module budget; " + text + " fn main() {}", [])
