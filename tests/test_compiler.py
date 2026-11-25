@@ -7033,6 +7033,31 @@ fn main():i32{
             "}\n")
         self.native(source, 42)
 
+    def test_closure_mut_capture_callee_shadows_module_fn_run(self):
+        # h4-6 review nit: the callee of `g(h)` was looked up by bare name among module fns, so
+        # a closure-bound `g` spelled like a module fn took that fn's parameter mode. Old code:
+        # E0102 on all three calls ("expected &u64, found &mut u64" / the reverse).
+        source = (
+            "module main;\n"
+            "fn bump(x: &mut u64) { *x += 1; }\n"
+            "fn peek(x: &u64): u64 { return *x; }\n"
+            "fn call<F: FnOnce(): u64>(f: F): u64 { return f(); }\n"
+            "fn outer(h: &mut u64): u64 {\n"
+            "    let b = call(fn(): u64 { let bump = peek; return bump(h); });\n"
+            "    var p = fn(peek: fn(&mut u64)): u64 { peek(h); return *h; };\n"
+            "    let c = p(bump);\n"
+            "    let step: fn(&mut u64) = bump;\n"
+            "    let d = call(fn(): u64 { step(h); return *h; });\n"
+            "    return b + c + d;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var n: u64 = 40;\n"
+            "    if (outer(&mut n) != 40 + 41 + 42) { return 1; }\n"
+            "    if (n != 42) { return 2; }\n"
+            "    return 42;\n"
+            "}\n")
+        self.native(source, 42)
+
     def test_closure_mut_reference_captures_run(self):
         # R4d d3 slice 4 (D749): a `&mut T` capture (`self: &mut S`) reborrows into the env:
         # shared (`&*x`, Fn) when the body only reads, exclusive (`&mut *x`, FnMut) when it

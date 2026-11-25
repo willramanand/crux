@@ -7597,6 +7597,22 @@ class Checker {
             }
             self(self, st->body.get());
             self(self, st->otherwise.get());
+        // A callee the closure itself binds (a fn-typed parameter, capture or local spelled like
+        // a module fn) is not that module fn: `$param.f` / `$outer.f` resolve by the binding's
+        // `fn(..)` type in `passes_mutably`, a body local is unknown (empty).
+        for (auto& c : f.closure_captures) {
+            for (auto& slot : c.passed) {
+                auto& callee = slot.first;
+                if (std::ranges::find(rebound, callee) != rebound.end()) {
+                    callee.clear();
+                } else if (std::ranges::any_of(f.parameters,
+                                               [&](const auto& p) { return p.name == callee; })) {
+                    callee.insert(0, "$param.");
+                } else if (std::ranges::find(f.closure_outer, callee) != f.closure_outer.end()) {
+                    callee.insert(0, "$outer.");
+                }
+            }
+        }
             self(self, st->init.get());
             self(self, st->increment.get());
         };
@@ -7959,7 +7975,7 @@ class Checker {
                     mut = mut || mutating_method(pointee, m);
                 }
                 for (const auto& [callee, index] : c.passed) {
-                    mut = mut || passes_mutably(callee, index);
+                    mut = mut || passes_mutably(closure, sources, callee, index);
                 }
                 c.by_copy = true;
                 c.reborrow = mut ? 2 : 1;
@@ -8111,10 +8127,34 @@ class Checker {
     }
     // D746: does `x.m(..)` on a T take `self: &mut T`? A method found on a struct decides; an
     // unknown one (enum, impl, interface, missing) is conservatively mutating.
-    // H4.6: does `callee(..)` (a free function of this module) take argument `index` as `&mut`?
-    bool passes_mutably(const std::string& callee, size_t index) const {
+    // H4.6: does `callee(..)` take argument `index` as `&mut`? A free function of this module by
+    // name; a closure parameter (`$param.f`) or capture (`$outer.f`, scan_closure) by its
+    // `fn(..)` pointer type. Anything else (a body local, an Fn-bounded value) is unknown: no.
+    template <typename Sources>
+    bool passes_mutably(const Function& closure, const Sources& sources, const std::string& callee,
+                        size_t index) const {
+        const auto mutable_slot = [&](const Type& held) {
+            return held.form == Type::FnPointer && held.params && index < held.params->size() &&
+                   (*held.params)[index].form == Type::MutableReference;
+        };
+        if (callee.starts_with("$param.")) {
+            const auto name = std::string_view(callee).substr(7);
+            const auto at = std::ranges::find_if(closure.parameters,
+                                                 [&](const auto& p) { return p.name == name; });
+            return at != closure.parameters.end() && mutable_slot(at->type);
+        }
+        if (callee.starts_with("$outer.")) {
+            const auto name = std::string_view(callee).substr(7);
+            for (size_t i = 0; i < closure.closure_captures.size() && i < sources.size(); ++i) {
+                if (closure.closure_captures[i].name == name) {
+                    const Type& held = sources[i].type;
+                    return mutable_slot(held.reference() && held.element ? *held.element : held);
+                }
+            }
+            return false;
+        }
         const auto found = functions.find(callee);
-        if (found == functions.end() || !found->second ||
+        if (callee.empty() || found == functions.end() || !found->second ||
             index >= found->second->parameters.size()) {
             return false;
         }
