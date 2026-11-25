@@ -961,6 +961,9 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       (`docs/PERFORMANCE.md` "H7"); gates
 - [x] H7.7 [O] (H7m) CR scalar math f32 / f64: vendored LLVM libc in builtins.a, compiler-known methods,
       `std::math` constants, 0 ulp vectors (`h7-0b`, D920-D926; debt rows `H7.7`)
+- [ ] H7.7f [O] user overrules 2026-11-25 (lane B, next): D909 -> `Simd` x scalar broadcast (`v * 2.0`,
+      `2.0 * v`; scalar of the lane type only, no implicit conversions; shifts by scalar count), D922 -> `clamp`
+      traps on `lo > hi` or NaN bound (P-code, like Rust's panic). Spec + tests + manual rows.
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 
@@ -992,7 +995,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [ ] L1 slice 6: range values as call args / fields, `.scalars()` + by-value `.bytes()` iteration, LSP hover / completion in for heads, fmt-cx range values (core-ergonomics.md `### L1 slice 5` Not done); `enumerate` waits on L2 tuples
   - [ ] L1 carry: compiler-known `==` / `!=` on `StringView` (byte equality; friction-log 2026-11-24 L1 slice 4)
   - [ ] L1 carry: integer bound for generic bodies -> `Range.next()` so a range is a std::iter::Iterator (friction-log 2026-11-24 L1 slice 5)
-- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691; then L1 `enumerate` (`for ((i, x) in xs.enumerate())`, D627 fast path)
+- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691; then L1 `enumerate` (`for ((i, x) in xs.enumerate())`, D627 fast path); **then H7.7 `sin_cos()` -> tuple
+  `(sin, cos)` instead of `T[2]` (D921, user 2026-11-25)**
 - [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [x] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review) -> `@build::embed` / `embed_text` (D-C231); `align = N` = slice 2 (hardening-debt.md L4)
 - [x] L5 labeled `break` / `continue` (`outer: while`, E0910-E0913, D-C232)
@@ -1015,6 +1019,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] Rhift need L-3: test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
 - [ ] Rhift need L-6: native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
 - [ ] Rhift need L-7: `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
+      **User 2026-11-25: pull `reflect` forward now** (D-C335 overruled): design doc first, then move
+      std::dylib `load_table` / `resolve_table` off the `link_table` builtin onto `reflect`.
 
 ## R5 Allocation + collections + owned text
 
@@ -1382,6 +1388,9 @@ D-H8.1..12 in doc.
       subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
       enumerate with captured state
+- [ ] H9.3e [O] user overrule 2026-11-25 (lane C, before H9.6): D-C338 -> safe COM method calls on `Com<X>`
+      (`com.Method()`, no `unsafe` block); close the forgery hole another way (interface structs not
+      constructible / writable from safe code, only bind-c output + `Com<T>` hold them). Design note first.
 - [ ] H9.6 [O] Win / Linux phase end (H9.1-H9.3; gate for HX2 / G1): security review (dylib search, binding
       inputs) + reviewer high + gates
 - [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run

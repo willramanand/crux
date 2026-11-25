@@ -330,7 +330,7 @@ Each row: case — expected — test (step).
   `ForeignSymbol` marker bound (needs bound syntax for "fn pointer or raw pointer").
 - D-C334 (H9.2a) Windows: `\` and `:` count as separators, so `C:x.dll` (drive-relative) is `relative_path`;
   `open_beside_exe` also refuses `.` / `..` and any separator (`invalid_name`).
-- D-C335 [L] (H9.2b) No general reflection: the table shape comes from a `@runtime::builtin` in std::dylib,
+- D-C335 [L] (H9.2b) **Overruled (user 2026-11-25) -> pull `reflect` forward (ROADMAP Rhift need L-7).** No general reflection: the table shape comes from a `@runtime::builtin` in std::dylib,
   `link_table<T>(): StringView`, a static descriptor (`r`/`o` + symbol + NUL per field) built per instance in
   lowering. Every field is one pointer word (E0872), so field i = word i. Alternative: wait for `reflect` (ROADMAP
   Rhift L-7).
@@ -339,7 +339,7 @@ Each row: case — expected — test (step).
 - D-C337 (H9.2b) `resolve_table` lookup = `&mut FnMut(const c_char*): void*?` (names point into the static
   descriptor, NUL-terminated); a missing required field is `missing` with an empty `os_message` (a resolver gives no
   text). `load_table` takes `self: Library` (call as `(move lib).load_table<T>()`).
-- D-C338 [L] (H9.3b) Wrapper methods live on the interface struct (`X.Method`, reached as `com.get().Method()`),
+- D-C338 [L] (H9.3b) **Overruled (user 2026-11-25) -> safe calls on `Com<X>`, ROADMAP H9.3e.** Wrapper methods live on the interface struct (`X.Method`, reached as `com.get().Method()`),
   not on `Com<X>`: methods are defined in the type's own module, and `Com<T>` is std's. IIDs are `fn X.iid()`
   (composite constants not implemented), the `com::Interface` conformance carries them. Every wrapper is
   `pub unsafe fn` (fix round 1): the interface is a public-field `c struct` safe code can forge and a raw pointer

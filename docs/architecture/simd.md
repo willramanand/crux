@@ -182,7 +182,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D908 (H7.3) Method spellings: `mask.select(a, b)`, `a.shuffle([..])` / `a.shuffle(b, [..])`,
   `X.splat(x)` / `X.from_array(a)` / `X.load(xs, i)` on a `TxN` alias, `v.store(ys, i)` -> no free `select` /
   `shuffle` names in every scope (spec rules 3-4 reworded). Alt: free builtins (collide with user fns).
-- D909 (H7.3) Operators take two values of one Simd type: no scalar broadcast (`v * 2.0` = E0102, write
+- D909 (H7.3) **Overruled (user 2026-11-25) -> scalar broadcast, ROADMAP H7.7f.** Operators take two values of one Simd type: no scalar broadcast (`v * 2.0` = E0102, write
   `splat`), shift counts are the same Simd type (per-lane counts). Alt: implicit splat (hidden cost / type).
 - D919 (H7.0b) `cruxc build --emit-obj [-o DIR]`: one object per CGU, `DIR/cgu-<i>.o` (default
   `.crux/build/<module>-<profile>-obj`), any profile, no store / embedded runtime / link / no-op manifest;
@@ -193,8 +193,8 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   function, `crux_math_<name>[f]`), not a separate `math.a`: one archive, members still lazy, no extra link arg.
   Runtime fingerprint `crux-runtime-8`. Vendored freestanding (`LIBC_FULL_BUILD`, errno mode undefined, OS
   macros undefined, `-fno-math-errno`): `llvm-nm -u` shows only `_fltused` (Windows). Alt: separate math.a.
-- D921 (H7.7) `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
-- D922 (H7.7) `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
+- D921 (H7.7) **User 2026-11-25: switch to a tuple once L2 tuples land (ROADMAP L2 row).** `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
+- D922 (H7.7) **Overruled (user 2026-11-25) -> trap on lo > hi / NaN bound, ROADMAP H7.7f.** `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
   checked (no panic, unlike Rust). Alt: P-code trap on lo > hi or NaN bounds.
 - D923 (H7.7) f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
   with fdlibm formulas over the CR exp / expm1 / log / log1p: <= 1 ulp measured, same bits everywhere, not CR.
