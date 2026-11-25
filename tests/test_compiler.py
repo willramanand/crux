@@ -14273,6 +14273,26 @@ fn main():i32{
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0414"], data)
         self.assertIn("for main::Bare<u16> is `u16`", data["diagnostics"][0]["message"])
 
+    def test_r4_11_assoc_const_array_length(self):
+        # D1015: a concrete `S.N` is an array length (old: E0110 'unknown module
+        # qualification'); `T.N` in a generic body is a precise E0901 until lengths fold per
+        # instance (debt row).
+        base = ("module main; interface L { const N: usize; } struct S impl L { a: u32; }"
+                " const S.N: usize = 4; ")
+        self.native(base + "fn f(): usize { let a: u32[S.N] = [0; S.N]; return a.len(); }"
+                    " fn main(): i32 { return f() as i32; }", 4)
+        data = self.reject(base + "fn f<T: L>(): usize { let a: u32[T.N] = [0; T.N];"
+                           " return a.len(); } fn main(): i32 { return f<S>() as i32; }",
+                           "E0901", status="unsupported")
+        self.assertIn("associated constant 'T.N' as an array length",
+                      data["diagnostics"][0]["message"])
+        # A type parameter shadowing a conforming struct's name is still the parameter (old:
+        # the struct's `S.N` = 4 was folded silently, f<Q>() returned 4 not 9).
+        self.reject(base + "struct Q impl L { a: u32; } const Q.N: usize = 9;"
+                    " fn f<S: L>(): usize { let a: u32[S.N] = [0; S.N]; return a.len(); }"
+                    " fn main(): i32 { return f<Q>() as i32; }",
+                    "E0901", status="unsupported")
+
     def test_r4_11_assoc_consts(self):
         # Rhift R4-11 (r4-foundations.md "Rhift R4 needs", D1011/D1012): `const NAME: T;` in an
         # interface, `const X.NAME: T = v;` per conformance (list + statement form, generic

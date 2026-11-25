@@ -1425,11 +1425,30 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                         "array lengths name const items; '" + root + "' is a local binding",
                         e.span);
         }
+        if (e.text.find('.') != std::string::npos) {
+            // D1015: `T.NAME` (R4-11 associated const) folds per instance, but lengths fold
+            // once on the generic body (no per-instance array types yet) -> refuse precisely.
+            // Checked first: a type parameter shadows a same-named type's `const S.N`.
+            bool parameter = false;
+            each_named_parameter(program.type_parameters, root, [&](const GenericParam& p) {
+                parameter = parameter || !p.const_type;
+            });
+            if (parameter) {
+                source.fail("E0901",
+                            "an associated constant '" + e.text +
+                                "' as an array length in a generic body is not supported yet "
+                                "(lengths fold before instances); use a concrete type's "
+                                "constant, or a slice",
+                            e.span);
+            }
+        }
         Module* target = &unit.module;
         std::string member = e.text;
         if (auto selected = module_member(program, unit, e.text)) {
             target = selected->first;
             member = selected->second;
+        } else if (e.text.find('.') != std::string::npos && find_constant(unit.module, e.text)) {
+            // R4-11: a concrete conformance's `const S.N` is a module constant named "S.N".
         } else if (e.text.find('.') != std::string::npos) {
             source.fail("E0110", "unknown module qualification in array length '" + e.text + "'",
                         e.span);
