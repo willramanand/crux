@@ -14,6 +14,8 @@ typedef GUID IID;
 typedef const IID* REFIID;
 #define STDMETHODCALLTYPE __stdcall
 #define DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) extern const GUID name
+/* H9.3e: SAL `_Out_` on a pointer-free pointee proves the parameter (`&mut c_int`). */
+#define _Out_
 
 DEFINE_GUID(IID_ICounter, 0x11223344, 0x5566, 0x7788, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
             0x08);
@@ -44,7 +46,7 @@ typedef struct ICounterVtbl {
     HRESULT(STDMETHODCALLTYPE* QueryInterface)(ICounter* This, REFIID riid, void** ppvObject);
     ULONG(STDMETHODCALLTYPE* AddRef)(ICounter* This);
     ULONG(STDMETHODCALLTYPE* Release)(ICounter* This);
-    HRESULT(STDMETHODCALLTYPE* Add)(ICounter* This, int n, int* total);
+    HRESULT(STDMETHODCALLTYPE* Add)(ICounter* This, int n, _Out_ int* total);
     HRESULT(STDMETHODCALLTYPE* Poll)(ICounter* This);
     Pair(STDMETHODCALLTYPE* GetPair)(ICounter* This, int scale);
     /* The SDK's explicit form for C on _WIN32 (d3d12.h GetDesc). */

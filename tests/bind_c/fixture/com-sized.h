@@ -19,9 +19,16 @@ typedef const IID* REFIID;
 #define _COM_Outptr_
 #define _Inout_
 #define _Out_
+#define __RPC__in
+#define __RPC__in_opt
+#define __RPC__out
+#define __RPC__in_ecount_full(n)
+#define __RPC__deref_inout_opt
+#define __RPC__deref_inout_opt_string
 typedef unsigned short WCHAR;
 typedef WCHAR OLECHAR;
 typedef OLECHAR* BSTR;
+typedef const WCHAR* LPCWSTR;
 
 DEFINE_GUID(IID_IBuf, 0x01020304, 0x0506, 0x0708, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10);
 
@@ -36,6 +43,19 @@ typedef struct IBufVtbl {
     /* IDL `[in, out] BSTR*`: the caller's string goes in, so never the pure-out Bstr form. */
     HRESULT(STDMETHODCALLTYPE* Swap)(IBuf* This, _Inout_ BSTR* text);
     HRESULT(STDMETHODCALLTYPE* Take)(IBuf* This, _Out_ BSTR* text);
+    /* H9.3e: MIDL `__RPC__` annotations prove parameters like their SAL forms; a sized one
+       (`__RPC__in_ecount_full(n)`) or an unannotated pointer keeps the wrapper unsafe. */
+    HRESULT(STDMETHODCALLTYPE* Size)(IBuf* This, __RPC__out UINT* w, __RPC__out UINT* h);
+    HRESULT(STDMETHODCALLTYPE* Pick)(IBuf* This, __RPC__in_opt IBuf* other,
+                                     __RPC__in_opt const GUID* vendor, __RPC__in const GUID* kind);
+    HRESULT(STDMETHODCALLTYPE* Load)(IBuf* This, __RPC__in_ecount_full(n) const UINT* items,
+                                     UINT n);
+    HRESULT(STDMETHODCALLTYPE* Note)(IBuf* This, UINT* noted);
+    /* `[in] LPCWSTR` is NUL-terminated: never a proved one-element borrow (D-C354). */
+    HRESULT(STDMETHODCALLTYPE* Open)(IBuf* This, __RPC__in LPCWSTR name);
+    /* MIDL `[in, out] BSTR*` (`__RPC__deref_inout_opt[_string]`): the caller string goes in. */
+    HRESULT(STDMETHODCALLTYPE* Edit)(IBuf* This, __RPC__deref_inout_opt BSTR* text);
+    HRESULT(STDMETHODCALLTYPE* Edit2)(IBuf* This, __RPC__deref_inout_opt_string BSTR* text);
 } IBufVtbl;
 struct IBuf {
     const struct IBufVtbl* lpVtbl;

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <tuple>
 
 namespace crux::bind_c {
 namespace {
@@ -155,7 +156,8 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
         return std::nullopt;
     }
     Reader read{error};
-    if (!read.keys(doc, "overlay", {"schema", "param", "result", "interface", "status"})) {
+    if (!read.keys(doc, "overlay",
+                   {"schema", "param", "result", "interface", "status", "unsafe"})) {
         return std::nullopt;
     }
     if (doc["schema"].value_exact<int64_t>() != int64_t{1}) {
@@ -163,7 +165,7 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
         return std::nullopt;
     }
     Overlay overlay;
-    for (std::string_view array_key : {"param", "result", "interface", "status"}) {
+    for (std::string_view array_key : {"param", "result", "interface", "status", "unsafe"}) {
         if (doc.get(array_key) && !read.tables(doc, array_key)) {
             return std::nullopt;
         }
@@ -241,18 +243,25 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
             }
         }
     }
-    if (const toml::array* status = read.tables(doc, "status")) {
-        for (const toml::node& node : *status) {
+    // `[[status]]` (D-C72) and `[[unsafe]]` (D-C355): one COM method each.
+    for (const auto& [key, label, into] :
+         {std::tuple{"status", "[[status]]", &overlay.status},
+          std::tuple{"unsafe", "[[unsafe]]", &overlay.unsafe_methods}}) {
+        const toml::array* methods = read.tables(doc, key);
+        if (!methods) {
+            continue;
+        }
+        for (const toml::node& node : *methods) {
             const toml::table& entry = *node.as_table();
-            if (!read.keys(entry, "[[status]]", {"interface", "method"})) {
+            if (!read.keys(entry, label, {"interface", "method"})) {
                 return std::nullopt;
             }
-            const auto interface = read.name(entry, "interface", "[[status]]");
-            const auto method = interface ? read.name(entry, "method", "[[status]]") : std::nullopt;
+            const auto interface = read.name(entry, "interface", label);
+            const auto method = interface ? read.name(entry, "method", label) : std::nullopt;
             if (!method) {
                 return std::nullopt;
             }
-            overlay.status.insert(*interface + "." + *method);
+            into->insert(*interface + "." + *method);
         }
     }
     return overlay;

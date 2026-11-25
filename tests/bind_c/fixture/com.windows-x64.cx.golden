@@ -45,8 +45,11 @@ pub c struct ICounterVtbl {
     pub Query: extern C fn(ICounter*, c_int, REFIID?, void**?): HRESULT;
 }
 
-pub c struct ICounter impl com::Interface {
-    pub lpVtbl: const ICounterVtbl*;
+/// Invariant: generated (bind-c --com): sealed, so only COM objects hold one; the IID is
+/// IID_ICounter from the bound headers; the vtable pointer comes first.
+pub struct ICounter impl unsafe com::Interface {
+    lpVtbl: const ICounterVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub c struct IOrphanVtbl {
@@ -55,8 +58,9 @@ pub c struct IOrphanVtbl {
     pub Release: extern C fn(IOrphan*): ULONG;
 }
 
-pub c struct IOrphan {
-    pub lpVtbl: const IOrphanVtbl*;
+pub struct IOrphan {
+    lpVtbl: const IOrphanVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub c struct IMidlVtbl {
@@ -69,8 +73,11 @@ pub c struct IMidlVtbl {
     pub Peek: extern C fn(IMidl*, (const void*)?): HRESULT;
 }
 
-pub c struct IMidl impl com::Interface {
-    pub lpVtbl: const IMidlVtbl*;
+/// Invariant: generated (bind-c --com): sealed, so only COM objects hold one; the IID is
+/// IID_IMidl from the bound headers; the vtable pointer comes first.
+pub struct IMidl impl unsafe com::Interface {
+    lpVtbl: const IMidlVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub c struct IBadHexVtbl {
@@ -79,8 +86,9 @@ pub c struct IBadHexVtbl {
     pub Release: extern C fn(IBadHex*): ULONG;
 }
 
-pub c struct IBadHex {
-    pub lpVtbl: const IBadHexVtbl*;
+pub struct IBadHex {
+    lpVtbl: const IBadHexVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub c struct IShortVtbl {
@@ -89,8 +97,9 @@ pub c struct IShortVtbl {
     pub Release: extern C fn(IShort*): ULONG;
 }
 
-pub c struct IShort {
-    pub lpVtbl: const IShortVtbl*;
+pub struct IShort {
+    lpVtbl: const IShortVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub c struct ISizedVtbl {
@@ -101,8 +110,11 @@ pub c struct ISizedVtbl {
     pub GetOne: extern C fn(ISized*, ISized**?): HRESULT;
 }
 
-pub c struct ISized impl com::Interface {
-    pub lpVtbl: const ISizedVtbl*;
+/// Invariant: generated (bind-c --com): sealed, so only COM objects hold one; the IID is
+/// IID_ISized from the bound headers; the vtable pointer comes first.
+pub struct ISized impl unsafe com::Interface {
+    lpVtbl: const ISizedVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub type WCHAR = c_ushort;
@@ -122,8 +134,11 @@ pub c struct ITextVtbl {
     pub Name: extern C fn(IText*, LPBSTR?): HRESULT;
 }
 
-pub c struct IText impl com::Interface {
-    pub lpVtbl: const ITextVtbl*;
+/// Invariant: generated (bind-c --com): sealed, so only COM objects hold one; the IID is
+/// IID_IText from the bound headers; the vtable pointer comes first.
+pub struct IText impl unsafe com::Interface {
+    lpVtbl: const ITextVtbl*;
+    com_seal: com::Sealed;
 }
 
 pub fn ICounter.iid(): com::Guid {
@@ -133,31 +148,31 @@ pub fn ICounter.iid(): com::Guid {
 /// Invariant: test twin: refcounts are touched only by the thread holding the reference
 ICounter impl unsafe Transfer;
 
-pub unsafe fn ICounter.Add(self: &ICounter, n: c_int, total: c_int*?) fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.Add(self: &ICounter, n: c_int, total: &mut c_int) fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
-        try com::require(((*self.lpVtbl).Add)(com_this, n, total) as i32);
+        try com::require(((*self.lpVtbl).Add)(com_this, n, &raw mut *total) as i32);
     }
     return ok();
 }
 
-pub unsafe fn ICounter.Poll(self: &ICounter): com::HResult fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.Poll(self: &ICounter): com::HResult fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return com::status(((*self.lpVtbl).Poll)(com_this) as i32);
     }
 }
 
-pub unsafe fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_ret = memory::Uninit<Pair>.new();
@@ -166,10 +181,10 @@ pub unsafe fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
     }
 }
 
-pub unsafe fn ICounter.GetDesc(self: &ICounter): Desc {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.GetDesc(self: &ICounter): Desc {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_ret = memory::Uninit<Desc>.new();
@@ -178,30 +193,30 @@ pub unsafe fn ICounter.GetDesc(self: &ICounter): Desc {
     }
 }
 
-pub unsafe fn ICounter.Count(self: &ICounter): UINT {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.Count(self: &ICounter): UINT {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return ((*self.lpVtbl).Count)(com_this);
     }
 }
 
-pub unsafe fn ICounter.Reset(self: &ICounter) {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.Reset(self: &ICounter) {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         ((*self.lpVtbl).Reset)(com_this);
     }
 }
 
-pub unsafe fn ICounter.Clone(self: &ICounter): com::Com<ICounter> fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.Clone(self: &ICounter): com::Com<ICounter> fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_out: ICounter*? = null;
@@ -210,10 +225,10 @@ pub unsafe fn ICounter.Clone(self: &ICounter): com::Com<ICounter> fails com::HRe
     }
 }
 
-pub unsafe fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<U> fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<U> fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         let com_iid = U.iid();
@@ -227,10 +242,10 @@ pub fn IMidl.iid(): com::Guid {
     return com::Guid { data1: 0xa1b2c3d4, data2: 0xe5f6, data3: 0x718, data4: [0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90] };
 }
 
-pub unsafe fn IMidl.After(self: &IMidl): UINT {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn IMidl.After(self: &IMidl): UINT {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return ((*self.lpVtbl).After)(com_this);
@@ -238,9 +253,9 @@ pub unsafe fn IMidl.After(self: &IMidl): UINT {
 }
 
 pub unsafe fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+    // SAFETY: generated (bind-c --com): `self` is the interface of a live object (sealed);
+    // the caller of this `unsafe fn` keeps every pointer argument valid for the method's
+    // contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         try com::require(((*self.lpVtbl).Peek)(com_this, value) as i32);
@@ -253,9 +268,9 @@ pub fn ISized.iid(): com::Guid {
 }
 
 pub unsafe fn ISized.GetMany(self: &ISized, n: UINT, items: ISized**?) fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+    // SAFETY: generated (bind-c --com): `self` is the interface of a live object (sealed);
+    // the caller of this `unsafe fn` keeps every pointer argument valid for the method's
+    // contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         try com::require(((*self.lpVtbl).GetMany)(com_this, n, items) as i32);
@@ -263,10 +278,10 @@ pub unsafe fn ISized.GetMany(self: &ISized, n: UINT, items: ISized**?) fails com
     return ok();
 }
 
-pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_out: ISized*? = null;
@@ -279,10 +294,10 @@ pub fn IText.iid(): com::Guid {
     return com::Guid { data1: 0x99aabbcc, data2: 0xddee, data3: 0xff00, data4: [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80] };
 }
 
-pub unsafe fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_out: u16*? = null;
@@ -293,20 +308,20 @@ pub unsafe fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails com::H
     }
 }
 
-pub unsafe fn IText.Length(self: &IText, value: &bstr::Bstr): UINT {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn IText.Length(self: &IText, value: &bstr::Bstr): UINT {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return ((*self.lpVtbl).Length)(com_this, value.as_raw());
     }
 }
 
-pub unsafe fn IText.Name(self: &IText): bstr::Bstr fails com::HResult {
-    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
-    // interface of a live object (com::Com.get()) and every pointer argument valid for the
-    // method's contract; the call is its vtable slot.
+pub fn IText.Name(self: &IText): bstr::Bstr fails com::HResult {
+    // SAFETY: generated (bind-c --com): `self` is a sealed interface struct, so the interface
+    // of a live object (only com::Com.get() yields one); every argument is a value or a
+    // reference the SAL contract reads / writes during the call; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_out: u16*? = null;

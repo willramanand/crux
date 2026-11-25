@@ -5,7 +5,7 @@ Usage: python -I tests/interop_twins/test_com.py <cruxc> <work_dir>
 
 The C twin is a COM-shaped object (vtable pointer first, IUnknown's three slots, then `Add` and
 `Poll`) that counts its references. The Crux side declares `ICounter` the way `crux bind-c --com`
-emits it (a `c struct` with `impl com::Interface`, `fn ICounter.iid()`, wrapper methods) and
+emits it (a sealed struct with `impl unsafe com::Interface`, `fn ICounter.iid()`, wrapper methods) and
 checks:
 - N21 `clone` / drop pair to AddRef / Release: the C reference count after every step, and the
   object freed exactly once at the end.
@@ -120,8 +120,11 @@ c struct ICounterVtbl {
     Poll: extern C fn(ICounter*): i32;
 }
 
-c struct ICounter impl com::Interface {
+/// Invariant: as bind-c --com emits it (H9.3e): sealed, so only COM objects hold one; the IID
+/// is the C twin's; the vtable pointer comes first.
+struct ICounter impl unsafe com::Interface {
     lpVtbl: const ICounterVtbl*;
+    com_seal: com::Sealed;
 }
 
 /// Invariant: the C twin's counters are only touched by the thread holding the reference.
@@ -161,8 +164,10 @@ fn ICounter.Poll(self: &ICounter): HResult fails HResult {
     return ok(HResult.new(try com::check(hr)));
 }
 
-c struct IOther impl com::Interface {
+/// Invariant: sealed like ICounter; no object answers its IID (QueryInterface fails).
+struct IOther impl unsafe com::Interface {
     lpVtbl: const IUnknownVtbl*;
+    com_seal: com::Sealed;
 }
 
 fn IOther.iid(): Guid {

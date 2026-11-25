@@ -11,7 +11,6 @@ Every OS: `--com` with a non-Windows target is a clean refusal, nothing written;
 DEFINE_GUID drops the IID (never guessed).
 """
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -180,78 +179,89 @@ fn make(): Com<ICounter> {
     }
 }
 
-// ok(index of the first failing check), 0 = all pass.
-fn run(): i32 fails com::HResult {
-    // SAFETY: the wrappers are called on a live Com<ICounter>; every pointer argument is a live local.
+fn commit_mib(): u32 {
+    // SAFETY: reads a C counter.
     unsafe {
-        let c = make();
-        var total: c_int = 0;
-        try c.get().Add(5, &raw mut total);
-        if (total != 5) {
-            return ok(1);
-        }
-        if ((try c.get().Poll()).code() != com::S_OK) {
-            return ok(2);
-        }
-        try c.get().Add(10, &raw mut total);
-        if ((try c.get().Poll()).code() != 0x087A0001) {
-            return ok(3);
-        }
-        match c.get().Add(-1, &raw mut total) {
-            ok() => {
-                return ok(4);
-            },
-            err(e) => {
-                if (e.code() != -2147024809) {
-                    return ok(5);
-                }
-            },
-        }
-        let p = c.get().GetPair(3);
-        if (p.x != 45 || p.y != -7) {
-            return ok(6);
-        }
-        let d = c.get().GetDesc();
-        if (d.a != 0x1122334455667788 || d.b != 15 || d.c != 56 || d.d[4] != 99) {
-            return ok(7);
-        }
-        if (c.get().Count() != 15) {
-            return ok(8);
-        }
-        c.get().Reset();
-        if (c.get().Count() != 0) {
-            return ok(9);
-        }
-        {
-            let k = try c.get().Clone();
-            if (refs() != 2) {
-                return ok(10);
-            }
-        }
-        if (refs() != 1) {
-            return ok(11);
-        }
-        {
-            let u = try c.get().Query<IUnknown>(1);
-            if (refs() != 2) {
-                return ok(12);
-            }
-        }
-        match c.get().Query<ICounter>(0) {
-            ok(q) => {
-                return ok(13);
-            },
-            err(e) => {
-                if (e.code() != com::E_FAIL) {
-                    return ok(14);
-                }
-            },
-        }
-        if (refs() != 1) {
-            return ok(15);
-        }
-        return text_checks();
+        return text_commit_mib();
     }
+}
+
+fn make_text(): Com<IText> {
+    // SAFETY: a fresh reference for us.
+    unsafe {
+        return Com<IText>.from_raw(text_make());
+    }
+}
+
+// ok(index of the first failing check), 0 = all pass. H9.3e: every wrapper call is safe code.
+fn run(): i32 fails com::HResult {
+    let c = make();
+    var total: c_int = 0;
+    try c.get().Add(5, &mut total);
+    if (total != 5) {
+        return ok(1);
+    }
+    if ((try c.get().Poll()).code() != com::S_OK) {
+        return ok(2);
+    }
+    try c.get().Add(10, &mut total);
+    if ((try c.get().Poll()).code() != 0x087A0001) {
+        return ok(3);
+    }
+    match c.get().Add(-1, &mut total) {
+        ok() => {
+            return ok(4);
+        },
+        err(e) => {
+            if (e.code() != -2147024809) {
+                return ok(5);
+            }
+        },
+    }
+    let p = c.get().GetPair(3);
+    if (p.x != 45 || p.y != -7) {
+        return ok(6);
+    }
+    let d = c.get().GetDesc();
+    if (d.a != 0x1122334455667788 || d.b != 15 || d.c != 56 || d.d[4] != 99) {
+        return ok(7);
+    }
+    if (c.get().Count() != 15) {
+        return ok(8);
+    }
+    c.get().Reset();
+    if (c.get().Count() != 0) {
+        return ok(9);
+    }
+    {
+        let k = try c.get().Clone();
+        if (refs() != 2) {
+            return ok(10);
+        }
+    }
+    if (refs() != 1) {
+        return ok(11);
+    }
+    {
+        let u = try c.get().Query<IUnknown>(1);
+        if (refs() != 2) {
+            return ok(12);
+        }
+    }
+    match c.get().Query<ICounter>(0) {
+        ok(q) => {
+            return ok(13);
+        },
+        err(e) => {
+            if (e.code() != com::E_FAIL) {
+                return ok(14);
+            }
+        },
+    }
+    if (refs() != 1) {
+        return ok(15);
+    }
+    return text_checks();
 }
 
 fn text(units: Slice<u16>): Bstr {
@@ -268,81 +278,82 @@ fn text(units: Slice<u16>): Bstr {
 // H9.3 Bstr: [in] borrow, callee-allocated [out] (BSTR* and LPBSTR), embedded NUL, null, a
 // failing call, and a leak trace (20000 round trips of 16 KiB strings).
 fn text_checks(): i32 fails com::HResult {
-    // SAFETY: the wrappers are called on a live Com<IText>.
-    unsafe {
-        let t = Com<IText>.from_raw(text_make());
-        let nul: u16[3] = [104, 0, 105];
-        let b = text(nul[..]);
-        if (t.get().Length(&b) != 3) {
-            return ok(30);
-        }
-        let e = try t.get().Echo(&b);
-        if (e.len() != 3 || e.units()[1] != 0 || e.units()[2] != 105) {
-            return ok(31);
-        }
-        let empty = Bstr.empty();
-        let none = try t.get().Echo(&empty);
-        if (!none.is_empty() || none.as_raw() != null) {
-            return ok(32);
-        }
-        if (t.get().Length(&empty) != 0) {
-            return ok(33);
-        }
-        let fail: u16[4] = [102, 97, 105, 108];
-        let failing = text(fail[..]);
-        match t.get().Echo(&failing) {
-            ok(v) => {
-                return ok(34);
-            },
-            err(f) => {
-                if (f.code() != com::E_FAIL) {
-                    return ok(35);
-                }
-            },
-        }
-        let name = try t.get().Name();
-        if (name.to_string() != "twin") {
-            return ok(36);
-        }
-        // to_string is lossy: one U+FFFD per unpaired surrogate (a pair stays one code point).
-        let lone: u16[6] = [104, 0xD800, 105, 0xD83D, 0xDE00, 0xDC00];
-        let l = text(lone[..]);
-        if (l.to_string() != "h\\u{FFFD}i\\u{1F600}\\u{FFFD}") {
-            return ok(39);
-        }
-        // Past MAX_UNITS the u32 byte prefix would overflow: refused before any unit is read
-        // (the over-long slice is never touched).
-        let huge = Slice.from_raw_parts(&lone, &raw lone[0], 2147483648);
-        match Bstr.from_units(huge) {
-            ok(v) => {
-                return ok(40);
-            },
-            err(e) => {
-                match e {
-                    .out_of_memory => {
-                        return ok(41);
-                    },
-                    .invalid_layout => {},
-                }
-            },
-        }
-        var big = ArrayList<u16>.new();
-        for (var i: usize = 0; i < 8192; i += 1) {
-            big.push(97);
-        }
-        let before = text_commit_mib();
-        for (var round: u32 = 0; round < 20000; round += 1) {
-            let x = text(big.as_slice());
-            let y = try t.get().Echo(&x);
-            if (y.len() != 8192) {
-                return ok(37);
-            }
-        }
-        if (text_commit_mib() > before + 32) {
-            return ok(38);
-        }
-        return ok(0);
+    let t = make_text();
+    let nul: u16[3] = [104, 0, 105];
+    let b = text(nul[..]);
+    if (t.get().Length(&b) != 3) {
+        return ok(30);
     }
+    let e = try t.get().Echo(&b);
+    if (e.len() != 3 || e.units()[1] != 0 || e.units()[2] != 105) {
+        return ok(31);
+    }
+    let empty = Bstr.empty();
+    let none = try t.get().Echo(&empty);
+    if (!none.is_empty() || none.as_raw() != null) {
+        return ok(32);
+    }
+    if (t.get().Length(&empty) != 0) {
+        return ok(33);
+    }
+    let fail: u16[4] = [102, 97, 105, 108];
+    let failing = text(fail[..]);
+    match t.get().Echo(&failing) {
+        ok(v) => {
+            return ok(34);
+        },
+        err(f) => {
+            if (f.code() != com::E_FAIL) {
+                return ok(35);
+            }
+        },
+    }
+    let name = try t.get().Name();
+    if (name.to_string() != "twin") {
+        return ok(36);
+    }
+    // to_string is lossy: one U+FFFD per unpaired surrogate (a pair stays one code point).
+    let lone: u16[6] = [104, 0xD800, 105, 0xD83D, 0xDE00, 0xDC00];
+    let l = text(lone[..]);
+    if (l.to_string() != "h\\u{FFFD}i\\u{1F600}\\u{FFFD}") {
+        return ok(39);
+    }
+    // Past MAX_UNITS the u32 byte prefix would overflow: refused before any unit is read
+    // (the over-long slice is never touched).
+    var huge = lone[..];
+    // SAFETY: from_units reads only len() before its guard refuses the slice.
+    unsafe {
+        huge = Slice.from_raw_parts(&lone, &raw lone[0], 2147483648);
+    }
+    match Bstr.from_units(huge) {
+        ok(v) => {
+            return ok(40);
+        },
+        err(e) => {
+            match e {
+                .out_of_memory => {
+                    return ok(41);
+                },
+                .invalid_layout => {},
+            }
+        },
+    }
+    var big = ArrayList<u16>.new();
+    for (var i: usize = 0; i < 8192; i += 1) {
+        big.push(97);
+    }
+    let before = commit_mib();
+    for (var round: u32 = 0; round < 20000; round += 1) {
+        let x = text(big.as_slice());
+        let y = try t.get().Echo(&x);
+        if (y.len() != 8192) {
+            return ok(37);
+        }
+    }
+    if (commit_mib() > before + 32) {
+        return ok(38);
+    }
+    return ok(0);
 }
 
 fn main(): i32 {
@@ -371,29 +382,51 @@ def expect(name, condition, detail=""):
     return False
 
 
-UNSAFE_CALLS = """module main;
+UNSAFE_HEAD = """module main;
 
 import bound::ICounter;
+import bound::ISized;
 import std::win::com;
 import std::win::com::Com;
 
-// The wrappers are `unsafe fn`s: a pointer argument and a forged `ICounter` (its `lpVtbl` is a
-// public field) must each need `unsafe` (E0830).
-fn pointer_arg(c: &Com<ICounter>): i32 fails com::HResult {
-    var total: c_int = 0;
-    try c.get().Add(5, &raw mut total);
-    return ok(total);
-}
+"""
 
-fn forged(c: &Com<ICounter>): u32 {
-    let fake = ICounter { lpVtbl: c.get().lpVtbl };
-    return fake.Count();
-}
-
+UNSAFE_TAIL = """
 fn main(): i32 {
     return 0;
 }
 """
+
+# H9.3e RED cases: safe code reaches a COM vtable only through a Com<X> a COM call gave it.
+UNSAFE_CASES = {
+    # An unproved (raw-pointer) wrapper stays `unsafe fn`.
+    "raw_call": ("E0830", """fn raw(s: &Com<ISized>): i32 fails com::HResult {
+    try s.get().GetMany(0, null);
+    return ok(0);
+}
+"""),
+    # The struct is sealed: no literal names its private fields.
+    "forged_literal": ("E0111", """fn forged(c: &Com<ICounter>): u32 {
+    let fake = ICounter { lpVtbl: c.get().lpVtbl, com_seal: com::Sealed {} };
+    return fake.Count();
+}
+"""),
+    # Sealed = not Copy: no copy of the object outlives its Com<X>.
+    "copy_out": ("E0205", """fn copy(c: &Com<ICounter>): u32 {
+    let x = *c.get();
+    return x.Count();
+}
+"""),
+    # A user struct cannot claim to be an interface without an audited `impl unsafe`.
+    "safe_impl": ("E0422", """struct Fake impl com::Interface {
+    lpVtbl: const void*;
+}
+
+fn Fake.iid(): com::Guid {
+    return ICounter.iid();
+}
+"""),
+}
 
 GUID_ONLY_MAIN = """module main;
 
@@ -444,30 +477,37 @@ def windows_legs(crux, cruxc, work):
            f"re-record: copy {bound} to {golden}")
     expect("conflicting DEFINE_GUID drops the IID",
            "IID_IOrphan is defined twice with different values" in text and
-           "IOrphan impl com::Interface" not in text and "IOrphan.iid" not in text)
+           "IOrphan impl unsafe com::Interface" not in text and "IOrphan.iid" not in text)
     expect("MIDL_INTERFACE text gives IMidl's IID",
-           "IMidl impl com::Interface" in text and
+           "IMidl impl unsafe com::Interface" in text and
            "data1: 0xa1b2c3d4, data2: 0xe5f6, data3: 0x718, data4: [0x29, 0x3a, 0x4b, 0x5c, "
            "0x6d, 0x7e, 0x8f, 0x90]" in text)
     expect("an unbindable slot stays layout-only; later slots keep their wrappers",
            "    /// Not bound (see the skip line); layout only.\n    pub Take: void*?;\n" in text
-           and "pub unsafe fn IMidl.After(" in text and "IMidl.Take(" not in text, text)
+           and "pub fn IMidl.After(" in text and "IMidl.Take(" not in text, text)
     expect("a pointer to an unbound record degrades to an untyped pointer in a slot",
            "pub unsafe fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult"
            in text, text)
-    expect("every wrapper is unsafe (a safe wrapper is a reviewed contract, spec 14)",
-           "pub unsafe fn ICounter.Add(" in text and
-           not re.search(r"^pub fn \w+\.\w+(<[^>]*>)?\(self: &", text, re.MULTILINE), text)
+    expect("H9.3e: interface structs are sealed and an unsafe com::Interface impl",
+           "pub struct ICounter impl unsafe com::Interface {\n"
+           "    lpVtbl: const ICounterVtbl*;\n    com_seal: com::Sealed;\n}" in text and
+           "pub lpVtbl" not in text, text)
+    expect("H9.3e: proved wrappers are safe; `_Out_ int*` is `&mut c_int`",
+           "pub fn ICounter.Add(self: &ICounter, n: c_int, total: &mut c_int) fails "
+           "com::HResult" in text and
+           "pub fn ICounter.Count(self: &ICounter): UINT" in text and
+           "pub fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<U>"
+           in text, text)
     expect("a sized `_Out_writes_(n) Y**` keeps raw parameters; `_COM_Outptr_` is a Com<Y>",
            "pub unsafe fn ISized.GetMany(self: &ISized, n: UINT, items: ISized**?) fails "
            "com::HResult" in text and
-           "pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult"
+           "pub fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult"
            in text, text)
     expect("BSTR [in] = &bstr::Bstr borrow; BSTR* / LPBSTR [out] = owned bstr::Bstr",
-           "pub unsafe fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails "
+           "pub fn IText.Echo(self: &IText, in: &bstr::Bstr): bstr::Bstr fails "
            "com::HResult" in text and
-           "pub unsafe fn IText.Length(self: &IText, value: &bstr::Bstr): UINT" in text and
-           "pub unsafe fn IText.Name(self: &IText): bstr::Bstr fails com::HResult" in text and
+           "pub fn IText.Length(self: &IText, value: &bstr::Bstr): UINT" in text and
+           "pub fn IText.Name(self: &IText): bstr::Bstr fails com::HResult" in text and
            "import std::win::bstr;" in text, text)
     sized = work / "sized" / "bound.cx"
     sized.parent.mkdir()
@@ -478,12 +518,26 @@ def windows_legs(crux, cruxc, work):
            in sized_text and
            "pub unsafe fn IBuf.Fill(self: &IBuf, n: UINT, items: IBuf**?) fails com::HResult"
            in sized_text and
-           "pub unsafe fn IBuf.GetOne(self: &IBuf): com::Com<IBuf> fails com::HResult"
+           "pub fn IBuf.GetOne(self: &IBuf): com::Com<IBuf> fails com::HResult"
            in sized_text, ran.stdout + ran.stderr + sized_text)
-    expect("`_Inout_ BSTR*` keeps the raw pointer; `_Out_ BSTR*` is the owned Bstr",
-           "IBuf.Swap(self: &IBuf, text: BSTR*?) fails com::HResult" in sized_text and
-           "IBuf.Take(self: &IBuf): bstr::Bstr fails com::HResult" in sized_text,
+    expect("`_Inout_ BSTR*` keeps the raw pointer (unsafe); `_Out_ BSTR*` is the owned Bstr",
+           "pub unsafe fn IBuf.Swap(self: &IBuf, text: BSTR*?) fails com::HResult" in sized_text
+           and "pub fn IBuf.Take(self: &IBuf): bstr::Bstr fails com::HResult" in sized_text,
            sized_text)
+    expect("H9.3e: `__RPC__out` / `__RPC__in(_opt)` prove; sized or unannotated stay unsafe",
+           "pub fn IBuf.Size(self: &IBuf, w: &mut UINT, h: &mut UINT) fails com::HResult"
+           in sized_text and
+           "pub fn IBuf.Pick(self: &IBuf, other: (&IBuf)?, vendor: (&GUID)?, kind: &GUID) "
+           "fails com::HResult" in sized_text and
+           "pub unsafe fn IBuf.Load(self: &IBuf, items: (const UINT*)?, n: UINT)" in sized_text
+           and "pub unsafe fn IBuf.Note(self: &IBuf, noted: UINT*?)" in sized_text, sized_text)
+    expect("a NUL-terminated `__RPC__in LPCWSTR` is never a proved one-element borrow",
+           "pub unsafe fn IBuf.Open(self: &IBuf, name: LPCWSTR?) fails com::HResult" in sized_text
+           and "&WCHAR" not in sized_text and "&c_ushort" not in sized_text, sized_text)
+    expect("MIDL `__RPC__deref_inout_opt[_string] BSTR*` keeps the raw pointer like `_Inout_`",
+           "pub unsafe fn IBuf.Edit(self: &IBuf, text: BSTR*?) fails com::HResult" in sized_text
+           and "pub unsafe fn IBuf.Edit2(self: &IBuf, text: BSTR*?) fails com::HResult"
+           in sized_text, sized_text)
     drop = work / "drop" / "bound.cx"
     drop.parent.mkdir()
     ran = bind(crux, drop, "windows-x64", ["--com"], header="com-drop.h")
@@ -500,8 +554,13 @@ def windows_legs(crux, cruxc, work):
            "// overlay ICounter: no such COM method ICounter.Pol bound" in typo_text and
            "// overlay no_such_function: no such function" in typo_text and
            "// overlay also_missing: no such function" in typo_text and
-           "// overlay com_poke: parameter valu does not exist" in typo_text,
+           "// overlay com_poke: parameter valu does not exist" in typo_text and
+           "// overlay ICounter: no such COM method ICounter.Cnt bound (--com): its unsafe "
+           "config is not applied" in typo_text,
            ran.stdout + ran.stderr + typo_text)
+    expect("overlay [[unsafe]] keeps a provable wrapper `unsafe fn`",
+           "pub unsafe fn ICounter.Count(self: &ICounter): UINT" in typo_text and
+           "pub fn ICounter.Reset(self: &ICounter)" in typo_text, typo_text)
     guid = work / "guid" / "bound.cx"
     guid.parent.mkdir()
     ran = bind(crux, guid, "windows-x64", ["--com"], header="com-guid-only.h")
@@ -516,7 +575,7 @@ def windows_legs(crux, cruxc, work):
                            capture_output=True, text=True, timeout=300, cwd=guid.parent)
     expect("the GUID-only module compiles", built.returncode == 0, built.stdout + built.stderr)
     expect("malformed MIDL_INTERFACE uuids give no IID",
-           "IBadHex impl com::Interface" not in text and "IShort impl com::Interface" not in text
+           "IBadHex impl unsafe com::Interface" not in text and "IShort impl unsafe com::Interface" not in text
            and "no DEFINE_GUID IID_IShort or MIDL_INTERFACE(..) IShort" in text)
     expect("no Share without a citation; Transfer with it",
            "ICounter impl unsafe Share" not in text and
@@ -537,14 +596,12 @@ def windows_legs(crux, cruxc, work):
     env = dict(os.environ)
     env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
     env["CRUX_INTERNAL_VENDOR_LINKS"] = "main=ccom"
-    (work / "unsafe_calls.cx").write_text(UNSAFE_CALLS, encoding="utf-8")
-    refused = subprocess.run([str(cruxc), "build", str(work / "unsafe_calls.cx"), "-o",
-                              str(work / f"unsafe_calls{EXE}"), "--cache-root",
-                              str(work / "cache-unsafe")],
-                             capture_output=True, text=True, timeout=300, cwd=work, env=env)
-    expect("a safe call with a pointer argument, and one on a forged ICounter, are E0830",
-           refused.returncode != 0 and (refused.stdout + refused.stderr).count("E0830") >= 2,
-           refused.stdout + refused.stderr)
+    for name, (code, body) in UNSAFE_CASES.items():
+        (work / f"{name}.cx").write_text(UNSAFE_HEAD + body + UNSAFE_TAIL, encoding="utf-8")
+        refused = subprocess.run([str(cruxc), "check", str(work / f"{name}.cx")],
+                                 capture_output=True, text=True, timeout=300, cwd=work, env=env)
+        out = refused.stdout + refused.stderr
+        expect(f"safe code: {name} is {code}", refused.returncode != 0 and code in out, out)
     for level, flags in (("O0", []), ("O2", ["--release"])):
         exe = work / f"com-{level}{EXE}"
         built = subprocess.run([str(cruxc), "build", str(work / "main.cx"), "-o", str(exe),

@@ -1,19 +1,22 @@
 /// COM (Windows; spec §14 "COM (Windows)", native-interop.md `### COM`, H9.3c): reference-owning
 /// interface pointers, HRESULT failures and object creation.
 ///
-/// Interfaces are the `c struct`s `crux bind-c --com` emits from SDK C declarations
-/// (`c struct IFoo impl com::Interface { lpVtbl: const IFooVtbl*; }` + `fn IFoo.iid()` + typed
-/// wrapper methods on `IFoo`). `Com<IFoo>` owns one reference: `clone` = AddRef, drop = Release,
-/// `cast<U>` = QueryInterface; `get()` reaches the wrapper methods
-/// (all `unsafe fn`s).
+/// Interfaces are the sealed structs `crux bind-c --com` emits from SDK C declarations
+/// (`pub struct IFoo impl unsafe com::Interface { lpVtbl: const IFooVtbl*; com_seal: Sealed; }`
+/// + `fn IFoo.iid()` + typed wrapper methods on `IFoo`). `Com<IFoo>` owns one reference:
+/// `clone` = AddRef, drop = Release, `cast<U>` = QueryInterface; `get()` reaches the wrapper
+/// methods. Safe code cannot make, copy or write an interface struct (private fields, not Copy),
+/// so a `&IFoo` always is a live object's interface: wrappers whose arguments the binding proves
+/// (values, references from SAL `_In_` / `_Out_`, `Com<T>` / `Bstr` results) are safe `fn`s;
+/// the rest (raw buffers, `void*`) stay `unsafe fn`s (H9.3e).
 ///
 /// ```crux
-/// let scope = try com::initialize();
-/// let factory = try com::create_instance<IWICImagingFactory>(&CLSID_WICImagingFactory);
-/// // SAFETY: the arguments satisfy the C method's contract.
-/// unsafe {
-///     let decoder = try factory.get().CreateDecoderFromFilename(..);
-/// }
+/// let scope = try ole::initialize();
+/// let factory = try ole::create_instance<IWICImagingFactory>(&CLSID_WICImagingFactory);
+/// let stream = try factory.get().CreateStream();
+/// var w: u32 = 0;
+/// var h: u32 = 0;
+/// try frame.get().GetSize(&mut w, &mut h);
 /// ```
 ///
 /// HRESULT (D-C72): `HResult` is `distinct i32`; a wrapper fails with it when the code is
@@ -166,9 +169,39 @@ pub unsafe fn out_slot<T>(out: &mut (T*?)): T** {
 
 type TPtrPtr<T> = T**;
 
-/// A COM interface struct: its first field is the vtable pointer, whose first three slots are
-/// IUnknown's. `crux bind-c --com` emits the conformance with the interface's IID.
-pub interface Interface {
+/// The C pointer for an optional borrowed argument (SAL `_In_opt_ const T*`): null for none.
+pub fn opt_ptr<T>(r: (&T)?): (const T*)? {
+    if let p = r {
+        return &raw *p;
+    }
+    return null;
+}
+
+/// The interface pointer for an optional interface argument (SAL `_In_opt_ X*`): null for none.
+/// Unsafe: as `this_ptr`.
+pub unsafe fn opt_this<T>(r: (&T)?): T*? {
+    if let p = r {
+        // SAFETY: the caller's contract.
+        unsafe {
+            return this_ptr(p);
+        }
+    }
+    return null;
+}
+
+/// The seal of an interface struct (H9.3e): a zero-sized field with a destructor, so the
+/// struct is not Copy and a `&IFoo` cannot be copied out to an address that is not the object.
+/// The destructor never runs: no interface struct value exists (only references into COM
+/// objects).
+pub struct Sealed {}
+
+drop fn Sealed(self: &mut Sealed) {}
+
+/// A COM interface struct: a sealed struct (private fields + `Sealed`) whose first field is the
+/// vtable pointer, whose first three slots are IUnknown's. Unsafe to implement: `iid()` must be
+/// the interface's IID and the struct this layout, since `Com<T>.cast` / `get` trust both.
+/// `crux bind-c --com` emits the conformance with the interface's IID.
+pub unsafe interface Interface {
     /// The interface identifier (IID).
     fn iid(): Guid;
 }
@@ -184,9 +217,10 @@ pub c struct IUnknownVtbl {
 }
 
 /// `IUnknown`: the root interface.
-pub c struct IUnknown impl Interface {
-    /// The vtable.
-    pub lpVtbl: const IUnknownVtbl*;
+/// Invariant: sealed (only COM objects hold one); IID_IUnknown; the vtable pointer comes first.
+pub struct IUnknown impl unsafe Interface {
+    lpVtbl: const IUnknownVtbl*;
+    com_seal: Sealed;
 }
 
 /// `IID_IUnknown` = 00000000-0000-0000-C000-000000000046.
@@ -237,7 +271,7 @@ pub fn Com.as_raw(self: &Self): T* {
     return self.raw;
 }
 
-/// The interface struct, to call its `unsafe` wrapper methods (`factory.get().CreateDecoder(..)`).
+/// The interface struct, to call its wrapper methods (`factory.get().CreateStream()`).
 pub fn Com.get(self: &Self): &T from self {
     // SAFETY: `raw` is a live object while this reference is held (we own a count).
     unsafe {

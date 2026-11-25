@@ -23,3 +23,12 @@ contract = "nonnull"
 [[result]]
 function = "also_missing"
 contract = "nullable"
+
+# H9.3e [[unsafe]]: Count is forced unsafe; Cnt is a typo, reported.
+[[unsafe]]
+interface = "ICounter"
+method = "Count"
+
+[[unsafe]]
+interface = "ICounter"
+method = "Cnt"

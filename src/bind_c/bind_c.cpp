@@ -322,7 +322,7 @@ class Generator {
                      "applied");
             }
         }
-        for (const std::string& method : overlay_->status) {
+        const auto report = [&](const std::string& method, const char* config) {
             const size_t dot = method.find('.');
             bool found = false;
             if (dot != std::string::npos) {
@@ -335,9 +335,15 @@ class Generator {
             }
             if (!found) {
                 skip("overlay", method.substr(0, dot),
-                     "no such COM method " + method +
-                         " bound (--com): its status config is not applied");
+                     cat("no such COM method ", method, " bound (--com): its ", config,
+                         " config is not applied"));
             }
+        };
+        for (const std::string& method : overlay_->status) {
+            report(method, "status");
+        }
+        for (const std::string& method : overlay_->unsafe_methods) {
+            report(method, "unsafe");
         }
     }
 
@@ -669,6 +675,9 @@ class Generator {
             } else if (sal_kind(name) && in_bound_file(cursor)) {
                 const Location where = location(cursor);
                 sal_[where.file][where.offset] = {name, macro_args(cursor)};
+            } else if (com_ && rpc_sal(name) && in_bound_file(cursor)) {
+                const Location where = location(cursor);
+                rpc_sal_[where.file][where.offset] = rpc_sal(name);
             } else if (sal_sized_name(name) && in_bound_file(cursor)) {
                 const Location where = location(cursor);
                 sal_sized_[where.file].insert(where.offset);
@@ -717,6 +726,28 @@ class Generator {
             {"_COM_Outptr_opt_", "com_outptr_opt"},
             {"_Outptr_opt_result_maybenull_", "com_outptr_opt"},
             {"_Ret_maybenull_", "nullable"},
+        };
+        const auto found = table.find(name);
+        return found == table.end() ? nullptr : found->second;
+    }
+
+    // H9.3e (D-C357): the MIDL spellings of the unsized SAL annotations (rpcsal.h; wincodec.h,
+    // objidlbase.h slots use them) -> the SAL name they mean. Read only to prove a COM wrapper
+    // parameter (slot_sal), plus the `deref_inout` marker (never a proof); sized forms
+    // (`__RPC__in_ecount_full(n)`) are not listed, so such a parameter stays raw.
+    static const char* rpc_sal(std::string_view name) {
+        static const std::map<std::string_view, const char*> table = {
+            {"__RPC__in", "_In_"},
+            {"__RPC__in_opt", "_In_opt_"},
+            {"__RPC__out", "_Out_"},
+            {"__RPC__inout", "_Inout_"},
+            {"__RPC__inout_opt", "_Inout_opt_"},
+            // `[in, out] T*` on a `T**` / `BSTR*` slot: a caller string goes in. Its own name, not
+            // `_Inout_`, so it keeps the Text guard and never proves a parameter.
+            {"__RPC__deref_inout", "deref_inout"},
+            {"__RPC__deref_inout_opt", "deref_inout"},
+            {"__RPC__deref_inout_string", "deref_inout"},
+            {"__RPC__deref_inout_opt_string", "deref_inout"},
         };
         const auto found = table.find(name);
         return found == table.end() ? nullptr : found->second;
@@ -1696,14 +1727,20 @@ class Generator {
             com_vtbls_[crux] = std::move(fields.slots);
         }
         // H9.3b: `X { lpVtbl: XVtbl* }` is a COM interface: the vtable pointer is never null,
-        // and with an IID (DEFINE_GUID IID_X) X conforms to com::Interface.
+        // and with an IID (DEFINE_GUID IID_X) X conforms to com::Interface. H9.3e (D-C352): a
+        // sealed plain struct (private fields + com::Sealed -> not constructible, readable or
+        // Copy outside this module), so a `&X` is always a live object's interface.
         if (com_ && kind == "struct" &&
             (body == "    pub lpVtbl: (const " + crux + "Vtbl*)?;\n" ||
              body == "    pub lpVtbl: " + crux + "Vtbl*?;\n")) {
-            body = "    pub lpVtbl: const " + crux + "Vtbl*;\n";
+            head = "pub struct " + crux;
+            body = "    lpVtbl: const " + crux + "Vtbl*;\n    com_seal: com::Sealed;\n";
             com_interfaces_.push_back(crux);
             if (guids_.contains(crux) && !bad_guids_.contains(crux)) {
-                head += " impl com::Interface";
+                head = "/// Invariant: generated (bind-c --com): sealed, so only COM objects hold "
+                       "one; the IID is\n/// IID_" +
+                       crux + " from the bound headers; the vtable pointer comes first.\n" + head +
+                       " impl unsafe com::Interface";
                 com_with_iid_.insert(crux);
             }
         }
@@ -2027,7 +2064,8 @@ class Generator {
         return it != records_.end() && com_with_iid_.contains(it->second) ? it->second : "";
     }
 
-    // Whether parameter `index` of a slot carries the SAL annotation `name` (`_In_`, `_Inout_`..).
+    // Whether parameter `index` of a slot carries the SAL annotation `name` (`_In_`, `_Inout_`..),
+    // spelled as SAL or as its MIDL `__RPC__` form.
     bool slot_sal(const ComSlot& slot, int index, std::string_view name) {
         if (index < 0 || size_t(index) >= slot.windows.size()) {
             return false;
@@ -2037,6 +2075,12 @@ class Generator {
         for (auto site = sites.upper_bound(from); site != sites.end() && site->first <= to;
              ++site) {
             if (site->second.name == name) {
+                return true;
+            }
+        }
+        const auto& rpc = rpc_sal_[slot.file];
+        for (auto site = rpc.upper_bound(from); site != rpc.end() && site->first <= to; ++site) {
+            if (site->second == name) {
                 return true;
             }
         }
@@ -2113,10 +2157,132 @@ class Generator {
         return !clang_.clang_isConstQualifiedType(pointee) && bstr_type(pointee);
     }
 
-    // One wrapper `pub unsafe fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72).
-    // Every wrapper is `unsafe`: the interface is a plain `c struct` safe code can forge, and a
-    // raw pointer argument is the C method's contract, which no header proves (spec section 14: a
-    // safe wrapper is a reviewed contract; contract-typed wrappers wait for H9.3a slice 2):
+    // H9.3e (D-C354): a pointer-free value type (scalars, enums, structs / arrays of them; never
+    // a union or anything holding a raw / fn pointer): passing it, or a reference to it, needs
+    // no caller contract.
+    bool pointer_free(CXType type, int depth = 0) {
+        const CXType canonical = clang_.clang_getCanonicalType(type);
+        if (depth > 32) {
+            return false;
+        }
+        if (canonical.kind == CXType_Enum || scalar(canonical.kind) ||
+            (canonical.kind == CXType_WChar && clang_.clang_Type_getSizeOf(canonical) == 2)) {
+            return true;
+        }
+        if (canonical.kind == CXType_ConstantArray) {
+            return pointer_free(clang_.clang_getArrayElementType(canonical), depth + 1);
+        }
+        if (canonical.kind != CXType_Record) {
+            return false;
+        }
+        const CXCursor definition =
+            clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(canonical));
+        if (invalid(definition) || definition.kind != CXCursor_StructDecl) {
+            return false;
+        }
+        struct Walk {
+            Generator* self;
+            int depth;
+            bool ok;
+        } walk{this, depth, true};
+        clang_.clang_visitChildren(
+            definition,
+            [](CXCursor child, CXCursor, CXClientData data) {
+                auto& w = *static_cast<Walk*>(data);
+                if (child.kind == CXCursor_FieldDecl) {
+                    w.ok = w.ok && w.self->pointer_free(w.self->clang_.clang_getCursorType(child),
+                                                        w.depth + 1);
+                }
+                return w.ok ? CXChildVisit_Continue : CXChildVisit_Break;
+            },
+            &walk);
+        return walk.ok;
+    }
+
+    // The bound COM interface a record type is, else empty.
+    std::string com_interface_name(CXType type) {
+        const CXType record = clang_.clang_getCanonicalType(type);
+        if (record.kind != CXType_Record) {
+            return "";
+        }
+        const CXCursor definition =
+            clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(record));
+        const auto it = records_.find(location(definition));
+        if (it == records_.end() || std::find(com_interfaces_.begin(), com_interfaces_.end(),
+                                              it->second) == com_interfaces_.end()) {
+            return "";
+        }
+        return it->second;
+    }
+
+    // One wrapper parameter: its Crux type (empty = not bindable, `reason` set) and how it is
+    // passed (`#` = the parameter name). An empty `pass` is a raw C parameter passed as is,
+    // which keeps the wrapper `unsafe`; a non-empty one is proved (H9.3e, D-C354).
+    struct ComParam {
+        std::string type;
+        std::string pass;
+    };
+
+    ComParam com_param(const ComSlot& slot, int index, CXType arg, std::string& reason) {
+        const auto raw = [&]() -> ComParam {
+            const auto mapped = map_param(arg, reason);
+            if (!mapped) {
+                return {};
+            }
+            // An array parameter is a pointer (C11 6.7.6.3p7), never a proved value.
+            const auto kind = clang_.clang_getCanonicalType(arg).kind;
+            const bool array = kind == CXType_ConstantArray || kind == CXType_IncompleteArray;
+            return {*mapped, !array && pointer_free(arg) ? "#" : ""};
+        };
+        // The declared pointer (typedef sugar kept for the pointee's name: `const GUID*`).
+        CXType pointer = unwrap(arg);
+        while (pointer.kind == CXType_Typedef) {
+            pointer = unwrap(clang_.clang_getTypedefDeclUnderlyingType(
+                clang_.clang_getTypeDeclaration(pointer)));
+        }
+        if (pointer.kind != CXType_Pointer) {
+            return raw();
+        }
+        const CXType pointee = clang_.clang_getPointeeType(pointer);
+        const bool read_only = clang_.clang_isConstQualifiedType(pointee);
+        const bool in = slot_sal(slot, index, "_In_");
+        const bool in_opt = slot_sal(slot, index, "_In_opt_");
+        const bool out = slot_sal(slot, index, "_Out_") || slot_sal(slot, index, "_Inout_");
+        if (const std::string iface = com_interface_name(pointee);
+            !iface.empty() && !read_only && (in || in_opt)) {
+            return in ? ComParam{"&" + iface, "com::this_ptr(#)"}
+                      : ComParam{"(&" + iface + ")?", "com::opt_this(#)"};
+        }
+        if (!pointer_free(pointee) || !(read_only ? in || in_opt : out)) {
+            return raw();
+        }
+        // A const character / 1- or 2-byte integer under unsized `_In_` is a NUL-terminated
+        // string (`LPCWSTR`, `LPCSTR`): the callee reads past one element, so it is never a
+        // proved single-element borrow (D-C354).
+        if (read_only) {
+            const CXType element = clang_.clang_getCanonicalType(pointee);
+            const long long size = clang_.clang_Type_getSizeOf(element);
+            if ((scalar(element.kind) || element.kind == CXType_WChar) && size > 0 && size <= 2 &&
+                element.kind != CXType_Bool) {
+                return raw();
+            }
+        }
+        std::string ignored;
+        const auto inner = map_type(pointee, Use::Pointee, ignored);
+        if (!inner) {
+            return raw();
+        }
+        if (read_only) {
+            return in ? ComParam{"&" + *inner, "&raw *#"}
+                      : ComParam{"(&" + *inner + ")?", "com::opt_ptr(#)"};
+        }
+        return {"&mut " + *inner, "&raw mut *#"};
+    }
+
+    // One wrapper `pub fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72). H9.3e
+    // (D-C352..D-C357): `self` is a sealed struct only a live COM object yields, so the wrapper
+    // is safe iff every parameter is proved (com_param: values, references SAL / MIDL annotate,
+    // Bstr, Com results) and the overlay has no `[[unsafe]]` entry; else `pub unsafe fn`:
     // - HRESULT + trailing `REFIID, void**` -> `<U: com::Interface>` returning `com::Com<U>`;
     // - HRESULT + trailing `Y**` (Y a COM interface) -> `com::Com<Y>`;
     // - HRESULT + overlay `status` -> the success code as `com::HResult`;
@@ -2182,6 +2348,7 @@ class Generator {
         } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) &&
                    !slot_sal(slot, count - 1, "_Inout_") &&
                    !slot_sal(slot, count - 1, "_Inout_opt_") &&
+                   !slot_sal(slot, count - 1, "deref_inout") &&
                    bstr_out(clang_.clang_getArgType(function, unsigned(count - 1)))) {
             // `[in, out] BSTR*` (SAL `_Inout_`) passes a caller string in: never a pure out.
             shape = Shape::Text;
@@ -2195,14 +2362,18 @@ class Generator {
         std::string args = "com_this";
         std::set<std::string> taken{"self"};
         bool uses_bstr = false; // set com_bstr_ only once the wrapper is emitted
+        // H9.3e (D-C354): safe when every parameter is proved; the overlay may veto (D-C355).
+        bool proved = !(overlay_ && overlay_->unsafe_methods.contains(method));
         for (int i = 1; i < last; ++i) {
             const CXType arg = clang_.clang_getArgType(function, unsigned(i));
             const bool text_in = bstr_type(arg);
-            const auto mapped =
-                text_in ? std::optional<std::string>("&bstr::Bstr") : map_param(arg, reason);
-            if (!mapped) {
+            const ComParam form =
+                text_in ? ComParam{"&bstr::Bstr", "#.as_raw()"} : com_param(slot, i, arg, reason);
+            if (form.type.empty()) {
                 return std::nullopt;
             }
+            const std::optional<std::string> mapped = form.type;
+            proved = proved && (text_in || !form.pass.empty());
             uses_bstr = uses_bstr || text_in;
             std::string name = size_t(i) < slot.params.size() ? slot.params[size_t(i)] : "";
             name = ascii_c_identifier(name) && !name.starts_with("com_") ? crux_name(name) : "";
@@ -2214,10 +2385,13 @@ class Generator {
                 }
             }
             params += ", " + name + ": " + *mapped;
-            args += ", " + name + (text_in ? ".as_raw()" : "");
+            std::string pass = form.pass.empty() ? "#" : form.pass;
+            pass.replace(pass.find('#'), 1, name);
+            args += ", " + pass;
         }
         const std::string call = "((*self.lpVtbl)." + crux_name(slot.name) + ")(";
-        std::string signature = "pub unsafe fn " + iface + "." + crux_name(slot.name);
+        std::string signature =
+            (proved ? "pub fn " : "pub unsafe fn ") + iface + "." + crux_name(slot.name);
         std::string body = "        let com_this = com::this_ptr(self);\n";
         std::string after;
         switch (shape) {
@@ -2280,12 +2454,16 @@ class Generator {
             break;
         }
         com_bstr_ = com_bstr_ || uses_bstr;
-        return signature +
-               " {\n    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps "
-               "`self` the\n    // interface of a live object (com::Com.get()) and every pointer "
-               "argument valid for the\n    // method's contract; the call is its vtable slot.\n"
-               "    unsafe {\n" +
-               body + "    }\n" + after + "}\n";
+        const char* safety =
+            proved ? " {\n    // SAFETY: generated (bind-c --com): `self` is a sealed interface "
+                     "struct, so the interface\n    // of a live object (only com::Com.get() "
+                     "yields one); every argument is a value or a\n    // reference the SAL "
+                     "contract reads / writes during the call; the call is its vtable slot.\n"
+                   : " {\n    // SAFETY: generated (bind-c --com): `self` is the interface of a "
+                     "live object (sealed);\n    // the caller of this `unsafe fn` keeps every "
+                     "pointer argument valid for the method's\n    // contract; the call is its "
+                     "vtable slot.\n";
+        return signature + safety + "    unsafe {\n" + body + "    }\n" + after + "}\n";
     }
 
     const LibClang& clang_;
@@ -2323,6 +2501,8 @@ class Generator {
     std::map<std::string, std::map<unsigned, SalSite>> sal_;
     // Offsets of the sized-buffer annotations sal_kind does not read (sal_sized_name).
     std::map<std::string, std::set<unsigned>> sal_sized_;
+    // H9.3e: MIDL `__RPC__in` .. expansions (--com) by offset -> the SAL name (rpc_sal).
+    std::map<std::string, std::map<unsigned, std::string>> rpc_sal_;
     std::map<std::string, unsigned> sal_floor_; // per file: end of the last function bound
     const Overlay* overlay_ = nullptr;
     std::vector<std::string> conflicts_;

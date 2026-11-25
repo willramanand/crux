@@ -43,6 +43,9 @@ struct Overlay {
     std::map<std::string, ComInterfaceConfig> interfaces;
     // "Interface.Method" whose positive HRESULT success codes are returned (D-C72).
     std::set<std::string> status;
+    // "Interface.Method" whose wrapper stays `unsafe fn` although its arguments are proved
+    // (D-C355: a contract beyond argument validity).
+    std::set<std::string> unsafe_methods;
 };
 
 // Whether `kind` is a contract kind an overlay may state.
