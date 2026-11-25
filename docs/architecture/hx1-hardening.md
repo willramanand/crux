@@ -239,6 +239,18 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 14. D1003 (HX1.3): libFuzzer borrowdiff ran time-capped (4 h, 8 jobs) instead of the D96 run count: the ASan build
     does ~4-5 exec/s per job, so 28.2M runs = days. The full-count campaign (or a non-ASan borrowdiff build) -> HX2
     debt row. Overrule: run the full count on a dedicated host.
+15. D911 (HX1.4, L1499): a raw-memory write of an Fn-bounded `F` value (`p.write(f)`) stays unchecked, like any
+    write of a borrow-holding value through a raw pointer: unsafe code's obligation. Reads of F out of raw memory are
+    E0102 (D665) and F never flows into an unbounded `T` (E0204), both pinned. Overrule: E0102 on the write too.
+16. D912 (HX1.4, L878): `Instantiator::clone` field lists are guarded by `static_assert` size pins on `Expr` /
+    `Stmt` / `Function`, active on the MSVC x64 Debug build only (gate host; other layouts skip). A new field fails
+    the build there until it is copied (or knowingly skipped) and the size bumped. Overrule: a reflection-style field
+    table or a clone unit test per field.
+17. D913 (HX1.4, L280): fn pointer `==` / `!=` stays E0102 (no equality); spec 11 lists fn pointers as copyable only.
+    Overrule: address equality (C semantics; same fn may differ across CGUs / instances).
+18. D914 (HX1.4, L1672): `AllocRef` Share + Transfer over a Cell-counting / non-atomic shared allocator is a soundness
+    hole in std, not a checker rule; fix belongs to R8 before spawn consumes Transfer. Default: split AllocRef
+    (heap-only Share + Transfer vs shared = neither). Overrule: allocator param on ArrayList, or drop the opt-ins.
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
@@ -375,3 +387,48 @@ Old binary = hx1-3 base (d0da905d) build.
   local (the Value has no per-field loans), so a reborrow of a sibling field (`let p = &mut *h.k; h.g = ..; *p = 3`)
   is E0202 where the pre-HX1.3 build accepted it (sound, only imprecise; the note blames the destructor). Narrowing
   needs per-field loan sets in `Value` -> HX2 precision row.
+
+### HX1.4 (branch hx1-4)
+Plan line numbers -> debt doc on main d1b93001: L22 -> L30, L300 -> L324, L398 -> L422, L418 / L1391 -> L443,
+L581 / L1587 -> L627, L1068 -> L1114, L1358 -> L1404, L1372 -> L1418, L1442 -> L1488, L1444 -> L1490, L1453 -> L1499,
+L1473 -> L1519, L801 -> L847. Old binary = d1b93001 build unless named.
+- RED L627 `test_l1_inclusive_range_at_type_max`: old P0001 integer overflow (exit 3), now 42 (3c4c05a0).
+- L324 `test_operator_index_mut_own_generics`: E0413 at the conformance already rules the arity mismatch out, so the
+  silent skip is now an internal error; no user shape reaches it (old binary passes too). Link run pinned (L1433).
+- RED L422 (1) `test_params_rejections` `f(&mut [1, 2])`: old accepted (0 diagnostics), now E0102 naming the shared
+  view (54d3176e). R5.8 pass-through matrix `test_params_pass_through_matrix` (field / call-result / SliceMut / `&arr`
+  / packed / empty, O0 + O2): old green (pin).
+- RED L443 / L1392 `test_generic_instance_recheck_std_unit`: old dropped the std-unit instance E9000 (no
+  diagnostic), now reported; std instances rechecked under RECHECK (0d74198c).
+- L30 (L22) `test_atomic_e0860_forming_matrix`: E0860 already fired per instance on every forming path (old green);
+  kept the per-instance rule, the matrix pins every forming path.
+- RED L1418 (L1372) `test_linear_parameter_admission_in_types`: old accepted a linear arg to a plain `<T>` in a
+  written type (exit 0 == 0), now E0102 (59c16912).
+- L1499 (L1453) `test_closure_parameter_flow_rules`: raw writes / flows of an Fn-bounded F pinned (old green);
+  policy = call 14 (D911).
+- RED L1490 (L1444) `test_generic_view_from_fixed_array`: old E0102 "does not fit SliceMut<T>", now binds (79071865).
+- RED L1488 (L1442) `test_owned_closure_in_container`: old "binding 'h' is not callable"; plus a soundness hole the
+  matrix found: a borrowing closure literal in an `own FnMut` array slot was accepted (check rc 0, run exit 127 =
+  garbage vtable + free of a stack env), now E0102 "found a closure that borrows its captures" (fbd7d04b).
+- RED DF.1a L441 `test_new_closure_into_optional_owner`: old E0100 "unknown type '$closure0'" for `new fn` into an
+  `(own FnMut)?` local / slot / argument, now runs (c8953559).
+- RED L791 `test_char_literal_is_not_an_array_length`: old folded `'a'` as 97 (`i32[97] = [0; 'a']` accepted), now
+  E0102 (f66a0969).
+- RED L13 / L16 `test_static_symbol_import_and_moves`: old E0110 on `import m::NAME` of a static, and `let p = X` of a
+  droppable static accepted (rc 0); now imports, E0205 on copy / move out (46669891).
+- RED L1114 (c5 nit): pre-b33703b7 binary fails `test_generic_type_impls` "bare target in impl". RED L1404 (d1):
+  pre-25a9179c fails 4 / 4 `test_interface_reference_*`. RED L1519 (R4-1 s1): pre-d1b105d9 fails 5 / 5
+  `test_static_interface_*`. RED L847 (linear scan, `[a < b, ..]` of n elements): old n=4000 13.0 s, n=16000 202.6 s
+  (quadratic); new 0.19 s / 0.61 s. Differential part -> HX2.
+- Matrices (pins; old binary green unless above): fn pointers `test_fn_pointer_forming_matrix` (forming paths + the
+  E0901 refusals of L282), `$"` handlers `test_fmt_handler_forms_matrix` (generic body, closure, loop),
+  if-let / guards `test_if_let_and_guard_flow_matrix` (borrow + move flow), range-for `test_l1_for_forms_matrix` (iter / iter_mut / `&mut` param / break values; old P0001 at
+  the type-max row only), statics as above.
+- Matrix findings moved: fn pointer `==` (E0102) = call 16 (D913); `Buffer.over(..).try_write($"..")` E0100
+  "unknown function" -> HX3; `for (x in l)` over `l: &mut ArrayList` iterates shared -> HX2; `T: Iterator` loops
+  E0102 -> N.
+- Instance clone guard (L878 / L880): `static_assert` size pins on Expr / Stmt / Function in
+  `src/codegen/instances.cpp`, MSVC Debug x64 only = call 15 (D912).
+- Triage (`debt_check.py` on the 22 HX1.4 tags): 297 -> 0 open of 417; 29 ticked, 160 -> HX2 (test rigor / precision),
+  58 -> HX3 (wording, spans, tooling), 40 -> N (features refused cleanly), 4 -> P2, 4 -> H4.4 (ARM / macOS hosts),
+  2 -> user call (D913 fn pointer equality, D914 AllocRef split).

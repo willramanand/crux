@@ -1456,7 +1456,7 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
   - [x] HX1.1 [S] gates on tip (phase_end A1-B2) + debt tooling; cross-cutting tags ticked / re-tagged / moved
   - [x] HX1.2 [O] borrow soundness + RED (lane A)
   - [x] HX1.3 [O] borrow test matrices + oracle tiers (lane A)
-  - [ ] HX1.4 [O] checker / generics / closures soundness + matrices (lane B)
+  - [x] HX1.4 [O] checker / generics / closures soundness + matrices (lane B)
   - [ ] HX1.5 [O] C interop / ABI / layout / unsafe for G1 (lane B after HX1.4)
   - [x] HX1.6 [O] std + runtime soundness + matrices (lane C)
   - [x] HX1.7 [O] tooling + untrusted input (lane C after HX1.6)
