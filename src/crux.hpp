@@ -195,13 +195,23 @@ size_t metadata_size_limit();
 // "the N-byte metadata limit", for diagnostics.
 std::string metadata_size_limit_text();
 struct BoundedRead {
-    enum Status { Ok, TooLarge, NotRegular, Unreadable } status = Unreadable;
+    enum Status { Ok, TooLarge, NotRegular, Unreadable, Outside, HardLink } status = Unreadable;
     std::string text;
 };
 // Reads a regular file of at most `limit` bytes. The type is checked before and after opening
 // (no FIFOs, devices or directories) and at most limit + 1 bytes are ever read, so neither a
 // huge nor a growing/swapped file can force an unbounded allocation.
 BoundedRead read_bounded(const std::filesystem::path& path, size_t limit);
+// HX1.7 (L1346 / L1348): read_bounded of a file checked to lie under the canonical `root`,
+// re-checked on the opened handle: its final path (GetFinalPathNameByHandle, /proc/self/fd,
+// F_GETPATH; unreadable = refused) must still be under `root` (Outside: a component swapped
+// for a link / junction after the caller's check, or a final-component link), and it must have
+// exactly one name (HardLink: a second name can sit outside the root).
+BoundedRead read_bounded_confined(const std::filesystem::path& path, size_t limit,
+                                  const std::filesystem::path& root);
+// Test seam (HX1.7): when the environment variable `name` holds `A|B`, renames A to `A.gone`
+// and B onto A, once per process: replays a link swapped in between a path check and its use.
+void internal_race_hook(const char* name);
 // read_bounded that throws on any failure; the default limit only guards against pathological
 // inputs (cache records, build products, manifests).
 std::string read_file(const std::filesystem::path& path, size_t limit = size_t{256} * 1024 * 1024);

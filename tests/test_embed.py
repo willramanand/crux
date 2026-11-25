@@ -174,6 +174,40 @@ class Embed(unittest.TestCase):
         self.assertIn("E0890", codes, text)
         self.assertIn("outside the package root", text)
 
+    def test_hard_link_refused(self):
+        # HX1.7 (L1348, D-C331): a hard link inside the package naming a file outside has a
+        # canonical path inside; a second name is refused whatever it points at.
+        main = self.package("hardlink", {"main.cx": program(
+            '    let v = @build::embed("hl.txt");\n    return 0;')})
+        try:
+            os.link(main.parent.parent / "outside.txt", main.parent / "hl.txt")
+        except OSError as error:
+            self.skipTest(f"hard link creation not permitted on this host: {error}")
+        codes, text = self.codes(main)
+        self.assertIn("E0890", codes, text)
+        self.assertIn("more than one name (hard link)", text)
+
+    def test_link_swapped_in_after_the_check_refused(self):
+        # HX1.7 (L1346): the race replayed through the CRUX_INTERNAL_EMBED_RACE seam: `d` passes
+        # the canonical-path check, then a junction / symlink to a directory outside takes its
+        # name before the read. The opened handle's final path is outside: refused.
+        main = self.package("race", {"main.cx": program(
+            '    let v = @build::embed("d/data.txt");\n    return 0;'), "d/data.txt": "inside"})
+        outside = main.parent.parent / "out"
+        outside.mkdir()
+        (outside / "data.txt").write_text("secret", encoding="utf-8")
+        swap = main.parent / "swap"
+        if os.name == "nt":
+            made = subprocess.run(["cmd", "/c", "mklink", "/J", str(swap), str(outside)],
+                                  capture_output=True, text=True)
+            self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+        else:
+            os.symlink(outside, swap)
+        env = dict(os.environ, CRUX_INTERNAL_EMBED_RACE=str(main.parent / "d") + "|" + str(swap))
+        codes, text = self.codes(main, env)
+        self.assertIn("E0890", codes, text)
+        self.assertIn("a link swapped in after the check", text)
+
     def test_directory(self):
         self.refuse("directory", '@build::embed("sub")', "E0891", "is not a regular file", {"sub/x.txt": "x"})
 

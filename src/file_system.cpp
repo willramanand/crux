@@ -2,6 +2,7 @@
 // unit so the platform headers (windows.h, fcntl.h) never leak into the rest of the compiler.
 #include "crux.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -15,6 +16,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -23,7 +25,72 @@
 #endif
 
 namespace crux {
-BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
+namespace {
+// HX1.7: `path` (canonical) is `root` or below it, component-wise; Windows compares
+// case-insensitively (the final path's case can differ from the root's spelling).
+bool under_root(const std::filesystem::path& path, const std::filesystem::path& root) {
+    auto r = root.begin(), p = path.begin();
+    for (; r != root.end(); ++r, ++p) {
+        if (p == path.end()) {
+            return false;
+        }
+#ifdef _WIN32
+        if (_wcsicmp(r->c_str(), p->c_str()) != 0) {
+            return false;
+        }
+#else
+        if (*r != *p) {
+            return false;
+        }
+#endif
+    }
+    return true;
+}
+#ifdef _WIN32
+// The handle's own path as the OS resolved it (links, junctions and swaps included); empty
+// when it cannot be read.
+std::filesystem::path handle_path(HANDLE file) {
+    std::wstring buffer(512, L'\0');
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const DWORD size =
+            GetFinalPathNameByHandleW(file, buffer.data(), static_cast<DWORD>(buffer.size()),
+                                      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (size == 0) {
+            return {};
+        }
+        if (size < buffer.size()) {
+            buffer.resize(size);
+            if (buffer.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+                return L"\\\\" + buffer.substr(8);
+            }
+            if (buffer.rfind(L"\\\\?\\", 0) == 0) {
+                return buffer.substr(4);
+            }
+            return buffer;
+        }
+        buffer.assign(size, L'\0');
+    }
+    return {};
+}
+#else
+std::filesystem::path handle_path(int file) {
+#if defined(__linux__)
+    std::error_code error;
+    auto path = std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(file), error);
+    return error ? std::filesystem::path() : path;
+#elif defined(__APPLE__)
+    char buffer[PATH_MAX];
+    return ::fcntl(file, F_GETPATH, buffer) == 0 ? std::filesystem::path(buffer)
+                                                 : std::filesystem::path();
+#else
+    (void)file;
+    return {};
+#endif
+}
+#endif
+
+BoundedRead read_bounded_in(const std::filesystem::path& path, size_t limit,
+                            const std::filesystem::path* confine) {
     BoundedRead result;
     // Stat first: refuse anything but a regular file before opening it (opening a FIFO or a
     // device can block or never end).
@@ -52,6 +119,19 @@ BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
         CloseHandle(file);
         result.status = BoundedRead::NotRegular;
         return result;
+    }
+    if (confine) {
+        // The opened file, not the path checked earlier: a component swapped for a junction /
+        // link since then shows in the handle's final path; a second name is a hard link.
+        const auto opened = handle_path(file);
+        const auto verdict = opened.empty() || !under_root(opened, *confine) ? BoundedRead::Outside
+                             : information.nNumberOfLinks != 1               ? BoundedRead::HardLink
+                                                                             : BoundedRead::Ok;
+        if (verdict != BoundedRead::Ok) {
+            CloseHandle(file);
+            result.status = verdict;
+            return result;
+        }
     }
     const auto size = (uint64_t{information.nFileSizeHigh} << 32) | information.nFileSizeLow;
     if (size > limit) {
@@ -84,9 +164,14 @@ BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
     int file = -1;
     do {
         // Non-blocking: a FIFO swapped in after the stat must not block the open.
-        file = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+        // Confined: the last component must not have become a link either.
+        file = ::open(path.c_str(),
+                      O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK | (confine ? O_NOFOLLOW : 0));
     } while (file < 0 && errno == EINTR);
     if (file < 0) {
+        if (confine && errno == ELOOP) {
+            result.status = BoundedRead::Outside;
+        }
         return result;
     }
     struct stat information{};
@@ -94,6 +179,17 @@ BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
         ::close(file);
         result.status = BoundedRead::NotRegular;
         return result;
+    }
+    if (confine) {
+        const auto opened = handle_path(file);
+        const auto verdict = opened.empty() || !under_root(opened, *confine) ? BoundedRead::Outside
+                             : information.st_nlink != 1                     ? BoundedRead::HardLink
+                                                                             : BoundedRead::Ok;
+        if (verdict != BoundedRead::Ok) {
+            ::close(file);
+            result.status = verdict;
+            return result;
+        }
     }
     if (static_cast<uint64_t>(information.st_size) > limit) {
         ::close(file);
@@ -134,6 +230,33 @@ BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
     result.text = std::move(text);
     return result;
 }
+} // namespace
+BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
+    return read_bounded_in(path, limit, nullptr);
+}
+BoundedRead read_bounded_confined(const std::filesystem::path& path, size_t limit,
+                                  const std::filesystem::path& root) {
+    return read_bounded_in(path, limit, &root);
+}
+void internal_race_hook(const char* name) {
+    static std::atomic<bool> done{false};
+    const auto spec = environment_value(name);
+    if (!spec || done.exchange(true)) {
+        return;
+    }
+    const auto bar = spec->find('|');
+    if (bar == std::string::npos) {
+        return;
+    }
+    const auto utf8 = [](const std::string& text) {
+        return std::filesystem::path(
+            std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+    };
+    const auto target = utf8(spec->substr(0, bar));
+    std::error_code ignored;
+    std::filesystem::rename(target, std::filesystem::path(target).concat(".gone"), ignored);
+    std::filesystem::rename(utf8(spec->substr(bar + 1)), target, ignored);
+}
 std::string read_file(const std::filesystem::path& path, size_t limit) {
     auto read = read_bounded(path, limit);
     switch (read.status) {
@@ -145,6 +268,8 @@ std::string read_file(const std::filesystem::path& path, size_t limit) {
     case BoundedRead::NotRegular:
         throw std::runtime_error(path.string() + " is not a regular file");
     case BoundedRead::Unreadable:
+    case BoundedRead::Outside:
+    case BoundedRead::HardLink:
         break;
     }
     throw std::runtime_error("cannot read " + path.string());

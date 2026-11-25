@@ -171,7 +171,16 @@ class Loader {
             source.fail("E0891", "'" + written + "' is not a regular file (" + spelled + ")",
                         e.span);
         }
-        auto read = read_bounded(path, embed_size_limit());
+        internal_race_hook("CRUX_INTERNAL_EMBED_RACE");
+        // HX1.7 (L1346 / L1348, D-C331): the read re-checks the opened handle, so a link
+        // swapped in after the checks above is refused, and so is a hard link.
+        auto read = read_bounded_confined(path, embed_size_limit(), allowed);
+        if (read.status == BoundedRead::Outside) {
+            refuse("it resolves outside the package root (a link swapped in after the check)");
+        }
+        if (read.status == BoundedRead::HardLink) {
+            refuse("the file has more than one name (hard link)");
+        }
         if (read.status == BoundedRead::TooLarge) {
             source.fail("E0892",
                         "'" + written + "' exceeds the embed limit of " +
