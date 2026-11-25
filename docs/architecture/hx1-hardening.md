@@ -181,7 +181,7 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 - Concept ledger (D-C222):
   - Features since the SR doc (a780a913, 2026-11-22): L, R5, R6a, R8, H4, H5, SA cuts.
   - Per feature: concepts added / retired → new "HX1" column in `docs/architecture/simplicity-review.md:233-250`.
-  - Net vs the ~145 target (`docs/architecture/simplicity-audit.md:33,41`). Over budget without a retirement → user call; does not block exit.
+  - Net vs the ~145 target (`docs/architecture/simplicity-audit.md:33` and `:41`). Over budget without a retirement → user call; does not block exit.
 - Security pass over HX1 diffs that touch persistence or untrusted input (HX1.6, HX1.7). Review HX2 entries: soundness / net / save / untrusted only.
 - `debt_check.py` (all areas) exit 0.
 - ROADMAP:
@@ -227,3 +227,20 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 
 ## Implementation notes
 (per step: RED evidence, gate log paths, moved / ticked counts)
+
+### HX1.1 (branch hx1-1)
+- `scripts/debt_check.py`: `--area`, `--allow`, `--summary`, `--self-test`. Destinations = section 2 list; `R6b` / `H9` / `R5d` /
+  `R5e` / `PK` take sub-row ids (`H9.2`). `--area all` = the literal `all` tag. After HX1.1: 1083 open of 1687 (all areas).
+- Cross-cutting tags: 111 open -> 16 ticked, 17 moved (P2 / R8.8 / `user call`), 78 re-tagged to the owning area
+  (13 with an `(HX1.1: ..)` note on what ran). `--area all,tests,test,perf,bench,flake,process,H1` exit 0.
+- New tag `phase-end` = rows HX1.8 owns (G5 / G6 / G9 rows, perf-gate re-record L150 / L593): L102, L719, L1397 + the
+  HX1.1 perf-gate line. Plan call 1 applied: L412 + L525 -> H4.2c, ROADMAP H4.2c marked G1 gate.
+- phase_end `-Only A1,A2,A3,B0,B1,B,B2` on hx1-1 (= r6a-9e3 + this doc), logs `C:\repos\tmp\hx1-1\` (summary in
+  `phase_end.out`): G3 Win Debug 141/142 (doc-links: dead `:33,41` link in this doc, fixed), G3 Win Release 142/142,
+  G4 Linux Debug 124/134, G10 TSan 121/134 (0 TSan reports), Linux Release 125/134, libFuzzer 32/32 jobs 0 crashes,
+  incremental fuzz 500 seq 0 failed. 13 failure classes -> the "HX1.1 phase_end on tip" section of the debt doc,
+  each tagged with the owning area (tooling, modules, atomics, layout, generics, std, runtime, link, phase-end, borrow, lsp).
+- Flakes rerun 3x alone, all pass: L196 + L202 ticked (also green in both G3 runs under load); L239 kept (borrow),
+  L1308 kept (lsp: same class failed lsp-2 / lsp-3 under G10 / Linux Release).
+- Linux-only rows ticked / noted from G4 where the ctest ran unskipped: L1369 ticked; L1374, L1405, L1591, L1615, L1632
+  noted. Interop twin rows (L508, L520, L522) not ticked: c-*-twins run in 0.2 s on Linux (harness may skip) -> HX1.5.
