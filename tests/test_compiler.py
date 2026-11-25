@@ -2081,6 +2081,24 @@ class CompilerTests(unittest.TestCase):
         self.assertNotIn("[0 x", main)
         self.assertNotIn("crux_alloc", main)
 
+    def test_params_pass_through_matrix(self):
+        # HX1.4 (R5.8 matrix, L422 (3)): views reaching a `params` slot pass through unpacked:
+        # a struct field view, a call-result view, a SliceMut argument, `&arr`, plus packed
+        # elements and the empty pack; O0 and O2.
+        program = (
+            "module main;\n"
+            "ref struct H { v: Slice<i32>; }\n"
+            "fn sum(params xs: Slice<i32>): i32 { var t = 0; for (x in xs) { t += *x; } return t; }\n"
+            "fn get(v: Slice<i32>): Slice<i32> { return v; }\n"
+            "fn main(): i32 { var arr: i32[3] = [1, 2, 3]; let h = H { v: arr[..] };\n"
+            "var r = sum(h.v) + sum(get(arr[1..])) * 10;\n"
+            "let m: SliceMut<i32> = arr[..]; r += sum(m) * 100;\n"
+            "r += sum(&arr) * 1000 + sum(4, 5) * 10000 + sum();\n"
+            "return r; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 6 + 50 + 600 + 6000 + 90000, mode=mode)
+
     def test_params_rejections(self):
         cases = [
             ("fn f(params xs: Slice<i32>, y: i32) {}", "E0124", "must be the last parameter"),
@@ -2093,6 +2111,9 @@ class CompilerTests(unittest.TestCase):
              "E0102", "write `&arr`"),
             ("fn f(params xs: Slice<i32>) {} fn g() { f(1, true); }", "E0102", "expected i32"),
             ("fn f<T: Copy>(params xs: Slice<T>) {} fn g() { f(); }", "E0102", "cannot infer"),
+            # HX1.4 (L422): a written `&mut [..]` pack does not silently turn shared.
+            ("fn f(params xs: Slice<i32>) {} fn g() { f(&mut [1, 2]); }", "E0102",
+             "shared view"),
             # D619: an element read conflicts with the call's own `&mut` argument.
             ("fn f(a: &mut i32, params xs: Slice<i32>) {} fn g() { var x = 1; f(&mut x, x, 1); }",
              "E0202", "exclusive loan"),

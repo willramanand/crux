@@ -10933,6 +10933,13 @@ class Checker {
             auto& arg = e->args[last];
             if (arg->kind == Expr::Borrow && !arg->params_pack) {
                 if (arg->args[0]->kind == Expr::ArrayLiteral) {
+                    // HX1.4 (L422): the pack is a shared view; a written `&mut [..]` would
+                    // silently turn shared, so it is refused.
+                    if (arg->text == "&mut") {
+                        s.fail("E0102",
+                               "a `params` argument list is a shared view; note: write `&[..]`",
+                               arg->span);
+                    }
                     arg->params_pack = true; // `f(&[a, b])`: the written element form
                     return;
                 }
