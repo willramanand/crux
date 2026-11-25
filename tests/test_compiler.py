@@ -12559,10 +12559,11 @@ fn main():i32{
         # c5 slice 2 (D474): `pub type Flip<A, B> = Pair<B, A>` -> `Flip<B, A>` resolves to the
         # same parametric `Pair<B, A>` but expands the other way: the interface text spells the
         # alias's params, so the user's CGU rebuilds and sees the swapped instance (RED without
-        # `generic_names` in interface_text: main's CGU is reused and still exits 300).
-        # `p.a * 100` is 300 with `a: i32` and overflows (panics) with `a: u8`.
+        # `generic_names` in interface_text: main's CGU is reused and still exits 200).
+        # `p.a * 100 - 100` is 200 with `a: i32` and overflows (panics) with `a: u8`; the exit code
+        # stays <= 255 (Linux truncates exit codes to 8 bits).
         source = self.module_fixture({
-            "main.cx": "module app; import dep; fn main(): i32 { let p: dep::Flip<u8, i32> = { a: 3, b: 2 }; return (p.a * 100) as i32; }",
+            "main.cx": "module app; import dep; fn main(): i32 { let p: dep::Flip<u8, i32> = { a: 3, b: 2 }; return ((p.a * 100) as i32) - 100; }",
             "dep.cx": "module dep; pub struct Pair<A, B> { pub a: A; pub b: B; } pub type Flip<A, B> = Pair<B, A>;"})
         dep = source.parent / "dep.cx"; executable = source.parent / "gal.exe"; timing = source.parent / "t.json"
         def build():
@@ -12570,20 +12571,20 @@ fn main():i32{
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(timing.read_text())["counters"]
         build()
-        self.assertEqual(subprocess.run([str(executable)], capture_output=True).returncode, 300)
+        self.assertEqual(subprocess.run([str(executable)], capture_output=True).returncode, 200)
         dep.write_text(dep.read_text().replace("Flip<A, B>", "Flip<B, A>"))
         counters = build()
         self.assertEqual(counters["cgus_reused"], 0, counters)
         run = subprocess.run([str(executable)], capture_output=True, text=True)
-        self.assertNotIn(run.returncode, (0, 300), run.stderr)
+        self.assertNotIn(run.returncode, (0, 200), run.stderr)
         self.assertIn("overflow", run.stderr)
 
     def test_generic_associated_type_cache(self):
         # c5 slice 2 (D475): main's instance `dep::pull<Bytes>` maps `T.Item` through dep's impl;
         # changing the impl's `type Item` rebuilds main's CGU and the program sees `u16`
-        # (`x + 100` overflows a u8 200, fits a u16).
+        # (`x + 100` overflows a u8 200, fits a u16; the exit code is that sum minus 100, <= 255).
         source = self.module_fixture({
-            "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Bytes { v: 200 }; let x = dep::pull(&b); return (x + 100) as i32; }",
+            "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Bytes { v: 200 }; let x = dep::pull(&b); return ((x + 100) as i32) - 100; }",
             "dep.cx": "module dep; pub interface Source { type Item; fn get(self: &Self): Self.Item; }"
                       " pub struct Bytes impl Source { pub v: u8; }"
                       " type Bytes.Item = u8; pub fn Bytes.get(self: &Bytes): Self.Item { return self.v; }"
@@ -12595,12 +12596,12 @@ fn main():i32{
             return json.loads(timing.read_text())["counters"]
         build()
         run = subprocess.run([str(executable)], capture_output=True, text=True)
-        self.assertNotIn(run.returncode, (0, 300), run.stderr)
+        self.assertNotIn(run.returncode, (0, 200), run.stderr)
         self.assertIn("overflow", run.stderr)
         dep.write_text(dep.read_text().replace("type Bytes.Item = u8;", "type Bytes.Item = u16;").replace("return self.v;", "return self.v as u16;"))
         counters = build()
         self.assertEqual(counters["cgus_reused"], 0, counters)
-        self.assertEqual(subprocess.run([str(executable)]).returncode, 300)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 200)
 
     def test_generic_type_methods(self):
         # c5 slice 3 (D476-D477): methods on a generic struct take its params (`Self` =
@@ -16651,7 +16652,7 @@ fn main(): i32 {
             ("fn f(a: &Atomic<u32>, o: MemoryOrder): u32 { return a.load_explicit(o); }",
              "E0861", "constant"),
             ("fn f(o: MemoryOrder) { atomic::fence(o); }", "E0861", "constant"),
-            ("fn f(a: &Atomic<u128>): u128 { return a.load(); }", "E0860", "windows-x64 need cx16"),
+            ("fn f(a: &Atomic<u128>): u128 { return a.load(); }", "E0860", "need cx16"),
             ("fn f(a: &Atomic<f32>): f32 { return a.load(); }", "E0860", "no lock-free atomic"),
             ("fn f(): f32 { let a = Atomic<f32>.new(1.0); return a.into_inner(); }", "E0860",
              "no lock-free atomic"),
@@ -21420,10 +21421,12 @@ fn main(): i32 {
         # test folds: AllocRef's address never escapes, D829; Heap methods are direct). The
         # emitted IR is pre-optimization, so it goes through clang -O2; the emitted IR itself is
         # the control (AllocRef's shared branch dispatches through the vtable there).
-        clang = shutil.which("clang") or next(
-            (str(p) for p in [Path("C:/Program Files/LLVM/bin/clang.exe")] if p.exists()), None)
+        # The CMake-cached clang (a PATH clang can be older and fail to parse the emitted IR).
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
         if not clang:
-            self.skipTest("clang not found")
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
         indirect = re.compile(r"call [^@\n]*%[\w.]+\(")
         path = self.fixture(self.ALLOCREF_PRELUDE + "fn main(): i32 { let h = AllocRef.heap();"
                             " return fails_at(&h, 3) + 43; }\n")
