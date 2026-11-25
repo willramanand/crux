@@ -14,6 +14,7 @@ import std::memory::AllocRef;
 import std::string::String;
 import std::string::utf16;
 import std::string::StringView;
+import std::string::view::Text;
 import std::string::utf8;
 import std::string::utf8::Utf8Error;
 
@@ -152,8 +153,12 @@ fn nul_terminated(list: &mut ArrayList<u8>, bytes: Slice<u8>) fails AllocError {
 }
 
 /// A copy of `text` plus a NUL on the global heap, or where the first NUL in `text` sits;
-/// stops the program when the allocator fails.
-pub fn CString.from(text: StringView): Self fails NulError {
+/// stops the program when the allocator fails. `text` is any `Text` (D938).
+pub fn CString.from<ref T: Text>(text: T): Self fails NulError {
+    return c_string_from_view(text.view());
+}
+
+fn c_string_from_view(text: StringView): CString fails NulError {
     if let at = nul_position(text.bytes()) {
         return err(NulError { position: at });
     }
@@ -209,8 +214,12 @@ pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CS
 }
 
 /// `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits;
-/// stops the program when the allocator fails.
-pub fn WString.from(text: StringView): Self fails NulError {
+/// stops the program when the allocator fails. `text` is any `Text` (D938).
+pub fn WString.from<ref T: Text>(text: T): Self fails NulError {
+    return w_string_from_view(text.view());
+}
+
+fn w_string_from_view(text: StringView): WString fails NulError {
     if let at = nul_position(text.bytes()) {
         return err(NulError { position: at });
     }

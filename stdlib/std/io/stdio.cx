@@ -10,6 +10,7 @@ import std::memory::InteriorMut;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::view::Text;
 import std::string::utf16::Utf8ToUtf16;
 import std::string::utf8;
 @target::os("windows")
@@ -830,14 +831,15 @@ fn trail(align: i64, width: u64): u64 {
     return 0;
 }
 
-/// Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`.
-pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error {
-    return write_all(self, text.bytes());
+/// Writes all of `text` (any `Text`, D938: `out.write_str("..")` without `.bytes()`); see
+/// `write_all`.
+pub fn Stdout.write_str<ref T: Text>(self: &mut Self, text: T) fails Error {
+    return write_all(self, text.view().bytes());
 }
 
-/// Writes all of `text`; see `write_all`.
-pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error {
-    return write_all(self, text.bytes());
+/// Writes all of `text` (any `Text`, D938); see `write_all`.
+pub fn Stderr.write_str<ref T: Text>(self: &mut Self, text: T) fails Error {
+    return write_all(self, text.view().bytes());
 }
 
 fn has_newline(bytes: Slice<u8>): bool {

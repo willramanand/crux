@@ -644,6 +644,9 @@ operation appends whole scalars or validated bytes and `view()` never has to re-
 | length | `byte_len()` | `len()` (also bytes, not scalars) |
 | `==` | with a view | with a view or another `String` |
 
+Functions that only read text (`String.from`, `push_str`, `env::var_os`, `out.write_str`, ..) accept any
+`Text`: a `StringView`, a literal or a `&String`, so `s.push_str(&other)` needs no `.view()`.
+
 Allocation follows `ArrayList`: `String.new()` and `String.from(..)` use the system heap and `String.using(alloc)`
 takes an `AllocRef`. `new()` allocates nothing until the first push; `with_capacity(n)` and `reserve(n)` make room
 ahead. Text equality is byte equality (no normalization).

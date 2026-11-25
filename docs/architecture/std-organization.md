@@ -153,6 +153,21 @@ SO.2 calls (lane B):
   Alt: manifest `kind = "lib"` field; `cruxc build --emit-obj` for libraries (needs a no-main build mode).
 - D-B7 (RF1.h, F-003): configure falls back to versioned sonames (`libclang-23.so.23`, `.so.1`) under
   `/usr/lib/llvm-23/lib` when `find_library` misses (no `-dev` symlink); runtime `CRUX_LIBCLANG` unchanged.
+- D938 done (slice 2): `pub interface Text { fn view(self: &Self): StringView from self; }` in the leaf
+  `std::string::view` (`StringView impl Text` on its declaration; `String impl Text`). Text params, each a
+  one-line shim over a private `*_view` fn (fix 7): `String.from` / `try_from`, `push_str` /
+  `try_push_str`, `env::var_os`, `Path.from`, `CString.from`, `WString.from`; plain one-line bodies:
+  `Stdout` / `Stderr` / `BufWriter.write_str`, `SipHash13.write_str`. Left `StringView`: `print` family
+  (`@runtime::print` lowering), `fmt_*` (compiler-generated calls), `PathView.new` / `posix` / .. (`from
+  text` loans), `io::write_str` (already generic over `W`). Code size (`g.cx`: from / push_str / var_os
+  mix): `--release` 169984 B before and after, O0 218112 -> 218624 B; print hello `--release` 159232 B
+  before and after.
+- D-B8 (slice 2, found by D938: `Text` alone still needs `s.view()` for a `String`) `&T` / `&mut T` meets a
+  bound when `T` does and every requirement takes `self: &Self` and names `Self` nowhere else (checker
+  `reads_through_shared_self`; instance lowering reads the `& &T` receiver once). So `&string` is `Text`
+  and `&path` is `PathLike`; `Eq`-like (`other: &Self`) stays E0414. Alt: `&String` -> `StringView`
+  coercion (L, D938 alt; a hidden conversion, rule 11) or `impl Text for &String` (needs compound
+  conformance, D937 gap).
 
 ## Call-site friction audit
 

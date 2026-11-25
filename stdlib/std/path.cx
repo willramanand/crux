@@ -16,6 +16,7 @@ import std::ffi::OsStr;
 import std::ffi::OsString;
 import std::string::StringView;
 import std::string::view as sv;
+import std::string::view::Text;
 
 const SLASH: u8 = 47;
 const BACKSLASH: u8 = 92;
@@ -602,8 +603,12 @@ fn PathView.name_range(self: &Self): Component {
 
 // ---- Owned paths ----
 
-/// An owned copy of `text` (target style).
-pub fn Path.from(text: StringView): Self {
+/// An owned copy of `text` (any `Text`, D938; target style).
+pub fn Path.from<ref T: Text>(text: T): Self {
+    return path_from_view(text.view());
+}
+
+fn path_from_view(text: StringView): Path {
     var bytes = ArrayList<u8>.new();
     collection::extend_from_slice(&mut bytes, text.bytes());
     return Path { os: OsString.from_bytes(move bytes), win: is_windows(native_style()) };

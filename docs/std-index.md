@@ -46,7 +46,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
-- `std::string::view` (4 items, `stdlib/std/string/view.cx`)
+- `std::string::view` (6 items, `stdlib/std/string/view.cx`)
 - `std::sync` (14 items, `stdlib/std/sync.cx`)
 - `std::sync::arc` (12 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
@@ -256,7 +256,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `args` | fn | `pub fn args(): ArrayList<OsString>` | The process arguments, the program name first. |
-| `var_os` | fn | `pub fn var_os(name: StringView): OsString? fails io::Error` | The value of environment variable `name`, or `null` when it is unset (set but empty is an empty `OsString`). |
+| `var_os` | fn | `pub fn var_os<ref T: Text>(name: T): OsString? fails io::Error` | The value of environment variable `name`, or `null` when it is unset (set but empty is an empty `OsString`). |
 | `current_dir` | fn | `pub fn current_dir(): OsString fails io::Error` | The current working directory (absolute). |
 
 ## `std::ffi`
@@ -281,14 +281,14 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `nul_position` | fn | `pub fn nul_position(bytes: Slice<u8>): usize?` | The byte offset of the first NUL in `bytes`, or null when there is none. |
 | `CString` | struct | `pub struct CString` | An owned NUL-terminated byte string for C (`const char*`), freed on drop. |
 | `CString.try_from_in` | fn | `pub fn CString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | A copy of `text` plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
-| `CString.from` | fn | `pub fn CString.from(text: StringView): Self fails NulError` | A copy of `text` plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
+| `CString.from` | fn | `pub fn CString.from<ref T: Text>(text: T): Self fails NulError` | A copy of `text` plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
 | `CString.ptr` | fn | `pub fn CString.ptr(self: &Self): const c_char*` | The bytes for a C `const char*` parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `CString.len` | fn | `pub fn CString.len(self: &Self): usize` | Length in bytes without the NUL. |
 | `CString.bytes` | fn | `pub fn CString.bytes(self: &Self): Slice<u8> from self` | The bytes without the NUL. |
 | `CString.as_cstr` | fn | `pub fn CString.as_cstr(self: &Self): CStr from self` | A borrowed `CStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`. |
 | `WString` | struct | `pub struct WString` | An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop. |
 | `WString.try_from_in` | fn | `pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
-| `WString.from` | fn | `pub fn WString.from(text: StringView): Self fails NulError` | `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
+| `WString.from` | fn | `pub fn WString.from<ref T: Text>(text: T): Self fails NulError` | `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
 | `WString.ptr` | fn | `pub fn WString.ptr(self: &Self): const u16*` | The units for a Windows `const u16*` (`LPCWSTR`) parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `WString.len` | fn | `pub fn WString.len(self: &Self): usize` | Length in UTF-16 units without the NUL. |
 | `WString.units` | fn | `pub fn WString.units(self: &Self): Slice<u16> from self` | The units without the NUL. |
@@ -383,7 +383,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `SipHash13.write_u32` | fn | `pub fn SipHash13.write_u32(self: &mut Self, x: u32)` | Feeds 4 little-endian bytes. |
 | `SipHash13.write_u64` | fn | `pub fn SipHash13.write_u64(self: &mut Self, x: u64)` | Feeds 8 little-endian bytes. |
 | `SipHash13.write_usize` | fn | `pub fn SipHash13.write_usize(self: &mut Self, x: usize)` | Feeds 8 little-endian bytes (`usize` is 64-bit on every Crux target). |
-| `SipHash13.write_str` | fn | `pub fn SipHash13.write_str(self: &mut Self, text: StringView)` | Feeds text the way Rust's `str` hashes: its UTF-8 bytes, then `0xff` (a byte no UTF-8 text contains, so `("ab", "c")` and `("a", "bc")` feed different bytes). |
+| `SipHash13.write_str` | fn | `pub fn SipHash13.write_str<ref T: Text>(self: &mut Self, text: T)` | Feeds text the way Rust's `str` hashes: its UTF-8 bytes, then `0xff` (a byte no UTF-8 text contains, so `("ab", "c")` and `("a", "bc")` feed different bytes). |
 | `hash_one` | fn | `pub fn hash_one<T: Hash>(k0: u64, k1: u64, value: &T): u64` | The SipHash-1-3 hash of `value` under key (`k0`, `k1`) (Rust `BuildHasher::hash_one`). |
 | `u8.hash` | fn | `pub fn u8.hash(self: &u8, state: &mut SipHash13)` | Feeds 1 byte. |
 | `u16.hash` | fn | `pub fn u16.hash(self: &u16, state: &mut SipHash13)` | Feeds 2 little-endian bytes. |
@@ -437,7 +437,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `BufWriter.flush` | fn | `pub fn BufWriter.flush(self: &mut Self) fails Error` | Writes everything held to `W`. |
 | `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing. |
 | `after_last_newline` | fn | `pub fn after_last_newline(bytes: Slice<u8>): usize` | Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939). |
-| `BufWriter.write_str` | fn | `pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (into the buffer while it fits). |
+| `BufWriter.write_str` | fn | `pub fn BufWriter.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938; into the buffer while it fits). |
 
 ## `std::io::error`
 
@@ -481,8 +481,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Printer.fmt_unsigned` | fn | `pub fn Printer.fmt_unsigned(self: &mut Self, value: u64, align: i64, spec: u8, digits: u64 ): bool` | An unsigned integer hole (`spec` as in `std::fmt::Buffer.fmt_unsigned`). |
 | `Printer.fmt_signed` | fn | `pub fn Printer.fmt_signed(self: &mut Self, value: i64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A signed integer hole. |
 | `Stdout.flush` | fn | `pub fn Stdout.flush(self: &mut Self) fails Error` | Writes out what `print` / `println` hold for standard output (R6a.4f). |
-| `Stdout.write_str` | fn | `pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`. |
-| `Stderr.write_str` | fn | `pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text`; see `write_all`. |
+| `Stdout.write_str` | fn | `pub fn Stdout.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938: `out.write_str("..")` without `.bytes()`); see `write_all`. |
+| `Stderr.write_str` | fn | `pub fn Stderr.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938); see `write_all`. |
 | `Stdin.read_line` | fn | `pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error` | Reads one line from standard input and appends it to `out`, the `\n` (or `\r\n`) kept, as in Rust. |
 
 ## `std::io::stream`
@@ -814,7 +814,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `PathView.parent` | fn | `pub fn PathView.parent(self: &Self): PathView? from self` | The path without its final component (`null` for a root, a prefix or the empty path; the empty path for a single relative name). |
 | `PathView.extension` | fn | `pub fn PathView.extension(self: &Self): PathView? from self` | The part of `file_name` after its last `.` (`null` without a dot, or for a name whose only dot is the first byte, like `.bashrc`). |
 | `PathView.file_stem` | fn | `pub fn PathView.file_stem(self: &Self): PathView? from self` | `file_name` without its extension (and its dot). |
-| `Path.from` | fn | `pub fn Path.from(text: StringView): Self` | An owned copy of `text` (target style). |
+| `Path.from` | fn | `pub fn Path.from<ref T: Text>(text: T): Self` | An owned copy of `text` (any `Text`, D938; target style). |
 | `Path.from_os` | fn | `pub fn Path.from_os(os: OsString): Self` | Takes OS bytes as a path of the target's style. |
 | `PathView.to_path` | fn | `pub fn PathView.to_path(self: &Self): Path` | An owned copy. |
 | `Path.view` | fn | `pub fn Path.view(self: &Self): PathView from self` | A borrowed view. |
@@ -883,13 +883,13 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `String` | struct | `pub struct String impl Eq, Eq<StringView>, fmt::Describe` | Owned, growable, always well-formed UTF-8 text. |
+| `String` | struct | `pub struct String impl Eq, Eq<StringView>, fmt::Describe, Text` | Owned, growable, always well-formed UTF-8 text. |
 | `String.new` | fn | `pub fn String.new(): Self` | An empty string on the global heap. |
 | `String.using` | fn | `pub fn String.using(allocator: AllocRef): Self` | An empty string whose bytes come from `allocator`. |
 | `String.try_with_capacity` | fn | `pub fn String.try_with_capacity(bytes: usize): Self fails AllocError` | An empty string on the global heap with room for at least `bytes` bytes, or the allocator's error. |
 | `String.with_capacity` | fn | `pub fn String.with_capacity(bytes: usize): Self` | `try_with_capacity`; stops the program when the allocator fails. |
-| `String.try_from` | fn | `pub fn String.try_from(text: StringView): Self fails AllocError` | An owned copy of `text` on the global heap, or the allocator's error. |
-| `String.from` | fn | `pub fn String.from(text: StringView): Self` | `try_from`; stops the program when the allocator fails. |
+| `String.try_from` | fn | `pub fn String.try_from<ref T: Text>(text: T): Self fails AllocError` | An owned copy of `text` (a `StringView`, `&String`: any `Text`, D938) on the global heap, or the allocator's error. |
+| `String.from` | fn | `pub fn String.from<ref T: Text>(text: T): Self` | `try_from`; stops the program when the allocator fails. |
 | `String.try_from_utf8_lossy` | fn | `pub fn String.try_from_utf8_lossy(bytes: Slice<u8>): Self fails AllocError` | `bytes` as text on the global heap, each maximal ill-formed subpart replaced with U+FFFD (Unicode section 3.9 best practice, `utf8::maximal_subpart`), or the allocator's error. |
 | `String.from_utf8_lossy` | fn | `pub fn String.from_utf8_lossy(bytes: Slice<u8>): Self` | `try_from_utf8_lossy`; stops the program when the allocator fails. |
 | `String.from_utf8` | fn | `pub fn String.from_utf8(bytes: ArrayList<u8>): Self fails Utf8Error` | Takes ownership of `bytes` as text without copying, or fails with the first invalid sequence (its byte offset and kind); on failure `bytes` is dropped (D956). |
@@ -901,8 +901,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `String.reserve` | fn | `pub fn String.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails. |
 | `String.try_push` | fn | `pub fn String.try_push(self: &mut Self, c: char) fails AllocError` | Appends the UTF-8 encoding of `c`. |
 | `String.push` | fn | `pub fn String.push(self: &mut Self, c: char)` | `try_push`; stops the program when the allocator fails. |
-| `String.try_push_str` | fn | `pub fn String.try_push_str(self: &mut Self, text: StringView) fails AllocError` | Appends `text`. |
-| `String.push_str` | fn | `pub fn String.push_str(self: &mut Self, text: StringView)` | `try_push_str`; stops the program when the allocator fails. |
+| `String.try_push_str` | fn | `pub fn String.try_push_str<ref T: Text>(self: &mut Self, text: T) fails AllocError` | Appends `text` (any `Text`, D938). |
+| `String.push_str` | fn | `pub fn String.push_str<ref T: Text>(self: &mut Self, text: T)` | `try_push_str`; stops the program when the allocator fails. |
 | `String.try_push_utf8_lossy` | fn | `pub fn String.try_push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends `bytes` as text, each maximal ill-formed subpart replaced with U+FFFD (Unicode section 3.9 best practice). |
 | `String.push_utf8_lossy` | fn | `pub fn String.push_utf8_lossy(self: &mut Self, bytes: Slice<u8>)` | `try_push_utf8_lossy`; stops the program when the allocator fails. |
 | `String.view` | fn | `pub fn String.view(self: &Self): StringView` | The text as a read-only view, borrowing the string (no copy). |
@@ -984,10 +984,12 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `StringView` | ref struct | `pub ref struct StringView` | Read-only view of well-formed UTF-8 bytes: pointer + length, 16 bytes, Copy, no allocation. |
+| `StringView` | ref struct | `pub ref struct StringView impl Text` | Read-only view of well-formed UTF-8 bytes: pointer + length, 16 bytes, Copy, no allocation. |
 | `StringView.bytes` | fn | `pub fn StringView.bytes(self: Self): Slice<u8>` | The text's UTF-8 bytes, borrowing what the view borrows. |
 | `StringView.byte` | fn | `pub fn StringView.byte(self: Self, i: usize): u8` | The UTF-8 byte at byte offset `i` (bounds-checked: past the end panics). |
 | `StringView.byte_len` | fn | `pub fn StringView.byte_len(self: Self): usize` | The text's length in bytes (not scalars). |
+| `Text` | interface | `pub interface Text` | Anything that reads as borrowed UTF-8 text: `StringView` and `std::string::String` (D938). |
+| `StringView.view` | fn | `pub fn StringView.view(self: &Self): StringView from self` | Itself. |
 
 ## `std::sync`
 

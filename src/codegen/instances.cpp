@@ -904,6 +904,21 @@ class Instantiator {
             closure_call(*c, e.span);
             return c;
         }
+        // SO.2 slice 2 (D-B8): a `&T` / `&mut T` argument meets a bound whose requirements read
+        // only through `self: &Self` (checker reads_through_shared_self); its bound calls get
+        // `&P` = `& &T`, so the receiver is read once to reach the `&T` the method takes.
+        if (e.link_name.starts_with("crux_bound$") && !c->args.empty() &&
+            c->args[0]->type.reference() && c->args[0]->type.element &&
+            c->args[0]->type.element->reference() && c->args[0]->type.element->element &&
+            c->args[0]->type.element->element->form == Type::Named) {
+            auto dereference = std::make_unique<Expr>();
+            dereference->kind = Expr::Dereference;
+            dereference->span = c->args[0]->span;
+            dereference->type = *c->args[0]->type.element;
+            dereference->is_place = true;
+            dereference->args.push_back(std::move(c->args[0]));
+            c->args[0] = std::move(dereference);
+        }
         if (e.instance_call) {
             auto call = std::make_shared<InstanceCall>();
             call->generic = e.instance_call->generic;

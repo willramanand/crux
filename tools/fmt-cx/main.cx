@@ -180,7 +180,7 @@ fn absolute(given: Slice<u8>): Path fails Stop {
 }
 
 fn read_all(path: &Path, what: StringView): ArrayList<u8> fails Stop {
-    match fs::read_file(path.view(), AllocRef.heap()) {
+    match fs::read_file(path, AllocRef.heap()) {
         ok(bytes) => {
             return ok(move bytes);
         },
@@ -204,7 +204,7 @@ fn add(tool: &mut Tool, path: &Path, explicit: bool) {
     // keeps its logical name; `run_files` reports it as not a file.
     let key_start = tool.keys.len();
     var resolved = false;
-    match fs::canonical(path.view()) {
+    match fs::canonical(path) {
         ok(real) => {
             collection::extend_from_slice(&mut tool.keys, real.as_bytes());
             resolved = true;
@@ -284,7 +284,7 @@ fn visit(tool: &mut Tool, child: &Path, kind: fs::FileKind, name: StringView): v
 fn walk(tool: &mut Tool, dir: &Path): void fails Stop {
     var entries = ArrayList<fs::DirEntry>.new();
     var readable = false;
-    match fs::read_dir(dir.view()) {
+    match fs::read_dir(dir) {
         ok(list) => {
             entries = move list;
             readable = true;
@@ -396,7 +396,7 @@ fn list_error(list: Slice<u8>, line: usize, why: StringView): void fails Stop {
 
 fn operand(tool: &mut Tool, given: Slice<u8>): void fails Stop {
     let path = try absolute(given);
-    let directory = match fs::metadata(path.view()) {
+    let directory = match fs::metadata(&path) {
         ok(m) => m.is_dir(),
         err(e) => false,
     };
@@ -656,7 +656,7 @@ fn options_for(tool: &mut Tool, file: PathView): writer::Options fails Stop {
         while (true) {
             let candidate = at.view().join("crux-fmt.toml");
             var kind = 0;
-            match fs::metadata(candidate.view()) {
+            match fs::metadata(&candidate) {
                 ok(m) => {
                     kind = 2;
                     if (m.is_file()) {
@@ -819,7 +819,7 @@ fn run_files(
             let path = PathView.from_bytes(
                 tool.names.as_slice()[e.name_start..e.name_end]
             ).to_path();
-            let regular = match fs::metadata(path.view()) {
+            let regular = match fs::metadata(&path) {
                 ok(m) => m.is_file(),
                 err(x) => false,
             };
@@ -858,7 +858,7 @@ fn run_files(
                 let path = PathView.from_bytes(
                     tool.names.as_slice()[e.name_start..e.name_end]
                 ).to_path();
-                let same_bytes = match fs::read_file(path.view(), AllocRef.heap()) {
+                let same_bytes = match fs::read_file(&path, AllocRef.heap()) {
                     ok(now) => slice::eq<u8>(
                         now.as_slice(),
                         tool.ins.as_slice()[e.in_start..e.in_end]
@@ -971,7 +971,7 @@ fn run(args: &ArrayList<OsString>): i32 fails Stop {
     }
     if (config_at != 0) {
         let config = try absolute(args[config_at].as_bytes());
-        let regular = match fs::metadata(config.view()) {
+        let regular = match fs::metadata(&config) {
             ok(m) => m.is_file(),
             err(e) => false,
         };

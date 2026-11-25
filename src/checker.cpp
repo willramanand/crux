@@ -2501,12 +2501,39 @@ bool builtin_operator_conformance(const Type& type, const Interface* interface) 
            name == "Rem" || name == "BitAnd" || name == "BitOr" || name == "BitXor" ||
            name == "Shl" || name == "Shr" || name == "BitNot";
 }
+// Whether `type` names `Self` anywhere (element, error, generic arguments).
+bool mentions_self_type(const Type& type) {
+    return type.name == "Self" || (type.element && mentions_self_type(*type.element)) ||
+           (type.error && mentions_self_type(*type.error)) ||
+           (type.params &&
+            std::ranges::any_of(*type.params, [](const Type& p) { return mentions_self_type(p); }));
+}
+// SO.2 slice 2 (D938, D-B8): an interface whose every requirement only reads through a
+// `self: &Self` receiver and names `Self` nowhere else (no associated types / consts, no
+// generics, no static or by-value fns, no `other: &Self`).
+bool reads_through_shared_self(const Interface* interface) {
+    return interface && !interface->requirements.empty() && interface->types.empty() &&
+           interface->constants.empty() && interface->generics.empty() &&
+           std::ranges::all_of(interface->requirements, [](const Function& f) {
+               return !f.parameters.empty() && f.parameters[0].name == "self" &&
+                      f.parameters[0].type.form == Type::SharedReference && f.generics.empty() &&
+                      !mentions_self_type(f.result) &&
+                      std::all_of(f.parameters.begin() + 1, f.parameters.end(),
+                                  [](const Parameter& p) { return !mentions_self_type(p.type); });
+           });
+}
 // Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type parameter
 // in scope) a bound of its own naming the same interface. The one place a bound is matched
 // (supertraits extend it here).
 bool satisfies_interface(const Program& program, const Type& type, const Interface* interface) {
     if (builtin_operator_conformance(type, interface)) {
         return true;
+    }
+    // D-B8: `&T` / `&mut T` meets such a bound when `T` does (the instance's calls read through
+    // the reference), so `fs::exists(&path)` / `env::var_os(&name)` need no `.view()`.
+    if (type.reference() && type.element && type.element->form == Type::Named &&
+        reads_through_shared_self(interface)) {
+        return satisfies_interface(program, *type.element, interface);
     }
     if (type.form == Type::Parameter) {
         bool met = false;

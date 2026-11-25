@@ -10,7 +10,7 @@ module std::string::view;
 /// It borrows the bytes it views (a ref struct): a literal's view borrows static text.
 /// Invariant: `data` is well-formed UTF-8 (`StringView.from_utf8_unchecked` is `unsafe`).
 @runtime::lang_item("StringView")
-pub ref struct StringView {
+pub ref struct StringView impl Text {
     data: Slice<u8>;
 }
 
@@ -28,4 +28,18 @@ pub fn StringView.byte(self: Self, i: usize): u8 {
 /// The text's length in bytes (not scalars).
 pub fn StringView.byte_len(self: Self): usize {
     return self.data.len();
+}
+
+/// Anything that reads as borrowed UTF-8 text: `StringView` and `std::string::String` (D938).
+/// A parameter that only reads text takes `<ref T: Text>`, so `f("lit")`, `f(view)` and
+/// `f(&string)` all work without `.view()` (a `&T` meets the bound, D-B8). Such a fn is a
+/// one-line generic shim over a private non-generic `StringView` fn (fix 7: one copy of the work).
+pub interface Text {
+    /// This value as a text view.
+    fn view(self: &Self): StringView from self;
+}
+
+/// Itself.
+pub fn StringView.view(self: &Self): StringView from self {
+    return *self;
 }

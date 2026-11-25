@@ -70,8 +70,8 @@ A `PathView` borrows path bytes; a `Path` owns them (an `OsString` inside). Buil
 `PathView.new("src/main.cx")` (or `.posix(..)` / `.windows(..)` for a fixed style), from OS bytes,
 `PathView.from_bytes(os_string.as_bytes())`, or from a `Path`, `path.view()`. Each borrows its input; no
 copy. Functions that take a path (`join`, `push`, `fs::read_file`, `File.open`, ..) accept any
-`PathLike`: a `StringView`, `PathView` or `Path`, so `dir.join("lib.cx")` and `fs::exists("out")` need no
-wrapper. Everything in `std::path` is lexical: no call reaches the file system.
+`PathLike`: a `StringView`, `PathView` or `Path`, or a reference to one, so `dir.join("lib.cx")`,
+`fs::exists("out")` and `fs::exists(&path)` need no wrapper. Everything in `std::path` is lexical: no call reaches the file system.
 
 The rules follow Rust's `std::path`. `next_component` walks prefix, root, a leading `.`, then names and
 `..` (repeated separators and inner `.` skipped); `parent()`, `file_name()`, `extension()` and

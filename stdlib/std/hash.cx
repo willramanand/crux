@@ -12,6 +12,7 @@
 module std::hash;
 
 import std::string::StringView;
+import std::string::view::Text;
 
 /// A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal
 /// bytes. Structs implement it field by field (no derive).
@@ -181,8 +182,9 @@ pub fn SipHash13.write_usize(self: &mut Self, x: usize) {
 
 /// Feeds text the way Rust's `str` hashes: its UTF-8 bytes, then `0xff` (a byte no UTF-8 text
 /// contains, so `("ab", "c")` and `("a", "bc")` feed different bytes).
-pub fn SipHash13.write_str(self: &mut Self, text: StringView) {
-    self.write(text.bytes());
+/// `text` is any `Text` (D938).
+pub fn SipHash13.write_str<ref T: Text>(self: &mut Self, text: T) {
+    self.write(text.view().bytes());
     self.write_u8(0xff);
 }
 

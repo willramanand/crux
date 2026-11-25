@@ -10,6 +10,7 @@ import std::memory::InteriorMut;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::view::Text;
 import std::string::utf16::Utf8ToUtf16;
 import std::string::utf8;
 @target::os("windows")
@@ -139,9 +140,9 @@ pub fn after_last_newline(bytes: Slice<u8>): usize {
     return 0;
 }
 
-/// Writes all of `text` (into the buffer while it fits).
-pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error {
-    return write_all(self, text.bytes());
+/// Writes all of `text` (any `Text`, D938; into the buffer while it fits).
+pub fn BufWriter.write_str<ref T: Text>(self: &mut Self, text: T) fails Error {
+    return write_all(self, text.view().bytes());
 }
 
 drop fn BufWriter(self: &mut Self) {

@@ -19,11 +19,12 @@ import std::iter;
 import std::ops::Eq;
 import std::slice;
 import std::string::StringView;
+import std::string::view::Text;
 import std::string::utf8;
 import std::string::utf8::Utf8Error;
 
 /// Owned, growable, always well-formed UTF-8 text. Invariant: `bytes` holds well-formed UTF-8.
-pub struct String impl Eq, Eq<StringView>, fmt::Describe {
+pub struct String impl Eq, Eq<StringView>, fmt::Describe, Text {
     bytes: ArrayList<u8>;
 }
 
@@ -52,17 +53,26 @@ pub fn String.with_capacity(bytes: usize): Self {
     return move made;
 }
 
-/// An owned copy of `text` on the global heap, or the allocator's error.
-pub fn String.try_from(text: StringView): Self fails AllocError {
+/// An owned copy of `text` (a `StringView`, `&String`: any `Text`, D938) on the global heap, or
+/// the allocator's error.
+pub fn String.try_from<ref T: Text>(text: T): Self fails AllocError {
+    return try_from_view(text.view());
+}
+
+fn try_from_view(text: StringView): String fails AllocError {
     var made = String.new();
-    try made.try_push_str(text);
+    try made.try_push_view(text);
     return ok(move made);
 }
 
 /// `try_from`; stops the program when the allocator fails.
-pub fn String.from(text: StringView): Self {
+pub fn String.from<ref T: Text>(text: T): Self {
+    return from_view(text.view());
+}
+
+fn from_view(text: StringView): String {
     var made = String.new();
-    made.push_str(text);
+    made.push_view(text);
     return move made;
 }
 
@@ -149,14 +159,22 @@ pub fn String.push(self: &mut Self, c: char) {
     grown(match self.try_push(c) { ok() => true, err(e) => false, });
 }
 
-/// Appends `text`. On failure the string is unchanged.
-pub fn String.try_push_str(self: &mut Self, text: StringView) fails AllocError {
+/// Appends `text` (any `Text`, D938). On failure the string is unchanged.
+pub fn String.try_push_str<ref T: Text>(self: &mut Self, text: T) fails AllocError {
+    return self.try_push_view(text.view());
+}
+
+fn String.try_push_view(self: &mut Self, text: StringView) fails AllocError {
     return collection::try_extend_from_slice(&mut self.bytes, text.bytes());
 }
 
 /// `try_push_str`; stops the program when the allocator fails.
-pub fn String.push_str(self: &mut Self, text: StringView) {
-    grown(match self.try_push_str(text) { ok() => true, err(e) => false, });
+pub fn String.push_str<ref T: Text>(self: &mut Self, text: T) {
+    self.push_view(text.view());
+}
+
+fn String.push_view(self: &mut Self, text: StringView) {
+    grown(match self.try_push_view(text) { ok() => true, err(e) => false, });
 }
 
 /// Appends `bytes` as text, each maximal ill-formed subpart replaced with U+FFFD (Unicode

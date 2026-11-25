@@ -23026,7 +23026,7 @@ fn main(): i32 {
     def test_string_view_lang_item(self):
         # D780 / sv-std2d: StringView is the leaf's `ref struct`, marked `@runtime::lang_item`.
         leaf = ROOT / "stdlib" / "std" / "string" / "view.cx"
-        self.assertIn('@runtime::lang_item("StringView")\npub ref struct StringView {',
+        self.assertIn('@runtime::lang_item("StringView")\npub ref struct StringView impl Text {',
                       leaf.read_text(encoding="utf-8").replace("\r\n", "\n"))
         data = self.envelope(self.invoke("check", leaf, "--format", "json"))
         self.assertEqual([d for d in data["diagnostics"] if d["severity"] == "error"], [], data)
@@ -24406,6 +24406,72 @@ fn main(): i32 {
                     "fn bad(): PathView { let s = String.from(\"a/b\"); "
                     "return PathView.posix(s.view()); }\nfn main() { let v = bad(); }\n", "E0204")
 
+    def test_reference_meets_read_only_bound(self):
+        # D-B8: `&T` / `&mut T` meets a bound when T does and every requirement reads through
+        # `self: &Self` only, so `&String` is `Text` (D938) and `&Path` is `PathLike` without
+        # a `.view()` at the call site.
+        program = textwrap.dedent("""\
+            module main;
+            import std::env;
+            import std::fs;
+            import std::io;
+            import std::path::Path;
+            import std::string::String;
+            import std::string::StringView;
+
+            interface Size {
+                fn size(self: &Self): usize;
+            }
+
+            struct Box impl Size {
+                v: usize;
+            }
+
+            fn Box.size(self: &Self): usize {
+                return self.v;
+            }
+
+            fn size_of<ref T: Size>(a: T): usize {
+                return a.size();
+            }
+
+            fn main(): i32 fails io::Error {
+                let b = Box { v: 3 };
+                var c = Box { v: 4 };
+                if (size_of(&b) != 3 || size_of(&mut c) != 4 || size_of(b) != 3) {
+                    return ok(1);
+                }
+                let name = String.from("CRUX_D938_UNSET");
+                var s = String.from("ab");
+                let v: StringView = "cd";
+                s.push_str(v);
+                s.push_str(&name);
+                s.push_str("!");
+                let copy = String.from(&s);
+                if (!(copy == "abcdCRUX_D938_UNSET!")) {
+                    return ok(2);
+                }
+                let unset = try env::var_os(&name);
+                if let found = move unset {
+                    return ok(3);
+                }
+                let p = Path.from("crux-d938-missing.txt");
+                var q = Path.from("crux-d938-missing.txt");
+                let m = &mut q;
+                if (try fs::exists(&p) || try fs::exists(m)) {
+                    return ok(4);
+                }
+                return ok(0);
+            }
+            """)
+        self.native(program, exit_code=0)
+        # A requirement that takes `other: &Self` keeps `&T` out: T is not `&T`.
+        self.reject("module main;\ninterface Same { fn same(self: &Self, other: &Self): bool; }\n"
+                    "struct Box impl Same { v: usize; }\n"
+                    "fn Box.same(self: &Self, other: &Self): bool { return self.v == other.v; }\n"
+                    "fn both<ref T: Same>(a: T, b: T): bool { return a.same(&b); }\n"
+                    "fn main() { let b = Box { v: 3 }; let s = both(&b, &b); }\n", "E0414")
+
     FS_PROGRAM = """\
         module main;
         import std::io;
@@ -24523,13 +24589,13 @@ fn main(): i32 {
                 long.push(PathView.from_bytes(name.as_slice()));
             }
             if (long.len() <= 300) { return ok(16); }
-            try fs::write_file(long.view(), "long".bytes());
+            try fs::write_file(&long, "long".bytes());
             let got = try read(long.view());
             if (!same(&got, "long".bytes())) { return ok(17); }
-            try fs::write_atomic(long.view(), "longer".bytes());
+            try fs::write_atomic(&long, "longer".bytes());
             let got2 = try read(long.view());
             if (!same(&got2, "longer".bytes())) { return ok(18); }
-            try fs::remove_file(long.view());
+            try fs::remove_file(&long);
             // remove_file.
             try fs::remove_file("log.txt");
             match fs::remove_file("log.txt") {
@@ -24693,8 +24759,8 @@ fn main(): i32 {
                 let n = digits(i);
                 path.push(PathView.from_bytes(n.as_slice()));
                 path.push(p("x/y/z".bytes()));
-                try fs::create_dir_all(path.view());
-                if (!(try fs::metadata(path.view())).is_dir()) { return ok(1); }
+                try fs::create_dir_all(&path);
+                if (!(try fs::metadata(&path)).is_dir()) { return ok(1); }
             }
             return ok(0);
         }
@@ -24831,15 +24897,15 @@ fn main(): i32 {
                 }
                 long.push(PathView.from_bytes(name.as_slice()));
             }
-            try fs::create_dir_all(long.view());
-            if (!(try fs::metadata(long.view())).is_dir()) { return ok(33); }
+            try fs::create_dir_all(&long);
+            if (!(try fs::metadata(&long)).is_dir()) { return ok(33); }
             long.push(p("f.txt".bytes()));
             if (long.len() <= 260) { return ok(34); }
-            try fs::write_file(long.view(), "deep".bytes());
-            if ((try fs::metadata(long.view())).size != 4) { return ok(35); }
-            try fs::write_atomic(long.view(), "deeper".bytes());
-            if ((try fs::metadata(long.view())).size != 6) { return ok(36); }
-            try fs::remove_file(long.view());
+            try fs::write_file(&long, "deep".bytes());
+            if ((try fs::metadata(&long)).size != 4) { return ok(35); }
+            try fs::write_atomic(&long, "deeper".bytes());
+            if ((try fs::metadata(&long)).size != 6) { return ok(36); }
+            try fs::remove_file(&long);
             return ok(0);
         }
 
@@ -24986,7 +25052,7 @@ fn main(): i32 {
                 let entries = try fs::read_dir(dir);
                 for (var i: usize = 0; i < entries.len(); i += 1) {
                     let child = dir.join(PathView.from_bytes(entries[i].name.as_bytes()));
-                    match fs::metadata(child.view()) {
+                    match fs::metadata(&child) {
                         ok(m) => {
                             seen += 1;
                         },
@@ -26058,7 +26124,7 @@ fn main(): i32 {
         program = imports + self.ARRAYLIST_PRELUDE.split("\n", 1)[1] + (
             "fn joined(parts: &ArrayList<String>): String {\n"
             "    var out = String.new(); var i: usize = 0;\n"
-            "    while (i < parts.len()) { if (i > 0) { out.push(','); } out.push_str(parts[i].view());"
+            "    while (i < parts.len()) { if (i > 0) { out.push(','); } out.push_str(&parts[i]);"
             " i = i + 1; }\n"
             "    return move out; }\n"
             "fn main(): i32 {\n"
@@ -26107,7 +26173,7 @@ fn main(): i32 {
             "fn byte_at(text: StringView, at: usize): u8 { return text.bytes()[at]; }\n"
             "fn joined(parts: &ArrayList<String>): String {\n"
             "    var out = String.new(); var i: usize = 0;\n"
-            "    while (i < parts.len()) { if (i > 0) { out.push(','); } out.push_str(parts[i].view());"
+            "    while (i < parts.len()) { if (i > 0) { out.push(','); } out.push_str(&parts[i]);"
             " i = i + 1; }\n"
             "    return move out; }\n"
             "fn main(): i32 {\n"
