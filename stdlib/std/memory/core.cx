@@ -269,7 +269,8 @@ pub unsafe interface Allocator {
     /// not used afterwards.
     unsafe fn free(self: &Self, block: u8*, layout: Layout);
     /// Resizes `block` (allocated with `old`) to `new_size` bytes, same alignment, keeping the
-    /// first `min(old.size(), new_size)` bytes. On failure `block` stays live and unchanged.
+    /// first `min(old.size(), new_size)` bytes. On failure `block` stays live and unchanged;
+    /// a shrink may fail too (callers keep the larger block).
     /// Unsafe as `free`; after success only the returned block is used. Required for
     /// now: a default body (alloc + copy + free) waits for L7 default methods.
     unsafe fn realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*

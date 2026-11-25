@@ -280,8 +280,8 @@ pub fn ArrayList.shrink_to_fit(self: &mut Self) {
     if (memory::size_of<T>() == 0 || self.room == self.count) {
         return;
     }
-    // Both layouts are valid (the current one was when the block was made; a smaller one is
-    // too), so the error arm never runs.
+    // An allocator may refuse to shrink (Allocator.realloc contract): shrink_block then
+    // changes nothing, and the list keeps its larger block and every element.
     match self.shrink_block() {
         ok() => {},
         err(e) => {},

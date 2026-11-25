@@ -23332,6 +23332,17 @@ fn main(): i32 {
             "        if (f.get().inner().live_blocks() != 0 || g.get().inner().live_blocks() != 0) {"
             " return 20; }\n"
             "        k = k + 1; }\n"
+            # HX1.6: a shrink the allocator refuses (request 1 = the realloc) keeps the block,
+            # its elements and its capacity; the next shrink succeeds; nothing leaks.
+            "    let h = Shared.new(Failing.new(Counting.new(Heap {}), 1));\n"
+            "    { var ws = ArrayList<Tracked>.using(AllocRef.shared(h.clone()));\n"
+            "      let kept = Shared.new(Cell.new(0 as i64));\n"
+            "      ws.reserve(8); ws.push(tracked(7, &kept)); ws.push(tracked(8, &kept));\n"
+            "      ws.shrink_to_fit();\n"
+            "      if (h.get().requests() != 2 || ws.capacity() < 8 || ws.len() != 2"
+            " || ws[0].id != 7 || ws[1].id != 8 || kept.get().get() != 0) { return 21; }\n"
+            "      ws.shrink_to_fit(); if (ws.capacity() != 2 || ws[1].id != 8) { return 22; } }\n"
+            "    if (h.get().inner().live_blocks() != 0) { return 23; }\n"
             "    return 42; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
