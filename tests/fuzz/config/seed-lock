@@ -1,0 +1,12 @@
+format_version = 2
+root = 'p_9370ddc1e387c0619f59eb0bc7a49044'
+
+[[packages]]
+declaration = 'ba9e6b1fdbaac2b033dfb6c3790b1c89'
+id = 'p_9370ddc1e387c0619f59eb0bc7a49044'
+name = 'app'
+path = '.'
+source = 'path'
+version = '0.1.0'
+
+    [packages.dependencies]

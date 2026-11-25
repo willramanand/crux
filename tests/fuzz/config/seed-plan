@@ -1,0 +1,14 @@
+entry_package = 'p_9370ddc1e387c0619f59eb0bc7a49044'
+schema_version = 2
+
+[[packages]]
+declared_features = []
+entry = 'src/main.cx'
+features = []
+id = 'p_9370ddc1e387c0619f59eb0bc7a49044'
+name = 'app'
+root = 'app'
+source_root = 'src'
+version = '0.1.0'
+
+    [packages.dependencies]
