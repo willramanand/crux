@@ -10,8 +10,9 @@ Usage:
 
 No --area = every area. `--area all` means the literal area `all` (the cross-cutting tag), not every area.
 Output: one line per unresolved item (`L<n> <area> | <what, cut>`) unless --summary, then counts per area.
-Exit 0 = nothing unresolved in the chosen areas, 1 = unresolved lines, 2 = usage / file error, or a requested
---area with no lines at all (a typo must not pass as "nothing open").
+Exit 0 = nothing unresolved in the chosen areas, 1 = unresolved lines, 2 = usage / file error, a requested
+--area with no lines at all (a typo must not pass as "nothing open"), or an --area list that names no area
+(`--area ","`, blanks).
 """
 
 import argparse
@@ -102,6 +103,14 @@ def MissingAreas(areas, counts):
     return sorted(a for a in (areas or ()) if a not in counts)
 
 
+def ParseAreas(arg):
+    """`--area` value -> set of areas, None when the flag is absent, or "" for an empty list (`,` / blanks)."""
+    if arg is None:
+        return None
+    areas = {a.strip() for a in arg.split(",") if a.strip()}
+    return areas if areas else ""
+
+
 def SelfTest():
     allowed_re = AllowedRegex(ALLOWED)
     sample = [
@@ -139,6 +148,10 @@ def SelfTest():
     only2, _ = Check(sample, {"all"}, extra)
     assert only2 == [], only2
     assert StripLeadingNote("(unbalanced x") == "(unbalanced x"
+    # An empty --area list must be a usage error, not a 0/0 pass.
+    assert ParseAreas(None) is None
+    assert ParseAreas(",") == "" and ParseAreas("") == "" and ParseAreas(" , ") == ""
+    assert ParseAreas("borrow, tests") == {"borrow", "tests"}
     print("debt_check self-test: PASS")
     return 0
 
@@ -159,9 +172,10 @@ def Main(argv):
     except OSError as e:
         print(f"debt_check: cannot read {path}: {e}", file=sys.stderr)
         return 2
-    areas = None
-    if args.area:
-        areas = {a.strip() for a in args.area.split(",") if a.strip()}
+    areas = ParseAreas(args.area)
+    if areas == "":
+        print("debt_check: --area names no area (empty list)", file=sys.stderr)
+        return 2
     allowed = ALLOWED + ([a for a in args.allow.split(",")] if args.allow else [])
     open_items, counts = Check(lines, areas, AllowedRegex(allowed))
     missing = MissingAreas(areas, counts)
