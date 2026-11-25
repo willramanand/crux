@@ -16071,6 +16071,11 @@ TOML_IMPL_NAMESPACE_START
 				}
 				prev = parse_type::val;
 
+				// crux patch (third_party/tomlplusplus/PATCHES.md #3): parse_value assumes a
+				// non-terminator, but a `}` can stand here, e.g. `e=[}`.
+				if (is_value_terminator(*cp))
+					set_error_and_return_default("expected value or closing ']', saw '"sv, to_sv(*cp), "'"sv);
+
 				auto val = parse_value();
 				return_if_error({});
 

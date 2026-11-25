@@ -18,3 +18,9 @@ fix) on every toml++ update. License unchanged (MIT, `LICENSE`).
    through the generated classifiers is clean under UBSan after the patch. Guarded by
    `tests/fuzz/toml/` seed `refuse-fb76-block-char` (replayed by `fuzz-replay-config` and
    `test_project.py`). Found by `crux-fuzz-config` in HX1.7 (2026-11).
+3. `parser::parse_array`: a `}` where an array element starts (`e=[}`) reached `parse_value`,
+   whose `TOML_ASSERT_ASSUME(!is_value_terminator(*cp))` fired: a fail-fast exit in Debug,
+   `__assume` (undefined behaviour) in Release. The element branch now reports "expected value
+   or closing ']'" for any value terminator, as `parse_key_value` already does after `=`.
+   Guarded by `tests/fuzz/toml/` seed `refuse-array-close-brace`. Found by `crux-fuzz-config` in
+   HX1.7 (2026-11).
