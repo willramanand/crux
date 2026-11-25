@@ -512,6 +512,14 @@ Each row: case — expected — test (step).
   which are one C pointer each (`free(p: u8*)` in std::sys::posix == `free(p: void*?)`). Any other difference ->
   E0611 naming the first module. Same module twice stays E0101; a definition (`export C fn`) never unifies.
   Picked over a std::ffi `free` / `malloc` export: works for every libc symbol, not just those two.
+- D-C372 (RF1.k, Rhift F-019) bind-c `.bind-c.toml` `key` = content only: generator, target, module, header name,
+  root count, defines, overlay, libclang file size, each input's root index + relative path + digest. Absolute root
+  paths and libclang path / mtime dropped, so a temp umbrella dir or another machine gives the same key; a moved
+  tree with the same bytes is now a cache hit (the output carries no paths).
+- D-C373 (RF1.k, Rhift F-018) `Handle*` out-params: `Uninit<Dev>.new()` + `slot.as_mut_ptr()` (a `Dev*`, also
+  passes as `Dev*?`) + `unsafe slot.assume_init()` is the one way; no implicit `(T*?)*` -> `T**` coercion (it would
+  hide a null in a non-null `T*` slot that later Crux reads trust). `p.cast<Op>()` to a `c opaque` pointee is
+  allowed (forms `Op*`, needs no size; F-014); read / write / `*p` of it stay E0607.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)

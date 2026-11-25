@@ -10413,6 +10413,26 @@ fn main():i32{
                                    "fn main() { let s = memory::c_zeroed<S>(); }\n", "E0832")
                 self.assertIn(why, json.dumps(data))
 
+    def test_c_opaque_cast_and_out_slot(self):
+        # RF1.k (Rhift F-014): `p.cast<Op>()` to a `c opaque` pointee forms `Op*` (no size
+        # needed; old code E0607). F-018: a `Handle*` out-param (`Dev*` / `Dev*?`, Dev = Op*)
+        # fills an `Uninit<Dev>` slot through `as_mut_ptr()` (D-C373).
+        self.native(
+            "module main;\nimport std::memory::Uninit;\nc opaque Dev_T;\ntype Dev = Dev_T*;\n"
+            "export C fn make_dev(out: Dev*, src: void*): c_int {\n"
+            "    unsafe {\n        out.write(src.cast<Dev_T>());\n    }\n    return 0;\n}\n"
+            "fn opt(out: Dev*?): i32 {\n    if (out == null) {\n        return 1;\n    }\n"
+            "    return 0;\n}\n"
+            "fn main(): i32 {\n    var cell: u64 = 5;\n    var slot = Uninit<Dev>.new();\n"
+            "    var rc: i32 = 0;\n    var dev: Dev? = null;\n    unsafe {\n"
+            "        rc = make_dev(slot.as_mut_ptr(), (&raw mut cell).cast<void>());\n"
+            "        dev = slot.assume_init();\n    }\n    rc = rc + opt(slot.as_mut_ptr());\n"
+            "    if (dev == null) {\n        return 9;\n    }\n    return rc + 3;\n}\n",
+            exit_code=3)
+        # A c opaque value is still refused: `*p` and `read` need a size.
+        self.reject("module main;\nc opaque Op;\nfn f(p: void*) {\n    unsafe {\n"
+                    "        let o = p.cast<Op>().read();\n    }\n}\nfn main() {}\n", "E0607")
+
     def test_c_variadic_imports(self):
         # H9.1a (spec 14, native-interop.md D-C66 / D-C78): `...` on `extern C fn` imports and
         # `extern C fn(.., ...)` pointer types; variadic arguments already C-promoted (E0870),

@@ -9853,8 +9853,10 @@ class Checker {
             if (!type_args || type_args->size() != 1 || (*type_args)[0].value) {
                 return {};
             }
-            return Type::compose(receiver.form,
-                                 resolve_local((*type_args)[0].type, (*type_args)[0].span));
+            // RF1.k (Rhift F-014): resolve `U*` as a whole, so a `c opaque` U is a pointee
+            // (forming `U*` needs no size), not a refused value type (E0607).
+            return resolve_local(Type::compose(receiver.form, (*type_args)[0].type),
+                                 (*type_args)[0].span);
         }
         if (name == "cast_mut" && receiver.form == Type::ConstPointer) {
             return Type::compose(Type::Pointer, *receiver.element);

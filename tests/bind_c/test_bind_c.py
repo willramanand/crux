@@ -300,6 +300,16 @@ def cache_cases(crux, work):
     other_define = bind(crux, header, out, extra=("--define", "EXTRA=1"))
     expect("cache: flag change -> miss", "up to date" not in other_define.stdout,
            other_define.stdout)
+    # RF1.k (Rhift F-019, D-C372): the key hashes header contents, not where they sit: the
+    # same headers bound from two other directories give byte-identical manifests.
+    manifests = []
+    for name in ("moved-a", "moved-b"):
+        shutil.copytree(FIXTURE, cache / name / "src")
+        moved = bind(crux, cache / name / "src" / "shapes.h", cache / name / "shapes.cx")
+        manifests.append((cache / name / "shapes.bind-c.toml").read_text(encoding="utf-8")
+                         if moved.returncode == 0 else moved.stderr)
+    expect("cache: same headers in another directory -> same key + manifest",
+           manifests[0] == manifests[1] and 'key = "' in manifests[0], "\n".join(manifests))
 
 
 def malformed_manifest_cases(crux, work):

@@ -1744,7 +1744,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         `true => 1` stay the way; user rejected both 2026-11-25); F-016 explicit
         `Slice<u8>.from_raw_parts(p.cast<u8>(), n)` (type args on static calls: shares lane C's fn-ref type-arg
         work; inline pointer anchor E0902); F-017 `(*self.ptr).field.m()` inside unsafe = same as via a local
-  - [ ] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
+  - [x] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
         `Handle*` (`VkDevice*?` -> non-null handle) take `&raw mut` of a nullable local / `Uninit<T>` out-slot helper
         (pairs with RF1.g); F-019 bind-c `.bind-c.toml` `key` hashes header contents, not the temp umbrella path
   - [ ] RF1.l [lane B, std] F-020 no `Box<T>` (lead pushback: `own T` + `new` already is the box): add fallible

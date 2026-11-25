@@ -2995,10 +2995,11 @@ std::optional<fs::path> clang_builtin_include() {
 // Bound on one header read for the cache digests (the parse itself is clang's).
 constexpr size_t header_max_bytes = size_t{256} * 1024 * 1024;
 
-// R6a.9c cache key: generator version, target, module, header name, include roots (absolute:
-// moving the tree is a miss), defines, libclang identity (path, size, mtime: a toolchain
-// change is a miss without loading it) and every opened header's digest. Length-prefixed
-// fields, so no two option lists hash alike.
+// R6a.9c cache key: generator version, target, module, header name, root count, defines,
+// libclang size (a toolchain change is a miss without loading it) and every opened header's
+// root index, relative path and digest. Length-prefixed fields, so no two option lists hash
+// alike. RF1.k (Rhift F-019, D-C372): content only, no absolute root path or libclang path /
+// mtime, so the same headers bound from another (temp) directory or machine give the same key.
 std::string cache_key(const Options& options, const std::vector<fs::path>& roots,
                       const std::vector<ManifestInput>& inputs) {
     Hasher hasher;
@@ -3015,9 +3016,6 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
     field(options.sysroot ? "sysroot" : "no-sysroot");
     field(std::to_string(options.system_includes.size()));
     field(std::to_string(roots.size()));
-    for (const fs::path& root : roots) {
-        field(root.generic_string());
-    }
     field(std::to_string(options.defines.size()));
     for (const std::string& define : options.defines) {
         field(define);
@@ -3028,11 +3026,8 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
     }
     std::error_code error;
     const fs::path library = libclang_path();
-    field(library.generic_string());
     const auto size = fs::file_size(library, error);
     field(error ? std::string("?") : std::to_string(size));
-    const auto stamp = fs::last_write_time(library, error);
-    field(error ? std::string("?") : std::to_string(stamp.time_since_epoch().count()));
     field(std::to_string(inputs.size()));
     for (const ManifestInput& input : inputs) {
         field(std::to_string(input.root));
