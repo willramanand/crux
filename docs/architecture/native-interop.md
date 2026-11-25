@@ -110,7 +110,7 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
 - Thread-safety (H9-4, D-C75): binding config lists `share` / `transfer` per interface with an SDK doc citation;
   the tool emits `unsafe impl Share for Com<ID3D12Device>` with the citation as the invariant comment (E0863 met);
   unlisted interfaces are neither (D3D12 command lists: `transfer` only).
-- Safe calls (H9.3e, user overrule of D-C338; D-C352..D-C361): `com.get().Method(..)` needs no `unsafe` when the
+- Safe calls (H9.3e, user overrule of D-C338; D-C352..D-C362): `com.get().Method(..)` needs no `unsafe` when the
   binding proves every argument. Two holes closed first:
   - Forging: a wrapper trusts `self` to be the interface of a live object. bind-c emits each interface as a
     sealed plain struct, not a `c struct`: `pub struct IFoo impl unsafe com::Interface { lpVtbl: const
@@ -129,6 +129,11 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
     MIDL spellings `__RPC__in` / `__RPC__in_opt` / `__RPC__out` / `__RPC__inout(_opt)`, D-C357):
     `_In_ const T*` -> `&T`, `_In_opt_ const T*` -> `(&T)?` (`com::opt_ptr`), `_Out_` / `_Inout_ T*` -> `&mut T`;
     a bound interface `_In_ X*` -> `&X` (`com::this_ptr`), `_In_opt_ X*` -> `(&X)?` (`com::opt_this`).
+    A callee that keeps such an interface (Advise sink, swap chain device, stub server) AddRefs it per COM
+    rules, so the borrow ends at the call.
+  - never a COM aggregation outer (D-C362): an interface parameter whose name contains (any case) `outer`,
+    `ctrlunk`, `unkcontrol` or `controlling` (`pUnkOuter`, `pCtrlUnk`, `pUnkControlling`,
+    `controllingUnknown`) keeps the raw pointer: the inner object holds it without AddRef.
   - never a character / 1- or 2-byte integer pointee in any direction (`_In_ LPCWSTR`, `LPCSTR`, `_Out_` /
     `_Inout_` / `__RPC__inout LPWSTR`, `char*`): a string buffer, so the callee reads or writes past a
     one-element borrow (D-C354, D-C361).
@@ -434,7 +439,10 @@ Each row: case — expected — test (step).
   `[[status]]`. The overlay can only narrow a proof or state facts bind-c cannot see (`[[single]]` D-C359,
   `[[address]]` D-C360); no entry turns an address-like or sized parameter safe. The SDK leg ships
   `tests/bind_c/sdk/com-overlay.toml` (`[[address]]` `D3D12_CPU_DESCRIPTOR_HANDLE`,
-  `D3D12_GPU_DESCRIPTOR_HANDLE`, `D3D12_GPU_VIRTUAL_ADDRESS`).
+  `D3D12_GPU_DESCRIPTOR_HANDLE`, `D3D12_GPU_VIRTUAL_ADDRESS`; `[[unsafe]]` `IClassFactory.CreateInstance`,
+  `ICallFactory.CreateCall`, `IPSFactoryBuffer.CreateProxy`, the aggregation methods D-C362 already catches by
+  name). A pointer the callee keeps past the call without AddRef is such a contract: a rule when the name shows
+  it (D-C362), else an `[[unsafe]]` entry.
 - D-C356 (H9.3e) `_Out_ T*` maps to `&mut T` (caller passes an initialized value), not `&mut Uninit<T>`: simpler
   call sites; the cost is one zero-init per call.
 - D-C357 (H9.3e) MIDL-generated headers (wincodec.h, objidlbase.h) annotate slots with `__RPC__in` / `__RPC__in_opt`
@@ -462,6 +470,17 @@ Each row: case — expected — test (step).
 - D-C361 (H9.3e verifier) The character / 1- or 2-byte pointee guard applies in every direction (`_Out_` /
   `_Inout_` / `__RPC__inout LPWSTR`, `char*` were `&mut u16` / `&mut c_char`, a one-element borrow the callee
   writes a string through).
+- D-C362 (H9.3e verifier 2) A COM aggregation outer (controlling unknown) is never a proved borrow. The inner
+  object keeps `pUnkOuter` WITHOUT AddRef (aggregation rule: an AddRef would make a cycle), so safe
+  `IClassFactory.CreateInstance<U>(Some(outer))` -> drop the outer -> `inner.cast<IX>()` called into a freed
+  outer. Rule: an interface parameter whose name contains (case-insensitive) `outer`, `ctrlunk`, `unkcontrol`
+  or `controlling` keeps the raw pointer -> `unsafe fn`; deliberately loose (a false hit only costs `unsafe`).
+  The SDK overlay also lists the hits (`IClassFactory.CreateInstance`, `ICallFactory.CreateCall`,
+  `IPSFactoryBuffer.CreateProxy`); ocidl.h `IClassFactory2.CreateInstanceLic` has the same contract (not in the
+  SDK leg's headers; the name rule covers it). Other retained interface parameters in the SDK leg (Advise-like
+  sinks, `CreateSwapChainFor*` `pDevice` / `pWindow`, `IRpcStubBuffer.Connect` / `CreateStub` `pUnkServer`,
+  `IGlobalInterfaceTable.RegisterInterfaceInGlobal`) are AddRef'd by the callee per COM rules: borrow stays
+  proved. Alternative rejected: overlay entries only (a new SDK aggregation method would be safe by default).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -530,6 +549,11 @@ Each row: case — expected — test (step).
   `SetColorContexts` x2, `OMSetRenderTargets`, `CreateSampler`, `CreateConstantBufferView`,
   `CopyDescriptorsSimple` asserted `unsafe`; no safe wrapper takes a descriptor handle / GPU VA. WARP + WIC run
   needed no new `unsafe` blocks.
+- Verifier round 2 (D-C362): `aggregation_outer_name` in `com_param` keeps an aggregation outer interface raw.
+  Fixture `com-unsound.h` +9 slots (8 outer spellings, all safe on the old code; 1 ordinary interface
+  stays proved). SDK overlay `[[unsafe]]` x3; SDK leg asserts them `unsafe` and that no wrapper borrows an outer.
+  Safe wrappers 1382 -> 1380 (non-generic 1115 -> 1114: `ICallFactory.CreateCall`; generic 267 -> 266:
+  `IClassFactory.CreateInstance`; `IPSFactoryBuffer.CreateProxy` was already `unsafe`: raw `ppProxy` / `ppv` out slots).
 
 ### H9.6 Win / Linux phase end (h9-6: 6831d436, bcc142e9, afee9b15, 96fc11f7, nits + H9.3e)
 - H9.3 Bstr part: `stdlib/std/win/bstr.cx` `Bstr` (SysAllocStringLen / SysFreeString; null = empty, embedded NULs
