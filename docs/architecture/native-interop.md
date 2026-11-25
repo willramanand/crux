@@ -399,8 +399,8 @@ Each row: case — expected — test (step).
   `pub unsafe fn` (fix round 1): the interface is a public-field `c struct` safe code can forge and a raw pointer
   argument is the C method's contract (spec section 14: a safe wrapper is a reviewed contract); safe `Com<T>` /
   `Slice` wrappers wait for H9.3a slice 2.
-- D-C339 (H9.3c) Apartment / object creation (`CoInitializeEx`, `CoCreateInstance`) in `std::win::ole`, linked by
-  an explicit `--link-lib=ole32`; `std::win::com` itself links nothing (pay for what you use; ole32 is not a default
+- D-C339 (H9.3c) Apartment / object creation (`CoInitializeEx`, `CoCreateInstance`) in `std::os::windows::ole`, linked by
+  an explicit `--link-lib=ole32`; `std::os::windows::com` itself links nothing (pay for what you use; ole32 is not a default
   library).
 - D-C340 (H9.3b) A slot bind-c cannot type (a record with an anonymous member by value) stays `void*?` with a skip
   line, never dropping the interface (every slot is one pointer); a pointer to such a record inside a COM slot /
@@ -554,7 +554,7 @@ Each row: case — expected — test (step).
 ### H9.3e safe `Com<X>` calls (h9-6)
 - bind-c `--com`: sealed `pub struct X impl unsafe com::Interface { lpVtbl; com_seal: com::Sealed; }` with a
   generated `/// Invariant:`; `com_param` proves each parameter (D-C354 / D-C357) -> `pub fn`, else `pub unsafe fn`;
-  overlay `[[unsafe]]` (D-C355, typos reported). std::win::com: `Sealed`, `unsafe interface Interface`, sealed
+  overlay `[[unsafe]]` (D-C355, typos reported). std::os::windows::com: `Sealed`, `unsafe interface Interface`, sealed
   `IUnknown`, `opt_ptr` / `opt_this`.
 - Tests: `bind-c-com` MAIN calls every proved wrapper in safe code (O0 + O2); RED: unproved raw call E0830, forged
   literal E0111, copy-out `*c.get()` E0205, safe `impl com::Interface` E0422; `__RPC__` + sized + unannotated
@@ -591,7 +591,7 @@ Each row: case — expected — test (step).
   real oleaut32: embedded NUL, null in / out, E_FAIL, LPBSTR, 20000 x 16 KiB round trips with private commit
   growth < 32 MiB, O0 + O2.
 - System import libraries (debt H9.3c ole32 row): `module_system_links` fixed table in `src/modules.cpp`
-  (std.win.ole -> ole32, std.win.bstr -> oleaut32; Windows only), appended once after `--link-lib` names (D-C346).
+  (std.os.windows.ole -> ole32, std.os.windows.bstr -> oleaut32; Windows only), appended once after `--link-lib` names (D-C346).
   Shipped std only (the table is consulted for shipped std modules), so a user module cannot pull a library in.
 - Security review (untrusted: header text, overlay TOML, vk.xml, dylib names):
   - Overlay TOML: 8 MiB file, 262144 entries per array, 1024-byte strings, control chars, unknown keys, duplicates
