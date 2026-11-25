@@ -365,11 +365,32 @@ class Loader {
         }
         return error ? std::nullopt : std::optional{stamp};
     }
+    // SO.1 (D-B3): on a case-insensitive filesystem (Windows, macOS default) `std/time/Duration.cx`
+    // exists when `std/time/duration.cx` does, so the symbol import `std::time::Duration` would
+    // pick the leaf module file. A module file counts only when its name matches exactly.
+    static bool exact_case([[maybe_unused]] const fs::path& path) {
+#if defined(_WIN32) || defined(__APPLE__)
+        std::error_code error;
+        const auto want = path.filename();
+        for (fs::directory_iterator it(path.parent_path(), error), end; !error && it != end;
+             it.increment(error)) {
+            if (it->path().filename() == want) {
+                return true;
+            }
+        }
+        return false;
+#else
+        return true;
+#endif
+    }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
-        const bool found = overlay(path) || fs::exists(path, error);
+        bool found = overlay(path) || fs::exists(path, error);
         if (error) {
             unusable(unit, import, error);
+        }
+        if (found && !overlay(path)) {
+            found = exact_case(path);
         }
         note(InputProbe::Exists, path, found);
         return found;
