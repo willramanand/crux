@@ -432,3 +432,8 @@ L1473 -> L1519, L801 -> L847. Old binary = d1b93001 build unless named.
 - Triage (`debt_check.py` on the 22 HX1.4 tags): 297 -> 0 open of 417; 29 ticked, 160 -> HX2 (test rigor / precision),
   58 -> HX3 (wording, spans, tooling), 40 -> N (features refused cleanly), 4 -> P2, 4 -> H4.4 (ARM / macOS hosts),
   2 -> user call (D913 fn pointer equality, D914 AllocRef split).
+- Gates (rebased tip): G3 141 / 144, the 3 fails rerun alone green (sanitize-address load; conformance /
+  ir-sink-equivalence hit a half-edited test_cache_invalidation, fixed 55557a7e) + test_raw_memory_forget_linear
+  (L1418 made its plain `<T>` wrappers illegal; wrappers now `<linear T>`, 706e4c57). Linux (WSL Debug build)
+  17 / 17 HX1.4 tests OK. Full recheck sweep: 5 E9000 lines, all std `replace<ref T>` / `main$present`
+  instances the recheck now reaches (std-unit errors were dropped before) -> HX2 debt rows; not 0.
