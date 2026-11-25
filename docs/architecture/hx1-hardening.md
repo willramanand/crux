@@ -230,8 +230,8 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 11. D1001 (HX1.2, L1625): each `from_raw_parts_split` view takes a loan below every anchor loan at its call site's
     split origin (call 6 built). Sibling views never conflict; anchor use conflicts for the views' whole life.
 12. D1002 (HX1.2, L701): `CRUX_INTERNAL_BORROW_SPARSE_FAULT=oracle` = seeded oracle_verify mismatch (test-only hook,
-     CROSSCHECK only). Meter / perf rows of the borrow engine -> P2 (call 2); slow-tier / model / corpus-run rows ->
-     HX1.3; precision-only rows (sound refusals) -> HX2.
+    CROSSCHECK only). Meter / perf rows of the borrow engine -> P2 (call 2); slow-tier / model / corpus-run rows ->
+    HX1.3; precision-only rows (sound refusals) -> HX2.
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
