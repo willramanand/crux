@@ -177,6 +177,15 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D906 (H7.2) Narrowing to `f16` / `bf16` traps like `f64 -> f32` (P0004 run time, E0501 constant): a finite
   f32 / f64 past +-max, an integer that rounds to inf (f16: |v| >= 65520; bf16: u128 >= 2^128 - 2^119);
   +-inf / NaN pass; arithmetic overflow gives inf (IEEE). Alt: narrowing saturates to inf silently.
+- D907 (H7.3) `Simd` / `TxN` need no import; `Simd<T, N>`, `simd.Simd` and `std::simd::Simd` all name the
+  builtin (no stdlib/std/simd.cx yet); a `TxN` alias resolves before user types of that name. Alt: std module.
+- D908 (H7.3) Method spellings: `mask.select(a, b)`, `a.shuffle([..])` / `a.shuffle(b, [..])`,
+  `X.splat(x)` / `X.from_array(a)` / `X.load(xs, i)` on a `TxN` alias, `v.store(ys, i)` -> no free `select` /
+  `shuffle` names in every scope (spec rules 3-4 reworded). Alt: free builtins (collide with user fns).
+- D909 (H7.3) Operators take two values of one Simd type: no scalar broadcast (`v * 2.0` = E0102, write
+  `splat`), shift counts are the same Simd type (per-lane counts). Alt: implicit splat (hidden cost / type).
+- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
+  failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
 ## File map
 - Backend: `src/codegen/emit.cpp`, `src/codegen/emit.hpp`, `src/codegen/llvm_api.def`, `src/codegen/llvm_sink.cpp`
@@ -301,3 +310,16 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   Fixtures (glslang 16.2 + spirv-reflect, GL_EXT_shader_explicit_arithmetic_types_float16 / 16bit_storage /
   bfloat16): f16_std430, f16_scalar, bf16_scalar ok; f16_std140 array stride 16 = E0841. Left: `Simd` rows
   (after H7.3), hlsl `bf16` E0841 (D902; hlsl_cbuffer check skipped until H3.4b).
+- H7.3 + H7.3g (`h7-3`): Type::simd_of interns `Simd<T, N>` (Named, element = lane, length = N;
+  src/source.cpp), simd_alias / simd_type (E0850) in resolve_type_shape (src/checker.cpp); layout
+  next_pow2(N * size) aligned to it (x86 rule; IrTypes alignment of `<N x T>` = bit_ceil), Plain iff no tail
+  padding (E0832), `c struct` fields OK. GPU rows: GpuChecker::describe_simd (src/layout.cpp) -> vec2 / vec4
+  (f16 / f64 lanes too), E0841 + fix for N = 3 / 1 / > 4 / no GPU scalar; fixtures simd_* (22 cases).
+  Ops: checker simd_method / simd_static / simd_binary -> Expr::PointerMethod `simd.<op>`; lowering
+  src/lowering/simd.cpp (vector with.overflow + reduce.or guard, sdiv MIN/-1, shift `uge bits`, masks = sext
+  of icmp / fcmp, select / any / all on `icmp slt 0`, reduce_add widened 2x + range check (i128 in order),
+  float reduce_add = reduce.fadd from -0.0, min / max = minimumnum, f16 lanes via f32, mul_add f16 via f64),
+  sinks gain extractelement / insertelement / shufflevector, FunctionBuilder lane-aware icmp / select /
+  overflow / cast. Lane places = `T` GEP from the vector start. Tests: test_simd_type_layout,
+  _gpu_layout_rows, _ops (O0 + O2), _traps_and_rejections, _ir; manual 24-simd. Debt: hardening-debt.md
+  `H7.3` rows (ABI > 16 B by pointer, C twins, aarch64 cap, debug info, D896 lane names, asm rows, op matrix).

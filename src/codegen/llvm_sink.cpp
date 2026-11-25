@@ -1217,6 +1217,25 @@ Ref LlvmSink::insert(IrType, Ref aggregate, IrType, Ref element, size_t index) {
     return make(api.LLVMBuildInsertValue(builder, value(aggregate), value(element),
                                          static_cast<unsigned>(index), temporary_name()));
 }
+Ref LlvmSink::extract_element(IrType, Ref vector, Ref index) {
+    return make(
+        api.LLVMBuildExtractElement(builder, value(vector), value(index), temporary_name()));
+}
+Ref LlvmSink::insert_element(IrType, Ref vector, Ref element, Ref index) {
+    return make(api.LLVMBuildInsertElement(builder, value(vector), value(element), value(index),
+                                           temporary_name()));
+}
+Ref LlvmSink::shuffle(IrType, Ref a, Ref b, IrType, const std::vector<uint32_t>& mask) {
+    auto* i32 = api.LLVMInt32TypeInContext(context);
+    std::vector<LLVMValueRef> lanes;
+    lanes.reserve(mask.size());
+    for (const auto index : mask) {
+        lanes.push_back(api.LLVMConstInt(i32, index, 0));
+    }
+    auto* constant = api.LLVMConstVector(lanes.data(), static_cast<unsigned>(lanes.size()));
+    return make(
+        api.LLVMBuildShuffleVector(builder, value(a), value(b), constant, temporary_name()));
+}
 Ref LlvmSink::phi(IrType ir, const std::vector<std::pair<Ref, std::string>>& incoming) {
     auto* built = api.LLVMBuildPhi(builder, type(ir), temporary_name());
     std::vector<LLVMValueRef> values;

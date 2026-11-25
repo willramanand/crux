@@ -75,7 +75,40 @@ bool floating(IrType type) {
 unsigned float_rank(IrType type) {
     return type->kind == IrTypeNode::Double ? 2 : type->kind == IrTypeNode::Float ? 1 : 0;
 }
+// H7.3: the lane of a `<N x T>` vector, else the type itself; lane-wise ops check the lane.
+IrType lane_of(IrType type) {
+    return type->kind == IrTypeNode::Vector ? type->element : type;
+}
+bool integer_lanes(IrType type) {
+    return lowering::integer(lane_of(type));
+}
+bool floating_lanes(IrType type) {
+    return floating(lane_of(type));
+}
+// Same vector shape (lane count) on both sides of a lane-wise cast, or both scalars.
+bool same_shape(IrType a, IrType b) {
+    return (a->kind == IrTypeNode::Vector) == (b->kind == IrTypeNode::Vector) &&
+           (a->kind != IrTypeNode::Vector || a->length == b->length);
+}
 } // namespace
+std::string intrinsic_suffix(IrType type) {
+    switch (type->kind) {
+    case IrTypeNode::Int:
+        return "i" + std::to_string(type->bits);
+    case IrTypeNode::Float:
+        return "f32";
+    case IrTypeNode::Double:
+        return "f64";
+    case IrTypeNode::Half:
+        return "f16";
+    case IrTypeNode::BFloat:
+        return "bf16";
+    case IrTypeNode::Vector:
+        return "v" + std::to_string(type->length) + intrinsic_suffix(type->element);
+    default:
+        return type.text();
+    }
+}
 const char* text(AtomicOrder order) {
     switch (order) {
     case AtomicOrder::Monotonic:
@@ -1108,6 +1141,15 @@ Ref FunctionBuilder::gep(IrType source, Ref base,
     return built;
 }
 Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inbounds) {
+    if (array.pointee->kind == IrTypeNode::Vector) {
+        // H7.3: lane i of an in-memory `<N x T>` sits at byte i * size(T) (simd.md Lane
+        // semantics), so a lane place is a `T` offset from the vector's start.
+        expect("lane index", types.i64(), index.type);
+        const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
+        const auto lane = array.pointee->element;
+        return {gep(lane, array.ptr, indices, inbounds), lane, array.root,
+                inner_align(types, array.align, 0, lane)};
+    }
     if (array.pointee->kind != IrTypeNode::Array) {
         mismatch("element", "an array", array.pointee);
     }
@@ -1231,41 +1273,49 @@ std::optional<bool> FunctionBuilder::known_bool(const Value& value) const {
     return sink.known_bool(value.ref);
 }
 
+IrType FunctionBuilder::truth_type(IrType type) {
+    return type->kind == IrTypeNode::Vector ? types.vector(type->length, types.i1()) : types.i1();
+}
 Value FunctionBuilder::icmp(Pred pred, const Value& a, const Value& b) {
-    if (!lowering::integer(a.type) && a.type->kind != IrTypeNode::Ptr) {
+    if (!integer_lanes(a.type) && a.type->kind != IrTypeNode::Ptr) {
         mismatch("icmp", "an integer or ptr", a.type);
     }
     expect("icmp", a.type, b.type);
-    return {types.i1(), emit().icmp(pred, a.type, a.ref, b.ref)};
+    return {truth_type(a.type), emit().icmp(pred, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::fcmp(FPred pred, const Value& a, const Value& b) {
-    if (!floating(a.type)) {
+    if (!floating_lanes(a.type)) {
         mismatch("fcmp", "a floating type", a.type);
     }
     expect("fcmp", a.type, b.type);
-    return {types.i1(), emit().fcmp(pred, a.type, a.ref, b.ref)};
+    return {truth_type(a.type), emit().fcmp(pred, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::select(const Value& condition, const Value& a, const Value& b) {
-    expect("select", types.i1(), condition.type);
+    // A vector select takes one i1 per lane (sinks spell `<N x i1>` from the value type).
+    expect("select", truth_type(a.type), condition.type);
     expect("select", a.type, b.type);
     return {a.type, emit().select(a.type, condition.ref, a.ref, b.ref)};
 }
 Value FunctionBuilder::binary(BinOp op, const Value& a, const Value& b) {
     bool fp = op == BinOp::FAdd || op == BinOp::FSub || op == BinOp::FMul || op == BinOp::FDiv;
-    if (fp ? !floating(a.type) : !lowering::integer(a.type)) {
+    if (fp ? !floating_lanes(a.type) : !integer_lanes(a.type)) {
         mismatch(text(op), fp ? "a floating type" : "an integer type", a.type);
     }
     expect(text(op), a.type, b.type);
     return {a.type, emit().binary(op, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::fneg(const Value& a) {
-    if (!floating(a.type)) {
+    if (!floating_lanes(a.type)) {
         mismatch("fneg", "a floating type", a.type);
     }
     return {a.type, emit().fneg(a.type, a.ref)};
 }
 Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
-    auto from = value.type;
+    // H7.3: a lane-wise cast checks the lanes of two vectors of one length.
+    const bool shaped = same_shape(value.type, to);
+    auto from = lane_of(value.type);
+    const auto whole = to;
+    to = lane_of(to);
     bool ok = false;
     switch (op) {
     case CastOp::Sext:
@@ -1300,10 +1350,10 @@ Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
         ok = lowering::integer(from) && to->kind == IrTypeNode::Ptr;
         break;
     }
-    if (!ok) {
-        mismatch(std::string(text(op)) + " to " + to.text(), "a convertible type", from);
+    if (!ok || !shaped) {
+        mismatch(std::string(text(op)) + " to " + whole.text(), "a convertible type", value.type);
     }
-    return {to, emit().cast(op, from, value.ref, to)};
+    return {whole, emit().cast(op, value.type, value.ref, whole)};
 }
 Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
     const auto* fields = types.fields(aggregate.type);
@@ -1324,18 +1374,65 @@ Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t
             emit().insert(aggregate.type, aggregate.ref, value.type, value.ref, index)};
 }
 Value FunctionBuilder::overflow(Overflow op, const Value& a, const Value& b) {
-    if (!lowering::integer(a.type)) {
+    if (!integer_lanes(a.type)) {
         mismatch("overflow", "an integer type", a.type);
     }
     expect("overflow", a.type, b.type);
-    auto pair = types.literal({a.type, types.i1()}, true);
-    const auto& callee =
-        module.intrinsic({std::string("llvm.") + text(op) + ".with.overflow." + a.type.text(),
-                          pair,
-                          {a.type, a.type},
-                          {{}, {}},
-                          {}});
+    auto pair = types.literal({a.type, truth_type(a.type)}, true);
+    const auto& callee = module.intrinsic(
+        {std::string("llvm.") + text(op) + ".with.overflow." + intrinsic_suffix(a.type),
+         pair,
+         {a.type, a.type},
+         {{}, {}},
+         {}});
     return *call(callee, {a, b});
+}
+Value FunctionBuilder::extract_element(const Value& vector, const Value& index) {
+    if (vector.type->kind != IrTypeNode::Vector) {
+        mismatch("extractelement", "a vector", vector.type);
+    }
+    expect("extractelement index", types.i64(), index.type);
+    return {vector.type->element, emit().extract_element(vector.type, vector.ref, index.ref)};
+}
+Value FunctionBuilder::insert_element(const Value& vector, const Value& value, const Value& index) {
+    if (vector.type->kind != IrTypeNode::Vector) {
+        mismatch("insertelement", "a vector", vector.type);
+    }
+    expect("insertelement", vector.type->element, value.type);
+    expect("insertelement index", types.i64(), index.type);
+    return {vector.type, emit().insert_element(vector.type, vector.ref, value.ref, index.ref)};
+}
+Value FunctionBuilder::shuffle(const Value& a, const Value& b, const std::vector<uint32_t>& mask) {
+    if (a.type->kind != IrTypeNode::Vector || mask.empty()) {
+        mismatch("shufflevector", "a vector and a mask", a.type);
+    }
+    expect("shufflevector", a.type, b.type);
+    for (const auto index : mask) {
+        if (index >= 2 * a.type->length) {
+            mismatch("shufflevector index " + std::to_string(index), "a lane of the inputs",
+                     a.type);
+        }
+    }
+    const auto result = types.vector(mask.size(), a.type->element);
+    return {result, emit().shuffle(a.type, a.ref, b.ref, result, mask)};
+}
+Value FunctionBuilder::splat(const Value& lane, uint64_t lanes) {
+    const auto vector = types.vector(lanes, lane.type);
+    const auto one = insert_element(poison(vector), lane, integer(types.i64(), "0"));
+    return shuffle(one, poison(vector), std::vector<uint32_t>(lanes, 0));
+}
+Value FunctionBuilder::intrinsic_call(const std::string& name, IrType result,
+                                      const std::vector<Value>& arguments) {
+    std::vector<IrType> parameters;
+    std::vector<Arg> args;
+    parameters.reserve(arguments.size());
+    for (const auto& argument : arguments) {
+        parameters.push_back(argument.type);
+        args.emplace_back(argument);
+    }
+    const auto& callee =
+        module.intrinsic({name, result, parameters, std::vector<IrType>(arguments.size()), {}});
+    return *call(callee, args);
 }
 Value FunctionBuilder::phi(IrType type,
                            const std::vector<std::pair<Value, std::string>>& incoming) {

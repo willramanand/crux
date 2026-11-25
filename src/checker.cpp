@@ -5451,7 +5451,7 @@ class Checker {
         const auto dot = e->text.find('.');
         if (dot == std::string::npos ||
             (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) ||
-            int_static(*e) || retype_primitive(*e) || raw_view_call(*e)) {
+            int_static(*e) || simd_static(*e) || retype_primitive(*e) || raw_view_call(*e)) {
             return;
         }
         const auto root = e->text.substr(0, dot);
@@ -9729,6 +9729,287 @@ class Checker {
         }
         return true;
     }
+    // H7.3 (spec SIMD rule 3): a lane-wise binary operator on two values of one Simd type. No
+    // `==` / `<` (vectors implement neither Eq nor Order): compares are `lanes_*` methods.
+    void simd_binary(E& e, bool logical, bool compare, bool shift) {
+        const auto& op = e->text;
+        const Type t = e->args[0]->type;
+        if (logical || compare) {
+            s.fail("E0102",
+                   "Simd values have no '" + op +
+                       "'; compare lanes with lanes_eq / lanes_ne / lanes_lt / lanes_le / "
+                       "lanes_gt / lanes_ge (a lane mask)",
+                   e->span);
+        }
+        if (!t.simd() || !(e->args[1]->type == t)) {
+            s.fail("E0102",
+                   "operator '" + op + "' needs two values of one Simd type; found `" +
+                       display_type(t) + "` and `" + display_type(e->args[1]->type) +
+                       "` (use T.splat(x) for a scalar)",
+                   e->span);
+        }
+        const Type& lane = *t.element;
+        const bool wrapping = op == "+%" || op == "-%" || op == "*%";
+        if (lane.floating() ? op != "+" && op != "-" && op != "*" && op != "/"
+                            : !(wrapping || shift || op == "+" || op == "-" || op == "*" ||
+                                op == "/" || op == "%" || op == "&" || op == "|" || op == "^")) {
+            s.fail("E0102",
+                   "operator '" + op + "' does not apply to `" + display_type(t) + "` lanes",
+                   e->span);
+        }
+        e->type = t;
+    }
+    // H7.3 (spec 5 SIMD and numeric hardware rules 2-4, simd.md Lane semantics): compiler-known
+    // methods of `Simd<T, N>`. `v.op(..)` and `X.splat(x)` / `X.from_array(a)` (X a `TxN`
+    // alias) become Expr::PointerMethod "simd.<op>" (args = the receiver first, then the
+    // arguments; cast_type = the receiver's Simd type). No constant folding: a Simd value is
+    // never a constant (lowering builds it per lane, also at O0).
+    static Type simd_receiver(Type receiver) {
+        while (receiver.reference()) {
+            receiver = *receiver.element;
+        }
+        return receiver;
+    }
+    // The D898 mask of `Simd<T, N>`: `Simd<iK, N>`, K = bits of T.
+    static Type simd_mask(const Type& t) {
+        return Type::simd_of(Type{TypeName("i" + std::to_string(t.element->bits()))}, t.length);
+    }
+    // The result of `v.name(..)` on a Simd receiver, nothing for an unknown name (the shuffle
+    // result needs its index array, so it is the receiver here and set when checked).
+    static std::optional<Type> simd_method_type(Type receiver, std::string_view name) {
+        receiver = simd_receiver(receiver);
+        if (!receiver.simd()) {
+            return std::nullopt;
+        }
+        static const std::set<std::string, std::less<>> same{
+            "min", "max", "abs", "sqrt", "floor", "ceil", "round", "trunc", "mul_add", "shuffle"};
+        static const std::set<std::string, std::less<>> lane{
+            "reduce_add", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor"};
+        if (same.contains(name)) {
+            return receiver;
+        }
+        if (lane.contains(name)) {
+            return *receiver.element;
+        }
+        if (name.starts_with("lanes_") &&
+            (name == "lanes_eq" || name == "lanes_ne" || name == "lanes_lt" || name == "lanes_le" ||
+             name == "lanes_gt" || name == "lanes_ge")) {
+            return simd_mask(receiver);
+        }
+        if (name == "any" || name == "all") {
+            return Type{"bool"};
+        }
+        if (name == "to_array") {
+            return Type::array(*receiver.element, receiver.length);
+        }
+        if (name == "select") {
+            return receiver; // refined from the operands when checked
+        }
+        if (name == "store") {
+            return Type{"void"};
+        }
+        return std::nullopt;
+    }
+    // `Slice<T>` / `SliceMut<T>` of the lanes of `t` (spec SIMD rule 2 load / store).
+    static Type simd_view(const Type& t, bool exclusive) {
+        return Type::compose(exclusive ? Type::MutableReference : Type::SharedReference,
+                             Type::array(*t.element, Type::unsized));
+    }
+    // `f32x4.splat(x)` / `f32x4.from_array(a)` / `f32x4.load(xs, i)`: {the Simd type, the
+    // member}, else nothing.
+    std::optional<std::pair<Type, std::string>> simd_static(const Expr& e) const {
+        if (e.kind != Expr::Call || e.type_args || local_root(e.text)) {
+            return std::nullopt;
+        }
+        const auto dot = e.text.find('.');
+        if (dot == std::string::npos || e.text.find('.', dot + 1) != std::string::npos) {
+            return std::nullopt;
+        }
+        const auto root = e.text.substr(0, dot);
+        std::string member = e.text.substr(dot + 1);
+        if (member != "splat" && member != "from_array" && member != "load") {
+            return std::nullopt;
+        }
+        if (const auto alias = simd_alias(root)) {
+            return std::pair{Type::simd_of(canonical_type(alias->first), alias->second),
+                             std::move(member)};
+        }
+        // `type V3 = Simd<f32, 3>;` names a Simd of any lane count (spec SIMD rule 1): the only
+        // spelling with static members when N is not a `TxN` name.
+        if (const auto named = visible_alias(program, unit, root);
+            named && named->alias.generics.empty() && named->alias.resolved &&
+            named->alias.resolved->simd()) {
+            return std::pair{*named->alias.resolved, std::move(member)};
+        }
+        return std::nullopt;
+    }
+    void simd_arity(const E& e, size_t count, const std::string& what) {
+        if (e->args.size() != count + 1) {
+            s.fail("E0102", e->text + " takes " + what, e->span);
+        }
+    }
+    void simd_lanes_need(const E& e, const Type& t, bool ok, const std::string& what) {
+        if (!ok) {
+            s.fail("E0102",
+                   e->text + " needs " + what + " lanes; `" + display_type(t) + "` has " +
+                       display_type(*t.element) + " lanes",
+                   e->span);
+        }
+    }
+    // `v.op(..)` on a Simd receiver (MethodCall) or `X.splat(x)` / `X.from_array(a)` (Call);
+    // false when `e` is neither.
+    bool simd_method(E& e) {
+        Type t;
+        std::string op;
+        if (auto found = simd_static(*e)) {
+            t = found->first;
+            op = std::move(found->second);
+            if (op == "load") {
+                // Bounds-checked unaligned load of lanes xs[i .. i + N] (P0006).
+                if (e->args.size() != 2) {
+                    s.fail("E0102",
+                           e->text + " takes a " + display_type(simd_view(t, false)) +
+                               " and a usize index",
+                           e->span);
+                }
+                expression(e->args[0], simd_view(t, false));
+                expression(e->args[1], Type{"usize"});
+                dereference(e->args[1]);
+            } else if (e->args.size() != 1) {
+                s.fail("E0102",
+                       e->text + " takes one " +
+                           display_type(op == "splat" ? *t.element
+                                                      : Type::array(*t.element, t.length)) +
+                           " value",
+                       e->span);
+            }
+            if (op != "load") {
+                expression(e->args[0],
+                           op == "splat" ? *t.element : Type::array(*t.element, t.length));
+            }
+            e->kind = Expr::PointerMethod;
+            e->type = t;
+            e->cast_type = t;
+            e->is_place = false;
+            e->text = "simd." + op;
+            return true;
+        }
+        if (e->kind != Expr::MethodCall || e->args.empty()) {
+            return false;
+        }
+        const auto self_hint = hint(e->args[0]);
+        if (!self_hint || !simd_method_type(*self_hint, e->text)) {
+            return false;
+        }
+        op = e->text;
+        if (e->type_args) {
+            s.fail("E0102", "'" + op + "' is not generic; drop the type arguments", e->span);
+        }
+        expression(e->args[0]);
+        dereference(e->args[0]);
+        t = e->args[0]->type;
+        const Type& lane = *t.element;
+        Type result = *simd_method_type(t, op);
+        const auto same_operands = [&](size_t count) {
+            simd_arity(e, count,
+                       count == 1 ? "one " + display_type(t) + " argument"
+                                  : std::to_string(count) + " " + display_type(t) + " arguments");
+            for (size_t i = 1; i <= count; ++i) {
+                expression(e->args[i], t);
+                dereference(e->args[i]);
+            }
+        };
+        if (op.starts_with("lanes_") || op == "min" || op == "max") {
+            same_operands(1);
+        } else if (op == "mul_add") {
+            simd_lanes_need(e, t, lane.floating(), "float");
+            same_operands(2);
+        } else if (op == "sqrt" || op == "floor" || op == "ceil" || op == "round" ||
+                   op == "trunc") {
+            simd_lanes_need(e, t, lane.floating(), "float");
+            simd_arity(e, 0, "no arguments");
+        } else if (op == "abs") {
+            simd_lanes_need(e, t, lane.floating() || lane.signed_int(), "signed integer or float");
+            simd_arity(e, 0, "no arguments");
+        } else if (op == "reduce_and" || op == "reduce_or" || op == "reduce_xor") {
+            simd_lanes_need(e, t, lane.integer(), "integer");
+            simd_arity(e, 0, "no arguments");
+        } else if (op == "store") {
+            // Bounds-checked unaligned store of the lanes to ys[i .. i + N] (P0006).
+            simd_arity(e, 2, "a " + display_type(simd_view(t, true)) + " and a usize index");
+            expression(e->args[1], simd_view(t, true));
+            expression(e->args[2], Type{"usize"});
+            dereference(e->args[2]);
+        } else if (op.starts_with("reduce_") || op == "to_array") {
+            simd_arity(e, 0, "no arguments");
+        } else if (op == "any" || op == "all") {
+            simd_lanes_need(e, t, lane.integer(), "integer (mask)");
+            simd_arity(e, 0, "no arguments");
+        } else if (op == "select") {
+            // D897 / D908: `mask.select(a, b)` picks a's lane where the mask lane's sign bit is
+            // set, else b's; a and b are one Simd type with N lanes of the mask's width.
+            simd_lanes_need(e, t, lane.integer(), "integer (mask)");
+            simd_arity(e, 2, "two Simd arguments of one type");
+            expression(e->args[1]);
+            dereference(e->args[1]);
+            result = e->args[1]->type;
+            if (!result.simd() || result.length != t.length ||
+                result.element->bits() != lane.bits()) {
+                s.fail("E0102",
+                       "select on a `" + display_type(t) + "` mask needs Simd operands of " +
+                           std::to_string(t.length) + " lanes of " + std::to_string(lane.bits()) +
+                           " bits, found `" + display_type(result) + "`",
+                       e->args[1]->span);
+            }
+            expression(e->args[2], result);
+            dereference(e->args[2]);
+        } else if (op == "shuffle") {
+            simd_shuffle(e, t, result);
+        }
+        e->kind = Expr::PointerMethod;
+        e->type = result;
+        e->cast_type = t;
+        e->is_place = false;
+        e->text = "simd." + op;
+        return true;
+    }
+    // `a.shuffle([i0, ..])` / `a.shuffle(b, [i0, ..])` (spec SIMD rule 4): a constant index
+    // array of M = 1..64 entries, each < N (one input) or < 2N (lanes of a, then b), else
+    // E0852. The two-input form keeps b; the one-input form passes a twice (lowering). The
+    // indices land in the array literal's constants; `result` becomes `Simd<T, M>`.
+    void simd_shuffle(E& e, const Type& t, Type& result) {
+        if (e->args.size() != 2 && e->args.size() != 3) {
+            s.fail("E0102", "shuffle takes `[indices]` or `other, [indices]`", e->span);
+        }
+        const bool pair = e->args.size() == 3;
+        if (pair) {
+            expression(e->args[1], t);
+            dereference(e->args[1]);
+        }
+        auto& indices = e->args.back();
+        if (indices->kind != Expr::ArrayLiteral || indices->args.empty() ||
+            indices->args.size() > 64) {
+            s.fail("E0852",
+                   "shuffle indices must be an array literal of 1 to 64 constant lane numbers",
+                   indices->span);
+        }
+        const uint64_t limit = pair ? 2 * t.length : t.length;
+        for (auto& index : indices->args) {
+            expression(index, Type{"usize"});
+            if (!index->constant || *index->constant < 0 ||
+                *index->constant >= static_cast<Wide>(limit)) {
+                s.fail("E0852",
+                       index->constant
+                           ? "shuffle index " +
+                                 std::to_string(static_cast<uint64_t>(*index->constant)) +
+                                 " is outside lanes 0.." + std::to_string(limit - 1)
+                           : std::string("shuffle index must be a constant lane number"),
+                       index->span);
+            }
+        }
+        indices->type = Type::array(Type{"usize"}, indices->args.size());
+        result = Type::simd_of(*t.element, indices->args.size());
+    }
     // `T.from_le_bytes([1, 2, 3, 4])` with constant bytes: the folded T (little-endian targets
     // only, so `ne` = `le`); nothing when a byte is not constant.
     static std::optional<Wide> fold_int_bytes(std::string_view op, const Expr& bytes,
@@ -10710,7 +10991,8 @@ class Checker {
     }
     void array_place(E& e) {
         dereference(e);
-        if (e->type.form != Type::Array) {
+        // H7.3: `v[i]` reads / writes lane i of a Simd (spec SIMD rule 2).
+        if (e->type.form != Type::Array && !e->type.simd()) {
             s.fail("E0102", "type '" + e->type.name + "' is not an array or slice", e->span);
         }
         if (!e->is_place) {
@@ -11322,6 +11604,9 @@ class Checker {
         if (auto found = int_static(*e)) {
             return found->first;
         }
+        if (auto found = simd_static(*e)) {
+            return found->first;
+        }
         if (auto converted = distinct_conversion_type(*e)) {
             return converted;
         }
@@ -11399,6 +11684,9 @@ class Checker {
                 if (auto bits = type ? int_method_type(*type, method) : std::nullopt) {
                     return bits;
                 }
+                if (auto lanes = type ? simd_method_type(*type, method) : std::nullopt) {
+                    return lanes;
+                }
                 auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return method_hint(f, type);
             }
@@ -11444,6 +11732,9 @@ class Checker {
             }
             if (auto bits = type ? int_method_type(*type, e->text) : std::nullopt) {
                 return bits;
+            }
+            if (auto lanes = type ? simd_method_type(*type, e->text) : std::nullopt) {
+                return lanes;
             }
             auto f = type ? any_method(*type, e->text, e->span) : nullptr;
             return method_hint(f, type);
@@ -11515,8 +11806,9 @@ class Checker {
                 }
                 return {};
             }
-            return base && base->form == Type::Array ? std::optional<Type>{*base->element}
-                                                     : std::optional<Type>{};
+            return base && (base->form == Type::Array || base->simd())
+                       ? std::optional<Type>{*base->element}
+                       : std::optional<Type>{};
         }
         if (e->kind == Expr::Unary) {
             if (e->text == "!") {
@@ -12168,6 +12460,21 @@ class Checker {
             check_match(*e, expected, false);
             break;
         case Expr::ArrayLiteral: {
+            if (expected && expected->simd()) {
+                // H7.3 (spec SIMD rule 2): `let v: f32x4 = [1.0, 2.0, 3.0, 4.0];`, one value
+                // per lane.
+                if (e->args.size() != expected->length) {
+                    s.fail("E0102",
+                           "Simd literal has " + std::to_string(e->args.size()) +
+                               " lanes; expected " + std::to_string(expected->length),
+                           e->span);
+                }
+                for (auto& element : e->args) {
+                    expression(element, *expected->element);
+                }
+                e->type = *expected;
+                break;
+            }
             if (!expected || expected->form != Type::Array || expected->length == Type::unsized) {
                 s.fail("E0102", "an array literal requires an expected fixed array type T[N]",
                        e->span);
@@ -12657,6 +12964,9 @@ class Checker {
             if (int_static(*e) && int_method(e)) {
                 break; // H7.1 `T.from_be(v)` / `T.from_le_bytes(b)` ..
             }
+            if (simd_static(*e) && simd_method(e)) {
+                break; // H7.3 `f32x4.splat(x)` / `f32x4.from_array(a)`
+            }
             if (constant_initializer && int_constant_call(e)) {
                 break; // H7.1 `K.count_ones()` in a const initializer folds
             }
@@ -12762,6 +13072,9 @@ class Checker {
             }
             if (int_method(e)) {
                 break; // H7.1 integer bit / byte methods
+            }
+            if (simd_method(e)) {
+                break; // H7.3 Simd lane methods
             }
             if (fn_pointer_call(e)) {
                 break;
@@ -12984,6 +13297,19 @@ class Checker {
                         e->span);
                 }
             }
+            if (e->type.simd() || e->args[0]->type.simd()) {
+                // H7.3 (spec SIMD rule 4): `v as Simd<U, N>` converts lane by lane with the
+                // scalar `as` rules (checked per lane); another lane count is no conversion.
+                const auto& from = e->args[0]->type;
+                if (!e->type.simd() || !from.simd() || from.length != e->type.length) {
+                    s.fail("E0102",
+                           "'as' converts a Simd only to a Simd of the same lane count; found `" +
+                               display_type(from) + "` as `" + display_type(e->type) +
+                               "` (memory::bitcast reinterprets bits)",
+                           e->span);
+                }
+                break;
+            }
             if (e->type.character()) {
                 s.fail("E0102", "'as char' is not a conversion; use char.from_u32(x): char? (D535)",
                        e->span);
@@ -13053,6 +13379,18 @@ class Checker {
             }
             expression(e->args[0], target);
             e->type = e->args[0]->type;
+            if (e->type.simd()) {
+                // H7.3 (spec SIMD rule 3): lane-wise `-` (checked on integer lanes), `-%` and
+                // `~` (integer lanes).
+                const Type& lane = *e->type.element;
+                if (e->text == "!" || ((e->text == "~" || e->text == "-%") && !lane.integer())) {
+                    s.fail("E0102",
+                           "operator '" + e->text + "' does not apply to `" +
+                               display_type(e->type) + "` lanes",
+                           e->span);
+                }
+                break;
+            }
             if (e->text == "!" && e->type.name != "bool") {
                 s.fail("E0102", "logical negation requires bool", e->span);
             }
@@ -13196,6 +13534,10 @@ class Checker {
                     pointer_operator(e->span);
                 }
                 e->type = Type{"bool"};
+                break;
+            }
+            if (e->args[0]->type.simd() || e->args[1]->type.simd()) {
+                simd_binary(e, logical, compare, shift);
                 break;
             }
             // `("a" + "b") + ("c" + "d")`: an operand only shows it is text once checked (a

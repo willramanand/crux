@@ -149,6 +149,17 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     if (from == to) {
         return v;
     }
+    if (from.simd()) {
+        // H7.3 (spec SIMD rule 4): lane by lane with the scalar `as` rules, so each lane keeps
+        // its check (P0004); O2 merges the lanes back into vector code.
+        auto out = fn.poison(ir(to));
+        for (uint64_t i = 0; i < from.length; ++i) {
+            const auto index = fn.integer(types.i64(), std::to_string(i));
+            const auto lane = cast(fn.extract_element(v, index), *from.element, *to.element, span);
+            out = fn.insert_element(out, lane, index);
+        }
+        return out;
+    }
     if (from.character()) {
         // A char is its u32 scalar: `as u32` is no instruction, other widths cast from u32.
         return cast(v, Type{"u32"}, to, span);
@@ -267,6 +278,9 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
 }
 Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
     const auto& t = e.args[0]->type;
+    if (t.simd()) {
+        return simd_arithmetic(e, x, y);
+    }
     const auto& op = e.text;
     if (t.floating()) {
         // H7.2: each f16 / bf16 operation runs in f32 and rounds back once (exact for
@@ -599,6 +613,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             fn.store(int_method(e), dest); // H7.1 `to_*_bytes(): u8[N]`
             return;
         }
+        if (e.text == "simd.to_array") {
+            simd_to_array(e, dest);
+            return;
+        }
         if (auto bytes = byte_operation(e)) {
             fn.store(*bytes, dest); // an aggregate target (Plain array / struct)
             return;
@@ -845,8 +863,12 @@ Value Backend::expression_value(const Expr& e) {
             return value;
         }
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
-    case Expr::Initializer:
     case Expr::ArrayLiteral:
+        if (e.type.simd()) {
+            return simd_literal(e);
+        }
+        throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
+    case Expr::Initializer:
     case Expr::ArrayRepeat:
     case Expr::Variant:
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
@@ -896,6 +918,9 @@ Value Backend::expression_value(const Expr& e) {
         auto a = expression(*e.args[0]);
         if (e.text == "+") {
             return a;
+        }
+        if (e.type.simd()) {
+            return simd_unary(e, a);
         }
         if (e.text == "!") {
             return fn.binary(BinOp::Xor, a, fn.boolean(true));
@@ -1185,6 +1210,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op.starts_with("int.")) {
         return int_method(e);
+    }
+    if (op.starts_with("simd.")) {
+        return simd_method(e);
     }
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type

@@ -155,6 +155,12 @@ class Sink {
     virtual Ref extract(IrType aggregate, Ref value, size_t index) = 0;
     virtual Ref insert(IrType aggregate, Ref value, IrType element_type, Ref element,
                        size_t index) = 0;
+    // H7.3 vectors: `extractelement` / `insertelement` with an i64 index, `shufflevector`
+    // with a constant i32 mask (result = `<mask.size() x lane>`).
+    virtual Ref extract_element(IrType vector, Ref value, Ref index) = 0;
+    virtual Ref insert_element(IrType vector, Ref value, Ref element, Ref index) = 0;
+    virtual Ref shuffle(IrType vector, Ref a, Ref b, IrType result,
+                        const std::vector<uint32_t>& mask) = 0;
     virtual Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) = 0;
     // The result of the call, or no Ref for a void one; `sret` is the sret pointer when the
     // signature has one.
@@ -283,6 +289,10 @@ class TextSink final : public Sink {
     Ref extract(IrType aggregate, Ref value, size_t index) override;
     Ref insert(IrType aggregate, Ref value, IrType element_type, Ref element,
                size_t index) override;
+    Ref extract_element(IrType vector, Ref value, Ref index) override;
+    Ref insert_element(IrType vector, Ref value, Ref element, Ref index) override;
+    Ref shuffle(IrType vector, Ref a, Ref b, IrType result,
+                const std::vector<uint32_t>& mask) override;
     Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) override;
     Ref call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) override;
     Ref call_indirect(const Callee& signature, Ref target, const std::vector<Ref>& arguments,

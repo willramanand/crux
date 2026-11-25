@@ -379,6 +379,21 @@ class Backend {
     // H7.1 integer bit / byte methods (text `int.<op>`, cast_type the integer type): LLVM
     // ctpop / ctlz / cttz / fshl / fshr / bswap / bitreverse; `*_bytes` go through memory.
     Value int_method(const Expr& e);
+    // H7.3 Simd<T, N> (src/lowering/simd.cpp): lane-wise operators, `simd.<op>` methods, the
+    // expected-type literal and `to_array` into an array place.
+    Value simd_arithmetic(const Expr& e, const Value& x, const Value& y);
+    Value simd_unary(const Expr& e, const Value& a);
+    Value simd_literal(const Expr& e);
+    Value simd_method(const Expr& e);
+    void simd_to_array(const Expr& e, const Addr& dest);
+    Value lane_integer(IrType type, const std::string& digits);
+    Value any_lane(const Value& mask);
+    Value lanes_wide(const Value& v, const Type& t);
+    Value lanes_narrow(const Value& v, const Type& t);
+    Value lane_intrinsic(const std::string& name, const std::vector<Value>& arguments);
+    Value lane_fold(const Expr& e, const Value& v, const std::string& op);
+    Value checked_reduce_add(const Expr& e, const Value& v);
+    Value simd_memory(const Expr& e, const Value* stored);
     // H2.3b: memory::bitcast / transmute / zeroed / read_from (the value, an SSA load of the
     // target IR type) and bytes_of[_mut] (a {ptr, len} view); empty when `e` is none of them.
     std::optional<Value> byte_operation(const Expr& e);

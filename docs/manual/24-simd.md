@@ -5,6 +5,54 @@ type; `1 <= N <= 64`, else E0850). It needs no import, like `Slice<T>`; `std::si
 names the same type. Every `TxN` whose lanes fill 64, 128, 256 or 512 bits is an alias:
 `f32x4`, `u8x16`, `i64x8`, `f16x4`, ...
 
+```crux run expect-exit=0
+module simd::tour;
+
+fn main(): i32 {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0];
+    let b = f32x4.splat(0.5);
+    let c = a * b + a; // lane-wise, IEEE, no fast-math
+    if (c[3] != 6.0) {
+        return 1;
+    }
+    let m = c.lanes_gt(f32x4.splat(2.0)); // i32x4 mask: all ones or zero per lane
+    let d = m.select(c, b);
+    if (d.reduce_add() != 0.5 + 3.0 + 4.5 + 6.0) {
+        return 2;
+    }
+    if (!m.any() || m.all()) {
+        return 3;
+    }
+    return 0;
+}
+```
+
+## Operations
+
+- Construction: an array literal with an expected `Simd` type, `f32x4.splat(x)`,
+  `f32x4.from_array(a)`, `v.to_array()`.
+- Memory: `f32x4.load(xs, i)` reads lanes `xs[i .. i + N]` of a `Slice<f32>` and
+  `v.store(ys, i)` writes them to a `SliceMut<f32>` (unaligned; out of range traps P0006).
+- Lanes: `v[i]` reads and `v[i] = x` writes one lane; a constant index out of range is E0501,
+  a run-time one traps P0006.
+- Operators work per lane on two values of one `Simd` type, with scalar rules: integer
+  `+ - *` and negation trap P0001 on any lane, `/ %` trap P0002 on a zero lane, shifts trap
+  P0003 on a count `>= bits`; `+% -% *%` wrap. Floats are IEEE (`f16` / `bf16` lanes compute
+  in f32 and round per lane). A scalar operand is not broadcast: write `f32x4.splat(x)`.
+- Comparisons are methods: `lanes_eq / ne / lt / le / gt / ge` return a mask `Simd<iK, N>`
+  (K = lane bits) with all ones for true; `==` and `<` on vectors are E0102. A lane counts
+  as true when its sign bit is set, so `mask.select(a, b)`, `mask.any()` and `mask.all()`
+  also take masks built by hand.
+- Reductions: `reduce_add` (integers checked; floats ordered, lane 0 first),
+  `reduce_min / max`, `reduce_and / or / xor` (integers).
+- Math: `min`, `max` (NaN ignored, `-0 < +0`), `abs` (signed integers trap on `MIN`), and for
+  floats `sqrt`, `floor`, `ceil`, `round` (half away from zero), `trunc`, `mul_add` (fused).
+- `a.shuffle([i0, ..])` picks lanes of `a`; `a.shuffle(b, [i0, ..])` picks lanes of `a`
+  (0..N-1) and `b` (N..2N-1). The index array is a constant (E0852 otherwise); the result
+  has one lane per index.
+- `v as Simd<U, N>` converts every lane with the scalar `as` rules (checked, P0004); another
+  lane count is E0102 (`memory::bitcast` reinterprets bits).
+
 ## Layout
 
 | type | size | align | Plain |

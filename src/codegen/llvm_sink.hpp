@@ -99,6 +99,12 @@ class LlvmSink final : public lowering::Sink {
     lowering::Ref insert(lowering::IrType aggregate, lowering::Ref value,
                          lowering::IrType element_type, lowering::Ref element,
                          size_t index) override;
+    lowering::Ref extract_element(lowering::IrType vector, lowering::Ref value,
+                                  lowering::Ref index) override;
+    lowering::Ref insert_element(lowering::IrType vector, lowering::Ref value,
+                                 lowering::Ref element, lowering::Ref index) override;
+    lowering::Ref shuffle(lowering::IrType vector, lowering::Ref a, lowering::Ref b,
+                          lowering::IrType result, const std::vector<uint32_t>& mask) override;
     lowering::Ref phi(lowering::IrType type,
                       const std::vector<std::pair<lowering::Ref, std::string>>& incoming) override;
     lowering::Ref call(const lowering::Callee& callee, const std::vector<lowering::Ref>& arguments,

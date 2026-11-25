@@ -217,5 +217,10 @@ CRUX_LLVM_FN(LLVMSetThreadLocalMode)
 // H7.2: `f16` / `bf16`.
 CRUX_LLVM_FN(LLVMHalfTypeInContext)
 CRUX_LLVM_FN(LLVMBFloatTypeInContext)
+// H7.3 Simd<T, N>: vector lanes.
+CRUX_LLVM_FN(LLVMBuildExtractElement)
+CRUX_LLVM_FN(LLVMBuildInsertElement)
+CRUX_LLVM_FN(LLVMBuildShuffleVector)
+CRUX_LLVM_FN(LLVMConstVector)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

@@ -386,6 +386,8 @@ std::string llvm_name(char sigil, const std::string& name);
 
 // The types of a signature as `a, b` (an intrinsic's declaration, a struct body).
 std::string join(const std::vector<IrType>& types);
+// H7.3: an LLVM intrinsic overload suffix (`i32`, `f16`, `v4f32`).
+std::string intrinsic_suffix(IrType type);
 
 // Throws the type-mismatch internal error.
 [[noreturn]] void type_mismatch(const std::string& op, const std::string& expected,
@@ -626,8 +628,20 @@ class FunctionBuilder {
     Value cast(CastOp op, const Value& value, IrType to);
     Value extract(const Value& aggregate, size_t index);
     Value insert(const Value& aggregate, const Value& value, size_t index);
-    // `call { T, i1 } @llvm.<op>.with.overflow.<T>(T a, T b)`.
+    // `call { T, i1 } @llvm.<op>.with.overflow.<T>(T a, T b)` (`<N x i1>` for a vector T).
     Value overflow(Overflow op, const Value& a, const Value& b);
+    // H7.3 vector operations. `i1`, or `<N x i1>` for a `<N x T>` operand.
+    IrType truth_type(IrType type);
+    Value extract_element(const Value& vector, const Value& index);
+    Value insert_element(const Value& vector, const Value& value, const Value& index);
+    // `shufflevector a, b, <mask>`: each mask entry < 2N picks a lane of `a` then `b`.
+    Value shuffle(const Value& a, const Value& b, const std::vector<uint32_t>& mask);
+    // `<lanes x T>` with every lane `lane`.
+    Value splat(const Value& lane, uint64_t lanes);
+    // `call result @<name>(arguments..)` of an LLVM intrinsic (overloads named by the caller,
+    // see intrinsic_suffix).
+    Value intrinsic_call(const std::string& name, IrType result,
+                         const std::vector<Value>& arguments);
     Value phi(IrType type, const std::vector<std::pair<Value, std::string>>& incoming);
 
     // Control flow. Terminators end the block.

@@ -24309,6 +24309,166 @@ fn main() {}""")
                                    ' } fn main() {}', "E0841")
                 self.assertIn(text, data['diagnostics'][0]['message'])
 
+    SIMD_OPS_PROGRAM = """module main;
+fn check(cond: bool, code: i32): i32 {
+    if (cond) {
+        return 0;
+    }
+    return code;
+}
+fn main(): i32 {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0];
+    let b = f32x4.splat(2.0);
+    let c = a * b + a;
+    if (c[3] != 12.0) { return 1; }
+    var d: i32x4 = [1, -2, 3, -4];
+    d[1] = 7;
+    let e = d + i32x4.splat(10);
+    if (e[1] != 17) { return 2; }
+    let m = a.lanes_gt(f32x4.splat(2.5));
+    if (!m.any() || m.all()) { return 3; }
+    let s = m.select(a, b);
+    if (s[0] != 2.0 || s[3] != 4.0) { return 4; }
+    if (a.reduce_add() != 10.0) { return 5; }
+    if (e.reduce_add() != 11 + 17 + 13 + 6) { return 6; }
+    if (e.reduce_max() != 17 || e.reduce_min() != 6) { return 7; }
+    let r = a.shuffle([3, 2, 1, 0]);
+    if (r[0] != 4.0) { return 8; }
+    let w = a.shuffle(b, [0, 4]);
+    if (w[1] != 2.0) { return 9; }
+    let arr = a.to_array();
+    if (arr[2] != 3.0) { return 10; }
+    let back = f32x4.from_array(arr);
+    if (back[1] != 2.0) { return 11; }
+    let n = -d;
+    if (n[0] != -1) { return 12; }
+    let q = (a * a).sqrt();
+    if (q[2] != 3.0) { return 13; }
+    let mn = a.min(b);
+    if (mn[3] != 2.0) { return 14; }
+    let h: f16x4 = [1.5, 2.5, 3.5, 4.5];
+    let hs = h + h;
+    if (hs[0] != 3.0) { return 15; }
+    if (h.reduce_add() != 12.0) { return 16; }
+    let u: u8x16 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    if (u.reduce_add() != 136) { return 17; }
+    let sh = u << u8x16.splat(2);
+    if (sh[1] != 8) { return 18; }
+    let x = ~d;
+    if (x[0] != -2) { return 19; }
+    let fm = a.mul_add(b, a);
+    if (fm[0] != 3.0) { return 20; }
+    let ab = d.abs();
+    if (ab[3] != 4) { return 21; }
+    let an = d & i32x4.splat(1);
+    if (an[2] != 1) { return 22; }
+    let fl = a.floor();
+    if (fl[0] != 1.0) { return 23; }
+    if (d.reduce_xor() != (1 ^ 7 ^ 3 ^ -4)) { return 24; }
+    return 0;
+}"""
+
+    def test_simd_ops(self):
+        # H7.3 (spec SIMD rules 2-4): construction, lanes, lane-wise operators, masks, select,
+        # any / all, reductions, math methods, shuffle; each check exits with its own code.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.SIMD_OPS_PROGRAM, 0, mode=mode)
+                # A `type` alias names a Simd of any lane count (rule 1), static members included.
+                self.native("""module main;
+type V3 = Simd<f32, 3>;
+fn main(): i32 {
+    let a = V3.splat(2.0);
+    if (a[2] != 2.0) { return 1; }
+    let b = V3.from_array([1.0, 2.0, 3.0]);
+    let xs: f32[5] = [0.0, 4.0, 5.0, 6.0, 7.0];
+    let c = V3.load(&xs, 1);
+    let d = a + b + c;
+    if (d[0] != 7.0 || d[2] != 11.0) { return 2; }
+    return 0;
+}""", 0, mode=mode)
+                self.native("""module main;
+fn main(): i32 {
+    var xs: f32[6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let v = f32x4.load(&xs, 1);
+    if (v[0] != 2.0 || v[3] != 5.0) { return 1; }
+    let w = v + v;
+    w.store(&mut xs, 2);
+    if (xs[2] != 4.0 || xs[5] != 10.0 || xs[1] != 2.0) { return 2; }
+    let i: i32x4 = [1, -2, 300, 4];
+    let f = i as f32x4;
+    if (f[2] != 300.0) { return 3; }
+    let b = i as Simd<i64, 4>;
+    if (b[1] != -2) { return 4; }
+    let h = f as f16x4;
+    if (h[2] != 300.0) { return 5; }
+    return 0;
+}""", 0, mode=mode)
+
+    def test_simd_traps_and_rejections(self):
+        # H7.3 (simd.md Lane semantics): any failing lane traps like the scalar rule (one
+        # OR-reduced guard); constant lane indices / shuffle indices are compile-time errors.
+        traps = [("let v = i32x4.splat(2147483647); let w = v + i32x4.splat(k);", "P0001"),
+                 ("let v: i32x4 = [1, 2, 3, 4]; let w: i32x4 = [1, 0, 1, 1];"
+                  " let q = v / (w * i32x4.splat(k));", "P0002"),
+                 ("let v = u8x16.splat(1); let w = v << u8x16.splat(7 + k as u8);", "P0003"),
+                 ("let v = i8x8.splat(-128); let w = v.abs();", "P0001"),
+                 ("let v = u8x16.splat(200); let s = v.reduce_add();", "P0001"),
+                 ("let v = f32x4.splat(1.0); let i = 3 + k as usize; let x = v[i];", "P0006"),
+                 ("let v: f32x4 = [1.0, -1.0, 2.0, 3.0]; let u = v as u16x4;", "P0004"),
+                 ("let xs: f32[4] = [1.0, 2.0, 3.0, 4.0]; let v = f32x4.load(&xs, k as usize);",
+                  "P0006"),
+                 ("var xs: f32[4] = [1.0, 2.0, 3.0, 4.0];"
+                  " f32x4.splat(1.0).store(&mut xs, 5 + k as usize);", "P0006")]
+        for body, panic in traps:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module main; fn one(): i32 { return 1; }"
+                                " fn main(): i32 { let k = one(); " + body + " return 0; }",
+                                panic=panic, mode=mode)
+        rejects = [("let v = f32x4.splat(1.0); let x = v[4];", "E0501"),
+                   ("let v = f32x4.splat(1.0); let w = v.shuffle([0, 4]);", "E0852"),
+                   ("let v = f32x4.splat(1.0); let w = v.shuffle(v, [8]);", "E0852"),
+                   ("let v = f32x4.splat(1.0); let i: usize = 1;"
+                    " let w = v.shuffle([i]);", "E0852"),
+                   ("let v = f32x4.splat(1.0); let b = v == v;", "E0102"),
+                   ("let v = f32x4.splat(1.0); let b = v < v;", "E0102"),
+                   ("let v = f32x4.splat(1.0); let w = v % v;", "E0102"),
+                   ("let v = f32x4.splat(1.0); let w = v * 2.0;", "E0102"),
+                   ("let v = f32x4.splat(1.0); let w = v +% v;", "E0102"),
+                   ("let v = u32x4.splat(1); let w = v.abs();", "E0102"),
+                   ("let v = u32x4.splat(1); let w = v.sqrt();", "E0102"),
+                   ("let v = f32x4.splat(1.0); let w = v.any();", "E0102"),
+                   ("let m = i32x4.splat(-1); let w = m.select(f64x4.splat(1.0),"
+                    " f64x4.splat(2.0));", "E0102"),
+                   ("let v: f32x4 = [1.0, 2.0, 3.0];", "E0102"),
+                   ("let v = i32x4.splat(1); let w = v as f32x8;", "E0102"),
+                   ("let v = i32x4.splat(1); let w = v as i32;", "E0102")]
+        for body, code in rejects:
+            with self.subTest(body=body):
+                self.reject("module main; fn main(): i32 { " + body + " return 0; }", code)
+
+    def test_simd_ir(self):
+        # H7.3: Simd values are SSA `<N x T>`; checked integer lanes = one vector
+        # with.overflow + reduce.or guard; ordered float sums = reduce.fadd from -0.0 without
+        # fast-math flags; f16 lanes widen to f32 per operation.
+        source = ("module simd_ir;"
+                  "fn add(a: i32x4, b: i32x4): i32x4 { return a + b; }"
+                  "fn sum(a: f32x4): f32 { return a.reduce_add(); }"
+                  "fn half(a: f16x4, b: f16x4): f16x4 { return a * b; }"
+                  "fn pick(m: i32x4, a: f32x4, b: f32x4): f32x4 { return m.select(a, b); }"
+                  "fn swap(a: f32x4): f32x4 { return a.shuffle([1, 0, 3, 2]); }"
+                  "fn main(): i32 { return 0; }")
+        for ir in self.generated_ir(source):
+            self.assertIn("@llvm.sadd.with.overflow.v4i32(<4 x i32>", ir)
+            self.assertIn("@llvm.vector.reduce.or.v4i1(<4 x i1>", ir)
+            self.assertRegex(ir, r"@llvm\.vector\.reduce\.fadd\.v4f32\(float -0\.0+e\+00|"
+                                 r"@llvm\.vector\.reduce\.fadd\.v4f32\(float 0x8000000000000000")
+            self.assertRegex(ir, r"fpext <4 x half> %\w+ to <4 x float>")
+            self.assertRegex(ir, r"select <4 x i1> %\w+, <4 x float>")
+            self.assertIn("shufflevector <4 x float>", ir)
+            self.assertNotRegex(ir, r"\b(fast|reassoc|contract)\b")
+
     def test_gpu_layout_fixtures(self):
         # H3.4a (D815): scripts/gen_gpu_layout_fixtures.py reflects each case's GLSL block
         # (glslangValidator + spirv-reflect). Per case: the `@layout::gpu` twin gets one

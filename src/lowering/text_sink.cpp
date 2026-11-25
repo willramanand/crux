@@ -335,8 +335,29 @@ Ref TextSink::fcmp(FPred pred, IrType type, Ref a, Ref b) {
                        spelling(a) + ", " + spelling(b));
 }
 Ref TextSink::select(IrType type, Ref condition, Ref a, Ref b) {
-    return instruction("select i1 " + spelling(condition) + ", " + type.text() + " " + spelling(a) +
-                       ", " + type.text() + " " + spelling(b));
+    const std::string truth = type->kind == IrTypeNode::Vector
+                                  ? "<" + std::to_string(type->length) + " x i1>"
+                                  : std::string("i1");
+    return instruction("select " + truth + " " + spelling(condition) + ", " + type.text() + " " +
+                       spelling(a) + ", " + type.text() + " " + spelling(b));
+}
+Ref TextSink::extract_element(IrType vector, Ref value, Ref index) {
+    return instruction("extractelement " + vector.text() + " " + spelling(value) + ", i64 " +
+                       spelling(index));
+}
+Ref TextSink::insert_element(IrType vector, Ref value, Ref element, Ref index) {
+    return instruction("insertelement " + vector.text() + " " + spelling(value) + ", " +
+                       vector->element.text() + " " + spelling(element) + ", i64 " +
+                       spelling(index));
+}
+Ref TextSink::shuffle(IrType vector, Ref a, Ref b, IrType result,
+                      const std::vector<uint32_t>& mask) {
+    std::string out = "shufflevector " + vector.text() + " " + spelling(a) + ", " + vector.text() +
+                      " " + spelling(b) + ", <" + std::to_string(result->length) + " x i32> <";
+    for (size_t i = 0; i < mask.size(); ++i) {
+        out += (i ? ", i32 " : "i32 ") + std::to_string(mask[i]);
+    }
+    return instruction(out + ">");
 }
 Ref TextSink::binary(BinOp op, IrType type, Ref a, Ref b) {
     return instruction(std::string(lowering::text(op)) + " " + type.text() + " " + spelling(a) +

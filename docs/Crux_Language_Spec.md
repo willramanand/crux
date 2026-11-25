@@ -223,8 +223,8 @@ Removing explicit `move` (implicit moves) is not adopted. A separate future impl
 Rules:
 1. `std::simd::Simd<T, const N: usize>`: `T` is an integer, float, `f16` or `bf16` type, and `N >= 1` (otherwise
    E0850). Primitive aliases need no import: `TxN` for every element type where N times the element bits is 64,
-   128, 256 or 512 (`f32x4`, `u8x16`, `i64x8`, ...). Size and alignment follow the target data layout of
-   `<N x T>`. Non-power-of-two `N` is allowed. [T10]
+   128, 256 or 512 (`f32x4`, `u8x16`, `i64x8`, ...). Size and alignment follow the target C ABI layout of
+   the vector type (clang `vector_size`). Non-power-of-two `N` is allowed. [T10]
 2. Construction and access:
    - Expected-type array literal (`let v: f32x4 = [1.0, 2.0, 3.0, 4.0];`), `splat(x)`, `from_array`, `to_array`.
    - Bounds-checked unaligned `Simd.load(slice, index)` and `.store(slice_mut, index)`.
@@ -234,13 +234,13 @@ Rules:
    - Floats are IEEE with no fast-math.
    - `& | ^ ~ << >>` work per lane, with per-lane shift-count checks (P0003).
    - Vectors implement neither `Eq` nor `Order`. Comparisons are methods `lanes_eq/ne/lt/le/gt/ge` that return a
-     same-width integer lane mask (all ones or zero). Masks are used with `select(mask, a, b)`, `mask.any()` and
+     same-width integer lane mask (all ones or zero). Masks are used with `mask.select(a, b)`, `mask.any()` and
      `mask.all()`. [T3, T7: no separate mask type]
 4. Methods:
    - Math: `min`, `max`, `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, and `mul_add` (fused, explicit).
    - Reductions: `reduce_add`, `reduce_min`, `reduce_max`, `reduce_and`, `reduce_or`, `reduce_xor`. Float
      `reduce_add` is ordered; `reduce_add_unordered` is the explicit fast form. [T8]
-   - `shuffle(a, b, [indices])` takes a constant index array (E0852 otherwise).
+   - `a.shuffle(b, [indices])` / `a.shuffle([indices])` take a constant index array (E0852 otherwise).
    - Lane conversions use `as` semantics and are checked.
 5. `f16` (IEEE binary16) and `bf16` are primitive types with literals by expected type.
    - Arithmetic is correctly rounded (computed in f32 and rounded, which is exact for `+ - * /` and `sqrt`).
