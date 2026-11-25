@@ -1,8 +1,10 @@
 import copy
+import functools
 import hashlib
 import json
 import locale
 import math
+import operator
 import os
 from pathlib import Path
 import platform
@@ -196,30 +198,40 @@ def math_vector_program(table):
         n = len(cases)
         binary = len(cases[0]) == 3
         lit = lambda col: ", ".join("0x" + c[col] for c in cases)
-        out.append(f"fn {fn}(): u64 {{")
+        out.append(f"fn {fn}() fails io::Error {{")
         out.append(f"    let xs: {bits}[{n}] = [{lit(0)}];")
         if binary:
             out.append(f"    let ys: {bits}[{n}] = [{lit(1)}];")
         out.append(f"    let ws: {bits}[{n}] = [{lit(-1)}];")
         out.append("    var worst: u64 = 0;")
+        out.append("    var acc: u64 = 0;")
         out.append("    for (var i: usize = 0; i < xs.len(); i += 1) {")
         out.append(f"        let x = memory::bitcast<{ty}>(xs[i]);")
         call = f"x.{name}(memory::bitcast<{ty}>(ys[i]))" if binary else f"x.{name}()"
         results = [call]
         if name in ("sin", "cos"):
             results.append(f"x.sin_cos()[{0 if name == 'sin' else 1}]")
+        out.append(f"        acc = acc ^ (memory::bitcast<{bits}>({call}) as u64);")
         for r in results:
             out.append(f"        let d{len(r)} = dist(memory::bitcast<{bits}>({r}) as u64, ws[i] as u64, {sign}, {inf});")
             out.append(f"        if (d{len(r)} > worst) {{ worst = d{len(r)}; }}")
         out.append("    }")
-        out.append("    return worst;")
+        out.append(f'    try io::println($"{key} {{worst}} {{acc}}");')
+        out.append("    return ok();")
         out.append("}")
-        calls.append(f'    try io::println($"{key} {{{fn}()}}");')
+        calls.append(f"    try {fn}();")
     out.append("fn main() fails io::Error {")
     out.extend(calls)
     out.append("    return ok();")
     out.append("}")
     return "\n".join(out) + "\n"
+
+
+# H7.7 (D923): XOR of the derived f64 hyperbolics' result bits over their math.json cases,
+# recorded on Windows x64 (O0 == O2); `test_float_math_vectors` on Linux must print the same.
+MATH_DERIVED_XOR = {"acosh.f64": 9195389906375769601, "asinh.f64": 9178160390787095795,
+                    "atanh.f64": 179532509384004499, "cosh.f64": 5406618762657710630,
+                    "sinh.f64": 9475427222323706376, "tanh.f64": 9379318443353738654}
 
 
 def arraylist_model_hash(sequences):
@@ -16289,10 +16301,19 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 result = self.invoke("run", source, *mode)
                 self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-                worst = dict(line.split() for line in result.stdout.splitlines())
-                self.assertEqual(set(worst), set(table))
-                for key, ulps in sorted(worst.items()):
+                rows = {key: (worst, acc) for key, worst, acc in
+                        (line.split() for line in result.stdout.splitlines())}
+                self.assertEqual(set(rows), set(table))
+                for key, (ulps, acc) in sorted(rows.items()):
                     self.assertLessEqual(int(ulps), 1 if key in derived else 0, key)
+                    # Same bits on every host (D923 "same bits everywhere"): the XOR of the
+                    # results = the reference's for the CR functions, the Windows-recorded
+                    # value for the <= 1 ulp derived ones (a Linux run of this test = the
+                    # Win == Linux output hash).
+                    want = MATH_DERIVED_XOR.get(key)
+                    if want is None:
+                        want = functools.reduce(operator.xor, (int(case[-1], 16) for case in table[key]), 0)
+                    self.assertEqual(int(acc), want, key)
 
     def test_float_math_methods(self):
         # H7.7 (D920-D923): special values, the exact methods and their edge cases, f32 vs f64
