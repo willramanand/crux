@@ -59,7 +59,7 @@ struct Job {
     name_len: usize;
 }
 
-type PacketPtr<R> = Packet<R>*;
+type PacketPtr<linear R> = Packet<R>*;
 type JobPtr = Job*;
 type BytePtr = u8*;
 

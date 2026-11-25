@@ -2036,6 +2036,7 @@ const char* foreign_type_note(std::string_view name) {
     }
     source.fail(std::move(diagnostic));
 }
+bool holds_linear_parameter(const Program& program, const Type& type);
 Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                       const LocalNames* locals) {
     const auto& written = *type.args;
@@ -2104,7 +2105,9 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
             unit.source->fail("E0204", borrowed_argument_message(param, arg, type.name.str()),
                               written[i].span);
         }
-        if (!param.linear && arg.contains_linear()) {
+        // HX1.4 (L1418): a `<linear U>` parameter of the enclosing body counts too
+        // (`let s: Shared<U>? = ..`, a `Box<U>` parameter), not only a linear struct.
+        if (!param.linear && (arg.contains_linear() || holds_linear_parameter(program, arg))) {
             // DF.4a (D824 for types): a plain `T` may drop or leak a linear argument.
             std::string message = "type ";
             message += display_type(arg);

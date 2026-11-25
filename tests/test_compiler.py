@@ -1574,6 +1574,21 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.resources(body, drops=["Txn", "Txn"], mode=mode)
 
+    def test_linear_parameter_admission_in_types(self):
+        # HX1.4 (L1418, D824): a `<linear U>` parameter written as the argument of a type whose
+        # parameter does not admit linear types is E0102 in a `let` annotation and in a
+        # signature (was checked only at generic call inference); `<linear T>` owners accept.
+        head = ("module main; import std::shared::Shared; struct Bx<T> { v: T; }"
+                " struct Lx<linear T> { v: T; }\n")
+        for body in ("fn f<linear U>(x: U): U { let s: Shared<U>? = null; return move x; }",
+                     "fn g<linear U>(b: Bx<U>?) {}",
+                     "fn h<linear U>(x: U): Bx<U> { return Bx<U> { v: move x }; }"):
+            with self.subTest(body=body):
+                data = self.reject(head + body + " fn main() {}", "E0102")
+                self.assertIn("does not admit linear types", data["diagnostics"][0]["message"])
+        self.accept(head + "fn k<linear U>(x: U): Lx<U> { return Lx<U> { v: move x }; }"
+                    " fn main() {}")
+
     def test_linear_struct_rejections(self):
         cases = [
             ("fn main(){let t=Txn.open(1);}", "E0208"),
