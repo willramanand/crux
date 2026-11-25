@@ -232,6 +232,10 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 12. D1002 (HX1.2, L701): `CRUX_INTERNAL_BORROW_SPARSE_FAULT=oracle` = seeded oracle_verify mismatch (test-only hook,
     CROSSCHECK only). Meter / perf rows of the borrow engine -> P2 (call 2); slow-tier / model / corpus-run rows ->
     HX1.3; precision-only rows (sound refusals) -> HX2.
+13. D-C331 (HX1.7, L1346 / L1348): `@build::embed` refuses any file with a link count > 1 (E0890), even a second
+    name inside the package; the opened handle's final path must sit under the package root (unreadable = refused).
+    bind-c gets `--confine <root>` from `crux build`. Race seams `CRUX_INTERNAL_EMBED_RACE` /
+    `CRUX_INTERNAL_C_IMPORT_RACE` are test-only. Overrule: accept in-package hard links (needs an inode walk).
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
@@ -311,3 +315,28 @@ Line numbers = the debt doc on the hx1-1 tip (plan numbers +8 below L218, +16 ab
   still unreachable -> HX2. L1602 comment added.
 - Triage (debt_check `--area borrow`): 138 -> 126 open of 182 (128 of 186 after the rebase on main); 12 ticked, 26 meter / perf rows -> P2,
   17 slow-tier / model / corpus rows -> HX1.3, 16 precision / leftover sp* rows -> HX2.
+### HX1.7 (branch hx1-7, lane C)
+- Fixes, each with a test; RED = fails on the base binary (`C:\repos\tmp\hx1-7\old`, 902a9cca) or a mutated build:
+  - `@build::embed` handle re-check + hard links refused (D-C331, call 13): race seam test + link test, both RED on old.
+  - bind-c `--confine` at generation time: c-import race seam case RED on old.
+  - ASan runtime check reads only the sanitizer set; `libraries = []` keeps the lock digest; locked-path ENAMETOOLONG
+    test on every host; runtime/panic.c libFuzzer probe ELF only (macOS fuzz run -> H9 row).
+  - New libFuzzer target `crux-fuzz-config` (manifest, lock, c-import lock, formatter config, source plan). Found four
+    bugs, each a seed RED on the old fuzz binary: toml++ `UNREACHABLE` on U+FB76..U+FEFE (PATCHES.md #2), toml++
+    `e=[}` assert = `__assume` in Release (PATCHES.md #3), toml++ date-time rescan past a terminator
+    (`v=3333-02-84 2`, PATCHES.md #4), manifest path segment > NAME_MAX threw `filesystem_error`
+    (now PKG0001 / PKG0002). toml++ asserts abort in CRUX_FUZZ builds so libFuzzer keeps the input.
+  - test_embed ran red on Linux (exit byte, POSIX absolute message): fixed, found by the G4 leg.
+- RED proofs (mutated builds, restored after): ergonomics runner (natural.cx flipped -> `FAIL ecs_two_stores`; wrong
+  code -> `FAIL asset_cache`); int128 guard order after the division -> regex FAIL sd / sm / ud / um; Linux int128.a
+  dropped from the link -> nm list differs; D833 loop off -> layout test `1 != 2`; E0120 / E0121 / E0122 / E0804
+  guards off -> 13 failures; debug-level CGU key field off -> `0 not greater than 0`; input-manifest level off ->
+  `True is not false`. IS1 A2 prune off still passes 300 sequences + the new lib-bound shape -> HX2 (needs ASan LSP).
+- Fuzz, Linux ASan + UBSan: fuzz_lsp 1 h 8 jobs 230625 execs, fuzz_symbolize 1 h 4 jobs 21480076 execs,
+  crux-fuzz-config 1 h 8 jobs 6822087 execs (after PATCHES.md #4); 0 crashes (2 timeouts under host load ran
+  11-15 ms alone). D96 28.2M count not reached (lsp ~64, config ~240 exec/s per job) -> HX2 rows.
+  Windows libFuzzer: static-CRT build links, config / lsp targets exit 3 on the first input, cause open -> HX2 (L141).
+- Debt: areas of the brief + security rows exit 0: 11 ticked, 345 moved (HX3 302 polish per call 3, HX2 39, H9 4
+  incl. vendor aarch64), 2 new rows (macOS fuzz run -> H9, config fuzz count -> HX2).
+- Checks: G4 leg (Linux Debug: target-model, embed, c-import, fuzz-replay-*, lsp*, ergonomics-corpus + targeted
+  test_project / test_compiler), G11 PASS, hello --release 114688 bytes = base.
