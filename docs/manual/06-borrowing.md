@@ -662,9 +662,11 @@ fn main(): i32 {
 }
 ```
 
-`memory::replace` is `<ref T>`: for a `T` that borrows, the call is checked as the store `*dest = value`, so
-`value` may carry only loans `*dest` already holds (`null` takes an item out), and the old value holds those
-loans. To give a local new loans, assign it directly:
+`memory::replace` and `memory::swap` are `<ref T>`. Any function with a `ref` type parameter `T` and a
+`d: &mut T` parameter may store the `T`s it receives into `*d`, so for a `T` that borrows each call is
+checked as that store (`*dest = value`): a local `dest` takes `value`'s loans, like an assignment, while
+through a parameter's reference `value` may carry only loans `*dest` already holds (`null` takes an item
+out). The old value holds the loans `*dest` held:
 
 ```crux run expect-exit=42
 module borrowing::replace_ref;
@@ -691,6 +693,24 @@ fn main(): i32 {
         return (*it.rest) as i32;
     }
     return 1;
+}
+```
+
+A local takes the new loans, so it must not outlive them:
+
+```crux run expect-exit=42
+module borrowing::swap_views;
+
+import std::memory;
+
+fn main(): i32 {
+    let a: u32 = 30;
+    let b: u32 = 12;
+    var r = &a;
+    var s = &b;
+    memory::swap(&mut r, &mut s);
+    let old = memory::replace(&mut r, &a);
+    return (*r + *old) as i32;
 }
 ```
 

@@ -31,7 +31,9 @@ loans (the instance `T` borrows):
    (D758): each stored loan must be one the referent holds at the same position (or a split of it,
    `returned_below`), else E0204.
 4. A result typed exactly `T` declared `from d` holds the loans `*d` held before the call (the old value;
-   `from d` reads the referent's carried loans, not a reborrow of `d`), as D775 had for `replace`. A
+   `from d` reads the referent's carried loans, not a reborrow of `d`), as D775 had for `replace`, AND the
+   loans this call stores (rule 1): a safe body may `return *d` after the store, so the result can be the
+   new value (review r1: the `setget` probe was accepted with a dangling `&b`). A
    plain instance `T` (no loans) gets no result origin.
 
 Deferred calls apply 2 / 3 at registration (position independent, as D775), which is conservative.
@@ -108,4 +110,7 @@ tests.
   E0204 "declare `<ref T>`"; `put dangles` was accepted there (probe, unsound), E0204 now.
   `test_replace_ref_t` "new loan" / "deferred local" now reject by the escape E0204 (local takes
   the loan), not the same-loan message.
+- Review r1: `store_call` returns the loans stored into the `T from d` result's dest; the Call result
+  origin merges them into the input refs beside the old (pre-call) ones. `test_store_into_mut_param`
+  rows `setget returns stored` (E0204, was accepted) + an accept row.
 - Std: `swap<ref T>` body bitwise (perf unchanged at O2 by construction; not measured).
