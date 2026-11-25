@@ -28,6 +28,8 @@ OUT = ROOT / "tests" / "fixtures" / "gpu_layout" / "cases.json"
 F16 = ("#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n"
        "#extension GL_EXT_shader_16bit_storage : require")
 BF16 = F16 + "\n#extension GL_EXT_bfloat16 : require"
+I16 = ("#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require\n"
+       "#extension GL_EXT_shader_16bit_storage : require")
 
 # name, rule, GLSL declarations before the block, GLSL block members, Crux declarations
 # (the `S` record is the one checked), verdict.
@@ -87,6 +89,23 @@ CASES = [
      '@layout::gpu("std430") c struct S { d: f64x4; e: f64; _p: u64; f: f64x2; }', "ok"),
     ("simd_f32x3_std430", "std430", "", "vec3 v; float a;",
      '@layout::gpu("std430") c struct S { v: Simd<f32, 3>; a: f32; }', "E0841"),
+    # HX1.5: f64 arrays (std140 rounds the stride to 16), 16-bit integer storage, packed and
+    # `@layout::align` records under a gpu rule.
+    ("f64arr_std140", "std140", "", "double a; double ds[2];",
+     '@layout::gpu("std140") c struct S { a: f64; ds: f64[2]; }', "E0841"),
+    ("f64arr_std430", "std430", "", "double a; double ds[2];",
+     '@layout::gpu("std430") c struct S { a: f64; ds: f64[2]; }', "ok"),
+    ("i16_std430", "std430", I16, "int16_t a; int16_t b; int c; i16vec2 v; uint16_t u;",
+     '@layout::gpu("std430") c struct S { a: i16; b: i16; c: i32; @layout::vec v: i16[2];'
+     ' u: u16; }', "ok"),
+    ("packed_std430", "std430", "", "float a; uint b; vec2 v;",
+     '@layout::packed @layout::gpu("std430") c struct S { a: f32; b: u32;'
+     ' @layout::vec v: f32[2]; }', "ok"),
+    ("align_std430", "std430", "", "float a; layout(offset = 16) float b;",
+     '@layout::gpu("std430") c struct S { a: f32; @layout::align(16) b: f32; }', "ok"),
+    ("align_rec_std140", "std140", "struct I { float ia; };", "float a; I i;",
+     '@layout::align(16) c struct I { ia: f32; } @layout::gpu("std140") c struct S { a: f32;'
+     ' i: I; }', "ok"),
 ]
 
 

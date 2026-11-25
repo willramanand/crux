@@ -446,6 +446,126 @@
      "offset": 12
     }
    ]
+  },
+  {
+   "name": "f64arr_std140",
+   "rule": "std140",
+   "glsl": " double a; double ds[2];",
+   "crux": "@layout::gpu(\"std140\") c struct S { a: f64; ds: f64[2]; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "ds",
+     "offset": 16,
+     "stride": 16
+    }
+   ]
+  },
+  {
+   "name": "f64arr_std430",
+   "rule": "std430",
+   "glsl": " double a; double ds[2];",
+   "crux": "@layout::gpu(\"std430\") c struct S { a: f64; ds: f64[2]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "ds",
+     "offset": 8,
+     "stride": 8
+    }
+   ]
+  },
+  {
+   "name": "i16_std430",
+   "rule": "std430",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require\n#extension GL_EXT_shader_16bit_storage : require int16_t a; int16_t b; int c; i16vec2 v; uint16_t u;",
+   "crux": "@layout::gpu(\"std430\") c struct S { a: i16; b: i16; c: i32; @layout::vec v: i16[2]; u: u16; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "b",
+     "offset": 2
+    },
+    {
+     "name": "c",
+     "offset": 4
+    },
+    {
+     "name": "v",
+     "offset": 8
+    },
+    {
+     "name": "u",
+     "offset": 12
+    }
+   ]
+  },
+  {
+   "name": "packed_std430",
+   "rule": "std430",
+   "glsl": " float a; uint b; vec2 v;",
+   "crux": "@layout::packed @layout::gpu(\"std430\") c struct S { a: f32; b: u32; @layout::vec v: f32[2]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "b",
+     "offset": 4
+    },
+    {
+     "name": "v",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "name": "align_std430",
+   "rule": "std430",
+   "glsl": " float a; layout(offset = 16) float b;",
+   "crux": "@layout::gpu(\"std430\") c struct S { a: f32; @layout::align(16) b: f32; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "b",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "name": "align_rec_std140",
+   "rule": "std140",
+   "glsl": "struct I { float ia; }; float a; I i;",
+   "crux": "@layout::align(16) c struct I { ia: f32; } @layout::gpu(\"std140\") c struct S { a: f32; i: I; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "i",
+     "offset": 16
+    }
+   ]
   }
  ]
 }
