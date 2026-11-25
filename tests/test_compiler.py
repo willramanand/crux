@@ -23410,6 +23410,33 @@ fn main(): i32 {
         process.wait(timeout=30 * SCALE)
         self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
 
+    def test_io_leaf_closed_stdout(self):
+        # SO.1: the same closed-pipe write through an io leaf imported directly (no `std::io`
+        # facade, so no `std.io` unit): POSIX still ignores SIGPIPE at startup -> broken_pipe,
+        # not death by signal. Fails on the exact-name `std.io` hook (returncode -13).
+        executable = self.build_io_program("""\
+            module main;
+            import std::io::error::Error;
+            import std::io::stdio::println;
+
+            fn main() fails Error {
+                var i: i32 = 0;
+                while (i < 1000000) {
+                    try println($"line {i}");
+                    i += 1;
+                }
+                return ok();
+            }
+            """, "closed-leaf-stdout")
+        process = subprocess.Popen([str(executable)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        process.stdout.read(10)
+        process.stdout.close()
+        stderr = process.stderr.read()
+        process.stderr.close()
+        process.wait(timeout=30 * SCALE)
+        self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
+
     def test_io_stdout_lock(self):
         # R8.5 (D880): print / println lock the one stdout buffer, so 8 threads x 10^5 println
         # lines never tear (fails with the lock removed: ~1300 torn lines); stdout().lock()
@@ -25122,6 +25149,11 @@ fn main(): i32 {
             "iouse": ("module iouse;\nimport std::io;\nfn main(): i32 {\n    var out = io::stdout();\n"
                       "    match io::write_all(&mut out, \"\".bytes()) { ok() => { return 0; },"
                       " err(e) => { return 1; }, }\n}\n", {"crux_rt_ignore_sigpipe"}),
+            # SO.1: an io leaf imported directly (never the `std::io` facade) still ignores SIGPIPE.
+            "ioleaf": ("module ioleaf;\nimport std::io::stdio::stdout;\nimport std::io::stream::write_all;\n"
+                       "fn main(): i32 {\n    var out = stdout();\n"
+                       "    match write_all(&mut out, \"\".bytes()) { ok() => { return 0; },"
+                       " err(e) => { return 1; }, }\n}\n", {"crux_rt_ignore_sigpipe"}),
         }
         for name, (text, hooks) in programs.items():
             with self.subTest(program=name):
