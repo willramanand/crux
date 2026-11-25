@@ -46,6 +46,8 @@ SCALAR = {
     "u64": ("unsigned long long", 64, False, False), "i64": ("long long", 64, False, True),
     "f32": ("float", 32, True, True), "f64": ("double", 64, True, True),
     "i128": ("__int128", 128, False, True),
+    # A raw pointer leaf (HX1.5): Crux `u8*` made by memory::without_provenance, read by addr().
+    "ptr": ("unsigned char*", 64, False, False),
 }
 # Extra scalar parameters of the register-exhaustion functions: (C type, Crux type, values).
 EXHAUST = {
@@ -115,6 +117,18 @@ def shapes():
         ("WL", "struct", [F("a", "i128"), F("b", "u8")], {}),
         ("T1", "struct", [F("a", "u64", bits=3)], {}),
         ("PD", "struct", [F("a", "u8"), F("b", "f64")], {"packed": 1}),
+        # HX1.5 (L611): pointer fields, f32 next to bitfields, 2-D arrays, unions holding i128.
+        ("PI", "struct", [F("p", "ptr"), F("a", "i32")], {}),
+        ("PPP", "struct", [F("p", "ptr"), F("q", "ptr"), F("r", "ptr")], {}),
+        ("FP", "struct", [F("f", "f32"), F("p", "ptr")], {}),
+        ("FBt", "struct", [F("f", "f32"), F("a", "u32", bits=5), F("b", "u32", bits=7)], {}),
+        ("BtF", "struct", [F("a", "u16", bits=3), F("b", "u16", bits=9), F("f", "f32")], {}),
+        ("A2", "struct", [F("m", ("arr", ("arr", "u16", 3), 2))], {}),
+        ("A2F", "struct", [F("m", ("arr", ("arr", "f32", 2), 2))], {}),
+        ("A2D", "struct", [F("m", ("arr", ("arr", "f64", 1), 2)), F("k", "u8")], {}),
+        ("UW", "union", [F("w", "i128"), F("d", "f64")], {}),
+        ("UWd", "union", [F("d", "f64"), F("w", "i128")], {}),
+        ("SW", "struct", [F("u", "UW")], {}),
     ]
     return out
 
@@ -157,6 +171,8 @@ def leaf_value(index, ty, bits, salt):
 
 
 def lit(v, ty, lang):
+    if ty == "ptr":
+        return f"(unsigned char*){v}ULL" if lang == "c" else f"memory::without_provenance<u8>({v})"
     if SCALAR[ty][2]:
         return f"{v:.1f}" + ("f" if lang == "c" and ty == "f32" else "")
     return str(v)
@@ -202,14 +218,26 @@ def has_union(ty):
 
 def crux_type(ty):
     if isinstance(ty, tuple):
-        return f"{crux_type(ty[1])}[{ty[2]}]"
-    return ty
+        return f"{crux_type(ty[1])}[{ty[2]}]"  # u16[3][2] = 2 rows of u16[3]
+    return "u8*" if ty == "ptr" else ty
+
+
+def has_ptr(ty):
+    if isinstance(ty, tuple):
+        return has_ptr(ty[1])
+    if ty in RECORDS:
+        return any(has_ptr(t) for _, t, _ in RECORDS[ty][1])
+    return ty == "ptr"
 
 
 def c_decl(name, ty, bits, align):
     pre = f"_Alignas({align}) " if align else ""
-    if isinstance(ty, tuple):
-        return f"{pre}{c_type(ty[1])} {name}[{ty[2]}];"
+    dims = ""
+    while isinstance(ty, tuple):  # C names the outer length first: m[2][3]
+        dims += f"[{ty[2]}]"
+        ty = ty[1]
+    if dims:
+        return f"{pre}{c_type(ty)} {name}{dims};"
     return f"{pre}{c_type(ty)} {name}{f' : {bits}' if bits else ''};"
 
 
@@ -241,7 +269,8 @@ def c_records():
 
 
 def crux_sum(rows):
-    terms = [f"({p} as u64) * {i + 1}" for i, (p, _, _) in enumerate(rows)]
+    terms = [f"({p}{'.addr()' if t == 'ptr' else ''} as u64) * {i + 1}"
+             for i, (p, t, _) in enumerate(rows)]
     return " + ".join(terms)
 
 
@@ -252,7 +281,10 @@ def c_sum(rows):
 def compare(rows, vals, var, lang):
     conds = []
     for (p, t, _), (v, _) in zip(rows, vals):
-        conds.append(f"{var}{p[1:]} != {lit(v, t, lang)}")
+        if t == "ptr" and lang == "crux":
+            conds.append(f"{var}{p[1:]}.addr() != {v}")
+        else:
+            conds.append(f"{var}{p[1:]} != {lit(v, t, lang)}")
     return " || ".join(conds)
 
 
@@ -271,7 +303,7 @@ def exhaust_want(stem, checksum):
 
 
 def crux_source():
-    lines = ["module app;"] + crux_records()
+    lines = ["module app;", "import std::memory;"] + crux_records()
     lines.append("extern C fn c_drive(): i32;")
     lines.append("extern C fn c_get_sink(): u64;")
     lines.append("extern C fn c_fail(code: i32): i32;")
@@ -297,8 +329,9 @@ def crux_source():
         wrap = (lambda s: f"unsafe {{ {s} }}") if u else (lambda s: s)
         lines.append(f"export C fn x_sum_{name}(x: {name}): u64 {{ "
                      + wrap(f"return {body};") + " }")
+        made = f"return {literal(name, iter(vals), 'crux')};"
         lines.append(f"export C fn x_make_{name}(): {name} {{ "
-                     f"return {literal(name, iter(vals), 'crux')}; }}")
+                     + (f"unsafe {{ {made} }}" if has_ptr(name) else made) + " }")
         lines.append(f"export C fn x_echo_{name}(x: {name}): {name} {{ return x; }}")
         lines.append(f"export C fn x_mix_{name}(a: u8, x: {name}, d: f64, y: {name}, "
                      f"z: {name}): u64 {{ return (a as u64) + (d as u64) + x_sum_{name}(x) "
