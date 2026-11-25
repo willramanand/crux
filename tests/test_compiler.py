@@ -15247,6 +15247,36 @@ fn main(): i32 {
         self.assertEqual(report["status"], "success", report)
         self.assertEqual(subprocess.run([str(output)], timeout=10 * SCALE).returncode, 42)
 
+    def test_atomic_e0860_forming_matrix(self):
+        # HX1.4 (L30 re-audit): the unconditional unsafe Share / Transfer markers on Atomic<T>
+        # rest on E0860 refusing every non-lock-free Atomic<T> however it is formed: a
+        # generic struct field instance, an alias, an array / optional element, a generic
+        # struct instance made inside a generic body, `zeroed` / a closure in a generic body,
+        # a nested generic call. Each one is refused at build (instances are made there).
+        prelude = self.ATOMIC_PRELUDE + " import std::memory;\n"
+        cases = [
+            "struct W<T> { a: Atomic<T>; } fn f(w: &W<f32>) {} fn main(): i32 { return 0; }",
+            "type A = Atomic<f64>; fn f(a: &A) {} fn main(): i32 { return 0; }",
+            "fn f(a: &Atomic<f32>[2]) {} fn main(): i32 { return 0; }",
+            "fn f(a: &Atomic<f32>?) {} fn main(): i32 { return 0; }",
+            "struct W<T> { a: Atomic<T>; } fn mk<T: Copy>(v: T): W<T> {"
+            " return W<T> { a: Atomic<T>.new(v) }; } fn main(): i32 { let w = mk(1.5); return 0; }",
+            "fn z<T>(): Atomic<T> { unsafe { return memory::zeroed<Atomic<T>>(); } }"
+            " fn main(): i32 { let a = z<f32>(); return 0; }",
+            "fn c<T: Copy>(v: T) { let k = fn(): bool { let a = Atomic<T>.new(v); return true; };"
+            " k(); } fn main(): i32 { c(2.5); return 0; }",
+            "fn inner<T: Copy>(v: T) { let a = Atomic<T>.new(v); }"
+            " fn outer<U: Copy>(v: U) { inner(v); } fn main(): i32 { outer(0.5); return 0; }",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                source = self.fixture(prelude + body)
+                result = self.invoke("build", source, "-o", source.parent / "m.exe",
+                                     "--format", "json")
+                data = self.envelope(result)
+                self.assertNotEqual(result.returncode, 0, data)
+                self.assertIn("E0860", [d["code"] for d in data["diagnostics"]], data)
+
     def test_atomic_rejections(self):
         # E0861 table (memory-model.md B), E0860 widths, E0102 op / T mismatches.
         prelude = self.ATOMIC_PRELUDE
