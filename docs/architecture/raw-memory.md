@@ -462,6 +462,17 @@ defined neighbour.
      H7.3 re-decides the padded-N case when N lands); `f16` / `bf16` are Plain (every bit pattern is a value, like f32; H7.2);
      a `distinct` type is Plain iff its base is. Auto-derived (no `impl Plain`, D676), no user
      opt-out. Implemented with each type's step (plain_rule in checker.cpp); no code today.
+894. D894 (Rhift H2-4 close) The raw-view constructors keep their D573 names
+     `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut` (Rust parity); the ROADMAP row's
+     `from_raw` is shorthand, no alias. Mapped memory (vkMapMemory: `void**` out-param + byte size)
+     needs nothing new: `p.cast<T>()` + `size / size_of<T>()` length; the P0008 null / misaligned /
+     `len * size` > isize::MAX checks (H2.4b) cover the foreign pointer like any other.
+895. D895 [L] (Rhift H2-5 close) A proc address (`GetProcAddress` / `dlsym` / `vkGetInstanceProcAddr`,
+     typed `void*?` or a generic `(extern C fn())?`) becomes a callable typed pointer by
+     `unsafe memory::transmute<F>(p)` with `type F = extern C fn(..): R` (the alias is needed while
+     `<extern C fn ..>` is not accepted inside `<..>`, hardening-debt R6a.7 row); no dedicated
+     cast. D572 needs no lowering: extern C declarations and their results carry no `noalias` /
+     provenance attributes (O2 IR checked: only internal `sret` params are `noalias`).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -854,3 +865,12 @@ defined neighbour.
   E0100 added to `test_layout_queries_in_constants`. Failed on old: E0901.
 - Plain for tuple / Simd / f16 / bf16 / distinct: types not in the language yet -> rule
   recorded (D691), ROADMAP L2 / H7.2 / H7.3 rows point at it; no code.
+### Rhift H2-4 / H2-5 close (branch `g1-rows-b`, D894, D895)
+- Audit: raw views (H2.2c), P0008 null / align / length checks (H2.4b, `test_unsafe_checks_overflow`, `test_unsafe_checks`),
+  anchor scoping (D574 / D660, `test_raw_views`) and D572 foreign provenance all existed; the missing piece was
+  the C twin (D578).
+- ctest `c-foreign-twins` (`tests/interop_twins/test_c_foreign.py`): vkMapMemory-shaped map (pointer via
+  `(void*?)*`, length from byte size) -> `SliceMut<u32>`, read C's values, write back, C reads them; a C write
+  behind the view (opaque call) is seen at O2 (no cached load); vkGetInstanceProcAddr-shaped generic pointer
+  -> `transmute<Binary>` -> call; real `GetProcAddress(GetModuleHandleW("kernel32.dll"))` / `dlsym(RTLD_DEFAULT)`
+  for the pid fn vs C's own call. O0 + O2, Windows host + Linux leg by hand in WSL (mirror build): all pass.
