@@ -138,6 +138,9 @@ class Builder {
                 referent_sources(*child, out);
             }
         }
+        // Arm bodies of a top-level `match` only: a match nested in an expression cannot hold
+        // statements that bind or assign a local, because a value-producing block arm is E0901.
+        // Walk nested arms here if E0901 is lifted.
         if (st.expr) {
             for (auto& arm : st.expr->arms) {
                 if (arm && arm->body) {
