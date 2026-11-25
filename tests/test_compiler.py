@@ -10433,6 +10433,26 @@ fn main():i32{
         self.reject("module main;\nc opaque Op;\nfn f(p: void*) {\n    unsafe {\n"
                     "        let o = p.cast<Op>().read();\n    }\n}\nfn main() {}\n", "E0607")
 
+    def test_c_pointer_array_const(self):
+        # RF1.m (Rhift F-027, D-C374): C `T* const*` = Crux `const (T*)*`; `T**` and
+        # `const (T*)*` both pass (one-level `T*` -> `const T*`). RED: `T**` -> `const T**`
+        # (C `const T**`) stays E0102 - it would let a `const T*` be stored through `T**`.
+        self.native(
+            "module main;\nc opaque L;\n"
+            "fn exec(n: u32, lists: (const (L*)*)?): u32 {\n    return n;\n}\n"
+            "fn main(): i32 {\n    var cell: u64 = 0;\n"
+            "    let l: L* = (&raw mut cell).cast<L>();\n    var lists: L*[1] = [l];\n"
+            "    let a = exec(1, &raw lists[0]);\n    let b = exec(2, &raw mut lists[0]);\n"
+            "    return (a + b) as i32;\n}\n", exit_code=3)
+        for param in ("const L**", "(const L**)?"):
+            with self.subTest(param=param):
+                self.reject(
+                    "module main;\nc opaque L;\n"
+                    "fn exec(lists: " + param + ") {}\n"
+                    "fn main() {\n    var cell: u64 = 0;\n"
+                    "    let l: L* = (&raw mut cell).cast<L>();\n    var lists: L*[1] = [l];\n"
+                    "    exec(&raw mut lists[0]);\n}\n", "E0102")
+
     def test_c_variadic_imports(self):
         # H9.1a (spec 14, native-interop.md D-C66 / D-C78): `...` on `extern C fn` imports and
         # `extern C fn(.., ...)` pointer types; variadic arguments already C-promoted (E0870),

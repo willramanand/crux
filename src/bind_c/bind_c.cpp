@@ -250,7 +250,8 @@ class Generator {
     Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound,
               const Overlay* overlay, bool com)
         : clang_(clang), windows_(std::string_view(target.os) == "windows"),
-          bound_(std::move(bound)), overlay_(overlay), com_(com) {}
+          long64_(!windows_ && target.pointer_bits == 64), bound_(std::move(bound)),
+          overlay_(overlay), com_(com) {}
 
     // H9.3a (D-C74): a SAL annotation and the overlay disagree (E0803).
     const std::vector<std::string>& conflicts() const {
@@ -394,10 +395,19 @@ class Generator {
     // A macro clang evaluated to an integer or floating constant of C type `type`.
     void constant(const std::string& name, CXType type, const std::string& literal,
                   std::string_view kind = "macro") {
-        const char* mapped = scalar(clang_.clang_getCanonicalType(type).kind);
+        const int canonical = clang_.clang_getCanonicalType(type).kind;
+        const char* mapped = scalar(canonical);
         if (!mapped || std::string_view(mapped) == "c_bool") {
             skip(kind, name, "E0606 constant of a C type with no Crux constant form");
             return;
+        }
+        // RF1.m (Rhift F-026, D-C374): a 64-bit integer constant is fixed-width `u64` / `i64`,
+        // not `c_ulong` (Linux) vs `c_ulonglong` (Windows) for one `uint64_t` / `0ULL`, so
+        // portable code passes `VK_WHOLE_SIZE` to a `u64` field on every target.
+        if (canonical == CXType_ULongLong || (long64_ && canonical == CXType_ULong)) {
+            mapped = "u64";
+        } else if (canonical == CXType_LongLong || (long64_ && canonical == CXType_Long)) {
+            mapped = "i64";
         }
         const std::string crux = crux_name(name);
         // `enum { P_ONE = 1 }; #define P_ONE P_ONE` (glibc idiom): the macro re-states the enum
@@ -1019,8 +1029,14 @@ class Generator {
         if (!mapped) {
             return std::nullopt;
         }
-        return clang_.clang_isConstQualifiedType(element) ? "(const " + *mapped + "*)?"
-                                                          : *mapped + "*?";
+        // Clang keeps an element's qualifiers on the array type itself (`T* const p[]`).
+        if (!clang_.clang_isConstQualifiedType(element) &&
+            !clang_.clang_isConstQualifiedType(canonical) &&
+            !clang_.clang_isConstQualifiedType(type)) {
+            return *mapped + "*?";
+        }
+        // `T* const p[]` = `const (T*)*` (see map_type's pointer case, D-C374).
+        return mapped->ends_with('*') ? "(const (" + *mapped + ")*)?" : "(const " + *mapped + "*)?";
     }
 
     // Crux spelling of `type`, or nullopt with `reason` set. A pointer in a function signature
@@ -1134,7 +1150,10 @@ class Generator {
             }
             std::string pointer;
             if (clang_.clang_isConstQualifiedType(pointee)) {
-                pointer = "const " + inner + "*";
+                // RF1.m (Rhift F-027, D-C374): `T* const*` (ExecuteCommandLists) is a const
+                // pointer to `T*`: `const (T*)*`. Unparenthesized `const T**` would read as C
+                // `const T**`, which a `T**` must never coerce to (unsound).
+                pointer = inner.ends_with('*') ? "const (" + inner + ")*" : "const " + inner + "*";
             } else {
                 pointer = inner + "*";
             }
@@ -2777,6 +2796,7 @@ class Generator {
 
     const LibClang& clang_;
     bool windows_;
+    bool long64_; // C `long` is 64 bits (LP64: every non-Windows 64-bit target)
     std::map<std::string, std::string> typedef_texts_;     // Crux typedef name -> its mapped type
     std::map<std::string, std::string> typedef_canonical_; // -> its canonical C type spelling
     CXTranslationUnit unit_ = nullptr;

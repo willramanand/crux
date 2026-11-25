@@ -1763,7 +1763,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         section, F-022 manual 09 FFI `wraps` example. Left slice 2 (compiler): fallible `try new` (spec §6 `new`
         paragraph, checker + lowering alloc-fail path -> `AllocError`), `Option.ok_or` (methods on `T?`: checker
         `sealed_owner` has no optional owner today)
-  - [ ] RF1.m [lane C] F-026 bind-c emits `u64` (fixed width) for 64-bit macro constants (`VkFlags64`, `VK_WHOLE_SIZE`),
+  - [x] RF1.m [lane C] F-026 bind-c emits `u64` (fixed width) for 64-bit macro constants (`VkFlags64`, `VK_WHOLE_SIZE`),
         not platform `c_ulong` / `c_ulonglong`; F-027 (lead pushback: `T**` -> `const T**` is unsound, C refuses it
         too) allow only `T**` -> `T* const*`, and fix bind-c if it emits `const T**` where the header says
         `T* const*` (ExecuteCommandLists); RED for the unsound direction

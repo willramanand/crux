@@ -520,6 +520,12 @@ Each row: case — expected — test (step).
   passes as `Dev*?`) + `unsafe slot.assume_init()` is the one way; no implicit `(T*?)*` -> `T**` coercion (it would
   hide a null in a non-null `T*` slot that later Crux reads trust). `p.cast<Op>()` to a `c opaque` pointee is
   allowed (forms `Op*`, needs no size; F-014); read / write / `*p` of it stay E0607.
+- D-C374 (RF1.m, Rhift F-026 / F-027) bind-c: 64-bit integer constants (`long long`, and `long` on LP64) bind as
+  fixed-width `u64` / `i64`, not `c_ulonglong` / `c_ulong` (Win64 `long` stays `c_long`: 32-bit). C `T* const*`
+  (and `T* const p[]`; clang puts the element's const on the array type) binds as `const (T*)*`, which `T**`
+  reaches by the one-level `T*` -> `const T*` rule; before, the parens were missing (`const T**` = C `const T**`)
+  or the const dropped. `T**` -> `const T**` stays E0102 (C refuses it too: it would store a `const T*` through
+  `T**`). Array params keep element const (`const float a[4]` -> `(const f32*)?`).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)

@@ -521,11 +521,11 @@ def sdk_idiom_cases(crux, cruxc, work):
         if not expect(f"sdk idioms {target}: exit 0", result.returncode == 0, result.stderr):
             continue
         text = out.read_text(encoding="utf-8")
-        expect(f"sdk idioms {target}: array parameters decay to a nullable element pointer",
-               "pub extern C fn f(a: f32*?);" in text and "pub extern C fn g(b: c_int*?);" in text,
+        expect(f"sdk idioms {target}: array parameters decay to a nullable element pointer, const kept",
+               "pub extern C fn f(a: (const f32*)?);" in text and "pub extern C fn g(b: c_int*?);" in text,
                text)
         expect(f"sdk idioms {target}: static const global -> pub const; crux_ name skipped",
-               "pub const K: c_ulonglong = 1099511627776;" in text
+               "pub const K: u64 = 1099511627776;" in text
                and "crux_x" not in text.split("// Not bound:")[0]
                and "variable crux_x: name reserved by the Crux runtime" in text, text)
         expect(f"sdk idioms {target}: restated typedef bound once, no E0611",

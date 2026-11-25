@@ -84,6 +84,9 @@ VK_DEFINE_NON_DISPATCHABLE_HANDLE(ShapesBuffer)
 #define SHAPES_NEG (-3)
 #define SHAPES_MASK (1u << 31)
 #define SHAPES_BIG 0x100000000ULL
+#define SHAPES_WHOLE (~0ULL)
+#define SHAPES_ULONG 7UL
+#define SHAPES_LONG (-7L)
 #define SHAPES_SCALE 2.5
 #define SHAPES_THIRD 0.25f
 #define SHAPES_MIX (SHAPES_MAX + 1)
@@ -95,6 +98,8 @@ enum Color shapes_next_color(enum Color color);
 Sign shapes_sign(int value);
 union Number shapes_number(int value);
 unsigned long long shapes_flags_sum(struct Flags flags);
+int shapes_count_lists(int n, struct Tally* const* lists);
+int shapes_count_array(int n, struct Tally* const lists[]);
 int shapes_polygon_sum(const struct Polygon* polygon);
 int shapes_apply(shapes_callback callback, int value);
 int shapes_visit(const struct Visitor* visitor, int value);

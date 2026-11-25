@@ -6,12 +6,12 @@ triple = "x86_64-pc-windows-msvc"
 module = "shapes"
 clang = "<masked>"
 key = "<masked>"
-output = "ab3b180ab6fc9f1356b2b0b0e433f7e9bda584c7d76991968246f3739bca8a0a"
+output = "d4d2ec2a20a9aeb0ffb4b154b55e2befdc71886d0c7664dbb1fb1c02397ebc3e"
 
 [[input]]
 root = 0
 path = "shapes.h"
-digest = "e389645383b71e06377b8a8f03638142600c7ab3100b1ea9e8706fc1c8e4d5fe"
+digest = "ecfd2589b59190e570e33619d851fa640f1b6c9e95aec6b6d2cdd625420450c9"
 
 [[input]]
 root = 0
@@ -330,6 +330,32 @@ ownership = "unknown"
 params = [{ name = "flags" }]
 
 [[item]]
+kind = "opaque"
+name = "Tally"
+c_name = "Tally"
+origin = "shapes.h"
+
+[[item]]
+kind = "function"
+name = "shapes_count_lists"
+c_name = "shapes_count_lists"
+origin = "shapes.h"
+linkage = "external"
+conv = "c"
+ownership = "unknown"
+params = [{ name = "n" }, { name = "lists", nullability = "unspecified" }]
+
+[[item]]
+kind = "function"
+name = "shapes_count_array"
+c_name = "shapes_count_array"
+origin = "shapes.h"
+linkage = "external"
+conv = "c"
+ownership = "unknown"
+params = [{ name = "n" }, { name = "lists" }]
+
+[[item]]
 kind = "function"
 name = "shapes_polygon_sum"
 c_name = "shapes_polygon_sum"
@@ -369,12 +395,6 @@ conv = "c"
 ownership = "unknown"
 params = []
 result_nullability = "unspecified"
-
-[[item]]
-kind = "opaque"
-name = "Tally"
-c_name = "Tally"
-origin = "shapes.h"
 
 [[item]]
 kind = "function"
@@ -577,7 +597,25 @@ type = "c_uint"
 kind = "constant"
 name = "SHAPES_BIG"
 c_name = "SHAPES_BIG"
-type = "c_ulonglong"
+type = "u64"
+
+[[item]]
+kind = "constant"
+name = "SHAPES_WHOLE"
+c_name = "SHAPES_WHOLE"
+type = "u64"
+
+[[item]]
+kind = "constant"
+name = "SHAPES_ULONG"
+c_name = "SHAPES_ULONG"
+type = "c_ulong"
+
+[[item]]
+kind = "constant"
+name = "SHAPES_LONG"
+c_name = "SHAPES_LONG"
+type = "c_long"
 
 [[item]]
 kind = "constant"
