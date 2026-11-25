@@ -644,15 +644,35 @@ fn open_meta(path: Slice<u8>, follow: bool): usize fails i32 {
     return ok(handle as usize);
 }
 
+// HX1.6: stack buffers for Win32 structs with DWORD / LARGE_INTEGER fields, 8-aligned (a bare
+// `u8[N]` is only 1-aligned): BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO,
+// WIN32_FIND_DATAW, FILE_BASIC_INFO.
+@layout::align(8)
+struct Info52 {
+    bytes: u8[52];
+}
+@layout::align(8)
+struct Info8 {
+    bytes: u8[8];
+}
+@layout::align(8)
+struct Info592 {
+    bytes: u8[592];
+}
+@layout::align(8)
+struct Info40 {
+    bytes: u8[40];
+}
+
 /// Kind, size, last-write time and attributes of `path`; `follow` = false describes a symlink /
 /// junction itself (any name-surrogate reparse point is `KIND_SYMLINK`, like Rust).
 pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
     let handle = try open_meta(path, follow);
-    var info: u8[52] = [0; 52];
+    var info = Info52 { bytes: [0; 52] };
     var status: c_int = 0;
     var code: u32 = 0;
     {
-        let into: SliceMut<u8> = &mut info;
+        let into: SliceMut<u8> = &mut info.bytes;
         // SAFETY: `info` holds the 52-byte BY_HANDLE_FILE_INFORMATION; the handle is open.
         unsafe {
             status = GetFileInformationByHandle(handle as c_size, into.as_mut_ptr());
@@ -665,14 +685,14 @@ pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
         close_handle(handle);
         return err(win32_code(code));
     }
-    let v: Slice<u8> = &info;
+    let v: Slice<u8> = &info.bytes;
     let attrs = le32(v, 0);
     var tag: u32 = 0;
     if (!follow && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        var tag_info: u8[8] = [0; 8];
+        var tag_info = Info8 { bytes: [0; 8] };
         var got: c_int = 0;
         {
-            let into: SliceMut<u8> = &mut tag_info;
+            let into: SliceMut<u8> = &mut tag_info.bytes;
             // SAFETY: FileAttributeTagInfo (class 9) is 8 bytes: attributes, reparse tag.
             unsafe {
                 got = GetFileInformationByHandleEx(
@@ -684,7 +704,7 @@ pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
             }
         }
         if (got != 0) {
-            let t: Slice<u8> = &tag_info;
+            let t: Slice<u8> = &tag_info.bytes;
             tag = le32(t, 4);
         }
     }
@@ -918,12 +938,12 @@ pub fn read_dir(
         return err(NO_MEMORY);
     }
     // WIN32_FIND_DATAW: attributes @0, reparse tag (dwReserved0) @36, cFileName[260] @44.
-    var data: u8[592] = [0; 592];
+    var data = Info592 { bytes: [0; 592] };
     var handle: c_size = 0;
     var code: u32 = 0;
     {
         let name: Slice<u16> = wide.as_slice();
-        let into: SliceMut<u8> = &mut data;
+        let into: SliceMut<u8> = &mut data.bytes;
         // SAFETY: `wide` is NUL-terminated; `data` holds a 592-byte WIN32_FIND_DATAW.
         unsafe {
             handle = FindFirstFileW(name.as_ptr(), into.as_mut_ptr());
@@ -940,7 +960,7 @@ pub fn read_dir(
     }
     var failed: i32 = 0;
     while (true) {
-        let v: Slice<u8> = &data;
+        let v: Slice<u8> = &data.bytes;
         var units = ArrayList<u16>.new();
         for (var i: usize = 0; i < 260; i += 1) {
             let unit = (v[44 + 2 * i] as u16) | ((v[45 + 2 * i] as u16) << 8);
@@ -973,7 +993,7 @@ pub fn read_dir(
         var more: c_int = 0;
         var why: u32 = 0;
         {
-            let into: SliceMut<u8> = &mut data;
+            let into: SliceMut<u8> = &mut data.bytes;
             // SAFETY: the search handle is open; `data` as above.
             unsafe {
                 more = FindNextFileW(handle, into.as_mut_ptr());
@@ -1008,13 +1028,13 @@ pub fn set_permissions(handle: usize, mode: u32) fails i32 {
         return ok(); // 0 in FILE_BASIC_INFO means "leave unchanged"
     }
     // FILE_BASIC_INFO: four times (0 = unchanged) then attributes @32; 40 bytes.
-    var info: u8[40] = [0; 40];
-    info[32] = (keep & 255) as u8;
-    info[33] = ((keep >> 8) & 255) as u8;
+    var info = Info40 { bytes: [0; 40] };
+    info.bytes[32] = (keep & 255) as u8;
+    info.bytes[33] = ((keep >> 8) & 255) as u8;
     var status: c_int = 0;
     var code: u32 = 0;
     {
-        let into: SliceMut<u8> = &mut info;
+        let into: SliceMut<u8> = &mut info.bytes;
         // SAFETY: class 0 = FileBasicInfo, `info` is its 40 bytes; the handle is open for write.
         unsafe {
             status = SetFileInformationByHandle(handle as c_size, 0, into.as_mut_ptr(), 40);

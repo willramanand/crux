@@ -22038,6 +22038,46 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    @unittest.skipUnless(os.name == "nt", "the Win32 backend only")
+    def test_fs_win32_buffers_aligned(self):
+        # HX1.6: the stack buffers handed to GetFileInformationByHandle(Ex) / FindFirstFileW /
+        # SetFileInformationByHandle hold DWORD / LARGE_INTEGER fields, so they must be 8-aligned.
+        # A bare `u8[N]` lowers to `alloca [N x i8]` (align 1; old code); the aligned wrapper
+        # struct carries a `<8 x i8>` alignment member.
+        source = self.fixture(textwrap.dedent("""\
+            module main;
+            import std::fs;
+            import std::path::PathView;
+
+            fn main(): i32 {
+                let v = PathView.new(".".bytes());
+                var n = 0;
+                match fs::metadata(v) { ok(m) => { if (m.is_dir()) { n += 1; } }, err(e) => { return 9; }, }
+                match fs::read_dir(v) { ok(list) => { n += 1; }, err(e) => { return 8; }, }
+                let f = PathView.new("aligned.txt".bytes());
+                match fs::write_atomic(f, "x".bytes()) { ok() => { n += 1; }, err(e) => { return 7; }, }
+                match fs::write_atomic(f, "y".bytes()) { ok() => { n += 1; }, err(e) => { return 6; }, }
+                return n;
+            }
+            """))
+        executable = source.parent / "aligned.exe"
+        result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)], cwd=source.parent).returncode, 4)
+        slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertEqual(len(slots), 1)
+        ir = slot_ir(slots[0])
+        for function, size in (("stat_path", 52), ("stat_path", 8), ("read_dir", 592),
+                               ("set_permissions", 40)):
+            with self.subTest(function=function, size=size):
+                body = function_body(ir, "crux_fn_std.sys.windows$" + function)
+                self.assertFalse(f"alloca [{size} x i8]" in body, "1-aligned buffer")
+                names = re.findall(r"alloca (%crux_user_std\.sys\.windows\.\w+)", body)
+                kinds = [re.search("^" + re.escape(name) + r" = type ([^\n]*)", ir, re.M).group(1)
+                         for name in names]
+                self.assertIn(f"{{[{size} x i8], [0 x <8 x i8>]}}", kinds)
+
     DIRS_PROGRAM = r"""
         module main;
         import std::io;
