@@ -8736,6 +8736,31 @@ fn main():i32{
                       found[0]["message"])
         self.assertTrue(found[0]["primary_span"]["file"].endswith("api.cx"), found)
 
+    def test_native_bool_through_an_alias_at_the_c_boundary(self):
+        # HX1.5 (L339): native `bool` was refused by its spelled name only, so `type B = bool;`
+        # (local or `m::B`) crossed the C boundary as c_bool. The written type's alias chain is
+        # followed now: signatures, C fn pointer parts and C storage refuse it; `c_bool` aliases pass.
+        def check(text):
+            source = self.fixture(text)
+            (source.parent / "flags.cx").write_text(
+                "module flags;\npub type Flag = bool;\npub type CFlag = c_bool;\n")
+            result = self.invoke("check", source, "--format", "json")
+            return result, self.envelope(result)
+        head = ("module main;\nimport flags;\ntype B = bool;\ntype BB = B;\ntype CB = c_bool;\n"
+                "type BA = bool[2];\ntype CBA = c_bool[2];\n")
+        for body in ("extern C fn take(x: B);", "extern C fn give(): BB;",
+                     "export C fn e(x: flags::Flag): c_int { return 0; }",
+                     "fn f(g: extern C fn(B)) {}", "fn f(g: extern C fn(): flags::Flag) {}",
+                     "extern C let x: B;", "extern C let xs: BB[2];", "extern C let xs: BA;"):
+            with self.subTest(body=body):
+                result, data = check(head + body + "\nfn main() {}\n")
+                self.assertIn("E0609", [d["code"] for d in data["diagnostics"]], data)
+        result, data = check(head + "extern C fn take(x: CB);\nextern C fn give(): flags::CFlag;\n"
+                             "export C fn e(x: CB): CB { return x; }\n"
+                             "fn f(g: extern C fn(CB): flags::CFlag) {}\nextern C let x: CB;\nextern C let ys: CBA;\n"
+                             "fn main() {}\n")
+        self.assertEqual(result.returncode, 0, data)
+
     def test_ref_struct_two_level_runs(self):
         # R4b b7 (spec 6 Borrowed structs, D745): `self: &mut Tokens` methods, `from self.text`
         # results that outlive the next `next()` call, a Rhift-style context of `&mut World`

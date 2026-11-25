@@ -1670,6 +1670,33 @@ std::optional<VisibleAlias> visible_alias(Program& program, Unit& unit, const st
     }
     return VisibleAlias{owner_unit(program, *target), *alias};
 }
+// HX1.5 (L339): a written C-boundary type with its non-generic type aliases expanded
+// (`type B = bool;`, `m::B`, `type BA = bool[2];`), with the unit the result is spelled in.
+// Runs after resolution, so the alias chain is finite.
+struct WrittenType {
+    const Type* type;
+    Unit* scope;
+};
+WrittenType expand_written_alias(Program& program, Unit& unit, const Type& written) {
+    WrittenType current{&written, &unit};
+    for (;;) {
+        if (current.type->form != Type::Named || current.type->args ||
+            current.type->name == "bool") {
+            return current;
+        }
+        auto alias = visible_alias(program, *current.scope, current.type->name.str());
+        if (!alias || !alias->alias.generics.empty()) {
+            return current;
+        }
+        current = {&alias->alias.target, const_cast<Unit*>(&alias->owner)};
+    }
+}
+// Whether a written C-boundary type is native `bool`, spelled directly or through type aliases;
+// `c_bool` (bool inside Crux, `_Bool` at the boundary) and its aliases are not.
+bool spells_native_bool(Program& program, Unit& unit, const Type& written) {
+    const Type& type = *expand_written_alias(program, unit, written).type;
+    return type.form == Type::Named && !type.args && type.name == "bool";
+}
 // Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
 std::string display(const Type& type) {
     // display_type: the user's spelling (`StringView`, `Slice<u8>`), never the internal
@@ -2908,8 +2935,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             // `spelled` is the written part: native `bool` is refused, `c_bool` (which resolves
             // to bool) is the C one, as in an `export C fn` signature.
             const auto c_part = [&](const Type& t, const Type& spelled, bool is_result) {
-                const bool native_bool =
-                    spelled.form == Type::Named && !spelled.args && spelled.name == "bool";
+                const bool native_bool = spells_native_bool(program, unit, spelled);
                 const bool scalar = t.form == Type::Named && !t.character() && t.bits() != 0 &&
                                     t.bits() <= 64 && !native_bool;
                 if (scalar || t.pointer() || t.c_fn_pointer() || c_nullable(t) ||
@@ -15517,7 +15543,7 @@ class Phases {
         c_symbol_name(unit, g.link_name, g.span, true, "global");
         const Type& spelled = *g.annotation;
         g.type = resolve_type(program, unit, spelled, g.span);
-        if (!c_storage_fits(g.type, spelled)) {
+        if (!c_storage_fits(unit, g.type, spelled)) {
             unit.source->fail("E0609",
                               "type '" + display(g.type) +
                                   "' cannot be the type of C storage; use C scalars (`c_int`, "
@@ -15530,15 +15556,18 @@ class Phases {
                 g.dllimport || (annotation.space == "link" && annotation.name == "dllimport");
         }
     }
-    bool c_storage_fits(const Type& resolved, const Type& written) {
+    bool c_storage_fits(Unit& unit, const Type& resolved, const Type& written) {
         if (resolved.form == Type::Array) {
+            // An alias of an array (`type BA = bool[2];`) is expanded first, in its own unit,
+            // so the element is the one the alias writes.
+            const auto [expanded, scope] = expand_written_alias(program, unit, written);
             return resolved.length != Type::unsized && resolved.element &&
-                   c_storage_fits(*resolved.element, written.form == Type::Array && written.element
-                                                         ? *written.element
-                                                         : written);
+                   c_storage_fits(*scope, *resolved.element,
+                                  expanded->form == Type::Array && expanded->element
+                                      ? *expanded->element
+                                      : *expanded);
         }
-        const bool native_bool =
-            written.form == Type::Named && !written.args && written.name == "bool";
+        const bool native_bool = spells_native_bool(program, unit, written);
         const bool scalar = resolved.form == Type::Named && !resolved.character() &&
                             resolved.bits() != 0 && resolved.bits() <= 128;
         if ((scalar && !native_bool) || resolved.pointer() || resolved.c_fn_pointer() ||
@@ -15558,8 +15587,7 @@ class Phases {
     // parameter types then the result, before resolution: a written native `bool` is refused.
     void c_signature(Unit& unit, const Function& f, const std::vector<Type>& written) {
         const auto check = [&](const Type& resolved, const Type& spelled, Span span, bool result) {
-            const bool native_bool =
-                spelled.form == Type::Named && !spelled.args && spelled.name == "bool";
+            const bool native_bool = spells_native_bool(program, unit, spelled);
             const bool scalar = resolved.form == Type::Named && !resolved.character() &&
                                 resolved.bits() != 0 && resolved.bits() <= 64;
             if ((scalar && !native_bool) || resolved.pointer() || resolved.c_fn_pointer() ||
