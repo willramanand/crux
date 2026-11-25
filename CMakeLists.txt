@@ -343,7 +343,7 @@ add_library(crux_tool STATIC src/project.cpp src/format_main.cpp
 target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
 target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp)
+add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp src/bind_c/overlay.cpp)
 target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -810,6 +810,11 @@ if(BUILD_TESTING)
     add_test(NAME c-import COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_c_import.py"
       "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-import")
     set_tests_properties(c-import PROPERTIES LABELS "fast;interop" TIMEOUT 300)
+    # H9.3a: SAL + vk.xml + hand overlay contracts (N27-N29) and the untrusted-input bounds of
+    # the overlay TOML and vk.xml readers.
+    add_test(NAME bind-c-overlay COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_overlay.py"
+      "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c-overlay")
+    set_tests_properties(bind-c-overlay PROPERTIES LABELS "fast;interop" TIMEOUT 300)
     # R6a.9d: real SDK headers found on the host (Vulkan via $VULKAN_SDK, Win32, xcb on
     # Linux), check + layout parity + Win32 / vkCreateInstance run; a missing SDK is a SKIP.
     add_test(NAME bind-c-sdk COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_c_sdk.py"

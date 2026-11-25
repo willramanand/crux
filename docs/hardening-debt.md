@@ -142,6 +142,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] tooling | H9.1a: tree-sitter / TextMate grammars and LSP semantic tokens do not know `...` in extern params / `extern C fn` pointer types (fmt-cx does) | editors/, src/lsp | HX
 - [ ] checker | H9.2a: E0872 for `Library.symbol<F>` is skipped when F is a user generic parameter (checked per call with a concrete F only; tables re-check in lowering) | src/checker.cpp generic call bound loop | HX
 - [ ] std | H9.2: macOS dylib paths (`/usr/lib`, frameworks, `_NSGetExecutablePath`) only type-checked (`--target macos-arm64`), never run | stdlib/std/dylib.cx load_bare, stdlib/std/sys/posix.cx exe_path | H9.7
+- [ ] bind-c | H9.3a: contracts reach the manifest only; typed wrappers (`Slice<T>` + `.len()` for reads / len, `&mut Slice<Uninit<T>>` for writes, `Com<T>` for com_outptr) not generated yet | src/bind_c/bind_c.cpp function() | H9.3a slice 2
+- [ ] bind-c | H9.3a: D-C238 ownership pairs (vk `parent` / `vkDestroy*`, overlay `owner`), error conventions (`successcodes` -> `fails VkError`, `SetLastError` -> `Win32Error`) and WinMD input not implemented | scripts/vk_overlay.py, src/bind_c/overlay.cpp | H9.3a slice 3
+- [ ] bind-c | H9.3a: SAL result window = text between the previous bound function and the name (a `_Ret_maybenull_` before an unbound decl in between is credited to the next function) | src/bind_c/bind_c.cpp function() | HX
+- [ ] tests | H9.3a FAST MODE: no fuzz corpus for the overlay TOML reader / vk_overlay.py; real vk.xml (Vulkan SDK) never run through vk_overlay in ctest | tests/bind_c/test_bind_overlay.py | HX2
 - [ ] tests | H9.2 FAST MODE: no fuzz of names / `LD_LIBRARY_PATH` splitting; `out_of_memory` and `os_message` truncation (1 KiB / 512 units) untested; no symlinked-exe `open_beside_exe` row | tests/interop_twins/test_dylib.py | HX
 
 ## Review carries

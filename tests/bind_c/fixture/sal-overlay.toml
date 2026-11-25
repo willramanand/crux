@@ -1,0 +1,18 @@
+# H9.3a hand overlay for sal.h: fills an unannotated function, restates a SAL contract.
+schema = 1
+
+[[param]]
+function = "sal_plain"
+param = "p"
+contract = "writes"
+len = "n"
+
+[[param]]
+function = "sal_sum"
+param = "values"
+contract = "reads"
+len = "count"
+
+[[result]]
+function = "sal_plain"
+contract = "nonnull"

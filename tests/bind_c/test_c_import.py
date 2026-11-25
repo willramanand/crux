@@ -412,7 +412,7 @@ def lock_cases(crux, work):
         ("extra key", rows + "script = 'x'\n", "must be a table of"),
         ("bad name", rows.replace("name = 'demo'", "name = 'fn'"), "table name"),
         ("bad target", rows.replace("target = '", "target = '\\u001b[2J", 1), "target name"),
-        ("negative generator", rows.replace("generator = 2", "generator = -1"),
+        ("negative generator", rows.replace("generator = 3", "generator = -1"),
          "positive integer"),
         ("repeated row", rows + rows, "repeats a name and target"),
         ("too many rows", "".join(rows.replace("name = 'demo'", f"name = 'd{i}'")

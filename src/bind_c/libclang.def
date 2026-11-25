@@ -71,4 +71,8 @@ CRUX_CLANG_FN(long long, clang_Cursor_getOffsetOfField, (CXCursor))
 CRUX_CLANG_FN(int, clang_Type_getNullability, (CXType))
 CRUX_CLANG_FN(CXType, clang_Type_getModifiedType, (CXType))
 CRUX_CLANG_FN(CXString, clang_getClangVersion, ())
+// H9.3a: SAL expansion arguments and parameter extents.
+CRUX_CLANG_FN(CXString, clang_getTokenSpelling, (CXTranslationUnit, CXToken))
+CRUX_CLANG_FN(CXSourceLocation, clang_getRangeStart, (CXSourceRange))
+CRUX_CLANG_FN(CXSourceLocation, clang_getRangeEnd, (CXSourceRange))
 // NOLINTEND

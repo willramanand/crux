@@ -1,0 +1,51 @@
+// `crux bind-c --overlay` (H9.3a, native-interop.md "Binding overlays", D-C74): a hand-written or
+// generated (scripts/vk_overlay.py from vk.xml) TOML file of pointer contracts per function
+// parameter, plus the COM binding config (H9.3b / H9.3c: Share / Transfer per interface with an
+// SDK citation, `status` methods). Untrusted input: size, counts and strings are bounded, names
+// must be ASCII C identifiers, unknown keys and contract kinds are refused.
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+
+namespace crux::bind_c {
+constexpr size_t overlay_max_bytes = size_t{8} * 1024 * 1024;
+constexpr size_t overlay_max_entries = size_t{1} << 18;
+constexpr size_t overlay_max_string = 1024;
+
+// One proved (or stated) contract. `kind`: "nonnull", "optional", "reads" (`_In_reads_(n)`, vk
+// `len` on a const pointer), "writes" (`_Out_writes_(n)`), "cstring" (vk `null-terminated`),
+// "com_outptr", "com_outptr_opt", "unknown". `len` = the sibling parameter, a member path `a->b`
+// or a decimal constant (reads / writes only).
+struct Contract {
+    std::string kind;
+    std::string len;
+    bool operator==(const Contract&) const = default;
+};
+
+struct ComInterfaceConfig {
+    std::string share;    // SDK citation; empty = not Share
+    std::string transfer; // SDK citation; empty = not Transfer
+};
+
+struct Overlay {
+    // function -> parameter -> contract.
+    std::map<std::string, std::map<std::string, Contract>> params;
+    // function -> "nullable" / "nonnull" result.
+    std::map<std::string, std::string> results;
+    std::map<std::string, ComInterfaceConfig> interfaces;
+    // "Interface.Method" whose positive HRESULT success codes are returned (D-C72).
+    std::set<std::string> status;
+};
+
+// Whether `kind` is a contract kind an overlay may state.
+bool contract_kind(std::string_view kind);
+// nullopt with `error` naming the first problem (never echoes file bytes).
+std::optional<Overlay> read_overlay(const std::filesystem::path& path, std::string& error);
+std::optional<Overlay> parse_overlay(std::string_view text, std::string& error);
+} // namespace crux::bind_c

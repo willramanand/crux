@@ -2,6 +2,7 @@
 
 #include "bind_c/libclang.hpp"
 #include "bind_c/manifest.hpp"
+#include "bind_c/overlay.hpp"
 #include "config.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
@@ -51,6 +52,9 @@ struct Options {
     std::vector<fs::path> confine;
     // R6a.9e slice 3 (D794): wall-clock budget for the libclang work (parse + collect).
     unsigned timeout_seconds = 600;
+    // H9.3a (D-C74): annotation overlay TOML (hand-written or scripts/vk_overlay.py output).
+    std::optional<fs::path> overlay;
+    std::string overlay_digest; // set by generate(): part of the cache key
 };
 
 struct Failure : std::runtime_error {
@@ -153,6 +157,11 @@ Options parse_options(int argc, char** argv) {
                 throw Failure("--confine is given at most 256 times");
             }
             options.confine.emplace_back(take());
+        } else if (arg == "--overlay") {
+            if (options.overlay) {
+                throw Failure("--overlay is given at most once");
+            }
+            options.overlay = fs::path(take());
         } else if (arg == "--clang-builtins" && !has_value) {
             options.clang_builtins = true;
         } else if (arg == "--out") {
@@ -221,9 +230,15 @@ std::string evaluated_literal(const LibClang& clang, CXEvalResult result) {
 // One generator run over a parsed translation unit.
 class Generator {
   public:
-    Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound)
+    Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound,
+              const Overlay* overlay)
         : clang_(clang), windows_(std::string_view(target.os) == "windows"),
-          bound_(std::move(bound)) {}
+          bound_(std::move(bound)), overlay_(overlay) {}
+
+    // H9.3a (D-C74): a SAL annotation and the overlay disagree (E0803).
+    const std::vector<std::string>& conflicts() const {
+        return conflicts_;
+    }
 
     void collect(CXTranslationUnit unit) {
         unit_ = unit;
@@ -349,6 +364,12 @@ class Generator {
         }
     };
 
+    // H9.3a: one SAL annotation use and its macro arguments.
+    struct SalSite {
+        std::string name;
+        std::vector<std::string> args;
+    };
+
     Location location(CXCursor cursor) const {
         CXFile file = nullptr;
         unsigned line = 0, column = 0, offset = 0;
@@ -440,10 +461,17 @@ class Generator {
     }
 
     // `{ name = "n", nullability = "x" }` (nullability only for pointers).
-    std::string part(const std::string& name, CXType type) const {
+    std::string part(const std::string& name, CXType type,
+                     const std::optional<Contract>& contract = std::nullopt) const {
         std::string result = "{ name = " + toml_quote(name);
         if (const std::string null = nullability(type); !null.empty()) {
             result += ", nullability = " + toml_quote(null);
+        }
+        if (contract) {
+            result += ", contract = " + toml_quote(contract->kind);
+            if (!contract->len.empty()) {
+                result += ", len = " + toml_quote(contract->len);
+            }
         }
         return result + " }";
     }
@@ -541,8 +569,12 @@ class Generator {
     // VK_DEFINE_NON_DISPATCHABLE_HANDLE (their typedefs bind as `distinct`).
     void preprocessor(CXCursor cursor) {
         if (cursor.kind == CXCursor_MacroExpansion) {
-            if (spelling(cursor) == "VK_DEFINE_NON_DISPATCHABLE_HANDLE") {
+            const std::string name = spelling(cursor);
+            if (name == "VK_DEFINE_NON_DISPATCHABLE_HANDLE") {
                 handle_sites_.insert(location(cursor));
+            } else if (sal_kind(name) && in_bound_file(cursor)) {
+                const Location where = location(cursor);
+                sal_[where.file][where.offset] = {name, macro_args(cursor)};
             }
             return;
         }
@@ -567,6 +599,123 @@ class Generator {
         if (count > 1 && seen_macros_.insert(name).second) {
             macros_.push_back(name);
         }
+    }
+
+    // H9.3a SAL table (native-interop.md "Binding overlays"): annotation -> contract kind;
+    // `_Ret_maybenull_` is the one result annotation. Others are not read (never guessed).
+    static const char* sal_kind(std::string_view name) {
+        static const std::map<std::string_view, const char*> table = {
+            {"_In_", "nonnull"},
+            {"_Out_", "nonnull"},
+            {"_Inout_", "nonnull"},
+            {"_In_opt_", "optional"},
+            {"_Out_opt_", "optional"},
+            {"_Inout_opt_", "optional"},
+            {"_In_reads_", "reads"},
+            {"_In_reads_bytes_", "reads_bytes"},
+            {"_Out_writes_", "writes"},
+            {"_Out_writes_bytes_", "writes_bytes"},
+            {"_Out_writes_to_", "writes"},
+            {"_COM_Outptr_", "com_outptr"},
+            {"_COM_Outptr_opt_", "com_outptr_opt"},
+            {"_Outptr_opt_result_maybenull_", "com_outptr_opt"},
+            {"_Ret_maybenull_", "nullable"},
+        };
+        const auto found = table.find(name);
+        return found == table.end() ? nullptr : found->second;
+    }
+
+    // The top-level comma-separated arguments of a function-like macro use, each as its
+    // tokens' spellings joined without spaces (`_In_reads_(a->n)` -> {"a->n"}); at most 8.
+    std::vector<std::string> macro_args(CXCursor cursor) const {
+        CXToken* tokens = nullptr;
+        unsigned count = 0;
+        clang_.clang_tokenize(unit_, clang_.clang_getCursorExtent(cursor), &tokens, &count);
+        std::vector<std::string> args;
+        int depth = 0;
+        for (unsigned i = 1; i < count && args.size() <= 8; ++i) {
+            const std::string token = text(clang_, clang_.clang_getTokenSpelling(unit_, tokens[i]));
+            if (token == "(" && depth++ == 0) {
+                args.emplace_back();
+                continue;
+            }
+            if (token == ")" && --depth == 0) {
+                break;
+            }
+            if (token == "," && depth == 1) {
+                args.emplace_back();
+                continue;
+            }
+            if (depth > 0 && !args.empty() && args.back().size() < 256) {
+                args.back() += token;
+            }
+        }
+        clang_.clang_disposeTokens(unit_, tokens, count);
+        return args;
+    }
+
+    // File offset of a source location (0 when it has no file).
+    unsigned offset_of(CXSourceLocation where) const {
+        CXFile file = nullptr;
+        unsigned line = 0, column = 0, offset = 0;
+        clang_.clang_getFileLocation(where, &file, &line, &column, &offset);
+        return offset;
+    }
+
+    // A SAL length argument: a sibling parameter, a member path `p->n` from one, or a decimal
+    // constant; anything else is not resolved (N27: contract `unknown`, never guessed).
+    static bool sal_length(const std::string& arg, const std::set<std::string>& params) {
+        if (!arg.empty() &&
+            std::all_of(arg.begin(), arg.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+            return arg.size() <= 19;
+        }
+        const std::string head = arg.substr(0, arg.find("->"));
+        if (!params.contains(head)) {
+            return false;
+        }
+        size_t start = head.size();
+        while (start < arg.size()) {
+            const size_t next = arg.find("->", start + 2);
+            if (!ascii_c_identifier(arg.substr(start + 2, next - start - 2))) {
+                return false;
+            }
+            start = next == std::string::npos ? arg.size() : next;
+        }
+        return true;
+    }
+
+    // The source contract of one SAL site; `unknown` (with `why`) for an unresolved length.
+    Contract sal_contract(const SalSite& site, const std::set<std::string>& params,
+                          std::string& why) const {
+        Contract contract{sal_kind(site.name), ""};
+        if (contract.kind.starts_with("reads") || contract.kind.starts_with("writes")) {
+            if (site.args.empty() || !sal_length(site.args[0], params)) {
+                why = site.name + "(" + (site.args.empty() ? "" : site.args[0]) +
+                      "): length names no parameter or constant";
+                return {"unknown", ""};
+            }
+            contract.len = site.args[0];
+        }
+        return contract;
+    }
+
+    // Merges a source (SAL) and an overlay contract: equal or one-sided -> that one; an
+    // `unknown` side yields to the other; otherwise E0803 (source vs binding configuration).
+    std::optional<Contract> merge_contract(const std::string& where,
+                                           const std::optional<Contract>& source,
+                                           const std::optional<Contract>& stated) {
+        if (!source || (stated && source->kind == "unknown")) {
+            return stated;
+        }
+        if (!stated || stated->kind == "unknown" || *stated == *source) {
+            return source;
+        }
+        conflicts_.push_back("error E0803: source vs binding configuration: " + where +
+                             ": the header says " + source->kind +
+                             (source->len.empty() ? "" : "(" + source->len + ")") +
+                             ", the overlay says " + stated->kind +
+                             (stated->len.empty() ? "" : "(" + stated->len + ")"));
+        return std::nullopt;
     }
 
     // Where a declaration was expanded from (a macro use site, else its own location).
@@ -1020,7 +1169,71 @@ class Generator {
         std::string layout; // manifest `params`
         std::set<std::string> param_names;
         const int count = clang_.clang_getNumArgTypes(type);
+        // H9.3a: SAL sites between the name and each parameter's end belong to it; a result
+        // annotation sits between the previous function and the name.
+        const Location here = location(cursor);
+        const auto& sites = sal_[here.file];
+        const int named = clang_.clang_Cursor_getNumArguments(cursor);
+        std::set<std::string> c_params;
+        for (int i = 0; i < named; ++i) {
+            c_params.insert(spelling(clang_.clang_Cursor_getArgument(cursor, unsigned(i))));
+        }
+        const auto* stated =
+            overlay_ && overlay_->params.contains(name) ? &overlay_->params.at(name) : nullptr;
+        unsigned window = here.offset;
+        std::optional<Contract> result_contract;
+        if (const unsigned floor = sal_floor_[here.file]; floor < here.offset) {
+            for (auto site = sites.lower_bound(floor);
+                 site != sites.end() && site->first < here.offset; ++site) {
+                if (std::string_view(sal_kind(site->second.name)) == "nullable") {
+                    result_contract = Contract{"nullable", ""};
+                }
+            }
+        }
+        if (overlay_ && overlay_->results.contains(name)) {
+            result_contract = merge_contract(name + " result", result_contract,
+                                             Contract{overlay_->results.at(name), ""});
+        }
+        sal_floor_[here.file] =
+            offset_of(clang_.clang_getRangeEnd(clang_.clang_getCursorExtent(cursor)));
         for (int i = 0; i < count; ++i) {
+            std::optional<Contract> contract;
+            const std::string c_param =
+                i < named ? spelling(clang_.clang_Cursor_getArgument(cursor, unsigned(i))) : "";
+            if (i < named) {
+                const unsigned end =
+                    offset_of(clang_.clang_getRangeEnd(clang_.clang_getCursorExtent(
+                        clang_.clang_Cursor_getArgument(cursor, unsigned(i)))));
+                for (auto site = sites.upper_bound(window);
+                     site != sites.end() && site->first <= end; ++site) {
+                    if (std::string_view(sal_kind(site->second.name)) == "nullable") {
+                        continue;
+                    }
+                    std::string why;
+                    contract = sal_contract(site->second, c_params, why);
+                    if (!why.empty()) {
+                        skip("contract", name,
+                             "parameter " + c_param + ": " + why + " (raw declaration only)");
+                    }
+                }
+                window = std::max(window, end);
+            }
+            if (stated && stated->contains(c_param)) {
+                Contract over = stated->at(c_param);
+                if ((over.kind.starts_with("reads") || over.kind.starts_with("writes")) &&
+                    !sal_length(over.len, c_params)) {
+                    skip("contract", name,
+                         "parameter " + c_param + ": overlay length " + over.len +
+                             " names no parameter (raw declaration only)");
+                    over = {"unknown", ""};
+                }
+                contract = merge_contract(name + "." + c_param, contract, over);
+            }
+            if (contract && contract->kind == "unknown" && stated && stated->contains(c_param) &&
+                stated->at(c_param).kind == "unknown") {
+                skip("contract", name,
+                     "parameter " + c_param + ": overlay marks it unknown (raw declaration only)");
+            }
             const auto mapped =
                 map_param(clang_.clang_getArgType(type, static_cast<unsigned>(i)), reason);
             if (!mapped) {
@@ -1037,8 +1250,9 @@ class Generator {
                 param_names.insert(param);
             }
             params << (i ? ", " : "") << param << ": " << *mapped;
-            layout += (i ? ", " : "") +
-                      part(param, clang_.clang_getArgType(type, static_cast<unsigned>(i)));
+            layout +=
+                (i ? ", " : "") +
+                part(param, clang_.clang_getArgType(type, static_cast<unsigned>(i)), contract);
         }
         std::string result;
         const CXType result_type = clang_.clang_getResultType(type);
@@ -1065,6 +1279,9 @@ class Generator {
         extra += "params = [" + layout + "]\n";
         if (const std::string null = nullability(result_type); !null.empty()) {
             extra += "result_nullability = " + toml_quote(null) + "\n";
+        }
+        if (result_contract) {
+            extra += "result_contract = " + toml_quote(result_contract->kind) + "\n";
         }
         note("function", crux, name, origin(cursor), extra);
     }
@@ -1406,6 +1623,11 @@ class Generator {
     std::map<Location, std::string> records_;
     std::map<Location, std::string> typedefs_;
     std::set<std::string> seen_functions_;
+    // H9.3a: SAL expansions per bound file, by offset; contracts from the overlay.
+    std::map<std::string, std::map<unsigned, SalSite>> sal_;
+    std::map<std::string, unsigned> sal_floor_; // per file: end of the last function bound
+    const Overlay* overlay_ = nullptr;
+    std::vector<std::string> conflicts_;
 };
 
 std::string float_literal(double value) {
@@ -1512,7 +1734,7 @@ void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
            "                   [--system-include DIR].. [--clang-builtins] [--timeout SECONDS]\n"
-           "                   [--confine DIR]..\n"
+           "                   [--confine DIR].. [--overlay FILE.toml]\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
            "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
@@ -1520,7 +1742,9 @@ void usage(std::ostream& out) {
            "  --timeout bounds the libclang work (default 600 s); past it bind-c exits 1 and\n"
            "  writes nothing.\n"
            "  --confine: the header and every --include / --system-include must resolve (links\n"
-           "  followed, at bind-c time) under one of these directories.\n";
+           "  followed, at bind-c time) under one of these directories.\n"
+           "  --overlay: pointer contracts (SAL / vk.xml / hand) and COM config; a contract the\n"
+           "  header's SAL contradicts is E0803 (native-interop.md Binding overlays).\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -1588,6 +1812,7 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
     for (const std::string& define : options.defines) {
         field(define);
     }
+    field(options.overlay_digest);
     std::error_code error;
     const fs::path library = libclang_path();
     field(library.generic_string());
@@ -1680,7 +1905,7 @@ class Watchdog {
     bool done_ = false;
 };
 
-int generate(const Options& options) {
+int generate(const Options& options, const Overlay* overlay) {
     const TargetDescription* target = find_target(options.target);
     if (!target) {
         throw Failure("unknown target profile (crux capabilities lists them)");
@@ -1867,9 +2092,15 @@ int generate(const Options& options) {
         throw Failure("the header has C errors; nothing written");
     }
 
-    Generator generator(*clang, *target, bound);
+    Generator generator(*clang, *target, bound, overlay);
     generator.collect(unit);
     evaluate_macros(*clang, index, header, arguments, generator);
+    if (!generator.conflicts().empty()) {
+        for (const std::string& line : generator.conflicts()) {
+            std::cerr << line << "\n";
+        }
+        throw Failure("the overlay contradicts the header's annotations; nothing written");
+    }
     if (!generator.collisions().empty()) {
         for (const std::string& line : generator.collisions()) {
             std::cerr << line << "\n";
@@ -1945,7 +2176,17 @@ int run_bind_c(int argc, char** argv) {
         return 2;
     }
     try {
-        return generate(options);
+        std::optional<Overlay> overlay;
+        if (options.overlay) {
+            std::string error;
+            overlay = read_overlay(*options.overlay, error);
+            if (!overlay) {
+                throw Failure("--overlay: " + error);
+            }
+            options.overlay_digest =
+                text_digest(read_bounded(*options.overlay, overlay_max_bytes).text);
+        }
+        return generate(options, overlay ? &*overlay : nullptr);
     } catch (const Failure& failure) {
         std::cerr << "error: bind-c: " << failure.what() << "\n";
         return 1;
