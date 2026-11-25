@@ -4,12 +4,16 @@
 /// Interfaces are the `c struct`s `crux bind-c --com` emits from SDK C declarations
 /// (`c struct IFoo impl com::Interface { lpVtbl: const IFooVtbl*; }` + `fn IFoo.iid()` + typed
 /// wrapper methods on `IFoo`). `Com<IFoo>` owns one reference: `clone` = AddRef, drop = Release,
-/// `cast<U>` = QueryInterface; `get()` reaches the wrapper methods.
+/// `cast<U>` = QueryInterface; `get()` reaches the wrapper methods
+/// (all `unsafe fn`s).
 ///
 /// ```crux
 /// let scope = try com::initialize();
 /// let factory = try com::create_instance<IWICImagingFactory>(&CLSID_WICImagingFactory);
-/// let decoder = try factory.get().CreateDecoderFromFilename(..);
+/// // SAFETY: the arguments satisfy the C method's contract.
+/// unsafe {
+///     let decoder = try factory.get().CreateDecoderFromFilename(..);
+/// }
 /// ```
 ///
 /// HRESULT (D-C72): `HResult` is `distinct i32`; a wrapper fails with it when the code is
@@ -232,7 +236,7 @@ pub fn Com.as_raw(self: &Self): T* {
     return self.raw;
 }
 
-/// The interface struct, to call its wrapper methods (`factory.get().CreateDecoder(..)`).
+/// The interface struct, to call its `unsafe` wrapper methods (`factory.get().CreateDecoder(..)`).
 pub fn Com.get(self: &Self): &T from self {
     // SAFETY: `raw` is a live object while this reference is held (we own a count).
     unsafe {
