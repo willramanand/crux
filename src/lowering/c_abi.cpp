@@ -580,9 +580,10 @@ const Callee* Backend::c_callee(const Expr& call) {
         call.args[0]->type.c_fn_pointer()) {
         // R6a.7: a call through an `extern C fn(..)` pointer: the C signature of its type, with
         // a leading Scalar row for args[0] (the pointer operand) so c_params index call.args.
-        auto found = c_pointer_callees.find(&call);
+        const auto& pointer = call.args[0]->type;
+        auto key = display_type(pointer);
+        auto found = c_pointer_callees.find(key);
         if (found == c_pointer_callees.end()) {
-            const auto& pointer = call.args[0]->type;
             Function shape;
             shape.c_abi = Function::CAbi::Export;
             shape.link_name = "cfnptr";
@@ -595,11 +596,20 @@ const Callee* Backend::c_callee(const Expr& call) {
             shape.c_variadic = pointer.c_variadic();
             auto signature = c_signature(shape);
             signature.c_params.insert(signature.c_params.begin(), CPass{});
-            if (signature.variadic) {
-                // args[0] is the pointer: extras start after it and the fixed arguments.
-                signature = c_variadic_call(signature, call, pointer.params->size() + 1);
+            found = c_pointer_callees.emplace(std::move(key), std::move(signature)).first;
+        }
+        if (found->second.variadic) {
+            // H9.1a: a variadic call's own signature (its extra arguments differ per call), so
+            // it is cached per call; args[0] is the pointer: extras start after it and the
+            // fixed arguments.
+            auto own = c_variadic_callees.find(&call);
+            if (own == c_variadic_callees.end()) {
+                own = c_variadic_callees
+                          .emplace(&call,
+                                   c_variadic_call(found->second, call, pointer.params->size() + 1))
+                          .first;
             }
-            found = c_pointer_callees.emplace(&call, std::move(signature)).first;
+            return &own->second;
         }
         return &found->second;
     }
@@ -608,9 +618,9 @@ const Callee* Backend::c_callee(const Expr& call) {
     }
     const auto& callee = module.callee(call.link_name);
     if (callee.variadic && call.args.size() > callee.c_params.size()) {
-        auto found = c_pointer_callees.find(&call);
-        if (found == c_pointer_callees.end()) {
-            found = c_pointer_callees
+        auto found = c_variadic_callees.find(&call);
+        if (found == c_variadic_callees.end()) {
+            found = c_variadic_callees
                         .emplace(&call, c_variadic_call(callee, call, callee.c_params.size()))
                         .first;
         }

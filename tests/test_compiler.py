@@ -8529,6 +8529,27 @@ fn main():i32{
             with self.subTest(body=body):
                 self.accept(head + body + "\nfn main() {}\n", env=crosscheck)
 
+    def test_c_pointer_callee_per_pointer_type(self):
+        # HX1.5 (L616): the C signature of a call through an `extern C fn(..)` pointer is cached
+        # per pointer type, not per call node; two instances of one generic body and two pointer
+        # types in one body each call with their own signature (a pin: old code passes too).
+        program = (
+            "module main;\n"
+            "c struct Big { a: i64; b: i64; c: i64; }\n"
+            "export C fn twice32(x: i32): i32 { return x * 2; }\n"
+            "export C fn twice64(x: f64): f64 { return x * 2.0; }\n"
+            "export C fn big(n: i64): Big { return Big { a: n, b: n, c: n + 1 }; }\n"
+            "fn call<T>(f: extern C fn(i32): i32, g: extern C fn(f64): f64,"
+            " h: extern C fn(i64): Big, x: T): i32 {\n"
+            "    unsafe { return f(4) + (g(1.5) as i32) + (h(2).c as i32); }\n}\n"
+            "fn main(): i32 {\n"
+            "    let a = call(twice32, twice64, big, 1);\n"
+            "    let b = call(twice32, twice64, big, true);\n"
+            "    return a + b;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 28, mode=mode)
+
     def test_c_function_pointers(self):
         # R6a.7 slice 1 (spec 14): `extern C fn(T): R` holds an `export C fn` / `extern C fn`
         # address; calls through it use the C convention (records by value: R6a.6) and need

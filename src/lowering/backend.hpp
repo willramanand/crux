@@ -284,8 +284,12 @@ class Backend {
     void c_store_coerced(const CPass& how, const Value& value, const Value& base, unsigned align);
     // The callee of a direct call to an `extern C` / `export C` fn, else null.
     const Callee* c_callee(const Expr& call);
-    // R6a.7: the C signature of each call through an `extern C fn(..)` pointer.
-    std::unordered_map<const Expr*, Callee> c_pointer_callees;
+    // R6a.7: the C signature of each `extern C fn(..)` pointer type a call goes through, keyed
+    // by the type's display (HX1.5: not by the call `Expr*`, which a freed and reused node or a
+    // shared generic body could alias).
+    std::unordered_map<std::string, Callee> c_pointer_callees;
+    // H9.1a: the own signature of each variadic C call (its extra arguments differ per call).
+    std::unordered_map<const Expr*, Callee> c_variadic_callees;
     Value c_high_half(const Value& base);
     void c_arguments(const CPass& how, const Addr& copy, std::vector<Arg>& out);
     void c_store_parts(const CPass& how, const Value& lo, const Value* hi, const Addr& dest);
