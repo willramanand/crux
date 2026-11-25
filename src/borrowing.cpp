@@ -5323,6 +5323,10 @@ class BorrowChecker {
                         place.permits.merge(reference.permits);
                         add_parent(place, reference.loan);
                     }
+                    // HX1.2 (D1000): the reference reaches through those loans (reads, and
+                    // writes for `&mut t`), so a reborrow through a field (`&mut *t.f`) that is
+                    // still live conflicts.
+                    carried_access(*carried, mut, state, e.span);
                 }
                 auto reference = borrow(e, place, mut, state);
                 if (carried) {
@@ -5334,10 +5338,6 @@ class BorrowChecker {
                             slot.push_back(inner);
                         }
                     }
-                    // HX1.2 (D1000): the reference reaches through those loans (reads, and
-                    // writes for `&mut t`), so a reborrow through a field (`&mut *t.f`) that is
-                    // still live conflicts.
-                    carried_access(*carried, mut, state, e.span);
                 }
                 value.references.add(reference);
             }
@@ -7095,10 +7095,12 @@ class BorrowChecker {
         }
     }
     void analyse() {
-        compute_liveness();
+        // Sized before anything here can throw (liveness internal errors, the meter): the E0210
+        // destructor pass indexes [0] of every body, a failed one too.
         function.replaces_parameters.assign(function.parameters.size(), false);
         function.replacement_spans.resize(function.parameters.size());
         function.replacement_calls.clear();
+        compute_liveness();
         State state;
         carried_parameters.clear();
         carried_nested.clear();
@@ -7549,7 +7551,8 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
         const auto& unit = program.units[index];
         for (const auto& function : unit->module.functions) {
             recover(*unit->source, [&] {
-                if (!function.destructor_target.empty() && function.replaces_parameters[0]) {
+                if (!function.destructor_target.empty() && !function.replaces_parameters.empty() &&
+                    function.replaces_parameters[0]) {
                     unit->source->fail("E0210",
                                        "a destructor cannot replace the object being destroyed, "
                                        "including through a helper call",
