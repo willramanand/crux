@@ -124,8 +124,14 @@ fn Arena.bump(self: &Arena, size: usize, align: usize): u8* fails AllocError {
     }
     let hdr = header_bytes();
     let next = self.next_size.get();
-    // Worst case need in a fresh bump chunk: header, padding up to `align`, then `size`.
-    let fits = align <= CHUNK_ALIGN && size <= next - hdr;
+    // Worst case need in a fresh bump chunk: header, padding up to `align`, then `size`. The
+    // data after the header is CHUNK_ALIGN-aligned, so an over-aligned request pads at most
+    // `align - CHUNK_ALIGN` bytes and still carves from a bump chunk when that fits (HX1.6).
+    var pad: usize = 0;
+    if (align > CHUNK_ALIGN) {
+        pad = align - CHUNK_ALIGN;
+    }
+    let fits = pad <= next - hdr && size <= next - hdr - pad;
     if (!fits) {
         // Its own chunk, aligned to the request: data right after the rounded header.
         var chunk_align = CHUNK_ALIGN;
@@ -150,9 +156,11 @@ fn Arena.bump(self: &Arena, size: usize, align: usize): u8* fails AllocError {
     }
     self.current.set(block);
     self.room.set(next);
-    self.used.set(hdr + size);
+    let start = bump_in(block, hdr, next, size, align) ?? MAX_BYTES;
+    assert(start != MAX_BYTES, "Arena: a fresh chunk cannot hold the request");
+    self.used.set(start + size);
     unsafe {
-        return ok(block.add(hdr));
+        return ok(block.add(start));
     }
 }
 
@@ -174,9 +182,13 @@ fn Arena.free_until(self: &Arena, from: u8*?, keep: u8*?) {
                 let at_header: ChunkHeader* = memory::transmute<HeaderPtr>(block);
                 let header = at_header.read();
                 at = header.prev;
+                // The header holds the layout `chunk` made the block with, so a refused
+                // rebuild means a corrupted header: stop instead of leaking silently.
                 match Layout.from_size_align(header.size, header.align) {
                     ok(layout) => self.alloc.free(block, layout),
-                    err(e) => {},
+                    err(e) => {
+                        assert(false, "Arena: corrupted chunk header");
+                    },
                 }
             }
         } else {

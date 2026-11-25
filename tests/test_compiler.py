@@ -15133,6 +15133,13 @@ fn main(): i32 {
                     self.assertTrue(any("thread_bound" in d["message"]
                                         or "ArrayList" in d["message"]
                                         for d in data["diagnostics"]), data)
+        # HX1.6 (R5.6b nit): Arena holds its AllocRef and Cell bump state, so `&Arena` never
+        # crosses threads (neither Share nor Transfer).
+        for holder in ["S", "X"]:
+            with self.subTest(std="Arena", marker=holder):
+                self.reject(std.replace("module main;", "module main; import std::arena::Arena;")
+                            + "fn main() { let b = " + holder + "<Arena> { p: null }; }\n",
+                            "E0863")
         # The shared-allocator list D859 named: a list over AllocRef.shared moves nowhere.
         data = self.reject("module main; import std::collection::ArrayList;"
                            " import std::memory::AllocRef; import std::memory::Heap;"
@@ -23601,6 +23608,15 @@ fn main(): i32 {
             "      while (n < 1000000) { let x = arena.create(n); *x += 1; sum = sum + *x; n = n + 1; }\n"
             "      if (sum != 500000500000) { return 9; } }\n"
             "    if (c.get().live_blocks() != 0) { return 10; }\n"
+            # HX1.6: a small over-aligned request (align 32 / 256) carves from a bump chunk
+            # (old: a 64-byte chunk of its own, then the 1024 bump chunk for the i32).
+            "    { var arena = Arena.new(AllocRef.shared(c.clone()));\n"
+            "      let o = arena.create(A5 { v: 5 }); let p = arena.create(A8 { v: 8 });\n"
+            "      let q = arena.create(3 as i32);\n"
+            "      if (arena.chunk_bytes() != 1024 || c.get().live_blocks() != 1) { return 11; }\n"
+            "      if ((&raw *o).addr() % 32 != 0 || (&raw *p).addr() % 256 != 0"
+            " || o.v + p.v != 13 || *q != 3) { return 12; } }\n"
+            "    if (c.get().live_blocks() != 0) { return 13; }\n"
             "    return 42; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
