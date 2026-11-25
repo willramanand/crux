@@ -2986,6 +2986,12 @@ class Parser {
                 }
                 if (eat("const")) {
                     auto name = identifier();
+                    if (at(".")) {
+                        // R4-11 (D1011): `const T.NAME: X = v;` = a conformance's associated
+                        // constant, an ordinary constant named `T.NAME`.
+                        take();
+                        name.text += '.' + identifier().text;
+                    }
                     expect(Pending::Kind::Constant, name.text);
                     need(":");
                     auto ty = type();
@@ -3304,6 +3310,26 @@ class Parser {
                                 const size_t head = ts[pos - 1].span.start;
                                 interface.types.push_back(associated_type(false));
                                 interface.types.back().head = head;
+                                continue;
+                            }
+                            // R4-11 (D1011): `const NAME: T;` (each conformance gives it).
+                            if (eat("const")) {
+                                AssociatedConst c;
+                                c.head = ts[pos - 1].span.start;
+                                auto name = identifier();
+                                c.name = name.text;
+                                c.span = name.span;
+                                need(":");
+                                c.type = type();
+                                if (at("=")) {
+                                    s.fail("E0901",
+                                           "a default value for an interface constant is not "
+                                           "supported; each conformance writes `const T." +
+                                               c.name + ": .. = ..;`",
+                                           peek().span);
+                                }
+                                c.span.end = need(";").span.end;
+                                interface.constants.push_back(std::move(c));
                                 continue;
                             }
                             // DF.3b (D124): `ref type X;` lets a conformance's X borrow.
@@ -3992,6 +4018,17 @@ class Parser {
         auto name = identifier();
         a.name = name.text;
         a.span = name.span;
+        if (!defined && eat(":")) {
+            // R4-2 (D1013): `type Name: B1 + B2;` = the bounds of a parameter named Name.
+            GenericParam bound;
+            bound.name = a.name;
+            bound.span = name.span;
+            do {
+                bound.bounds.push_back(path());
+                bound.bound_args.push_back(at("<") ? type_arguments() : nullptr);
+            } while (eat("+"));
+            a.bound.push_back(std::move(bound));
+        }
         if (defined) {
             need("=");
             a.type = type();

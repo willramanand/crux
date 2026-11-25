@@ -397,6 +397,38 @@ class Instantiator {
         }
         return nullptr;
     }
+    // R4-11 (D1011): `T.NAME` in an instance = the constant T's argument's conformance gives
+    // (checker check_associated_consts), folded like any constant read.
+    void associated_constant(Expr& c) const {
+        const auto dot = c.text.find('.');
+        Type parameter{c.text.substr(0, dot)};
+        parameter.form = Type::Parameter;
+        const Type self = substitute(parameter);
+        std::string key = self.name.str();
+        if (auto s = program.structures->find(self.name);
+            s != program.structures->end() && s->second->instance_of) {
+            key = s->second->instance_of->type.name.str();
+        } else if (auto en = program.enumerations->find(self.name);
+                   en != program.enumerations->end() && en->second->instance_of) {
+            key = en->second->instance_of->type.name.str();
+        }
+        const auto table = program.associated_consts.find({c.bound_interface, key});
+        const auto name = c.text.substr(dot + 1);
+        const auto given = table == program.associated_consts.end() ? nullptr
+                           : table->second.contains(name)           ? table->second.at(name)
+                                                                    : nullptr;
+        if (!given) {
+            fail(current_unit, "E0412",
+                 "no associated constant '" + name + "' of " + display_type(self) +
+                     " found for this generic instance",
+                 c.span);
+        }
+        c.link_name = given->link_name;
+        c.symbol = -1;
+        c.constant = given->expr->constant;
+        c.floating_constant = given->expr->floating_constant;
+        c.bound_interface = nullptr;
+    }
     std::string concrete_method(const Expr& e, const Type& receiver) const {
         Type type = receiver;
         while (type.reference() || type.form == Type::Owner) {
@@ -847,6 +879,9 @@ class Instantiator {
         c->dyn_slot_calls = e.dyn_slot_calls;
         if (e.kind == Expr::Cast && e.dyn_interface) {
             dyn_vtable(*c);
+        }
+        if (e.kind == Expr::Name && e.bound_interface) {
+            associated_constant(*c);
         }
         // d4 slice 4 (D756): `own Fn(..)` of a generic fn's closure fills its vtable here too.
         if (e.kind == Expr::Cast && e.link_name.empty() &&

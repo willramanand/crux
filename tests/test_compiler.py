@@ -14092,6 +14092,58 @@ fn main():i32{
         self.assertIn("`main::Holder<T>` depends on a type parameter",
                       data["diagnostics"][0]["message"])
 
+    def test_r4_11_assoc_consts(self):
+        # Rhift R4-11 (r4-foundations.md "Rhift R4 needs", D1011/D1012): `const NAME: T;` in an
+        # interface, `const X.NAME: T = v;` per conformance (list + statement form, generic
+        # template), `T.NAME` in generic bodies folded per instance, O0 + O2. Old: E0003.
+        layout = ("interface Layout { const SLOTS: u32; const SCALE: f32; fn id(self: &Self): u32; } ")
+        program = ("module main; " + layout +
+                   "struct G0 impl Layout { a: u32; } const G0.SLOTS: u32 = 3;"
+                   " const G0.SCALE: f32 = 1.5; fn G0.id(self: &G0): u32 { return self.a; } "
+                   "struct Box2<T> impl Layout { v: T; } const Box2.SLOTS: u32 = 9;"
+                   " const Box2.SCALE: f32 = 0.5; fn Box2.id(self: &Self): u32 { return 1; } "
+                   "u32 impl Layout; const u32.SLOTS: u32 = 5; const u32.SCALE: f32 = 2.0;"
+                   " fn u32.id(self: &u32): u32 { return *self; } "
+                   "fn slots<L: Layout>(l: &L): u32 { return L.SLOTS + l.id(); } "
+                   "fn scale<L: Layout>(): f32 { return L.SCALE * 2.0; } "
+                   "fn main(): i32 { let g = G0{a: 10}; let b = Box2<u8>{v: 1}; let n: u32 = 7;"
+                   " if (G0.SLOTS != 3) { return 1; }"
+                   " if (slots<G0>(&g) != 13 || slots<Box2<u8>>(&b) != 10) { return 2; }"
+                   " if (slots<u32>(&n) != 12 || scale<G0>() != 3.0) { return 3; }"
+                   " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # Generic body in another module than the conformance.
+        source = self.module_fixture({
+            "main.cx": ("module app; import lay as l; struct G impl l::Layout { a: u32; }"
+                        " const G.SLOTS: u32 = 40; const G.SCALE: f32 = 1.0;"
+                        " fn G.id(self: &G): u32 { return self.a; }"
+                        " fn main(): i32 { let g = G{a: 2}; return l::slots<G>(&g) as i32; }"),
+            "lay.cx": ("module lay; pub " + layout +
+                       "pub fn slots<L: Layout>(x: &L): u32 { return L.SLOTS + x.id(); }"),
+        })
+        executable = source.parent / ("assoc.exe" if os.name == "nt" else "assoc")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        base = "module main; interface I { const N: u32; } struct S impl I { a: u32; } "
+        for text, code, reason in [
+            (base + "fn main() {}", "E0412", "missing associated constant 'N'"),
+            (base + "const S.N: u8 = 1; fn main() {}", "E0413", "requires u32"),
+            (base + "const S.N: u32 = 1; const S.M: u32 = 2; fn main() {}", "E0413",
+             "'M' is not an associated constant"),
+            (base + "const S.N: u32 = 1; fn f<T: I>(): u32 { return T.Q; } fn main() {}",
+             "E0100", "has no associated constant 'Q'"),
+            ("module main; interface I { const N: u32 = 1; } fn main() {}", "E0901",
+             "default value"),
+        ]:
+            with self.subTest(text=text):
+                data = self.reject(text, code,
+                                   status="unsupported" if code == "E0901" else "error")
+                messages = [d["message"] for d in data["diagnostics"] if d["code"] == code]
+                self.assertTrue(any(reason in m for m in messages), messages)
+
     def test_r4_10_copy_plain_bounds(self):
         # Rhift R4-10 (r4-foundations.md "Rhift R4 needs", D1010): `T: Plain` / `T: Copy` on a
         # ref struct method (`Mapping.write<T: Plain>`) with a `@layout::gpu` c struct, O0 + O2;

@@ -5800,6 +5800,93 @@ class Checker {
         }
         return nullptr;
     }
+    // R4-11 (D1011): `T.NAME` on a type parameter bounded by an interface declaring `const
+    // NAME: X;` is an X whose value each instance takes from its conformance (instances.cpp
+    // clone: bound_interface on a Name); `X.NAME` on a local type reads the conformance's
+    // constant `X.NAME` like any constant. False when the name is neither. `index` = record
+    // the name for the editor (false from hint(), which expression() follows).
+    bool associated_constant(Expr& e, bool index = true) {
+        const auto dot = e.text.find('.');
+        if (dot == std::string::npos || e.text.find('.', dot + 1) != std::string::npos ||
+            e.text.find("::") != std::string::npos || local_root(e.text)) {
+            return false;
+        }
+        const auto name = e.text.substr(dot + 1);
+        if (const auto* param = static_bound_param(e.text)) {
+            const Interface* owner = nullptr;
+            const AssociatedConst* declared = nullptr;
+            Unit* declared_unit = nullptr;
+            for (const auto& [unit_of, interface] : param->interfaces) {
+                for (const auto& c : interface->constants) {
+                    if (c.name != name) {
+                        continue;
+                    }
+                    if (declared) {
+                        s.fail("E0416",
+                               "bounds of '" + param->name + "' declare constant '" + name +
+                                   "' more than once",
+                               e.span);
+                    }
+                    declared = &c;
+                    owner = interface;
+                    declared_unit = unit_of;
+                }
+            }
+            if (!declared && std::ranges::any_of(param->interfaces, [&](const auto& bound) {
+                    return std::ranges::any_of(bound.second->requirements,
+                                               [&](const Function& r) { return r.name == name; });
+                })) {
+                return false; // a requirement named as a value: the function path decides
+            }
+            if (!declared) {
+                s.fail("E0100",
+                       "type parameter '" + param->name + "' has no associated constant '" + name +
+                           "': no interface in its bounds declares `const " + name + ": ..;`",
+                       e.span);
+            }
+            if (!declared->resolved) {
+                const auto* scope = program.type_parameters;
+                program.type_parameters = nullptr;
+                struct Restore {
+                    Program& program;
+                    const std::vector<GenericParam>* scope;
+                    ~Restore() {
+                        program.type_parameters = scope;
+                    }
+                } restore{program, scope};
+                const_cast<AssociatedConst*>(declared)->resolved =
+                    resolve_type(program, *declared_unit, declared->type, declared->span);
+            }
+            if (index) {
+                index_name(e);
+            }
+            e.type = *declared->resolved;
+            e.bound_interface = owner;
+            e.symbol = -1;
+            e.link_name = "crux_assoc$" + owner->module_name + '$' + owner->name + '$' + name;
+            e.is_place = true;
+            e.mutable_place = false;
+            return true;
+        }
+        const Constant* found = find_constant(module, e.text);
+        if (!found) {
+            return false;
+        }
+        if (found->poisoned) {
+            throw Poisoned{};
+        }
+        if (index) {
+            index_name(e);
+        }
+        e.type = found->type;
+        e.symbol = found->symbol;
+        e.constant = found->expr->constant;
+        e.floating_constant = found->expr->floating_constant;
+        e.link_name = found->link_name;
+        e.is_place = true;
+        e.mutable_place = false;
+        return true;
+    }
     Function* find_function(const std::string& name, Span span) {
         // A type param shadows a same-named global type (like a local `T`): checked first.
         const auto* param = static_bound_param(name);
@@ -11985,6 +12072,9 @@ class Checker {
             if (capturing_closure(e->text, e->span)) {
                 return std::nullopt;
             }
+            if (associated_constant(*e, false)) {
+                return e->type;
+            }
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
                 return function_pointer_of(*named, e->span);
@@ -13172,6 +13262,9 @@ class Checker {
                 e->kind = Expr::Variant;
                 expression(e, expected);
                 return;
+            }
+            if (associated_constant(*e)) {
+                break;
             }
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
@@ -17263,6 +17356,7 @@ class Phases {
             }
             check_statements(*unit);
             check_conformances(*unit);
+            check_unclaimed_consts(*unit);
         }
         // HX1.4: `import m::NAME` of a static, once every static has its type (units above run
         // in index order, not dependency order).
@@ -18784,6 +18878,95 @@ class Phases {
             }
         }
     }
+    // R4-11 (D1011): an interface const's type, resolved once in the interface's unit (no
+    // type parameter of the user in scope); `Self` there is E0901.
+    const Type& associated_const_type(Unit& owner, const Interface& interface,
+                                      const AssociatedConst& r) {
+        auto& slot = const_cast<AssociatedConst&>(r);
+        if (!slot.resolved) {
+            const auto* scope = program.type_parameters;
+            program.type_parameters = nullptr;
+            struct Restore {
+                Program& program;
+                const std::vector<GenericParam>* scope;
+                ~Restore() {
+                    program.type_parameters = scope;
+                }
+            } restore{program, scope};
+            if (mentions_self(interface, r.type)) {
+                owner.source->fail("E0901",
+                                   "an interface constant typed by `Self` is not supported; "
+                                   "give `" +
+                                       r.name + "` a concrete scalar type",
+                                   r.span);
+            }
+            slot.resolved = resolve_type(program, owner, r.type, r.span);
+        }
+        return *slot.resolved;
+    }
+    // R4-11 (D1011): the conformance `written impl I` (in `unit`) gives every `const NAME: T;`
+    // of I as the module constant `written.NAME` of type T (E0412 missing, E0413 another type);
+    // recorded for `T.NAME` in generic instances (program.associated_consts).
+    std::set<const Constant*> claimed_consts;
+    void check_associated_consts(Unit& unit, Unit* interface_unit, const Interface& interface,
+                                 const std::string& written, const std::string& key,
+                                 const std::string& what, Span span) {
+        if (interface.constants.empty()) {
+            return;
+        }
+        auto& source = *unit.source;
+        std::map<std::string, const Constant*> found;
+        for (const auto& r : interface.constants) {
+            const Constant* given = nullptr;
+            for (const auto& c : unit.module.constants) {
+                if (c.name == written + '.' + r.name) {
+                    given = &c;
+                }
+            }
+            if (!given) {
+                std::string message = what + " is missing associated constant '" + r.name;
+                message.append("'; add `const ").append(written).append(".").append(r.name);
+                message.append(": ").append(display_type(r.type)).append(" = ..;`");
+                source.fail("E0412", message, span);
+            }
+            claimed_consts.insert(given);
+            if (given->poisoned) {
+                continue;
+            }
+            const Type& want =
+                associated_const_type(interface_unit ? *interface_unit : unit, interface, r);
+            if (given->type != want) {
+                source.fail("E0413",
+                            "associated constant '" + given->name + "' has type " +
+                                display_type(given->type) + ", but " + what + " requires " +
+                                display_type(want),
+                            given->span);
+            }
+            found.emplace(r.name, given);
+        }
+        if (&unit == program.units[0].get() &&
+            !program.associated_consts.contains({&interface, key})) {
+            program.root_associated_consts.emplace(&interface, key);
+        }
+        program.associated_consts[{&interface, key}] = std::move(found);
+    }
+    // R4-11: a `const X.NAME` no conformance of the module claimed names no requirement.
+    void check_unclaimed_consts(Unit& unit) {
+        for (auto& c : unit.module.constants) {
+            const auto dot = c.name.find('.');
+            if (dot == std::string::npos || claimed_consts.contains(&c)) {
+                continue;
+            }
+            each(*unit.source, c, [&] {
+                unit.source->fail("E0413",
+                                  "'" + c.name.substr(dot + 1) +
+                                      "' is not an associated constant of an interface "
+                                      "this module's conformances of '" +
+                                      c.name.substr(0, dot) + "' declare",
+                                  c.span);
+            });
+        }
+    }
     void check_statements(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
@@ -18917,6 +19100,8 @@ class Phases {
                                     impl.span);
                     }
                 }
+                check_associated_consts(unit, owner, *interface, impl.target.name.str(), key, what,
+                                        impl.span);
                 // D475: `T.Name` maps through this once a generic instance binds T.
                 if (&unit == program.units[0].get() &&
                     !program.associated_types.contains({interface, target.name.str()})) {
@@ -19344,6 +19529,9 @@ class Phases {
                                          r.span, "associated type declared here");
                     }
                 }
+                check_associated_consts(unit, entry.interface.owner, interface,
+                                        decl.target.name.str(), entry.key,
+                                        display_type(target) + " impl " + path, decl.span);
                 // Keyed by the template for a generic target (project_associated maps it).
                 if (&unit == program.units[0].get() &&
                     !program.associated_types.contains({&interface, entry.key})) {
@@ -20125,6 +20313,10 @@ void forget_root_checking(Program& program) {
         program.associated_types.erase(key);
     }
     program.root_associated_types.clear();
+    for (const auto& key : program.root_associated_consts) {
+        program.associated_consts.erase(key);
+    }
+    program.root_associated_consts.clear();
     // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
     // root), a root target, or made by the root's conformances go too, whoever added them.
     std::set<const Interface*> root_interfaces;

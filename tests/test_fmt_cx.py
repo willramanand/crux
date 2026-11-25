@@ -455,6 +455,10 @@ LAYOUT_SNIPPETS = {
                            b"    let m = &raw (*p).f; let q = &raw(x); let n = &raw as u8; let o = &raw;\n}\n"),
     "associated-types": (b"module m;\nfn f<const N: usize, S: Seq>(s: &S): S.Item { let x: S.Item = s.get(); }\n"
                          b"struct P impl Seq { }\ntype P.Item = u8;\nfn P.get<T>(self: &Self): T.Out { }\n"),
+    # R4-11: interface `const NAME: T;` + conformance `const X.NAME: T = ..;`.
+    "associated-consts": (b"module m;\ninterface L { const SLOTS: u32; fn id(self: &Self): u32; }\n"
+                          b"const G.SLOTS: u32 = 3;\nfn f<T: L>(): u32 { return T.SLOTS + G.SLOTS; }\n"),
+    "reject-assoc-const-default": b"module m;\ninterface L { const S: u32 = 1; }\n",
     "reject-raw-float": b"module m;\nfn f() { let a = &raw 1.5; }\n",
     "reject-raw-keyword": b"module m;\nfn f() { let a = &raw if; }\n",
     "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",

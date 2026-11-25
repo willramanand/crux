@@ -923,6 +923,10 @@ struct GenericParam {
     bool fn_bound_mutable = false;
     // R4d d4 slice 2 (D752): `F: FnOnce(A): R`: `f(a)` passes `move f` (one call).
     bool fn_bound_once = false;
+    // R4-2 (D1013): a function parameter `T: I` gets one parameter `T.Name` per bounded
+    // associated type of its bounds (type = the projection leaf, interfaces = Name's bounds);
+    // scope lookups of a projection find it here. One level (never a projection's own).
+    std::vector<GenericParam> projections = {};
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
@@ -1670,6 +1674,19 @@ struct AssociatedType {
     bool ref = false; // DF.3b (D124): `ref type Name;` (an impl may give a borrowed type)
     Span doc = {};    // `///` block directly above (doc::attach_doc_comments); empty = none
     size_t head = std::string::npos; // interface member: start of `[ref] type`; npos = unset
+    // R4-2 (D1013): `type Name: B1 + B2;` = one parameter named Name holding the written
+    // bounds (parser), resolved once in the interface's unit (checker, `bound_resolved`).
+    std::vector<GenericParam> bound = {};
+    bool bound_resolved = false;
+};
+// R4-11 (D1011): `const NAME: T;` in an interface; a conformance gives `const X.NAME: T = v;`.
+struct AssociatedConst {
+    std::string name;
+    Type type;
+    Span span;
+    Span doc = {};
+    size_t head = std::string::npos;   // start of `const`
+    std::optional<Type> resolved = {}; // checker: `type` in the interface's unit
 };
 // `[pub] interface I { fn m(self: &Self, ..): R; type Item; }`: requirement signatures only
 // (bodies are empty statements); `Self` / `Self.Name` stay unresolved, the impl check
@@ -1681,6 +1698,7 @@ struct Interface {
     std::vector<GenericParam> generics; // E0901 until c3
     std::vector<Function> requirements;
     std::vector<AssociatedType> types;
+    std::vector<AssociatedConst> constants = {}; // R4-11
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;
     bool placeholder = false;
@@ -2044,6 +2062,11 @@ struct Program {
     // through these once T is concrete).
     std::map<std::pair<const Interface*, std::string>, std::map<std::string, Type>>
         associated_types;
+    // R4-11 (D1011): each conformance's `const X.NAME` items (interface, conformance key) ->
+    // name -> the constant; `T.NAME` in a generic body resolves through it per instance.
+    std::map<std::pair<const Interface*, std::string>, std::map<std::string, const Constant*>>
+        associated_consts;
+    std::set<std::pair<const Interface*, std::string>> root_associated_consts;
     // IS1 A2: the method that meets each requirement of a list-form conformance, keyed by
     // (interface, target key, interface type arguments as written-resolved text, requirement);
     // the value keeps the conformance's module so a root recheck can drop its entries. Users:

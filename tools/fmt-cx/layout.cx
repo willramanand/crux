@@ -1618,6 +1618,10 @@ fn interface_declaration(src: StringView, p: &mut Layout) {
             identifier(src, p);
         } else if (eat(src, p, "type")) {
             identifier(src, p);
+        } else if (eat(src, p, "const")) {
+            identifier(src, p); // R4-11: `const NAME: T;` associated constant
+            need(src, p, ":");
+            parse_type(src, p);
         } else {
             eat(src, p, "unsafe"); // R5.2: `unsafe fn free(...)` requirement
             need(src, p, "fn");
@@ -1646,6 +1650,9 @@ fn declaration(src: StringView, p: &mut Layout) {
     }
     if (eat(src, p, "const")) {
         identifier(src, p);
+        if (eat(src, p, ".")) {
+            identifier(src, p); // R4-11: `const T.NAME: U = ..;` conformance constant
+        }
         need(src, p, ":");
         parse_type(src, p);
         need(src, p, "=");
