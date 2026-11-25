@@ -410,6 +410,9 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     fail("PKG0001", where + " libraries holds at most " +
                                         std::to_string(max_link_libraries) + " names");
                 }
+                if (list->empty()) {
+                    continue; // HX1.7 (L313): names nothing -> no entry, lock digest unchanged
+                }
                 auto& names = package.libraries[std::string(name.str())];
                 for (size_t i = 0; i < list->size(); ++i) {
                     const auto* entry = (*list)[i].as_string();

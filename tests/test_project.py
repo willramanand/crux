@@ -963,6 +963,10 @@ class ProjectTests(unittest.TestCase):
         hit=lambda report:any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
         self.invoke('check','--manifest-path',manifest,'--offline') # writes the lock, links nothing
         plain_lock=(app/'crux.lock').read_bytes()
+        # HX1.7 (L313): an empty list names nothing, so the lock digest stays put.
+        manifest.write_text(base+'\n[target.'+alias+']\nlibraries = []\n')
+        self.invoke('fetch','--manifest-path',manifest,'--offline')
+        self.assertEqual((app/'crux.lock').read_bytes(),plain_lock)
         with_key=base+'\n[target.'+alias+']\nlibraries = ["'+library+'"]\n'
         manifest.write_text(with_key)
         self.assertFalse(hit(build()))
