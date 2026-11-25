@@ -2,11 +2,18 @@
 
   vendor_llvm_headers.py copy SRC DEST
   vendor_llvm_headers.py copy-builtins SRC DEST
+  vendor_llvm_headers.py copy-libc-math SRC DEST CLANG
   vendor_llvm_headers.py --check DIR
 
 copy-builtins: copies BUILTIN_ROOTS from SRC/compiler-rt/lib/builtins plus their `#include "..."`
   closure into DEST/builtins, SRC/compiler-rt/LICENSE.TXT to DEST, and the same MANIFEST
   (R1d step 2, int128.md D45 / D531).
+
+copy-libc-math: H7.7 (simd.md D-H7.10): compiles one probe TU that includes
+  SRC/libc/shared/math/<fn>.h for every LIBC_MATH_FUNCTIONS entry with CLANG and the runtime's math
+  flags (LIBC_MATH_FLAGS) for each LIBC_MATH_TRIPLES triple, takes the union of the `-MD` dependency
+  lists under SRC/libc, copies it byte for byte into DEST (same relative paths),
+  SRC/libc/LICENSE.TXT to DEST, and the same MANIFEST.
 
 copy: SRC is the pinned LLVM checkout (SOURCE_COMMIT) with a configured build tree at SRC/build.
   Starting from ROOTS (plus EXTRA_ROOTS), follows every `#include "llvm..."` / `<llvm...>` through
@@ -141,6 +148,80 @@ def copy_builtins(src: Path, dest: Path) -> int:
     return 0
 
 
+# H7.7 (simd.md D-H7.10, D920): the LLVM libc correctly-rounded math functions behind the
+# compiler-known float methods. Same list as CMakeLists.txt CRUX_MATH_FUNCTIONS (name:kind).
+LIBC_MATH_FUNCTIONS = [
+    "cbrtf", "hypotf", "expf", "exp2f", "expm1f", "logf", "log2f", "log10f", "log1pf", "powf",
+    "sinf", "cosf", "tanf", "sincosf", "asinf", "acosf", "atanf", "atan2f",
+    "sinhf", "coshf", "tanhf", "asinhf", "acoshf", "atanhf",
+    "cbrt", "hypot", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "pow",
+    "sin", "cos", "tan", "sincos", "asin", "acos", "atan", "atan2",
+]
+LIBC_MATH_TRIPLES = [
+    "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu", "riscv64-unknown-linux-gnu", "arm64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+# Freestanding, no errno / fenv / assert / OS layer (D920): the OS macros are undefined so the
+# libc headers take their generic (OS-free) paths; math is OS-independent.
+LIBC_MATH_FLAGS = [
+    "-std=c++17", "-O2", "-ffreestanding", "-nostdinc++", "-fno-exceptions", "-fno-rtti",
+    "-fno-threadsafe-statics", "-U__linux__", "-U__APPLE__", "-U__MACH__", "-DLIBC_FULL_BUILD",
+    "-DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_UNDEFINED", "-DLIBC_COPT_USE_C_ASSERT", "-DLIBC_ASSERT(x)=",
+    "-DLIBC_NAMESPACE=__crux_libc", "-DLIBC_MATH=0x2C",
+]
+
+
+def copy_libc_math(src: Path, dest: Path, clang: str) -> int:
+    head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode != 0 or not head.stdout.strip().startswith(SOURCE_COMMIT):
+        return fail(f"{src} HEAD is {head.stdout.strip() or 'unreadable'}, expected {SOURCE_COMMIT}")
+    root = (src / "libc").resolve()
+    work = dest.parent / (dest.name + ".probe")
+    work.mkdir(parents=True, exist_ok=True)
+    probe = work / "probe.cpp"
+    probe.write_bytes("".join(f'#include "shared/math/{fn}.h"\n'
+                              for fn in LIBC_MATH_FUNCTIONS).encode("ascii"))
+    found: set[str] = set()
+    for triple in LIBC_MATH_TRIPLES:
+        depfile = work / f"{triple}.d"
+        result = subprocess.run([clang, "-x", "c++", "-target", triple, *LIBC_MATH_FLAGS,
+                                 f"-I{root}", f"-I{root / 'include'}", "-fsyntax-only",
+                                 str(probe), "-MD", "-MF", str(depfile)],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            return fail(f"probe for {triple} failed:\n{result.stderr[:2000]}")
+        text = depfile.read_text(encoding="utf-8").replace("\\\n", " ")
+        for token in re.split(r"(?<!\\) ", text.split(": ", 1)[1]):
+            token = token.strip().replace("\\ ", " ")
+            if not token:
+                continue
+            path = Path(token).resolve()
+            if path.is_relative_to(root):
+                found.add(path.relative_to(root).as_posix())
+    shutil.rmtree(work)
+    for child in list(dest.iterdir()) if dest.exists() else []:
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    dest.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for name in sorted(found):
+        target = dest / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, target)
+        lines.append(f"{sha256(target)}  {name}")
+    license_target = dest / LICENSE
+    shutil.copyfile(root / LICENSE, license_target)
+    lines.append(f"{sha256(license_target)}  {LICENSE}")
+    lines.sort(key=lambda line: line.split("  ", 1)[1])
+    lines.append(f"source {SOURCE_COMMIT}")
+    (dest / MANIFEST).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+    print(f"vendored {len(found)} LLVM libc math files + {LICENSE} into {dest}")
+    return 0
+
+
 def check(root: Path) -> int:
     manifest = root / MANIFEST
     if not manifest.is_file():
@@ -182,6 +263,8 @@ def main(argv: list[str]) -> int:
         return copy(Path(argv[2]), Path(argv[3]))
     if len(argv) == 4 and argv[1] == "copy-builtins":
         return copy_builtins(Path(argv[2]), Path(argv[3]))
+    if len(argv) == 5 and argv[1] == "copy-libc-math":
+        return copy_libc_math(Path(argv[2]), Path(argv[3]), argv[4])
     if len(argv) == 3 and argv[1] == "--check":
         return check(Path(argv[2]))
     print(__doc__, file=sys.stderr)

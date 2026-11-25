@@ -246,16 +246,51 @@ if(CRUX_RUNTIME_TRIPLE)
       VERBATIM)
     list(APPEND CRUX_INT128_MEMBERS "${member}")
   endforeach()
+  # H7.7 (simd.md D-H7.10, D920): the correctly-rounded math functions behind the f32 / f64
+  # methods, from the vendored LLVM libc (third_party/llvm-libc, MANIFEST pins source 6dfe1677).
+  # One -O2 object per function (runtime/math.cpp), symbol crux_math_<name>, archived into
+  # builtins.a with the int128 helpers: lazy, so programs without math link none of it. Built
+  # freestanding with the libc OS / errno / fenv / assert layers configured away
+  # (scripts/vendor_llvm_headers.py LIBC_MATH_FLAGS, same flags); kind = runtime/math.cpp signature.
+  set(CRUX_LIBC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm-libc")
+  set(CRUX_MATH_FUNCTIONS
+      cbrtf:1 hypotf:2 expf:1 exp2f:1 expm1f:1 logf:1 log2f:1 log10f:1 log1pf:1 powf:2
+      sinf:1 cosf:1 tanf:1 sincosf:5 asinf:1 acosf:1 atanf:1 atan2f:2
+      sinhf:1 coshf:1 tanhf:1 asinhf:1 acoshf:1 atanhf:1
+      cbrt:3 hypot:4 exp:3 exp2:3 expm1:3 log:3 log2:3 log10:3 log1p:3 pow:4
+      sin:3 cos:3 tan:3 sincos:6 asin:3 acos:3 atan:3 atan2:4)
+  foreach(entry IN LISTS CRUX_MATH_FUNCTIONS)
+    string(REPLACE ":" ";" parts "${entry}")
+    list(GET parts 0 name)
+    list(GET parts 1 kind)
+    set(member "${CRUX_RUNTIME_DIR}/math/crux_math_${name}.o")
+    add_custom_command(
+      OUTPUT "${member}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRUX_RUNTIME_DIR}/math"
+      COMMAND "${CRUX_CLANG}" -x c++ -target "${CRUX_RUNTIME_TRIPLE}" -std=c++17 -O2 -ffreestanding
+              -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics -U__linux__ -U__APPLE__
+              -U__MACH__ -DLIBC_FULL_BUILD -DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_UNDEFINED
+              -DLIBC_COPT_USE_C_ASSERT "-DLIBC_ASSERT(x)=" -DLIBC_NAMESPACE=__crux_libc -DLIBC_MATH=0x2C
+              "-I${CRUX_LIBC_DIR}" "-I${CRUX_LIBC_DIR}/include" -include "shared/math/${name}.h"
+              "-DCRUX_MATH_NAME=${name}" "-DCRUX_MATH_KIND=${kind}" -ffunction-sections -fdata-sections
+              -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" -MD -MF "${member}.d" -o "${member}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" "${CRUX_LIBC_DIR}/shared/math/${name}.h"
+      DEPFILE "${member}.d"
+      COMMENT "Precompiling crux_math_${name}"
+      VERBATIM)
+    list(APPEND CRUX_INT128_MEMBERS "${member}")
+  endforeach()
   set(CRUX_INT128_ARCHIVE "${CRUX_RUNTIME_DIR}/builtins.a")
   add_custom_command(
     OUTPUT "${CRUX_INT128_ARCHIVE}"
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${CRUX_INT128_ARCHIVE}"
     COMMAND "${CRUX_LLVM_AR}" rcsD "${CRUX_INT128_ARCHIVE}" ${CRUX_INT128_MEMBERS}
     DEPENDS ${CRUX_INT128_MEMBERS}
-    COMMENT "Archiving the int128 helpers"
+    COMMENT "Archiving the int128 helpers and math functions"
     VERBATIM)
   list(APPEND CRUX_RUNTIME_OBJECTS "-DINT128=${CRUX_INT128_ARCHIVE}")
   list(APPEND CRUX_RUNTIME_OBJECT_FILES "${CRUX_INT128_ARCHIVE}")
+  find_program(CRUX_LLVM_NM NAMES llvm-nm-23 llvm-nm HINTS "${CRUX_LLVM_CLANG_DIR}")
   add_custom_command(
     OUTPUT "${CRUX_RUNTIME_INC}"
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${CRUX_RUNTIME_INC}" "-DTRIPLE=${CRUX_RUNTIME_TRIPLE}"
@@ -372,6 +407,7 @@ install(FILES third_party/llvm/LICENSE.TXT DESTINATION share/licenses/crux RENAM
 # R1d audit (b): compiler-rt's LICENSE.TXT adds the legacy UIUC / MIT terms to the LLVM one; the
 # int128.a helpers built from it are embedded in cruxc and linked into every program.
 install(FILES third_party/compiler-rt/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-compiler-rt.txt)
+install(FILES third_party/llvm-libc/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-llvm-libc.txt)
 install(FILES third_party/blake3/LICENSE_A2 DESTINATION share/licenses/crux RENAME LICENSE-BLAKE3.txt)
 # Vendored C (vendored-c.md step 6, D-C32): `scripts/vendor_c.py stage <lib> --into` this dir lays
 # out <lib>/{archives, ARCHIVES, DEPS, NOTICE.txt}; installed as lib/crux/vendor/<lib>/ (cruxc
@@ -665,6 +701,15 @@ if(BUILD_TESTING)
   # R1d step 2: the vendored compiler-rt builtins match their MANIFEST (sha256 + source pin).
   add_test(NAME compiler-rt-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
     --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt")
+  # H7.7: the vendored LLVM libc math closure matches its MANIFEST (sha256 + source pin).
+  add_test(NAME llvm-libc-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
+    --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm-libc")
+  # H7.7 stop rule: every crux_math_* archive member links without libc (errno / TLS / libm).
+  if(CRUX_INT128_ARCHIVE AND CRUX_LLVM_NM)
+    add_test(NAME math-archive COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_math_archive.py"
+      "${CRUX_LLVM_NM}" "${CRUX_INT128_ARCHIVE}")
+    set_tests_properties(math-archive PROPERTIES LABELS fast)
+  endif()
   # Vendored C pipeline (vendored-c.md step 1): fast = MANIFEST + license check; vendor-zlib-ng =
   # cold fetch (network) + warm offline build + sha / hostile-archive refusals + C smoke.
   add_test(NAME vendor-zlib-ng-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
@@ -1128,7 +1173,7 @@ if(BUILD_TESTING)
     CompilerTests.test_generic_instance_impl_bound)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
+  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other

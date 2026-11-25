@@ -26,6 +26,8 @@ tests/fuzz/manifest/** -text
 docs/hardening-debt.md merge=union
 # Vendored compiler-rt builtins (R1d step 2): bytes must match MANIFEST.
 third_party/compiler-rt/** -text
+# Vendored LLVM libc math (H7.7): bytes must match MANIFEST.
+third_party/llvm-libc/** -text
 # Vendored C pipeline license texts (vendored-c.md): bytes must match MANIFEST license_sha256.
 third_party/vendor/** -text
 # Formatter line-ending goldens (audit #11): CRLF / mixed bytes are the test, never normalize.
