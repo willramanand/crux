@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -131,6 +132,24 @@ bool c_bool_zeroext(const TargetDescription& target);
 // (by-value records refused E0609, never miscompiled).
 enum class CAggregateRule { Win64, SysV, Aapcs64, Unsupported };
 CAggregateRule c_aggregate_rule(const TargetDescription& target);
+// H6.1 (spec 15, codegen-control.md `### ABI names`): a foreign calling convention named after
+// `extern` / `export`. C = the target's C convention; the others pin one convention on every
+// target that supports it (abi_unsupported): sysv64 / win64 (x86_64), efiapi (UEFI: win64 on
+// x86_64, C on aarch64), vectorcall (Windows x64).
+enum class Abi : uint8_t { C, SysV64, Win64, EfiApi, VectorCall };
+// The source spelling (`C`, `sysv64`, ..), and back (nullopt for an unknown name).
+const char* abi_name(Abi abi);
+std::optional<Abi> parse_abi(std::string_view name);
+// Why `abi` has no meaning on `target` (E0608 text), or null when it does.
+const char* abi_unsupported(const TargetDescription& target, Abi abi);
+// The record rule, small-integer extension and `_Bool` extension of `abi` on `target` (the
+// target's own C rule for Abi::C).
+CAggregateRule c_aggregate_rule(const TargetDescription& target, Abi abi);
+bool c_extends_small_integers(const TargetDescription& target, Abi abi);
+// The LLVM calling convention id of `abi` on `target`: 0 (the C default) when it is the
+// target's C convention (D-H6.1: no attribute then, as clang), else x86_64_sysvcc 78 / win64cc
+// 79 / x86_vectorcallcc 80.
+unsigned abi_call_conv(const TargetDescription& target, Abi abi);
 // R6a.8 (D988): a system library named by `crux.toml [target.<alias>] libraries` or cruxc
 // `--link-lib=`: `[A-Za-z0-9_.+-]+`, at most `max_link_library_name` bytes, no leading `-` or
 // `.` (never a linker flag, a path or `..`). The list holds at most `max_link_libraries`.

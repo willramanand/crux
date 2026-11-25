@@ -14,10 +14,27 @@ std::string param_text(const Callee& callee, size_t i) {
     }
     return out;
 }
+// H6.1: the calling convention keyword (`x86_64_sysvcc `, ..) printed before the result in a
+// `define`, `declare` and `call`, or nothing for the C default.
+std::string conv_text(const Callee& callee) {
+    switch (callee.call_conv) {
+    case 0:
+        return {};
+    case 78:
+        return "x86_64_sysvcc ";
+    case 79:
+        return "win64cc ";
+    case 80:
+        return "x86_vectorcallcc ";
+    default:
+        return "cc " + std::to_string(callee.call_conv) + ' ';
+    }
+}
 std::string result_text(const Callee& callee) {
-    return callee.result_attributes.empty()
-               ? callee.result.text()
-               : attributes_text(callee.result_attributes) + ' ' + callee.result.text();
+    return conv_text(callee) +
+           (callee.result_attributes.empty()
+                ? callee.result.text()
+                : attributes_text(callee.result_attributes) + ' ' + callee.result.text());
 }
 // `@name`, or `@"name"` when the name needs quoting (llvm_name).
 std::string function_name(const std::string& name) {

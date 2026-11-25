@@ -279,7 +279,8 @@ class Backend {
     struct CRegisters {
         unsigned integer = 0, sse = 0;
     };
-    CPass c_pass(const Type& type, bool result, CRegisters* registers);
+    // H6.1: `rule` = the signature's ABI rule (c_aggregate_rule(target, abi)).
+    CPass c_pass(const Type& type, bool result, CRegisters* registers, CAggregateRule rule);
     CPass sysv_pass(const Type& type, bool result, CRegisters* registers);
     CPass aapcs64_pass(const Type& type, bool result);
     Value c_load_coerced(const CPass& how, const Value& base, unsigned align);

@@ -345,6 +345,8 @@ struct Callee {
     bool c_abi = false;
     std::vector<CPass> c_params = {};
     CPass c_result = {};
+    // H6.1: the LLVM calling convention id (abi_call_conv), 0 = the target's C default.
+    unsigned call_conv = 0;
     // H9.1a: a C variadic (`i32 (ptr, ...)`): the declaration's type has the first `fixed`
     // params; a call's copy (Backend::c_callee) appends one param per extra argument.
     bool variadic = false;

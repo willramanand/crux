@@ -339,6 +339,8 @@ class Instantiator {
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
+        f->c_abi = g.c_abi; // H6.1: generic C fns are refused today; keep the convention
+        f->abi = g.abi;
         f->never_result = g.never_result;
         // HX1.4 (L1437 / L1438): the borrow check reads these on the instance too (recheck).
         f->fresh_loan = g.fresh_loan;

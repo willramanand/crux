@@ -232,5 +232,8 @@ CRUX_LLVM_INIT(LLVMInitializeRISCVTargetInfo)
 CRUX_LLVM_INIT(LLVMInitializeRISCVTarget)
 CRUX_LLVM_INIT(LLVMInitializeRISCVTargetMC)
 CRUX_LLVM_INIT(LLVMInitializeRISCVAsmPrinter)
+// H6.1: foreign calling conventions (sysv64 / win64 / vectorcall) on fns and calls.
+CRUX_LLVM_FN(LLVMSetFunctionCallConv)
+CRUX_LLVM_FN(LLVMSetInstructionCallConv)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

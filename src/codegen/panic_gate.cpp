@@ -178,7 +178,7 @@ void check_panic_reachability(const Program& program, Source& report,
             if (f.link_name.empty()) {
                 continue;
             }
-            if (f.c_abi != Function::CAbi::None) {
+            if (f.c_abi == Function::CAbi::Extern || f.c_abi == Function::CAbi::Export) {
                 display.emplace(f.link_name, f.link_name);
                 if (f.c_abi == Function::CAbi::Export) {
                     exports.emplace(f.link_name, std::pair{unit.get(), &f});

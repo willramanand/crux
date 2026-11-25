@@ -1117,7 +1117,7 @@ class Parser {
         // R6a.7 slice 4: `extern C let / var` takes `@link::dllimport`; R6a.8: `extern` /
         // `export C fn` and `extern C let / var` take `@link::name`.
         if ((ts[at_token].text == "extern" || ts[at_token].text == "export") &&
-            at_token + 2 < ts.size() && ts[at_token + 1].text == "C" &&
+            at_token + 2 < ts.size() && parse_abi(ts[at_token + 1].text) &&
             (ts[at_token + 2].text == "let" || ts[at_token + 2].text == "var" ||
              ts[at_token + 2].text == "fn" || ts[at_token + 2].text == "unsafe")) {
             return true;
@@ -1558,10 +1558,11 @@ class Parser {
                 // H9.2: `extern C fn(A): R` too (`lib.symbol<extern C fn(c_int): c_int>(..)`).
                 const bool type_start = before == "<" || before == "," || before == "(" ||
                                         before == "&" || before == ":";
-                const bool c_function = i >= 2 && before == "C" && ts[i - 2].text == "extern";
+                const bool c_function =
+                    i >= 2 && parse_abi(before) && ts[i - 2].text == "extern"; // H6.1: any ABI
                 const bool function_type =
                     x == "fn" && ts[i + 1].text == "(" && (type_start || c_function);
-                const bool extern_type = x == "extern" && ts[i + 1].text == "C" && type_start;
+                const bool extern_type = x == "extern" && parse_abi(ts[i + 1].text) && type_start;
                 if (reserved_word(x) && x != "mut" && x != "own" && !pointee && !function_type &&
                     !extern_type) {
                     fail_all();
@@ -1582,6 +1583,32 @@ class Parser {
         fail_all();
         scanned += ts.size() - from;
     }
+    // H6.1 (spec 15): the ABI name after `extern` / `export` (`C`, `sysv64`, `win64`, `efiapi`,
+    // `vectorcall`); whether the target supports it is the checker's call (E0608 there too).
+    Abi abi_word(const std::string& keyword, const Token& word) {
+        if (word.kind == Token::Word) {
+            if (const auto abi = parse_abi(word.text)) {
+                return *abi;
+            }
+            if (word.text == "stdcall" || word.text == "fastcall" || word.text == "thiscall" ||
+                word.text == "cdecl") {
+                const std::string note = "`" + word.text +
+                                         "` is a 32-bit x86 convention; on x86-64 this is C: "
+                                         "write `" +
+                                         keyword + " C`";
+                fail_note("E0608", "unsupported calling convention '" + word.text + "'", word.span,
+                          note.c_str());
+            }
+            if (word.text == "interrupt") {
+                s.fail("E0608", "calling convention 'interrupt' is not implemented yet (H6.4)",
+                       word.span);
+            }
+        }
+        s.fail("E0608",
+               "unsupported calling convention '" + word.text +
+                   "'; known: C, sysv64, win64, efiapi, vectorcall",
+               word.span);
+    }
     Type type_atom() {
         if (eat("(")) {
             // D591: `x as (u8*)` parses the pointer suffix; the checker refuses the cast.
@@ -1591,19 +1618,15 @@ class Parser {
             return result;
         }
         bool c_abi = false;
+        Abi abi = Abi::C;
         if (at("extern")) {
-            // R6a.7: `extern C fn(A): R`, a C-convention code pointer.
+            // R6a.7: `extern C fn(A): R`, a C-convention code pointer; H6.1: any ABI name.
             take();
-            const auto& abi = peek();
-            if (abi.kind != Token::Word || abi.text != "C") {
-                s.fail("E0608",
-                       "unsupported calling convention '" + abi.text +
-                           "'; only `extern C fn(..)` pointer types are implemented",
-                       abi.span);
-            }
-            take();
+            abi = abi_word("extern", take());
             if (!at("fn")) {
-                s.fail("E0003", "expected 'fn' after 'extern C' in a type", peek().span);
+                s.fail("E0003",
+                       std::string("expected 'fn' after 'extern ") + abi_name(abi) + "' in a type",
+                       peek().span);
             }
             c_abi = true;
         }
@@ -1619,7 +1642,7 @@ class Parser {
                     if (at("...")) {
                         // H9.1a (D-C78): `extern C fn(A, ...)`, call-only (dlsym'd variadics).
                         const auto dots = take();
-                        if (!c_abi) {
+                        if (!c_abi || abi != Abi::C) {
                             s.fail("E0871",
                                    "`...` is only allowed in an `extern C fn(..)` pointer type",
                                    dots.span);
@@ -1645,7 +1668,8 @@ class Parser {
                        "'(fn(..))[N]'",
                        peek().span);
             }
-            return Type::function_pointer(std::move(params), std::move(result), c_abi, variadic);
+            return Type::function_pointer(std::move(params), std::move(result), c_abi, variadic,
+                                          abi);
         }
         const auto path_start = peek().span.start;
         if (const auto& word = peek().text; (word == "Fn" || word == "FnMut" || word == "FnOnce") &&
@@ -3386,19 +3410,21 @@ class Parser {
                 if ((at("extern") || at("export")) && pos + 1 < ts.size() &&
                     ts[pos + 1].kind == Token::Word) {
                     // R6a.1 (spec 14): `extern C fn f(..): R;` / `export C [unsafe] fn f(..) {..}`.
+                    // H6.1: `extern <abi> fn` / `export <abi> fn`, any ABI name (spec 15).
                     const auto keyword = take();
-                    const auto abi = take();
-                    if (abi.text != "C") {
-                        s.fail("E0608",
-                               "unsupported calling convention '" + abi.text + "'; only `" +
-                                   keyword.text + " C` is implemented",
-                               abi.span);
-                    }
+                    const auto abi_token = take();
+                    f.abi = abi_word(keyword.text, abi_token);
                     c_storage = keyword.text == "extern" && (at("let") || at("var"));
+                    if (c_storage && f.abi != Abi::C) {
+                        s.fail("E0610",
+                               "C storage takes no calling convention: write `extern C " +
+                                   peek().text + "`",
+                               abi_token.span);
+                    }
                     if (!c_storage && !at("fn") &&
                         !(at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "fn")) {
                         s.fail("E0610",
-                               "`" + keyword.text + " C " + peek().text +
+                               "`" + keyword.text + ' ' + abi_token.text + ' ' + peek().text +
                                    "` is not implemented; only C functions and `extern C let / "
                                    "var` are",
                                peek().span);
@@ -3538,9 +3564,11 @@ class Parser {
                     need(";");
                     continue;
                 }
+                bool written_unsafe = false;
                 if (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
                     take();
                     f.unsafe_function = true;
+                    written_unsafe = true;
                 }
                 if (!at("fn")) {
                     // SA.11 (D-C305): Rust's `impl I for T` / `unsafe impl` is no item: the plain
@@ -3619,14 +3647,19 @@ class Parser {
                 for (const auto& p : f.parameters) {
                     local_names.push_back(p.name);
                 }
+                if (f.c_abi == Function::CAbi::Extern && (at("{") || at("=>"))) {
+                    // H6.1 (spec 15): the body form `extern <abi> fn f(..) {..}` is a local Crux
+                    // fn with a foreign convention (a callback / thunk), safe to call unless
+                    // written `unsafe`.
+                    f.c_abi = Function::CAbi::Local;
+                    f.unsafe_function = written_unsafe;
+                }
                 if (f.c_abi == Function::CAbi::Extern || f.builtin) {
                     // No body: the symbol comes from another object / library (or the compiler,
                     // `@runtime::builtin`). An empty block keeps passes that walk bodies
                     // uniform; checker + lowering skip it.
                     if (at("{") || at("=>")) {
-                        s.fail("E0603",
-                               f.builtin ? "a `@runtime::builtin` fn has no body; end it with ';'"
-                                         : "an `extern C fn` has no body; end it with ';'",
+                        s.fail("E0603", "a `@runtime::builtin` fn has no body; end it with ';'",
                                peek().span);
                     }
                     auto end = need(";");

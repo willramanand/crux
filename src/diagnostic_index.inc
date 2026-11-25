@@ -106,7 +106,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"22-atomics.md", "Atomics and statics: `std::atomic`, `static`", "Statics: `static`", "statics-static"},
     {"15-interior-mutability.md", "Interior mutability", "`Share` and `Transfer`", "share-and-transfer"},
     {"17-c-interop.md", "C interop", "C variadics: `...`", "c-variadics"},
-    {"17-c-interop.md", "C interop", "C variadics: `...`", "c-variadics"},
+    {"17-c-interop.md", "C interop", "Other calling conventions: `extern <abi> fn`", "other-calling-conventions-extern-abi-fn"},
     {"17-c-interop.md", "C interop", "Loading libraries at run time: `std::dylib`", "loading-libraries-at-run-time-stddylib"},
     {"02-toolchain.md", "The toolchain", "`crux`: projects", "crux-projects"},
     {"11-arrays-views.md", "Arrays and views", "Embedding files", "embedding-files"},

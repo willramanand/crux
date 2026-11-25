@@ -79,7 +79,7 @@ uint64_t part_size(IrType type) {
 }
 } // namespace
 
-CPass Backend::c_pass(const Type& type, bool result, CRegisters* registers) {
+CPass Backend::c_pass(const Type& type, bool result, CRegisters* registers, CAggregateRule rule) {
     if (type.null_niche()) {
         // R6a.7 slice 2: the null niche, one pointer register like any C pointer.
         if (registers && !result && registers->integer > 0) {
@@ -89,7 +89,6 @@ CPass Backend::c_pass(const Type& type, bool result, CRegisters* registers) {
         out.nullable = true;
         return out;
     }
-    const auto rule = c_aggregate_rule(*program.target);
     if (!memory(type)) {
         if (rule == CAggregateRule::Win64 && type.integer() && type.bits() == 128) {
             if (result) {
@@ -463,7 +462,8 @@ void Backend::c_store_coerced(const CPass& how, const Value& value, const Value&
     tail(fn.extract(value, 1), c_high_half(base), how.bytes - 8);
 }
 Callee Backend::c_signature(const Function& f) {
-    const bool extend = c_extends_small_integers(*program.target);
+    const bool extend = c_extends_small_integers(*program.target, f.abi);
+    const auto rule = c_aggregate_rule(*program.target, f.abi);
     const bool extend_bool = c_bool_zeroext(*program.target);
     const auto extension = [&](const Type& written) {
         // R6a.7 slice 3: a `c enum` (a distinct) extends as its representation.
@@ -488,9 +488,8 @@ Callee Backend::c_signature(const Function& f) {
     };
     // SysV: free argument registers, consumed in order (the sret pointer first).
     CRegisters free{6, 8};
-    CRegisters* registers =
-        c_aggregate_rule(*program.target) == CAggregateRule::SysV ? &free : nullptr;
-    const auto result = c_pass(f.result, true, registers);
+    CRegisters* registers = rule == CAggregateRule::SysV ? &free : nullptr;
+    const auto result = c_pass(f.result, true, registers, rule);
     const auto result_type = [&]() {
         if (result.kind == CPass::Kind::Indirect) {
             return types.void_type();
@@ -511,6 +510,7 @@ Callee Backend::c_signature(const Function& f) {
     }
     callee.foreign = f.c_abi == Function::CAbi::Extern;
     callee.c_abi = true;
+    callee.call_conv = abi_call_conv(*program.target, f.abi);
     callee.c_result = result;
     for (const auto& p : f.parameters) {
         if (registers && !memory(p.type)) {
@@ -523,7 +523,7 @@ Callee Backend::c_signature(const Function& f) {
                 free.integer -= free.integer > 0 ? 1 : 0;
             }
         }
-        const auto how = c_pass(p.type, false, registers);
+        const auto how = c_pass(p.type, false, registers, rule);
         callee.c_params.push_back(how);
         if (how.kind == CPass::Kind::Coerce) {
             callee.params.push_back(how.coerce);
@@ -567,7 +567,7 @@ Callee Backend::c_variadic_call(const Callee& declared, const Expr& call, size_t
     Callee out = declared;
     for (size_t i = first_extra; i < call.args.size(); ++i) {
         const auto& type = call.args[i]->type;
-        const auto how = c_pass(type, false, nullptr);
+        const auto how = c_pass(type, false, nullptr, c_aggregate_rule(*program.target));
         out.c_params.push_back(how);
         out.params.push_back(how.kind == CPass::Kind::Coerce ? how.coerce : ir(type));
         out.pointees.push_back(IrType());
@@ -586,6 +586,7 @@ const Callee* Backend::c_callee(const Expr& call) {
         if (found == c_pointer_callees.end()) {
             Function shape;
             shape.c_abi = Function::CAbi::Export;
+            shape.abi = pointer.fn_abi();
             shape.link_name = "cfnptr";
             shape.result = *pointer.element;
             for (const auto& type : *pointer.params) {

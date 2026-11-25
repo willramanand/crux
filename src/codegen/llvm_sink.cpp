@@ -438,6 +438,15 @@ void LlvmSink::add_attributes(LLVMValueRef function_value, LLVMValueRef call_val
 void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRef call_value,
                                         const lowering::Callee& callee) {
     add_attributes(function_value, call_value, LLVMAttributeReturnIndex, callee.result_attributes);
+    if (callee.call_conv != 0) {
+        // H6.1: a foreign convention other than the target's C (abi_call_conv), on the
+        // definition / declaration and on every call, as TextSink prints it.
+        if (call_value) {
+            api.LLVMSetInstructionCallConv(call_value, callee.call_conv);
+        } else {
+            api.LLVMSetFunctionCallConv(function_value, callee.call_conv);
+        }
+    }
     const unsigned first = callee.sret ? 2 : 1;
     if (callee.sret) {
         add_attributes(function_value, call_value, 1, {{lowering::Attribute::NoAlias}});

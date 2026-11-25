@@ -828,6 +828,12 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-callback-twins")
   set_tests_properties(c-callback-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # H6.1: `extern sysv64 / win64 / efiapi / vectorcall fn` both ways vs clang C (scalars, small-int
+  # extension, records, body-form callbacks), O0 with the sink check + O2.
+  add_test(NAME c-abi-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_abis.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-abi-twins")
+  set_tests_properties(c-abi-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # Rhift H2-4 / H2-5 (D572, D573, D578): mapped-memory views + proc-address casts vs clang C.
   add_test(NAME c-foreign-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_foreign.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-foreign-twins")

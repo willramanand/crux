@@ -636,16 +636,19 @@ struct Type {
     // R6a.7: `c_abi` = `extern C fn(params): result`, called with the C convention (the name
     // starts with "extern C ", so a C and a native pointer of one signature differ).
     // H9.1a (D-C78): `variadic` = `extern C fn(A, ...)` (C only), spelled with a `...` row.
+    // H6.1: `abi` names the convention (`extern win64 fn(..)`); pointers of two ABIs differ.
     static Type function_pointer(std::vector<Type> params, Type result, bool c_abi = false,
-                                 bool variadic = false);
+                                 bool variadic = false, Abi abi = Abi::C);
     // R4d d3 slice 3: the `Fn(params): result` interface leaf (`kind` = Fn / FnMut / FnOnce).
     static Type fn_interface_type(const std::string& kind, std::vector<Type> params, Type result);
     bool fn_pointer() const {
         return form == FnPointer;
     }
     bool c_fn_pointer() const {
-        return form == FnPointer && name.str().starts_with("extern C ");
+        return form == FnPointer && name.str().starts_with("extern ");
     }
+    // H6.1: the convention of an `extern <abi> fn(..)` pointer (C for any other type).
+    Abi fn_abi() const;
     // H9.1a (D-C78): an `extern C fn(A, ...)` pointer: its own parameter list ends in `...`.
     bool c_variadic() const;
     // H4.2c (D889): `T*?` / `(const T*)?` / `(extern C fn ..)?` is one pointer word with a null
@@ -1350,6 +1353,9 @@ struct Function {
     // H9.1a (spec 14, native-interop.md D-C65): `extern C fn f(a: A, ...)`, a C variadic
     // import; calls pass extra arguments checked by the promotion table (E0870).
     bool c_variadic = false;
+    // H6.1: the calling convention of an `extern` / `export` / body-form fn (`c_abi` below);
+    // here, not next to `c_abi`, so it fills padding (clang-analyzer Padding).
+    Abi abi = Abi::C;
     std::optional<size_t> borrow_source;
     // R4-14 (D949): `from a, b, ..` names after the first (borrow_from) and their parameter
     // indices; the result carries the union of every listed input's loans.
@@ -1387,7 +1393,10 @@ struct Function {
     bool unsafe_function = false;
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled
     // symbol, C calling convention (lowering/c_abi.cpp), C ABI elements only (E0609).
-    enum class CAbi : uint8_t { None, Extern, Export } c_abi = CAbi::None;
+    // H6.1: Local = the body form `extern <abi> fn f(..) {..}`: a Crux fn (mangled, internal,
+    // safe to call) whose own signature uses the foreign convention (`abi`), so its address is
+    // an `extern <abi> fn(..)` pointer C code can call.
+    enum class CAbi : uint8_t { None, Extern, Export, Local } c_abi = CAbi::None;
     // H2.1d (spec 7 "`never` result"): written `: never`; `result` is then `void` (lowering
     // and ABI see a void fn), calls end reachability, the body must not reach its end (E0815).
     bool never_result = false;

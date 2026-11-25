@@ -3019,6 +3019,36 @@ Type simd_type(Source& source, const Type& lane, Wide lanes, Span span) {
     }
     return Type::simd_of(lane, static_cast<uint64_t>(lanes));
 }
+// H6.1 (spec 15): an `extern <abi>` signature names a convention the target has (E0608);
+// vectorcall passes scalars and pointers only until its HFA / HVA rule lands (D-C364, E0609).
+void abi_supported(const Program& program, Source& source, Abi abi, const std::vector<Type>& params,
+                   const Type& result, Span span) {
+    if (!program.target || abi == Abi::C) {
+        return;
+    }
+    if (const char* why = abi_unsupported(*program.target, abi)) {
+        source.fail("E0608",
+                    std::string("calling convention '") + abi_name(abi) +
+                        "' is not available on target " + program.target->name + ": " + why,
+                    span);
+    }
+    if (abi != Abi::VectorCall) {
+        return;
+    }
+    const auto check = [&](const Type& t) {
+        if (c_record(program, t) || (t.form == Type::Named && t.integer() && t.bits() == 128)) {
+            source.fail("E0609",
+                        "type '" + display_type(t) +
+                            "' cannot pass by value in a vectorcall signature yet (records and "
+                            "128-bit integers wait for the HFA / HVA rule); pass a pointer",
+                        span);
+        }
+    };
+    for (const auto& p : params) {
+        check(p);
+    }
+    check(result);
+}
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
     if (type.fn_pointer()) {
@@ -3057,9 +3087,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 c_part(params[i], (*type.params)[i], false);
             }
             c_part(result, *type.element, true);
+            abi_supported(program, *unit.source, type.fn_abi(), params, result, span);
         }
         auto made = Type::function_pointer(std::move(params), std::move(result),
-                                           type.c_fn_pointer(), type.c_variadic());
+                                           type.c_fn_pointer(), type.c_variadic(), type.fn_abi());
         const auto mentions = [](const auto& self, const Type& t) -> bool {
             if (t.form == Type::Parameter || (t.traits && t.traits->parametric)) {
                 return true;
@@ -7717,9 +7748,11 @@ class Checker {
                    span);
         }
         // R6a.7: an `extern C fn` is unsafe to call, but its address is a plain value (calls
-        // through any `extern C fn(..)` pointer need `unsafe`, D-C239).
-        if ((f.unsafe_function && f.c_abi != Function::CAbi::Extern) || f.dyn_interface ||
-            f.bound_interface || !f.destructor_target.empty() || f.test) {
+        // through any `extern C fn(..)` pointer need `unsafe`, D-C239). A body-form
+        // `extern <abi> unsafe fn` (H6.1) is the same: its pointer type is an `extern` one.
+        if ((f.unsafe_function && f.c_abi != Function::CAbi::Extern &&
+             f.c_abi != Function::CAbi::Local) ||
+            f.dyn_interface || f.bound_interface || !f.destructor_target.empty() || f.test) {
             s.fail("E0901", "function '" + f.name + "' cannot become a function pointer", span);
         }
         if (std::ranges::find(f.replaces_parameters, true) != f.replaces_parameters.end()) {
@@ -7740,7 +7773,7 @@ class Checker {
         // R6a.7: a C-convention fn is an `extern C fn(A): R` (a native `fn(A): R` call would
         // use the Crux signature lowering: sret / aggregates differ).
         return Type::function_pointer(std::move(params), f.result, f.c_abi != Function::CAbi::None,
-                                      f.c_variadic);
+                                      f.c_variadic, f.abi);
     }
     // R4d d2: `f(x)` through a local fn pointer, `(e)(x)` / `a[i](x)` (parser: text "", args[0]
     // = the callee). False for every other call.
@@ -15892,6 +15925,23 @@ class Phases {
     // generic, one definition / declaration per symbol, never the runtime's names (E0611).
     // R6a.8: `@link::name("sym")` makes `sym` the symbol (same rules); the Crux name is then
     // any plain identifier, still no method.
+    void local_abi_fn(Unit& unit, const Function& f) {
+        for (const auto& a : f.annotations) {
+            if (a.space == "link") {
+                unit.source->fail("E0603",
+                                  "a body-form `extern " + std::string(abi_name(f.abi)) +
+                                      " fn` is local to Crux and has no C symbol; use `export " +
+                                      abi_name(f.abi) + " fn` to name one",
+                                  a.span);
+            }
+        }
+        if (!f.generics.empty() || f.owner_generics != 0) {
+            unit.source->fail("E0901",
+                              "a generic `extern <abi> fn` body is not implemented yet (H9.3d "
+                              "per-instance thunks)",
+                              f.span);
+        }
+    }
     void c_symbol(Unit& unit, const Function& f) {
         const bool plain =
             f.destructor_target.empty() && f.name.find_first_of(".$") == std::string::npos;
@@ -16019,7 +16069,7 @@ class Phases {
             // R6a.6: `c struct` / `c union` by value and `i128` / `u128` (clang `__int128`) per
             // the target's C rule (lowering/c_abi.cpp); a rule not implemented is refused here,
             // never lowered by guess.
-            const auto rule = c_aggregate_rule(*program.target);
+            const auto rule = c_aggregate_rule(*program.target, f.abi);
             const std::string target_name = program.target->name;
             if (const auto* record = c_record(program, resolved)) {
                 lowering::IrTypes types;
@@ -16083,6 +16133,12 @@ class Phases {
             check(f.parameters[i].type, written[i], f.parameters[i].span, false);
         }
         check(f.result, written.back(), f.span, true);
+        std::vector<Type> params;
+        params.reserve(f.parameters.size());
+        for (const auto& p : f.parameters) {
+            params.push_back(p.type);
+        }
+        abi_supported(program, *unit.source, f.abi, params, f.result, f.span);
     }
     // One declaration under recovery (D201): skipped when poisoned, poisoned when it fails.
     template <typename Declaration, typename Body>
@@ -16925,7 +16981,11 @@ class Phases {
                 });
             }
             for (auto& f : unit->module.functions) {
-                if (f.c_abi != Function::CAbi::None) {
+                if (f.c_abi == Function::CAbi::Local) {
+                    // H6.1: the body form is a Crux fn (mangled below); only its convention is
+                    // foreign, so it takes no C symbol and no generics yet (H9.3d thunks).
+                    each(*unit->source, f, [&] { local_abi_fn(*unit, f); });
+                } else if (f.c_abi != Function::CAbi::None) {
                     // R6a.1 (spec 14): the declared name is the linker name, unprefixed;
                     // R6a.8: `@link::name("sym")` names it instead.
                     f.link_name = link_symbol(f.annotations, f.name);
@@ -20958,7 +21018,9 @@ std::string interface_text(const Module& module) {
             if (f.c_variadic) {
                 out << "...,";
             }
-            out << "):" << f.result.name << " receiver=" << f.receiver << " references=";
+            // H6.1: the calling convention changes every importer's call sequence.
+            out << "):" << f.result.name << " receiver=" << f.receiver
+                << " abi=" << static_cast<int>(f.c_abi) << abi_name(f.abi) << " references=";
             if (f.borrow_source) {
                 out << "from:" << *f.borrow_source;
                 for (const size_t field : f.borrow_field) {

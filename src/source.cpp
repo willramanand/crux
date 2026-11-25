@@ -1237,10 +1237,20 @@ Type Type::make_composite(Form form, Type element) {
     result.element = std::make_shared<const Type>(std::move(element));
     return result;
 }
-Type Type::function_pointer(std::vector<Type> params, Type result, bool c_abi, bool variadic) {
+Abi Type::fn_abi() const {
+    if (!c_fn_pointer()) {
+        return Abi::C;
+    }
+    const std::string& spelled = name.str();
+    const size_t start = std::string_view("extern ").size();
+    return parse_abi(std::string_view(spelled).substr(start, spelled.find(' ', start) - start))
+        .value_or(Abi::C);
+}
+Type Type::function_pointer(std::vector<Type> params, Type result, bool c_abi, bool variadic,
+                            Abi abi) {
     Type made;
     made.form = FnPointer;
-    std::string name = c_abi ? "extern C fn(" : "fn(";
+    std::string name = c_abi ? std::string("extern ") + abi_name(abi) + " fn(" : "fn(";
     for (size_t i = 0; i < params.size(); ++i) {
         name += (i ? "," : "") + params[i].name;
     }
@@ -1263,7 +1273,7 @@ bool Type::c_variadic() const {
     // The parameter list's own closing parenthesis (a parameter may be a fn type itself).
     const std::string_view spelled = name.str();
     size_t depth = 0;
-    for (size_t i = std::string_view("extern C fn").size(); i < spelled.size(); ++i) {
+    for (size_t i = spelled.find(" fn(") + 3; i < spelled.size(); ++i) {
         if (spelled[i] == '(') {
             ++depth;
         } else if (spelled[i] == ')' && --depth == 0) {

@@ -331,6 +331,12 @@ fn following(src: StringView, p: &mut Layout): lex::Token {
     return lex::next(src, p.tok.end);
 }
 
+// H6.1 (C++ `parse_abi`): a calling-convention name after `extern` / `export`.
+fn abi_word(src: StringView, t: lex::Token): bool {
+    return is(src, t, "C") || is(src, t, "sysv64") || is(src, t, "win64") ||
+        is(src, t, "efiapi") || is(src, t, "vectorcall");
+}
+
 // Token `t` spells `word` exactly (any kind but end).
 fn spells(src: StringView, t: lex::Token, word: StringView): bool {
     if (t.end - t.start != word.byte_len() || lex::code(t.kind) == 4) {
@@ -568,8 +574,9 @@ fn type_atom(src: StringView, p: &mut Layout) {
     let result = at(src, p, "Result");
     let slice = at(src, p, "Slice") || at(src, p, "SliceMut");
     if (eat(src, p, "extern")) {
-        // R6a.7: `extern C fn(A): R`, a C-convention code pointer (C++ E0608 / E0003 otherwise).
-        if (at(src, p, "C") == false) {
+        // R6a.7: `extern C fn(A): R`, a C-convention code pointer (C++ E0608 / E0003 otherwise);
+        // H6.1: any ABI name (`extern win64 fn(A): R`).
+        if (abi_word(src, p.tok) == false) {
             fail(p);
             return;
         }
@@ -1050,8 +1057,7 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
     }
     let second = lex::next(src, t.end);
     let third = lex::next(src, second.end);
-    if ((spells(src, t, "extern") || spells(src, t, "export")) &&
-        spells(src, second, "C")) {
+    if ((spells(src, t, "extern") || spells(src, t, "export")) && abi_word(src, second)) {
         if (spells(src, third, "fn") || spells(src, third, "unsafe")) {
             return to_c_function;
         }
@@ -1804,16 +1810,17 @@ fn declaration(src: StringView, p: &mut Layout) {
         lex::code(lex::next(src, p.tok.end).kind) == 0) {
         imported = at(src, p, "extern");
         take(src, p);
-        if (at(src, p, "C") == false) {
-            fail(p); // C++ E0608: only `extern C` / `export C`
+        if (abi_word(src, p.tok) == false) {
+            fail(p); // C++ E0608: an ABI name (H6.1)
             return;
         }
+        let c_storage = at(src, p, "C");
         take(src, p);
         // R6a.7 slice 4: `extern C let / var name: T;` (no initializer; `export C let` is
         // C++ E0610).
         if (eat(src, p, "var") || eat(src, p, "let")) {
-            if (imported == false) {
-                fail(p);
+            if (imported == false || c_storage == false) {
+                fail(p); // C++ E0610: `export C let`, `extern win64 let`
                 return;
             }
             identifier(src, p);
@@ -1846,7 +1853,8 @@ fn declaration(src: StringView, p: &mut Layout) {
         p.locals.push(p.sig_params[s]);
         s += 1;
     }
-    if (imported || p.builtin_fn) {
+    // H6.1: `extern <abi> fn f(..) { .. }` / `=> e;` is the body form; without one, an import.
+    if ((imported && at(src, p, "{") == false && at(src, p, "=>") == false) || p.builtin_fn) {
         need(src, p, ";"); // SA.6: `@runtime::builtin` has no body either
     } else if (eat(src, p, "=>")) {
         // R4b b2 (C++ `Parser::expression_body`): `=> e;`; `=> {` is E0003.
@@ -2773,10 +2781,10 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
             let pointee = is(src, t, "const") && (is(src, before, "<") ||
                 is(src, before, ",") || is(src, before, "("));
             // H9.2: `extern C fn(A): R` (`lib.symbol<extern C fn(c_int): c_int>(..)`).
-            let c_function = is(src, t, "fn") && is(src, before, "C") &&
+            let c_function = is(src, t, "fn") && abi_word(src, before) &&
                 is(src, earlier, "extern") && is(src, lex::next(src, t.end), "(");
             let extern_type = is(src, t, "extern") &&
-                is(src, lex::next(src, t.end), "C") && scan_type_start(src, before);
+                abi_word(src, lex::next(src, t.end)) && scan_type_start(src, before);
             if (pointee == false && scan_function_type(src, t, before) == false &&
                 c_function == false && extern_type == false && scan_reserved(src, p, t)) {
                 fail_open(p, head, count);

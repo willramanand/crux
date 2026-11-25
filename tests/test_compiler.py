@@ -11742,7 +11742,8 @@ fn main():i32{
         for word in ("extern", "export"):
             with self.subTest(word=word):
                 data = self.reject("module tests::is1;\n" + word + " fn f() {}\nfn main() {}\n", "E0608")
-                self.assertIn("only `" + word + " C` is implemented", data["diagnostics"][0]["message"])
+                # H6.1: the word after `extern` / `export` is an ABI name (here `fn`, unknown).
+                self.assertIn("known: C, sysv64, win64", data["diagnostics"][0]["message"])
         data = self.reject("module tests::is1;\nfoo bar;\nfn main() {}\n", "E0003")
         self.assertIn("expected function or constant declaration", data["diagnostics"][0]["message"])
 
@@ -27898,10 +27899,81 @@ fn main(): i32 {
         self.assertIn("E0611", [d["code"] for d in data["diagnostics"]], data)
         self.reject("module main;\nexport C fn crux_panic(): c_int { return 0; }\n"
                     "fn main() {}\n", "E0611")
-        self.reject("module main;\nextern C fn c_abs(x: c_int): c_int { return x; }\n"
-                    "fn main() {}\n", "E0603")
+        # H6.1: the body form `extern C fn f(..) {..}` is a local fn with the C convention.
+        self.accept("module main;\nextern C fn c_abs(x: c_int): c_int { return x; }\n"
+                    "fn main() {}\n")
         self.reject("module main;\nextern Rust fn f(): c_int;\nfn main() {}\n", "E0608")
         self.reject("module main;\nexport C let errno: c_int = 0;\nfn main() {}\n", "E0610")
+
+    def test_abi_names(self):
+        # H6.1 (spec 15, codegen-control.md `### ABI names (H6.1)`): `extern` / `export` take
+        # C, sysv64, win64, efiapi, vectorcall; the body form is a safe local fn whose address
+        # is an `extern <abi> fn` pointer. Run legs: tests/interop_twins/test_c_abis.py.
+        program = ("module main;\nc struct P { a: i32; b: f64; }\n"
+                   "extern sysv64 fn s(p: P): i64;\nexport win64 fn w(x: i8): i8 { return x; }\n"
+                   "extern efiapi fn e(x: u64): u64;\n"
+                   "extern win64 fn cb(x: i64, p: P): i64 { return x + p.a as i64; }\n"
+                   "fn main(): i32 {\n"
+                   "    let f: extern win64 fn(i64, P): i64 = cb;\n"
+                   "    let g: (extern sysv64 fn(P): i64)? = s;\n"
+                   "    return cb(1, P { a: 2, b: 0.0 }) as i32;\n}\n")
+        for target in ("windows-x64", "linux-x64"):
+            with self.subTest(target=target):
+                data = self.envelope(self.invoke("check", self.fixture(program), "--target",
+                                                 target, "--format", "json"))
+                self.assertEqual([], data["diagnostics"], data)
+        # A C pointer is not a win64 one (identity by ABI name, even where both are the same
+        # convention), and a call through an imported ABI fn still needs `unsafe`.
+        self.reject("module main;\nextern win64 fn cb(x: i64): i64 { return x; }\n"
+                    "fn main() { let f: extern C fn(i64): i64 = cb; }\n", "E0102")
+        self.reject("module main;\nextern sysv64 fn s(x: i64): i64;\n"
+                    "fn main() { let r = s(1); }\n", "E0830")
+        # An unsafe body form (`extern <abi> unsafe fn`) hands its address to C like a safe one,
+        # but a direct call needs `unsafe`.
+        unsafe_body = ("module main;\nextern win64 unsafe fn cb(x: i64): i64 { return x; }\n"
+                       "fn main() {\n    let f: extern win64 fn(i64): i64 = cb;\n")
+        data = self.envelope(self.invoke(
+            "check", self.fixture(unsafe_body + "    unsafe { let r = cb(1); }\n}\n"),
+            "--target", "windows-x64", "--format", "json"))
+        self.assertEqual([], data["diagnostics"], data)
+        self.reject(unsafe_body + "    let r = cb(1);\n}\n", "E0830")
+        # E0608: unknown names, 32-bit conventions (note: C on x86-64), interrupt (H6.4),
+        # target support (vectorcall Windows x64 only; sysv64 / win64 x86-64 only).
+        for word, text in (("Rust", "known: C, sysv64"), ("stdcall", "stdcall"),
+                           ("fastcall", "fastcall"), ("interrupt", "H6.4")):
+            with self.subTest(word=word):
+                data = self.reject(f"module main;\nextern {word} fn f(): c_int;\nfn main() {{}}\n",
+                                   "E0608")
+                self.assertIn(text, data["diagnostics"][0]["message"])
+        data = self.reject("module main;\nextern stdcall fn f(): c_int;\nfn main() {}\n", "E0608")
+        self.assertIn("on x86-64 this is C", json.dumps(data["diagnostics"][0]))
+        for target, decl in (("linux-x64", "extern vectorcall fn f(x: f64): f64;"),
+                             ("macos-arm64", "extern win64 fn f(x: i64): i64;"),
+                             ("linux-x64", "fn f(p: extern vectorcall fn(f64)) {}")):
+            with self.subTest(target=target, decl=decl):
+                data = self.envelope(self.invoke(
+                    "check", self.fixture("module main;\n" + decl + "\nfn main() {}\n"),
+                    "--target", target, "--format", "json"))
+                self.assertEqual(["E0608"], [d["code"] for d in data["diagnostics"]], data)
+        data = self.envelope(self.invoke(
+            "check", self.fixture("module main;\nextern efiapi fn f(x: u64): u64;\n"
+                                  "fn main() {}\n"), "--target", "macos-arm64", "--format", "json"))
+        self.assertEqual([], data["diagnostics"], data)
+        # vectorcall: scalars and pointers only until the HFA / HVA rule (D-C364).
+        data = self.envelope(self.invoke(
+            "check", self.fixture("module main;\nc struct H { x: f32; y: f32; }\n"
+                                  "extern vectorcall fn f(h: H): f32;\nfn main() {}\n"),
+            "--target", "windows-x64", "--format", "json"))
+        self.assertEqual(["E0609"], [d["code"] for d in data["diagnostics"]], data)
+        # Storage takes no convention; a body form names no C symbol and is not generic yet.
+        self.reject("module main;\nextern win64 let x: c_int;\nfn main() {}\n", "E0610")
+        self.reject("module main;\n@link::name(\"k\") extern win64 fn f(): i32 { return 0; }\n"
+                    "fn main() {}\n", "E0603")
+        self.reject("module main;\nextern C fn f<T>(x: i32): i32 { return x; }\nfn main() {}\n",
+                    "E0901", status="unsupported")
+        # `...` stays C-only.
+        self.reject("module main;\nfn f(p: extern win64 fn(i32, ...)) {}\nfn main() {}\n",
+                    "E0871")
 
     def test_sysv_record_leaves_all_classed(self):
         # HX1.5 (L613): sysv_pass asserts every leaf has a class and the first eightbyte is
