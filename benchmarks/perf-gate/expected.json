@@ -64,7 +64,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1083642,
+     "bytes_hashed": 1083822,
      "borrow_work": 384329,
      "instances": 0
     },
@@ -84,13 +84,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1083654,
+     "bytes_hashed": 1083834,
      "borrow_work": 384341,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-24T04:57:53+00:00",
-   "reason": "L1: gen_project FORMAT_VERSION 3, crux/ slices with xs[a..b] (D-C205 migration); fewer source bytes hashed",
+   "recorded_utc": "2026-11-25T05:35:23+00:00",
+   "reason": "H7.2 f16/bf16: compiler-rt half-float helpers grow hashed inputs (+180 B)",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -269,6 +269,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-24T04:57:53+00:00",
    "reason": "L1: gen_project FORMAT_VERSION 3, crux/ slices with xs[a..b] (D-C205 migration); fewer source bytes hashed"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-25T05:35:23+00:00",
+   "reason": "H7.2 f16/bf16: compiler-rt half-float helpers grow hashed inputs (+180 B)"
   }
  ]
 }
