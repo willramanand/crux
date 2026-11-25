@@ -15131,6 +15131,15 @@ fn main(): i32 {
                     " let b = Box2<i32> { v: 1 }; }")
         self.reject(prelude + "struct Box2<T: Transfer> { v: T; } fn main() {"
                     " let b = Box2<Cell<i32>> { v: Cell.new(1) }; }", "E0863")
+        # HX1.6 (R5.3a debt): Shared<T> / Weak<T> count without atomics: neither Share nor
+        # Transfer, even over an i32.
+        shared = prelude.replace("module main; ", "module main; import std::shared::Shared; ", 1)
+        for body in ("let s = Shared.new(1); need_share(&s);",
+                     "let s = Shared.new(1); need_transfer(&s);",
+                     "let s = Shared.new(1); let w = s.downgrade(); need_share(&w);",
+                     "let s = Shared.new(1); let w = s.downgrade(); need_transfer(&w);"):
+            with self.subTest(reject=body):
+                self.reject(shared + "fn main() {" + body + "}", "E0863")
         self.accept(prelude + "fn main() { let k = 1; fwd(&k); } fn fwd<T: Share>(x: &T) { need_share(x); }",
                     env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
         # H4.1 review nit: a user interface named `Share` shadows the builtin bound (scope first).
