@@ -11419,6 +11419,33 @@ fn main():i32{
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
         self.assertIn("keeps a type parameter", data["diagnostics"][0]["message"])
 
+    def test_generic_instance_recheck_std_unit(self):
+        # HX1.4 (L1437 / L1438): a std generic (`Arena.create<T>`, sealed fresh loan) passes the
+        # recheck (the instance keeps the generic's fresh_loan), and an E9000 raised in a std
+        # unit reaches the report (it was dropped: exit 1, status success, no diagnostic).
+        source = self.fixture("module main; import std::arena::Arena; import std::memory::AllocRef;\n"
+                              "struct Mesh { id: i32; }\n"
+                              "fn main(): i32 { var arena = Arena.new(AllocRef.heap());\n"
+                              "let m = arena.create(Mesh { id: 3 }); return m.id; }\n")
+        executable = source.parent / "recheck_std.exe"
+        on = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--format", "json", env=on))
+        self.assertEqual(data["diagnostics"], [], data)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 3)
+        fault = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="fault")
+        result = self.invoke("build", source, "-o", source.parent / "fault_std.exe", "--format", "json",
+                             env=fault)
+        data = self.envelope(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(data["status"], "error", data)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
+        self.assertIn("keeps a type parameter", data["diagnostics"][0]["message"])
+        # L926: a whole-build no-op hit skips partition(), so a recheck build never takes it.
+        self.invoke("build", source, "-o", executable, "--format", "json")
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--format", "json",
+                                         env=fault))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
+
     def test_generic_methods(self):
         # c3 slice 3 (D468): inherent methods with type params check once and lower through
         # c4: inferred from args, explicit `S.m<T>()` / `v.m<T>()`, bound calls with params,

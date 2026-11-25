@@ -17,6 +17,18 @@
 
 namespace crux {
 namespace {
+// HX1.4 (L924 / L878): `Instantiator::clone` copies Expr / Stmt fields by hand and `create`
+// copies the generic's Function fields, so a new field silently drops from every instance
+// (fresh_loan did: L1437). The sizes pin the field lists on the Windows x64 Debug MSVC STL
+// build (the dev / gate host; other layouts skip the pin): a size change fails here, so the new
+// field gets copied (or knowingly skipped) and the size updated.
+#if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
+static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Function) == 1912,
+              "Function changed: copy the new field in Instantiator::create if the borrow "
+              "check or lowering reads it on instances");
+#endif
 // CRUX_INTERNAL_RECHECK_INSTANCES: "1" = recheck each instance (D466), "fault" = also break the
 // first instance's substitution so a test sees the recheck fire; anything else = off.
 const std::string& recheck_mode() {
@@ -319,6 +331,10 @@ class Instantiator {
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
         f->never_result = g.never_result;
+        // HX1.4 (L1437 / L1438): the borrow check reads these on the instance too (recheck).
+        f->fresh_loan = g.fresh_loan;
+        f->linear_consumer = g.linear_consumer;
+        f->scope_body = g.scope_body;
         f->instance = true;
         // Fault injection (D466 test): the first instance keeps its generic result type.
         f->result = recheck_mode() == "fault" && index == 0 ? g.result : substitute(g.result);
@@ -951,9 +967,34 @@ class Instantiator {
         return c;
     }
 };
+void place_instances_in(const Program& program, Partition& result);
 } // namespace
 
+// HX1.4 (L1438): an instance error lands in the source of the unit that declares the generic
+// (a std unit, another module); only the entry source is reported, so the diagnostics move
+// there as the borrow check does (D202), or the build exits 1 with no diagnostic.
 void place_instances(const Program& program, Partition& result) {
+    if (program.units.empty()) {
+        place_instances_in(program, result);
+        return;
+    }
+    auto& entry = *program.units[0]->source;
+    const size_t entry_start = entry.diagnostics.size();
+    std::vector<std::pair<const Source*, size_t>> starts;
+    starts.reserve(program.units.size());
+    for (const auto& unit : program.units) {
+        starts.emplace_back(unit->source, unit->source->diagnostics.size());
+    }
+    try {
+        place_instances_in(program, result);
+    } catch (const Stop&) {
+        merge_diagnostics(entry, entry_start, starts);
+        throw;
+    }
+}
+
+namespace {
+void place_instances_in(const Program& program, Partition& result) {
     bool any = false;
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
@@ -1138,4 +1179,5 @@ void place_instances(const Program& program, Partition& result) {
         recheck_instance_borrows(const_cast<Program&>(program), unit, f);
     }
 }
+} // namespace
 } // namespace crux
