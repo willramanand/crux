@@ -540,8 +540,16 @@ void crux_note_drop(const char* type) {
 //   no arguments               runs every test in order (a direct run).
 // Unreferenced (and in its own section) outside test builds: linker GC drops it.
 typedef void (*CruxTest)(void);
+#ifndef _WIN32
+void crux_rt_set_args(int argc, char** argv); // args.c, included below
+#endif
 int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests, const char* list) {
     crux_rt_record_main_thread(); // R8.5: the runner's thread is `main`, not the first starter
+#ifndef _WIN32
+    // HX1.6: std::env::args() inside a test sees the test binary's argv (runner flags included,
+    // as Rust's harness does); Windows reads GetCommandLineW itself.
+    crux_rt_set_args(argc, argv);
+#endif
     if (argc == 2 && strcmp(argv[1], "--crux-test-list") == 0) {
         fputs(list, stdout);
         fflush(stdout);

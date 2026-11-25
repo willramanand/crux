@@ -24138,6 +24138,19 @@ fn main(): i32 {
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
                 self.assertIn(needle,data['diagnostics'][0]['message'],data)
 
+    def test_test_env_args(self):
+        # HX1.6 (R6a.3 debt): a `--test` runner hands its argv to std::env on every OS, so
+        # env::args() inside a test is the runner's argv (old POSIX: never set, empty).
+        source = self.fixture("module main; import std::env;\n"
+                              "test \"args\" { let a = env::args(); assert(a.len() == 3, \"argv\"); }\n")
+        runner = source.parent / ("runner.exe" if os.name == "nt" else "runner")
+        data = self.envelope(self.invoke("build", source, "-o", runner, "--test", "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        run = subprocess.run([str(runner), "--crux-test-run", "0"], capture_output=True, text=True,
+                             timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("crux-test-end 0", run.stdout)
+
     def test_distinct_interface_cache(self):
         # H3.1c: a pub distinct's representation is in the module interface: changing it
         # rebuilds the dependent module and its layout follows.
