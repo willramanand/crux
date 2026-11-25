@@ -245,6 +245,10 @@ ARENA = {
            "*x += 1;", "reject: exclusive arena loan under a live result"),
     "A8": ("let a = Arena.new(AllocRef.heap()); let x = a.create(1); let y = &mut *x; *x += 1; "
            "*y += 1;", "reject: a result is an ordinary exclusive reference"),
+    # HX1.3: one call site in a loop reuses one fresh origin; each result dies in its iteration.
+    "A11": ("var a = Arena.new(AllocRef.heap()); var i = 0; var s = 0; "
+            "while (i < 3) { let x = a.create(i); *x += 1; s += *x; i += 1; } a.reset();",
+            "accept: per-iteration results end before reset"),
 }
 ARENA_PRELUDE = "import std::arena::Arena;\nimport std::memory::AllocRef;\n"
 for _k, (_body, _target) in ARENA.items():
@@ -253,6 +257,15 @@ for _k, (_body, _target) in ARENA.items():
 RAW["A9"] = ("module a9;\nstruct Arena { n: i32; }\n"
              "fn Arena.create(self: &Arena, v: i32): &mut i32 { return &mut self.n; }\n"
              "fn main() { }\n", "reject: E0204 (sealed list)")
+# HX1.3: an arena reached through a `from self` getter. The result is a reborrow of the getter's
+# loan (no fresh-loan path), so reset under it is E0202 (A10, sound) and a second create through
+# the getter is E0202 too (A10b, conservative: precision row in hardening-debt.md, HX2).
+_A10_HEAD = (ARENA_PRELUDE + "struct Holder { a: Arena; }\n"
+             "fn Holder.arena(self: &Holder): &Arena from self { return &self.a; }\n"
+             "fn main() { var h: Holder = { a: Arena.new(AllocRef.heap()) }; let x = h.arena().create(1); ")
+RAW["A10"] = (f"module a10;\n{_A10_HEAD}h.a.reset(); *x += 1; }}\n", "reject: reset under a live result")
+RAW["A10b"] = (f"module a10b;\n{_A10_HEAD}let y = h.arena().create(2); *x += *y; h.a.reset(); }}\n",
+               "accept (model); E0202 today: getter result is not a fresh loan")
 
 # HX1.3 matrices (hx1-hardening.md HX1.3): shapes outside the model AST, as raw text with the
 # sound verdict as target. id -> (module text, target). RS: ref struct fields + `&R` two-level
@@ -447,7 +460,7 @@ RECORDED = {
     "R13": "E0902", "R14": "E0902", "R15": "E0301",
     # R5.6a (D838): sealed fresh loans (`Arena.create`).
     "A1": "accept", "A2": "E0202", "A3": "E0202", "A4": "E0204", "A5": "accept", "A6": "accept",
-    "A7": "E0202", "A8": "E0202", "A9": "E0204",
+    "A7": "E0202", "A8": "E0202", "A9": "E0204", "A10": "E0202", "A10b": "E0202", "A11": "accept",
     # R4-14 slice 2 (D-C246): `from p, q` union; every reject is the model's 'invalid-ref' / 'escape'.
     "U1": "E0202", "U2": "E0202", "U3": "accept", "U4": "E0202", "U5": "accept", "U6": "accept",
     "U7": "E0204", "U8": "E0202",
