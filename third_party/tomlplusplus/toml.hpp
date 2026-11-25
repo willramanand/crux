@@ -15080,7 +15080,11 @@ TOML_IMPL_NAMESPACE_START
 				{
 					if (is_eof())
 						return;
-					TOML_ASSERT_ASSUME(!is_value_terminator(*cp));
+					// crux patch (third_party/tomlplusplus/PATCHES.md #4): the date-time rescan
+					// below calls scan() after `<date> <digit>`, where a terminator can follow
+					// (`v=3333-02-84 2` + newline); the assert assumed otherwise.
+					if (is_value_terminator(*cp))
+						return;
 
 					do
 					{

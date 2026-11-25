@@ -24,3 +24,9 @@ fix) on every toml++ update. License unchanged (MIT, `LICENSE`).
    or closing ']'" for any value terminator, as `parse_key_value` already does after `=`.
    Guarded by `tests/fuzz/toml/` seed `refuse-array-close-brace`. Found by `crux-fuzz-config` in
    HX1.7 (2026-11).
+4. `parser::parse_value` (the `scan` lambda): a date followed by a space and one digit (`v=3333-02-84 2`
+   then a newline) made the date-time rescan call `scan()` on the terminator after the digit, where
+   `TOML_ASSERT_ASSUME(!is_value_terminator(*cp))` fired (fail-fast in Debug, `__assume` in
+   Release). `scan()` now returns at a terminator, as it already does at end of input; the value then
+   fails as an invalid date-time. Guarded by `tests/fuzz/toml/` seed `refuse-date-space-digit`.
+   Found by `crux-fuzz-config` in HX1.7 (2026-11).
