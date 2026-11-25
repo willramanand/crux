@@ -2698,6 +2698,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     instance.type.traits->enumeration = true;
     instance.type.traits->parametric = parametric;
     instance.type.traits->destructor = enumeration->destructor != nullptr;
+    instance.type.traits->borrows = enumeration->ref_enum;
+    instance.ref_enum = enumeration->ref_enum;
+    instance.linear = enumeration->linear;
     instance.instance_of = enumeration;
     instance.instance_args = std::move(args);
     instance.instance_depth = depth;
@@ -2724,7 +2727,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
             }
         },
         [&] {
-            instance.type.traits->linear_root = instance_linear_root(instance, false);
+            instance.type.traits->linear_root = instance_linear_root(instance, enumeration->linear);
             settle_traits(*instance.type.traits, [&](const auto& visit) {
                 for (const auto& variant : instance.variants) {
                     for (const auto& f : variant.fields) {
@@ -15443,6 +15446,11 @@ class Phases {
                     enumeration.type = Type{unit->module.name + '.' + enumeration.name};
                     enumeration.type.traits = std::make_shared<TypeTraits>();
                     enumeration.type.traits->enumeration = true;
+                    // R4-13 (D948): a `ref enum` holds its payloads' loans (ref struct rules).
+                    enumeration.type.traits->borrows = enumeration.ref_enum;
+                    enumeration.type.traits->linear_root = enumeration.linear;
+                    enumeration.type.traits->linear = enumeration.linear;
+                    enumeration.type.traits->copyable = !enumeration.linear;
                     (*program.enumerations)[enumeration.type.name] = &enumeration;
                     if (declare_type_generics(source, enumeration.generics)) {
                         enumeration.generic_unit = unit.get();
@@ -15770,7 +15778,10 @@ class Phases {
                             if (variant.wraps) {
                                 check_wrap_target(*unit, field);
                             }
-                            if (field.type.contains_ref_struct()) {
+                            if (enumeration.ref_enum) {
+                                // R4-13 (D948): a ref enum payload may borrow, as a ref
+                                // struct field.
+                            } else if (field.type.contains_ref_struct()) {
                                 // DF.3a nit: a `<ref T>` value is not spelled a ref struct.
                                 const Type* leaf = &field.type;
                                 while (!leaf->borrow_parameter() && !leaf->ref_struct() &&
@@ -15782,13 +15793,16 @@ class Phases {
                                 unit->source->fail(
                                     "E0207",
                                     leaf->borrow_parameter()
-                                        ? "a `ref T` value cannot be stored in an enum payload"
-                                        : "a ref struct cannot be stored in an enum payload",
+                                        ? "a `ref T` value cannot be stored in a plain enum "
+                                          "payload; declare `ref enum`"
+                                        : "a ref struct cannot be stored in a plain enum "
+                                          "payload; declare `ref enum`",
                                     field.span);
                             } else if (stores_borrow(field.type)) {
                                 unit->source->fail(
                                     "E0204",
-                                    "borrowed references cannot be stored in enum payloads",
+                                    "borrowed references cannot be stored in plain enum "
+                                    "payloads; declare `ref enum`",
                                     field.span);
                             }
                             if (field.type.name == "void") {
@@ -18538,11 +18552,14 @@ class Phases {
                     if (enumeration.poisoned) {
                         continue;
                     }
-                    bool copyable = !enumeration.type.traits->destructor;
+                    bool copyable = !enumeration.type.traits->destructor && !enumeration.linear;
                     bool cleanup = enumeration.type.traits->destructor, results = false;
-                    bool interior = false, loan_drop = false, linear = false;
+                    bool interior = false, loan_drop = false, linear = enumeration.linear;
+                    bool mutable_borrows = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
+                            mutable_borrows =
+                                mutable_borrows || field.type.contains_mutable_borrow();
                             copyable = copyable && field.type.copyable();
                             cleanup = cleanup || field.type.needs_cleanup();
                             results = results || field.type.contains_result();
@@ -18554,11 +18571,14 @@ class Phases {
                     auto& traits = *enumeration.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
                               traits.results != results || traits.interior != interior ||
-                              traits.loan_drop != loan_drop || traits.linear != linear;
+                              traits.loan_drop != loan_drop || traits.linear != linear ||
+                              traits.mutable_borrows != mutable_borrows;
+                    traits.mutable_borrows = mutable_borrows;
                     traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
+                    traits.linear_root = enumeration.linear;
                     traits.linear = linear;
                     traits.interior = interior;
                 }
@@ -18584,7 +18604,8 @@ class Phases {
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
                 instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
-                instance->type.traits->linear_root = instance_linear_root(*instance, false);
+                instance->type.traits->linear_root =
+                    instance_linear_root(*instance, instance->instance_of->linear);
                 settle_traits(*instance->type.traits, [&](const auto& visit) {
                     for (const auto& variant : instance->variants) {
                         for (const auto& f : variant.fields) {

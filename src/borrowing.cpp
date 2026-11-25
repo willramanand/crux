@@ -2809,6 +2809,16 @@ class BorrowChecker {
             borrow_paths(*type.element, std::move(success), paths);
             prefix.insert(prefix.end(), {1, 0});
             borrow_paths(*type.error, std::move(prefix), paths);
+        } else if (type.ref_struct() && type.traits->enumeration) {
+            // R4-13 (D948): a ref enum carries each payload field's loans at {variant, field}.
+            const auto& variants = program.enumerations->at(type.name)->variants;
+            for (size_t v = 0; v < variants.size(); ++v) {
+                for (size_t f = 0; f < variants[v].fields.size(); ++f) {
+                    auto field = prefix;
+                    field.insert(field.end(), {v, f});
+                    borrow_paths(variants[v].fields[f].type, std::move(field), paths);
+                }
+            }
         } else if (type.ref_struct()) {
             // R4b b6: a ref struct carries each borrowed field's loans at that field's path.
             const auto& fields = program.structures->at(type.name)->fields;
@@ -2831,7 +2841,18 @@ class BorrowChecker {
             } else if (current->form == Type::Result && i + 1 < path.size() && path[i + 1] == 0) {
                 current = path[i] == 0 ? current->element.get() : current->error.get();
                 i += 2;
+            } else if (current->ref_struct() && current->traits->enumeration &&
+                       i + 1 < path.size()) {
+                // R4-13: a ref enum payload field at {variant, field}.
+                const auto& variants = program.enumerations->at(current->name)->variants;
+                if (path[i] >= variants.size() || path[i + 1] >= variants[path[i]].fields.size()) {
+                    throw std::logic_error(
+                        "internal error: invalid carried-reference type projection");
+                }
+                current = &variants[path[i]].fields[path[i + 1]].type;
+                i += 2;
             } else if (current->ref_struct() && !current->borrow_parameter() &&
+                       !current->traits->enumeration &&
                        path[i] < program.structures->at(current->name)->fields.size()) {
                 current = &program.structures->at(current->name)->fields[path[i]].type;
                 ++i;
@@ -2892,6 +2913,30 @@ class BorrowChecker {
                     available(variant == 0 ? *type.element : *type.error, value,
                               std::move(payload))) {
                     possible.insert(variant);
+                }
+            }
+            const bool exists = !possible.empty();
+            set_tags(value, prefix, std::move(possible));
+            return exists;
+        }
+        if (type.ref_struct() && type.traits->enumeration) {
+            // R4-13: a ref enum exists as each variant whose borrowed payload fields all can
+            // (the variant facts narrow as for a Result).
+            const auto& variants = program.enumerations->at(type.name)->variants;
+            Facts<size_t> possible;
+            for (size_t v = 0; v < variants.size(); ++v) {
+                if (!may_tag(value, prefix, v)) {
+                    continue;
+                }
+                bool exists = true;
+                for (size_t f = 0; f < variants[v].fields.size(); ++f) {
+                    auto field = prefix;
+                    field.insert(field.end(), {v, f});
+                    exists =
+                        available(variants[v].fields[f].type, value, std::move(field)) && exists;
+                }
+                if (exists) {
+                    possible.insert(v);
                 }
             }
             const bool exists = !possible.empty();

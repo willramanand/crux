@@ -1658,6 +1658,19 @@ fn declaration(src: StringView, p: &mut Layout) {
         need(src, p, ";");
         return;
     }
+    // DF.4a / R4-13 (C++ parser `linear_struct` / `linear_enum` / `ref_enum`): `linear struct`,
+    // `[linear] ref struct`, `[linear] ref enum`, `linear enum`; plain words elsewhere.
+    let after = lex::next(src, p.tok.end);
+    if (spells(src, p.tok, "linear") &&
+        (spells(src, after, "struct") || spells(src, after, "enum") ||
+         (spells(src, after, "ref") &&
+          (spells(src, lex::next(src, after.end), "struct") ||
+           spells(src, lex::next(src, after.end), "enum"))))) {
+        eat(src, p, "linear");
+    }
+    if (spells(src, p.tok, "ref") && spells(src, lex::next(src, p.tok.end), "enum")) {
+        eat(src, p, "ref");
+    }
     if (eat(src, p, "enum")) {
         enum_declaration(src, p);
         return;

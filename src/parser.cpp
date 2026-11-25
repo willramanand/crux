@@ -3017,8 +3017,24 @@ class Parser {
                     m.aliases.push_back(std::move(alias));
                     continue;
                 }
+                // R4-13 (D948): `ref enum` / `linear enum` / `linear ref enum` (`ref` and
+                // `linear` are plain words elsewhere).
+                const bool linear_enum = at("linear") && pos + 1 < ts.size() &&
+                                         (ts[pos + 1].text == "enum" ||
+                                          (ts[pos + 1].text == "ref" && pos + 2 < ts.size() &&
+                                           ts[pos + 2].text == "enum"));
+                if (linear_enum) {
+                    take();
+                }
+                const bool ref_enum =
+                    at("ref") && pos + 1 < ts.size() && ts[pos + 1].text == "enum";
+                if (ref_enum) {
+                    take();
+                }
                 if (eat("enum")) {
                     Enumeration enumeration;
+                    enumeration.ref_enum = ref_enum;
+                    enumeration.linear = linear_enum;
                     enumeration.span.start = f.span.start;
                     const auto enumeration_name = identifier();
                     enumeration.name = enumeration_name.text;

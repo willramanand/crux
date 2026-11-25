@@ -303,6 +303,7 @@ SymbolReference describe(const Unit& owner, const Structure& structure) {
     const auto names = keyword_path(owner.source->text, structure.span, "struct");
     return described(owner, SymbolReference::Structure, first_or(names, structure.span),
                      module_line(owner.module) + (structure.public_symbol ? "pub " : "") +
+                         (structure.linear ? "linear " : "") +
                          (structure.ref_struct ? "ref struct " : "struct ") + structure.name,
                      structure.public_symbol);
 }
@@ -315,7 +316,8 @@ SymbolReference describe(const Unit& owner, const Enumeration& enumeration) {
     const auto names = keyword_path(owner.source->text, enumeration.span, "enum");
     return described(owner, SymbolReference::Enumeration, first_or(names, enumeration.span),
                      module_line(owner.module) + (enumeration.public_symbol ? "pub " : "") +
-                         "enum " + enumeration.name,
+                         (enumeration.linear ? "linear " : "") +
+                         (enumeration.ref_enum ? "ref enum " : "enum ") + enumeration.name,
                      enumeration.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Enumeration& enumeration, size_t variant) {

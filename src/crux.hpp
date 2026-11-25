@@ -1519,6 +1519,10 @@ struct Enumeration {
         return destructor || (instance_of && instance_of->destructor);
     }
     std::vector<TargetPredicate> target_conditions = {};
+    // R4-13 (D948, spec 6): `ref enum`: payloads may borrow, storage limited as a ref struct.
+    bool ref_enum = false;
+    // R4-13 (spec 9 Linear): `linear [ref] enum`: every value must be consumed (E0208).
+    bool linear = false;
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
     // Result shapes only (Program::result_shapes; editor-tooling-r3.md D242). `import_phase`:

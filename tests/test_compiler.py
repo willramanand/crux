@@ -7990,6 +7990,190 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(head + body + "\n", code)
 
+    def test_ref_enum_runs(self):
+        # R4-13 (D948, spec 6 Borrowed structs): `ref enum` payloads borrow; a variant literal
+        # carries its payload loans, a match binds them, a shared-only one copies, `var`
+        # reassignment adds loans, a destructor runs before the loans end, generic `ref enum`
+        # over a linear ref struct (rhift `Acquired<B>`) and over `<ref T>`. Old code: E0003.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1",
+                       CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        source = (
+            "module main;\n"
+            "ref enum Pick { none, one { r: &i32 }, two { a: &i32, b: &i32 } }\n"
+            "fn first(x: &i32): Pick { return .one { r: x }; }\n"
+            "fn get(p: Pick): i32 {\n"
+            "    match p { .none => { return 0; }, .one { r } => { return *r; },\n"
+            "        .two { a, b } => { return *a + *b; } }\n"
+            "}\n"
+            "fn peek(p: &Pick): i32 { match p { .one { r } => { return **r; }, _ => { return 5; } } }\n"
+            "ref enum Guard { none, held { c: &mut i32 } }\n"
+            "drop fn Guard(self: &mut Guard) {\n"
+            "    match self { .held { c } => { **c += 10; }, .none => {} }\n"
+            "}\n"
+            "struct Vk { n: i32; }\nstruct Dx { n: i32; }\nstruct Swap<B> { b: B; }\n"
+            "linear ref struct Frame<B> { swap: &Swap<B>; id: i32; }\n"
+            "fn present<B>(f: Frame<B>): i32 { let Frame<B> { swap, id } = move f; return id; }\n"
+            "ref enum Acquired<B> { ready { image: Frame<B> }, suboptimal { image: Frame<B> },\n"
+            "    out_of_date, occluded }\n"
+            "fn acquire<B>(s: &Swap<B>, k: i32): Acquired<B> {\n"
+            "    if (k == 0) { return .ready { image: Frame<B> { swap: s, id: 1 } }; }\n"
+            "    if (k == 1) { return .suboptimal { image: Frame<B> { swap: s, id: 2 } }; }\n"
+            "    if (k == 2) { return .out_of_date; }\n"
+            "    return .occluded;\n"
+            "}\n"
+            "fn frame<B>(s: &Swap<B>, k: i32): i32 {\n"
+            "    match acquire<B>(s, k) {\n"
+            "        .ready { image } => { return present<B>(move image); },\n"
+            "        .suboptimal { image } => { return present<B>(move image) + 10; },\n"
+            "        .out_of_date => { return 100; },\n"
+            "        .occluded => { return 1000; },\n"
+            "    }\n"
+            "}\n"
+            "ref enum Binding<ref T> { none, one { t: T } }\n"
+            "fn pick<ref T>(t: T): Binding<T> { return .one { t: move t }; }\n"
+            "ref struct View { p: &i32; }\n"
+            "fn main(): i32 {\n"
+            "    let x = 20;\n"
+            "    let y = 2;\n"
+            "    let p = first(&x);\n"
+            "    let q = Pick.two { a: &x, b: &y };\n"
+            "    let c = p;\n"
+            "    var z = Pick.none;\n"
+            "    if (peek(&z) != 5) { return 1; }\n"
+            "    z = .one { r: &y };\n"
+            "    if (get(p) + get(q) - get(c) + get(z) != 24) { return 2; }\n"
+            "    var n = 1;\n"
+            "    { let g = Guard.held { c: &mut n }; }\n"
+            "    var m = 2;\n"
+            "    var g2 = Guard.none;\n"
+            "    g2 = .held { c: &mut m };\n"
+            "    discard move g2;\n"
+            "    if (n != 11 || m != 12) { return 3; }\n"
+            "    let a = Swap<Vk> { b: Vk { n: 1 } };\n"
+            "    let b = Swap<Dx> { b: Dx { n: 2 } };\n"
+            "    let f = frame<Vk>(&a, 0) + frame<Dx>(&b, 1) + frame<Vk>(&a, 2) + frame<Dx>(&b, 3);\n"
+            "    if (f != 1113) { return 4; }\n"
+            "    match pick<View>(View { p: &x }) { .one { t: v } => { return *v.p + 22; },\n"
+            "        .none => { return 5; } }\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=recheck)
+
+    def test_ref_enum_rules(self):
+        # R4-13 (D948): ref struct rules for ref enum values: loans held while live (E0202),
+        # escapes (E0204), storage limits (E0207), `&mut` payload noncopyable (E0205); a linear
+        # payload / `linear ref enum` must be consumed in every arm, `_` or an unbound arm drops
+        # it (E0208). Old code: E0003 on the declaration (every row).
+        head = ("module main;\nref enum P { none, one { r: &i32 } }\n"
+                "ref enum M { none, one { r: &mut i32 } }\nref struct V { p: &i32; }\n"
+                "struct Swap { n: i32; }\nlinear ref struct Frame { swap: &Swap; }\n"
+                "fn present(f: Frame) { let Frame { swap } = move f; }\n"
+                "ref enum Acq { ready { image: Frame }, later { image: Frame }, gone }\n"
+                "fn acquire(s: &Swap): Acq { return .ready { image: Frame { swap: s } }; }\n"
+                "linear ref enum Token { a { r: &i32 }, b }\n"
+                "fn end(t: Token) { match move t { .a { r } => {}, .b => {} } }\n")
+        arms = " .later { image } => { present(move image); }, .gone => {} }"
+        cases = {
+            "plain enum payload": ("enum Bad { one { r: &i32 } }", "E0204"),
+            "plain enum ref struct": ("enum Bad { one { v: V } }", "E0207"),
+            "plain generic ref T": ("enum Bad<ref T> { one { t: T } }", "E0207"),
+            "struct field": ("struct S { p: P; }", "E0207"),
+            "plain enum holds it": ("enum E { a { p: P } }", "E0207"),
+            "global": ("const k: i32 = 1;\nconst g: P = P.one { r: &k };", "E0207"),
+            "owner": ("fn f(o: own P) {}", "E0207"),
+            "generic arg": ("enum G<T> { a { t: T } }\n"
+                            "fn f() { let x = 1; let g = G<P>.a { t: P.one { r: &x } }; }", "E0204"),
+            "mutate while live": ("fn f(): i32 { var x = 1; let p = P.one { r: &x }; x = 2; "
+                                  "match p { .one { r } => { return *r; }, _ => { return 0; } } }",
+                                  "E0202"),
+            "mutate in arm": ("fn f(): i32 { var x = 1; let p = P.one { r: &x }; match p "
+                              "{ .one { r } => { x = 3; return *r; }, _ => { return 0; } } }", "E0202"),
+            "reassign adds loan": ("fn f(): i32 { var x = 1; let y = 2; var p = P.one { r: &y }; "
+                                   "p = P.one { r: &x }; x = 5; match p { .one { r } => "
+                                   "{ return *r; }, _ => { return 0; } } }", "E0202"),
+            "escape return": ("fn f(): P { let x = 1; return P.one { r: &x }; }", "E0204"),
+            "escape scope": ("fn f(): i32 { var p = P.none; { let x = 1; p = P.one { r: &x }; } "
+                             "match p { .one { r } => { return *r; }, _ => { return 0; } } }", "E0204"),
+            "escape binding": ("fn f(): i32 { let y = 1; var q: &i32 = &y; { let x = 1; "
+                               "let p = P.one { r: &x }; match p { .one { r } => { q = r; }, "
+                               "_ => {} } } return *q; }", "E0204"),
+            "mut not copyable": ("fn f(): i32 { var x = 1; let m = M.one { r: &mut x }; let n = m; "
+                                 "match m { .one { r } => { return *r; }, _ => { return 0; } } }",
+                                 "E0205"),
+            "mut alias": ("fn f(): i32 { var x = 1; let m = M.one { r: &mut x }; let r2 = &x; "
+                          "match m { .one { r } => { *r = 2; }, _ => {} } return *r2; }", "E0202"),
+            "destructor holds loan": ("ref enum G { held { c: &mut i32 } }\n"
+                                      "drop fn G(self: &mut G) {}\n"
+                                      "fn f() { var n = 1; let g = G.held { c: &mut n }; n = 5; }",
+                                      "E0202"),
+            "linear root dropped": ("fn f() { let x = 1; let t = Token.a { r: &x }; }", "E0208"),
+            "linear root no payload": ("fn f() { let t = Token.b; }", "E0208"),
+            "linear payload dropped": ("fn f() { let s = Swap { n: 1 }; let a = acquire(&s); }",
+                                       "E0208"),
+            "wildcard drops linear": ("fn f() { let s = Swap { n: 1 }; match acquire(&s) "
+                                      "{ .ready { image } => { present(move image); }, _ => {} } }",
+                                      "E0208"),
+            "unbound arm drops linear": ("fn f() { let s = Swap { n: 1 }; match acquire(&s) "
+                                         "{ .ready => {}," + arms + " }", "E0208"),
+            "bound not consumed": ("fn f() { let s = Swap { n: 1 }; match acquire(&s) "
+                                   "{ .ready { image } => {}," + arms + " }", "E0208"),
+            "borrowed match keeps it": ("fn f() { let s = Swap { n: 1 }; let a = acquire(&s); "
+                                        "match &a { .ready { image } => {}, _ => {} } }", "E0208"),
+            "source mutated": ("fn f() { var s = Swap { n: 1 }; let a = acquire(&s); s.n = 2; "
+                               "match move a { .ready { image } => { present(move image); },"
+                               + arms + " }", "E0202"),
+            "copy linear": ("fn f() { let x = 1; let t = Token.a { r: &x }; let u = t; "
+                            "end(move t); end(move u); }", "E0205"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                self.reject(head + body + "\nfn main() {}\n", code)
+        accepts = [
+            "fn f() { let s = Swap { n: 1 }; match acquire(&s) { .ready { image } => "
+            "{ present(move image); }," + arms + " }",
+            "fn f() { let s = Swap { n: 1 }; let a = acquire(&s); match &a { _ => {} } "
+            "match move a { .ready { image } => { present(move image); }," + arms + " }",
+            "fn f() { let x = 1; let t = Token.a { r: &x }; end(move t); }",
+            "fn f(): i32 { var x = 1; let p = P.one { r: &x }; match p { .one { r } => "
+            "{ x = 0; }, _ => {} } return x; }",
+        ]
+        for body in accepts:
+            with self.subTest(body=body):
+                self.accept(head + body + "\nfn main() {}\n")
+
+    def test_ref_enum_error_exit_cleanup(self):
+        # R4-13 (spec 9 Linear): a ref enum whose payload is a linear ref struct with a
+        # destructor, live at `return err(..)`, is cleaned up normally (the guard's drop runs,
+        # n = 10); the success path consumes it by match + destructuring (no drop, m = 100).
+        source = (
+            "module main;\n"
+            "linear ref struct Guard { c: &mut i32; }\n"
+            "drop fn Guard(self: &mut Guard) { *self.c += 10; }\n"
+            "ref enum Txn { open { g: Guard }, idle }\n"
+            "fn commit(t: Txn) {\n"
+            "    match move t { .open { g } => { let Guard { c } = move g; *c += 100; },\n"
+            "        .idle => {} }\n"
+            "}\n"
+            "fn step(n: &mut i32, fail: bool): i32 fails i32 {\n"
+            "    let t = Txn.open { g: Guard { c: move n } };\n"
+            "    if (fail) { return err(1); }\n"
+            "    commit(move t);\n"
+            "    return ok(0);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var n = 0;\n"
+            "    match step(&mut n, true) { ok(v) => { return 1; }, err(e) => {} }\n"
+            "    var m = 0;\n"
+            "    match step(&mut m, false) { ok(v) => {}, err(e) => { return 2; } }\n"
+            "    return n + m - 68;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1"))
+
     def test_static_defs_parameter_reborrow(self):
         # DF.4a debt: a write through a reborrow of a borrowing parameter's referent (a field
         # reborrow, a `&mut` match payload of an enum / Result) updates the parameter's own
@@ -8702,6 +8886,8 @@ fn main():i32{
             "optional": "fn main(){var buf=Buf{n:1};let n:G?=G{b:&buf};buf.n=2;}",
             "result": "enum X{bad} fn main(){var buf=Buf{n:1};let r:Result<G,X>=ok(G{b:&buf});buf.n=2;}",
             "instance": "fn main(){var buf=Buf{n:1};var n:u32=1;let p=Pair<G>{a:&n,t:G{b:&buf}};buf.n=2;}",
+            # R4-13: the enum-variant path of the fixpoint (a ref enum payload holds a G).
+            "ref enum": "ref enum E{g{g:G},none} fn main(){var buf=Buf{n:1};let e=E.g{g:G{b:&buf}};buf.n=2;}",
         }
         # DF.3b slice 3 (D764): `if let` / `match` arm (guard too) / loop init bindings, call
         # temporaries (statement, `if` / `while` condition) and `[move g]` closure envs. Old
