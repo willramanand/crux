@@ -2064,3 +2064,14 @@ Calls (lane A):
       more. Qualified `const T.I.NAME` for two interfaces declaring one name -> E0901 until needed.
 1013. D1013 associated-type bounds: interface bounds only (`Copy` / `Plain` / markers -> E0901), one
       projection level; no `T.A.B`.
+
+Implementation notes (r4-rn):
+- R4-10: Plain already shipped (D575); added `copy_reason` (E0102 tail) + interplay tests.
+- R4-11: `associated_constant` (checker body) marks `T.NAME` with `bound_interface` + a placeholder
+  link name; `instances.cpp` `associated_constant` swaps in the conformance constant (`program.associated_consts`
+  keyed {interface, key}). `X.NAME` = module const named `X.NAME`; unclaimed dotted consts E0413.
+- R4-2: `associated_type_bound` resolves once (mutable fields); `resolve_bounds` (fn bounds only) fills
+  `GenericParam::projections`; `each_named_parameter` / `scope_type_parameter` / `bound_method` /
+  `static_bound_param` see them. Definitions checked in `check_associated_bounds` after every unit's
+  conformances (order-free). `R.Dev.make()` works via the projection param.
+- Tooling: fmt-cx parses all three forms (C++ formatter needed no change); tree-sitter + LSP = debt rows.
