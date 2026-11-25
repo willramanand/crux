@@ -7085,6 +7085,43 @@ fn main():i32{
             "fn g(f: &mut FnMut(i32)) { ap(f); }\nfn main() {}\n", "E0414")
         self.assertTrue(data["diagnostics"], data)
 
+    def test_fn_pointer_forming_matrix(self):
+        # HX1.4 (R4d d2): every place a `fn(..)` pointer is formed or called: a let, an array
+        # literal, a struct field, a return value, a non-capturing closure, an optional slot,
+        # a param; then each refused forming path with its code.
+        self.native(
+            "module main;\nstruct Op { f: fn(i32): i32; }\n"
+            "fn inc(x: i32): i32 { return x + 1; }\nfn dbl(x: i32): i32 { return x * 2; }\n"
+            "fn pick(b: bool): fn(i32): i32 { if (b) { return inc; } return dbl; }\n"
+            "fn apply(f: fn(i32): i32, x: i32): i32 { return f(x); }\n"
+            "fn main(): i32 {\n"
+            "    let a: fn(i32): i32 = inc; let table: (fn(i32): i32)[2] = [inc, dbl];\n"
+            "    let op = Op { f: dbl };\n"
+            "    let lit: fn(i32): i32 = fn(x: i32): i32 { return x - 1; };\n"
+            "    var maybe: (fn(i32): i32)? = null; maybe = a; var m = 0;\n"
+            "    if (maybe != null) { m = 1; }\n"
+            "    return a(1) + table[1](3) + (op.f)(4) + pick(false)(5) + apply(lit, 10)\n"
+            "        + apply(inc, 0) + m; }\n", 2 + 6 + 8 + 10 + 9 + 1 + 1)
+        head = ("module main;\nfn inc(x: i32): i32 { return x + 1; }\nfn id<T>(x: T): T { return x; }\n"
+                "unsafe fn raw(x: i32): i32 { return x; }\nfn view(x: &i32): &i32 { return x; }\n")
+        rows = [
+            # Equality is undecided (debt: linkonce / merged fns): refused, not silently compared.
+            ("let a: fn(i32): i32 = inc; let b: fn(i32): i32 = inc; if (a == b) { return 1; }"
+             " return 0;", "E0102"),
+            ("let a: fn(i32): i32 = id; return a(1);", "E0901"),
+            ("let a: fn(i32): i32 = raw; return a(1);", "E0901"),
+            ("let a: fn(&i32): &i32 = view; return 0;", "E0901"),
+            ("let k = 2; let a: fn(i32): i32 = fn(x: i32): i32 { return x + k; }; return a(1);",
+             "E0423"),
+            ("let a: fn(i64): i32 = inc; return 0;", "E0102"),
+            ("let a: fn(i32): i32 = inc; return a(1, 2);", "E0102"),
+            ("let a = inc; let b: i32 = a; return b;", "E0102"),
+        ]
+        for body, code in rows:
+            with self.subTest(body=body):
+                self.reject(head + "fn main(): i32 { " + body + " }\n", code,
+                            "unsupported" if code == "E0901" else "error")
+
     def test_fn_pointer_and_bounded_fn_reference_run(self):
         # R4d d3 slice 6 (D754): `&p` of a `fn(A): R` is a `&Fn(A): R` / `&mut FnMut(A): R`
         # (a thunk loads the pointer and calls it: Direct, bool, sret and Indirect ABIs); a
