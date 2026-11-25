@@ -5280,6 +5280,37 @@ fn main():i32{
         self.reject('module m; @runtime::lang_item("WStr") ref struct WStr { data: Slice<u16>; }',
                     "E0801")
 
+    def test_c_string_literal_positions(self):
+        # HX1.5 (R6a.9f slice 1 debt): `c"..."` / `w"..."` lex inside a `$"` hole (call
+        # arguments there) and run; where a plain text literal is required (extern ABI name,
+        # attribute argument, test name) a C string literal is refused.
+        source = self.fixture(
+            'module main;\nimport std::ffi::CStr;\nimport std::ffi::WStr;\nimport std::io;\n'
+            'fn n(s: CStr): usize { return s.len(); }\n'
+            'fn m(s: WStr): usize { return s.len(); }\n'
+            'extern C fn strlen(s: const c_char*): usize;\n'
+            'fn main(): i32 {\n'
+            '    match io::println($"{n(c"abc")}-{m(w"de\\u{1F600}")}-{n(c"{x}")}") {\n'
+            '        ok() => {},\n        err(e) => { return 2; },\n    }\n'
+            '    unsafe { if (strlen(c"xyz".ptr()) != 3) { return 1; } }\n'
+            '    return 7;\n}\n')
+        for mode in ((), ("--release",)):
+            with self.subTest(mode=mode):
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json",
+                                     *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 7, run.stderr)
+                self.assertEqual(run.stdout.strip(), "3-4-3")
+        # (`extern c"C" fn` is not an extern form at all: E0901 "declaration feature 'extern'".)
+        for wrong, code in (('@link::name(c"strlen") extern C fn f(): i32;', "E0007"),
+                            ('test c"name" { }', "E0003"),
+                            ('test w"name" { }', "E0003")):
+            with self.subTest(wrong=wrong):
+                self.reject(f"module main; {wrong} fn main() {{}}", code)
+
     # R6a.9f slice 2 (D-C275): owned `CString` / `WString` (std::ffi): round trip into C,
     # NUL terminator, UTF-16, NulError position, `try_from_in` refusal, freed on drop.
     OWNED_C_STRING_PROGRAM = (
