@@ -95,8 +95,8 @@ void emit_link_run(const crux::LlvmApi& api, bool optimize) {
     require(status == 42, level + " program exit " + std::to_string(status) + ", want 42");
 }
 // 6c D-C40: the per-function section scheme follows the triple's object format. Emits a module
-// with one defined function for each x86_64 format (cross emission needs only the X86 target):
-// a Mach-O triple must not take the ELF `.text.<fn>` branch (fatal "segment,section" error).
+// with one defined function for each format, x86_64 and (H7.0b) aarch64: a Mach-O triple must not
+// take the ELF `.text.<fn>` branch (fatal "segment,section" error).
 void emit_each_object_format(const crux::LlvmApi& api) {
     require(crux::object_format("x86_64-pc-windows-msvc") == crux::ObjectFormat::coff, "msvc");
     require(crux::object_format("x86_64-w64-windows-gnu") == crux::ObjectFormat::coff, "mingw");
@@ -115,6 +115,11 @@ void emit_each_object_format(const crux::LlvmApi& api) {
         {"x86_64-pc-windows-msvc", std::string_view("\x64\x86", 2), ""},
         {"x86_64-unknown-linux-gnu", std::string_view("\177ELF", 4), ".text.smoke_fn"},
         {"x86_64-apple-darwin", std::string_view("\xcf\xfa\xed\xfe", 4), ""},
+        // H7.0b: COFF machine 0xAA64, ELF (e_machine checked by the cruxc ctest), Mach-O arm64.
+        {"aarch64-pc-windows-msvc", std::string_view("\x64\xaa", 2), ""},
+        {"aarch64-unknown-linux-gnu", std::string_view("\177ELF", 4), ".text.smoke_fn"},
+        {"arm64-apple-darwin", std::string_view("\xcf\xfa\xed\xfe", 4), ""},
+        {"riscv64-unknown-linux-gnu", std::string_view("\177ELF", 4), ".text.smoke_fn"},
     };
     for (const Case& item : cases) {
         LLVMContextRef context = api.LLVMContextCreate();
@@ -127,7 +132,9 @@ void emit_each_object_format(const crux::LlvmApi& api) {
                                      api.LLVMAppendBasicBlockInContext(context, function, "entry"));
         api.LLVMBuildRet(builder, api.LLVMConstInt(i32, 7, 0));
         api.LLVMDisposeBuilder(builder);
-        const crux::EmitResult emitted = crux::emit_object(module, {item.triple, false, true});
+        crux::EmitOptions options{item.triple, false, true};
+        options.cpu = std::string_view(item.triple).starts_with("x86_64") ? "x86-64" : "generic";
+        const crux::EmitResult emitted = crux::emit_object(module, options);
         api.LLVMDisposeModule(module);
         api.LLVMContextDispose(context);
         const std::string label = item.triple;
@@ -226,12 +233,12 @@ int main(int argc, char** argv) {
         LLVMContextRef other_context = api.LLVMContextCreate();
         LLVMModuleRef other_module = api.LLVMModuleCreateWithNameInContext("other", other_context);
         const crux::EmitResult refused =
-            crux::emit_object(other_module, {"aarch64-unknown-linux-gnu", false, true});
+            crux::emit_object(other_module, {"mips64-unknown-linux-gnu", false, true});
         api.LLVMDisposeModule(other_module);
         api.LLVMContextDispose(other_context);
         require(refused.object.empty() &&
-                    refused.error == "no LLVM target for aarch64-unknown-linux-gnu",
-                "non-x86 triple: '" + refused.error + "'");
+                    refused.error == "no LLVM target for mips64-unknown-linux-gnu",
+                "unbound arch triple: '" + refused.error + "'");
         // H4.6 (h4-4 review): `--icf=none` follows linked sanitizer runtimes only; a set with no
         // captured runtime adds nothing (the base `--icf=safe` stays). Present exactly when a
         // runtime is linked and the base links with `--icf=safe`.

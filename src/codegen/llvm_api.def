@@ -1,7 +1,7 @@
 // X-macro list of the LLVM C API entry points cruxc binds at run time (fast-builds P1b D19).
 // CRUX_LLVM_FN(name): a function declared in the vendored llvm-c headers; the member is typed
-// `decltype(&::name)`. CRUX_LLVM_INIT(name): a target initializer, typed `void (*)()` (the
-// vendored Targets.def lists X86 only, and no `LLVMInitializeAll*` / `*Native*` is ever bound).
+// `decltype(&::name)`. CRUX_LLVM_INIT(name): a target initializer, typed `void (*)()` (X86;
+// AArch64 + RISCV from H7.0b; no `LLVMInitializeAll*` / `*Native*` is ever bound).
 // Later steps append here only.
 CRUX_LLVM_FN(LLVMGetVersion)
 CRUX_LLVM_FN(LLVMContextCreate)
@@ -222,5 +222,15 @@ CRUX_LLVM_FN(LLVMBuildExtractElement)
 CRUX_LLVM_FN(LLVMBuildInsertElement)
 CRUX_LLVM_FN(LLVMBuildShuffleVector)
 CRUX_LLVM_FN(LLVMConstVector)
+// H7.0b: cross object emission (aarch64 profiles; RISCV for H8). LLVM-C.dll and
+// libLLVM-23.so both export these (probed 2026-11-25).
+CRUX_LLVM_INIT(LLVMInitializeAArch64TargetInfo)
+CRUX_LLVM_INIT(LLVMInitializeAArch64Target)
+CRUX_LLVM_INIT(LLVMInitializeAArch64TargetMC)
+CRUX_LLVM_INIT(LLVMInitializeAArch64AsmPrinter)
+CRUX_LLVM_INIT(LLVMInitializeRISCVTargetInfo)
+CRUX_LLVM_INIT(LLVMInitializeRISCVTarget)
+CRUX_LLVM_INIT(LLVMInitializeRISCVTargetMC)
+CRUX_LLVM_INIT(LLVMInitializeRISCVAsmPrinter)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

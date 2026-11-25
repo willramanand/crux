@@ -943,6 +943,8 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
 
 - [x] H7.0 [O] Design doc: lane semantics, vector ABI per target (`__m128` passing, vectorcall), `std::arch`
       generator inputs (Intel intrinsics data, Arm ACLE data), conformance + perf plan (`h7-0`, D896-D903)
+- [x] H7.0b [O] Cross object emission: AArch64 + RISCV targets bound, `build --emit-obj` for every profile, no
+      link; capabilities `codegen_only` (`h7-0b`, D919)
 - [x] H7.1 [O] Bit intrinsics + endian / byte methods on integers (`h7-0`, D904). Check: exhaustive u8 / u16, random u32-u128 vs
       C builtins; constant-fold tests
 - [x] H7.2 [O] `f16` / `bf16`: literals, arithmetic, casts, C ABI, runtime helpers. Check: all 2^16 values

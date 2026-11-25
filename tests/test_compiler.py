@@ -16168,6 +16168,62 @@ fn main(): i32 {
                 self.assertRegex(sections.get(name, ""), re.compile(pattern, re.S))
         self.assertNotIn("__aarch64_", listing)  # no outline-atomic helper calls
 
+    def test_cross_object_emission(self):
+        # H7.0b (D919): `build --emit-obj` emits one object per CGU for any profile, no link and
+        # no embedded runtime. Each object has the target's format and machine, defines the
+        # program's functions and leaves `crux_panic` undefined; aarch64 code disassembles as
+        # aarch64 (checked add = `adds` + `cset vs`).
+        objdump = shutil.which("llvm-objdump") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
+            None)
+        if not objdump:
+            self.skipTest("needs llvm-objdump for the cross objects")
+        source = self.fixture("module cross;\n"
+                              "fn add(a: i32, b: i32): i32 { return a + b; }\n"
+                              "fn main(): i32 { return add(40, 2); }\n")
+        formats = {"linux-arm64": "elf64-littleaarch64", "windows-arm64": "coff-arm64",
+                   "macos-arm64": "mach-o arm64", "macos-x64": "mach-o 64-bit x86-64",
+                   "linux-x64": "elf64-x86-64", "windows-x64": "coff-x86-64"}
+        for target, expected in formats.items():
+            for mode in ((), ("--release",)):
+                with self.subTest(target=target, mode=mode):
+                    out = source.parent / f"obj-{target}{'-O2' if mode else ''}"
+                    result = self.invoke("build", source, "--target", target, "--emit-obj",
+                                         "-o", out, "--format", "json", *mode)
+                    data = self.envelope(result)
+                    self.assertEqual(result.returncode, 0, data)
+                    self.assertEqual(data["checks"]["code_generation"], "passed")
+                    self.assertEqual(data["checks"]["link"], "not_run")
+                    objects = sorted(out.glob("cgu-*.o"))
+                    self.assertTrue(objects)
+                    listing = "".join(subprocess.run(
+                        [objdump, "-d", "-t", "--no-show-raw-insn", str(o)],
+                        capture_output=True, text=True).stdout for o in objects)
+                    self.assertIn("file format " + expected, listing)
+                    self.assertRegex(listing, r"(?m)\bg\b.* _?main$|\) 0x0+ main$")
+                    if not mode:  # O2 folds add + its panic path into main
+                        self.assertRegex(listing, r"crux_fn_cross\$main")
+                        self.assertIn("crux_panic", listing)  # referenced, never defined
+                        self.assertNotRegex(listing, r"<_?crux_panic>:")
+                    if target.endswith("arm64") and not mode:
+                        self.assertRegex(listing, r"\tadds\tw\d+, w\d+, w\d+")
+        # Host profile: byte-identical to the object the linking build stores (x86 unchanged).
+        cache = source.parent / "cache-host"
+        built = self.invoke("build", source, "-o", source.parent / "host.exe", "--cache-root", cache)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        emitted = self.invoke("build", source, "--emit-obj", "-o", source.parent / "obj-host",
+                              "--cache-root", cache)
+        self.assertEqual(emitted.returncode, 0, emitted.stderr)
+        stored = sorted(p.read_bytes() for p in (cache / "objects").glob("*.o"))
+        self.assertEqual(stored, sorted(p.read_bytes() for p in (source.parent / "obj-host").glob("*.o")))
+        # Objects only: run / check refuse it, and a linking cross build stays E0901.
+        refused = self.invoke("run", source, "--emit-obj")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("E0005", refused.stderr + refused.stdout)
+        refused = self.invoke("build", source, "--target", "linux-arm64", "--format", "json")
+        self.assertIn("E0901", refused.stdout)
+        self.assertIn("--emit-obj", refused.stdout)
+
     def test_atomic_fence_symbol_import(self):
         # H4.2b (D867): `import std::atomic::fence;` binds the compiler-provided fence, so a bare
         # `fence(.acquire)` works like `atomic::fence`; E0861 still checks its order; other
@@ -18743,10 +18799,11 @@ fn main(): i32 {
             run=subprocess.run([str(output)],capture_output=True,text=True,timeout=10 * SCALE)
             self.assertNotEqual(run.returncode,0)
             self.assertIn("P0001",run.stderr)
-        # Analysis-only profiles never need an embedded runtime: check passes, build is refused
-        # before any runtime lookup.
+        # Non-host profiles (codegen_only, H7.0b) never need an embedded runtime: check passes,
+        # a linking build is refused before any runtime lookup.
         for target in json.loads(self.invoke("capabilities","--format","json").stdout)["targets"]:
             if target["code_generation"]=="host_only":continue
+            self.assertEqual(target["code_generation"],"codegen_only")
             name=target["name"]
             self.envelope(self.invoke("check",source,"--target",name,"--format","json"))
             refused=self.invoke("build",source,"--target",name,"--format","json")

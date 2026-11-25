@@ -137,6 +137,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lowering | H7.3 (D896): a lane trap does not name the first failing lane (one OR-reduced guard, generic message); `reduce_add_unordered` (reassoc) not built | src/lowering/simd.cpp | HX (HX1.5: diagnostic polish) -> HX3
 - [ ] debug | H7.3: no vector DWARF / CodeView type or natvis row for Simd (debuggers show the raw bytes) | src/lowering/debug_types.cpp, runtime/debug | HX
 - [ ] tests | H7.3: examples per op, not the each op x T x N in {1,2,3,4,8,16,64} vs scalar-loop matrix; no trap-per-lane-position test, no asm rows (SSE2 / NEON), no WSL leg | tests/test_compiler.py test_simd_* | HX
+- [ ] driver | H7.0b (D919): `crux build` (project tool) has no `--emit-obj` pass-through; cross profiles stay PKG0901 there | src/project_main.cpp:953 | H8.1
+- [ ] driver | H7.0b: `--emit-obj` leaves stale `cgu-<i>.o` from an earlier build with more CGUs in the output dir; no output lock, no CGU store reuse (always full codegen) | src/main.cpp emit_obj block | HX
+- [ ] tests | H7.0b: G5 IR snapshot gate not run (x86 path unchanged; host object byte-equal checked in test_cross_object_emission only) | scripts/gates.ps1 G5 | phase end
 - [ ] spec | h7-0 review: spec rule 1 Simd layout wording "target data layout" -> "target C ABI layout of the vector type" (D903) waits for H7.3 | docs/Crux_Language_Spec.md Simd rule 1 | H7.3
 - [ ] c-abi | H9.1a: variadic extra arguments carry no `noundef` / ext attributes (clang emits `noundef`); the IR oracle compares callee + types only | src/lowering/c_abi.cpp, tests/interop_twins/test_c_variadics.py | HX
 - [ ] tooling | H9.1a: tree-sitter / TextMate grammars and LSP semantic tokens do not know `...` in extern params / `extern C fn` pointer types (fmt-cx does) | editors/, src/lsp | HX

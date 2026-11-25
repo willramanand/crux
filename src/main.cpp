@@ -77,7 +77,8 @@ void help() {
               << host
               << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
                  "--trace-resources, --emit-llvm (keep the cache slot's "
-                 "ir/<cgu>.ll), --error-limit N (per-file parser "
+                 "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
+                 "no link; any --target), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit
               << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
@@ -103,7 +104,7 @@ std::string target_capabilities() {
         result +=
             description + ",\"triple\":" + json_string(ordered[i]->llvm_triple) +
             ",\"code_generation\":" +
-            json_string(native_target_available(*ordered[i]) ? "host_only" : "analysis_only") +
+            json_string(native_target_available(*ordered[i]) ? "host_only" : "codegen_only") +
             ",\"native_execution\":" +
             json_string(native_target_available(*ordered[i]) ? "available_requires_host_C_toolchain"
                                                              : "unavailable") +
@@ -428,7 +429,7 @@ void write_borrow_facts(const std::string& path, const BorrowFacts& facts) {
 } // namespace
 static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false, emit_llvm = false,
-         doc_check = false, lint_check = false;
+         emit_obj = false, doc_check = false, lint_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path, doc_out, std_root,
         layout_path;
@@ -507,6 +508,8 @@ static int run_compiler(int argc, char** argv) {
                 trace_resources = true;
             } else if (arg == "--emit-llvm") {
                 emit_llvm = true;
+            } else if (arg == "--emit-obj") {
+                emit_obj = true;
             } else if (arg.starts_with("--debug=")) {
                 // H1.1 internal flag (D294): not in help until H1.3 adds the manifest setting.
                 const auto level = arg.substr(8);
@@ -730,6 +733,15 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check" && !link_libraries.empty()) {
             source.fail("E0005", "--link-lib is a build option (check links nothing)", {0, 0});
         }
+        // H7.0b (D919): objects only, so the commands that link or run refuse it.
+        if (emit_obj && command != "build") {
+            source.fail("E0005", "--emit-obj is a build option (objects, no link or run)", {0, 0});
+        }
+        if (emit_obj && (emit_llvm || !sanitize.empty() || test_build)) {
+            source.fail("E0005",
+                        "--emit-obj takes no --emit-llvm, --sanitize or --test (objects only)",
+                        {0, 0});
+        }
         if (command == "run" && json) {
             source.fail(
                 "E0005",
@@ -762,10 +774,12 @@ static int run_compiler(int argc, char** argv) {
         }
         BuildConfig build = build_config(*selected, profile, release, features, declared_features,
                                          !source_plan_path.empty(), cpu, target_feature_changes);
-        if (command != "check" && !native_target_available(*selected)) {
+        // H7.0b: every profile has a code generator (`codegen_only`); only the host links.
+        if (command != "check" && !emit_obj && !native_target_available(*selected)) {
             source.fail("E0901",
                         "native build backend for target '" + target +
-                            "' is unavailable; use check for cross-target analysis",
+                            "' is unavailable; use check for cross-target analysis or build "
+                            "--emit-obj for its objects",
                         {0, 0});
         }
         // H1.5 slice 5d (D516): a fuzzer build needs its target; only a fuzzer build takes one.
@@ -843,7 +857,8 @@ static int run_compiler(int argc, char** argv) {
         const std::string unsafe_checks_key =
             unsafe_checks == !release ? std::string() : (unsafe_checks ? "on" : "off");
         std::string_view runtime_bytes, int128_bytes;
-        if (command != "check") {
+        // --emit-obj links nothing, so it needs no embedded runtime (any profile, D919).
+        if (command != "check" && !emit_obj) {
             runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
                                              address_sanitizer, thread_sanitizer);
             int128_bytes = embedded_int128(selected->llvm_triple);
@@ -979,9 +994,10 @@ static int run_compiler(int argc, char** argv) {
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
         // R6a-5: the panic gate is no part of the request identity, so a gated build never takes
         // the fast path (a hit would skip the gate the previous, ungated build never ran).
-        const bool input_fast_path =
-            command != "check" && !emit_llvm && layout_path.empty() && panic_gate.entries.empty() &&
-            panic_gate.allowlist_path.empty() && fault == IrFault::None && noop_allowed(request);
+        const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj &&
+                                     layout_path.empty() && panic_gate.entries.empty() &&
+                                     panic_gate.allowlist_path.empty() && fault == IrFault::None &&
+                                     noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
@@ -1185,6 +1201,11 @@ static int run_compiler(int argc, char** argv) {
         }
         checks["code_generation"] = "not_run";
         checks["link"] = "not_run";
+        if (emit_obj && output.empty()) {
+            // D919: a directory of objects, one per CGU, beside the default executables.
+            output = fs::path(".crux") / "build" / (entry_module.name + "-" + target + "-obj");
+            require_no_links({}, output.parent_path(), "build output directory");
+        }
         if (output.empty()) {
             output = fs::path(".crux") / "build" /
                      (entry_module.name +
@@ -1217,7 +1238,7 @@ static int run_compiler(int argc, char** argv) {
                 "configured LLVM library is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
                 {0, 0});
         }
-        if (linker_missing) {
+        if (linker_missing && !emit_obj) {
             source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
         }
         if (fuzzer && !fuzz_target_function(program, fuzz_target)) {
@@ -1226,6 +1247,58 @@ static int run_compiler(int argc, char** argv) {
                         "--fuzz-target names no `fn " + fuzz_target +
                             "(data: Slice<u8>)` in the root module",
                         {0, 0});
+        }
+        if (emit_obj) {
+            // H7.0b (D919): `build --emit-obj` lowers and emits every CGU for the selected
+            // profile into the `output` directory as `cgu-<i>.o` (COFF / ELF / Mach-O per the
+            // triple) and stops: no store, no runtime object, no link, no no-op manifest. The
+            // objects reference the runtime (`crux_panic` ..) undefined; linking them is the
+            // caller's (H8 owns cross links). Sequential, one LLVM context per CGU.
+            active = "code_generation";
+            const auto cgus = partition(program, release);
+            const LoweringOptions lowering_options{
+                trace_resources, false, false, false,         false,         debug_level,
+                remap,           false, false, std::string(), unsafe_checks, false};
+            fs::create_directories(output);
+            const LlvmFatalScope fatal_scope(llvm_api());
+            settle_lowering_memos(program);
+            if (!initialize_llvm_target(triple)) {
+                source.fail("E9001",
+                            "LLVM object generation failed: no LLVM target for " +
+                                std::string(triple),
+                            {0, 0});
+            }
+            for (size_t cgu = 0; cgu < cgus.cgus.size(); ++cgu) {
+                LlvmModule built(llvm_api());
+                built.module = lower_to_llvm(program, cgus, cgu, lowering_options, built.context,
+                                             false, nullptr);
+                char* message = nullptr;
+                if (built.api.LLVMVerifyModule(built.module, LLVMReturnStatusAction, &message)) {
+                    source.fail("E9000",
+                                "internal compiler error: LLVM rejected the generated IR: " +
+                                    take_llvm_message(built.api, message) + "; please report",
+                                {0, 0});
+                } else if (message) {
+                    built.api.LLVMDisposeMessage(message);
+                }
+                const auto emitted = emit_object(
+                    built.module, {triple, release, true, false, false, false, false,
+                                   llvm_target_cpu(build), llvm_target_features(build)});
+                if (!emitted.error.empty()) {
+                    source.fail("E9001", "LLVM object generation failed: " + emitted.error, {0, 0});
+                }
+                write_file(output / ("cgu-" + std::to_string(cgu) + ".o"), emitted.object);
+            }
+            checks["code_generation"] = "passed";
+            if (!timings_path.empty()) {
+                write_file(timings_path, timings.json(llvm_loaded()));
+            }
+            source.report(json, checks, "build", target);
+            if (!json) {
+                std::cout << "Emitted " << cgus.cgus.size() << " object(s) to " << output.string()
+                          << '\n';
+            }
+            return 0;
         }
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared

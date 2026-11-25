@@ -184,6 +184,11 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   `shuffle` names in every scope (spec rules 3-4 reworded). Alt: free builtins (collide with user fns).
 - D909 (H7.3) Operators take two values of one Simd type: no scalar broadcast (`v * 2.0` = E0102, write
   `splat`), shift counts are the same Simd type (per-lane counts). Alt: implicit splat (hidden cost / type).
+- D919 (H7.0b) `cruxc build --emit-obj [-o DIR]`: one object per CGU, `DIR/cgu-<i>.o` (default
+  `.crux/build/<module>-<profile>-obj`), any profile, no store / embedded runtime / link / no-op manifest;
+  refused with `run` / `check` / `--emit-llvm` / `--sanitize` / `--test` (E0005). capabilities
+  `code_generation` = `host_only` (host) / `codegen_only` (every other profile). Alt: one merged object
+  (needs LLVMLinkModules2 + loses per-CGU parallel later) or `-o FILE` for single-CGU programs.
 - D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
@@ -283,6 +288,15 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   "Math lib" row -> H7m.
 
 ## Notes (filled per step)
+- H7.0b (`h7-0b`): llvm_api.def binds AArch64 + RISCV TargetInfo / Target / TargetMC / AsmPrinter
+  (LLVM-C.dll + libLLVM-23.so export them, probed); emit.cpp initialize_target picks by the triple's arch
+  component (x86_64 / aarch64 / arm64 / riscv64 / riscv32), once each. TM CPU per arch already from H5.2
+  (`llvm_target_cpu`: aarch64 "generic"). Driver (src/main.cpp): `--emit-obj` (D919) skips the embedded
+  runtime lookup + E0901, lowers each CGU, verifies, emit_object, writes `cgu-<i>.o`. Triple parsing for
+  object format + COMDATs = one function (`object_format`, src/target.cpp). Tests: llvm-smoke emits COFF
+  arm64 / ELF aarch64 / Mach-O arm64 / ELF riscv64 modules; test_cross_object_emission (6 profiles x O0 / O2:
+  objdump format, symbols, aarch64 `adds` + undefined `crux_panic`; host object == linking build's stored
+  object). Debt: hardening-debt.md `H7.0b` rows.
 - H7.1 (`h7-0`): checker `int_method` / `int_static` / `int_constant_call` (src/checker.cpp) rewrite to
   Expr::PointerMethod `int.<op>` (cast_type T) and fold constant operands (`fold_int_method`, 256-bit host
   bits; const items too). Lowering `Backend::int_method` (src/lowering/expressions.cpp): ctpop / ctlz / cttz

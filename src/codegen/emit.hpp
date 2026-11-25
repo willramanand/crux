@@ -32,15 +32,15 @@ struct EmitOptions {
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
 };
-// Initializes the target for `options.triple` once (x86_64-* triples, X86 target only), sets the
-// module's triple and data layout, runs the pass pipeline and emits an object file. Mutates
+// Initializes the target for `options.triple` once (x86_64 / aarch64 / arm64 / riscv triples), sets
+// the module's triple and data layout, runs the pass pipeline and emits an object file. Mutates
 // `module`.
 // Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
-// Registers the LLVM target for `triple` (x86_64-* only; once per process) and returns whether
-// it is available. emit_object calls it too; the driver calls it on the main thread before the
-// CGU pool starts (P1c 13), so workers only read LLVM's target registry.
-// Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
+// Registers the LLVM target for `triple` (X86, AArch64, RISCV; once per process) and returns
+// whether it is available. emit_object calls it too; the driver calls it on the main thread before
+// the CGU pool starts (P1c 13), so workers only read LLVM's target registry. Throws
+// std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 bool initialize_llvm_target(std::string_view triple);
 // H1.5 slice 5d (D81): sets clang's `-fsanitize=fuzzer` SanitizerCoverage cl::opts (edge level,
 // inline 8-bit counters, PC table, trace-cmp) once per process; main thread, before the pool.

@@ -168,11 +168,14 @@ cruxc capabilities
 
 - Profiles: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`.
 - `--target` selects declarations and checks the program as that target would see it. Only the host target
-  generates code: `cruxc build --target linux-x64` on Windows is `E0901` ("use check for cross-target
-  analysis"). Checking every profile in CI catches code that only compiles on the host.
+  links an executable: `cruxc build --target linux-x64` on Windows is `E0901`. Every profile emits objects:
+  `cruxc build app.cx --target linux-arm64 --emit-obj -o out` writes `out/cgu-0.o` .. (ELF / COFF / Mach-O for
+  that target, runtime symbols left undefined, no link). Checking every profile in CI catches code that only
+  compiles on the host.
 - `cruxc capabilities` prints JSON: the host, supported features, and one entry per profile with its OS,
-  architecture, ABI, pointer width, families and `code_generation` (`host_only` or `analysis_only`).
+  architecture, ABI, pointer width, families and `code_generation` (`host_only` for the host, `codegen_only`
+  for the rest: objects, no link).
 - `crux fmt` keeps every alternative as written; it never selects for the host.
 
-Not yet: cross-compilation, 32-bit / musl / freestanding profiles (ROADMAP H8) and general annotations.
+Not yet: cross linking (objects only), 32-bit / musl / freestanding profiles (ROADMAP H8) and general annotations.
 Details: `docs/TARGETS.md`.

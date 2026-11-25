@@ -33,19 +33,41 @@ std::string take_message(const LlvmApi& api, char* message) {
     }
     return text;
 }
-// The vendored Targets.def lists X86 only, so only x86_64-* triples are initialized.
+// One LLVM target per architecture, each registered once per process (H7.0b: X86, AArch64,
+// RISCV; the arch component of `arch-vendor-os` picks it). Any other triple has no target.
 bool initialize_target(const LlvmApi& api, std::string_view triple) {
-    if (!triple.starts_with("x86_64-")) {
-        return false;
+    const std::string_view arch = triple.substr(0, triple.find('-'));
+    if (arch == "x86_64") {
+        static const bool x86 = [&api] {
+            api.LLVMInitializeX86TargetInfo();
+            api.LLVMInitializeX86Target();
+            api.LLVMInitializeX86TargetMC();
+            api.LLVMInitializeX86AsmPrinter();
+            return true;
+        }();
+        return x86;
     }
-    static const bool initialized = [&api] {
-        api.LLVMInitializeX86TargetInfo();
-        api.LLVMInitializeX86Target();
-        api.LLVMInitializeX86TargetMC();
-        api.LLVMInitializeX86AsmPrinter();
-        return true;
-    }();
-    return initialized;
+    if (arch == "aarch64" || arch == "arm64") {
+        static const bool aarch64 = [&api] {
+            api.LLVMInitializeAArch64TargetInfo();
+            api.LLVMInitializeAArch64Target();
+            api.LLVMInitializeAArch64TargetMC();
+            api.LLVMInitializeAArch64AsmPrinter();
+            return true;
+        }();
+        return aarch64;
+    }
+    if (arch == "riscv64" || arch == "riscv32") {
+        static const bool riscv = [&api] {
+            api.LLVMInitializeRISCVTargetInfo();
+            api.LLVMInitializeRISCVTarget();
+            api.LLVMInitializeRISCVTargetMC();
+            api.LLVMInitializeRISCVAsmPrinter();
+            return true;
+        }();
+        return riscv;
+    }
+    return false;
 }
 // Vendored C 6c slice 2 (D-C40): the C API target machine has no FunctionSections setter, so
 // a CGU's functions shared one `.text` and the linker kept every function of a CGU any of them
