@@ -1616,6 +1616,11 @@ Readiness check at every milestone end -> tell user when met:
   Ptah core (design doc first) = text, layout, input, base widgets: only what Vortex UI needs (menus, HUD, editor
   panels; scope from vortex-rewrite.md UI needs). V engine / world work (kiln, kiln_ecs, D-V2 / D-V7) starts in a
   parallel lane during Ptah core; V UI (D-V8) waits for Ptah core. Ptah full grows from real Vortex UI use.
+- **Order update (user 2026-11-25, lead call): Rhift G1-G4 -> Ptah core -> S2-S6 self-hosting -> Vortex.** Ptah
+  core lands the last big language features (closures / callbacks, traits, R8, text) -> language near-stable ->
+  self-hosted compiler written once, not chased through churn; Vortex then starts on the faster S5 compiler + S6
+  LSP. S1.9d = filler between Rhift phases. One lane from Thu 2026-11-26: V engine lane no longer parallel to
+  Ptah core (runs after S6 unless lanes reopen).
 - [ ] (-> H7m H7.7-H7.10, `docs/architecture/simd.md`) Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
