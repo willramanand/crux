@@ -479,7 +479,7 @@ Allocation follows an explicit library contract: ordinary allocating operations 
 
 Factories are named functions. Each field is initialized before publication. If evaluation fails during construction, initialized fields are cleaned up in reverse initialization order. No destructor runs on an incomplete outer object; initialized fields remain independently owned until construction completes.
 
-A field may declare a default: `struct Config { retries: u32 = 3; }`. The default is a constant expression (section 13 rules; no runtime calls, allocation, or side effects). An initializer may omit defaulted fields; every field without a default must be given. Private fields and their defaults stay governed by the defining module: an initializer outside it cannot name private fields, so a type with private fields is still built by its factories.
+A field may declare a default: `struct Config { retries: u32 = 3; }`. The default is a constant expression (section 13 rules; no runtime calls, allocation, or side effects). An initializer may omit defaulted fields; every field without a default must be given (E0103). A trailing `..` (`WindowConfig { width: 1280, .. }`, `{ id: 2, .. }`) marks the omission for readers and changes nothing else (D1026; omitting without it stays valid, as in `draw(&s, { scale: 2.0 })`). The default is checked once, in the struct's module, so its names resolve there; a static initializer takes the same defaults. Defaults on a generic struct's fields are E0901 for now (RF1.a). Private fields and their defaults stay governed by the defining module: an initializer outside it cannot name private fields, so a type with private fields is still built by its factories.
 
 Compiler-recognized destructor syntax:
 

@@ -544,7 +544,7 @@ class Collector {
                 }
             }
             for (const auto& item : module.constants) {
-                if (visible(owner, item.public_symbol)) {
+                if (visible(owner, item.public_symbol) && !item.name.starts_with('$')) {
                     add_described(item.name, ConstantItem, Items, owner, describe(owner, item));
                 }
             }

@@ -13811,11 +13811,19 @@ class Checker {
                 break;
             }
             for (size_t i = 0; i < structure.fields.size(); ++i) {
-                if (!seen.contains(i)) {
-                    s.fail("E0103",
-                           "missing required initializer field '" + structure.fields[i].name + "'",
-                           e->span);
+                if (seen.contains(i)) {
+                    continue;
                 }
+                if (auto value = field_default(structure, i, e->span)) {
+                    e->field_names.push_back(structure.fields[i].name);
+                    e->field_indices.push_back(i);
+                    e->args.push_back(std::move(value));
+                    continue;
+                }
+                s.fail("E0103",
+                       "missing required initializer field '" + structure.fields[i].name + "'" +
+                           (e->rest_defaults ? " (`..` fills only fields with a default)" : ""),
+                       e->span);
             }
             break;
         }
@@ -15887,12 +15895,51 @@ class Checker {
                          offset + lowering::field_offset(types, *laid, {at}), g);
         }
         for (size_t i = 0; i < given.size(); ++i) {
-            if (!given[i]) {
-                s.fail("E0102", "missing field '" + record.fields[i].name + "' in initializer",
-                       init->span);
+            if (given[i]) {
+                continue;
             }
+            if (auto value = field_default(own, i, init->span)) { // RF1.a
+                static_image(value, record.fields[i].type,
+                             offset + lowering::field_offset(types, *laid, {i}), g);
+                continue;
+            }
+            s.fail("E0102", "missing field '" + record.fields[i].name + "' in initializer",
+                   init->span);
         }
         return true;
+    }
+    // RF1.a (spec section 9): field `index` of `structure` has a default -> a Name expression
+    // reading its hidden constant (checked in the struct's own module), else nullptr.
+    E field_default(const Structure& structure, size_t index, Span span) {
+        const Structure& own = structure.instance_of ? *structure.instance_of : structure;
+        if (index >= own.fields.size() || !own.fields[index].has_default) {
+            return nullptr;
+        }
+        const auto name = default_constant_name(own.name, own.fields[index].name);
+        for (auto& candidate : program.units) {
+            if (candidate->module.name != own.module_name) {
+                continue;
+            }
+            const Constant* found = find_constant(candidate->module, name);
+            if (!found) {
+                return nullptr;
+            }
+            if (found->poisoned) {
+                throw Poisoned{};
+            }
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Name;
+            e->text = name;
+            e->span = span;
+            e->type = found->type;
+            e->symbol = found->symbol;
+            e->constant = found->expr->constant;
+            e->floating_constant = found->expr->floating_constant;
+            e->link_name = found->link_name;
+            e->is_place = true;
+            return e;
+        }
+        return nullptr;
     }
     // Writes the constant `init` of `type` into `g.image` at `offset`. `Atomic.new(c)` /
     // `InteriorMut.new(c)` are compiler-known constant constructors until `const fn` (D-H4.6):

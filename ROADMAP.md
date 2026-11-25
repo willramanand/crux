@@ -1720,7 +1720,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   R8-5 linear join), `Share` / `Transfer` impls for Rhift types (rhift-design.md G1 input) — then G1 G8 G2 G7 G3
   green on main + pushed; rhift-cc worktree refreshed to that tip.
 - [ ] RF1 Rhift G1 friction (before Rhift G2; each row removes a Rhift `TEMP WORKAROUND`, then Rhift drops it):
-  - [ ] RF1.a [lane A] F-004 struct field defaults (const) pulled forward from "Destruction redesign" (R4b b4 part):
+  - [x] RF1.a [lane A] F-004 struct field defaults (const) pulled forward from "Destruction redesign" (R4b b4 part):
         `{ width: 1280, .. }` literals; design-bar "defaults for everything optional"
   - [ ] RF1.b [lane A] F-005 module-level `@target::os(..)` before `module` (whole-module gating, rhift-design.md
         §4.2) + `crux test` loads only reachable / target-enabled modules

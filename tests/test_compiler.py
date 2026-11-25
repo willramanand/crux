@@ -9897,6 +9897,31 @@ fn main():i32{
                 self.reject(head + body, "E0202")
                 self.reject(head + body, "E0202", env=recheck)
 
+    def test_struct_field_defaults(self):
+        # RF1.a (spec section 9, D1026): const field defaults, omitted or `..`, in bodies and
+        # statics; checked in the struct's module, so another module's literal uses them too.
+        decl = ("const BASE: u32 = 600;\nstruct Config { width: u32 = BASE + 40; height: u32 = 480;"
+                " vsync: bool = true; scale: f32 = 1.5; id: u64; }\n")
+        main = ("module main;\n" + decl + "static CFG: Config = Config { id: 9, .. };\n"
+                "fn main(): i32 { let a = Config { width: 1280, id: 1, .. }; let b: Config = { id: 2 };"
+                " if (b.scale != 1.5 || !a.vsync || CFG.height != 480) { return 1; }"
+                " return (a.width - 1280 + b.width - 640 + b.height - 480) as i32 + 42; }\n")
+        self.native(main, exit_code=42)
+        self.native(main, exit_code=42, mode="release")
+        self.reject(main.replace("{ id: 2 }", "{ width: 2, .. }"), "E0103")
+        self.reject("module main;\nfn f(): u32 { return 3; }\nstruct A { x: u32 = f(); }\n"
+                    "fn main(): i32 { let a = A { .. }; return a.x as i32; }\n", "E0901", "unsupported")
+        self.reject("module main;\nstruct P<T> { x: u32 = 1; t: T; }\n"
+                    "fn main(): i32 { return 0; }\n", "E0901", "unsupported")
+        self.reject("module main;\nstruct A { x: u32 = true; }\nfn main(): i32 { return 0; }\n",
+                    "E0102")
+        lib = ("module cfg;\nconst BASE: u32 = 40;\npub struct Config { pub width: u32 = BASE + 2;"
+               " secret: u32 = 7; pub id: u32; }\npub fn Config.hidden(self: &Config): u32"
+               " { return self.secret; }\n")
+        user = ("module main;\nimport cfg::Config;\nfn main(): i32 { let c = Config { id: 0, .. };"
+                " return (c.width + c.hidden() - 7) as i32; }\n")
+        self.import_program({"main.cx": user, "cfg.cx": lib}, exit_code=42)
+
     def test_ref_struct_field_overwrite_drop(self):
         # HX1.3 (HX1.2 review, D1000): overwriting a field holding a ref struct with a drop fn
         # (`h.g = G{..}`) drops the old value there, the same exclusive use of its carried loans

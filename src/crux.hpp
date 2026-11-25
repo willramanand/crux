@@ -1121,6 +1121,9 @@ struct Expr {
     // L1 (D632): an Index written with a range, `xs[a..b]` (args base, start [, end]); the
     // checker makes it a Subslice. Two args = no end (`xs[a..]`, to the length).
     bool range_index = false;
+    // RF1.a (D1026): an Initializer ending in `..` (`{ width: 1280, .. }`): every omitted
+    // field takes its default (omission works without it too; `..` documents it).
+    bool rest_defaults = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
@@ -1532,7 +1535,14 @@ struct Field {
     bool public_symbol = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     std::vector<BuiltinAnnotation> annotations = {};
+    // RF1.a (spec section 9 field defaults): `name: T = const_expr;` -- the parser adds the
+    // hidden module constant `default_constant_name(struct, field)` holding the value.
+    bool has_default = false;
 };
+// RF1.a: the hidden constant of a field default (`$` keeps it out of user namespaces).
+inline std::string default_constant_name(const std::string& structure, const std::string& field) {
+    return "$default$" + structure + '$' + field;
+}
 struct Module;
 struct Structure {
     Function* destructor = nullptr;

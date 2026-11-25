@@ -411,6 +411,9 @@ class Builder {
             }
         }
         for (const auto& constant : unit.module.constants) {
+            if (constant.name.starts_with('$')) {
+                continue; // RF1.a: a field default's hidden constant
+            }
             add(constant.name, container, 14, describe(unit, constant).declaration,
                 constant.public_symbol);
         }

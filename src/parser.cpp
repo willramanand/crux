@@ -1816,6 +1816,11 @@ class Parser {
         e.kind = Expr::Initializer;
         if (!at("}")) {
             do {
+                if (at("..")) { // RF1.a (D1026): `{ a: 1, .. }` = the rest take defaults
+                    take();
+                    e.rest_defaults = true;
+                    break;
+                }
                 e.field_names.push_back(identifier().text);
                 need(":");
                 e.args.push_back(expr());
@@ -3311,10 +3316,31 @@ class Parser {
                         auto name = identifier();
                         need(":");
                         auto field_type = type();
+                        E default_value;
+                        if (at("=")) { // RF1.a: `name: T = const_expr;` (spec section 9)
+                            if (!structure.generics.empty()) {
+                                s.fail("E0901",
+                                       "field defaults on a generic struct are not supported yet",
+                                       peek().span);
+                            }
+                            take();
+                            default_value = expr();
+                        }
                         auto end = need(";");
                         structure.fields.push_back(
                             {name.text, field_type, {name.span.start, end.span.end}, visible});
                         structure.fields.back().annotations = std::move(field_annotations);
+                        if (default_value) {
+                            structure.fields.back().has_default = true;
+                            const Span at = default_value->span;
+                            m.constants.push_back({default_constant_name(structure.name, name.text),
+                                                   {},
+                                                   field_type,
+                                                   std::move(default_value),
+                                                   at,
+                                                   false});
+                            m.constants.back().target_conditions = structure.target_conditions;
+                        }
                     }
                     structure.span.end = need("}").span.end;
                     m.structures.push_back(std::move(structure));

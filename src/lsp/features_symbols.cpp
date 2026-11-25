@@ -128,6 +128,9 @@ Json Server::document_symbols(Document& document) const {
         symbols.push(std::move(enumerations.at(name)));
     }
     for (const auto& constant : module.constants) {
+        if (constant.name.starts_with('$')) {
+            continue; // RF1.a: a field default's hidden constant
+        }
         const auto names = keyword_path(text, constant.span, "const");
         symbols.push(symbol(constant.name, 14, display_type(constant.type), lines, constant.span,
                             names.empty() ? Span{} : names.front(), utf8));

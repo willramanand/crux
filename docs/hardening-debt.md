@@ -2205,3 +2205,4 @@ Verdict `[only A1,A2,A3,B0,B1,B,B2]`: A1 PASS; G3 Win Debug 141/142; G3 Win Rele
 - [ ] std | RF1.l D-B10: `Once.set` racing `get_or_init` / another `set` has no thread stress test (single-thread example + static only) | stdlib/std/sync/once.cx Once.set
 - [ ] std | RF1.l D-B12: `try_resize_zeroed` needs `T: Plain`, so padded C out-structs (`VkPhysicalDeviceProperties`) wait for lane C `memory::c_zeroed` / RF1.g | stdlib/std/collection/array_list.cx
 - [ ] std | RF1.l fix 0: rename_replace retry tested with one ~20 ms holder; a holder held 5-40 ms under load and ERROR_SHARING_VIOLATION are untested | stdlib/std/sys/windows.cx rename_replace
+- [ ] structs | RF1.a: field defaults on generic structs = E0901; a default of a ref-struct type (`StringView`) needs RF1.c static borrows | src/parser.cpp struct fields | HX2

@@ -535,3 +535,15 @@ D-C315). Rule = SA.12 signature rule widened, plus the D-C316 callee relaxation 
   read of any field holds every stored loan). D1025 only entry loans (no splits / reborrows);
   a fn ref of a container-store fn carries no plan -> refused E0902 (`function_pointer_of`, fix
   round 1: D-C369 fn refs with type args landed on main); interface dispatch stays a debt row.
+
+## RF1 Rhift G1 friction (lane A)
+
+Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-friction.md there). One subsection per row.
+
+### RF1.a F-004 struct field defaults
+- Spec section 9 (field defaults): `name: T = const_expr;`; the parser adds a hidden module constant
+  `$default$S$f` (not `pub`; `$` keeps it out of user names, LSP symbols / completion skip it) checked
+  by the ordinary constant pass in the struct's module. An initializer (body or static) missing a
+  defaulted field appends a Name of that constant (`field_default`, checker.cpp).
+- **Calls:** D1026 [L] `..` in a literal is optional (marks omitted defaults, `{ width: 1280, .. }`);
+  plain omission stays valid (D-C200 example `draw(&s, { scale: 2.0 })`); alt: `..` required to omit.
