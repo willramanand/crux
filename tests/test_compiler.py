@@ -25916,6 +25916,65 @@ fn main(): i32 {
     return 0;
 }""", 0, mode=mode)
 
+    def test_simd_scalar_broadcast(self):
+        # H7.7f (D909 overruled, D928): `v op x` / `x op v` with x of the lane type exactly =
+        # `v op T.splat(x)`; a shift count may be a scalar; compound assignment too.
+        program = """module main;
+fn main(): i32 {
+    let v: f32x4 = [1.0, 2.0, 3.0, 4.0];
+    let a = v * 2.0;
+    if (a[3] != 8.0) { return 1; }
+    let b = 10.0 - v;
+    if (b[0] != 9.0 || b[3] != 6.0) { return 2; }
+    let s: f32 = 0.5;
+    let c = s * v + s;
+    if (c[1] != 1.5) { return 3; }
+    var w = v;
+    w *= 3.0;
+    w -= 1.0;
+    if (w[2] != 8.0) { return 4; }
+    let i: u32x4 = [1, 2, 4, 8];
+    let j = (i << 2) | 1;
+    if (j[3] != 33) { return 5; }
+    let k = ((i >> 1) & 3) ^ 1;
+    if (k[1] != 0 || k[2] != 3) { return 6; }
+    var n: i32x4 = [5, -5, 7, 9];
+    n %= 2;
+    n += 100;
+    if (n[1] != 99 || n[2] != 101) { return 7; }
+    let q = 100 / n;
+    if (q[0] != 0) { return 8; }
+    let m = i32x4.splat(3) *% 2;
+    if (m[0] != 6) { return 9; }
+    return 0;
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode)
+                self.native("module main; fn one(): i32 { return 1; } fn main(): i32 {"
+                            " let v = i32x4.splat(2147483647); let w = v + one(); return 0; }",
+                            panic="P0001", mode=mode)
+                self.native("module main; fn one(): u8 { return 1; } fn main(): i32 {"
+                            " let v = u8x16.splat(1); let w = v << (7 + one()); return 0; }",
+                            panic="P0003", mode=mode)
+        for ir in self.generated_ir("module bcast; fn scale(v: f32x4, s: f32): f32x4"
+                                    " { return v * s; } fn main(): i32 { return 0; }"):
+            self.assertRegex(ir, r"insertelement <4 x float> poison, float %\w+, i64 0")
+            self.assertRegex(ir, r"shufflevector <4 x float> %\w+, <4 x float> poison,"
+                                 r" <4 x i32> (zeroinitializer|<i32 0, i32 0, i32 0, i32 0>)")
+            self.assertRegex(ir, r"fmul <4 x float>")
+        rejects = [("let v = f32x4.splat(1.0); let w = v * (2.0 as f64);", "lane type `f32`"),
+                   ("let v = i32x4.splat(1); let x: i64 = 2; let w = x + v;", "lane type `i32`"),
+                   ("let v = u32x4.splat(1); let w = 2 << v;", "scalar shift count"),
+                   ("let v = u32x4.splat(1); let c: u8 = 1; let w = v << c;", "lane type `u32`"),
+                   ("let v = f32x4.splat(1.0); let w = v & 1.0;", "does not apply"),
+                   ("let v = f32x4.splat(1.0); let b = v == 1.0;", "lanes_eq"),
+                   ("var v = f32x4.splat(1.0); v += 1.0 as f64;", "lane type `f32`")]
+        for body, text in rejects:
+            with self.subTest(body=body):
+                data = self.reject("module main; fn main(): i32 { " + body + " return 0; }", "E0102")
+                self.assertIn(text, json.dumps(data))
+
     def test_simd_traps_and_rejections(self):
         # H7.3 (simd.md Lane semantics): any failing lane traps like the scalar rule (one
         # OR-reduced guard); constant lane indices / shuffle indices are compile-time errors.
@@ -25945,7 +26004,7 @@ fn main(): i32 {
                    ("let v = f32x4.splat(1.0); let b = v == v;", "E0102"),
                    ("let v = f32x4.splat(1.0); let b = v < v;", "E0102"),
                    ("let v = f32x4.splat(1.0); let w = v % v;", "E0102"),
-                   ("let v = f32x4.splat(1.0); let w = v * 2.0;", "E0102"),
+                   ("let v = f32x4.splat(1.0); let w = v * (2.0 as f64);", "E0102"),
                    ("let v = f32x4.splat(1.0); let w = v +% v;", "E0102"),
                    ("let v = u32x4.splat(1); let w = v.abs();", "E0102"),
                    ("let v = u32x4.splat(1); let w = v.sqrt();", "E0102"),

@@ -182,7 +182,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D908 (H7.3) Method spellings: `mask.select(a, b)`, `a.shuffle([..])` / `a.shuffle(b, [..])`,
   `X.splat(x)` / `X.from_array(a)` / `X.load(xs, i)` on a `TxN` alias, `v.store(ys, i)` -> no free `select` /
   `shuffle` names in every scope (spec rules 3-4 reworded). Alt: free builtins (collide with user fns).
-- D909 (H7.3) **Overruled (user 2026-11-25) -> scalar broadcast, ROADMAP H7.7f.** Operators take two values of one Simd type: no scalar broadcast (`v * 2.0` = E0102, write
+- D909 (H7.3) **Overruled (user 2026-11-25) -> scalar broadcast; implemented H7.7f (D928).** Operators take two values of one Simd type: no scalar broadcast (`v * 2.0` = E0102, write
   `splat`), shift counts are the same Simd type (per-lane counts). Alt: implicit splat (hidden cost / type).
 - D919 (H7.0b) `cruxc build --emit-obj [-o DIR]`: one object per CGU, `DIR/cgu-<i>.o` (default
   `.crux/build/<module>-<profile>-obj`), any profile, no store / embedded runtime / link / no-op manifest;
@@ -213,6 +213,11 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   packed records or datalayout vector entries). Win == Linux: per-function XOR of result bits pinned in
   `test_float_math_vectors` (reference XOR for CR, Windows-recorded for the D923 derived six). Alt: do the f16
   methods now via widen + round and document "<= 0.5 ulp + double rounding".
+- D928 (H7.7f) Simd scalar broadcast (D909 overrule): the checker rewrites the scalar operand to
+  `simd.splat(x)` (lowering sees two vectors: insertelement + shufflevector, O2 folds constants).
+  Scalar = the lane type exactly, stricter than `let x: u32 = c` (no lossless widening either: `v << c`
+  with `c: u8` on u32x4 = E0102); untyped literals take the lane type. Shift: scalar count only on the
+  right. `==` / `<` with a scalar stay E0102 (no Simd == Simd). Alt: allow the scalar widening rules.
 - D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 

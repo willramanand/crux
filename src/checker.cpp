@@ -10218,23 +10218,52 @@ class Checker {
                        "lanes_gt / lanes_ge (a lane mask)",
                    e->span);
         }
-        if (!t.simd() || !(e->args[1]->type == t)) {
+        // H7.7f (D909 overruled, D928): one operand may be a scalar of the lane type exactly
+        // (no implicit conversion); it becomes `simd.splat(x)`, so lowering sees two vectors.
+        // A shift count may be a scalar; a shifted scalar may not.
+        const Type& right = e->args[1]->type;
+        const size_t scalar = !t.simd() ? 0 : !right.simd() ? 1 : 2;
+        const Type vector = scalar == 0 ? right : t;
+        if (scalar == 2 ? !(right == t)
+                        : !vector.simd() || !(e->args[scalar]->type == *vector.element) ||
+                              (shift && scalar == 0)) {
+            const std::string found =
+                "found `" + display_type(t) + "` and `" + display_type(right) + "`";
+            if (scalar != 2 && vector.simd() && !(shift && scalar == 0)) {
+                s.fail("E0102",
+                       "operator '" + op + "' broadcasts a scalar of the lane type `" +
+                           display_type(*vector.element) + "` only (no implicit conversion); " +
+                           found,
+                       e->args[scalar]->span);
+            }
             s.fail("E0102",
-                   "operator '" + op + "' needs two values of one Simd type; found `" +
-                       display_type(t) + "` and `" + display_type(e->args[1]->type) +
-                       "` (use T.splat(x) for a scalar)",
+                   "operator '" + op + "' needs two values of one Simd type" +
+                       (shift ? std::string(" or a lane-type scalar shift count")
+                              : std::string(" or a Simd and a lane-type scalar")) +
+                       "; " + found,
                    e->span);
         }
-        const Type& lane = *t.element;
+        if (scalar != 2) {
+            auto splat = std::make_unique<Expr>();
+            splat->kind = Expr::PointerMethod;
+            splat->text = "simd.splat";
+            splat->span = e->args[scalar]->span;
+            splat->type = vector;
+            splat->cast_type = vector;
+            splat->is_place = false;
+            splat->args.push_back(std::move(e->args[scalar]));
+            e->args[scalar] = std::move(splat);
+        }
+        const Type& lane = *vector.element;
         const bool wrapping = op == "+%" || op == "-%" || op == "*%";
         if (lane.floating() ? op != "+" && op != "-" && op != "*" && op != "/"
                             : !(wrapping || shift || op == "+" || op == "-" || op == "*" ||
                                 op == "/" || op == "%" || op == "&" || op == "|" || op == "^")) {
             s.fail("E0102",
-                   "operator '" + op + "' does not apply to `" + display_type(t) + "` lanes",
+                   "operator '" + op + "' does not apply to `" + display_type(vector) + "` lanes",
                    e->span);
         }
-        e->type = t;
+        e->type = vector;
     }
     // H7.3 (spec 5 SIMD and numeric hardware rules 2-4, simd.md Lane semantics): compiler-known
     // methods of `Simd<T, N>`. `v.op(..)` and `X.splat(x)` / `X.from_array(a)` (X a `TxN`
@@ -12371,6 +12400,9 @@ class Checker {
             if (a && b && a->integer() && b->integer() && a->signed_int() == b->signed_int()) {
                 return a->bits() > b->bits() ? a : b;
             }
+            if (b && b->simd() && !(a && a->simd())) {
+                return b; // H7.7f: `s * v` is a Simd
+            }
             return a ? a : b;
         }
         return {};
@@ -14089,11 +14121,32 @@ class Checker {
                 a->signed_int() == b->signed_int() && b->bits() > target.bits()) {
                 target = *b;
             }
+            if (!logical && !(a && a->simd()) && b && b->simd()) {
+                target = *b; // `s * v`: the Simd operand sets the type
+            }
+            // H7.7f (D909 overruled): beside a Simd operand, the other operand is a Simd of
+            // the same type or a scalar of its lane type, so an untyped literal takes the lane
+            // type (`v * 2.0` on f32x4 = f32 2.0; a shift count too).
+            const auto operand_target = [&](const std::optional<Type>& h) -> std::optional<Type> {
+                if (target.simd() && !(h && h->simd())) {
+                    if (h && !logical && !compare && !(*h == *target.element)) {
+                        // Exactly the lane type: no implicit widening of the scalar either.
+                        s.fail("E0102",
+                               "operator '" + op + "' broadcasts a scalar of the lane type `" +
+                                   display_type(*target.element) +
+                                   "` only (no implicit conversion); found `" + display_type(*h) +
+                                   "`",
+                               e->span);
+                    }
+                    return *target.element;
+                }
+                return shift ? std::optional<Type>{} : std::optional<Type>{target};
+            };
             if (!checked[0]) {
-                expression(e->args[0], target);
+                expression(e->args[0], target.simd() ? operand_target(a) : target);
             }
             if (!checked[1]) {
-                expression(e->args[1], shift ? std::optional<Type>{} : std::optional<Type>{target});
+                expression(e->args[1], operand_target(b));
             }
             if (e->args[0]->type.pointer() || e->args[1]->type.pointer()) {
                 // Pointer compare = address compare (icmp on ptr, unsigned order; raw-memory.md

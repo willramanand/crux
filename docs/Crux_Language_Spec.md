@@ -233,6 +233,10 @@ Rules:
    - Integer `+ - * / %` and negation trap on any lane (P0001/P0002); `+% -% *%` wrap.
    - Floats are IEEE with no fast-math.
    - `& | ^ ~ << >>` work per lane, with per-lane shift-count checks (P0003).
+   - Scalar broadcast: where `Simd op Simd` exists (compound assignment too), one operand may be a scalar
+     of the lane type exactly (`v * 2.0`, `2.0 * v`, `v *= 2.0`; a shift count, never a shifted scalar).
+     It means `op T.splat(x)`. An untyped literal takes the lane type; any other scalar type is E0102
+     (no implicit conversion).
    - Vectors implement neither `Eq` nor `Order`. Comparisons are methods `lanes_eq/ne/lt/le/gt/ge` that return a
      same-width integer lane mask (all ones or zero). Masks are used with `mask.select(a, b)`, `mask.any()` and
      `mask.all()`. [T3, T7: no separate mask type]

@@ -15,6 +15,10 @@ fn main(): i32 {
     if (c[3] != 6.0) {
         return 1;
     }
+    let e = 2.0 * a - 1.0; // a lane-type scalar broadcasts like f32x4.splat(x)
+    if (e[3] != 7.0) {
+        return 4;
+    }
     let m = c.lanes_gt(f32x4.splat(2.0)); // i32x4 mask: all ones or zero per lane
     let d = m.select(c, b);
     if (d.reduce_add() != 0.5 + 3.0 + 4.5 + 6.0) {
@@ -38,7 +42,10 @@ fn main(): i32 {
 - Operators work per lane on two values of one `Simd` type, with scalar rules: integer
   `+ - *` and negation trap P0001 on any lane, `/ %` trap P0002 on a zero lane, shifts trap
   P0003 on a count `>= bits`; `+% -% *%` wrap. Floats are IEEE (`f16` / `bf16` lanes compute
-  in f32 and round per lane). A scalar operand is not broadcast: write `f32x4.splat(x)`.
+  in f32 and round per lane). One operand may be a scalar of the lane type: `v * 2.0`,
+  `1.0 - v`, `v << 3` and `v *= 2.0` broadcast it (same as `f32x4.splat(x)`). The scalar must
+  be the lane type exactly (`v * x` with `x: f64` on `f32x4` is E0102, no implicit widening);
+  an untyped literal takes the lane type. A shift count may be a scalar, a shifted value may not.
 - Comparisons are methods: `lanes_eq / ne / lt / le / gt / ge` return a mask `Simd<iK, N>`
   (K = lane bits) with all ones for true; `==` and `<` on vectors are E0102. A lane counts
   as true when its sign bit is set, so `mask.select(a, b)`, `mask.any()` and `mask.all()`
