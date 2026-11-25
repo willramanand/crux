@@ -1714,7 +1714,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
       2026-11-25 in rhift repo, tip c994945: D3D12 + Vulkan 1.3 triangle, Win + Linux lavapipe, offscreen golden;
       friction F-001..F-011 in rhift `docs/crux-friction.md`, 0 blockers -> RF1 below)
 - **G2 go (user 2026-11-25: Rhift G2 waits for friction fixes + needs):** lead tells user "go G2" when all done:
-  RF1 a-k, R4-5 slices 2-3, H5.5, H7.4-H7.6 + H7m math (vec/mat), R8 rest (threads, scoped jobs, mutex, channels,
+  RF1 a-m, R4-5 slices 2-3, H5.5, H7.4-H7.6 + H7m math (vec/mat), R8 rest (threads, scoped jobs, mutex, channels,
   R8-5 linear join), `Share` / `Transfer` impls for Rhift types (rhift-design.md G1 input) — then G1 G8 G2 G7 G3
   green on main + pushed; rhift-cc worktree refreshed to that tip.
 - [ ] RF1 Rhift G1 friction (before Rhift G2; each row removes a Rhift `TEMP WORKAROUND`, then Rhift drops it):
@@ -1743,6 +1743,16 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
         `Handle*` (`VkDevice*?` -> non-null handle) take `&raw mut` of a nullable local / `Uninit<T>` out-slot helper
         (pairs with RF1.g); F-019 bind-c `.bind-c.toml` `key` hashes header contents, not the temp umbrella path
+  - [ ] RF1.l [lane B, std] F-020 `Box<T>` (stable address, `try_new` / `try_new_in`) + zeroed heap buffer for C
+        out-arrays; F-021 `unsafe CStr.from_ptr_bounded` + bounded eq / lossy ASCII; F-022 `Option.ok_or`,
+        `Result.map_err`; F-023 method forms `SliceMut.copy_from` / `.fill`, `ArrayList.extend_from_slice` (free fns
+        exist in std/slice.cx:173,185 + array_list.cx:309, Rhift missed them = discoverability) + `try_extend_from_slice`,
+        `try_resize_zeroed`; F-024 overflow-checked `StringView.parse<u32/i64..>` + formatted `io::println($"..")`;
+        F-025 `from_le_bytes` / `to_le_bytes` / BE on fixed ints; F-028 `Atomic<T*>` / `Atomic<extern C fn?>` +
+        `sync::OnceCell<T>` (std-standards.md quality bar; follow SO.0 naming)
+  - [ ] RF1.m [lane C] F-026 bind-c emits `u64` (fixed width) for 64-bit macro constants (`VkFlags64`, `VK_WHOLE_SIZE`),
+        not platform `c_ulong` / `c_ulonglong`; F-027 nested pointer const coercion `T**` -> `const T**` /
+        `T* const*` at C / COM calls (sound direction only, RED for the unsound one)
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
