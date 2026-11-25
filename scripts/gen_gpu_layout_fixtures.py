@@ -24,6 +24,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "fixtures" / "gpu_layout" / "cases.json"
 
+# 16-bit float cases (H7.3g) enable float16_t / bfloat16_t in the shader.
+F16 = ("#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n"
+       "#extension GL_EXT_shader_16bit_storage : require")
+BF16 = F16 + "\n#extension GL_EXT_bfloat16 : require"
+
 # name, rule, GLSL declarations before the block, GLSL block members, Crux declarations
 # (the `S` record is the one checked), verdict.
 CASES = [
@@ -58,6 +63,16 @@ CASES = [
     ("ivec4_std430", "std430", "", "uint n; uint _a; uint _b; uint _c; ivec4 v; int arr[3];",
      '@layout::gpu("std430") c struct S { n: u32; _a: u32; _b: u32; _c: u32;'
      ' @layout::vec v: i32[4]; arr: i32[3]; }', "ok"),
+    # H7.3g (D-C62): f16 = float16_t, bf16 = bfloat16_t (GL_EXT_bfloat16), 2 / 2 scalars.
+    ("f16_std430", "std430", F16, "float16_t h; float a; float16_t k; f16vec2 v;",
+     '@layout::gpu("std430") c struct S { h: f16; _p: u16; a: f32; k: f16; _q: u16;'
+     ' @layout::vec v: f16[2]; }', "ok"),
+    ("f16_scalar", "scalar", F16, "float16_t h; float16_t k; float a; float16_t xs[3];",
+     '@layout::gpu("scalar") c struct S { h: f16; k: f16; a: f32; xs: f16[3]; }', "ok"),
+    ("bf16_scalar", "scalar", BF16, "bfloat16_t b; bfloat16_t c; float a; bfloat16_t d;",
+     '@layout::gpu("scalar") c struct S { b: bf16; c: bf16; a: f32; d: bf16; }', "ok"),
+    ("f16_std140", "std140", F16, "float16_t h; float16_t xs[2];",
+     '@layout::gpu("std140") c struct S { h: f16; xs: f16[2]; }', "E0841"),
 ]
 
 

@@ -171,7 +171,9 @@ std::uint64_t gpu_scalar(const Type& t) {
     if (name == "i64" || name == "u64" || name == "f64") {
         return 8;
     }
-    if (name == "i16" || name == "u16") {
+    // f16 / bf16 = float16_t / bfloat16_t (H7.3g, D-C62); bf16 under hlsl_cbuffer waits for
+    // H3.4b (D902: HLSL has no bfloat16).
+    if (name == "i16" || name == "u16" || name == "f16" || name == "bf16") {
         return 2; // needs 16-bit storage features; not checked (D-C60)
     }
     return 0;
@@ -268,7 +270,9 @@ struct GpuChecker {
             }
         }
         fail("field '" + field.name + "' has type " + display_type(t) +
-                 ", which is not GPU-representable (use i32 / u32 / f32 / i64 / u64 / f64, "
+                 ", which is not GPU-representable (use i16 / u16 / i32 / u32 / f16 / bf16 / f32 / "
+                 "i64 "
+                 "/ u64 / f64, "
                  "`@layout::vec T[2..4]`, fixed arrays of those or a c struct)",
              field.span);
     }
@@ -385,8 +389,8 @@ void gpu_field_check(Source& source, const Structure& record, const Field& field
     if (vec != field.annotations.end() &&
         (t.form != Type::Array || t.length < 2 || t.length > 4 || !gpu_scalar(*t.element))) {
         source.fail("E0802",
-                    "@layout::vec needs a scalar array T[2..4] (T = i16 u16 i32 u32 f32 i64 "
-                    "u64 f64); field '" +
+                    "@layout::vec needs a scalar array T[2..4] (T = i16 u16 i32 u32 f16 bf16 f32 "
+                    "i64 u64 f64); field '" +
                         field.name + "' has type " + display_type(t),
                     vec->span);
     }

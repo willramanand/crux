@@ -296,3 +296,8 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   Tests: test_half_floats (examples O0 + O2, midpoints, P0004, E0501, E0609), _exhaustive (all 2^16 f16 /
   bf16 widen, 4000 xorshift pairs x + - * / per type + f32 narrowing vs Python RNE, hash), c-scalar-twins f16 /
   bf16 rows (both directions, Win + Linux), manual 03-types. Debt: hardening-debt.md `H7.2` rows.
+- H7.3g part 1 (`h7-2`, scalars only): `gpu_scalar` (src/layout.cpp) maps `f16` / `bf16` to 2-byte GPU
+  scalars (float16_t / bfloat16_t), so fields, `T[N]` and `@layout::vec f16[2..4]` pass the measured check.
+  Fixtures (glslang 16.2 + spirv-reflect, GL_EXT_shader_explicit_arithmetic_types_float16 / 16bit_storage /
+  bfloat16): f16_std430, f16_scalar, bf16_scalar ok; f16_std140 array stride 16 = E0841. Left: `Simd` rows
+  (after H7.3), hlsl `bf16` E0841 (D902; hlsl_cbuffer check skipped until H3.4b).

@@ -243,6 +243,100 @@
      "stride": 4
     }
    ]
+  },
+  {
+   "name": "f16_std430",
+   "rule": "std430",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require float16_t h; float a; float16_t k; f16vec2 v;",
+   "crux": "@layout::gpu(\"std430\") c struct S { h: f16; _p: u16; a: f32; k: f16; _q: u16; @layout::vec v: f16[2]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "h",
+     "offset": 0
+    },
+    {
+     "name": "a",
+     "offset": 4
+    },
+    {
+     "name": "k",
+     "offset": 8
+    },
+    {
+     "name": "v",
+     "offset": 12
+    }
+   ]
+  },
+  {
+   "name": "f16_scalar",
+   "rule": "scalar",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require float16_t h; float16_t k; float a; float16_t xs[3];",
+   "crux": "@layout::gpu(\"scalar\") c struct S { h: f16; k: f16; a: f32; xs: f16[3]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "h",
+     "offset": 0
+    },
+    {
+     "name": "k",
+     "offset": 2
+    },
+    {
+     "name": "a",
+     "offset": 4
+    },
+    {
+     "name": "xs",
+     "offset": 8,
+     "stride": 2
+    }
+   ]
+  },
+  {
+   "name": "bf16_scalar",
+   "rule": "scalar",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require\n#extension GL_EXT_bfloat16 : require bfloat16_t b; bfloat16_t c; float a; bfloat16_t d;",
+   "crux": "@layout::gpu(\"scalar\") c struct S { b: bf16; c: bf16; a: f32; d: bf16; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "b",
+     "offset": 0
+    },
+    {
+     "name": "c",
+     "offset": 2
+    },
+    {
+     "name": "a",
+     "offset": 4
+    },
+    {
+     "name": "d",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "name": "f16_std140",
+   "rule": "std140",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require float16_t h; float16_t xs[2];",
+   "crux": "@layout::gpu(\"std140\") c struct S { h: f16; xs: f16[2]; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "h",
+     "offset": 0
+    },
+    {
+     "name": "xs",
+     "offset": 16,
+     "stride": 16
+    }
+   ]
   }
  ]
 }
