@@ -233,12 +233,21 @@ int main(int argc, char** argv) {
                     refused.error == "no LLVM target for aarch64-unknown-linux-gnu",
                 "non-x86 triple: '" + refused.error + "'");
         // H4.6 (h4-4 review): `--icf=none` follows linked sanitizer runtimes only; a set with no
-        // captured runtime adds nothing (the base `--icf=safe` stays).
+        // captured runtime adds nothing (the base `--icf=safe` stays). Present exactly when a
+        // runtime is linked and the base links with `--icf=safe`.
+        static const char* const base[] = {CRUX_LINK_ARGUMENTS nullptr};
+        const bool safe_icf = std::any_of(std::begin(base), std::end(base) - 1, [](const char* a) {
+            return std::string_view(a) == "--icf=safe";
+        });
         for (const std::string_view set : {"", "bogus", "address", "fuzzer", "thread"}) {
             const auto extra = crux::sanitizer_link_arguments(set);
             const bool icf_none = std::ranges::find(extra, "--icf=none") != extra.end();
-            require(!icf_none || extra.size() > 1,
-                    "sanitizer set '" + std::string(set) + "' adds --icf=none without a runtime");
+            const bool runtime =
+                std::ranges::any_of(extra, [](const std::string& a) { return a != "--icf=none"; });
+            require(icf_none == (runtime && safe_icf),
+                    "sanitizer set '" + std::string(set) + "': --icf=none " +
+                        (icf_none ? "present" : "absent") + ", runtime " +
+                        (runtime ? "linked" : "none"));
         }
         std::puts("llvm-smoke ok");
         return 0;
