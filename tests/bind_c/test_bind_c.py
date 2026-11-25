@@ -187,6 +187,10 @@ fn main(): i32 {
         if (shapes::shapes_length(c"hi!".ptr()) != 3) { return 5; }
         if (shapes::shapes_length(null) != 0) { return 6; }
         if (shapes::shapes_count(null) != 0) { return 7; }
+        // H4.2c: a nullable pointer field (`next: Node*?`) ends C's list walk at NULL.
+        var tail: shapes::Node = { next: null, id: 2 };
+        let head: shapes::Node = { next: &raw mut tail, id: 40 };
+        if (shapes::shapes_count(&raw head) != 42) { return 39; }
         var buffer: c_int[3] = [0, 0, 0];
         shapes::shapes_fill(&raw mut buffer[0], 3, 9);
         if (buffer[0] + buffer[1] + buffer[2] != 27) { return 8; }

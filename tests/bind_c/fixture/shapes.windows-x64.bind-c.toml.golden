@@ -6,7 +6,7 @@ triple = "x86_64-pc-windows-msvc"
 module = "shapes"
 clang = "<masked>"
 key = "<masked>"
-output = "7902fa034c9526adc69917eda94bd420fae7111235e2ea97c2c3608e1d7d9551"
+output = "b3a0e49af88aaf345f073789393e9600d09e6ed558e6d83c57e8e3dd8d1dfcf4"
 
 [[input]]
 root = 0

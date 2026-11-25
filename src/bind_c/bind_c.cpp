@@ -626,9 +626,11 @@ class Generator {
         }
     }
 
-    // Value = function signature (pointers nullable), Field = struct field / typedef target,
-    // Pointee = behind a pointer (an incomplete struct binds as `c opaque` only here).
-    enum class Use { Value, Field, Pointee };
+    // Value = function signature, Field = struct field (pointers nullable in both: C stores
+    // NULL there, and `T*?` is one null-niche word, H4.2c D889), Alias = typedef target (bare:
+    // nullability is added where the alias is used), Pointee = behind a pointer (an incomplete
+    // struct binds as `c opaque` only here).
+    enum class Use { Value, Field, Alias, Pointee };
 
     // A parameter: as a value, except that an array parameter is a pointer to its element
     // (C11 6.7.6.3p7; Vulkan `const float blendConstants[4]`), nullable like any pointer.
@@ -649,6 +651,9 @@ class Generator {
     // Crux spelling of `type`, or nullopt with `reason` set. A pointer in a function signature
     // is nullable (`T*?`, D-C251): C may pass or return NULL and a Crux `T*` is never null.
     std::optional<std::string> map_type(CXType type, Use use, std::string& reason) {
+        if (use == Use::Field && nullability(type) == "nonnull") {
+            use = Use::Alias; // D890: a `T* _Nonnull` field keeps the header's promise: `T*`
+        }
         type = unwrap(type);
         if (const char* name = scalar(type.kind)) {
             return std::string(name);
@@ -657,10 +662,11 @@ class Generator {
         case CXType_Typedef: {
             const CXCursor declaration = clang_.clang_getTypeDeclaration(type);
             const std::string name = spelling(declaration);
-            // A pointer typedef used in a signature is nullable too (D-C251): `HANDLE?`.
-            // C fn pointer typedefs too (`callback?`); a handle bound as `distinct` is no pointer.
-            bool nullable =
-                use == Use::Value && clang_.clang_getCanonicalType(type).kind == CXType_Pointer;
+            // A pointer typedef used in a signature or a field is nullable too (D-C251, D889):
+            // `HANDLE?`. C fn pointer typedefs too (`callback?`); a `distinct` handle is no
+            // pointer.
+            bool nullable = (use == Use::Value || use == Use::Field) &&
+                            clang_.clang_getCanonicalType(type).kind == CXType_Pointer;
             if (const char* known = well_known(name)) {
                 return std::string(known) + (nullable ? "?" : "");
             }
@@ -724,10 +730,10 @@ class Generator {
                 if (!signature) {
                     return std::nullopt;
                 }
-                if (use == Use::Field) {
+                if (use == Use::Alias) {
                     return signature;
                 }
-                return "(" + *signature + ")" + (use == Use::Value ? "?" : "");
+                return "(" + *signature + ")" + (use == Use::Pointee ? "" : "?");
             }
             std::string inner;
             if (canonical.kind == CXType_Void) {
@@ -745,7 +751,7 @@ class Generator {
             } else {
                 pointer = inner + "*";
             }
-            if (use == Use::Field) {
+            if (use == Use::Alias) {
                 return pointer;
             }
             if (use == Use::Pointee) {
@@ -758,12 +764,14 @@ class Generator {
                 reason = "array by value outside a struct field";
                 return std::nullopt;
             }
-            const auto element =
-                map_type(clang_.clang_getArrayElementType(type), Use::Field, reason);
+            // Elements of a field array are nullable like the field (`(T*?)[4]`); elsewhere bare.
+            const auto element = map_type(clang_.clang_getArrayElementType(type),
+                                          use == Use::Field ? Use::Field : Use::Alias, reason);
             if (!element) {
                 return std::nullopt;
             }
-            return *element + "[" + std::to_string(clang_.clang_getArraySize(type)) + "]";
+            const std::string size = "[" + std::to_string(clang_.clang_getArraySize(type)) + "]";
+            return element->ends_with('?') ? "(" + *element + ")" + size : *element + size;
         }
         case CXType_Enum: {
             const CXCursor definition =
@@ -1331,7 +1339,7 @@ class Generator {
         const bool opaque_alias =
             underlying.kind == CXType_Record &&
             invalid(clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(underlying)));
-        const auto mapped = map_type(underlying, opaque_alias ? Use::Pointee : Use::Field, reason);
+        const auto mapped = map_type(underlying, opaque_alias ? Use::Pointee : Use::Alias, reason);
         if (!mapped) {
             typedefs_[where] = "";
             skip("typedef", name, reason);

@@ -24,7 +24,7 @@ pub c struct Rect {
 }
 
 pub c struct Node {
-    pub next: Node*;
+    pub next: Node*?;
     pub id: shape_id;
 }
 
@@ -93,9 +93,9 @@ pub c struct Polygon {
 pub type shapes_callback = extern C fn(c_int): c_int;
 
 pub c struct Visitor {
-    pub visit: shapes_callback;
-    pub done: extern C fn(void*?);
-    pub context: void*;
+    pub visit: shapes_callback?;
+    pub done: (extern C fn(void*?))?;
+    pub context: void*?;
 }
 
 pub c opaque ShapesDevice_T;
@@ -141,9 +141,9 @@ pub extern C fn shapes_buffer_id(buffer: ShapesBuffer): c_ulonglong;
 pub type shapes_nn_ptr = c_int*;
 
 pub c struct Slot {
-    pub maybe: c_int*;
+    pub maybe: c_int*?;
     pub always: c_int*;
-    pub plain: c_int*;
+    pub plain: c_int*?;
 }
 
 pub extern C fn shapes_nn(a: c_int*?, b: c_int*?, c: c_int*?): c_int;
