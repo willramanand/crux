@@ -251,6 +251,19 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 18. D914 (HX1.4, L1672): `AllocRef` Share + Transfer over a Cell-counting / non-atomic shared allocator is a soundness
     hole in std, not a checker rule; fix belongs to R8 before spawn consumes Transfer. Default: split AllocRef
     (heap-only Share + Transfer vs shared = neither). Overrule: allocator param on ArrayList, or drop the opt-ins.
+19. D915 (HX1.5, L1940): `memory::copy` / `copy_nonoverlapping` of a borrow-holding `T` stays accepted. A copy is a
+    store into a place whose type already carries its loans, like `p.write(v)` (accepted for a borrow), and never
+    yields a lifetime-free value in checked code (the D665 reason for refusing `p.read()`). SA.12 `put<ref T>`
+    (`test_store_into_mut_param`) and std `replace` rely on it. Overrule: refuse outside `<ref T>` store generics.
+20. D916 (HX1.5, L1505): a user method named like a built-in conversion (`D.from_repr` on a distinct, `K.from_raw`
+    on a c enum) is E0101: the built-in always wins, so the method could never be called (`repr` already collides
+    with the field). Overrule: let a user method replace the built-in.
+21. D917 (HX1.5, L266): bitfield codegen gap vs clang = P2, not a G1 blocker. Win O2, VkAsi fill + sum 1024 x 100k:
+    Crux 0.187 s vs clang 0.139 s (1.34x); plain-field control 1.15x -> ~1.17x bitfield-specific (covering-byte
+    `i24` stores D813 + P0004 store checks). Overrule: aligned storage-unit load / store now.
+22. D918 (HX1.5, L288): a `@layout::packed` record under `@layout::gpu` is accepted when every member offset equals
+    the oracle (no padding to drop); record size / align vs the GPU rule stays unchecked (L286 -> HX2). Overrule:
+    refuse packed + gpu.
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
@@ -437,3 +450,44 @@ L1473 -> L1519, L801 -> L847. Old binary = d1b93001 build unless named.
   (L1418 made its plain `<T>` wrappers illegal; wrappers now `<linear T>`, 46162777). Linux (WSL Debug build)
   17 / 17 HX1.4 tests OK. Full recheck sweep: 5 E9000 lines, all std `replace<ref T>` / `main$present`
   instances the recheck now reaches (std-unit errors were dropped before) -> HX2 debt rows; not 0.
+
+### HX1.5 (branch hx1-5)
+Plan line numbers -> debt doc on main 5d9b1be5: L292 -> L339, L528 / L529 -> L620-L622 (lang), L521 -> L613,
+L524 / L533 -> L616 / L626, L1644 -> L1940, L1319 -> L1505, L1504 -> L1504, L227 -> L266, L1266 -> L1437,
+L508 / L519 -> L600 / L611, L229 / L233 -> L268 / L272, L249 -> L288, L576 -> L678, L976-L978 -> L1134 / L1139,
+L974 -> L1131. Old binary = 5d9b1be5 build unless named.
+- RED L339 `test_native_bool_through_an_alias_at_the_c_boundary`: old accepted 7 / 7 alias / qualified `bool`
+  spellings at the C boundary (rc 0), now E0609 (a4b4a8e0).
+- RED L621 / L622 `test_c_enum_and_opaque`: old accepted an unused `300` on a `u8` c enum, `-1` on `u16`, and `*p`
+  of an opaque pointee as value + place; now E0501 at the declaration / E0607; `type H = Op; H*` binds (e797f5e7).
+- RED L620 `test_c_enum_opaque_matrix`: `let q: E? = E.a;` / `.b` gave E0102 "expected main::E?, found main::E" on
+  old and tip; the c enum constant path now leaves an expected optional to the wrap (8288576f). Matrix: E8 / E16 /
+  Ei / E64 + opaque alias in c struct fields, arrays, optionals, generics, export C signature.
+- RED L1505 `test_distinct_types`: old accepted `fn Id.from_repr` and `fn K.from_raw` (2 / 2), never callable; now
+  E0101 = call 20 (D916, a6c950c9). Directive-before-`distinct` wording + L1504 const-eval -> HX3.
+- RED L1437: pre-H3.1a binary 0f9a37ae gives E0901 x18 / E0003 x3 on the 21 E0801-E0803 registry rows; tip 0 / 21.
+- L613 `test_sysv_record_leaves_all_classed` (2485eaa7), L616 `test_c_pointer_callee_per_pointer_type` (efcea64e):
+  pins (old green); `logic_error` throws -> asserts, callee cache keyed by pointer type text. L626 stale: `Phases`
+  is built per `run_phases`, `signatures()` once per Phases, so no re-run declare pass shares the E0611 map.
+- L1940 reverted: the HX1.5 refusal of `memory::copy` of a borrow-holding element broke
+  `test_store_into_mut_param` (SA.12 `put<ref T>`, seen first on G4) and was dropped before merge = call 19 (D915).
+- L611 twins (5d6e29fe): 11 c-struct-twins shapes (pointer fields, f32 + bitfield, 2-D arrays, i128 unions), O0 + O2
+  run, IR vs clang on windows-x64 / linux-x64 / macos-x64; 95 shapes total.
+- Matrices (pins, old green unless above): Uninit in struct field / generic / enum payload / array and bitfield
+  record in struct / array / `Gen<Bf>` / `Bf?` / enum payload / packed c struct + struct (68f05ff4); GPU fixtures
+  +6 (f64 arrays std140 / std430, i16 / u16 / i16vec2, packed, field / record `@layout::align`; ee8a36d0, packed
+  rule = call 22, D918); ZST pointee unsafe checks `test_unsafe_checks_zst_pointee` (f56fd8f6); C string literals
+  in `$"` holes + text-only positions `test_c_string_literal_positions` (6093df70; fmt-cx formats the hole program
+  and `--check` passes, by hand).
+- L2045 fixed (e0aa81ab): the duplicate-span registry row picks the host OS (Linux dropped the `"windows"` pair).
+- G1 risk list: bitfield codegen ~1.17x clang (call 21, D917) -> P2; nullable pointer / fn-pointer c struct fields
+  (L618 / L1763 / L1782) -> H4.2c; c enum bitfields refused E0842 -> N.
+- Triage (`debt_check.py --area abi,bind-c,layout,unsafe,raw-memory,c-strings,interop,view,lowering`):
+  155 -> 0 open of 240; 21 ticked, 44 -> HX2 (test rigor), 25 -> HX3 (wording, LSP, tooling), 24 -> R6b
+  (bind-c breadth), 22 -> N (features refused cleanly), 9 -> H9 (macOS / AArch64 legs), 7 -> P2, 3 -> H4.2c; lang
+  L620 ticked, L621 / L622 noted.
+- Gates: G6 PASS. G4 (Linux Debug, pre-drop tip) 129 / 137: all 6 c-*-twins + c-abi-ir + project-tool pass;
+  fails = HX1.1 known classes (fmt-cx x4 mirror git, link-size, perf-gate, conformance / ir-sink rows already
+  filed) + test_store_into_mut_param (L1940 drop) + the L2045 row (fixed). G5 with CRUX_INTERNAL_SINK_CHECK=1 vs a
+  5d9b1be5 snapshot of the r4a8 corpus: 2764 IR files identical. hello --release 156672 B = main. Exit G1 / G8 / G2
+  on the final tip.
