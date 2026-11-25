@@ -1736,23 +1736,28 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         + 23k-line `win32.cx`) takes ~60-90 s (rhift-design.md §7 F-005 note): profile `--timings`, then lower only
         reachable decls of binding modules (unused C decls / COM vtables never lowered); A/B vs baseline (= F-012)
   - [ ] RF1.j [lane A] syntax / checker nits: F-013 method chain on a qualified variant
-        (`vk::E.V.raw()`) + `|` on C flag enums; F-015 `err(_)` wildcard, block-arm `match` as an expression,
-        expression `unsafe { .. }` initializer (check vs unsafe readability rule, D-call); F-016 explicit
+        (`vk::E.V.raw()`) + `|` on C flag enums; F-015 `err(_)` wildcard only (lead pushback: block-arm `match`
+        values + expression `unsafe { .. }` = implicit tail values, against the explicit-return rule; expression arms
+        `true => 1` stay the way; user call pending); F-016 explicit
         `Slice<u8>.from_raw_parts(p.cast<u8>(), n)` (type args on static calls: shares lane C's fn-ref type-arg
         work; inline pointer anchor E0902); F-017 `(*self.ptr).field.m()` inside unsafe = same as via a local
   - [ ] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
         `Handle*` (`VkDevice*?` -> non-null handle) take `&raw mut` of a nullable local / `Uninit<T>` out-slot helper
         (pairs with RF1.g); F-019 bind-c `.bind-c.toml` `key` hashes header contents, not the temp umbrella path
-  - [ ] RF1.l [lane B, std] F-020 `Box<T>` (stable address, `try_new` / `try_new_in`) + zeroed heap buffer for C
-        out-arrays; F-021 `unsafe CStr.from_ptr_bounded` + bounded eq / lossy ASCII; F-022 `Option.ok_or`,
-        `Result.map_err`; F-023 method forms `SliceMut.copy_from` / `.fill`, `ArrayList.extend_from_slice` (free fns
+  - [ ] RF1.l [lane B, std] F-020 no `Box<T>` (lead pushback: `own T` + `new` already is the box): add fallible
+        `try new` / allocator-taking form + stable raw address for C `pUserData` if missing, manual ch. shows the C
+        callback pattern; zeroed heap buffer for C out-arrays; F-021 `unsafe CStr.from_ptr_bounded` + bounded eq /
+        lossy ASCII; F-022 `Option.ok_or` only (lead pushback: no `map_err`; `fails E` + `x wraps AllocError` + `try`
+        is the one mapping way, spec §8; docs example for the FFI case); F-023 method forms `SliceMut.copy_from` / `.fill`, `ArrayList.extend_from_slice` (free fns
         exist in std/slice.cx:173,185 + array_list.cx:309, Rhift missed them = discoverability) + `try_extend_from_slice`,
-        `try_resize_zeroed`; F-024 overflow-checked `StringView.parse<u32/i64..>` + formatted `io::println($"..")`;
+        `try_resize_zeroed`; F-024 overflow-checked `StringView.parse<u32/i64..>` (`io::println($"..")` already exists, spec
+        §runtime print, Rhift missed it -> manual / std-index discoverability);
         F-025 `from_le_bytes` / `to_le_bytes` / BE on fixed ints; F-028 `Atomic<T*>` / `Atomic<extern C fn?>` +
         `sync::OnceCell<T>` (std-standards.md quality bar; follow SO.0 naming)
   - [ ] RF1.m [lane C] F-026 bind-c emits `u64` (fixed width) for 64-bit macro constants (`VkFlags64`, `VK_WHOLE_SIZE`),
-        not platform `c_ulong` / `c_ulonglong`; F-027 nested pointer const coercion `T**` -> `const T**` /
-        `T* const*` at C / COM calls (sound direction only, RED for the unsound one)
+        not platform `c_ulong` / `c_ulonglong`; F-027 (lead pushback: `T**` -> `const T**` is unsound, C refuses it
+        too) allow only `T**` -> `T* const*`, and fix bind-c if it emits `const T**` where the header says
+        `T* const*` (ExecuteCommandLists); RED for the unsound direction
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
