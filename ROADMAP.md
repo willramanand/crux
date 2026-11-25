@@ -1705,7 +1705,27 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
       Vortex-specific types or assumptions. Inputs: Vortex RHI call inventory (`ProjectVortex/src/Simulation/VortexRHI`
       + Renderer use sites) as one real client among others (Ptah, sample apps); doc shows each Vortex need met by a
       general API and how V6 maps onto it; accepted 2026-11-21, decisions U1-U10 in rhift-design.md §11, branch g0-crux-layout
-- [ ] G1 Crux calls Vulkan + D3D12 directly (header import + H9 COM): window + triangle, Windows + Linux
+- [x] G1 Crux calls Vulkan + D3D12 directly (header import + H9 COM): window + triangle, Windows + Linux (done
+      2026-11-25 in rhift repo, tip c994945: D3D12 + Vulkan 1.3 triangle, Win + Linux lavapipe, offscreen golden;
+      friction F-001..F-011 in rhift `docs/crux-friction.md`, 0 blockers -> RF1 below)
+- [ ] RF1 Rhift G1 friction (before Rhift G2; each row removes a Rhift `TEMP WORKAROUND`, then Rhift drops it):
+  - [ ] RF1.a [lane A] F-004 struct field defaults (const) pulled forward from "Destruction redesign" (R4b b4 part):
+        `{ width: 1280, .. }` literals; design-bar "defaults for everything optional"
+  - [ ] RF1.b [lane A] F-005 module-level `@target::os(..)` before `module` (whole-module gating, rhift-design.md
+        §4.2) + `crux test` loads only reachable / target-enabled modules
+  - [ ] RF1.c [lane A] F-007 static-lifetime borrows: `@build::embed` (and other static read-only data) usable as
+        `pub const X: Slice<u8>` and returned from a fn without a borrowed input
+  - [ ] RF1.d [lane A] F-011 `memory::transmute<F>` on a type param: size check per instantiation, not at definition
+  - [ ] RF1.e [lane C] F-008 bind-c anonymous C unions -> synthesized named inner `c union` (D3D12_RESOURCE_BARRIER,
+        TEXTURE_COPY_LOCATION, ROOT_PARAMETER, CLEAR_VALUE bound; method params no longer widened to `void*`)
+  - [ ] RF1.f [lane C] F-009 `c enum` from another module accepted as a `c struct` field (E0609 today)
+  - [ ] RF1.g [lane C] F-010 zeroed C out-structs with padding (`memory::c_zeroed<T>` or `Uninit<T>` out-params;
+        E0832 today) ; F-006 identical `extern C fn` decls unify across modules (or std::ffi exposes C free / malloc)
+  - [ ] RF1.h [lane B] F-001 `tests/*.cx` import the root package by name; F-002 `crux build` on a library package
+        checks / builds without `main`; F-003 CMake finds versioned `libclang-23.so.23`
+  - [ ] RF1.i [lane C, measure first] large-binding compile time: release O2 of Rhift triangle (48k-line `d3d12.cx`
+        + 23k-line `win32.cx`) takes ~60-90 s (rhift-design.md §7 F-005 note): profile `--timings`, then lower only
+        reachable decls of binding modules (unused C decls / COM vtables never lowered); A/B vs baseline
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
