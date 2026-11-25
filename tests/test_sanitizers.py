@@ -98,6 +98,34 @@ fn main():i32{
 """
 # R5.2a/b: `Heap` through `interface Allocator` (alloc / realloc / free, every byte
 # written + read back), wrapped in testing::Counting; exit 0 = clean round trip, nothing live.
+# HX1.6: one byte past a raw over-aligned block lands in its slack (old Windows: malloc + align
+# slack, old Linux: aligned_alloc rounding), which ASan must report.
+SLACK_SOURCE = """module main;
+import std::memory;
+fn main():i32{
+    var spare:u8=0;
+    let f=&raw mut spare;
+    let p=memory::alloc(8,64)??f;
+    unsafe{
+        p.add(8).write(1);
+        memory::free(p,8,64);
+    }
+    return 0;
+}
+"""
+# HX1.6: a raw free whose size differs from the allocation (UB) stops the ASan variant.
+BAD_FREE_SOURCE = """module main;
+import std::memory;
+fn main():i32{
+    var spare:u8=0;
+    let f=&raw mut spare;
+    let p=memory::alloc(32,8)??f;
+    unsafe{
+        memory::free(p,16,8);
+    }
+    return 0;
+}
+"""
 HEAP_SOURCE = """module main;
 import std::memory::Layout;
 import std::memory::AllocError;
@@ -517,6 +545,19 @@ def main() -> int:
     f.check(result.returncode == 0, f"owned_array build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"owned_array: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # HX1.6: over-aligned slack is poisoned (or absent), and a mismatched raw free stops.
+    # Windows reports the poisoned slack as use-after-poison, Linux (exact size) as overflow.
+    slack_kind = "use-after-poison" if WINDOWS else "heap-buffer-overflow"
+    for name, text, want in (("slack", SLACK_SOURCE, f"AddressSanitizer: {slack_kind}"),
+                             ("bad_free", BAD_FREE_SOURCE, "P0009: free with a size or align")):
+        program_source, program = work / f"{name}.cx", out / f"{name}{suffix}"
+        program_source.write_text(text, encoding="utf-8")
+        result = cruxc_run(cruxc, "build", str(program_source), "-o", str(program), "--cache-root",
+                           str(cache), "--format", "json", *asan)
+        f.check(result.returncode == 0, f"{name} build: {result.stdout}{result.stderr}")
+        report = run(program=program)
+        f.check(report.returncode != 0 and want in report.stderr,
+                f"{name}: no {want!r}: exit {report.returncode}: {report.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     # `thread` builds where capabilities lists it (R8.2); tests/test_tsan.py covers both sides.

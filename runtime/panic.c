@@ -308,6 +308,17 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
 // size + align is checked, so no padding sum can wrap.
 #define CRUX_MALLOC_ALIGN 16
 #define CRUX_SIZE_LIMIT ((size_t)PTRDIFF_MAX)
+// HX1.6: ASan runtime variants poison the slack of an over-aligned block and check the
+// size / align a free claims against the block (the sanitizer interface, no extra header).
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CRUX_ASAN 1
+void __asan_poison_memory_region(void const volatile* address, size_t size);
+void __asan_unpoison_memory_region(void const volatile* address, size_t size);
+int __sanitizer_get_ownership(const volatile void* pointer);
+size_t __sanitizer_get_allocated_size(const volatile void* pointer);
+#endif
+#endif
 static int crux_align_valid(size_t align) {
     return align && !(align & (align - 1));
 }
@@ -333,16 +344,56 @@ static void* crux_block_allocate(size_t size, size_t align) {
     }
     char* payload = (char*)(((uintptr_t)raw + align) & ~(uintptr_t)(align - 1));
     memcpy(payload - sizeof raw, &raw, sizeof raw);
+#ifdef CRUX_ASAN
+    // Only the payload and the raw-pointer word below it stay addressable.
+    __asan_poison_memory_region(raw, (size_t)(payload - sizeof raw - raw));
+    __asan_poison_memory_region(payload + size, (size_t)(raw + size + align - (payload + size)));
+#endif
     return payload;
 #else
-    return aligned_alloc(align, (size + align - 1) & ~(align - 1)); // no wrap: size <= isize::MAX
+    // posix_memalign takes the exact size (aligned_alloc wants a multiple of align): no slack
+    // past the payload, so ASan sees an overflow at the first byte past it.
+    void* block = NULL;
+    return posix_memalign(&block, align, size) ? NULL : block;
 #endif
 }
-static void crux_block_free(void* block, size_t align) {
+#ifdef CRUX_ASAN
+// A free whose size / align differ from the block's allocation is UB; the ASan variants stop.
+// A block ASan does not own (double free, foreign pointer) is left to free()'s own report.
+static void crux_block_check(void* block, size_t size, size_t align) {
+    const void* chunk = block;
+    size_t expected = size ? size : 1;
+    int bad = !crux_align_valid(align) || ((uintptr_t)block & (align - 1)) != 0;
+#ifdef _WIN32
+    if (!bad && align > CRUX_MALLOC_ALIGN) {
+        // An over-aligned payload is never the malloc block itself.
+        bad = __sanitizer_get_ownership(block);
+        if (!bad) {
+            memcpy(&chunk, (char*)block - sizeof chunk, sizeof chunk);
+            expected += align;
+        }
+    }
+#endif
+    if (bad ||
+        (__sanitizer_get_ownership(chunk) && __sanitizer_get_allocated_size(chunk) != expected)) {
+        crux_panic("P0009: free with a size or align the block was not allocated with", "<runtime>",
+                   0, 0);
+    }
+}
+#endif
+static void crux_block_free(void* block, size_t size, size_t align) {
+#ifdef CRUX_ASAN
+    crux_block_check(block, size, align);
+#else
+    (void)size;
+#endif
 #ifdef _WIN32
     if (align > CRUX_MALLOC_ALIGN) {
         char* raw;
         memcpy(&raw, (char*)block - sizeof raw, sizeof raw);
+#ifdef CRUX_ASAN
+        __asan_unpoison_memory_region(raw, (size ? size : 1) + align);
+#endif
         free(raw);
         return;
     }
@@ -425,16 +476,16 @@ void* crux_allocate(size_t bytes, size_t align, const char* type, const char* fi
 #endif
 }
 void crux_deallocate(void* pointer, size_t bytes, size_t align, const char* type) {
-    (void)bytes;
 #if CRUX_TRACE_RESOURCES
     char* payload = pointer;
     uint64_t id;
     memcpy(&id, payload - sizeof id, sizeof id);
     fprintf(stderr, "crux.free %llu %s\n", (unsigned long long)id, type);
-    crux_block_free(payload - crux_header_size(align), align);
+    crux_block_free(payload - crux_header_size(align),
+                    crux_header_size(align) + (bytes ? bytes : 1), align);
 #else
     (void)type;
-    crux_block_free(pointer, align);
+    crux_block_free(pointer, bytes, align);
 #endif
 }
 // R5.1b: the raw `std::memory` trio (alloc / free / realloc). NULL on failure (the
@@ -444,9 +495,8 @@ void* crux_rt_allocate(size_t size, size_t align) {
     return crux_block_allocate(size, align);
 }
 void crux_rt_deallocate(void* pointer, size_t size, size_t align) {
-    (void)size;
     if (pointer) {
-        crux_block_free(pointer, align);
+        crux_block_free(pointer, size, align);
     }
 }
 // On failure the old block stays live and untouched (C realloc contract).
@@ -461,6 +511,9 @@ void* crux_rt_reallocate(void* pointer, size_t old_size, size_t align, size_t ne
         return NULL;
     }
     if (align <= CRUX_MALLOC_ALIGN) {
+#ifdef CRUX_ASAN
+        crux_block_check(pointer, old_size, align);
+#endif
         return realloc(pointer, new_size);
     }
     void* moved = crux_block_allocate(new_size, align);
@@ -468,7 +521,7 @@ void* crux_rt_reallocate(void* pointer, size_t old_size, size_t align, size_t ne
         return NULL;
     }
     memcpy(moved, pointer, old_size < new_size ? old_size : new_size);
-    crux_block_free(pointer, align);
+    crux_block_free(pointer, old_size, align);
     return moved;
 }
 void crux_note_drop(const char* type) {
