@@ -3796,6 +3796,13 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
     facts.contains_result = !type.reference() && !type.pointer() &&
                             (type.form == Type::Result || (type.traits && type.traits->results) ||
                              (element && element->contains_result));
+    facts.contains_linear =
+        !type.reference() && !type.pointer() && !type.fn_pointer() &&
+        ((type.traits && type.traits->linear) || (element && element->contains_linear) ||
+         (error && error->contains_linear));
+    facts.parameter_free = type.form != Type::Parameter && (!element || element->parameter_free) &&
+                           (!error || error->parameter_free) &&
+                           !(type.form == Type::Named && type.traits && type.traits->parametric);
     if (type.form == Type::Array) {
         facts.copyable = element_copyable;
         facts.cleanup = element_cleanup;
@@ -3988,6 +3995,16 @@ bool holds_linear_parameter(const Program& program, const Type& type,
                             std::unordered_set<std::string>& seen) {
     if (type.pointer() || type.reference()) {
         return false;
+    }
+    if (program.type_facts) {
+        // O(1) per distinct parameter-free type (its facts do not depend on the body being
+        // checked): Type::contains_linear walks the whole element chain, and
+        // validate_array_storage asks this per level of a deep alias (D^3 otherwise). Past
+        // that, the walk below only finds a parameter or a parametric instance.
+        const auto& facts = type_facts(program, type);
+        if (facts.parameter_free) {
+            return facts.contains_linear; // DF.4a: a `linear struct` value (or one holding it)
+        }
     }
     if (type.contains_linear()) {
         return true; // DF.4a: a `linear struct` value (or one holding it)

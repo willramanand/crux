@@ -27003,6 +27003,13 @@ fn main(): i32 {
                         + "".join(f"fn g{j}(x: A{depth}) {{}} " for j in range(uses))
                         + "fn main() {}")
             return self.last_cpu
+        # Depth alone scales linearly: the per-level linear-parameter check of
+        # validate_array_storage once walked the element chain through Type::contains_linear
+        # (D^3: D=1000 3.8 s, D=2000 33 s). Doubling the depth may cost at most ~3x (cubic 8x).
+        # Checked first and small, so a regression fails here, not in a minutes-long timeout.
+        depth_rounds = [(alias_uses(1000, 1), alias_uses(2000, 1)) for _ in range(2)]
+        shallow, deep = min(r[0] for r in depth_rounds), min(r[1] for r in depth_rounds)
+        self.assertLess(deep, 3 * shallow + 0.3 * CPU_FACTOR, (shallow, deep))
         # Host load only ever inflates CPU seconds (SMT / cache contention), and unevenly: one 1.6 s
         # run can take 3x while its 0.3 s partners do not (Linux Debug under a loaded host: 5.3 vs
         # 0.54 s, quiet ~1.6 vs 0.33 s). Best of 3 interleaved rounds per figure estimates the

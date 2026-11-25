@@ -1860,6 +1860,9 @@ struct TypeFacts {
     TypeName name;
     std::optional<StorageLayout> layout;
     bool contains_result = false, cleanup = false, copyable = true;
+    // Type::contains_linear, memoized (read only when `parameter_free`: no type parameter or
+    // parametric instance inside, so the fact is the same in every body).
+    bool contains_linear = false, parameter_free = true;
     bool storage_valid = false;            // passed validate_array_storage
     std::optional<size_t> nominal_results; // nominal_result_positions
 };
