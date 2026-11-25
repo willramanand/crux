@@ -26931,6 +26931,42 @@ fn main(): i32 {
         self.reject("module main;\nextern Rust fn f(): c_int;\nfn main() {}\n", "E0608")
         self.reject("module main;\nexport C let errno: c_int = 0;\nfn main() {}\n", "E0610")
 
+    def test_sysv_record_leaves_all_classed(self):
+        # HX1.5 (L613): sysv_pass asserts every leaf has a class and the first eightbyte is
+        # not empty. The checker keeps both unreachable: a zero-size record by value is E0609
+        # on every target, and zero-size members / c enums inside a sized record classify.
+        empty = "module main;\nc struct E { }\nc struct Z { e: E; z: u8[0]; }\n"
+        for target in ("linux-x64", "windows-x64", "macos-arm64"):
+            for decl in ("extern C fn take(z: Z): c_int;", "extern C fn give(): Z;",
+                         "export C fn back(e: E): c_int { return 0; }"):
+                with self.subTest(target=target, decl=decl):
+                    data = self.envelope(self.invoke(
+                        "check", self.fixture(empty + decl + "\nfn main() {}\n"),
+                        "--target", target, "--format", "json"))
+                    self.assertIn("E0609", [d["code"] for d in data["diagnostics"]], data)
+        if platform.machine() not in ("x86_64", "AMD64"):
+            return
+        # Lowered on the host rule (Win64 here, SysV on the G4 Linux leg): both sides of the
+        # call are Crux, so the run checks the definition and the call agree.
+        program = (
+            "module main;\nc enum K: u8 { a = 1, b = 7 }\nc struct E { }\n"
+            "c struct R { e: E; z: u8[0]; k: K; f: f32; x: i32; }\n"
+            "c struct S { r: R; t: u16[0]; d: f64; }\n"
+            "c union V { e: E; k: K; w: u32; }\n"
+            "export C fn sum(r: R, s: S, v: V): R {\n"
+            "    unsafe { return R { e: E {}, z: [], k: s.r.k,"
+            " f: r.f + (s.d as f32), x: r.x + (v.w as i32) }; }\n}\n"
+            "fn main(): i32 {\n"
+            "    let r = R { e: E {}, z: [], k: K.a, f: 1.5, x: 30 };\n"
+            "    let s = S { r: R { e: E {}, z: [], k: K.b, f: 0.0, x: 0 }, t: [], d: 2.5 };\n"
+            "    let v = V { w: 5 };\n"
+            "    var out = r;\n    unsafe { out = sum(r, s, v); }\n"
+            "    if (out.k != K.b || out.f != 4.0) { return 1; }\n"
+            "    return out.x;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 35, mode=mode)
+
     def test_c_interop_capability(self):
         data = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         self.assertEqual(data["c_interop_checkpoints"]["M3a"], "partial")

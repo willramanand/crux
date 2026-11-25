@@ -39,6 +39,7 @@
 #include "target.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <functional>
 #include <stdexcept>
 
@@ -207,7 +208,9 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
                 {at * 8, bits, types.integer(static_cast<unsigned>(bits)), false, view});
             return;
         }
-        throw std::logic_error("internal error: C record field without a SysV class");
+        // Unreachable: the checker admits only scalars, pointers, arrays, c enums / distinct
+        // and c records in a by-value C record (test_sysv_record_leaves_all_classed).
+        assert(false && "C record field without a SysV class");
     };
     walk(type, 0, true);
     Eight lo = Eight::None, hi = Eight::None;
@@ -278,9 +281,9 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
     if (lo == Eight::Memory || hi == Eight::Memory) {
         return indirect();
     }
-    if (lo == Eight::None) {
-        throw std::logic_error("internal error: SysV record with an empty first eightbyte");
-    }
+    // A zero-size record by value is E0609 on every target, and a sized record's first
+    // eightbyte holds a leaf or padding bytes (test_sysv_record_leaves_all_classed).
+    assert(lo != Eight::None && "SysV record with an empty first eightbyte");
     const unsigned need_int = (lo == Eight::Integer) + (hi == Eight::Integer);
     const unsigned need_sse = (lo == Eight::Sse) + (hi == Eight::Sse);
     if (registers && !result && (registers->integer < need_int || registers->sse < need_sse)) {
