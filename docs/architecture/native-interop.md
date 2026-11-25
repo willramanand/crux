@@ -110,7 +110,7 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
 - Thread-safety (H9-4, D-C75): binding config lists `share` / `transfer` per interface with an SDK doc citation;
   the tool emits `unsafe impl Share for Com<ID3D12Device>` with the citation as the invariant comment (E0863 met);
   unlisted interfaces are neither (D3D12 command lists: `transfer` only).
-- Safe calls (H9.3e, user overrule of D-C338; D-C352..D-C356): `com.get().Method(..)` needs no `unsafe` when the
+- Safe calls (H9.3e, user overrule of D-C338; D-C352..D-C361): `com.get().Method(..)` needs no `unsafe` when the
   binding proves every argument. Two holes closed first:
   - Forging: a wrapper trusts `self` to be the interface of a live object. bind-c emits each interface as a
     sealed plain struct, not a `c struct`: `pub struct IFoo impl unsafe com::Interface { lpVtbl: const
@@ -129,12 +129,32 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
     MIDL spellings `__RPC__in` / `__RPC__in_opt` / `__RPC__out` / `__RPC__inout(_opt)`, D-C357):
     `_In_ const T*` -> `&T`, `_In_opt_ const T*` -> `(&T)?` (`com::opt_ptr`), `_Out_` / `_Inout_ T*` -> `&mut T`;
     a bound interface `_In_ X*` -> `&X` (`com::this_ptr`), `_In_opt_ X*` -> `(&X)?` (`com::opt_this`).
-  - never a const character / 1- or 2-byte integer pointee (`_In_ LPCWSTR`, `LPCSTR`): SAL `_In_` on a string
-    typedef means NUL-terminated, so the callee reads past a one-element borrow (D-C354).
-  - anything else (sized buffers `_In_reads_`, `void*`, unannotated pointers, records holding pointers, `X**`
-    arrays) keeps the raw parameter and the whole wrapper stays `unsafe`. Overlay `[[unsafe]]` (`interface`,
-    `method`) keeps a proved method `unsafe` when its contract is more than argument validity (a pointer the
-    callee keeps past the call, GPU-side state).
+  - never a character / 1- or 2-byte integer pointee in any direction (`_In_ LPCWSTR`, `LPCSTR`, `_Out_` /
+    `_Inout_` / `__RPC__inout LPWSTR`, `char*`): a string buffer, so the callee reads or writes past a
+    one-element borrow (D-C354, D-C361).
+  - never a parameter carrying any sized annotation (SAL `_In_reads_` / `_Out_writes_` / `_Inout_updates_` /
+    `_Out_cap_` .., MIDL `__RPC__*_ecount*` / `_bcount*`, SAL 1 `__in_ecount`): an array (D-C358).
+  - never a pointer when the method has a count-like integer parameter (D-C359; SAL understates arrays:
+    d3d12.h `OMSetRenderTargets(NumRenderTargetDescriptors, _In_opt_ const HANDLE* p..)`), unless overlay
+    `[[single]]` (`interface`, `method`, `param`) states one element. Count-like = integer whose name has
+    `num` / `count` / `elements`, ends `size` / `length` / `len`, is `n` / `c`, or Hungarian `c` / `cb` / `cch` /
+    `n` + upper-case letter / digit / `_` (`cCount`, `nItems`, `cbData`). Interface `&X` / `(&X)?` are
+    exempt (one object). Limits: a count named otherwise (`Width`, `Rects`), or a count in a record field, or
+    an array sized by a constant, is not seen: SAL is trusted there; misses go to overlay `[[unsafe]]`.
+  - never an address-like value, by value, by pointer or inside a record (D-C360): a typedef / record name on
+    the type's sugar chain containing `HANDLE` / `ADDRESS` (any case), a record whose sole field is a
+    pointer-sized integer `ptr` / `address` / `addr`, or a name listed under overlay `[[address]]` (`type`;
+    an entry no wrapper reaches is reported). d3d12.h `D3D12_CPU_DESCRIPTOR_HANDLE { SIZE_T ptr; }` passed to
+    `CreateSampler` = arbitrary CPU write. Limits: a plain `UINT64` / `SIZE_T` address field with neither
+    name is not seen (overlay or `[[unsafe]]`).
+  - trailing result forms (`Com<U>` for `REFIID, void**`, `Com<Y>` for `Y**`, `Bstr` for `BSTR*`) only under
+    an explicit single-element out annotation on that slot (`_COM_Outptr_[opt_]`, `_Outptr_*`, `_Out_[opt_]`,
+    `__RPC__deref_out[_opt]`, D-C358); a sized slot falls back to the raw parameter, an unannotated one keeps
+    the result form but `unsafe`.
+  - anything else (`void*`, unannotated pointers, records holding pointers, `X**` arrays) keeps the raw
+    parameter and the whole wrapper stays `unsafe`. Overlay `[[unsafe]]` (`interface`, `method`) keeps a proved
+    method `unsafe` when its contract is more than argument validity (a pointer the callee keeps past the call,
+    GPU-side state).
 - Still `unsafe`: `Com.from_raw` / `adopt_out` / `adopt_ptr`, `this_ptr` / `void_slot` / `out_slot`, direct vtable
   slot calls, raw `extern C` functions (`CreateDXGIFactory2`, `D3D12CreateDevice`), `impl unsafe com::Interface`.
 - Crux-implemented interfaces (D-C73 [L]): `com::Object<T: IStreamImpl>` = `c struct { vtbl: const IStreamVtbl*,
@@ -405,12 +425,16 @@ Each row: case — expected — test (step).
 - D-C354 (H9.3e) Safe wrapper = every parameter safe-typed; SAL `_In_` / `_In_opt_` / `_Out_` / `_Inout_` on a
   pointer to a pointer-free `T` (or a bound interface) is the proof; everything else keeps the wrapper `unsafe`
   (no per-method guessing). A pointer-free `T` holding a `c enum` or `bool` trusts the callee to write a valid
-  value (C API contract, as for return values). Exception: a const character / 1- or 2-byte integer pointee is
-  never proved (NUL-terminated string, e.g. `__RPC__in LPCWSTR`): the wrapper stays `unsafe` until a later step
-  maps such parameters to a string borrow type.
+  value (C API contract, as for return values). Exception: a character / 1- or 2-byte integer pointee is never
+  proved, in any direction (string buffer, e.g. `__RPC__in LPCWSTR`, `__RPC__inout LPWSTR`; D-C361): the wrapper
+  stays `unsafe` until a later step maps such parameters to a string borrow type. Verifier round: SAL is a
+  necessary, not a sufficient, proof; D-C358..D-C360 list where it understates.
 - D-C355 (H9.3e) Overlay `[[unsafe]]` entries (`interface`, `method`) keep a proved wrapper `unsafe`: the binding
   config is the reviewed contract (spec section 14) and names the exceptions; unknown names are reported like
-  `[[status]]`.
+  `[[status]]`. The overlay can only narrow a proof or state facts bind-c cannot see (`[[single]]` D-C359,
+  `[[address]]` D-C360); no entry turns an address-like or sized parameter safe. The SDK leg ships
+  `tests/bind_c/sdk/com-overlay.toml` (`[[address]]` `D3D12_CPU_DESCRIPTOR_HANDLE`,
+  `D3D12_GPU_DESCRIPTOR_HANDLE`, `D3D12_GPU_VIRTUAL_ADDRESS`).
 - D-C356 (H9.3e) `_Out_ T*` maps to `&mut T` (caller passes an initialized value), not `&mut Uninit<T>`: simpler
   call sites; the cost is one zero-init per call.
 - D-C357 (H9.3e) MIDL-generated headers (wincodec.h, objidlbase.h) annotate slots with `__RPC__in` / `__RPC__in_opt`
@@ -418,6 +442,26 @@ Each row: case — expected — test (step).
   meaning, for COM wrapper proofs only (free-function contracts unchanged: no SDK golden churn). Sized
   `__RPC__*_ecount*` forms are not read, so they keep the raw parameter. `__RPC__deref_inout[_opt][_string]` (MIDL
   `[in, out] BSTR*`) is read only as the Text guard (the caller string goes in), never as a proof.
+- D-C358 (H9.3e verifier) Any sized annotation on a parameter (SAL `reads` / `writes` / `updates` / `cap` / `count`
+  forms, MIDL / SAL 1 `__*ecount*` / `__*bcount*`) = an array: never proved, and never the trailing `Com<Y>` /
+  `Com<U>` / `Bstr` slot (wincodec.h `SetColorContexts(cCount, __RPC__in_ecount_full(cCount) IWICColorContext**)`
+  was a safe `Com<IWICColorContext>` result: the callee read `cCount` pointers from one slot). Trailing result
+  forms also need an explicit single-element out annotation (`_COM_Outptr_*`, `_Outptr_*`, `_Out_[opt_]`,
+  `__RPC__deref_out[_opt]`); unannotated -> same API, `unsafe fn`. Alternative rejected: treat unannotated as
+  single (the MIDL / SAL headers always annotate real out slots; a bare `Y**` is unknown).
+- D-C359 (H9.3e verifier) A count-like integer parameter (heuristic in `### COM` safe calls) makes every
+  non-interface pointer of that method unproved; overlay `[[single]]` (`interface`, `method`, `param`; typos
+  reported) proves one. SAL `_In_opt_ const T*` understated d3d12.h `OMSetRenderTargets`' descriptor array.
+  Deliberately over-broad (`Add(n, _Out_ int* total)` needs `[[single]]`); alternatives rejected: trust SAL
+  (unsound), per-method allowlist without a heuristic (a new SDK method would be safe by default).
+- D-C360 (H9.3e verifier) Address-like values (integers holding a CPU / GPU address; name / sole-field /
+  overlay `[[address]]` rule in `### COM`) are not pointer-free: a wrapper taking one by value, by pointer or
+  inside a record stays `unsafe` (`CreateSampler(desc, D3D12_CPU_DESCRIPTOR_HANDLE)` = arbitrary CPU write,
+  `CreateConstantBufferView` = GPU VA). No overlay key turns them safe; a later step may add typed descriptor
+  handles proved by the heap that made them.
+- D-C361 (H9.3e verifier) The character / 1- or 2-byte pointee guard applies in every direction (`_Out_` /
+  `_Inout_` / `__RPC__inout LPWSTR`, `char*` were `&mut u16` / `&mut c_char`, a one-element borrow the callee
+  writes a string through).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -477,6 +521,15 @@ Each row: case — expected — test (step).
   literal E0111, copy-out `*c.get()` E0205, safe `impl com::Interface` E0422; `__RPC__` + sized + unannotated
   fixture slots; `[[unsafe]]` + typo. `bind-c-com-sdk`: WARP + WIC with only free functions,
   `InitializeFromMemory` (sized) and `CreateCommittedResource` (union clear value) in `unsafe`; std-com twin sealed.
+- Verifier round (D-C358..D-C361): `slot_sized` also sees MIDL / SAL 1 sized names and gates every parameter;
+  trailing result forms need `slot_single_out`; `count_name` + overlay `[[single]]`; `address_like` (in
+  `pointer_free`) + overlay `[[address]]` (unreached entries reported); char guard all directions. Fixture
+  `com-unsound.h` + `com-unsound-overlay.toml` (20 shapes, all safe on the old code); `com.h` annotates its
+  trailing slots, `com-overlay.toml` `[[single]] ICounter.Add.total`. SDK leg (d3d12 + dxgi1_4 + wincodec,
+  `tests/bind_c/sdk/com-overlay.toml`): non-generic safe wrappers 1306 -> 1115 of 2629 (`^pub fn X.M(self:`);
+  `SetColorContexts` x2, `OMSetRenderTargets`, `CreateSampler`, `CreateConstantBufferView`,
+  `CopyDescriptorsSimple` asserted `unsafe`; no safe wrapper takes a descriptor handle / GPU VA. WARP + WIC run
+  needed no new `unsafe` blocks.
 
 ### H9.6 Win / Linux phase end (h9-6: 6831d436, bcc142e9, afee9b15, 96fc11f7, nits + H9.3e)
 - H9.3 Bstr part: `stdlib/std/win/bstr.cx` `Bstr` (SysAllocStringLen / SysFreeString; null = empty, embedded NULs

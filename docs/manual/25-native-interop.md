@@ -138,10 +138,21 @@ A wrapper is safe to call when every parameter is proved: a pointer-free value (
 struct of them), a `Bstr` or `Com<Y>` form above, or a pointer whose SAL / MIDL annotation names
 its use. `_In_ const T*` / `__RPC__in` is `&T`, the `_opt_` forms are `(&T)?`, `_Out_` / `_Inout_ T*`
 / `__RPC__out` is `&mut T` (T pointer-free), and `_In_ Y*` (Y an interface) is `&Y`. Anything else
-(a sized buffer `_In_reads_(n)`, an unannotated pointer, a union, a NUL-terminated string such as
-`__RPC__in LPCWSTR`, whose callee reads past one element) keeps the raw parameter and makes
-the wrapper `pub unsafe fn`; so does an overlay `[[unsafe]]` entry. A sized out-array
-(`_Out_writes_(n) Y**`) keeps its raw parameters. A slot that
+(a sized buffer `_In_reads_(n)` / `__RPC__in_ecount_full(n)`, an unannotated pointer, a union, a
+character buffer such as `__RPC__in LPCWSTR` or `_Out_ LPWSTR`, whose callee reads or writes past one
+element) keeps the raw parameter and makes the wrapper `pub unsafe fn`; so does an overlay
+`[[unsafe]]` entry. SAL does not count elements, so two more rules keep a wrapper unsafe:
+
+- a count-like integer parameter (`NumViews`, `cCount`, `nItems`, `BufferSize`) beside a pointer:
+  the pointer may be that many elements (`OMSetRenderTargets`). An overlay `[[single]]` entry
+  (`interface`, `method`, `param`) states it is one;
+- an address-like value (`D3D12_CPU_DESCRIPTOR_HANDLE`, `D3D12_GPU_VIRTUAL_ADDRESS`: a name with
+  `HANDLE` / `ADDRESS`, a struct whose only field is an integer `ptr`, or an overlay `[[address]]`
+  `type`), by value, by pointer or inside a struct: the callee writes where it points.
+
+A sized out-array (`_Out_writes_(n) Y**`) keeps its raw parameters, and the `Com<Y>` / `Com<U>` /
+`Bstr` result forms are safe only when the slot says it is one out value (`_COM_Outptr_`, `_Out_`,
+`__RPC__deref_out_opt`). A slot that
 cannot be typed (an anonymous union by value) stays a layout-only `void*?` field so later slots keep
 their offsets.
 
