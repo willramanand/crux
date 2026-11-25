@@ -2007,7 +2007,10 @@ class Parser {
         match_pattern(*arm);
         need("=");
         match->args.push_back(expr(1, false));
-        arm->body = block();
+        const size_t outer_locals = local_names.size();
+        local_names.insert(local_names.end(), arm->bindings.begin(), arm->bindings.end());
+        arm->body = block(); // R8 carry: pattern bindings are capturable locals
+        local_names.resize(outer_locals);
         arm->span.end = ts[pos - 1].span.end;
         auto rest = std::make_unique<MatchArm>();
         rest->wildcard = true;
@@ -2255,6 +2258,9 @@ class Parser {
                     arm->target_conditions = gated_part("match arm");
                 }
                 match_pattern(*arm);
+                // R8 carry: arm bindings are locals for closure capture lists (guard + body).
+                const size_t outer_locals = local_names.size();
+                local_names.insert(local_names.end(), arm->bindings.begin(), arm->bindings.end());
                 if (eat("if")) { // L8 (D649) guard
                     arm->guard = expr(1, false);
                 }
@@ -2266,6 +2272,7 @@ class Parser {
                     arm->expr = expr();
                     need(",");
                 }
+                local_names.resize(outer_locals);
                 arm->span.end = ts[pos - 1].span.end;
                 if (!arm->target_conditions.empty()) {
                     condition_blocks.push_back(

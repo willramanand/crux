@@ -664,7 +664,8 @@ Entry format:
   }, err(e) => {}, }` -> E0100 "closure capture 'h' names no enclosing parameter or local".
 - Workaround: pass the binding to a helper fn that captures its parameter.
 - Proposal: pattern bindings (match arms, `if let`) are locals for capture lists; ROADMAP R8 carry row.
-- Outcome:
+- Outcome: fixed R8 carries: arm / `if let` pattern bindings are capturable locals in guard + body
+  (`test_closure_captures_pattern_binding`).
 
 ## 2026-11-24 H4.2b `Atomic<T*?>` not available
 - Hurt: an atomic optional pointer (lock-free stack head, lazily published object) is E0860:

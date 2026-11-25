@@ -8225,6 +8225,39 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
 
+    def test_closure_captures_pattern_binding(self):
+        # R8 carry (friction-log 2026-11-24 R8.1 slice 2): a match-arm / `if let` pattern
+        # binding is a local for closure capture lists. Old code: E0100 "names no enclosing".
+        source = (
+            "module main;\n"
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "enum Box { full { r: Res }, empty }\n"
+            "fn pick(ok: bool): Res fails i32 { if (ok) { return ok(Res { id: 5 }); }\n"
+            "    return err(7); }\n"
+            "fn main(): i32 {\n"
+            "    var total = 0;\n"
+            "    match pick(true) {\n"
+            "        ok(h) => { let j = fn [move h](): i32 => consume(move h); total += j(); },\n"
+            "        err(e) => { let k = fn [move e](): i32 => e; total += k(); },\n"
+            "    }\n"
+            "    match pick(false) {\n"
+            "        ok(h) => { total += 100; },\n"
+            "        err(e) => { let k = fn [move e](): i32 => e; total += k(); },\n"
+            "    }\n"
+            "    let b = Box.full { r: Res { id: 30 } };\n"
+            "    if let .full { r } = move b {\n"
+            "        let c = fn [move r](): i32 => consume(move r);\n"
+            "        total += c();\n"
+            "    }\n"
+            "    if (total != 42) { return total; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
     def test_closure_nested_chain_captures_run(self):
         # R4d d3 slice 5 (D750): a closure nested in a closure captures a name from beyond the
         # enclosing closure; the enclosing closure captures it too and the inner env borrows
