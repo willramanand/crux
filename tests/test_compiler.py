@@ -2109,10 +2109,10 @@ class CompilerTests(unittest.TestCase):
             "var r = sum(h.v) + sum(get(arr[1..])) * 10;\n"
             "let m: SliceMut<i32> = arr[..]; r += sum(m) * 100;\n"
             "r += sum(&arr) * 1000 + sum(4, 5) * 10000 + sum();\n"
-            "return r; }\n")
+            "if (r != 6 + 50 + 600 + 6000 + 90000) { return 1; } return 42; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(program, 6 + 50 + 600 + 6000 + 90000, mode=mode)
+                self.native(program, 42, mode=mode)
 
     def test_params_rejections(self):
         cases = [
@@ -4635,6 +4635,50 @@ fn main():i32{
                            " fn main() {}", "E0202")
         self.assertIn("the `for` loop borrows this", json.dumps(data))
 
+    def test_l1_for_forms_matrix(self):
+        # HX1.4 (L1 slices 1-2): `&mut *l` over an ArrayList a `&mut` param holds, `break` out
+        # of a moved owning iterator (its drop still runs), inclusive / half-open ranges in a
+        # generic body (each instance, recheck included), an inclusive range ending at the type
+        # max; then the refused forms.
+        program = (
+            "module main; import std::iter; import std::collection::ArrayList;\n"
+            "struct Drain impl iter::Iterator { l: ArrayList<i32>; at: usize; }\n"
+            "type Drain.Item = i32;\n"
+            "fn Drain.next(self: &mut Self): i32? { if (self.at >= self.l.len()) { return null; }"
+            " self.at += 1; return *self.l.index(self.at - 1); }\n"
+            "fn bump(l: &mut ArrayList<i32>) { for (x in &mut *l) { *x += 10; } }\n"
+            "fn span<T: Copy>(xs: Slice<T>, lo: usize, hi: usize): usize { var n: usize = 0;"
+            " for (i in lo..=hi) { n += i; } for (i in lo..hi) { let v = xs[i]; n += 1; }"
+            " return n; }\n"
+            "fn main(): i32 {\n"
+            "    var list = ArrayList<i32>.new(); list.push(1); list.push(2); list.push(3);\n"
+            "    bump(&mut list);\n"
+            "    var t = 0; var d = Drain { l: move list, at: 0 };\n"
+            "    for (x in move d) { t += x; if (x == 12) { break; } }\n"
+            "    let a: u8[4] = [1, 2, 3, 4]; let w: i64[2] = [5, 6];\n"
+            "    let s = span(a[..], 1, 3) + span(w[..], 0, 1);\n"
+            "    var h: u8 = 0; for (i in 250 as u8 ..= 255 as u8) { h += 1; }\n"
+            "    return t + (s as i32) * 10 + (h as i32); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=23 + (8 + 2) * 10 + 6, mode=mode)
+        head = "module main; import std::iter; import std::collection::ArrayList;\n"
+        rows = [
+            # A `&mut` param iterates shared unless the loop writes `&mut *l`.
+            ("fn bump(l: &mut ArrayList<i32>) { for (x in l) { *x += 10; } }", "E0104"),
+            # No `T: Iterator` bound iteration yet (debt: for_in_form picks by method).
+            ("fn all<I: iter::Iterator>(it: I): i32 { var n = 0; for (x in move it) { n += 1; }"
+             " return n; }", "E0102"),
+            # `next` may not fail: the protocol signature is `fn next(&mut Self): Item?`.
+            ("struct Bad impl iter::Iterator { n: i32; }\ntype Bad.Item = i32;\n"
+             "fn Bad.next(self: &mut Self): i32? fails i32 { return err(1); }", "E0413"),
+            ("fn g() { let lo: i32 = 0; let hi: i64 = 3; for (i in lo..hi) { } }", "E0102"),
+            ("fn g() { for (i in 0..3) { i = 2; } }", "E0104"),
+        ]
+        for body, code in rows:
+            with self.subTest(body=body):
+                self.reject(head + body + "\nfn main() {}\n", code)
+
     def test_l1_for_iterator_borrow_and_move_forms(self):
         # L1 slice 2 fix round 1: `for (x in &mut mk())` over an iterator a call returned,
         # `for (x in &mut w)` over a ref-struct iterator (iterated in place, `w` inspected
@@ -4787,10 +4831,10 @@ fn main():i32{
             "let lo: i8 = -128; let hi: i8 = -127; for (i in lo..=hi) { n += 100; }\n"
             "for (i in 5..=4) { n += 1000; } for (i in 7..=7) { n += 1000; }\n"
             "for (i in 0..=4) { if (i % 2 == 0) { continue; } n += 10000; }\n"
-            "return n as i32; }\n")
+            "if (n != 6 + 30 + 200 + 1000 + 20000) { return 1; } return 42; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(program, exit_code=6 + 30 + 200 + 1000 + 20000, mode=mode)
+                self.native(program, exit_code=42, mode=mode)
 
     def test_l1_range_value_borrowed_for(self):
         # L1 slice 5 review carry: `for (i in &r)` and a `&Range<T>` parameter count a copy of
@@ -15016,8 +15060,8 @@ fn main(): i32 {
             with self.subTest(body=body):
                 self.reject(head+"fn main(): i32 { "+body+" }\n","E0205")
         self.native(head+"fn main(): i32 { let r = &X; let n = Y.n + Y.d.x;\n"
-                    "{ let local = D { x: 1 }; } return r.x * 100 + n * 10 + (DROPS.load() as i32); }\n",
-                    4*100+6*10+1)
+                    "{ let local = D { x: 1 }; } return r.x * 10 + n + (DROPS.load() as i32) * 100; }\n",
+                    4*10+6+1*100)
 
     def test_static_rejections(self):
         # H4.3: T Share, constant init, never assigned (E0862); R8.5 aggregates (D878).
