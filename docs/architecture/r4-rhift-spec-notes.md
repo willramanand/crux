@@ -186,6 +186,36 @@ match move acq { .ready { image } => keep(move image), _ => {} }  // E0208: `_` 
   holding `&mut` (move-only error).
 - trace: destructor before loan end; error exit with live linear payload cleans up (spec 9 :508).
 
+### 7. Landed (branch `r4-13a`, slices 1-4 in one pass)
+b5-b7 landed before (DF.4a), so the 4 slices went in together. Spec 6 bullet "Borrowed enums", spec 9 linear
+enum line, manual ch6 "Borrowed enums" (doctested).
+- Parser: `ref enum`, `linear enum`, `linear ref enum` set `Enumeration::ref_enum` / `linear`. Both fmt engines
+  keep the prefixes (fmt-cx `declaration` eats `linear` / `ref` before `enum`; it refused `linear struct` with
+  FMT0003 before, fixed too). Hover shows the prefixes. Tree-sitter: CLI not on host -> debt row.
+- Checker: enum traits `borrows` = `ref_enum` (so `Type::ref_struct()` and every b6 storage check cover ref enums
+  unchanged), `linear_root` / `linear` = `linear`, `copyable` false for linear; generic instances copy both
+  flags. Plain enum payload holding `&T` / `ref T` / a ref struct -> E0204 / E0207 with a "declare `ref enum`"
+  hint; ref enum payloads skip those rules.
+- Borrow engine: `borrow_paths` / `reference_type` / `available` gained enum branches keyed by the {variant,
+  field} projection Result already uses, so variant literal loans, by-value match bindings, reassignment,
+  destructor loan hold and linear per-arm consumption reuse the struct machinery.
+- Fix found on the way: the sparse crosscheck's static defs (`MayDefs::slot_members`) missed the parameter local
+  when a write went through a reborrow of a borrowing parameter's referent (field reborrow, `&mut` match payload)
+  -> E9000 (debt row: `test_linear_through_parameter`); a write through an unreached pointer (`*c_call() = 0`,
+  class -1) read out of range (silent exit 3). Both fixed; `test_static_defs_parameter_reborrow` fails on old code.
+- Tests: `test_ref_enum_runs` (Placement / Guard drop / generic `Acquired<B>` over a linear ref struct /
+  `Binding<ref T>`, O0 + release, RECHECK + sparse crosscheck), `test_ref_enum_rules` (26 rejects over E0204 /
+  E0207 / E0202 / E0205 / E0208 + accepts), `test_ref_enum_error_exit_cleanup` (trace), K20 dropck ref enum row.
+  borrow-diff fast: 0 hard, 0 soft. Borrow model seeds (slice 3 check) not added: debt row.
+
+Calls:
+- **D-C326** `linear enum` (no `ref`) is accepted too, symmetric with `linear struct`; the aggregate rule still
+  makes any enum with a linear payload linear.
+- **D-C327** A linear enum with a destructor cannot be consumed yet: match by value on a destructor enum stays
+  E0206. Follow-up (debt row): defining-module match-consume that skips the destructor, like D-C324.
+- **D-C328** Storage errors for a ref enum reuse the ref struct wording ("a ref struct cannot ...") instead of a
+  new message per kind; debt row to name the kind.
+
 ## R4-14 Multi-source returned borrows: `from a, b`
 
 ### 1. Need

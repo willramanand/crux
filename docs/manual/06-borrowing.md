@@ -825,3 +825,63 @@ fn main(): i32 {
 
 An element of an array of noncopyable values is borrowed like a field: `&a[i]` is a loan on `a`, and
 `&mut a[i]` an exclusive one. Moving it out (`move a[i]`) is `E0206` (chapter 11).
+
+## Borrowed enums (`ref enum`)
+
+A plain enum payload cannot hold a reference either (`E0204`, with the hint "declare `ref enum`"). A `ref enum`
+is the tagged-union form of a ref struct: each payload may borrow, and the value keeps the loans of the variant
+it holds. A `match` by value moves them into the bindings:
+
+```crux run expect-exit=42
+module borrowing::ref_enum;
+
+ref enum Pick {
+    none,
+    one { r: &i32 },
+}
+
+fn pick(x: &i32, take: bool): Pick {
+    if (take) {
+        return Pick.one { r: x };
+    }
+    return Pick.none;
+}
+
+fn main(): i32 {
+    var value = 42;
+    let p = pick(&value, true);
+    var result = 0;
+    match p {
+        .one { r } => { result = *r; },
+        .none => {},
+    }
+    value = 0; // fine: `p` and `r` are not used after this
+    return result + value;
+}
+```
+
+All ref struct rules apply: the value lives in locals, parameters, results, ref struct fields and other
+ref enum payloads only (`E0207` in a plain struct field), and writing `value` while `p` is used later is
+`E0202`:
+
+```crux expect-error=E0202
+module borrowing::ref_enum_live;
+
+ref enum Pick {
+    none,
+    one { r: &i32 },
+}
+
+fn main(): i32 {
+    var value = 42;
+    let p = Pick.one { r: &value };
+    value = 0;
+    match p {
+        .one { r } => { return *r; },
+        .none => { return 0; },
+    }
+}
+```
+
+`linear enum` and `linear ref enum` declare an enum that must be consumed (chapter 5): a by-value `match`
+whose arms each consume their linear bindings ends it.
