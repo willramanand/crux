@@ -151,33 +151,6 @@ void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
 }
 } // namespace
 
-ObjectFormat object_format(std::string_view triple) {
-    // arch-vendor-os[-env]: match whole components, so a vendor or env named e.g. "windowsfoo"
-    // never counts.
-    bool coff = false;
-    bool mach_o = false;
-    size_t start = 0;
-    for (int index = 0; start <= triple.size(); ++index) {
-        const size_t end = std::min(triple.find('-', start), triple.size());
-        const std::string_view part = triple.substr(start, end - start);
-        if (index == 1 && part == "apple") {
-            mach_o = true;
-        }
-        if (index >= 2) {
-            if (part.starts_with("darwin") || part.starts_with("macos") ||
-                part.starts_with("ios") || part.starts_with("tvos") ||
-                part.starts_with("watchos")) {
-                mach_o = true;
-            } else if (part == "windows" || part == "win32" || part == "cygwin") {
-                coff = true;
-            } else if (part == "elf") {
-                return ObjectFormat::elf; // llvm::Triple: an `-elf` env overrides the OS default
-            }
-        }
-        start = end + 1;
-    }
-    return mach_o ? ObjectFormat::mach_o : coff ? ObjectFormat::coff : ObjectFormat::elf;
-}
 bool initialize_llvm_target(std::string_view triple) {
     return initialize_target(llvm_api(), triple);
 }

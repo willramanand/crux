@@ -126,23 +126,35 @@ const TargetDescription* find_target(std::string_view name) {
     }
     return nullptr;
 }
-bool triple_has_comdats(std::string_view triple) {
-    // arch-vendor-os[-env]: whole components, as codegen's object_format reads them.
+ObjectFormat object_format(std::string_view triple) {
+    // arch-vendor-os[-env]: match whole components, so a vendor or env named e.g. "windowsfoo"
+    // never counts.
+    bool coff = false;
+    bool mach_o = false;
     size_t start = 0;
     for (int index = 0; start <= triple.size(); ++index) {
         const size_t end = std::min(triple.find('-', start), triple.size());
         const std::string_view part = triple.substr(start, end - start);
         if (index == 1 && part == "apple") {
-            return false;
+            mach_o = true;
         }
-        if (index >= 2 &&
-            (part.starts_with("darwin") || part.starts_with("macos") || part.starts_with("ios") ||
-             part.starts_with("tvos") || part.starts_with("watchos"))) {
-            return false;
+        if (index >= 2) {
+            if (part.starts_with("darwin") || part.starts_with("macos") ||
+                part.starts_with("ios") || part.starts_with("tvos") ||
+                part.starts_with("watchos")) {
+                mach_o = true;
+            } else if (part == "windows" || part == "win32" || part == "cygwin") {
+                coff = true;
+            } else if (part == "elf") {
+                return ObjectFormat::elf; // llvm::Triple: an `-elf` env overrides the OS default
+            }
         }
         start = end + 1;
     }
-    return true;
+    return mach_o ? ObjectFormat::mach_o : coff ? ObjectFormat::coff : ObjectFormat::elf;
+}
+bool triple_has_comdats(std::string_view triple) {
+    return object_format(triple) != ObjectFormat::mach_o;
 }
 const TargetDescription& host_target() noexcept {
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))

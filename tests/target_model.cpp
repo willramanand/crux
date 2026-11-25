@@ -84,6 +84,21 @@ void run() {
     }
     require(!sanitizer_runtime_missing(*find_target("linux-x64"), "address", output),
             "only Windows copies the ASan runtime");
+    // HX1.5 nit: COMDATs follow the one triple parser (object_format): COFF + ELF yes, Mach-O no.
+    for (const char* triple :
+         {"x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-w64-windows-gnu",
+          "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin-elf",
+          "x86_64-windowsx-linux-gnu"}) {
+        require(triple_has_comdats(triple), "COFF and ELF triples have COMDATs");
+    }
+    for (const char* triple : {"arm64-apple-darwin", "x86_64-apple-darwin",
+                               "x86_64-apple-macosx14.0", "aarch64-unknown-ios17"}) {
+        require(!triple_has_comdats(triple), "Mach-O triples have no COMDATs");
+    }
+    for (const auto& target : all) {
+        require(triple_has_comdats(target.llvm_triple) != (std::string_view(target.os) == "macos"),
+                "every macOS profile and only those lack COMDATs");
+    }
 }
 } // namespace
 int main() {

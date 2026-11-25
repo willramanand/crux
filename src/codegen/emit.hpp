@@ -4,6 +4,8 @@
 // switches (step 11).
 #pragma once
 
+#include "target.hpp"
+
 #include <llvm-c/Types.h>
 #include <string>
 #include <string_view>
@@ -27,11 +29,6 @@ struct EmitOptions {
     std::string cpu = "x86-64";
     std::string features = {};
 };
-// The object file format LLVM picks for a triple (llvm::Triple's default: apple / darwin / macos
-// / ios -> Mach-O, windows / win32 / cygwin -> COFF, everything else ELF). Selects the per-function
-// section scheme (6c D-C40); the C API has no getter for it.
-enum class ObjectFormat { coff, elf, mach_o };
-ObjectFormat object_format(std::string_view triple);
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
 };

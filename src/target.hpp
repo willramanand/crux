@@ -22,6 +22,11 @@ struct TargetDescription {
 std::span<const TargetDescription> target_descriptions();
 const TargetDescription* find_target(std::string_view name);
 const TargetDescription& host_target() noexcept;
+// The object file format LLVM picks for a triple (llvm::Triple's default: apple / darwin / macos
+// / ios -> Mach-O, windows / win32 / cygwin -> COFF, everything else ELF). Selects the per-function
+// section scheme (6c D-C40); the C API has no getter for it.
+enum class ObjectFormat { coff, elf, mach_o };
+ObjectFormat object_format(std::string_view triple);
 // Whether the object format of an LLVM `triple` has COMDATs: Mach-O (`arm64-apple-darwin`) has
 // none, so a `linkonce_odr` definition there carries no `comdat` (ld64 keeps one weak_def copy).
 bool triple_has_comdats(std::string_view triple);

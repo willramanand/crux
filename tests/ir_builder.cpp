@@ -642,6 +642,23 @@ void cgu_linkage() {
                     "define hidden void @\"odd \\22name\\22\"() {\nentry:\n  br label %b0\nb0:\n"
                     "  ret void\n}\n\n",
             "definitions: " + code);
+    // HX1.5 nit (5d14cea9): Mach-O has no COMDATs, so the same linkonce_odr definition carries
+    // none there and no `$name = comdat any` line is declared.
+    IrTypes mach_types;
+    TextSink mach{mach_types, {}, "arm64-apple-darwin"};
+    ModuleBuilder mach_module{mach_types, mach};
+    FunctionBuilder mach_fn{mach_types, mach_module};
+    const Callee mach_helper{
+        "crux_drop$a.T", mach_types.void_type(), {mach_types.ptr()}, {IrType{}}, {}};
+    mach_module.declare(mach_helper);
+    mach_fn.define("linkonce_odr hidden", mach_helper, {{{}, "%object"}}, {});
+    mach_fn.ret();
+    mach_fn.close();
+    require(mach.declarations_text().empty(), "Mach-O declarations: " + mach.declarations_text());
+    const auto mach_code = mach.take_code();
+    require(mach_code == "define linkonce_odr hidden void @crux_drop$a.T(ptr %object) {\nentry:\n"
+                         "  ret void\n}\n\n",
+            "Mach-O definition: " + mach_code);
 }
 } // namespace
 
