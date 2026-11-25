@@ -1600,8 +1600,10 @@ Decided: native Crux rewrite, C3 code = reference only, use Crux features to imp
 Readiness check at every milestone end -> tell user when met:
 - Rhift: R4 generics + H2 `unsafe`/raw ptrs, R6 C interop + header import (D3D12/Vulkan), H9 COM, H7 SIMD + H4 atomics, H3 `hlsl_cbuffer`/std430 checks, R5 allocators.
 - Ptah (after Rhift usable): + closures/callbacks, traits, R8 concurrency, text/Unicode std, owned String.
-- **Order (user 2026-11-24): Ptah after Rhift (G4), before V Vortex rewrite.** Ptah phase (design doc first)
-  slots between G4 and V; Vortex UI (D-V8) builds on finished Ptah.
+- **Order (user 2026-11-24, lead plan approved): Rhift G1-G4 -> Ptah core -> Vortex, Ptah full driven by Vortex.**
+  Ptah core (design doc first) = text, layout, input, base widgets: only what Vortex UI needs (menus, HUD, editor
+  panels; scope from vortex-rewrite.md UI needs). V engine / world work (kiln, kiln_ecs, D-V2 / D-V7) starts in a
+  parallel lane during Ptah core; V UI (D-V8) waits for Ptah core. Ptah full grows from real Vortex UI use.
 - [ ] (-> H7m H7.7-H7.10, `docs/architecture/simd.md`) Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
