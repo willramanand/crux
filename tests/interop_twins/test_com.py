@@ -509,10 +509,18 @@ def main():
         folder.mkdir()
         (folder / "main.cx").write_text(OLE_SOURCE, encoding="utf-8")
         exe = folder / f"ole{EXE}"
+        # H9.6: importing std::win::ole links ole32 by itself (no --link-lib); naming it too
+        # links it once.
         built = subprocess.run([str(cruxc), "build", str(folder / "main.cx"), "-o", str(exe),
-                                "--link-lib=ole32", "--cache-root", str(folder / "cache")],
+                                "--cache-root", str(folder / "cache")],
                                capture_output=True, text=True, timeout=300, cwd=folder)
-        if expect("ole builds with --link-lib=ole32", built.returncode == 0,
+        twice = subprocess.run([str(cruxc), "build", str(folder / "main.cx"), "-o",
+                                str(folder / f"ole-named{EXE}"), "--link-lib=ole32",
+                                "--cache-root", str(folder / "cache-named")],
+                               capture_output=True, text=True, timeout=300, cwd=folder)
+        expect("ole builds with --link-lib=ole32 named as well", twice.returncode == 0,
+               twice.stdout + twice.stderr)
+        if expect("ole builds without --link-lib (std module system link)", built.returncode == 0,
                   built.stdout + built.stderr):
             ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
             expect("ole: CoCreateInstance(WIC factory) ok, unknown CLSID fails, not-initialized "

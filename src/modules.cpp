@@ -876,6 +876,27 @@ std::string shipped_std_text(std::string_view relative) {
     return read.status == BoundedRead::Ok ? read.text : std::string{};
 }
 
+std::vector<std::string_view> module_system_links(std::string_view module, bool shipped_std,
+                                                  std::string_view os) {
+    struct Row {
+        std::string_view module, os, library;
+    };
+    // Bare names, resolved by the linker's own SDK search (link_library_argument).
+    static constexpr std::array<Row, 2> table{{
+        {"std.win.ole", "windows", "ole32"},
+        {"std.win.bstr", "windows", "oleaut32"},
+    }};
+    std::vector<std::string_view> libs;
+    if (shipped_std) {
+        for (const Row& row : table) {
+            if (row.module == module && row.os == os) {
+                libs.push_back(row.library);
+            }
+        }
+    }
+    return libs;
+}
+
 std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std) {
     // `links = [...]` of shipped std modules (vendored-c.md step 6, D-C35): module -> vendored
     // libraries (names under lib/crux/vendor). Empty until a std module binds vendored C (M3).

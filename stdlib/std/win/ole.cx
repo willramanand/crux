@@ -1,8 +1,7 @@
 /// COM apartments and object creation (Windows, `ole32`; H9.3c, native-interop.md `### COM`).
 ///
-/// Split from `std::win::com` so only programs that create objects link `ole32`: build them
-/// with `--link-lib=ole32` (or `[libraries] ole32` in `crux.toml`). `Com<T>` itself needs no
-/// library.
+/// Split from `std::win::com` so only programs that create objects link `ole32`: importing this
+/// module links it (no `--link-lib` needed). `Com<T>` itself needs no library.
 ///
 /// ```crux
 /// let apartment = try ole::initialize();

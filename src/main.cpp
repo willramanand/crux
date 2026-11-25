@@ -1786,6 +1786,22 @@ static int run_compiler(int argc, char** argv) {
             for (const auto& library : link_libraries) {
                 link_extra.push_back(link_library_argument(*selected, library));
             }
+            // H9.6: shipped std modules' OS import libraries (ole32 for std::win::ole), once
+            // each, unless `--link-lib` named them already. A function of the program's module
+            // set, which the CGU keys already cover.
+            std::vector<std::string> system_links;
+            for (const auto& unit : program.units) {
+                for (const auto library :
+                     module_system_links(unit->module.name, unit->shipped_std, selected->os)) {
+                    if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
+                            link_libraries.end() &&
+                        std::find(system_links.begin(), system_links.end(), library) ==
+                            system_links.end()) {
+                        system_links.emplace_back(library);
+                        link_extra.push_back(link_library_argument(*selected, library));
+                    }
+                }
+            }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);
             // Test-only (vendor-cruxc-link ctest): CRUX_INTERNAL_LINK_LINE=<file> records the

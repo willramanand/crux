@@ -57,6 +57,10 @@ std::filesystem::path vendor_root_for(const std::filesystem::path& compiler);
 // filled as std modules gain extern C bindings (M3). Any module, test-only:
 // CRUX_INTERNAL_VENDOR_LINKS="<module>=<lib>[,<lib>...][;...]" (fixture modules until then).
 std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std);
+// H9.6: the OS import libraries a shipped std module binds (`std.win.ole` -> ole32 on
+// Windows), linked like `--link-lib` whenever the module is in the program. Fixed table.
+std::vector<std::string_view> module_system_links(std::string_view module, bool shipped_std,
+                                                  std::string_view os);
 // The toolchain's vendor root (vendor_root_for the running compiler); test-only
 // CRUX_INTERNAL_VENDOR_ROOT=<dir> replaces it (fake installed trees).
 std::filesystem::path vendor_root();
