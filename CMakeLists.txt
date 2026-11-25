@@ -258,23 +258,31 @@ if(CRUX_RUNTIME_TRIPLE)
       sinf:1 cosf:1 tanf:1 sincosf:5 asinf:1 acosf:1 atanf:1 atan2f:2
       sinhf:1 coshf:1 tanhf:1 asinhf:1 acoshf:1 atanhf:1
       cbrt:3 hypot:4 exp:3 exp2:3 expm1:3 log:3 log2:3 log10:3 log1p:3 pow:4
-      sin:3 cos:3 tan:3 sincos:6 asin:3 acos:3 atan:3 atan2:4)
+      sin:3 cos:3 tan:3 sincos:6 asin:3 acos:3 atan:3 atan2:4
+      sinh:7 cosh:8 tanh:9 asinh:10 acosh:11 atanh:12)
   foreach(entry IN LISTS CRUX_MATH_FUNCTIONS)
     string(REPLACE ":" ";" parts "${entry}")
     list(GET parts 0 name)
     list(GET parts 1 kind)
+    # Kinds 7-12 (D923): f64 hyperbolics LLVM libc lacks, derived in runtime/math.cpp itself.
+    set(header -include "shared/math/${name}.h")
+    set(header_file "${CRUX_LIBC_DIR}/shared/math/${name}.h")
+    if(kind GREATER 6)
+      set(header "")
+      set(header_file "")
+    endif()
     set(member "${CRUX_RUNTIME_DIR}/math/crux_math_${name}.o")
     add_custom_command(
       OUTPUT "${member}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRUX_RUNTIME_DIR}/math"
       COMMAND "${CRUX_CLANG}" -x c++ -target "${CRUX_RUNTIME_TRIPLE}" -std=c++17 -O2 -ffreestanding
-              -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics -U__linux__ -U__APPLE__
-              -U__MACH__ -DLIBC_FULL_BUILD -DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_UNDEFINED
+              -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-math-errno -ffp-contract=off -U__linux__
+              -U__APPLE__ -U__MACH__ -DLIBC_FULL_BUILD -DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_UNDEFINED
               -DLIBC_COPT_USE_C_ASSERT "-DLIBC_ASSERT(x)=" -DLIBC_NAMESPACE=__crux_libc -DLIBC_MATH=0x2C
-              "-I${CRUX_LIBC_DIR}" "-I${CRUX_LIBC_DIR}/include" -include "shared/math/${name}.h"
+              "-I${CRUX_LIBC_DIR}" "-I${CRUX_LIBC_DIR}/include" ${header}
               "-DCRUX_MATH_NAME=${name}" "-DCRUX_MATH_KIND=${kind}" -ffunction-sections -fdata-sections
               -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" -MD -MF "${member}.d" -o "${member}"
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" "${CRUX_LIBC_DIR}/shared/math/${name}.h"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" ${header_file}
       DEPFILE "${member}.d"
       COMMENT "Precompiling crux_math_${name}"
       VERBATIM)

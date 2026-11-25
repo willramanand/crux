@@ -23,6 +23,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::io` (50 items, `stdlib/std/io.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
+- `std::math` (19 items, `stdlib/std/math.cx`)
 - `std::memory` (27 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (42 items, `stdlib/std/memory/core.cx`)
@@ -466,6 +467,30 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Iterator` | interface | `pub interface Iterator` | A source of items, one per `next` call until it returns `null`. |
+
+## `std::math`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `PI:` | const | `pub const PI: f64 = 3.14159265358979323846264338327950288` | Archimedes' constant (π). |
+| `TAU:` | const | `pub const TAU: f64 = 6.28318530717958647692528676655900577` | The full circle constant (τ = 2π). |
+| `E:` | const | `pub const E: f64 = 2.71828182845904523536028747135266250` | Euler's number (e). |
+| `SQRT_2:` | const | `pub const SQRT_2: f64 = 1.41421356237309504880168872420969808` | sqrt(2). |
+| `FRAC_1_SQRT_2:` | const | `pub const FRAC_1_SQRT_2: f64 = 0.707106781186547524400844362104849039` | 1 / sqrt(2). |
+| `LN_2:` | const | `pub const LN_2: f64 = 0.693147180559945309417232121458176568` | ln(2). |
+| `LN_10:` | const | `pub const LN_10: f64 = 2.30258509299404568401799145468436421` | ln(10). |
+| `LOG2_E:` | const | `pub const LOG2_E: f64 = 1.44269504088896340735992468100189214` | log2(e). |
+| `LOG10_E:` | const | `pub const LOG10_E: f64 = 0.434294481903251827651128918916605082` | log10(e). |
+| `LOG2_10:` | const | `pub const LOG2_10: f64 = 3.32192809488736234787031942948939018` | log2(10). |
+| `LOG10_2:` | const | `pub const LOG10_2: f64 = 0.301029995663981195213738894724493027` | log10(2). |
+| `FRAC_PI_2:` | const | `pub const FRAC_PI_2: f64 = 1.57079632679489661923132169163975144` | π / 2. |
+| `FRAC_PI_3:` | const | `pub const FRAC_PI_3: f64 = 1.04719755119659774615421446109316763` | π / 3. |
+| `FRAC_PI_4:` | const | `pub const FRAC_PI_4: f64 = 0.785398163397448309615660845819875721` | π / 4. |
+| `FRAC_PI_6:` | const | `pub const FRAC_PI_6: f64 = 0.52359877559829887307710723054658381` | π / 6. |
+| `FRAC_PI_8:` | const | `pub const FRAC_PI_8: f64 = 0.39269908169872415480783042290993786` | π / 8. |
+| `FRAC_1_PI:` | const | `pub const FRAC_1_PI: f64 = 0.318309886183790671537767526745028724` | 1 / π. |
+| `FRAC_2_PI:` | const | `pub const FRAC_2_PI: f64 = 0.636619772367581343075535053490057448` | 2 / π. |
+| `FRAC_2_SQRT_PI:` | const | `pub const FRAC_2_SQRT_PI: f64 = 1.12837916709551257389615890312154517` | 2 / sqrt(π). |
 
 ## `std::memory`
 

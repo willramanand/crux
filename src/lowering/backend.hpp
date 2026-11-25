@@ -387,6 +387,8 @@ class Backend {
     // H7.1 integer bit / byte methods (text `int.<op>`, cast_type the integer type): LLVM
     // ctpop / ctlz / cttz / fshl / fshr / bswap / bitreverse; `*_bytes` go through memory.
     Value int_method(const Expr& e);
+    Value float_method(const Expr& e);
+    void float_sin_cos(const Expr& e, const Addr& dest);
     // H7.3 Simd<T, N> (src/lowering/simd.cpp): lane-wise operators, `simd.<op>` methods, the
     // expected-type literal and `to_array` into an array place.
     Value simd_arithmetic(const Expr& e, const Value& x, const Value& y);

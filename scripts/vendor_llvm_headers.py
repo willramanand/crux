@@ -166,7 +166,7 @@ LIBC_MATH_TRIPLES = [
 # libc headers take their generic (OS-free) paths; math is OS-independent.
 LIBC_MATH_FLAGS = [
     "-std=c++17", "-O2", "-ffreestanding", "-nostdinc++", "-fno-exceptions", "-fno-rtti",
-    "-fno-threadsafe-statics", "-U__linux__", "-U__APPLE__", "-U__MACH__", "-DLIBC_FULL_BUILD",
+    "-fno-threadsafe-statics", "-fno-math-errno", "-ffp-contract=off", "-U__linux__", "-U__APPLE__", "-U__MACH__", "-DLIBC_FULL_BUILD",
     "-DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_UNDEFINED", "-DLIBC_COPT_USE_C_ASSERT", "-DLIBC_ASSERT(x)=",
     "-DLIBC_NAMESPACE=__crux_libc", "-DLIBC_MATH=0x2C",
 ]

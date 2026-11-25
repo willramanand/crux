@@ -618,6 +618,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             fn.store(int_method(e), dest); // H7.1 `to_*_bytes(): u8[N]`
             return;
         }
+        if (e.text == "float.sin_cos") {
+            float_sin_cos(e, dest); // H7.7 `[sin, cos]`
+            return;
+        }
         if (e.text == "simd.to_array") {
             simd_to_array(e, dest);
             return;
@@ -1046,6 +1050,103 @@ AtomicOrder atomic_order(std::string_view name) {
     return AtomicOrder::SeqCst;
 }
 } // namespace
+Value Backend::float_method(const Expr& e) {
+    // H7.7 (simd.md D-H7.10, D920-D923): `float.<op>` on an f32 / f64 receiver.
+    const std::string_view op = std::string_view(e.text).substr(std::string_view("float.").size());
+    const auto& t = e.cast_type;
+    const IrType it = ir(t);
+    const bool f32 = t.name == "f32";
+    const std::string suffix = f32 ? "f32" : "f64";
+    const auto x = expression(*e.args[0]);
+    const auto operand = [&](size_t i) { return expression(*e.args[i]); };
+    const auto constant = [&](double value) {
+        return fn.floating_constant(
+            it, floating_bits(f32 ? static_cast<double>(static_cast<float>(value)) : value));
+    };
+    const auto intrinsic = [&](const std::string& name, const std::vector<Value>& args) {
+        return fn.intrinsic_call("llvm." + name + "." + suffix, it, args);
+    };
+    // The vendored LLVM libc symbol (runtime/math.cpp): libm name, `f` suffix for f32.
+    const auto runtime = [&](std::string_view name, const std::vector<Value>& args) {
+        const auto& callee = module.callee("crux_math_" + std::string(name) + (f32 ? "f" : ""));
+        std::vector<Arg> passed(args.begin(), args.end());
+        return *fn.call(callee, passed);
+    };
+    static const std::map<std::string, std::string, std::less<>> exact{
+        {"sqrt", "sqrt"},   {"floor", "floor"}, {"ceil", "ceil"},
+        {"round", "round"}, {"trunc", "trunc"}, {"abs", "fabs"},
+    };
+    if (const auto found = exact.find(op); found != exact.end()) {
+        return intrinsic(found->second, {x});
+    }
+    if (op == "copysign") {
+        return intrinsic("copysign", {x, operand(1)});
+    }
+    if (op == "round_ties_even") {
+        // Inline, no `roundeven` libcall (UCRT lacks it; x86-64 v1 has no roundsd):
+        // |x| < 2^p-1 -> (|x| + 2^p-1) - 2^p-1 rounds ties to even exactly; sign restored (-0.4 ->
+        // -0.0); larger, inf and NaN are already integral.
+        const auto a = intrinsic("fabs", {x});
+        const auto big = constant(f32 ? 0x1p23 : 0x1p52);
+        const auto rounded = fn.binary(BinOp::FSub, fn.binary(BinOp::FAdd, a, big), big);
+        return fn.select(fn.fcmp(FPred::Olt, a, big), intrinsic("copysign", {rounded, x}), x);
+    }
+    if (op == "mul_add") {
+        const auto b = operand(1);
+        return intrinsic("fma", {x, b, operand(2)});
+    }
+    if (op == "fract") {
+        return fn.binary(BinOp::FSub, x, intrinsic("trunc", {x})); // exact (Rust fract)
+    }
+    if (op == "signum") {
+        // NaN stays NaN, else +-1 by the sign bit (Rust signum: -0.0 -> -1.0).
+        return fn.select(fn.fcmp(FPred::Uno, x, x), x, intrinsic("copysign", {constant(1.0), x}));
+    }
+    if (op == "clamp") {
+        // D922: `x < lo ? lo : x > hi ? hi : x`; NaN x stays NaN; no panic on lo > hi.
+        const auto lo = operand(1);
+        const auto hi = operand(2);
+        const auto upper = fn.select(fn.fcmp(FPred::Ogt, x, hi), hi, x);
+        return fn.select(fn.fcmp(FPred::Olt, x, lo), lo, upper);
+    }
+    if (op == "to_radians" || op == "to_degrees") {
+        // One rounding of the exact product by the CR constant (Rust: x * (PI / 180)).
+        constexpr double pi_over_180 = 0.017453292519943295;
+        constexpr double d180_over_pi = 57.29577951308232;
+        return fn.binary(BinOp::FMul, x, constant(op == "to_radians" ? pi_over_180 : d180_over_pi));
+    }
+    static const std::map<std::string, std::string, std::less<>> libm{
+        {"cbrt", "cbrt"},   {"exp", "exp"},     {"exp2", "exp2"},   {"exp_m1", "expm1"},
+        {"ln", "log"},      {"log2", "log2"},   {"log10", "log10"}, {"ln_1p", "log1p"},
+        {"sin", "sin"},     {"cos", "cos"},     {"tan", "tan"},     {"asin", "asin"},
+        {"acos", "acos"},   {"atan", "atan"},   {"sinh", "sinh"},   {"cosh", "cosh"},
+        {"tanh", "tanh"},   {"asinh", "asinh"}, {"acosh", "acosh"}, {"atanh", "atanh"},
+        {"hypot", "hypot"}, {"powf", "pow"},    {"atan2", "atan2"},
+    };
+    if (const auto found = libm.find(op); found != libm.end()) {
+        if (e.args.size() == 2) {
+            return runtime(found->second, {x, operand(1)});
+        }
+        return runtime(found->second, {x});
+    }
+    if (op == "powi") {
+        // `powi` = CR pow (not llvm.powi): n -> T (exact for f64; f32 exact for |n| <= 2^24).
+        return runtime("pow", {x, fn.cast(CastOp::SIToFP, operand(1), it)});
+    }
+    throw std::logic_error("internal error: unknown float method " + std::string(op));
+}
+// `x.sin_cos()`: crux_math_sincos{f}(x, &out[0], &out[1]) straight into the destination.
+void Backend::float_sin_cos(const Expr& e, const Addr& dest) {
+    const bool f32 = e.cast_type.name == "f32";
+    const auto x = expression(*e.args[0]);
+    const auto& callee = module.callee(f32 ? "crux_math_sincosf" : "crux_math_sincos");
+    const auto at = [&](int i) {
+        return fn.element(dest, fn.integer(types.i64(), std::to_string(i)), true).value(types);
+    };
+    const auto sin_out = at(0);
+    const auto cos_out = at(1);
+    fn.call(callee, {x, sin_out, cos_out});
+}
 Value Backend::int_method(const Expr& e) {
     const std::string_view op = std::string_view(e.text).substr(std::string_view("int.").size());
     const auto& t = e.cast_type;
@@ -1215,6 +1316,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op.starts_with("int.")) {
         return int_method(e);
+    }
+    if (op.starts_with("float.")) {
+        return float_method(e);
     }
     if (op.starts_with("simd.")) {
         return simd_method(e);

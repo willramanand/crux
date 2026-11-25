@@ -10125,6 +10125,87 @@ class Checker {
         }
         return true;
     }
+    // H7.7 (simd.md D-H7.10, D920-D923): compiler-known math methods on `f32` / `f64`.
+    // `x.op(..)` becomes Expr::PointerMethod "float.<op>" (args = the receiver + its operands,
+    // cast_type = the float type). Transcendentals call the correctly-rounded crux_math_*
+    // runtime members; the rest are exact IEEE operations. f16 / bf16 have none yet (debt).
+    enum class FloatArgs : uint8_t { None, Same, SameTwo, I32 };
+    static const FloatArgs* float_method_info(std::string_view name) {
+        using A = FloatArgs;
+        static const std::map<std::string, FloatArgs, std::less<>> table{
+            {"sqrt", A::None},       {"cbrt", A::None},       {"hypot", A::Same},
+            {"exp", A::None},        {"exp2", A::None},       {"exp_m1", A::None},
+            {"ln", A::None},         {"log2", A::None},       {"log10", A::None},
+            {"ln_1p", A::None},      {"powf", A::Same},       {"powi", A::I32},
+            {"sin", A::None},        {"cos", A::None},        {"tan", A::None},
+            {"sin_cos", A::None},    {"asin", A::None},       {"acos", A::None},
+            {"atan", A::None},       {"atan2", A::Same},      {"sinh", A::None},
+            {"cosh", A::None},       {"tanh", A::None},       {"asinh", A::None},
+            {"acosh", A::None},      {"atanh", A::None},      {"floor", A::None},
+            {"ceil", A::None},       {"round", A::None},      {"round_ties_even", A::None},
+            {"trunc", A::None},      {"fract", A::None},      {"abs", A::None},
+            {"copysign", A::Same},   {"signum", A::None},     {"clamp", A::SameTwo},
+            {"mul_add", A::SameTwo}, {"to_radians", A::None}, {"to_degrees", A::None},
+        };
+        const auto found = table.find(name);
+        return found == table.end() ? nullptr : &found->second;
+    }
+    static std::optional<Type> float_method_type(Type receiver, std::string_view name) {
+        while (receiver.reference()) {
+            receiver = *receiver.element;
+        }
+        if (receiver.form != Type::Named || !receiver.floating() || receiver.half() ||
+            !float_method_info(name)) {
+            return std::nullopt;
+        }
+        if (name == "sin_cos") {
+            return Type::array(receiver, 2); // D921: [sin, cos] (no tuples)
+        }
+        return receiver;
+    }
+    // `x.sqrt()` .. on an f32 / f64 receiver; false when `e` is not one.
+    bool float_method(E& e) {
+        if (e->kind != Expr::MethodCall || e->args.empty()) {
+            return false;
+        }
+        const auto self_hint = hint(e->args[0]);
+        if (!self_hint || !float_method_type(*self_hint, e->text)) {
+            return false;
+        }
+        const std::string op = e->text;
+        const FloatArgs args = *float_method_info(op);
+        if (e->type_args) {
+            s.fail("E0102", "'" + op + "' is not generic; drop the type arguments", e->span);
+        }
+        expression(e->args[0]);
+        dereference(e->args[0]);
+        const Type t = e->args[0]->type;
+        const size_t count = args == FloatArgs::None ? 0 : args == FloatArgs::SameTwo ? 2 : 1;
+        const Type operand = args == FloatArgs::I32 ? Type{"i32"} : t;
+        if (e->args.size() != count + 1) {
+            s.fail("E0102",
+                   op + (count == 0   ? std::string(" takes no arguments")
+                         : count == 1 ? " takes one " + display_type(operand) + " argument"
+                                      : " takes two " + display_type(operand) + " arguments"),
+                   e->span);
+        }
+        for (size_t i = 1; i <= count; ++i) {
+            expression(e->args[i], operand);
+            dereference(e->args[i]);
+            if (!(e->args[i]->type == operand)) {
+                s.fail("E0102",
+                       op + " expects " + display_type(operand) + ", found " +
+                           display_type(e->args[i]->type),
+                       e->args[i]->span);
+            }
+        }
+        e->kind = Expr::PointerMethod;
+        e->type = *float_method_type(t, op);
+        e->cast_type = t;
+        e->is_place = false;
+        e->text = "float." + op;
+        return true;
+    }
     // H7.3 (spec SIMD rule 3): a lane-wise binary operator on two values of one Simd type. No
     // `==` / `<` (vectors implement neither Eq nor Order): compares are `lanes_*` methods.
     void simd_binary(E& e, bool logical, bool compare, bool shift) {
@@ -12130,6 +12211,9 @@ class Checker {
                 if (auto bits = type ? int_method_type(*type, method) : std::nullopt) {
                     return bits;
                 }
+                if (auto math = type ? float_method_type(*type, method) : std::nullopt) {
+                    return math;
+                }
                 if (auto lanes = type ? simd_method_type(*type, method) : std::nullopt) {
                     return lanes;
                 }
@@ -12178,6 +12262,9 @@ class Checker {
             }
             if (auto bits = type ? int_method_type(*type, e->text) : std::nullopt) {
                 return bits;
+            }
+            if (auto math = type ? float_method_type(*type, e->text) : std::nullopt) {
+                return math;
             }
             if (auto lanes = type ? simd_method_type(*type, e->text) : std::nullopt) {
                 return lanes;
@@ -13532,6 +13619,9 @@ class Checker {
             }
             if (int_method(e)) {
                 break; // H7.1 integer bit / byte methods
+            }
+            if (float_method(e)) {
+                break; // H7.7 f32 / f64 math methods
             }
             if (simd_method(e)) {
                 break; // H7.3 Simd lane methods

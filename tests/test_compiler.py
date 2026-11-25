@@ -10,6 +10,7 @@ import random
 import re
 import shutil
 import struct
+from fractions import Fraction
 import subprocess
 import sys
 import tempfile
@@ -167,6 +168,58 @@ def wide_cast_model(value, source, target):
     number = int(value)  # float sources truncate toward zero
     low, high = WIDE_TYPES.get(target) or NARROW_TYPES[target]
     return ("ok", number) if low <= number <= high else ("trap", "P0004")
+
+
+# H7.7 (D924): a Crux program printing, per tests/vectors/math.json key, the largest ulp
+# distance of the method from the reference over its cases (NaN == any NaN; sin / cos also
+# check sin_cos). Integer ulp distance over the sign-magnitude order.
+def math_vector_program(table):
+    out = ["module mathvec;", "import std::io;", "import std::memory;",
+           "fn ord(b: u64, sign: u64): i64 {",
+           "    if ((b & sign) != 0) { return 0 - ((b & (sign - 1)) as i64); }",
+           "    return b as i64;",
+           "}",
+           "fn dist(a: u64, b: u64, sign: u64, inf: u64): u64 {",
+           "    let nan_a = (a & (sign - 1)) > inf;",
+           "    let nan_b = (b & (sign - 1)) > inf;",
+           "    if (nan_a || nan_b) { if (nan_a && nan_b) { return 0; } return 18446744073709551615; }",
+           "    let d = ord(a, sign) - ord(b, sign);",
+           "    if (d < 0) { return (0 - d) as u64; }",
+           "    return d as u64;",
+           "}"]
+    calls = []
+    for key, cases in sorted(table.items()):
+        name, ty = key.split(".")
+        bits = "u32" if ty == "f32" else "u64"
+        sign, inf = ("2147483648", "2139095040") if ty == "f32" else ("9223372036854775808", "9218868437227405312")
+        fn = f"v_{name}_{ty}"
+        n = len(cases)
+        binary = len(cases[0]) == 3
+        lit = lambda col: ", ".join("0x" + c[col] for c in cases)
+        out.append(f"fn {fn}(): u64 {{")
+        out.append(f"    let xs: {bits}[{n}] = [{lit(0)}];")
+        if binary:
+            out.append(f"    let ys: {bits}[{n}] = [{lit(1)}];")
+        out.append(f"    let ws: {bits}[{n}] = [{lit(-1)}];")
+        out.append("    var worst: u64 = 0;")
+        out.append("    for (var i: usize = 0; i < xs.len(); i += 1) {")
+        out.append(f"        let x = memory::bitcast<{ty}>(xs[i]);")
+        call = f"x.{name}(memory::bitcast<{ty}>(ys[i]))" if binary else f"x.{name}()"
+        results = [call]
+        if name in ("sin", "cos"):
+            results.append(f"x.sin_cos()[{0 if name == 'sin' else 1}]")
+        for r in results:
+            out.append(f"        let d{len(r)} = dist(memory::bitcast<{bits}>({r}) as u64, ws[i] as u64, {sign}, {inf});")
+            out.append(f"        if (d{len(r)} > worst) {{ worst = d{len(r)}; }}")
+        out.append("    }")
+        out.append("    return worst;")
+        out.append("}")
+        calls.append(f'    try io::println($"{key} {{{fn}()}}");')
+    out.append("fn main() fails io::Error {")
+    out.extend(calls)
+    out.append("    return ok();")
+    out.append("}")
+    return "\n".join(out) + "\n"
 
 
 def arraylist_model_hash(sequences):
@@ -16223,6 +16276,122 @@ fn main(): i32 {
         refused = self.invoke("build", source, "--target", "linux-arm64", "--format", "json")
         self.assertIn("E0901", refused.stdout)
         self.assertIn("--emit-obj", refused.stdout)
+
+    def test_float_math_vectors(self):
+        # H7.7 (simd.md D-H7.10, D924): every f32 / f64 math method against the committed
+        # reference table (scripts/gen_math_vectors.py, decimal oracle): 0 ulp everywhere (CR,
+        # vendored LLVM libc) except the derived f64 hyperbolics (D923: <= 1 ulp). O0 and O2.
+        table = json.loads((ROOT / "tests/vectors/math.json").read_text(encoding="ascii"))
+        self.assertEqual(len(table), 48)
+        source = self.fixture(math_vector_program(table))
+        derived = {f"{name}.f64" for name in ("sinh", "cosh", "tanh", "asinh", "acosh", "atanh")}
+        for mode in ((), ("--release",)):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", source, *mode)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                worst = dict(line.split() for line in result.stdout.splitlines())
+                self.assertEqual(set(worst), set(table))
+                for key, ulps in sorted(worst.items()):
+                    self.assertLessEqual(int(ulps), 1 if key in derived else 0, key)
+
+    def test_float_math_methods(self):
+        # H7.7 (D920-D923): special values, the exact methods and their edge cases, f32 vs f64
+        # spelling; bits printed by the program, compared here (NaN == any NaN).
+        def f64(v):
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        def f32(v):
+            return struct.unpack("<I", struct.pack("<f", v))[0]
+
+        inf, nan = math.inf, math.nan
+        fma = float(Fraction(0.1) * 10 - 1)
+        cases = [
+            ("(0.0 as f64).sin()", f64(0.0)), ("(-0.0 as f64).sin()", f64(-0.0)),
+            ("(1.0 as f64 / 0.0).exp()", f64(inf)), ("(-1.0 as f64 / 0.0).exp()", f64(0.0)),
+            ("(0.0 as f64).ln()", f64(-inf)), ("(-1.0 as f64).ln()", f64(nan)),
+            ("(-1.0 as f64).sqrt()", f64(nan)), ("(2.0 as f64).powf(10.0)", f64(1024.0)),
+            ("(0.0 as f64 / 0.0).powf(0.0)", f64(1.0)), ("(0.0 as f64).atan2(-0.0)", f64(math.pi)),
+            ("(-0.0 as f64).atan2(-0.0)", f64(-math.pi)), ("(-27.0 as f64).cbrt()", f64(-3.0)),
+            ("(2.0 as f64).powi(-2)", f64(0.25)), ("(10.0 as f64).powi(22)", f64(1e22)),
+            ("(-1.5 as f64).floor()", f64(-2.0)), ("(-1.5 as f64).ceil()", f64(-1.0)),
+            ("(-2.5 as f64).round()", f64(-3.0)), ("(-2.5 as f64).round_ties_even()", f64(-2.0)),
+            ("(3.5 as f64).round_ties_even()", f64(4.0)), ("(-0.4 as f64).round_ties_even()", f64(-0.0)),
+            ("(4503599627370497.0 as f64).round_ties_even()", f64(4503599627370497.0)),
+            ("(-1.7 as f64).trunc()", f64(-1.0)), ("(-1.75 as f64).fract()", f64(-0.75)),
+            ("(-0.0 as f64).abs()", f64(0.0)), ("(3.0 as f64).copysign(-0.0)", f64(-3.0)),
+            ("(-0.0 as f64).signum()", f64(-1.0)), ("(0.0 as f64).signum()", f64(1.0)),
+            ("(0.0 as f64 / 0.0).signum()", f64(nan)), ("(5.0 as f64).clamp(0.0, 1.0)", f64(1.0)),
+            ("(-5.0 as f64).clamp(0.0, 1.0)", f64(0.0)), ("(0.0 as f64 / 0.0).clamp(0.0, 1.0)", f64(nan)),
+            ("(0.1 as f64).mul_add(10.0, -1.0)", f64(fma)), ("(180.0 as f64).to_radians()", f64(math.pi)),
+            ("(1.0 as f64).to_degrees()", f64(math.degrees(1.0))), ("(0.5 as f64).acosh()", f64(nan)),
+            ("(1.0 as f64).atanh()", f64(inf)), ("(-1.0 as f64).atanh()", f64(-inf)),
+            ("(-0.0 as f64).asinh()", f64(-0.0)), ("(1.0 as f64 / 0.0).tanh()", f64(1.0)),
+            ("(-1.0 as f64 / 0.0).tanh()", f64(-1.0)), ("(-1.0 as f64 / 0.0).sinh()", f64(-inf)),
+            ("(-1.0 as f64 / 0.0).cosh()", f64(inf)), ("(0.0 as f64 / 0.0).tanh()", f64(nan)),
+            ("(0.0 as f64).sin_cos()[1]", f64(1.0)), ("(3.0 as f64).hypot(4.0)", f64(5.0)),
+            ("(2.5 as f32).round_ties_even()", f32(2.0)), ("(16777215.0 as f32).round_ties_even()", f32(16777215.0)),
+            ("(-0.0 as f32).signum()", f32(-1.0)), ("(180.0 as f32).to_radians()", f32(math.pi)),
+            ("(2.0 as f32).powi(3)", f32(8.0)), ("(0.0 as f32).ln()", f32(-inf)),
+            ("(-1.0 as f32).acos()", f32(math.pi)), ("(1.0 as f32).exp()", f32(math.e)),
+        ]
+        lines = ["module mathspecial;", "import std::io;", "import std::memory;",
+                 "fn main() fails io::Error {"]
+        for expr, _ in cases:
+            bits = "u32" if "as f32" in expr else "u64"
+            lines.append(f'    try io::println($"{{memory::bitcast<{bits}>({expr})}}");')
+        lines += ["    return ok();", "}"]
+        source = self.fixture("\n".join(lines) + "\n")
+        for mode in ((), ("--release",)):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", source, *mode)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                got = [int(v) for v in result.stdout.split()]
+                self.assertEqual(len(got), len(cases))
+                for (expr, want), value in zip(cases, got):
+                    single = "as f32" in expr
+                    exponent = 0x7F800000 if single else 0x7FF0000000000000
+                    mantissa = (1 << (23 if single else 52)) - 1
+                    if want & exponent == exponent and want & mantissa:
+                        self.assertTrue(value & exponent == exponent and value & mantissa, expr)
+                    else:
+                        self.assertEqual(value, want, expr)
+
+    def test_float_math_lowering(self):
+        # H7.7: transcendentals call crux_math_* (declared on use; no libm name), exact methods
+        # are intrinsics, and a program without math links no math member (lazy archive).
+        source = self.fixture("module mathir;\n"
+                              "fn main(): i32 {\n    let x: f32 = 0.5;\n"
+                              "    let s = x.sin() + x.round_ties_even() + x.mul_add(x, x);\n"
+                              "    return s as i32;\n}\n")
+        executable = source.parent / ("mathir" + (".exe" if os.name == "nt" else ""))
+        result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = "".join(slot_ir(path.parent) for path in records)
+        self.assertRegex(ir, r"declare (hidden )?float @crux_math_sinf\(float\)")
+        self.assertIn("@llvm.fma.f32", ir)
+        self.assertNotIn("roundeven", ir)
+        self.assertNotRegex(ir, r"@(sinf|sin|expf|powf)\(")
+        sizes = {}
+        for name, body in (("plain", "    return (x * 2.0) as i32;\n"),
+                           ("trig", "    return (x.sin() * 2.0) as i32;\n")):
+            program = self.fixture(f"module {name};\nfn main(): i32 {{\n    let x: f64 = 0.5;\n{body}}}\n")
+            executable = program.parent / (name + (".exe" if os.name == "nt" else ""))
+            built = self.invoke("build", program, "--release", "-o", executable)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            sizes[name] = executable.stat().st_size
+        self.assertGreater(sizes["trig"] - sizes["plain"], 2048, sizes)
+        # f16 has no math methods yet (debt); operand types are checked.
+        for text, code in (("let h: f16 = 1.0;\n    let y = h.sin();", "E0102"),
+                           ("let x: f32 = 1.0;\n    let y = x.powf(2.0 as f64);", "E0102"),
+                           ("let x: f64 = 1.0;\n    let y = x.powi(2.0);", "E0102")):
+            with self.subTest(text=text):
+                bad = self.fixture(f"module bad;\nfn main(): i32 {{\n    {text}\n    return 0;\n}}\n")
+                refused = self.invoke("check", bad)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(code, refused.stderr + refused.stdout)
 
     def test_atomic_fence_symbol_import(self):
         # H4.2b (D867): `import std::atomic::fence;` binds the compiler-provided fence, so a bare

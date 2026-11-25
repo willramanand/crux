@@ -333,6 +333,19 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
             // programs that never call it).
             auto& ir_types = this->types;
             const auto p = ir_types.ptr(), i64 = ir_types.i64();
+            if (name.starts_with("crux_math_")) {
+                // H7.7 (D920): the correctly-rounded math members of builtins.a (runtime/math.cpp),
+                // declared on first use: f32 names end in `f`; sincos writes through two pointers.
+                const auto t = name.ends_with('f') ? ir_types.f32() : ir_types.f64();
+                if (name.starts_with("crux_math_sincos")) {
+                    return Callee{name, ir_types.void_type(), {t, p, p}, {}, {}};
+                }
+                if (name.starts_with("crux_math_hypot") || name.starts_with("crux_math_pow") ||
+                    name.starts_with("crux_math_atan2")) {
+                    return Callee{name, t, {t, t}, {}, {}};
+                }
+                return Callee{name, t, {t}, {}, {}};
+            }
             if (name == "crux_rt_allocate") {
                 return Callee{name, p, {i64, i64}, {}, {}};
             }
