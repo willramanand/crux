@@ -34,10 +34,16 @@ def fix_byte(text):
             pos = m.end()
             continue
         depth, j = 1, m.end()
-        while depth:
+        while depth and j < len(text):
             depth += text[j] == "["
             depth -= text[j] == "]"
             j += 1
+        if depth:  # unbalanced `.bytes()[` up to end of text: leave the rest as it is
+            line = text.count("\n", 0, m.start()) + 1
+            print(f"std_callsite_fix: warning: unbalanced '.bytes()[' at line {line}; skipped",
+                  file=sys.stderr)
+            out.append(text[pos:])
+            return "".join(out), count
         # A range (`[a..b]`, a sub-slice) or an assignment target is no byte read: leave it.
         if ".." in text[m.end():j - 1] or re.match(r"\s*=[^=]", text[j:j + 3]):
             out.append(text[pos:j])

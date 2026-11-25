@@ -1119,6 +1119,9 @@ if(BUILD_TESTING)
   # C batch 13: a relative WORK arg never lands in the caller's CWD (tests/work_dir.py).
   add_test(NAME work-dirs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_work_dirs.py")
   set_tests_properties(work-dirs PROPERTIES LABELS fast TIMEOUT 300)
+  # SO.2: scripts/std_callsite_fix.py rewrites (bracket walk stops at end of text).
+  add_test(NAME std-callsite-fix COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_std_callsite_fix.py")
+  set_tests_properties(std-callsite-fix PROPERTIES LABELS fast TIMEOUT 60)
   # gates.ps1 Get-TimeoutScale + host_timing.py scale_for_busy (G2 load flake, D337); only where pwsh is.
   find_program(CRUX_PWSH NAMES pwsh)
   if(CRUX_PWSH)
