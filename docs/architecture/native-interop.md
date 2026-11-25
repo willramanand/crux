@@ -110,6 +110,30 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
 - Thread-safety (H9-4, D-C75): binding config lists `share` / `transfer` per interface with an SDK doc citation;
   the tool emits `unsafe impl Share for Com<ID3D12Device>` with the citation as the invariant comment (E0863 met);
   unlisted interfaces are neither (D3D12 command lists: `transfer` only).
+- Safe calls (H9.3e, user overrule of D-C338; D-C352..D-C356): `com.get().Method(..)` needs no `unsafe` when the
+  binding proves every argument. Two holes closed first:
+  - Forging: a wrapper trusts `self` to be the interface of a live object. bind-c emits each interface as a
+    sealed plain struct, not a `c struct`: `pub struct IFoo impl unsafe com::Interface { lpVtbl: const
+    IFooVtbl*; com_seal: com::Sealed; }`. Private fields -> no literal, read or write outside the generated module
+    (E0111); `com::Sealed` is a zero-sized type with a destructor -> `IFoo` is not Copy, so `*com.get()` (a copy
+    whose address is not the object) is E0205. No safe code makes or gets an `IFoo` value or `&mut IFoo`: a `&IFoo`
+    comes only from `Com<T>.get()` (or an `unsafe` deref). Layout: one sized field, so the reference spans the
+    object's vtable pointer; no `IFoo` value is ever created. Interfaces without an IID are sealed the same way.
+  - Fake interfaces: `com::Interface` is an `unsafe interface` (spec section 11, D840): `iid()` + layout are the
+    implementer's promise, else `cast<Fake>()` + `get()` reads a user struct over a COM object. bind-c writes
+    `impl unsafe com::Interface` with a `///` invariant; std's `IUnknown` is sealed the same way.
+- Safe wrapper rule: `pub fn` (else `pub unsafe fn`) when every wrapper parameter is safe-typed:
+  - pointer-free values (scalars, enums, records / arrays of them; unions and anything holding a raw or fn
+    pointer are not), `&bstr::Bstr`, the `Com<Y>` / `<U: com::Interface>` / `Bstr` / member-return result forms;
+  - SAL-proved pointers to a pointer-free `T` (bind-c reads `_In_` / `_In_opt_` / `_Out_` / `_Inout_`):
+    `_In_ const T*` -> `&T`, `_In_opt_ const T*` -> `(&T)?` (`com::opt_ptr`), `_Out_` / `_Inout_ T*` -> `&mut T`;
+    a bound interface `_In_ X*` -> `&X` (`com::this_ptr`), `_In_opt_ X*` -> `(&X)?` (`com::opt_this`).
+  - anything else (sized buffers `_In_reads_`, `void*`, unannotated pointers, records holding pointers, `X**`
+    arrays) keeps the raw parameter and the whole wrapper stays `unsafe`. Overlay `[[unsafe]]` (`interface`,
+    `method`) keeps a proved method `unsafe` when its contract is more than argument validity (a pointer the
+    callee keeps past the call, GPU-side state).
+- Still `unsafe`: `Com.from_raw` / `adopt_out` / `adopt_ptr`, `this_ptr` / `void_slot` / `out_slot`, direct vtable
+  slot calls, raw `extern C` functions (`CreateDXGIFactory2`, `D3D12CreateDevice`), `impl unsafe com::Interface`.
 - Crux-implemented interfaces (D-C73 [L]): `com::Object<T: IStreamImpl>` = `c struct { vtbl: const IStreamVtbl*,
   refs: Atomic<u32>, value: T }`; one static vtable per `T` of `extern C fn` thunks defined inside the generic
   (Codegen rule 2 "local C-ABI-only functions", per-instance, mangled, never exported; spec rule 2 gains this
@@ -339,7 +363,7 @@ Each row: case — expected — test (step).
 - D-C337 (H9.2b) `resolve_table` lookup = `&mut FnMut(const c_char*): void*?` (names point into the static
   descriptor, NUL-terminated); a missing required field is `missing` with an empty `os_message` (a resolver gives no
   text). `load_table` takes `self: Library` (call as `(move lib).load_table<T>()`).
-- D-C338 [L] (H9.3b) **Overruled (user 2026-11-25) -> safe calls on `Com<X>`, ROADMAP H9.3e.** Wrapper methods live on the interface struct (`X.Method`, reached as `com.get().Method()`),
+- D-C338 [L] (H9.3b) **Overruled (user 2026-11-25) -> safe calls on `Com<X>`, implemented H9.3e (`### COM` "Safe calls", D-C352..D-C356); the text below is the old rule.** Wrapper methods live on the interface struct (`X.Method`, reached as `com.get().Method()`),
   not on `Com<X>`: methods are defined in the type's own module, and `Com<T>` is std's. IIDs are `fn X.iid()`
   (composite constants not implemented), the `com::Interface` conformance carries them. Every wrapper is
   `pub unsafe fn` (fix round 1): the interface is a public-field `c struct` safe code can forge and a raw pointer
@@ -369,6 +393,21 @@ Each row: case — expected — test (step).
 - D-C346 (H9.6) Shipped std modules name their OS import libraries in a fixed compiler table (`module_system_links`),
   not via a source annotation: std-only, no user-visible syntax; a `@link::lib` row can replace it if user modules
   ever need the same (alternative: keep `--link-lib` by hand, rejected: raw E9002 on a forgotten flag).
+- D-C352 (H9.3e) Interface structs are sealed plain structs (private `lpVtbl` + zero-sized `com::Sealed` with a
+  destructor -> not Copy), not `c struct`s. Alternatives rejected: `c opaque` (no `&T`, no conformance list:
+  checker work), a `c struct` (always Copy; no destructor allowed, E0609), methods on `Com<X>` (one instance of a
+  generic cannot conform alone, E0102).
+- D-C353 (H9.3e) `com::Interface` is an `unsafe interface`: a safe `impl` would let `cast<Fake>().get()` read a user
+  struct over any COM object.
+- D-C354 (H9.3e) Safe wrapper = every parameter safe-typed; SAL `_In_` / `_In_opt_` / `_Out_` / `_Inout_` on a
+  pointer to a pointer-free `T` (or a bound interface) is the proof; everything else keeps the wrapper `unsafe`
+  (no per-method guessing). A pointer-free `T` holding a `c enum` or `bool` trusts the callee to write a valid
+  value (C API contract, as for return values).
+- D-C355 (H9.3e) Overlay `[[unsafe]]` entries (`interface`, `method`) keep a proved wrapper `unsafe`: the binding
+  config is the reviewed contract (spec section 14) and names the exceptions; unknown names are reported like
+  `[[status]]`.
+- D-C356 (H9.3e) `_Out_ T*` maps to `&mut T` (caller passes an initialized value), not `&mut Uninit<T>`: simpler
+  call sites; the cost is one zero-init per call.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
