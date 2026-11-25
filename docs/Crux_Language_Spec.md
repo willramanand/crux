@@ -286,7 +286,7 @@ Rules:
     correctly rounded: the same bits on every target and optimization level, never a platform libm. They do not
     set errno or trap (except `clamp`, below); domain errors give NaN, poles give infinity. `sin_cos` returns
     `[sin, cos]` (`T[2]`); `clamp` passes a NaN `x` through and panics P0011 when `lo > hi` or a bound is NaN
-    (as Rust's `clamp`); `powi(n: i32)` is `powf(n as T)`. A program that calls none of them links no math code.
+    (as Rust's `clamp`; E0501 when both bounds are constant); `powi(n: i32)` is `powf(n as T)`. A program that calls none of them links no math code.
     `std::math` holds the f64 constants (`PI`, `TAU`, `E`, `SQRT_2`, `LN_2`, ...). [T8, T13]
 
 ```c

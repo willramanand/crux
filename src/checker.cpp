@@ -10199,6 +10199,15 @@ class Checker {
                        e->args[i]->span);
             }
         }
+        // so-0 (h7-7f nit): constant bounds that always panic P0011 (lo > hi or a NaN bound) are
+        // E0501, like the other constant forms of a runtime panic.
+        if (op == "clamp" && e->args.size() == 3 && e->args[1]->floating_constant &&
+            e->args[2]->floating_constant &&
+            !(*e->args[1]->floating_constant <= *e->args[2]->floating_constant)) {
+            s.fail("E0501",
+                   "clamp bounds are constant and always panic P0011: needs lo <= hi, neither NaN",
+                   e->span);
+        }
         e->kind = Expr::PointerMethod;
         e->type = *float_method_type(t, op);
         e->cast_type = t;
@@ -14143,7 +14152,12 @@ class Checker {
                 return shift ? std::optional<Type>{} : std::optional<Type>{target};
             };
             if (!checked[0]) {
-                expression(e->args[0], target.simd() ? operand_target(a) : target);
+                // A shifted Simd keeps the Simd target (operand_target gives a shift operand
+                // none); a shifted scalar still gets the lane type, so simd_binary names it.
+                const bool shifted_simd = shift && a && a->simd();
+                expression(e->args[0], target.simd() && !shifted_simd
+                                           ? operand_target(a)
+                                           : std::optional<Type>{target});
             }
             if (!checked[1]) {
                 expression(e->args[1], operand_target(b));

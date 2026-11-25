@@ -723,6 +723,10 @@ if(BUILD_TESTING)
   # H7.7f: the vendored CORE-MATH hyperbolics match their MANIFEST (sha256, patch, source pin).
   add_test(NAME core-math-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_core_math.py"
     --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/core-math")
+  # The check ties the MANIFEST to FUNCTIONS: a .c deleted with its MANIFEST line fails.
+  add_test(NAME core-math-vendor-check COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_core_math.py")
+  set_tests_properties(core-math-vendor-check PROPERTIES LABELS fast)
   # H7.7 stop rule: every crux_math_* archive member links without libc (errno / TLS / libm).
   if(CRUX_INT128_ARCHIVE AND CRUX_LLVM_NM)
     add_test(NAME math-archive COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_math_archive.py"

@@ -57,9 +57,12 @@ def unpatched(data: bytes) -> bool:
     return any(re.search(re.escape(old) + rb"(?!l)", data) for old, _ in PATCHES)
 
 
+def vendored_paths() -> list[str]:
+    return [f"src/binary64/{fn}/{fn}.c" for fn in FUNCTIONS] + [LICENSE]
+
+
 def copy(src: Path, dest: Path) -> int:
-    files = {f"src/binary64/{fn}/{fn}.c": None for fn in FUNCTIONS}
-    files[LICENSE] = None
+    files = vendored_paths()
     lines = []
     try:
         for path in files:
@@ -101,6 +104,13 @@ def check(root: Path) -> int:
     if source != SOURCE_COMMIT:
         return fail(f"{MANIFEST}: source is {source!r}, expected {SOURCE_COMMIT!r}")
     problems = []
+    # The MANIFEST must list exactly the files copy() vendors: a .c deleted together with its
+    # MANIFEST line (or an extra one added with its line) fails here, not at link time.
+    expected = set(vendored_paths())
+    for path in sorted(expected - set(listed)):
+        problems.append(f"not in {MANIFEST}: {path} (FUNCTIONS / LICENSE expect it)")
+    for path in sorted(set(listed) - expected):
+        problems.append(f"unexpected {MANIFEST} entry {path} (not in FUNCTIONS)")
     for path, digest in sorted(listed.items()):
         file = root / path
         if not file.is_file():

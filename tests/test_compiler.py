@@ -16386,6 +16386,16 @@ fn main(): i32 {
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(ok, 0, mode=mode)
+        # so-0 (D932): constant bounds that always panic are E0501 (constant form of P0011).
+        for bounds in ("2.0, 1.0", "0.0 / 0.0, 1.0", "-1.0, 0.0 / 0.0"):
+            with self.subTest(bounds=bounds):
+                data = self.reject("module main; fn main(): i32 { let x: f64 = 0.5;"
+                                   f" let y = x.clamp({bounds}); return 0; }}", "E0501")
+                self.assertTrue(any("always panic P0011" in d["message"]
+                                    for d in data["diagnostics"]), data)
+        self.native("module main; fn main(): i32 { let x: f32 = 3.0;"
+                    " let y = x.clamp(-1.0, 1.0); let z = x.clamp(2.0, 2.0);"
+                    " if (y != 1.0 || z != 2.0) { return 1; } return 0; }", 0)
 
     def test_float_rounding_links_without_libm(self):
         # D931: floor / ceil / trunc / round / mul_add (+ fract) on f32 / f64 scalars and Simd lanes
@@ -26034,8 +26044,11 @@ fn main(): i32 {
     if (q[0] != 0) { return 8; }
     let m = i32x4.splat(3) *% 2;
     if (m[0] != 6) { return 9; }
+    let x = (pick(i, false) ?? [5, 6, 7, 8]) << 2;
+    if (x[1] != 24) { return 10; }
     return 0;
-}"""
+}
+fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 0, mode=mode)

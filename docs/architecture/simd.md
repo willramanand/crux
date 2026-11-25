@@ -239,7 +239,11 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   builtins.a `crux_math_fma{f}` (LLVM libc `fputil::fma`, kinds 8 / 9, lane by lane for Simd). Hello
   world unchanged (lazy members). Test `test_float_rounding_links_without_libm` (O0, O2, x86-64-v2 run;
   v3 build). Alt: `floor` / `fma` named members in builtins.a (clash with libm / ucrt when C code links
-  it) or always the intrinsic + `-lm` (pulls libm, D920 stop rule).- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
+  it) or always the intrinsic + `-lm` (pulls libm, D920 stop rule).
+- D932 (so-0) constant `clamp` bounds that always panic (lo > hi or a NaN bound, both folded constants) =
+  E0501, the constant form of P0011 like constant slice bounds / `next_power_of_two`. Alt: warning only.
+  Same step: `vendor_core_math.py --check` also compares the MANIFEST with FUNCTIONS + LICENSE (a .c deleted
+  with its line fails; ctest `core-math-vendor-check`); a shifted Simd operand keeps the Simd target again.- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
 ## File map
