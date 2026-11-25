@@ -10149,6 +10149,29 @@ fn main():i32{
         "fn Buf.index_mut(self: &mut Buf, i: usize): &mut i32 { return &mut self.items[i]; }\n"
         "fn buf(): Buf { return Buf { items: [1, 2, 3, 4] }; }\n")
 
+    def test_operator_index_mut_own_generics(self):
+        # HX1.4 (L324): index_mut with type parameters of its own (arity unlike index's) is
+        # E0413 at the conformance, so mutable_index's instance link never sees a count
+        # mismatch (now an internal error instead of a silent generic link).
+        self.reject(
+            "module main; import std::ops;\n"
+            "struct Grid<T> impl ops::Index, ops::IndexMut { cells: T[4]; }\n"
+            "type Grid.Output = T;\n"
+            "fn Grid.index(self: &Grid<T>, i: usize): &T { return &self.cells[i]; }\n"
+            "fn Grid.index_mut<U>(self: &mut Grid<T>, i: usize): &mut T { return &mut self.cells[i]; }\n"
+            "fn main(): i32 { var g = Grid<i32> { cells: [1, 2, 3, 4] }; g[1] = 7; return g[1]; }\n",
+            "E0413")
+        # L1433: a user generic Index / IndexMut owner links index_mut's instance.
+        self.native(
+            "module main; import std::ops;\n"
+            "struct Grid<T> impl ops::Index, ops::IndexMut { cells: T[4]; }\n"
+            "type Grid.Output = T;\n"
+            "fn Grid.index(self: &Grid<T>, i: usize): &T { return &self.cells[i]; }\n"
+            "fn Grid.index_mut(self: &mut Grid<T>, i: usize): &mut T { return &mut self.cells[i]; }\n"
+            "fn main(): i32 { var g = Grid<i32> { cells: [1, 2, 3, 4] }; g[1] = 7; g[2] += 30;\n"
+            "var h = Grid<u8> { cells: [1, 1, 1, 1] }; h[0] = 2;\n"
+            "return g[1] + g[2] + h[0] as i32; }\n", 7 + 33 + 2)
+
     def test_operator_index_run(self):
         # R4c c7 slice 4 (D736): `a[i]` = `*a.index(i)`, `a[i] = v` / `a[i] += v` / `&mut a[i]`
         # / `a[i].f = v` = `*a.index_mut(i)`; nested user-in-user, through `&mut`, a generic body

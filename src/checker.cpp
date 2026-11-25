@@ -11524,7 +11524,12 @@ class Checker {
         call.text = "index_mut";
         call.operands_first = true;
         call.link_name = write->link_name;
-        if (call.instance_call && write->generics.size() == call.instance_call->args.size()) {
+        // HX1.4 (L324): conformance (E0413) gives index_mut exactly the owner's generics, so a
+        // count unlike index's is a checker bug: raise it instead of linking the generic body.
+        if (call.instance_call && write->generics.size() != call.instance_call->args.size()) {
+            throw std::logic_error("internal error: index_mut type parameters differ from index");
+        }
+        if (call.instance_call) {
             // A generic owner (`ArrayList<T>`): index_mut binds the same owner args as index.
             auto instance = std::make_shared<InstanceCall>(*call.instance_call);
             instance->generic = write;
