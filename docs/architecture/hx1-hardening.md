@@ -70,7 +70,7 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 - Run `scripts/phase_end.ps1 -Only A1,A2,A3,B0,B1,B,B2` on main tip.
   - Each failure → new debt line tagged with its area; the owning step fixes it.
   - Flakes L196, L202, L239, L1308: rerun 3x, then keep or tick.
-- Check: `debt_check.py --self-test`; logs in `C:\repos\tmp\hx1-1\` summarized in notes; `debt_check.py --area all,tests,test,perf,bench,flake,process,H1` exit 0.
+- Check: `debt_check.py --self-test`; logs in `C:\repos\tmp\hx1-1\` summarized in notes; `debt_check.py --area all,tests,test,perf,bench,process,H1` exit 0 (`flake` dropped: no line carries it any more, and an area with no lines now exits 2).
 
 **HX1.2 [O] Borrow soundness + RED (lane A, L)**
 - Scope: L146-L210 (sp* engine rows), L319-L320, L1564, L1586, L1597, L1609, L1640, L1642-L1643, plus borrow-tagged rows in L607-L848 that are not model or oracle-run rows (those go to HX1.3). L685 pulled in from HX2 (same files).
@@ -232,7 +232,7 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 - `scripts/debt_check.py`: `--area`, `--allow`, `--summary`, `--self-test`. Destinations = section 2 list; `R6b` / `H9` / `R5d` /
   `R5e` / `PK` take sub-row ids (`H9.2`). `--area all` = the literal `all` tag. After HX1.1: 1083 open of 1687 (all areas).
 - Cross-cutting tags: 111 open -> 16 ticked, 17 moved (P2 / R8.8 / `user call`), 78 re-tagged to the owning area
-  (13 with an `(HX1.1: ..)` note on what ran). `--area all,tests,test,perf,bench,flake,process,H1` exit 0.
+  (13 with an `(HX1.1: ..)` note on what ran). `--area all,tests,test,perf,bench,process,H1` exit 0.
 - New tag `phase-end` = rows HX1.8 owns (G5 / G6 / G9 rows, perf-gate re-record L150 / L593): L102, L719, L1397 + the
   HX1.1 perf-gate line. Plan call 1 applied: L412 + L525 -> H4.2c, ROADMAP H4.2c marked G1 gate.
 - phase_end `-Only A1,A2,A3,B0,B1,B,B2` on hx1-1 (= r6a-9e3 + this doc), logs `C:\repos\tmp\hx1-1\` (summary in
