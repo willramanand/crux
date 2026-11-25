@@ -874,7 +874,7 @@ Lane C (tooling):
       `is_lock_free` / `get_mut`, LSP detail, debugger test. memory-model.md `## H4.2 implementation notes`
       (slice 1: aarch64 object check, get_mut / is_lock_free D865, T*? E0860 D866, LSP; slice 2: LSP per-T
       ops, ctest c-atomic-twins, bare `fence` import D867, lldb atomics)
-- [ ] H4.2c [O] `T*?` null-niche storage layout (one word, as at the C boundary) -> `Atomic<T*?>` (D866;
+- [x] H4.2c [O] `T*?` null-niche storage layout (one word, as at the C boundary) -> `Atomic<T*?>` (D866;
       friction-log 2026-11-24). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
 - [x] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
       Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests

@@ -628,6 +628,7 @@ Estimate: 11 steps / 27 slices
   - D-C255 pointer / fn-pointer fields in a `c struct` stay non-null `T*` (a `T*?` field is 16 bytes,
     not C's null pointer); the manifest records each field's C nullability until a one-word nullable
     field layout lands (debt, HX). Alt: skip records with pointer fields (loses most real structs).
+    Superseded by D890 (H4.2c, memory-model.md): `T*?` is one word now, so fields bind nullable.
 - Left: build integration + lock + `--locked` + vendor (9e), TOCTOU digest, fuzz seeds, Linux leg: debt
   rows `R6a.9c`; fn-pointer / pointer field nullability (debt R6a.9b nits (1)); 9d-9e (Steps 9).
 

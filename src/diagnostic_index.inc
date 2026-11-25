@@ -212,7 +212,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0606", "`crux bind-c` report line (not an error): a macro that clang does not evaluate to an integer or floating constant is not bound", 73, 1},
     {"E0607", "a `c opaque` type used by value: a local, parameter, field, array element, or a pointer read / write / step through it", 74, 1},
     {"E0608", "unsupported calling convention (`extern Rust fn`: only `C`)", 75, 1},
-    {"E0609", "type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature; or a `c struct` / `c union` by value on a target without its C rule yet (only x86_64 Windows / Linux / macOS so far) or of size zero", 76, 1},
+    {"E0609", "type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `i32?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature; or a `c struct` / `c union` by value on a target without its C rule yet (only x86_64 Windows / Linux / macOS so far) or of size zero", 76, 1},
     {"E0610", "C binding feature not implemented yet (`export C let` / `var`: Crux-defined storage C reads)", 77, 1},
     {"E0611", "duplicate C symbol across the program (`@link::name` symbols included), or one reserved by the runtime (`main`, `crux_*`)", 78, 1},
     {"E0612", "`c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked)", 79, 1},

@@ -181,7 +181,7 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
 - D865 (H4.2b) `Atomic.is_lock_free(&self): bool` = std method returning `true` (a non-lock-free instance is
   E0860 where formed, so the answer never varies). Alt: compiler-provided associated const / `const fn`
   (`Atomic<T>.IS_LOCK_FREE`) once `const fn` lands (D-H4.6).
-- D866 (H4.2b) `Atomic<T*?>` = E0860 with a hint (`use Atomic<T*> with null`): `T*?` is a 16-byte {tag, ptr}
+- D866 (H4.2b, superseded by D889) `Atomic<T*?>` = E0860 with a hint (`use Atomic<T*> with null`): `T*?` is a 16-byte {tag, ptr}
   pair in memory (null niche only at the C boundary, R6a.7), so no one-word atomic fits. Re-gain path: null-niche
   storage layout for `T*?` (ROADMAP row), then `Atomic<T*?>` = ptr ops + select at the op. Alt: compiler-special
   `Atomic<T*?>` storage (one word, convert per op) without touching the general `T*?` layout.
@@ -204,6 +204,19 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   program up to 2 times (every check again, forbidden outcomes included); still blind on a host with
   < 2 CPUs -> skip with a printed message, else fail. Moving the test off `fast` would drop the only
   per-commit real-thread atomics check. Alt: label `full` only, or a fixed retry count without skip.
+- D889 (H4.2c) `T*?`, `(const T*)?` and `(extern C fn ..)?` are one pointer word with a null niche
+  everywhere (locals, fields, arrays, statics, generics): None = null, Some = the address (`T*` / a C
+  code pointer is never null by type). Lowered as an SSA `ptr` (not a memory aggregate); `if let` / `??`
+  / `== null` test `!= null`. `Atomic<T*?>` = pointer-word atomics (load / store / swap /
+  compare_exchange; no fetch ops, D-H4.5) and matches C `_Atomic(T *)`; a `T*?` field is C-compatible
+  (E0609 lifted). A native `(fn(..))?` stays a tagged {i1, ptr} (Crux fn values are not promised
+  non-null at the ABI). The debugger shows a niche optional as its raw pointer. Alt: niche only in
+  `c struct` / `Atomic` storage, convert per access (D866 alt; two layouts for one type).
+- D890 (H4.2c) bind-c maps a C pointer / fn-pointer field (and a field array's elements) as nullable
+  (`T*?`, `(extern C fn ..)?`, `cb?`, `(T*?)[N]`), except a `_Nonnull` field, which stays `T*`;
+  typedef targets stay bare (nullability added at the use). Signatures keep D-C251 (all nullable,
+  `_Nonnull` not trusted yet). Alt: trust `_Nonnull` in signatures too (unsound if the header lies,
+  same as fields; revisit with the manifest overlay).
 
 ## H4.6 phase end
 - Gates on the final tip: G1 build, G8 check-cpp, G2 fast ctest, G7 perf gate (Windows); Linux (WSL
@@ -223,6 +236,23 @@ Per step checks above; each commit builds + fast tier; full Debug at step end; H
   Soundness (E0863 bypass hunt, static placement, order validation) = the phase-end reviewer (high).
 - Left: aarch64 litmus rows, bind-c `_Atomic` mapping (lane A), `Scope.start` with `R = void` (debt
   rows); H4.2c null-niche `T*?` stays open.
+
+## H4.2c implementation notes
+- `Type::null_niche()` (crux.hpp) = Optional of Pointer / ConstPointer / C fn pointer. Layout {8, 8}
+  in `layout_step` and `measure_layout` (--emit-layout, nominal records); lowering: niche optionals are
+  non-memory scalars (types.cpp `ptr`, expressions.cpp `optional_present` / `optional_payload` /
+  `optional_none` / `optional_pointer`, if-let in statements.cpp), no drop, C ABI passes the word
+  as-is (c_abi.cpp), SysV classifies it as an INTEGER pointer leaf; a static `= null` is all zero.
+- `Atomic<T*?>`: lock-free like `Atomic<T*>`; `atomic_operation` loads memory-typed operands. LSP lists
+  the pointer table for it.
+- bind-c: `Use::Field` = struct field (nullable), new `Use::Alias` = typedef target (bare); D890.
+- Tests: test_compiler `test_optional_pointer_null_niche_run` (RECHECK_INSTANCES, O0 + O2), atomic IR
+  shapes, E0609 / E0860 rows moved; c-callback-twins Hook (layout vs clang, NULL both ways, by pointer
+  and by value); c-atomic-twins `_Atomic(int32_t *)` share; bind-c goldens + NULL-terminated list walk.
+- h4-6 nits: closure capture `passes_mutably` resolves a shadowing closure parameter / outer fn-pointer
+  binding by its type (`$param.` / `$outer.` callee keys; a body-local alias = unknown = not mutating);
+  litmus blind rerun reports the final run; llvm-smoke asserts `--icf=none` iff a runtime is linked.
+- Left: WSL / SysV leg of the twins by hand (debt row); debugger formatter for niche optionals.
 
 ## H4.4 / H4.5 implementation notes
 - H4.4: ctest `litmus` (tests/interop_twins/test_litmus.py, labels fast / interop / threads). One Crux

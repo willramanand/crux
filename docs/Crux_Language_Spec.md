@@ -761,7 +761,8 @@ Rules:
    - Only lock-free atomics exist. Any other width -> E0860, naming the target and the missing feature. [T2]
    - `Atomic<T>.is_lock_free()` is a constant query (lock-freedom is queried, Memory model gate); it is always
      true, since a non-lock-free `Atomic<T>` cannot be formed (D865).
-   - `T*?` waits for its one-word null-niche layout (today a two-word pair) -> E0860 until then (D866).
+   - `T*?` is one pointer word with a null niche (None = null), so `Atomic<T*?>` takes the pointer table (load,
+     store, swap, compare-exchange) and matches C `_Atomic(T *)` (D889).
    - No OS dependency: `std::atomic` sits in the allocation-free layer and is safe in ISRs and signal handlers.
 3. Layout is that of `T`, with alignment raised to the size; this equals C `_Atomic T` for lock-free `T`. Section 14
    (Supported C surface, Foreign storage) is amended: C atomics import as `Atomic<T>`. [T13]

@@ -655,7 +655,7 @@ Entry format:
 - Workaround: `c_size*` out-param + `memory::transmute<ConstU16Ptr>` into a local.
 - Proposal: spec the `T*?` C layout (null niche) or reject `T*?*` in extern signatures (E06xx);
   pointer methods on any pointer-typed expression. ROADMAP R8 carry row.
-- Outcome:
+- Outcome: H4.2c (D889) specs the layout: `T*?` is one null-niche word everywhere, so `((const u16*)?)*` is C's `PCWSTR*` (pointer methods on expressions: R8 carry row).
 
 ## 2026-11-24 R8.1 slice 2 severity medium: a closure cannot capture a match-arm binding
 
@@ -672,4 +672,4 @@ Entry format:
 - Workaround: `Atomic<Node*>` with `null` as the empty value (raw pointers may be null), test `== null`.
 - Proposal: null-niche storage layout for `T*?` (one word, like the C boundary already does) ->
   `Atomic<T*?>` (D866); ROADMAP H4 row "T*? null-niche layout".
-- Outcome:
+- Outcome: H4.2c (D889): `Atomic<Node*?>.new(null)` works (pointer table, C `_Atomic(T *)`).

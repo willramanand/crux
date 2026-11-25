@@ -178,9 +178,10 @@ procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never n
 A C pointer that may be `NULL` is `T*?` in Crux (a const one `(const T*)?`, a callback that
 may be missing `(extern C fn(T): R)?`). In a C signature or a C function pointer type it
 crosses as one plain C pointer: `null` goes to C as `NULL`, and a `NULL` from C arrives as
-`null`, so an `if let` checks it before use. A plain `T*` promises C it is never `NULL`. Other optionals
-(`i32?`, a `c struct?`) have no C form (`E0609`); neither does a `T*?` field of a `c struct`
-yet (`E0609`: it is still the 16-byte Crux optional there).
+`null`, so an `if let` checks it before use. A plain `T*` promises C it is never `NULL`. A
+`T*?` is one pointer word everywhere (`null` is the null pointer), so it is also a valid
+`c struct` field: `c struct Node { next: Node*?; id: u32; }` has C's layout. Other optionals
+(`i32?`, a `c struct?`, a native `(fn(T): R)?`) have no C form (`E0609`).
 
 ```crux run expect-exit=0
 module interop::nullable;

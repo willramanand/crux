@@ -161,8 +161,25 @@ fn read(a: &Atomic<u128>): u128 {
 ```
 
 Pointer atomics have `load`, `store`, `swap` and `compare_exchange` only (no pointer arithmetic);
-`bool` has no arithmetic, `nand`, `min` or `max` (E0102). An optional pointer `T*?` is E0860 for
-now (it is two words, not one); use `Atomic<T*>` with `null` as the empty value.
+`bool` has no arithmetic, `nand`, `min` or `max` (E0102). An optional pointer `T*?` is one word
+(`null` is the null pointer), so `Atomic<T*?>` works the same way and matches C `_Atomic(T *)`:
+
+```crux run expect-exit=0
+module atomics::optional_pointer;
+import std::atomic::Atomic;
+
+static HEAD: Atomic<i32*?> = Atomic.new(null);
+
+fn main(): i32 {
+    var x: i32 = 7;
+    if (HEAD.load() != null) { return 1; }
+    HEAD.store(&raw mut x);
+    if let p = HEAD.swap(null) {
+        unsafe { return p.read() - 7; }
+    }
+    return 2;
+}
+```
 
 ## Statics: `static`
 
