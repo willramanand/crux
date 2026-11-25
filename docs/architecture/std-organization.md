@@ -172,7 +172,7 @@ SO.2 calls (lane B):
   non-generic call argument, a `return`) when x already is T or widens to it (D935); `cruxc check --lint`
   reports W0921 with the operand as fix. Generic parameters (infer T from the cast), arithmetic operands
   (compute in the cast's type) and unannotated `let` stay quiet. Applied to std / tools / examples by
-  script: 37 casts (std 26, fmt-cx 5 + 3 sites). Alt: a type-blind text script (unsound: `let y = x as u64`).
+  `scripts/drop_redundant_casts.py`: 37 casts (std 32, fmt-cx 5). Alt: a type-blind text script (unsound: `let y = x as u64`).
 - Slice 2 scan (49,679 lines; before = 49,552 at `rf1-h` base): `as` 984 -> 973 (std 188 -> 172, tools 59
   -> 54; tests +10 from the new tests), `.view()` 58 -> 47 (tools 15 -> 7, tests 35 -> 20; std 5 -> 17 =
   the private shims' own `text.view()`), `x.bytes()` 124 -> 120. Left for slice 3: W0921 on the Crux

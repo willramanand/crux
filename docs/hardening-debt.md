@@ -212,6 +212,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] project | RF1.h FAST: LSP / `crux check` do not see `tests/*.cx` as programs of the `<root>_tests` package -> editor may flag `import <package>;` in tests E0110; a test importing both `<package>` and a src module directly gets two copies of that module (distinct types) | src/project_main.cpp test loop, src/lsp | HX2
 - [ ] project | RF1.h FAST: library = entry stem `lib` only (D-B6); `crux run` on a library still ends E0107 (no PKG hint); no library object build (`--emit-obj` needs main) | src/project_main.cpp library_build | HX2
 - [ ] build | RF1.h FAST: F-003 versioned-soname fallback checked by cmake -P fixture + one WSL configure; no ctest runs `crux bind-c` against the versioned path on Linux (G4) | scripts/find_libclang.cmake | HX2
+- [ ] checker | SO.2 slice 2 FAST: D-B8 covers one reference level (`& &T` stays E0414) and only bound calls named `crux_bound$`; no LSP hover / completion test for `&String` meeting `Text` | src/checker.cpp reads_through_shared_self, src/codegen/instances.cpp | HX2
+- [ ] lint | SO.2 slice 2 FAST: W0921 only at non-generic call args + `return` (not field inits, annotated `let`, assignments); `scripts/drop_redundant_casts.py` has no ctest, posix.cx casts checked from a Windows host + `--target linux-x64` check only | src/checker.cpp cast_site, src/lint.cpp | HX2
 
 ## Review carries
 - [x] lsp | D277 pinned part (C batch 16, narrowed C batch 17): loader E0110 import message spells `::` (import_spelling); a local named like an import alias (`d.n`, alias `d`) is not respelled in E0102 / E0202 messages | tests/test_compiler.py test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots | R3d.2b
