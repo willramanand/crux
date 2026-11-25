@@ -15,7 +15,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
-  H9 Win/Linux part (H9.0-H9.3 + H9.6; H2 + H3 done by lane B meanwhile, see Split 2) -> **HX2** (light: soundness + net / save / untrusted-input lines
+  H9 Win/Linux part (H9.0-H9.3 + H9.6; done h9-6 2026-11-25, H9.3d carried to after H6.1; H2 + H3 done by lane B meanwhile, see Split 2) -> **HX2** (light: soundness + net / save / untrusted-input lines
   only; rest of debt -> HX3 after G2) -> G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> G2 -> G3 -> G4 full Rhift
   (user 2026-11-21: milestone = full Rhift, not the triangle) -> S2.. -> rest. G0 design doc moved to lane C now (below).
 - **Split 2 (user 2026-11-21, "do 1-3"):** shrink lane A's serial path further.
@@ -1396,10 +1396,12 @@ D-H8.1..12 in doc.
       subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
       enumerate with captured state
-- [ ] H9.3e [O] user overrule 2026-11-25 (lane C, before H9.6): D-C338 -> safe COM method calls on `Com<X>`
+- [x] H9.3e [O] user overrule 2026-11-25 (lane C, before H9.6): D-C338 -> safe COM method calls on `Com<X>`
       (`com.Method()`, no `unsafe` block); close the forgery hole another way (interface structs not
       constructible / writable from safe code, only bind-c output + `Com<T>` hold them). Design note first.
-- [ ] H9.6 [O] Win / Linux phase end (H9.1-H9.3; gate for HX2 / G1): security review (dylib search, binding
+      (h9-6: sealed structs + unsafe `com::Interface` + SAL / MIDL proofs, D-C352..D-C357; native-interop.md
+      `### H9.3e safe`)
+- [x] H9.6 [O] Win / Linux phase end (H9.1-H9.3; gate for HX2 / G1): security review (dylib search, binding
       inputs) + reviewer high + gates (h9-6: phase-end work done = std system-lib table, Bstr, one-over bound
       tests, manual ch. 25, H9.6 debt rows fixed / routed, gates; native-interop.md `### H9.6 Win / Linux phase
       end`. Tick after H9.3e lands (user overrule orders H9.3e first): re-review its delta + ch. 25 safe-call text)

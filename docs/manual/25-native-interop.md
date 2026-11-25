@@ -8,8 +8,11 @@ Objective-C and Blocks (macOS) are not in the compiler yet (ROADMAP H9.4 / H9.5)
 
 ## COM references: `Com<T>`
 
-A COM interface is a `c struct` whose first field is the vtable pointer (`lpVtbl`); it conforms to
-`com::Interface` by giving its IID. `Com<T>` owns one reference to an object through interface `T`:
+A COM interface is a sealed struct whose first field is the vtable pointer (`lpVtbl`, private) and
+whose second is a `com::Sealed` marker: no code outside its module can build one, and it is not
+`Copy`, so the only `&T` safe code ever holds is the one `Com<T>.get()` lends from a live object.
+It conforms to `com::Interface` (an `unsafe interface`: `impl unsafe` plus a `/// Invariant:`) by
+giving its IID. `Com<T>` owns one reference to an object through interface `T`:
 `clone()` is `AddRef`, drop is `Release`, and `cast<U>()` is `QueryInterface`, which fails with the
 `HResult` (`E_NOINTERFACE`) and leaks nothing either way.
 
@@ -70,10 +73,11 @@ whose drop is `CoUninitialize` (it never leaves its thread). `ole::create_instan
 ```crux ignore
 let apartment = try ole::initialize();
 let factory = try ole::create_instance<IWICImagingFactory>(&clsid_wic_imaging_factory());
-// SAFETY: the arguments satisfy the method's contract.
-unsafe {
-    let decoder = try factory.get().CreateDecoderFromFilename(..);
-}
+let stream = try factory.get().CreateStream();          // safe: proved wrapper
+let decoder = try factory.get().CreateDecoderFromStream(istream.get(), null, options);
+var width: c_uint = 0;
+var height: c_uint = 0;
+try frame.get().GetSize(&mut width, &mut height);       // `__RPC__out UINT*` -> `&mut c_uint`
 ```
 
 ## Strings: `Bstr`
@@ -81,8 +85,8 @@ unsafe {
 `std::win::bstr::Bstr` owns one `BSTR`: length-prefixed UTF-16 from `SysAllocStringLen`, freed by
 `SysFreeString` on drop. A null `BSTR` is the empty string, and embedded NULs are kept (the length
 is the prefix, not the first zero). `units()` borrows the UTF-16 units, `view()` checks them as a
-`Utf16View`, `to_string()` converts to UTF-8 (WTF-8 for unpaired surrogates). Importing the module
-links `oleaut32`.
+`Utf16View`, `to_string()` converts to UTF-8, lossy (U+FFFD per unpaired surrogate). Importing the
+module links `oleaut32`.
 
 ```crux
 module native::bstr_units;
@@ -111,10 +115,11 @@ spell both (next section), so neither side frees twice.
 declarations (`CINTERFACE`) and emits, per interface `X`:
 
 - `c struct XVtbl` with every slot in vtable order (inherited ones flattened), `this: X*` non-null;
-- `c struct X impl com::Interface { lpVtbl: const XVtbl*; }` and `fn X.iid()` when the headers give
-  the IID (`DEFINE_GUID IID_X` or the `MIDL_INTERFACE("..")` text; two different definitions drop
-  it rather than guess);
-- one `pub unsafe fn X.Method(self: &X, ..)` wrapper per slot except the IUnknown three.
+- the sealed `struct X impl unsafe com::Interface { lpVtbl: const XVtbl*; com_seal: com::Sealed; }`
+  and `fn X.iid()` when the headers give the IID (`DEFINE_GUID IID_X` or the `MIDL_INTERFACE("..")`
+  text; two different definitions drop it rather than guess);
+- one `pub fn X.Method(self: &X, ..)` wrapper per slot except the IUnknown three, `pub unsafe fn`
+  when a parameter is not proved (below).
 
 | Slot shape | Wrapper |
 |---|---|
@@ -127,9 +132,16 @@ declarations (`CINTERFACE`) and emits, per interface `X`:
 | struct result (`GetDesc`, `GetCPUDescriptorHandleForHeapStart`) | `M(..): R` |
 
 A struct result uses the MSVC member-function form (a hidden result pointer after `this`, even for
-8-byte structs), which older SDK declarations spell wrongly as a by-value return. Every wrapper is
-`unsafe`: an interface struct can be forged in safe code and a raw pointer argument is a contract no
-header proves. A sized out-array (`_Out_writes_(n) Y**`) keeps its raw parameters. A slot that
+8-byte structs), which older SDK declarations spell wrongly as a by-value return.
+
+A wrapper is safe to call when every parameter is proved: a pointer-free value (scalar, enum,
+struct of them), a `Bstr` or `Com<Y>` form above, or a pointer whose SAL / MIDL annotation names
+its use. `_In_ const T*` / `__RPC__in` is `&T`, the `_opt_` forms are `(&T)?`, `_Out_` / `_Inout_ T*`
+/ `__RPC__out` is `&mut T` (T pointer-free), and `_In_ Y*` (Y an interface) is `&Y`. Anything else
+(a sized buffer `_In_reads_(n)`, an unannotated pointer, a union, a NUL-terminated string such as
+`__RPC__in LPCWSTR`, whose callee reads past one element) keeps the raw parameter and makes
+the wrapper `pub unsafe fn`; so does an overlay `[[unsafe]]` entry. A sized out-array
+(`_Out_writes_(n) Y**`) keeps its raw parameters. A slot that
 cannot be typed (an anonymous union by value) stays a layout-only `void*?` field so later slots keep
 their offsets.
 
@@ -158,6 +170,10 @@ transfer = "D3D12 docs: the device is free-threaded"
 [[status]]
 interface = "IDXGISwapChain"
 method = "Present"
+
+[[unsafe]]  # the header's annotations under-state this method's contract
+interface = "ID3D12GraphicsCommandList"
+method = "Close"
 ```
 
 `share` / `transfer` emit `X impl unsafe Share;` / `X impl unsafe Transfer;` with the citation as

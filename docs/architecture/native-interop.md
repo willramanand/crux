@@ -125,7 +125,8 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
 - Safe wrapper rule: `pub fn` (else `pub unsafe fn`) when every wrapper parameter is safe-typed:
   - pointer-free values (scalars, enums, records / arrays of them; unions and anything holding a raw or fn
     pointer are not), `&bstr::Bstr`, the `Com<Y>` / `<U: com::Interface>` / `Bstr` / member-return result forms;
-  - SAL-proved pointers to a pointer-free `T` (bind-c reads `_In_` / `_In_opt_` / `_Out_` / `_Inout_`):
+  - SAL-proved pointers to a pointer-free `T` (bind-c reads `_In_` / `_In_opt_` / `_Out_` / `_Inout_` and their
+    MIDL spellings `__RPC__in` / `__RPC__in_opt` / `__RPC__out` / `__RPC__inout(_opt)`, D-C357):
     `_In_ const T*` -> `&T`, `_In_opt_ const T*` -> `(&T)?` (`com::opt_ptr`), `_Out_` / `_Inout_ T*` -> `&mut T`;
     a bound interface `_In_ X*` -> `&X` (`com::this_ptr`), `_In_opt_ X*` -> `(&X)?` (`com::opt_this`).
   - anything else (sized buffers `_In_reads_`, `void*`, unannotated pointers, records holding pointers, `X**`
@@ -408,6 +409,10 @@ Each row: case — expected — test (step).
   `[[status]]`.
 - D-C356 (H9.3e) `_Out_ T*` maps to `&mut T` (caller passes an initialized value), not `&mut Uninit<T>`: simpler
   call sites; the cost is one zero-init per call.
+- D-C357 (H9.3e) MIDL-generated headers (wincodec.h, objidlbase.h) annotate slots with `__RPC__in` / `__RPC__in_opt`
+  / `__RPC__out` / `__RPC__inout(_opt)` (rpcsal.h), not SAL: bind-c reads those five unsized names as their SAL
+  meaning, for COM wrapper proofs only (free-function contracts unchanged: no SDK golden churn). Sized
+  `__RPC__*_ecount*` forms are not read, so they keep the raw parameter.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -458,7 +463,17 @@ Each row: case — expected — test (step).
   H6.1 (debt row).
 - Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
 
-### H9.6 Win / Linux phase end (h9-6: 6831d436, bcc142e9, afee9b15, 96fc11f7; row tick waits H9.3e)
+### H9.3e safe `Com<X>` calls (h9-6)
+- bind-c `--com`: sealed `pub struct X impl unsafe com::Interface { lpVtbl; com_seal: com::Sealed; }` with a
+  generated `/// Invariant:`; `com_param` proves each parameter (D-C354 / D-C357) -> `pub fn`, else `pub unsafe fn`;
+  overlay `[[unsafe]]` (D-C355, typos reported). std::win::com: `Sealed`, `unsafe interface Interface`, sealed
+  `IUnknown`, `opt_ptr` / `opt_this`.
+- Tests: `bind-c-com` MAIN calls every proved wrapper in safe code (O0 + O2); RED: unproved raw call E0830, forged
+  literal E0111, copy-out `*c.get()` E0205, safe `impl com::Interface` E0422; `__RPC__` + sized + unannotated
+  fixture slots; `[[unsafe]]` + typo. `bind-c-com-sdk`: WARP + WIC with only free functions,
+  `InitializeFromMemory` (sized) and `CreateCommittedResource` (union clear value) in `unsafe`; std-com twin sealed.
+
+### H9.6 Win / Linux phase end (h9-6: 6831d436, bcc142e9, afee9b15, 96fc11f7, nits + H9.3e)
 - H9.3 Bstr part: `stdlib/std/win/bstr.cx` `Bstr` (SysAllocStringLen / SysFreeString; null = empty, embedded NULs
   kept, `units` / `view` / `to_string`, `from_raw` / `into_raw` / `as_raw` / `out_slot`). bind-c `--com`: `BSTR`
   param -> `&bstr::Bstr` (`as_raw()`), trailing `BSTR*` / `LPBSTR` of an HRESULT slot -> `bstr::Bstr` result,
