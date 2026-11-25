@@ -1804,9 +1804,10 @@ std::pair<Structure*, Enumeration*> find_template(Program& program, Unit& unit,
 // Nominal traits from concrete fields (instances made after the traits fixpoint finished).
 template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& each_field) {
     // c5 slice 5: an instance of a template with a destructor runs it (drop glue per instance).
-    traits.copyable = !traits.destructor;
+    traits.copyable = !traits.destructor && !traits.linear_root;
     traits.cleanup = traits.destructor;
     traits.results = false;
+    traits.linear = traits.linear_root;
     traits.interior = traits.interior_root;
     traits.mutable_borrows = false;
     traits.loan_drop = false;
@@ -1816,8 +1817,79 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
         traits.copyable = traits.copyable && t.copyable();
         traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
         traits.results = traits.results || t.contains_result();
+        traits.linear = traits.linear || (!traits.never_drops && t.contains_linear());
         traits.interior = traits.interior || t.contains_interior_mut();
     });
+}
+// DF.4a (spec 9 Linear): an instance of a `linear struct` (`declared_linear`), or one whose
+// `<linear T>` argument is linear whether or not a field holds it (D869), is itself linear.
+template <typename Instance>
+bool instance_linear_root(const Instance& instance, bool declared_linear) {
+    const auto& declared = instance.instance_of->generics;
+    for (size_t i = 0; i < declared.size() && i < instance.instance_args.size(); ++i) {
+        if (declared[i].linear && instance.instance_args[i].contains_linear()) {
+            return true;
+        }
+    }
+    return declared_linear;
+}
+namespace {
+// DF.4a: the first linear-root struct inside `type` (depth-capped: `own` makes types recursive).
+const Structure* linear_root_structure(const Program& program, const Type& type, int depth) {
+    if (depth > 32 || !type.contains_linear()) {
+        return nullptr;
+    }
+    if (type.form == Type::Named) {
+        if (auto s = program.structures->find(type.name); s != program.structures->end()) {
+            if (type.traits->linear_root) {
+                return s->second;
+            }
+            for (const auto& field : s->second->fields) {
+                if (const auto* found = linear_root_structure(program, field.type, depth + 1)) {
+                    return found;
+                }
+            }
+        } else if (auto e = program.enumerations->find(type.name);
+                   e != program.enumerations->end()) {
+            for (const auto& variant : e->second->variants) {
+                for (const auto& field : variant.fields) {
+                    if (const auto* found = linear_root_structure(program, field.type, depth + 1)) {
+                        return found;
+                    }
+                }
+            }
+        }
+        return nullptr;
+    }
+    for (const Type* inner : {type.element.get(), type.error.get()}) {
+        if (inner) {
+            if (const auto* found = linear_root_structure(program, *inner, depth + 1)) {
+                return found;
+            }
+        }
+    }
+    return nullptr;
+}
+} // namespace
+std::string linear_hint_text(const Program& program, const Type& type) {
+    std::string hint = "; consume it by moving it (a by-value parameter or field, or a return)";
+    const Structure* root = linear_root_structure(program, type, 0);
+    if (!root) {
+        return hint;
+    }
+    const Structure* declared = root->instance_of ? root->instance_of : root;
+    hint += " or with ";
+    if (declared->linear_consumers.empty()) {
+        hint += "a by-value `self` method of ";
+        hint += declared->name;
+        hint += " in its module";
+        return hint;
+    }
+    for (size_t i = 0; i < declared->linear_consumers.size(); ++i) {
+        hint += i == 0 ? "" : " / ";
+        hint += declared->linear_consumers[i];
+    }
+    return hint;
 }
 // R4c c5 (D471): `Pair<u8, u64>` -> the instance of template Pair for these arguments: an
 // ordinary nominal type named `mod.Pair<u8, u64>` (argument names are canonical type names),
@@ -1999,6 +2071,19 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         if (!param.ref && stores_borrow(arg)) {
             unit.source->fail("E0204", borrowed_argument_message(param, arg, type.name.str()),
                               written[i].span);
+        }
+        if (!param.linear && arg.contains_linear()) {
+            // DF.4a (D824 for types): a plain `T` may drop or leak a linear argument.
+            std::string message = "type ";
+            message += display_type(arg);
+            message += " is linear, but '";
+            message += param.name;
+            message += "' in '";
+            message += type.name.str();
+            message += "' does not admit linear types (declare `<linear ";
+            message += param.name;
+            message += ">`)";
+            unit.source->fail("E0102", message, written[i].span);
         }
         args.push_back(std::move(arg));
     }
@@ -2589,6 +2674,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                 }
             },
             [&] {
+                instance.linear = structure->linear;
+                instance.type.traits->linear_root = instance_linear_root(instance, instance.linear);
                 settle_traits(*instance.type.traits, [&](const auto& visit) {
                     for (const auto& f : instance.fields) {
                         visit(f.type);
@@ -2637,6 +2724,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
             }
         },
         [&] {
+            instance.type.traits->linear_root = instance_linear_root(instance, false);
             settle_traits(*instance.type.traits, [&](const auto& visit) {
                 for (const auto& variant : instance.variants) {
                     for (const auto& f : variant.fields) {
@@ -3801,6 +3889,9 @@ bool holds_linear_parameter(const Program& program, const Type& type,
     if (type.pointer() || type.reference()) {
         return false;
     }
+    if (type.contains_linear()) {
+        return true; // DF.4a: a `linear struct` value (or one holding it)
+    }
     if (type.form == Type::Parameter) {
         return program.type_parameters &&
                std::ranges::any_of(*program.type_parameters, [&](const GenericParam& parameter) {
@@ -4426,6 +4517,10 @@ class Checker {
                                        "a catch-all cannot silently discard a nested result; bind "
                                        "and handle it or explicitly discard the scrutinee",
                                        arm->span);
+                            } else if (field.type.contains_linear()) {
+                                fail_unconsumed(field.type,
+                                                "a catch-all cannot drop a linear payload; bind it",
+                                                arm->span);
                             }
                         }
                     }
@@ -4485,6 +4580,10 @@ class Checker {
                                "a nested result payload must be bound and handled or explicitly "
                                "discarded",
                                arm->span);
+                    } else if (!borrowed && arm->bindings[i] == "_" &&
+                               field->type.contains_linear()) {
+                        fail_unconsumed(field->type, "a linear payload cannot be bound to `_`",
+                                        arm->span);
                     }
                 }
                 const auto& payload = enumeration.variants[arm->variant_index].fields;
@@ -4494,6 +4593,12 @@ class Checker {
                             "E0301",
                             "a result-bearing payload field cannot be omitted from a match pattern",
                             arm->span);
+                    } else if (!borrowed && !fields.contains(i) &&
+                               payload[i].type.contains_linear()) {
+                        fail_unconsumed(payload[i].type,
+                                        "a linear payload field cannot be omitted from a match "
+                                        "pattern",
+                                        arm->span);
                     }
                 }
             }
@@ -9318,9 +9423,18 @@ class Checker {
     // aggregate (array, optional, result, `own`, struct field, enum payload) holding one, or
     // an instance whose `<linear T>` argument holds one (D869). Pointers and references never
     // own their referent. `seen` stops recursive instances.
+    // DF.4a (spec 9 Linear): E0208 for a linear value that would end without a move.
+    void fail_unconsumed(const Type& type, std::string_view what, Span span) {
+        std::string message(what);
+        message += linear_hint_text(program, type);
+        s.fail("E0208", message, span);
+    }
     bool holds_linear(const Type& t, std::unordered_set<std::string>& seen) const {
         if (t.pointer() || t.reference()) {
             return false;
+        }
+        if (t.contains_linear()) {
+            return true; // DF.4a: a `linear struct` value (or one holding it)
         }
         if (t.form == Type::Parameter) {
             if (program.type_parameters) {
@@ -11591,6 +11705,12 @@ class Checker {
             if (e->args[0]->type.contains_ref_struct()) {
                 s.fail("E0207", "a ref struct cannot be placed in owned storage (`new`)", e->span);
             }
+            // DF.4a (D-C319): an owner drops its payload, so a linear one could only leak.
+            if (e->args[0]->type.contains_linear()) {
+                std::string message = "a linear value cannot be placed in owned storage (`new`)";
+                message += linear_consume_hint(program, e->args[0]->type);
+                s.fail("E0208", message, e->span);
+            }
             // R5.1a: `new` allocates at the payload's alignment (no over-alignment refusal).
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
@@ -12927,17 +13047,26 @@ class Checker {
                 s.fail("E0301",
                        "a result must be handled, propagated, returned, or explicitly discarded",
                        st.span);
+            } else if (st.expr->type.contains_linear()) {
+                fail_unconsumed(st.expr->type, "a linear value is never consumed", st.span);
             }
             // H2.1d: a statement call to a `never` fn ends the path, like `while (true)`.
             return st.expr->kind == Expr::Call && st.expr->terminates;
         case Stmt::Discard:
             expression(st.expr);
+            if (st.expr->type.contains_linear()) {
+                // DF.4a (spec 9 Linear): only a move ends a linear value.
+                fail_unconsumed(st.expr->type, "`discard` cannot end a linear value", st.span);
+            }
             break;
         case Stmt::Match:
             check_match(*st.expr, {}, true);
             if (st.expr->type.contains_result()) {
                 s.fail("E0301", "the result of this match must be handled or explicitly discarded",
                        st.span);
+            } else if (st.expr->type.contains_linear()) {
+                fail_unconsumed(st.expr->type, "the linear value of this match is never consumed",
+                                st.span);
             }
             return st.expr->terminates;
         case Stmt::Defer:
@@ -14911,6 +15040,9 @@ class Phases {
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
                     structure.type.traits->borrows = structure.ref_struct;
+                    structure.type.traits->linear_root = structure.linear;
+                    structure.type.traits->linear = structure.linear;
+                    structure.type.traits->copyable = !structure.linear;
                     for (const auto& a : structure.annotations) {
                         // D780: the compiler-named std structs; only shipped std declares them,
                         // at the one path the compiler names (SA.5: CStr / WStr too).
@@ -15581,6 +15713,20 @@ class Phases {
                                 unit->source->fail(
                                     "E0102", "self must be the defining type or a reference to it",
                                     f.parameters[0].span);
+                            }
+                            // DF.4a (D-DF2): a by-value `self` method of a `linear struct`, in
+                            // its defining module, is a consumer: it ends `self`.
+                            const auto& self_type = f.parameters[0].type;
+                            f.linear_consumer =
+                                !enumeration && found != program.structures->end() &&
+                                found->second->linear &&
+                                found->second->module_name == unit->module.name &&
+                                !self_type.reference() && self_type.form != Type::Owner;
+                            if (f.linear_consumer) {
+                                auto& consumers = found->second->linear_consumers;
+                                if (std::ranges::find(consumers, f.name) == consumers.end()) {
+                                    consumers.push_back(f.name);
+                                }
                             }
                         }
                     }
@@ -18006,9 +18152,11 @@ class Phases {
                     if (structure.poisoned) {
                         continue;
                     }
-                    bool copyable = !structure.type.traits->destructor;
+                    // DF.4a: a `linear struct` is never copyable.
+                    bool copyable = !structure.type.traits->destructor && !structure.linear;
                     bool cleanup = structure.type.traits->destructor;
                     bool results = false;
+                    bool linear = structure.linear;
                     bool interior =
                         is_memory_module(structure.module_name) && structure.name == "InteriorMut";
                     bool mutable_borrows = false, loan_drop = false;
@@ -18016,6 +18164,7 @@ class Phases {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
                         results = results || field.type.contains_result();
+                        linear = linear || field.type.contains_linear();
                         interior = interior || field.type.contains_interior_mut();
                         mutable_borrows = mutable_borrows || field.type.contains_mutable_borrow();
                         loan_drop = loan_drop || field.type.drop_reads_loans();
@@ -18024,12 +18173,14 @@ class Phases {
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
                               traits.results != results || traits.interior != interior ||
                               traits.mutable_borrows != mutable_borrows ||
-                              traits.loan_drop != loan_drop;
+                              traits.loan_drop != loan_drop || traits.linear != linear;
                     traits.mutable_borrows = mutable_borrows;
                     traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
+                    traits.linear_root = structure.linear;
+                    traits.linear = linear;
                     traits.interior = interior;
                 }
                 for (auto& enumeration : unit->module.enumerations) {
@@ -18038,12 +18189,13 @@ class Phases {
                     }
                     bool copyable = !enumeration.type.traits->destructor;
                     bool cleanup = enumeration.type.traits->destructor, results = false;
-                    bool interior = false, loan_drop = false;
+                    bool interior = false, loan_drop = false, linear = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
                             copyable = copyable && field.type.copyable();
                             cleanup = cleanup || field.type.needs_cleanup();
                             results = results || field.type.contains_result();
+                            linear = linear || field.type.contains_linear();
                             interior = interior || field.type.contains_interior_mut();
                             loan_drop = loan_drop || field.type.drop_reads_loans();
                         }
@@ -18051,11 +18203,12 @@ class Phases {
                     auto& traits = *enumeration.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
                               traits.results != results || traits.interior != interior ||
-                              traits.loan_drop != loan_drop;
+                              traits.loan_drop != loan_drop || traits.linear != linear;
                     traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
+                    traits.linear = linear;
                     traits.interior = interior;
                 }
             }
@@ -18064,6 +18217,8 @@ class Phases {
                 const auto before = *instance->type.traits;
                 // Instances made before the template's destructor was declared.
                 instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
+                instance->type.traits->linear_root =
+                    instance_linear_root(*instance, instance->instance_of->linear);
                 settle_traits(*instance->type.traits, [&](const auto& visit) {
                     for (const auto& f : instance->fields) {
                         visit(f.type);
@@ -18072,11 +18227,13 @@ class Phases {
                 const auto& after = *instance->type.traits;
                 changed = changed || before.copyable != after.copyable ||
                           before.cleanup != after.cleanup || before.results != after.results ||
-                          before.interior != after.interior || before.loan_drop != after.loan_drop;
+                          before.interior != after.interior ||
+                          before.loan_drop != after.loan_drop || before.linear != after.linear;
             }
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
                 instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
+                instance->type.traits->linear_root = instance_linear_root(*instance, false);
                 settle_traits(*instance->type.traits, [&](const auto& visit) {
                     for (const auto& variant : instance->variants) {
                         for (const auto& f : variant.fields) {
@@ -18088,7 +18245,8 @@ class Phases {
                 const auto& after = *instance->type.traits;
                 changed = changed || before.copyable != after.copyable ||
                           before.cleanup != after.cleanup || before.results != after.results ||
-                          before.interior != after.interior || before.loan_drop != after.loan_drop;
+                          before.interior != after.interior ||
+                          before.loan_drop != after.loan_drop || before.linear != after.linear;
             }
         } while (changed);
         program.traits_final = true;
@@ -18681,7 +18839,8 @@ std::string interface_text(const Module& module) {
             << " results=" << structure.type.contains_result()
             << " destructor=" << (structure.destructor != nullptr)
             << " c=" << structure.c_layout // H3.1b2: C layout is part of the ABI
-            << " u=" << structure.c_union;
+            << " u=" << structure.c_union
+            << " linear=" << structure.linear; // DF.4a: must-consume (crux-deep-12)
         if (structure.distinct) {
             out << " distinct"; // H3.1c: D is T's ABI, and no fields / initializer (D705)
         }
@@ -18997,7 +19156,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-11\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-12\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.
@@ -19104,5 +19263,8 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
         return {};
     }
     return {};
+}
+std::string linear_consume_hint(const Program& program, const Type& type) {
+    return linear_hint_text(program, type);
 }
 } // namespace crux

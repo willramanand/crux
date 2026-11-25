@@ -112,3 +112,73 @@ fn main(): i32 {
 At the end of a block, locals and deferred calls are undone in one sequence: the reverse of the order they
 were declared or registered. A moved-out local is skipped (its new owner cleans it up). `cruxc run
 --trace-resources` prints each cleanup step on stderr, which helps when the order matters.
+
+## Linear types: cleanup that must not be skipped
+
+A destructor runs on every exit, so it cannot report failure. When the finishing step can fail (flush a
+buffer, commit a transaction), declare the type `linear struct`: each value must be *consumed* before every
+success exit of its scope, by a move into a by-value parameter or field, a `return`, or a by-value `self`
+method declared in the type's module (its consumers). Forgetting the step is a compile error (`E0208`), not a
+silent drop. On an error exit (`try`, `return err(..)`) a live linear value is cleaned up normally.
+
+```crux run expect-exit=0
+module cleanup::linear_txn;
+
+struct Ledger {
+    total: u32;
+}
+
+linear struct Txn {
+    amount: u32;
+}
+
+fn Txn.open(amount: u32): Txn {
+    return Txn { amount: amount };
+}
+
+fn Txn.commit(self: Txn, ledger: &mut Ledger) {
+    ledger.total += self.amount;
+}
+
+fn pay(amount: u32, ledger: &mut Ledger): u32 fails u32 {
+    let txn = Txn.open(amount);
+    if (amount > 100) {
+        return err(amount); // error exit: txn is cleaned up normally
+    }
+    (move txn).commit(ledger);
+    return ok(amount);
+}
+
+fn main(): i32 {
+    var ledger = Ledger { total: 0 };
+    match pay(40, &mut ledger) {
+        ok(v) => {}
+        err(e) => {}
+    }
+    match pay(500, &mut ledger) {
+        ok(v) => {}
+        err(e) => {}
+    }
+    return (ledger.total - 40) as i32;
+}
+```
+
+Dropping one on a success path is rejected, with a hint naming the consumers:
+
+```crux expect-error=E0208
+module cleanup::linear_lost;
+
+linear struct Txn {
+    amount: u32;
+}
+
+fn Txn.commit(self: Txn) {
+}
+
+fn main() {
+    let txn = Txn { amount: 1 };
+}
+```
+
+`discard`, overwriting a pending value, `new` of one, and storing over one through a reference are `E0208`
+too; `memory::forget` and a plain generic parameter reject linear values (`E0102`, declare `<linear T>`).

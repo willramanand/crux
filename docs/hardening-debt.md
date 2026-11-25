@@ -428,6 +428,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | DF.1a fast mode: no long model gen run, no fuzz seeds for array drop glue (generic dtor-element iterator done in DF.1b) | tests/borrow_model, tests/fuzz | DF.8b
 - [ ] docs | DF.1b rule 9 (a): manual ch11 / ch19 have no "common tasks" section (Crux + Rust + Go) for replace / swap / as_slice | docs/manual/11-arrays-views.md, docs/manual/19-collections.md | SX
 - [ ] lang | DF.1b: linear-element view check covers fn signatures + bodies; methods of generic structs (`fn Box.m(v: Slice<T>)` with the struct's `<linear T>`) not probed | src/checker.cpp bodies() signature loop | HX
+- [ ] lang | DF.4a: E0208 at a function's end points at the function span, not the unconsumed `let` | src/borrowing.cpp close / check_results | HX
+- [ ] lang | DF.4a (D-C321): plain-param linear-arg E0102 only on written type args; inferred instance args (literal / call inference) not admission-checked | src/checker.cpp instance arg resolution | DF.4b
+- [ ] lang | DF.4a: `<linear T>` body obligations, `fn lose<linear T>(x: T) {}`, closures capturing linear (K19), `errdefer` owner rows not built | src/borrowing.cpp | DF.4b
+- [ ] test | DF.4a: pre-existing CRUX_INTERNAL_SPARSE_CROSSCHECK=1 E9000 "static defs miss symbol" in test_linear_through_parameter (`Owner<u8>` forget row; main build too) | src/borrowing.cpp sparse | HX
+- [ ] test | DF.4a fast mode: no borrow_model seeds / fuzz seeds / ASan run for linear obligations | tests/borrow_model, tests/test_sanitizers.py | DF.8b
 
 ## Tooling (lane C)
 - [x] build-config | H5.3a slice 1: root feature set applied to every package (done slice 2: per-package sets, `dep/feat`) | src/project_main.cpp | H5.3a slice 2

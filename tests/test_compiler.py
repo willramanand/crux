@@ -1535,6 +1535,88 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.accept("module reference_results; " + self.RESULTS + body)
 
+    LINEAR = ("struct Sink{total:u32;} linear struct Txn{id:u32;} "
+              "fn Txn.open(id:u32):Txn{return Txn{id:id};} "
+              "fn Txn.commit(self:Txn,s:&mut Sink){s.total+=self.id;} "
+              "fn Txn.peek(self:&Txn):u32{return self.id;} "
+              "struct Holder{t:Txn;n:u32;} fn take(t:Txn,s:&mut Sink){(move t).commit(s);} ")
+
+    def test_linear_struct_runs(self):
+        # DF.4a (spec 9 Linear): consumers, moves into fields / returns, optionals, error exits.
+        body = ("fn keep(t:Txn):Txn{return move t;} "
+                "fn maybe(flag:bool,s:&mut Sink):u32 fails u32{let t=Txn.open(5);"
+                "if(flag){return err(1);} (move t).commit(s);return ok(2);} "
+                "fn step(v:u32):u32 fails u32{if(v==0){return err(7);} return ok(v);} "
+                "fn tried(v:u32,s:&mut Sink):u32 fails u32{let t=Txn.open(1000);let x=try step(v);"
+                "(move t).commit(s);return ok(x);} "
+                "fn main():i32{var s=Sink{total:0};var t=Txn.open(1);let n=t.peek();"
+                "let u=keep(move t);take(move u,&mut s);"
+                "let h=Holder{t:Txn.open(2),n:3};let inner=move h.t;(move inner).commit(&mut s);"
+                "match maybe(true,&mut s){ok(v)=>{}err(e)=>{}} match maybe(false,&mut s){ok(v)=>{}err(e)=>{}} "
+                "match tried(0,&mut s){ok(v)=>{}err(e)=>{}} "
+                "let o:Txn?=Txn.open(100);if let x=move o{(move x).commit(&mut s);} "
+                "var w=Txn.open(30);take(move w,&mut s);w=Txn.open(4);take(move w,&mut s);"
+                "return (s.total+n-143) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native("module linear_runs; " + self.LINEAR + body, 0, mode=mode)
+
+    def test_linear_struct_destructor_once(self):
+        # Spec 9 Linear: an error exit cleans a live linear value up normally (its destructor
+        # once); the consumer path drops it once inside the consumer.
+        body = ("struct Sink{total:u32;} linear struct Txn{id:u32;} drop fn Txn(self:&mut Txn){} "
+                "fn Txn.commit(self:Txn,s:&mut Sink){s.total+=self.id;} "
+                "fn maybe(flag:bool,s:&mut Sink):u32 fails u32{let t=Txn{id:40};"
+                "if(flag){return err(1);} (move t).commit(s);return ok(2);} "
+                "fn main():i32{var s=Sink{total:2};match maybe(true,&mut s){ok(v)=>{}err(e)=>{}} "
+                "match maybe(false,&mut s){ok(v)=>{}err(e)=>{}} return s.total as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, drops=["Txn", "Txn"], mode=mode)
+
+    def test_linear_struct_rejections(self):
+        cases = [
+            ("fn main(){let t=Txn.open(1);}", "E0208"),
+            ("fn main(){let t=Txn{id:1};}", "E0208"),
+            ("fn lose(t:Txn){} fn main(){}", "E0208"),
+            ("fn main(){var s=Sink{total:0};var t=Txn.open(1);t=Txn.open(2);(move t).commit(&mut s);}", "E0208"),
+            ("fn main(){discard Txn.open(1);}", "E0208"),
+            ("fn main(){Txn.open(1);}", "E0208"),
+            ("fn main(){let h=Holder{t:Txn.open(1),n:2};}", "E0208"),
+            ("fn put(slot:&mut Txn){*slot=Txn.open(9);} fn main(){}", "E0208"),
+            ("fn put(h:&mut Holder){h.t=Txn.open(9);} fn main(){}", "E0208"),
+            ("fn main(){let o:Txn?=Txn.open(1);}", "E0208"),
+            ("fn main(){let p=new Txn{id:1};}", "E0208"),
+            ("fn main(){let p=new Holder{t:Txn.open(1),n:2};}", "E0208"),
+            ("fn mk():Holder{return Holder{t:Txn.open(1),n:2};} fn main(){let n=mk().n;}", "E0208"),
+            ("fn main(){let n=Txn.open(1).peek();}", "E0208"),
+            ("fn main(){var s=Sink{total:0};let t=Txn.open(1);if(s.total==0){take(move t,&mut s);}}", "E0208"),
+            ("fn main(){while(true){let t=Txn.open(1);break;}}", "E0208"),
+            ("fn f(s:&mut Sink):u32 fails u32{let t=Txn.open(1);return ok(1);} fn main(){}", "E0208"),
+            ("enum Slot{full{t:Txn},empty} fn main(){let x=Slot.full{t:Txn.open(1)};match move x{_=>{}}}", "E0208"),
+            ("fn main(){memory::forget(Txn.open(1));}", "E0102"),
+            ("fn sink<T>(x:T){} fn main(){sink(Txn.open(1));}", "E0102"),
+            ("fn main(){var s=Sink{total:0};let t=Txn.open(1);let u=t;take(move u,&mut s);}", "E0205"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module linear_rejects; import std::memory; " + self.LINEAR + body, code)
+        self.reject("module linear_array; " + self.LINEAR +
+                    "fn main(){let a:Txn[2]=[Txn.open(1),Txn.open(2)];}", "E0901", status="unsupported")
+        # Moving a linear field out of a `&mut` place and refilling it is fine (K16a hole).
+        self.accept("module linear_refill; " + self.LINEAR +
+                    "fn swap_in(h:&mut Holder,s:&mut Sink){let old=move h.t;take(move old,s);h.t=Txn.open(3);} "
+                    "fn main(){var s=Sink{total:0};var h=Holder{t:Txn.open(1),n:2};swap_in(&mut h,&mut s);"
+                    "take(move h.t,&mut s);}")
+
+    def test_linear_phantom_parameter(self):
+        # r4-34 nit (D869 + D-C318): a `<linear T>` phantom given a linear argument is linear even
+        # though no field holds a T; a plain phantom `T` does not admit a linear argument.
+        prefix = "module linear_phantom; linear struct Txn{id:u32;} struct Tag<linear T>{k:u32;} struct Plain<T>{k:u32;} "
+        self.reject(prefix + "fn main(){let t=Tag<Txn>{k:1};}", "E0208")
+        self.reject(prefix + "fn main(){let t=Plain<Txn>{k:1};}", "E0102")
+        self.accept(prefix + "fn main(){let t=Tag<u32>{k:1};}")
+
     def test_result_indirection_rejections(self):
         cases = [
             # The owner keeps the obligation (E0301 on exit / on overwrite).

@@ -2204,8 +2204,13 @@ class BorrowChecker {
         // Unbounded by count: every result path is a distinct Result inside one value, so the
         // paths are bounded by the value's storage (storage_limit), and the recursion depth by
         // the type nesting and aggregate nesting guards.
-        if (!type.contains_result()) {
+        if (!type.contains_obligation()) {
             return;
+        }
+        // DF.4a (spec 9 Linear): a linear root is itself one obligation (E0208), beside the
+        // positions its fields hold; only a move of the whole value ends it.
+        if (type.form == Type::Named && type.traits->linear_root) {
+            paths.insert(prefix);
         }
         if (type.form == Type::Result) {
             paths.insert(prefix);
@@ -2259,7 +2264,7 @@ class BorrowChecker {
     mutable std::vector<const Type*> summary_types;
     mutable std::unordered_map<const Type*, size_t> summary_index;
     void summarize(const Type& type, Projection prefix, Facts<Projection>& paths) const {
-        if (!type.contains_result()) {
+        if (!type.contains_obligation()) {
             return;
         }
         auto [found, inserted] = summary_index.emplace(&type, summary_types.size());
@@ -2302,6 +2307,29 @@ class BorrowChecker {
             }
         }
         return current;
+    }
+    // DF.4a: whether obligation position `path` below `type` is (or, a summary, holds) a result
+    // (E0301, pending on every exit) rather than only linear values (E0208, success exits).
+    bool result_position(const Type& type, const Projection& path) const {
+        if (summary(path)) {
+            return summary_types[path.back()]->contains_result();
+        }
+        const Type* at = type_at(type, path, 0);
+        return !at || at->form == Type::Result;
+    }
+    bool any_result(const Type& type, const Facts<Projection>& paths) const {
+        for (const auto& path : paths) {
+            if (result_position(type, path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // E0208 at an exit or overwrite that would end the linear value(s) pending in `local`.
+    void fail_linear(const Local& local, std::string_view what, Span span) {
+        std::string message(what);
+        message += linear_consume_hint(program, local.type);
+        source.fail("E0208", message, span);
     }
     // Positions below `prefix`, re-rooted there; a summary above it yields the summary of the
     // projected type.
@@ -4134,10 +4162,14 @@ class BorrowChecker {
                 continue;
             }
             if (!local->pending_results.empty()) {
-                source.fail(
-                    "E0301",
-                    "a result leaves its scope without being handled or explicitly discarded",
-                    function.span);
+                if (any_result(local->type, local->pending_results)) {
+                    source.fail(
+                        "E0301",
+                        "a result leaves its scope without being handled or explicitly discarded",
+                        function.span);
+                }
+                fail_linear(*local, "a linear value leaves its scope without being consumed",
+                            function.span);
             }
             loaned = loaned || place_index.loaned(local_root(id));
             if (h_side()) {
@@ -4332,7 +4364,7 @@ class BorrowChecker {
         SiteScope site_scope(Site::version);
         value.moves.clear();
         // Mutable callees can change scalar optional storage. Do not retain stale tag facts.
-        if (!type.contains_borrow() && !type.contains_result()) {
+        if (!type.contains_borrow() && !type.contains_obligation()) {
             value = unknown(type);
         }
         auto pending = value.results;
@@ -4846,6 +4878,15 @@ class BorrowChecker {
         }
     }
     // K16a: a store of a hole (or an aggregate above it) through the parameter fills it.
+    // DF.4a: `target` is exactly a field this body certainly moved out of a `&mut` parameter.
+    bool refills_hole(const State& state, const Path& target) const {
+        if (!target.root.is_parameter() || !moved_owner(state, target)) {
+            return false;
+        }
+        const auto& holes = state.local_at(target.root.symbol()).moved_fields;
+        const auto found = moved_at(holes, target.fields);
+        return found != holes.end() && found->path == target.fields && found->certain;
+    }
     void restore_hole(State& state, const Path& target) {
         if (!target.root.is_parameter() || !moved_owner(state, target)) {
             return;
@@ -4925,7 +4966,8 @@ class BorrowChecker {
             throw std::logic_error("internal error: borrowing temporary stack imbalance");
         }
         state.truncate_held(held);
-        state.set_held_results(held_results + (!value.results.empty() && !inspect ? 1 : 0));
+        state.set_held_results(held_results +
+                               (any_result(e.type, value.results) && !inspect ? 1 : 0));
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
@@ -4974,7 +5016,7 @@ class BorrowChecker {
                 if (may_tag(value, {}, 1)) {
                     auto error = projection(value, {1, 0}, *e.args[0]->type.error);
                     verify_return(error, e.span);
-                    check_results(state, e.span);
+                    check_results(state, e.span, true);
                 }
             }
             if (!may_tag(value, {}, 0)) {
@@ -4991,7 +5033,7 @@ class BorrowChecker {
             if (!state.reachable()) {
                 return unknown(e.type);
             }
-            if (!scrutinee.results.empty()) {
+            if (any_result(e.args[0]->type, scrutinee.results)) {
                 state.release_held_result();
             }
             if (const auto& type = e.args[0]->type;
@@ -5087,7 +5129,7 @@ class BorrowChecker {
                 source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);
             }
-            if (!inspect && e.type.contains_result() && !found->pending_results.empty()) {
+            if (!inspect && e.type.contains_obligation() && !found->pending_results.empty()) {
                 state.local_mut(e.symbol).pending_results.clear();
                 found = state.local(e.symbol);
             }
@@ -5156,12 +5198,12 @@ class BorrowChecker {
         case Expr::Move: {
             const auto& operand = *e.args[0];
             const bool projected =
-                e.type.contains_result() && operand.is_place &&
+                e.type.contains_obligation() && operand.is_place &&
                 (operand.kind == Expr::Dereference || operand.kind == Expr::Member);
             consume_next = projected;
             auto value = expression(operand, state, true);
             consume_next = false;
-            if (e.type.contains_result() && !projected) {
+            if (e.type.contains_obligation() && !projected) {
                 consume(places(operand, state), state);
             }
             if (!e.type.copyable()) {
@@ -5209,7 +5251,7 @@ class BorrowChecker {
                 // Evaluated once: a second walk would see a pruned reference (R4a.7).
                 const bool take = std::exchange(consume_next, false) || !inspect;
                 const auto accessed = places(e, state);
-                if (take && e.type.contains_result() && accessed.size() > 1) {
+                if (take && e.type.contains_obligation() && accessed.size() > 1) {
                     // Which referent the copy came from is unknown, so no obligation can be
                     // cleared: the same rule as `discharge` (D148).
                     for (const auto& place : accessed) {
@@ -5223,7 +5265,7 @@ class BorrowChecker {
                 std::optional<Value> result;
                 for (const auto& place : accessed) {
                     access(place, false, state, e.span);
-                    if (e.type.contains_result() || e.type.contains_borrow()) {
+                    if (e.type.contains_obligation() || e.type.contains_borrow()) {
                         // A copy out of a reference parameter's referent starts fresh
                         // obligations; the referent's stay with the caller (D148).
                         // R4b b6: a borrowed field of a ref struct local copies its loans.
@@ -5254,7 +5296,7 @@ class BorrowChecker {
                     }
                 }
                 if (result) {
-                    if (take && e.type.contains_result()) {
+                    if (take && e.type.contains_obligation()) {
                         consume(accessed, state);
                     }
                     return std::move(*result);
@@ -5267,11 +5309,19 @@ class BorrowChecker {
                 const Projection prefix{e.field_indices[0]};
                 expand_toward(base.results, prefix, false);
                 for (const auto& path : base.results) {
-                    if (!within(path, prefix)) {
+                    if (!within(path, prefix) && result_position(e.args[0]->type, path)) {
                         source.fail(
                             "E0301",
                             "field selection would discard an unhandled result in another field",
                             e.span);
+                    }
+                }
+                for (const auto& path : base.results) {
+                    if (!within(path, prefix)) {
+                        std::string what = "field selection would drop a linear value in another "
+                                           "field or the value itself";
+                        what += linear_consume_hint(program, e.args[0]->type);
+                        source.fail("E0208", what, e.span);
                     }
                 }
                 return projection(base, prefix, e.type);
@@ -5415,9 +5465,10 @@ class BorrowChecker {
                         // The callee may overwrite the referent: a result still pending under it
                         // would be lost, as with a direct store through the reference (D149).
                         const auto* owner = local_find(state, place.path);
-                        if (owner && !project_results(owner->pending_results,
-                                                      obligation_prefix(place.path.fields))
-                                          .empty()) {
+                        if (owner &&
+                            any_result(*argument_type.element,
+                                       project_results(owner->pending_results,
+                                                       obligation_prefix(place.path.fields)))) {
                             source.fail("E0301",
                                         "a result may be overwritten by the callee before it is "
                                         "handled or discarded",
@@ -5624,7 +5675,9 @@ class BorrowChecker {
             if (e.kind == Expr::Variant) {
                 set_tags(result, {}, {static_cast<size_t>(e.symbol)});
             }
-            if (e.type.form == Type::Result) {
+            // DF.4a: a literal of a linear root type opens its own obligation (spec 9 Linear).
+            if (e.type.form == Type::Result ||
+                (e.type.form == Type::Named && e.type.traits && e.type.traits->linear_root)) {
                 result.results.insert(Projection{});
             }
             return result;
@@ -5923,9 +5976,14 @@ class BorrowChecker {
                 // results or cleanup), not a local the checker tracks.
             } else if (st.place->kind == Expr::Name) {
                 int id = st.place->symbol;
-                if (!state.local_at(id).pending_results.empty()) {
-                    source.fail("E0301",
-                                "a result cannot be overwritten before it is handled or discarded",
+                if (const auto& old = state.local_at(id); !old.pending_results.empty()) {
+                    if (any_result(old.type, old.pending_results)) {
+                        source.fail(
+                            "E0301",
+                            "a result cannot be overwritten before it is handled or discarded",
+                            st.span);
+                    }
+                    fail_linear(old, "a linear value cannot be overwritten before it is consumed",
                                 st.span);
                 }
                 if (value.moves.contains(id)) {
@@ -5940,6 +5998,14 @@ class BorrowChecker {
                 for (const auto& target : targets) {
                     auto* local = local_at(state, target.path);
                     if (!local) {
+                        // DF.4a: a store through a reference would drop the linear value there
+                        // unless it refills a field this body moved out (K16a hole).
+                        if (st.place->type.contains_linear() && !refills_hole(state, target.path)) {
+                            std::string what = "a linear value behind a reference cannot be "
+                                               "overwritten (the old value would be dropped)";
+                            what += linear_consume_hint(program, st.place->type);
+                            source.fail("E0208", what, st.span);
+                        }
                         restore_hole(state, target.path);
                         continue;
                     }
@@ -5947,13 +6013,20 @@ class BorrowChecker {
                     // there may replace any of its results (D149).
                     const auto prefix = obligation_prefix(target.path.fields);
                     const bool widened = prefix.size() != target.path.fields.size() &&
-                                         st.place->type.contains_result();
-                    if (!project_results(local->pending_results,
-                                         widened ? prefix : target.path.fields)
-                             .empty()) {
-                        source.fail("E0301",
-                                    "a result field cannot be overwritten before it is handled or "
-                                    "discarded",
+                                         st.place->type.contains_obligation();
+                    if (const auto old = project_results(local->pending_results,
+                                                         widened ? prefix : target.path.fields);
+                        !old.empty()) {
+                        const Type* at =
+                            widened ? type_at(local->type, prefix, 0) : &st.place->type;
+                        if (!at || any_result(*at, old)) {
+                            source.fail("E0301",
+                                        "a result field cannot be overwritten before it is "
+                                        "handled or discarded",
+                                        st.span);
+                        }
+                        fail_linear(*local,
+                                    "a linear field cannot be overwritten before it is consumed",
                                     st.span);
                     }
                     if (widened) {
@@ -6116,12 +6189,14 @@ class BorrowChecker {
                     verify_return(value, st.span);
                 }
                 state.set_held_results(0);
-                check_results(state, st.span);
+                // DF.4a: `return err(..)` is an error exit (linear values clean up).
+                check_results(state, st.span,
+                              st.expr && st.expr->result_constructor && st.expr->text == ".err");
                 defs_check();
                 return;
             }
             case Step::End:
-                check_results(state, function.span);
+                check_results(state, function.span, false);
                 defs_check();
                 return;
             }
@@ -6211,7 +6286,7 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
-        if (!scrutinee.results.empty()) {
+        if (any_result(e.args[0]->type, scrutinee.results)) {
             state.release_held_result();
         }
         state.clear_held();
@@ -6633,7 +6708,9 @@ class BorrowChecker {
     void after_addressed_miss() {
         addressed_misses = 1;
     }
-    void check_results(const State& state, Span span) {
+    // `error_exit`: a failing `try` or `return err(..)`, where a live linear value is cleaned up
+    // normally (spec 9 Linear); a success exit must have consumed it (E0208).
+    void check_results(const State& state, Span span, bool error_exit) {
         check_holes(state, span);
         if (state.held_results()) {
             source.fail("E0301",
@@ -6643,13 +6720,25 @@ class BorrowChecker {
         // The pending index, not every local (one unit each). The diagnostic names no local, so
         // which pending one is found first does not matter.
         charge(1 + state.pending().size());
+        const Local* linear = nullptr;
+        int linear_id = -1;
         for (const int id : state.pending()) {
             const auto* local = state.local(id);
             if (local && !local->pending_results.empty()) {
-                source.fail("E0301",
-                            "a result must be handled or explicitly discarded on every exit path",
-                            span);
+                if (any_result(local->type, local->pending_results)) {
+                    source.fail(
+                        "E0301",
+                        "a result must be handled or explicitly discarded on every exit path",
+                        span);
+                }
+                if (!error_exit && (!linear || id < linear_id)) {
+                    linear = local; // the lowest id: deterministic across engines
+                    linear_id = id;
+                }
             }
+        }
+        if (linear) {
+            fail_linear(*linear, "a linear value is not consumed before this exit", span);
         }
         if (close_check() || liveness_work_report()) {
             // Test hooks: the index covers every local with obligations; the locals still in
@@ -6874,6 +6963,13 @@ class BorrowChecker {
                 }
             }
             store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);
+            if (index == 0 && function.linear_consumer) {
+                // DF.4a (D-DF2): a consumer ends `self` (its success exits drop it normally);
+                // obligations its fields hold stay.
+                auto& pending = state.local_mut(parameter.symbol).pending_results;
+                expand_toward(pending, {}, true);
+                pending.erase_if([](const Projection& at) { return at.empty(); });
+            }
         }
         forward(std::move(state));
         if (liveness_work_report()) {

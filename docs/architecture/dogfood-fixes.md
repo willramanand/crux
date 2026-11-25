@@ -274,6 +274,14 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - D-DF7 const params on fns / types / methods only; interface / alias const params and braced `{expr}` args stay out.
 - D-DF8 array elements: linear -> E0901 (limitation), result -> E0301 (rule), `move a[i]` -> E0206 + `memory::replace`.
 - D-DF9 `&&` split in type position only; `?[..]` parens kept (D743).
+- D-C319 (DF.4a) `new` of a linear value = E0208 (owner drop could only leak it; `move *p` of a noncopyable is E0902
+  anyway). Alt: owner carries the obligation like a Result (sound, but nothing could consume it).
+- D-C320 (DF.4a) store through `&mut` over a linear place = E0208, except an exact refill of a field moved out earlier in
+  the body (K16a hole). Alt: allow and drop old (silent skip, rejected).
+- D-C321 (DF.4a) a plain type parameter of a struct / enum given a linear argument = E0102 "declare `<linear T>`" (D824
+  for types; checked on written args).
+- D-C322 (DF.4a) only a literal `return err(..)` and a failing `try` are error exits for E0208; `return r` of a computed
+  Result is a success exit (conservative: consume first).
 - D758 (DF.2) same-loan store is per field position: the stored value's loans must be the ones that field (same
   position) already carries, not any loan of the referent. Callers project a field's loans by position, so
   `self.a = self.b` would hide b's loan behind a's (unsound) -> E0204. Spec bullet says "that field".
@@ -804,3 +812,24 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   moved out, the field restored from elsewhere) counts as moved out. Results in one loop iteration share
   one origin per call expression, so items kept across iterations of the same call still conflict
   (conservative).
+
+### DF.4a
+- Types: `TypeTraits.linear_root` (the type itself is an obligation: `linear struct`, or a `<linear T>` instance
+  with a linear argument, D869 `instance_linear_root`) + `linear` (root or any field, `contains_linear`).
+  `copyable = !destructor && !linear_root`. Parser: `linear struct` / `linear ref struct` -> `Structure.linear`;
+  interface text `linear=`; deep hash `crux-deep-12`.
+- Borrow engine: obligations reuse the E0301 position sets. `result_paths` adds the root position for a linear
+  root; `contains_obligation` = result or linear gates every site that tracked results (store, name use, move,
+  member / deref takes, struct / variant literals). Exits: `close` / `check_results` give E0301 for result
+  positions, else E0208; error exits (`try`, literal `return err`) skip linear-only pending (D-C322).
+  `held_results` counts both kinds. Overwrite of a local / field: E0208; store through a reference: E0208
+  unless `refills_hole` (D-C320). `&mut`-argument overwrite stays results-only.
+- Consumer (D-DF2): `Function.linear_consumer` = by-value `self` method of a linear struct in its module; the
+  engine clears the receiver's root position at entry (the body destroys `self` normally). E0208 hints list
+  `Structure.linear_consumers` (`linear_consume_hint`).
+- Checker E0208 (`fail_unconsumed`): expression statement, `discard`, match statement value, catch-all / `_` /
+  omitted field over a linear payload, `new` (D-C319). E0102: plain struct / enum parameter given a linear
+  argument (D-C321).
+- Tests: `test_linear_struct_runs` (O0 + release), `test_linear_struct_destructor_once` (trace: one drop per
+  exit), `test_linear_struct_rejections` (reject table, array E0901, refill accept), `test_linear_phantom_parameter` (r4-34
+  nit); RECHECK_INSTANCES=1 + CRUX_INTERNAL_SPARSE_CROSSCHECK=1 green. Manual 07 Linear section (doctested).

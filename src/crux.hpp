@@ -395,6 +395,11 @@ struct TypeTraits {
     // DF.3b K20 (D763): some field's drop may read the loans it holds (`Type::drop_reads_loans`);
     // settled with the traits, so a value drops its loans without an own destructor.
     bool loan_drop = false;
+    // DF.4a (spec 9 Linear, D-DF1): `linear_root` = the value itself is a must-consume obligation
+    // (a `linear struct`, or an instance whose `<linear T>` argument is linear, D869); `linear` =
+    // the value holds one (root or any field / payload, settled with the traits).
+    bool linear_root = false;
+    bool linear = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
@@ -616,6 +621,17 @@ struct Type {
         return !reference() && !pointer() && !fn_pointer() &&
                (form == Result || (traits && traits->results) ||
                 (element && element->contains_result()));
+    }
+    // DF.4a (spec 9 Linear): whether a value of this type holds a linear value (a must-consume
+    // obligation that only a move ends). References and pointers never own their referent.
+    bool contains_linear() const {
+        return !reference() && !pointer() && !fn_pointer() &&
+               ((traits && traits->linear) || (element && element->contains_linear()) ||
+                (error && error->contains_linear()));
+    }
+    // The borrow checker's obligation positions: results (E0301) and linear values (E0208).
+    bool contains_obligation() const {
+        return contains_result() || contains_linear();
     }
     // GE.1b: whether a value of this type holds an InteriorMut (mutable behind `&`), so its
     // storage may change while only shared borrows exist: never `readonly` / `noalias`. A
@@ -1234,6 +1250,9 @@ struct Function {
     Span span;
     bool public_symbol = false;
     bool receiver = false;
+    // DF.4a (D-DF2): a by-value `self` method of a `linear struct` in its defining module: its
+    // success exits end `self` normally (destructor, then fields) instead of requiring a move.
+    bool linear_consumer = false;
     // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped std::arena
     // only (sealed by path, no user annotation): `&self -> &mut T`, each result a fresh place.
     bool fresh_loan = false;
@@ -1411,6 +1430,7 @@ struct Structure {
         Span span;
     };
     std::vector<CEnumMember> c_enum_members = {};
+    std::vector<std::string> linear_consumers = {}; // DF.4a: `T.m` names E0208 suggests (D-DF2)
     std::string name, module_name;
     Type type;
     bool public_symbol = false;
@@ -1427,6 +1447,8 @@ struct Structure {
     bool c_union = false;
     // R4b b6 (D113, spec 6): `ref struct`: borrowed fields allowed, storage limited (E0207).
     bool ref_struct = false;
+    // DF.4a (spec 9 Linear): `linear struct`: every value must be consumed (E0208).
+    bool linear = false;
     bool closure_mutable = false;
     // R4d d4 (D751): the body moves an owned capture out: FnOnce, the closure fn takes the env
     // by value and a call consumes the closure.
@@ -2152,7 +2174,7 @@ std::string interface_text(const Module& module);
 const Expr* inline_projection(const Function& f);
 std::string projection_text(const Function& f, const Expr& body);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-11\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-12\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).
@@ -2247,6 +2269,9 @@ struct ResolutionIndex {
     size_t probe_bodies_skipped = 0;
 };
 std::string display_type(const Type& type);
+// DF.4a (E0208): how to end a value of `type`, which holds a linear value: names the first
+// linear type inside it and its consumers (`; consume it by moving it, or with L.finish`).
+std::string linear_consume_hint(const Program& program, const Type& type);
 std::string display_function(const Function& function);
 // c7 slice 5 (D737): the Program::conformance_homes / conformance_methods args text of interface
 // `interface` for `self`: the written args, then each omitted one's default (`Self` = self).

@@ -3092,6 +3092,15 @@ class Parser {
                 const bool c_union = at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "union";
                 // R4b b6 (D113): `ref struct` = a struct that may hold borrows (`ref` is a plain
                 // word elsewhere).
+                // DF.4a (spec 9 Linear): `linear struct` / `linear ref struct` (`linear` is a
+                // plain word elsewhere).
+                const bool linear_struct = at("linear") && pos + 1 < ts.size() &&
+                                           (ts[pos + 1].text == "struct" ||
+                                            (ts[pos + 1].text == "ref" && pos + 2 < ts.size() &&
+                                             ts[pos + 2].text == "struct"));
+                if (linear_struct) {
+                    take();
+                }
                 const bool ref_struct =
                     at("ref") && pos + 1 < ts.size() && ts[pos + 1].text == "struct";
                 if (c_struct || c_union || ref_struct) {
@@ -3105,6 +3114,7 @@ class Parser {
                     structure.c_layout = c_struct || c_union;
                     structure.c_union = c_union;
                     structure.ref_struct = ref_struct;
+                    structure.linear = linear_struct;
                     structure.span.start = f.span.start;
                     const auto structure_name = identifier();
                     structure.name = structure_name.text;
