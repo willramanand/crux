@@ -14344,6 +14344,39 @@ fn main():i32{
                     "fn g<linear T>(){ let u = memory::Uninit<T>.new(); memory::forget(move u); }"
                     "fn main(){}")
 
+    def test_uninit_holder_matrix(self):
+        # HX1.5 matrix (L1131): an Uninit<D> held in a struct field, an array, an enum payload
+        # and a generic holder never drops D until assume_init; a written then initialized D
+        # drops once; O0 + O2.
+        program = (
+            "module main; import std::memory;\n"
+            "struct D{n:i32;c:i32*;}\n"
+            "drop fn D(self: &mut D) { unsafe { *self.c = *self.c + self.n; } }\n"
+            "struct Box{tag:u8; u:memory::Uninit<D>;}\n"
+            "struct Gen<T>{u:memory::Uninit<T>; k:u32;}\n"
+            "enum Slot{ empty, full { u: memory::Uninit<D> } }\n"
+            "fn main():i32{ var drops: i32 = 0; let c = &raw mut drops;\n"
+            " { var b = Box{tag:1, u:memory::Uninit<D>.new()}; b.u.write(D{n:100,c:c}); }\n"
+            " if(drops != 0){return 1;}\n"
+            " { var g = Gen<D>{u:memory::Uninit<D>.new(), k:2}; g.u.write(D{n:100,c:c}); }\n"
+            " if(drops != 0){return 2;}\n"
+            " { var u = memory::Uninit<D>.new(); u.write(D{n:100,c:c});"
+            " let s = Slot.full { u: move u }; }\n"
+            " if(drops != 0){return 3;}\n"
+            " { var xs: memory::Uninit<D>[2] = [memory::Uninit<D>.new(), memory::Uninit<D>.new()];"
+            " xs[1].write(D{n:100,c:c}); }\n"
+            " if(drops != 0){return 4;}\n"
+            " { var b = Box{tag:1, u:memory::Uninit<D>.new()}; b.u.write(D{n:5,c:c});"
+            " unsafe { let d = b.u.assume_init(); } }\n"
+            " if(drops != 5){return 5;}\n"
+            " { var g = Gen<D>{u:memory::Uninit<D>.new(), k:2}; g.u.write(D{n:7,c:c});"
+            " unsafe { let d = g.u.assume_init(); } }\n"
+            " if(drops != 12){return 6;}\n"
+            " return 42;}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_std_swap(self):
         # GE.1a (spec section 6 split-borrow ops, D-C123): memory::swap<T> on two places (any T,
         # drop types moved bitwise, nothing dropped early) and slice::swap<T: Copy>(view, i, j)
@@ -20313,6 +20346,50 @@ fn main(): i32 {
         # A whole field of a bitfield record borrows normally.
         self.native("module main; " + b + "fn main():i32{ var x=B{s:0,u:0,n:5};"
                     " let r=&mut x.n; *r=42; return x.n as i32; }", 42)
+
+    def test_bitfield_record_nesting_matrix(self):
+        # HX1.5 matrix (L268): a bitfield record nested in a struct, an array, a generic
+        # instance, an optional, an enum payload and packed records reads / writes its bits
+        # through each path (covering-byte stores keep the neighbours); O0 + O2.
+        program = (
+            "module main;\n"
+            "c struct Bf { @layout::bits(3) a: u32; @layout::bits(24) b: u32;"
+            " @layout::bits(5) c: u32; z: u8; }\n"
+            "struct Outer { k: u16; bf: Bf; tail: u8; }\n"
+            "struct Gen<T> { v: T; n: u32; }\n"
+            "enum Holder { none, one { bf: Bf } }\n"
+            "fn bits(x: Bf): u32 { return x.a + x.b + x.c + (x.z as u32); }\n"
+            "fn main(): i32 {\n"
+            "    var o = Outer { k: 9, bf: Bf { a: 5, b: 0xABCDEF, c: 17, z: 3 }, tail: 4 };\n"
+            "    o.bf.b = o.bf.b - 0xABCD00; o.bf.a = 7;\n"
+            "    if (o.bf.a != 7 || o.bf.b != 0xEF || o.bf.c != 17 || o.k != 9 || o.tail != 4)"
+            " { return 1; }\n"
+            "    var xs: Bf[3] = [Bf { a: 1, b: 2, c: 3, z: 4 }; 3];\n"
+            "    xs[1].c = 31; xs[2].a = 0;\n"
+            "    if (bits(xs[0]) != 10 || xs[1].c != 31 || xs[1].b != 2 || bits(xs[2]) != 9)"
+            " { return 2; }\n"
+            "    var g = Gen<Bf> { v: xs[1], n: 6 };\n"
+            "    g.v.b = 0xFFFFFF;\n"
+            "    if (g.v.b != 0xFFFFFF || g.v.c != 31 || g.n != 6) { return 3; }\n"
+            "    let opt: Bf? = g.v;\n"
+            "    if let some = opt { if (some.c != 31) { return 4; } } else { return 4; }\n"
+            "    let h = Holder.one { bf: o.bf };\n"
+            "    match h { .one{bf} => { if (bits(bf) != 7 + 0xEF + 17 + 3) { return 5; } }"
+            " .none => { return 5; } }\n"
+            "    var p = P { t: 1, f: Bf { a: 5, b: 4000, c: 9, z: 2 }, y: 77 };\n"
+            "    var q = Q { t: 2, f: Bf { a: 6, b: 123, c: 8, z: 1 } };\n"
+            "    p.f.b = 0xFFFFFF; q.f.a = 7;\n"
+            "    if (p.f.a != 5 || p.f.b != 0xFFFFFF || p.f.c != 9 || p.y != 77 || p.t != 1)"
+            " { return 6; }\n"
+            "    if (q.f.a != 7 || q.f.b != 123 || q.f.z != 1 || q.t != 2) { return 7; }\n"
+            "    return 42;\n}\n")
+        # Packed holders (base align path): the bitfield record sits at offset 1.
+        program = program.replace(
+            "fn bits(", "@layout::packed c struct P { t: u8; f: Bf; y: u16; }\n"
+            "@layout::packed struct Q { t: u8; f: Bf; }\nfn bits(")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
 
     def test_c_struct_decls(self):
         # H3.1b2 (D-C57, D699): `c struct` decls (layout bytes pinned against clang in
