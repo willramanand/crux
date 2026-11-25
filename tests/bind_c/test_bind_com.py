@@ -480,6 +480,17 @@ def windows_legs(crux, cruxc, work):
            in sized_text and
            "pub unsafe fn IBuf.GetOne(self: &IBuf): com::Com<IBuf> fails com::HResult"
            in sized_text, ran.stdout + ran.stderr + sized_text)
+    expect("`_Inout_ BSTR*` keeps the raw pointer; `_Out_ BSTR*` is the owned Bstr",
+           "IBuf.Swap(self: &IBuf, text: BSTR*?) fails com::HResult" in sized_text and
+           "IBuf.Take(self: &IBuf): bstr::Bstr fails com::HResult" in sized_text,
+           sized_text)
+    drop = work / "drop" / "bound.cx"
+    drop.parent.mkdir()
+    ran = bind(crux, drop, "windows-x64", ["--com"], header="com-drop.h")
+    drop_text = drop.read_text(encoding="utf-8") if ran.returncode == 0 else ""
+    expect("a dropped wrapper with a BSTR parameter leaves no bstr import",
+           "method Mixed: of IDrop: parameter names collide" in drop_text and
+           "import std::win::bstr;" not in drop_text, ran.stdout + ran.stderr + drop_text)
     typo = work / "typo.cx"
     ran = bind(crux, typo, "windows-x64", ["--com"], overlay="com-typo-overlay.toml")
     typo_text = typo.read_text(encoding="utf-8") if ran.returncode == 0 else ""

@@ -2027,6 +2027,22 @@ class Generator {
         return it != records_.end() && com_with_iid_.contains(it->second) ? it->second : "";
     }
 
+    // Whether parameter `index` of a slot carries the SAL annotation `name` (`_In_`, `_Inout_`..).
+    bool slot_sal(const ComSlot& slot, int index, std::string_view name) {
+        if (index < 0 || size_t(index) >= slot.windows.size()) {
+            return false;
+        }
+        const auto& sites = sal_[slot.file];
+        const auto [from, to] = slot.windows[size_t(index)];
+        for (auto site = sites.upper_bound(from); site != sites.end() && site->first <= to;
+             ++site) {
+            if (site->second.name == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Whether parameter `index` of a slot carries a sized SAL annotation (`_Out_writes_(n)`,
     // `_In_reads_(n)`, `_Inout_updates_(n)`, `_Outptr_result_buffer_(n)`, ..): an array, never
     // the single out slot a `Com<Y>` wrapper passes.
@@ -2104,7 +2120,8 @@ class Generator {
     // - HRESULT + trailing `REFIID, void**` -> `<U: com::Interface>` returning `com::Com<U>`;
     // - HRESULT + trailing `Y**` (Y a COM interface) -> `com::Com<Y>`;
     // - HRESULT + overlay `status` -> the success code as `com::HResult`;
-    // - HRESULT + trailing `BSTR*` -> the callee-allocated `bstr::Bstr`, caller-owned (H9.3);
+    // - HRESULT + trailing `BSTR*` (not SAL `_Inout_`) -> the callee-allocated `bstr::Bstr`,
+    //   caller-owned (H9.3);
     // - other HRESULT -> `fails com::HResult` without a value;
     // - a `BSTR` parameter -> `&bstr::Bstr` (caller-owned borrow, passed with `as_raw()`);
     // - an aggregate result (member form, or the SDK's explicit `R* (X*, R* RetVal)`) -> `R`;
@@ -2163,7 +2180,10 @@ class Generator {
             shape = Shape::Typed;
             last = count - 1;
         } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) &&
+                   !slot_sal(slot, count - 1, "_Inout_") &&
+                   !slot_sal(slot, count - 1, "_Inout_opt_") &&
                    bstr_out(clang_.clang_getArgType(function, unsigned(count - 1)))) {
+            // `[in, out] BSTR*` (SAL `_Inout_`) passes a caller string in: never a pure out.
             shape = Shape::Text;
             last = count - 1;
         } else if (hresult) {
@@ -2174,6 +2194,7 @@ class Generator {
         std::string params = "self: &" + iface;
         std::string args = "com_this";
         std::set<std::string> taken{"self"};
+        bool uses_bstr = false; // set com_bstr_ only once the wrapper is emitted
         for (int i = 1; i < last; ++i) {
             const CXType arg = clang_.clang_getArgType(function, unsigned(i));
             const bool text_in = bstr_type(arg);
@@ -2182,7 +2203,7 @@ class Generator {
             if (!mapped) {
                 return std::nullopt;
             }
-            com_bstr_ = com_bstr_ || text_in;
+            uses_bstr = uses_bstr || text_in;
             std::string name = size_t(i) < slot.params.size() ? slot.params[size_t(i)] : "";
             name = ascii_c_identifier(name) && !name.starts_with("com_") ? crux_name(name) : "";
             if (name.empty() || !taken.insert(name).second) {
@@ -2239,7 +2260,7 @@ class Generator {
         case Shape::Text:
             // Adopted before the HRESULT check: a failing callee should leave null, and if it
             // does not, the string is still freed.
-            com_bstr_ = true;
+            uses_bstr = true;
             signature += "(" + params + "): bstr::Bstr fails com::HResult";
             body += "        var com_out: u16*? = null;\n        let com_hr = " + call + args +
                     ", bstr::out_slot(&mut com_out));\n"
@@ -2258,6 +2279,7 @@ class Generator {
                    ");\n" + "        return com_ret.assume_init();\n";
             break;
         }
+        com_bstr_ = com_bstr_ || uses_bstr;
         return signature +
                " {\n    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps "
                "`self` the\n    // interface of a live object (com::Com.get()) and every pointer "
