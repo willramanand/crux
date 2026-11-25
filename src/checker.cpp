@@ -3775,6 +3775,37 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
     }
     return projection;
 }
+std::string associated_bound_miss(const Program& program, const GenericParam& parameter,
+                                  const Type& argument, const std::string& name,
+                                  const Type& projected) {
+    if (type_mentions_parameter(projected)) {
+        return {};
+    }
+    for (const auto& [_, owner] : parameter.interfaces) {
+        if (!owner) {
+            continue;
+        }
+        for (const auto& a : owner->types) {
+            if (a.name != name || !a.bound_resolved || a.bound.empty()) {
+                continue;
+            }
+            const auto& bound = a.bound.front();
+            for (size_t j = 0; j < bound.interfaces.size(); ++j) {
+                const auto* interface = bound.interfaces[j].second;
+                static const std::vector<Type> none;
+                const auto& written =
+                    j < bound.interface_args.size() ? bound.interface_args[j] : none;
+                if (interface && !satisfies_bound(program, projected, interface, written)) {
+                    return "associated type '" + name + "' of " + owner->name + " for " +
+                           display_type(argument) + " is `" + display_type(projected) +
+                           "`, which does not implement " + bound_display(interface, written) +
+                           " (its bound in the interface)";
+                }
+            }
+        }
+    }
+    return {};
+}
 namespace {
 using Measured = std::pair<StorageLayout, size_t>;
 std::string aggregate_message(size_t limit) {
@@ -19162,13 +19193,28 @@ class Phases {
                 for (const auto& a : b.interface->types) {
                     const auto* bound =
                         a.name == b.name && b.owner ? associated_type_bound(*b.owner, a) : nullptr;
-                    if (!bound || type_mentions_parameter(b.type)) {
-                        continue; // FAST: a template's own `T` is not checked per instance
+                    if (!bound) {
+                        continue;
+                    }
+                    // D1014: a definition naming the template's params (`Wrap<T>`) is refused
+                    // here when no instance can conform (the template has no conformance);
+                    // a bare `T` or a conditional / arg-carrying conformance is checked per
+                    // instance (instances.cpp, associated_bound_miss).
+                    const bool generic = type_mentions_parameter(b.type);
+                    if (generic && (b.type.form != Type::Named || !b.type.traits ||
+                                    !b.type.traits->parametric)) {
+                        continue;
                     }
                     for (size_t j = 0; j < bound->interfaces.size(); ++j) {
                         const auto* interface = bound->interfaces[j].second;
                         const auto& written = bound->interface_args[j];
-                        if (!satisfies_bound(program, b.type, interface, written)) {
+                        if (generic && (!interface || !interface->generics.empty() ||
+                                        program.conformances.contains({interface, b.type.name}) ||
+                                        program.conformances.contains(
+                                            {interface, conformance_key(program, b.type)}))) {
+                            continue;
+                        }
+                        if (generic || !satisfies_bound(program, b.type, interface, written)) {
                             b.unit->source->fail("E0414",
                                                  "associated type '" + b.name + "' of " +
                                                      b.interface->name + " is `" +

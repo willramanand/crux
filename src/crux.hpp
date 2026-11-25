@@ -2226,6 +2226,12 @@ Type projection_type(const Type& parameter, const std::string& name, bool borrow
 std::optional<std::pair<std::string, std::string>> projection_parts(const Type& t);
 Type project_associated(const Program& program, const GenericParam& parameter, const Type& argument,
                         const Type& projection);
+// R4-2 (D1014): E0414 text when `projected` (= `argument`'s associated type `name` through a
+// bound of `parameter`) misses that associated type's interface bound; empty when met or still
+// generic. The clone pass checks definitions whose bound was undecidable (`type Box.Dev = T;`).
+std::string associated_bound_miss(const Program& program, const GenericParam& parameter,
+                                  const Type& argument, const std::string& name,
+                                  const Type& projected);
 // Test only (borrow-sparse.md sp6j, D424; the fuzz differential): this thread's borrow checks run
 // the dense oracle (true) or the sparse engine (false) whatever CRUX_INTERNAL_BORROW_DENSE says;
 // nullopt = the environment's choice again.

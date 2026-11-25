@@ -14250,6 +14250,29 @@ fn main():i32{
                 data = self.reject(text, code, status=status)
                 self.assertIn(fragment, data["diagnostics"][0]["message"])
 
+    def test_r4_2_assoc_bound_generic_defs(self):
+        # D1014: `type Box.Dev = Wrap<T>;` with Wrap lacking the bound is E0414 at definition
+        # (old: accepted, late E0901 'no method'); `type Bare.Dev = T;` is E0414 per instance.
+        head = ("module main; interface Device { fn id(self: &Self): u32; }"
+                " interface Rhi { type Dev: Device; }"
+                " fn run<R: Rhi>(d: &R.Dev): u32 { return d.id(); } ")
+        good = (head + "struct Wrap<T> impl Device { v: T; } fn Wrap.id(self: &Self): u32"
+                " { return 7; } struct Box<T> impl Rhi { v: T; } type Box.Dev = Wrap<T>;"
+                " struct Bare<T> impl Rhi { v: T; } type Bare.Dev = T; ")
+        self.native(good + "fn main(): i32 { let w = Wrap<u8>{v: 1}; let x = Wrap<u16>{v: 1};"
+                    " return (run<Box<u8>>(&w) + run<Bare<Wrap<u16>>>(&x)) as i32; }", 14)
+        data = self.reject(head + "struct Wrap<T> { v: T; } struct Box<T> impl Rhi { v: T; }"
+                           " type Box.Dev = Wrap<T>; fn main() {}", "E0414")
+        self.assertIn("`main::Wrap<T>`, which does not implement Device",
+                      data["diagnostics"][0]["message"])
+        source = self.fixture(good + "fn main(): i32 { let k: u16 = 1;"
+                              " return run<Bare<u16>>(&k) as i32; }")
+        result = self.invoke("build", source, "-o", source.parent / "p.exe", "--format", "json")
+        data = self.envelope(result)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0414"], data)
+        self.assertIn("for main::Bare<u16> is `u16`", data["diagnostics"][0]["message"])
+
     def test_r4_11_assoc_consts(self):
         # Rhift R4-11 (r4-foundations.md "Rhift R4 needs", D1011/D1012): `const NAME: T;` in an
         # interface, `const X.NAME: T = v;` per conformance (list + statement form, generic

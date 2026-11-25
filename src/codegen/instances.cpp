@@ -233,7 +233,16 @@ class Instantiator {
             const auto parts = projection_parts(t);
             for (size_t i = 0; i < generic->generics.size(); ++i) {
                 if (parts && generic->generics[i].name == parts->first) {
-                    return project_associated(program, generic->generics[i], (*arguments)[i], t);
+                    Type projected =
+                        project_associated(program, generic->generics[i], (*arguments)[i], t);
+                    // R4-2 (D1014): a definition naming template params is checked here.
+                    if (const auto why =
+                            associated_bound_miss(program, generic->generics[i], (*arguments)[i],
+                                                  parts->second, projected);
+                        !why.empty()) {
+                        fail(request_unit, "E0414", why, request_span);
+                    }
+                    return projected;
                 }
                 if (generic->generics[i].name == t.name) {
                     return (*arguments)[i];
