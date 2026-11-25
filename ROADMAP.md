@@ -1497,6 +1497,10 @@ few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-
       (`bstr` moved too).
 - [ ] SO.2 [O] API naming + dedupe + call-site friction fixes per SO.0 rules (renames, merge duplicates, hide internals); spec / manual /
       diagnostics hints (`import std::...` suggestions) updated.
+      Slice 1 done `so-2`: D935 widening, D-B4 any-integer `main`, D-B5 `exit(i64)`, D936 `byte(i)`, fix 5
+      (std-organization.md `SO.2 calls`, scan counts). Slice 2: D938 `Text` + fix 7 shims, redundant-`as` /
+      exit-code call-site cleanup, D939 `pub(std)`, renames / dedupe; D937 `Bytes` blocked on compound +
+      conditional conformance (L, D705).
 - [ ] SO.3 [O] Module docs + std-index sections per layer; checker for the module doc header rule (ctest).
 - [ ] SO.2b [O] Iterator adapters per std-organization.md `## Gaps` (map filter zip enumerate take skip chain
       fold collect rev; lazy, no alloc unless collect).

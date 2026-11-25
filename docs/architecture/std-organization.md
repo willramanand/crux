@@ -197,6 +197,15 @@ Fixes, before -> after:
 
 Re-run the scan after SO.2: rows 1, 3, 4, 5, 7, 8, 9, 11 must drop; numbers go here.
 
+SO.2 slice 1 (`so-2`, scan 49,402 lines; before = same tip without the slice): `x.bytes()` 267 -> 124 (fmt-cx
+179 -> 36, D936 `byte(i)`), `'c' as u8` 32 -> 0 (fix 5); `as` 982 -> 982 (D935 / D-B4 / D-B5 make casts
+optional, the call-site removal needs the checker's types: slice 2). Rows 4, 5, 7, 8, 9 wait for slice 2.
+
+D937 gap (found SO.2 slice 1): `Slice<u8> impl Bytes` is E0901 (no conformance for a compound type) and
+`ArrayList<u8> impl Bytes` needs conditional conformance (one instance of a generic, D705). Both are language
+work (L route) before a `<ref B: Bytes>` byte sink can take a slice, a list and text alike. D938 `Text`
+(`StringView` / `String`, both non-generic) has no such block.
+
 ## Gaps (user 2026-11-25: route every missing piece to a roadmap slot)
 
 | gap | today | slot |
