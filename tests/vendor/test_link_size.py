@@ -56,6 +56,11 @@ if WINDOWS:
                      "crux_fn_std.string.utf8$decode_next", "crux_fn_std.string.utf8$first_error",
                      "crux_fn_std.string.utf8$maximal_subpart", "crux_fn_std.string.utf8$step",
                      "crux_fn_std.string.utf8$fail", "crux_fn_std.string.utf8$continuation"})
+else:
+    # posix: no console write syscall, but `io` still links the (never-taken) console branch, its
+    # UTF-8 -> UTF-16 converter constructor, and the OS-kind query.
+    IO_DEBUG.update({"crux_fn_std.io$write_console", "crux_fn_std.string.utf16$Utf8ToUtf16.new",
+                     "crux_fn_std.io$os_kind"})
 # D780 (sv-std2d): `"..".bytes()` is the std leaf's `StringView.bytes`; D787 inlines that
 # projection at the call site at O0 too, so no `StringView.bytes` body is linked (the exact
 # sets above stay pinned).
