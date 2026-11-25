@@ -660,7 +660,8 @@ def run(exe, label, need_control, env=None):
         if not ok:
             return again
         still = check(f"{label} rerun {attempt}", again.stdout)
-        blind = {i: s for i, s in blind.items() if i in still}
+        # Still blind: report this (the latest) run's histogram, not the first run's.
+        blind = {i: still[i] for i in blind if i in still}
         if not blind:
             return ran
     for index, shown in blind.items():
