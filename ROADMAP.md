@@ -1489,8 +1489,11 @@ few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-
       overload-free constructors, return types that need no unwrap), or route a language rule to L / GE (only when
       cost stays visible: no hidden allocation, no lossy conversion; spec rule 11 filter). Before/after snippet per
       fix in the doc. Check: re-run scan after SO.2 -> counts drop, numbers in doc.
-- [ ] SO.1 [O] Mechanical moves by script (old -> new paths, imports, std-index, manual, tests, LSP / fmt fixtures);
-      no behavior change; G1-G3 green, std-index regenerated.
+- [x] SO.1 [O] Mechanical moves by script (old -> new paths, imports, std-index, manual, tests, LSP / fmt fixtures);
+      no behavior change; G1-G3 green, std-index regenerated. Done `so-1` (`scripts/std_move.py`, D942-D945, D-B1..D-B3);
+      `std::win::*` move deferred to SO.1b.
+- [ ] SO.1b [O] `std::win::{com, ole}` -> `std::os::windows::{com, ole}` (add a row to `PATH_MOVES` in
+      `scripts/std_move.py`, plus bind-c `--com` output / goldens) after lane C h9-6 merges.
 - [ ] SO.2 [O] API naming + dedupe + call-site friction fixes per SO.0 rules (renames, merge duplicates, hide internals); spec / manual /
       diagnostics hints (`import std::...` suggestions) updated.
 - [ ] SO.3 [O] Module docs + std-index sections per layer; checker for the module doc header rule (ctest).

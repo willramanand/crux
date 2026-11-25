@@ -103,21 +103,40 @@ today); until then they stay `pub` and doc says "std-internal".
 
 ## Old -> new move map (SO.1, by script)
 
-| old | new |
-|---|---|
-| `std::arena::Arena` | `std::memory::arena::Arena` (facade `std::memory::Arena`) |
-| `std::ascii` | `std::string::ascii` |
-| `ArrayList` in `collection.cx` | leaf `std::collection::array_list` (facade path unchanged) |
-| `std::io` one file | leaves `io::error`, `io::stdio`, `io::buffered` (facade paths unchanged) |
-| `std::sync` one file | leaves `sync::{mutex, condvar, once, barrier, arc, channel}` (facade paths unchanged) |
-| `std::os::WaitHandle` | leaf `std::os::wait` (facade `std::os` = public platform APIs) |
-| `std::win::{com, ole}` | `std::os::windows::{com, ole}` (Rust `std::os::windows` shape; user 2026-11-25) |
-| `std::time` one file | `time::duration` (core) + `time::{instant, clock}` (os layer); facade unchanged |
-| `std::sys::cmdline` | `std::sys::windows::cmdline` |
-| `slice::eq(a, b)` / `slice::starts_with` | methods `a.equals(b)` / `a.starts_with(b)` (SO.2, D937) |
+| old | new | status |
+|---|---|---|
+| `std::arena::Arena` | `std::memory::arena::Arena` (facade `std::memory::Arena`) | done SO.1 (D-B2) |
+| `std::ascii` | `std::string::ascii` | done SO.1 |
+| `ArrayList` in `collection.cx` | leaf `std::collection::array_list` (facade path unchanged) | done SO.1 |
+| `std::io` one file | leaves `io::error`, `io::stream`, `io::stdio`, `io::buffered` (facade paths unchanged) | done SO.1 (D944) |
+| `std::sync` one file | leaves `sync::{mutex, once, barrier, arc, mpsc}` (facade paths unchanged) | done SO.1 (D942, D943) |
+| `std::sync::atomic_shared` (R8 D860) | `std::sync::arc` leaf (facade `std::sync::AtomicShared` unchanged) | done SO.1 |
+| `std::os::WaitHandle` | leaf `std::os::wait` (facade `std::os` = public platform APIs) | done SO.1 |
+| `std::win::{com, ole}` | `std::os::windows::{com, ole}` (Rust `std::os::windows` shape; user 2026-11-25) | SO.1b (after lane C h9-6) |
+| `std::time` one file | `time::duration` (core) + `time::{instant, clock}` (os layer); facade unchanged | duration done SO.1 (D-B1) |
+| `std::sys::cmdline` | `std::sys::windows::cmdline` | done SO.1 |
+| `slice::eq(a, b)` / `slice::starts_with` | methods `a.equals(b)` / `a.starts_with(b)` (SO.2, D937) | SO.2 |
 
 Facade-preserving moves change file layout only; user import paths change for `arena`, `ascii`, `cmdline`,
-`win::*`.
+`win::*`. Every move above is `scripts/std_move.py` (re-runnable: a done move is skipped).
+
+SO.1 calls (lane B):
+- D942 `Condvar` stays in the `sync::mutex` leaf: its wait unlocks / relocks through `MutexGuard.mutex` and
+  `Mutex.acquire` / `release`, private to the module (field / method privacy is per module). Alt: own
+  `sync::condvar` leaf with those made `pub` (unsound to expose: `release` without a guard).
+- D943 the channel leaf is `sync::mpsc` (Rust's name; bounded multi-producer, one receiver): a leaf named
+  `channel` would share the path `std::sync::channel` with the `channel` fn. Alt: `sync::channel_ring`.
+- D944 io gets a fourth leaf `io::stream` (`Read`, `Write`, `write_all`, `read_to_end`, `write_str`): a leaf
+  never imports its facade (spec: an import cycle through re-exports is an error), so the interfaces every
+  leaf implements need a leaf of their own. Name avoids `read` (link-size gate filters symbols by it).
+- D945 a private helper a sibling leaf calls becomes `pub` with a `/// Std-internal` doc line (`sync::mutex::key`,
+  `io::error::os_error`, `io::buffered::after_last_newline`) until `pub(std)` (D939). Alt: copy the helper.
+- D-B1 `time` split = `time::duration` only: no `Instant` / clock code exists yet (SO.4 adds them as leaves).
+- D-B2 `memory::arena` imports `memory::core` / `memory::alloc_ref`, not the `std::memory` facade that now
+  re-exports `Arena` (no cycle), as `alloc_ref` and `testing` already do.
+- D-B3 module files resolve case-exact on Windows / macOS (`src/modules.cpp` `exact_case`): on a
+  case-insensitive FS `import std::time::Duration` hit the new leaf file `time/duration.cx` (E0112). Leaf paths
+  now show in type names (hover, debugger: `std::collection::array_list::ArrayList`); facade import paths unchanged.
 
 ## Call-site friction audit
 
