@@ -300,6 +300,63 @@ Not yet: `const` parameters on generic aliases and functions, and methods / conf
 destructors on a type with `const` parameters (`E0901`); inference of `const` arguments from
 field values.
 
+### Phantom type parameters
+
+A type parameter no field uses is a phantom: a compile-time tag that costs nothing at run time
+(R4-3, D-C318). `Pipeline<Bind, Push, Vert>` holds one `u32`, so it is 4 bytes for every
+argument set, yet `Pipeline<NoGroups, Push, Vertex>` and `Pipeline<NoGroups, u8, u8>` are
+different types: passing one where the other is expected is `E0102`. Nothing is inferred from
+fields (there are none to infer from), so a literal names its arguments, or a call takes them
+from its signature, an argument, or the expected type. Bounds and receiver-less calls on a
+phantom work as on any parameter (`Bind.slots()`). A phantom follows the usual admission rules:
+a borrowed argument needs `<ref T>`, and `<linear T>` with a linear argument makes the instance
+linear.
+
+```crux run expect-exit=0
+module structs::phantom;
+
+import std::memory;
+
+interface Layout {
+    fn slots(): u32;
+}
+
+struct NoGroups impl Layout { }
+
+fn NoGroups.slots(): u32 {
+    return 0;
+}
+
+struct Vertex {
+    x: f32;
+    y: f32;
+}
+
+struct Pipeline<Bind: Layout, Push, Vert> {
+    key: u32;
+}
+
+fn Pipeline.groups(self: &Pipeline<Bind, Push, Vert>): u32 {
+    return Bind.slots() + self.key;
+}
+
+fn make<G: Layout, P, V>(key: u32): Pipeline<G, P, V> {
+    return Pipeline<G, P, V> { key: key };
+}
+
+fn draw(p: &Pipeline<NoGroups, u32, Vertex>): u32 {
+    return p.groups();
+}
+
+fn main(): i32 {
+    let tri: Pipeline<NoGroups, u32, Vertex> = make(3);
+    if (memory::size_of<Pipeline<NoGroups, u32, Vertex>>() != 4) {
+        return 1;
+    }
+    return (draw(&tri) - 3) as i32;
+}
+```
+
 ## Interfaces
 
 An `interface` lists requirements: method signatures and associated `type` names. A type

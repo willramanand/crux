@@ -11632,6 +11632,61 @@ fn main():i32{
                 data = self.reject(prelude + body, code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
+    def test_phantom_type_parameters(self):
+        # R4-3 (D-C318, spec section 11): a type parameter no field uses is a phantom marker
+        # (Rhift `Pipeline<Bind, Push, Vert>`): no unused-parameter error, zero size, each
+        # instance its own type, args written or taken from the signature / expected type (never
+        # from fields), and bounds / receiver-less calls on the phantom (`Bind.slots()`) work.
+        text = ("module tests::phantom; import std::memory;\n"
+                "interface Layout { fn slots(): u32; }\n"
+                "struct NoGroups impl Layout { } fn NoGroups.slots(): u32 { return 0; }\n"
+                "struct TwoGroups impl Layout { } fn TwoGroups.slots(): u32 { return 2; }\n"
+                "struct Vertex { x: f32; y: f32; } struct Push { m: u32; }\n"
+                "struct Pipeline<Bind: Layout, Push, Vert> { key: u32; }\n"
+                "fn Pipeline.groups(self: &Pipeline<Bind, Push, Vert>): u32 { return Bind.slots() + self.key; }\n"
+                "fn make<G: Layout, P, V>(k: u32): Pipeline<G, P, V> { return Pipeline<G, P, V> { key: k }; }\n"
+                "struct Pass { draws: u32; }\n"
+                "ref struct Draws<G, P, V> { pass: &mut Pass; key: u32; }\n"
+                "fn Pass.pipeline<G: Layout, P, V>(self: &mut Pass, p: &Pipeline<G, P, V>): Draws<G, P, V> from self {\n"
+                "    return Draws<G, P, V> { pass: &mut *self, key: p.key }; }\n"
+                "fn Draws.push(self: &mut Draws<G, P, V>, value: &P) { self.pass.draws += 1; }\n"
+                "struct VertexRange<V> { first: u32; count: u32; }\n"
+                "fn Draws.vertices(self: &mut Draws<G, P, V>, r: VertexRange<V>) { self.pass.draws += r.count; }\n"
+                "enum Slot<T> { empty, used { at: u32 } }\n"
+                "fn main(): i32 {\n"
+                "    let tri = Pipeline<TwoGroups, Push, Vertex> { key: 7 };\n"
+                "    if (tri.groups() != 9) { return 1; }\n"
+                "    let hinted: Pipeline<NoGroups, Push, Vertex> = make(5);\n"
+                "    let named = make<NoGroups, u8, u8>(6);\n"
+                "    if (hinted.groups() + named.groups() != 11) { return 2; }\n"
+                "    var pass = Pass { draws: 0 };\n"
+                "    { var d = pass.pipeline(&tri); let pc = Push { m: 1 }; d.push(&pc);\n"
+                "      d.vertices(VertexRange<Vertex> { first: 0, count: 3 }); }\n"
+                "    if (pass.draws != 4) { return 3; }\n"
+                "    if (memory::size_of<Pipeline<TwoGroups, Push, Vertex>>() != 4) { return 4; }\n"
+                "    if (memory::size_of<Slot<Vertex>>() != memory::size_of<Slot<u8>>()) { return 5; }\n"
+                "    return 0; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=0, mode=mode)
+        prelude = ("module tests::phantombad; struct A { x: u8; } struct B { y: u8; }\n"
+                   "struct Tag<T> { id: u32; } fn want(t: &Tag<A>): u32 { return t.id; }\n"
+                   "struct VertexRange<V> { count: u32; }\n"
+                   "fn draw<V>(a: VertexRange<V>, b: VertexRange<V>): u32 { return a.count + b.count; }\n")
+        cases = {
+            "distinct instances": ("fn main() { let t = Tag<B> { id: 1 }; let n = want(&t); }",
+                                   "E0102", "expected &tests::phantombad::Tag<tests::phantombad::A>"),
+            "mixed vertex types": ("fn main() { let n = draw(VertexRange<A> { count: 1 }, VertexRange<B> { count: 2 }); }",
+                                   "E0102", "VertexRange"),
+            "no field inference": ("fn main() { let t = Tag { id: 1 }; }",
+                                   "E0102", "cannot infer type parameter 'T' of 'Tag'"),
+            "borrowed arg": ("fn main() { let t = Tag<&u32> { id: 1 }; }", "E0204", "declare `<ref T>`"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + body, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+
     def test_generic_instance_depth_limit(self):
         # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
         # calling itself with `Holder<T>`, a destructor making `Holder<Tag<T>>`) stops at the

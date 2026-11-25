@@ -334,3 +334,31 @@ Calls:
 
 Left: none for R4-14. Debt: requirement `from p.field` through generic-bound / `&I` calls still conservative
 (hardening-debt.md `R4-14 fix` row).
+
+## R4-3 Phantom / unused type parameters (G1 gate)
+
+Need (rhift-design.md 4.7 / 4.8): `Pipeline<Bind, Push, Vert> { key: Key; }`, `Draws<B, G, P, V>`,
+`VertexRange<V>` tag GPU objects with their interface at zero cost.
+
+Landed (branch `r4-34`): no compiler change needed; the generic engine already treats a parameter no field uses
+as a plain parameter. Pinned by test_compiler.py `test_phantom_type_parameters` (O0 + O2: methods with
+receiver-less calls on the phantom (`Bind.slots()`), a `ref struct` result `from self` carrying the phantoms,
+signature / hint / explicit args, `size_of` = field size, phantom enum; rejects: distinct instances E0102,
+mixed `VertexRange<V>` E0102, no field inference E0102, borrowed arg E0204). Spec 11 bullet "Phantom type
+parameters"; manual ch4 `### Phantom type parameters` (doctested).
+
+Calls:
+- **D-C318** Phantom parameters get no special rules: allowed silently (no unused-parameter warning; Rust's
+  E0392 / `PhantomData` exists for variance, which Crux types do not carry), size from fields only, never
+  inferred from fields, and the plain-`T` admission rules stay (borrowed arg needs `<ref T>`, `<linear T>`
+  phantom makes the instance linear). Alternative: a `phantom T` marker or exempting phantoms from E0204;
+  rejected (rule 11: no new concept for a case the general rule covers).
+
+## R4-4 Destructure-consume of a linear value (G1 gate)
+
+Not built (r4-34 stopped on a plan gap): the step assumes `linear struct` exists, but it is DF.4a (ROADMAP,
+unbuilt: the parser has only the `<linear T>` prefix), and Crux has no struct destructuring `let T { a, .. } =`
+at all (patterns are enum variants only). R4-4 needs DF.4a first (or folded in), plus the new `let` struct
+pattern: parser + checker (field visibility, defining-module rule, `..` rest droppable) + borrow engine (moves
+each named field, discharges the obligation, skips the destructor as a `drop fn` body may) + lowering (D110
+partial-move flags already drop the rest fields) + fmt / tree-sitter.
