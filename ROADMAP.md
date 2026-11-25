@@ -1730,7 +1730,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF1.e [lane C] F-008 bind-c anonymous C unions -> synthesized named inner `c union` (D3D12_RESOURCE_BARRIER,
         TEXTURE_COPY_LOCATION, ROOT_PARAMETER, CLEAR_VALUE bound; method params no longer widened to `void*`)
   - [x] RF1.f [lane C] F-009 `c enum` from another module accepted as a `c struct` field (E0609 today)
-  - [ ] RF1.g [lane C] F-010 zeroed C out-structs with padding (`memory::c_zeroed<T>` or `Uninit<T>` out-params;
+  - [x] RF1.g [lane C] F-010 zeroed C out-structs with padding (`memory::c_zeroed<T>` or `Uninit<T>` out-params;
         E0832 today) ; F-006 identical `extern C fn` decls unify across modules (or std::ffi exposes C free / malloc)
   - [x] RF1.h [lane B] F-001 `tests/*.cx` import the root package by name; F-002 `crux build` on a library package
         checks / builds without `main`; F-003 CMake finds versioned `libclang-23.so.23` (done `rf1-h`: D-B6, D-B7

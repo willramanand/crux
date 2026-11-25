@@ -27,6 +27,7 @@ pub import std::memory::core::transmute;
 pub import std::memory::core::bytes_of;
 pub import std::memory::core::bytes_of_mut;
 pub import std::memory::core::zeroed;
+pub import std::memory::core::c_zeroed;
 pub import std::memory::core::read_from;
 pub import std::memory::core::forget;
 pub import std::memory::core::copy;

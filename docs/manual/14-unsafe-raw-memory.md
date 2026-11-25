@@ -939,6 +939,11 @@ the unchecked form for any equal-sized types and needs `unsafe { }` (E0830). A g
 parameter bounded `T: Plain` works with `zeroed`, `bytes_of` and `read_from`; each instance
 checks the bound (E0832).
 
+C out-structs often have padding or nullable pointers, so they are not Plain. For those,
+`memory::c_zeroed<T>()` gives an all-zero `T` whenever zero bytes are a valid value: numbers,
+bool / char, nullable pointers (`T*?`), c enums, c unions and records of them, padding
+anywhere. A non-null pointer, reference or native enum field is E0832 (it names the field).
+
 ```crux run expect-exit=42
 module raw::plain_bytes;
 

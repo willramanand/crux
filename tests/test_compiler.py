@@ -10375,6 +10375,44 @@ fn main():i32{
                 self.reject(f"module main;\ndistinct H: u64;\ndistinct D: {repr};\n"
                             "extern C fn reg(cb: extern C fn(D));\nfn main() {}\n", "E0609")
 
+    def test_c_zeroed_and_twin_imports(self):
+        # RF1.g (Rhift F-010, D-C370): `memory::c_zeroed<T>()` = all-zero C out-struct, padding /
+        # nullable pointers / c enums / c unions fine. F-006 (D-C371): the same `extern C fn`
+        # in two modules is one import when the signatures match (pointers = one C word, so
+        # `free(p: void*?)` next to std::sys::posix's `free(p: u8*)` on Linux).
+        source = self.module_fixture({
+            "main.cx": "module app;\nimport std::memory;\nimport std::io;\nimport other as o;\n"
+                       "extern C fn abs(x: c_int): c_int;\nextern C fn free(p: void*?);\n"
+                       "c enum Mode { a = 1 }\nc union U { i: u32; f: f64; }\n"
+                       "c struct Desc { a: u32; b: u64; c: u8; p: void*?; m: Mode; u: U; }\n"
+                       "fn main(): i32 {\n    let d = memory::c_zeroed<Desc>();\n"
+                       "    var n: i32 = 0;\n    unsafe {\n        n = abs(-3) + o::twice(-2);\n"
+                       "        free(null);\n    }\n    discard io::println(\"ok\");\n"
+                       "    if (d.a != 0 || d.b != 0 || d.c != 0 || d.p != null || d.m.raw() != 0) "
+                       "{\n        return 1;\n    }\n    return n;\n}\n",
+            "other.cx": "module other;\nextern C fn abs(x: c_int): c_int;\n"
+                        "pub fn twice(x: i32): i32 {\n    var r: i32 = 0;\n"
+                        "    unsafe {\n        r = abs(x) * 2;\n    }\n    return r;\n}\n",
+        })
+        executable = source.parent / ("twin.exe" if os.name == "nt" else "twin")
+        for flags in ([], ["--release"]):
+            result = self.invoke("build", source, "-o", executable, "--format", "json", *flags)
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)], stdout=subprocess.DEVNULL).returncode, 7)
+        source.parent.joinpath("other.cx").write_text(
+            "module other;\nextern C fn abs(x: i64): i64;\npub fn twice(x: i32): i32 { return x; }\n",
+            encoding="utf-8")
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertIn("E0611", [d["code"] for d in data["diagnostics"]], data)
+        head = "module main;\nimport std::memory;\n"
+        self.reject(head + "extern C fn abs(x: c_int): c_int;\nextern C fn abs(x: c_int): c_int;\n"
+                    "fn main() {}\n", "E0101")
+        for field, why in (("p: void*;", "non-null"), ("e: E;", "no all-zero value")):
+            with self.subTest(field=field):
+                data = self.reject(head + "enum E { a, b }\nstruct S { " + field + " }\n"
+                                   "fn main() { let s = memory::c_zeroed<S>(); }\n", "E0832")
+                self.assertIn(why, json.dumps(data))
+
     def test_c_variadic_imports(self):
         # H9.1a (spec 14, native-interop.md D-C66 / D-C78): `...` on `extern C fn` imports and
         # `extern C fn(.., ...)` pointer types; variadic arguments already C-promoted (E0870),

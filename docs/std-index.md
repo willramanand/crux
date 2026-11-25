@@ -30,10 +30,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::math` (43 items, `stdlib/std/math.cx`)
-- `std::memory` (28 items, `stdlib/std/memory.cx`)
+- `std::memory` (29 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::arena` (11 items, `stdlib/std/memory/arena.cx`)
-- `std::memory::core` (42 items, `stdlib/std/memory/core.cx`)
+- `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::os` (2 items, `stdlib/std/os.cx`)
@@ -581,6 +581,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `bytes_of` | re-export | `pub import std::memory::core::bytes_of` |  |
 | `bytes_of_mut` | re-export | `pub import std::memory::core::bytes_of_mut` |  |
 | `zeroed` | re-export | `pub import std::memory::core::zeroed` |  |
+| `c_zeroed` | re-export | `pub import std::memory::core::c_zeroed` |  |
 | `read_from` | re-export | `pub import std::memory::core::read_from` |  |
 | `forget` | re-export | `pub import std::memory::core::forget` |  |
 | `copy` | re-export | `pub import std::memory::core::copy` |  |
@@ -633,6 +634,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `bytes_of` | fn | `pub fn bytes_of<T>(v: &T): Slice<u8>` | The bytes of a Plain value. |
 | `bytes_of_mut` | fn | `pub fn bytes_of_mut<T>(v: &mut T): SliceMut<u8>` | The bytes of a Plain value, writable (any bytes are a valid Plain `T`). |
 | `zeroed` | fn | `pub fn zeroed<T>(): T` | A Plain `T` with every byte zero. |
+| `c_zeroed` | fn | `pub fn c_zeroed<T>(): T` | A `T` with every byte zero, for C out-structs: padding, nullable pointers, c enums and c unions are fine; non-null pointers, references and native enums are not (E0832). |
 | `read_from` | fn | `pub fn read_from<T>(bytes: Slice<u8>, offset: usize): T` | A Plain `T` read from `bytes` at `offset` (unaligned; panics when out of range). |
 | `forget` | fn | `pub fn forget<T>(value: T)` | Ends `value` without running its destructor (safe; rejects a Linear `T`, D584). |
 | `copy` | fn | `pub unsafe fn copy<T>(source: const T*, dest: T*, count: usize)` | memmove of `count` elements. |

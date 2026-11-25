@@ -78,7 +78,7 @@ constexpr std::array<BuiltinDoc, 23> builtin_docs = {{
 constexpr std::string_view plain_chapter =
     "14-unsafe-raw-memory.md#plain-types-and-byte-operations";
 // H2.3b (spec section 15 Raw memory rules 3 / 4 / 7): `std::memory` byte operations.
-constexpr std::array<BuiltinDoc, 6> byte_operation_docs = {{
+constexpr std::array<BuiltinDoc, 7> byte_operation_docs = {{
     {"bitcast", "memory::bitcast<U>(v: T): U",
      "Rereads `v`'s bytes as `U`. Safe: both types Plain (E0832) and the same size (E0831).",
      plain_chapter},
@@ -91,6 +91,10 @@ constexpr std::array<BuiltinDoc, 6> byte_operation_docs = {{
     {"bytes_of_mut", "memory::bytes_of_mut(v: &mut T): SliceMut<u8>",
      "Views a Plain `v` (E0832) as mutable bytes; the view borrows `v` mutably.", plain_chapter},
     {"zeroed", "memory::zeroed<T>(): T", "An all-zero `T`; `T` must be Plain (E0832).",
+     plain_chapter},
+    {"c_zeroed", "memory::c_zeroed<T>(): T",
+     "An all-zero `T` for C out-structs: padding, nullable pointers and c enums are fine; "
+     "non-null pointers, references and native enums are not (E0832).",
      plain_chapter},
     {"read_from", "memory::read_from<T>(bytes: Slice<u8>, offset: usize): T",
      "Copies a Plain `T` (E0832) out of `bytes` at any `offset` (unaligned is fine); "

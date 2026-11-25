@@ -801,6 +801,69 @@ std::string plain_failure_tail(const Program& program, const Type& t) {
     const std::string reason = plain_failure(program, t);
     return reason.empty() ? std::string() : ": " + reason;
 }
+// RF1.g (Rhift F-010, D-C370): `memory::c_zeroed<T>()` needs only "all-zero bytes are a valid
+// T", not Plain: padding is allowed (nothing reads it), so are nullable pointers / fn pointers
+// (zero = null), `c enum`s (open: any repr value), bool / char (zero = false / U+0000) and
+// c unions of such members. Non-null pointers, references, owners, native enums, views and
+// destructors are not. Returns the first failing reason, empty when zero-valid.
+std::string zero_valid_failure(const Program& program, const Type& t, std::set<std::string>& open) {
+    const auto shown = [&] { return "`" + display_type(t) + "`"; };
+    switch (t.form) {
+    case Type::Array:
+        if (t.length == Type::unsized) {
+            return "an unsized array view";
+        }
+        if (auto inner = zero_valid_failure(program, *t.element, open); !inner.empty()) {
+            return "its element " + inner;
+        }
+        return {};
+    case Type::Optional:
+        if (t.null_niche()) {
+            return {}; // `T*?` / `(extern C fn ..)?`: zero = None
+        }
+        return shown() + " is an optional (its tag has invalid bit patterns)";
+    case Type::Pointer:
+    case Type::ConstPointer:
+    case Type::FnPointer:
+        return shown() + " is non-null (zero is not a valid value; use `" + display_type(t) + "?`)";
+    case Type::Named:
+        break;
+    default:
+        return shown() + " has no all-zero value";
+    }
+    if (t.integer() || t.floating() || t.simd()) {
+        return {};
+    }
+    const std::string name = t.name.str();
+    if (name == "bool" || name == "char") {
+        return {};
+    }
+    if (t.traits && (t.traits->never_drops || t.traits->parametric)) {
+        return shown() + " depends on a type parameter or holds uninitialized bytes";
+    }
+    if (!program.structures || program.structures->find(name) == program.structures->end()) {
+        return shown() + " has no all-zero value (enums, views and interfaces have invalid bit "
+                         "patterns)";
+    }
+    const auto& structure = *program.structures->find(name)->second;
+    if (structure.c_enum) {
+        return {};
+    }
+    if (structure.destructor) {
+        return shown() + " has a destructor";
+    }
+    if (!open.insert(name).second) {
+        return shown() + " contains itself by value";
+    }
+    for (const auto& field : structure.fields) {
+        if (auto inner = zero_valid_failure(program, field.type, open); !inner.empty()) {
+            open.erase(name);
+            return "field `" + field.name + ": " + display_type(field.type) + "`: " + inner;
+        }
+    }
+    open.erase(name);
+    return {};
+}
 // The scope's type parameter `t` names (the innermost, last, non-const one), else null;
 // check_instance_bounds and marker_rule read the same one.
 const GenericParam* scope_type_parameter(const Program& program, const Type& t) {
@@ -11237,8 +11300,8 @@ class Checker {
     // are safe for Plain types only (E0832); `transmute<U>(v)` is unsafe (E0830) for any type.
     // A size mismatch is E0831; a generic side cannot be sized here, so it is E0831 too (D674).
     static bool byte_operation_name(std::string_view name) {
-        static constexpr std::array<std::string_view, 6> names{
-            "bitcast", "transmute", "bytes_of", "bytes_of_mut", "zeroed", "read_from"};
+        static constexpr std::array<std::string_view, 7> names{
+            "bitcast", "transmute", "bytes_of", "bytes_of_mut", "zeroed", "c_zeroed", "read_from"};
         return std::find(names.begin(), names.end(), name) != names.end();
     }
     void byte_operation(E& e, const std::string& name) {
@@ -11251,7 +11314,9 @@ class Checker {
                    "valid value of the target type); use memory::bitcast for Plain types",
                    e->span);
         }
-        const size_t want = name == "zeroed" ? 0 : name == "read_from" ? 2 : 1;
+        const size_t want = name == "zeroed" || name == "c_zeroed" ? 0
+                            : name == "read_from"                  ? 2
+                                                                   : 1;
         if (e->args.size() != want) {
             s.fail("E0102",
                    spelled + " takes " +
@@ -11332,6 +11397,18 @@ class Checker {
             target = pointee;
             produced = Type::compose(mut ? Type::MutableReference : Type::SharedReference,
                                      Type::array(Type{"u8"}, Type::unsized));
+        } else if (name == "c_zeroed") {
+            std::set<std::string> open;
+            if (const auto why = zero_valid_failure(program, *target, open); !why.empty()) {
+                s.fail("E0832",
+                       spelled +
+                           " needs a type whose all-zero bytes are a valid value (numbers, "
+                           "nullable pointers, c enums, records and arrays of them; padding "
+                           "is fine); `" +
+                           display_type(*target) + "` is not: " + why,
+                       e->span);
+            }
+            produced = *target;
         } else {
             if (!plain_type(program, *target)) {
                 not_plain(*target, e->span);
@@ -16071,7 +16148,21 @@ class Phases {
     // Declarations poisoned so far, and how many propagate() has seen.
     size_t poisonings = 0, propagated = 0;
     // R6a.1 (spec 14): every C function's symbol over the whole program (final linker names).
-    std::unordered_map<std::string, std::string> c_symbols;
+    // RF1.g (Rhift F-006, D-C371): an `extern C fn` import remembers its unit + function index
+    // (functions may grow with instances, so no pointer) so a second import of the same symbol
+    // can be compared once every signature resolves (check_c_twins).
+    struct CSymbol {
+        std::string module;
+        Unit* unit = nullptr;
+        size_t function = 0;
+    };
+    std::unordered_map<std::string, CSymbol> c_symbols;
+    struct CTwin {
+        Unit* unit;
+        size_t function;
+        CSymbol first;
+    };
+    std::vector<CTwin> c_twins;
     // A C function's name is its linker symbol: ASCII C identifier only (no module punctuation,
     // no `$`, no non-ASCII, which a linker or header would mangle or misread), not a method, not
     // generic, one definition / declaration per symbol, never the runtime's names (E0611).
@@ -16094,7 +16185,9 @@ class Phases {
     void c_symbol(Unit& unit, const Function& f) {
         const bool plain =
             f.destructor_target.empty() && f.name.find_first_of(".$") == std::string::npos;
-        c_symbol_name(unit, f.link_name, f.span, plain, "function");
+        const Unit* import_unit = f.c_abi == Function::CAbi::Extern ? &unit : nullptr;
+        c_symbol_name(unit, f.link_name, f.span, plain, "function", import_unit,
+                      static_cast<size_t>(&f - unit.module.functions.data()));
         if (!f.generics.empty()) {
             unit.source->fail("E0609", "a C function cannot be generic", f.span);
         }
@@ -16111,7 +16204,8 @@ class Phases {
     }
     // R6a.7 slice 4: a function's or an `extern C let / var`'s C symbol (`what` names it).
     void c_symbol_name(Unit& unit, const std::string& name, Span span, bool plain,
-                       const std::string& what) {
+                       const std::string& what, const Unit* import_unit = nullptr,
+                       size_t function = 0) {
         const bool identifier = !name.empty() &&
                                 !std::isdigit(static_cast<unsigned char>(name[0])) &&
                                 std::ranges::all_of(name, [](char c) {
@@ -16132,12 +16226,55 @@ class Phases {
                                   "' conflicts with the Crux runtime (`main`, `crux_*` reserved)",
                               span);
         }
-        const auto [found, fresh] = c_symbols.emplace(name, unit.module.name);
+        const auto [found, fresh] = c_symbols.emplace(
+            name, CSymbol{unit.module.name, import_unit ? &unit : nullptr, function});
         if (!fresh) {
+            // RF1.g (F-006): two `extern C fn` imports of one symbol in different modules are
+            // one C function when their resolved signatures match (check_c_twins); a
+            // definition or a second import in the same module stays a duplicate.
+            if (import_unit && found->second.unit && found->second.unit != &unit) {
+                c_twins.push_back({&unit, function, found->second});
+                return;
+            }
             unit.source->fail("E0611",
                               "duplicate C symbol '" + name + "' (also declared in module " +
-                                  found->second + ")",
+                                  found->second.module + ")",
                               span);
+        }
+    }
+    // RF1.g (F-006): every signature is resolved now; a twin import must match the first one
+    // exactly (convention, variadic, result, parameter types), else the calls would disagree
+    // on the ABI of one symbol (E0611).
+    void check_c_twins() {
+        for (const auto& twin : c_twins) {
+            const Function& f = twin.unit->module.functions[twin.function];
+            const Function& g = twin.first.unit->module.functions[twin.first.function];
+            // D-C371: raw / nullable / C fn pointers are one C pointer each (`free(p: u8*)` in
+            // std::sys::posix and `free(p: void*?)` are the same import); all else exact.
+            const auto word = [](const Type& t) {
+                return t.pointer() || t.c_fn_pointer() || c_nullable(t);
+            };
+            const auto same_type = [&](const Type& a, const Type& b) {
+                return a == b || (word(a) && word(b));
+            };
+            bool same = f.abi == g.abi && f.c_variadic == g.c_variadic &&
+                        f.never_result == g.never_result && same_type(f.result, g.result) &&
+                        f.parameters.size() == g.parameters.size();
+            for (size_t i = 0; same && i < f.parameters.size(); ++i) {
+                same = same_type(f.parameters[i].type, g.parameters[i].type);
+            }
+            if (!same && !f.poisoned && !g.poisoned) {
+                recover(*twin.unit->source, [&] {
+                    twin.unit->source->fail(
+                        "E0611",
+                        "C symbol '" + f.link_name +
+                            "' is declared with a different signature in "
+                            "module " +
+                            twin.first.module +
+                            " (identical `extern C fn` declarations share one symbol)",
+                        f.span);
+                });
+            }
         }
     }
     // R6a.7 slice 4 (spec 14 Foreign storage): an `extern C let / var` names a C object of a
@@ -17817,6 +17954,7 @@ class Phases {
             check_unclaimed_consts(*unit);
         }
         check_associated_bounds();
+        check_c_twins();
         // HX1.4: `import m::NAME` of a static, once every static has its type (units above run
         // in index order, not dependency order).
         for (size_t index : units_in_index_order()) {

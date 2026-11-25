@@ -57,6 +57,11 @@ pub fn bytes_of_mut<T>(v: &mut T): SliceMut<u8>;
 @runtime::builtin
 pub fn zeroed<T>(): T;
 
+/// A `T` with every byte zero, for C out-structs: padding, nullable pointers, c enums and c
+/// unions are fine; non-null pointers, references and native enums are not (E0832).
+@runtime::builtin
+pub fn c_zeroed<T>(): T;
+
 /// A Plain `T` read from `bytes` at `offset` (unaligned; panics when out of range).
 @runtime::builtin
 pub fn read_from<T>(bytes: Slice<u8>, offset: usize): T;

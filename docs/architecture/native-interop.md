@@ -501,6 +501,17 @@ Each row: case — expected — test (step).
   ocidl.h is not in the leg. Alternatives rejected: per-method `[[unsafe]]` hunting (unsound by default for every
   unknown method); a lifetime-carrying `Com` borrow tied to the callee (needs region typing across COM objects,
   and the GPU side outlives any Crux scope: fence-bound, so a later typed D3D12 layer, not bind-c).
+- D-C370 [L] (RF1.g, Rhift F-010) `memory::c_zeroed<T>()`, a second builtin next to `zeroed`, not a relaxed
+  `zeroed`: Plain stays the bound for byte views / bitcast (padding must not be read), while C out-structs only
+  need "all-zero bytes are a valid T". Allowed: numbers, Simd, bool / char, nullable raw / C fn pointers (zero =
+  null), c enums (open), c unions, arrays, records of those, padding anywhere. Refused (E0832, names the field):
+  non-null `T*` / fn pointers (zero breaks the non-null niche), references, owners, native enums, destructors,
+  type params. A non-null handle field (`VkCommandBuffer`) -> use `T?` in the binding or `Uninit<T>`.
+- D-C371 (RF1.g, Rhift F-006) The same `extern C fn` symbol in two modules is one import when the resolved
+  signatures match: convention, variadic, `never`, arity, each type exact except raw / nullable / C fn pointers,
+  which are one C pointer each (`free(p: u8*)` in std::sys::posix == `free(p: void*?)`). Any other difference ->
+  E0611 naming the first module. Same module twice stays E0101; a definition (`export C fn`) never unifies.
+  Picked over a std::ffi `free` / `malloc` export: works for every libc symbol, not just those two.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)

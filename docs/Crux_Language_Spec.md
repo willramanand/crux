@@ -1049,7 +1049,7 @@ export C fn crux_api_version(): u32 {
 }
 ```
 
-`extern C` declares a symbol supplied by another object/library. `export C` defines a symbol supplied by Crux. Default exported linker names equal the declared function name, with required platform-level decoration handled by the ABI backend. Module qualification does not silently prefix a C linker name. Duplicate final symbol names are errors.
+`extern C` declares a symbol supplied by another object/library. `export C` defines a symbol supplied by Crux. Default exported linker names equal the declared function name, with required platform-level decoration handled by the ABI backend. Module qualification does not silently prefix a C linker name. Duplicate final symbol names are errors, except that `extern C` imports of one symbol in different modules are one import when their signatures match (raw / nullable / C fn pointers count as one C pointer); a mismatch is E0611.
 
 The target's default C calling convention is selected unless a binding manifest explicitly overrides it. The compiler must preserve recognized imported calling conventions on functions and function pointers. Unsupported conventions produce E0608; they are not treated as the default convention. Named ABIs (`extern <abi> fn`, `export <abi> fn`, `extern <abi> fn(...)` types) and source link directives (`@link::name` on `export`/`extern` items, final-name collisions E0611; `@link::section`, `@link::weak`, `@link::visibility`, `@link::used`) are defined in section 15, Codegen control. Binding/export configuration may still set calling-convention overrides, unusual linker names, symbol versions, and platform visibility/import attributes in bulk, and generated bindings spell them as source; a conflict between source and configuration is E0803.
 
@@ -1456,6 +1456,8 @@ Rules:
    - Only for `Plain` types: `memory::bitcast<U>(v)`, `bytes_of(&v): Slice<u8>`,
      `bytes_of_mut(&mut v): SliceMut<u8>`, `zeroed<T>()`, and `read_from<T>(bytes: Slice<u8>, offset: usize): T`
      (bounds-checked unaligned copy, `P0006`).
+   - `memory::c_zeroed<T>()` (C out-structs): any `T` whose all-zero bytes are a valid value (numbers, bool / char,
+     nullable pointers, c enums, c unions, arrays and records of them; padding allowed); else E0832.
 5. Provenance model, strict with explicit expose:
    - Every pointer carries the provenance of the allocation it came from. Arithmetic and `with_addr` keep it;
      `addr()` drops it. Access outside that allocation is UB, which only unsafe code can reach.

@@ -991,7 +991,8 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
     if (op == "uninit_value") {
         return fn.poison(ir(e.cast_type)); // H2.3c: an SSA Uninit<T> starts as poison
     }
-    if (op != "read_from" && op != "zeroed" && op != "bitcast" && op != "transmute") {
+    if (op != "read_from" && op != "zeroed" && op != "c_zeroed" && op != "bitcast" &&
+        op != "transmute") {
         return std::nullopt; // not a byte op: no cast_type to lower
     }
     const auto target = ir(e.cast_type);
@@ -1008,7 +1009,7 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
         const auto start = fn.pointer_offset(fn.extract(bytes, 0), types.i8(), at, true);
         return fn.raw_load(target, start, 1, false);
     }
-    if (op == "zeroed") {
+    if (op == "zeroed" || op == "c_zeroed") {
         auto slot = scratch(e.cast_type);
         fn.raw_memory("llvm.memset.p0.i64", slot.value(types), fn.integer(types.i8(), "0"),
                       fn.size_of(target));
