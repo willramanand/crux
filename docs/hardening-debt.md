@@ -621,6 +621,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] abi | R6a.6 slice 3: variadic AArch64 calls (Apple: all variadic args on the stack; Windows ARM64: HFA not used for variadic) not handled for records | src/lowering/c_abi.cpp aapcs64_pass | H9.1 varargs
 - [ ] abi | R6a.6 slice 3: HVA edge shapes unchecked: Simd<T, 1> (clang treats a 1-lane vector as its element), Simd<T, 3> (16 B), 256-bit Simd fields with the aarch64 align cap (D903) | src/lowering/c_abi.cpp aapcs64_pass | HX
 - [ ] abi | R6a.6 slice 3: x86_64 f16 / bf16 records + SysV Simd records still refused E0609 (no SSE half / SSEUP class) | src/checker.cpp c_record_holds | HX
+- [ ] panic gate | R6a-5: reads pre-optimization IR, so checks LLVM folds away still count (e.g. `a >> 7` on u64 = P0003); user must use wrapping ops or allowlist | src/codegen/panic_gate.cpp | HX (fold constant-safe checks before the walk)
+- [ ] panic gate | R6a-5: calls through fn pointers always count as panics (D1007, no points-to / signature target set) | src/codegen/panic_gate.cpp | HX
+- [ ] panic gate | R6a-5: no all-exports form (`--deny-panic-from=*` / crux.toml lib key); entries listed by hand | src/main.cpp | R6b lib outputs
+- [ ] panic gate | R6a-5: inlined projection bodies (lowering inline_call) show their checks on the caller, not as a chain step, and cannot be allowlisted by their own name | src/lowering/abi.cpp inline_call | HX
+- [ ] panic gate | R6a-5: IR call parser tested only on compiler output (no fuzz / unit rows for quoted `@".."` names, `tail call`, named result types) | src/codegen/panic_gate.cpp callee_at | HX
 - [ ] abi | R6a.7 slice 1: c-callback-twins ran on the Windows host only (SysV leg = G4, not run); no IR-shape compare vs clang for indirect C calls | tests/interop_twins/test_c_callbacks.py | G4 / HX1
 - [ ] abi | R6a.7 slice 1: `extern C fn(..)` in a `<..>` type argument not accepted by the parser's angle scan (`size_of<extern C fn()>()`); tree-sitter / Zed grammar + fmt-cx layout.cx do not know the `extern C fn` type yet | src/parser.cpp angle scan, tree-sitter grammar, layout.cx | HX1
 - [ ] abi | R6a.7 slice 1: `c_pointer_callees` cache keyed by `const Expr*` per Backend (never cleared; fine per CGU, recheck if Exprs are reused across instances) | src/lowering/c_abi.cpp c_callee | HX1

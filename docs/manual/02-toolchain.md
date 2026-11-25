@@ -23,6 +23,8 @@ Windows its runtime DLL is copied beside the executable. `--sanitize=thread` (Li
 target cannot build is `E0816`.
 `--unsafe-checks=on|off` turns the raw pointer run-time checks (`P0008`, [chapter 14](14-unsafe-raw-memory.md#unsafe-checks))
 on or off; they are on by default and off with `--release`. The setting is part of the build cache key.
+`--deny-panic-from=SYM,..` (with an optional `--panic-allowlist=FILE`) on `check`, `build` and `run`
+proves the named `export C fn`s reach no panic (`E0613`, [chapter 17](17-c-interop.md#proving-an-entry-never-panics---deny-panic-from)).
 
 Every example in this manual is checked with exactly these commands. Take a file:
 

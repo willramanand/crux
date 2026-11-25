@@ -1317,7 +1317,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
       packed / aligned / bitfield records (H3), `_Atomic` as `Atomic<T>` (H4); generated headers + ABI manifest
       emit layout attrs + `_Static_assert(offsetof ...)` (amendment §6 rule 7)
 - [x] Rhift need R6a-3: `os::WaitHandle` (owned Win32 HANDLE / fd, `wait(timeout)`) for waitable swapchains + host loops (rhift-design.md §7) **G1 gate** (done g1-rows-b: std::os WaitHandle, D891-D893)
-- [ ] Rhift need R6a-5: panic reachability gate for `export C` entries (`--deny-panic-from`, allowlist with reasons) (rhift-design.md §7)
+- [x] Rhift need R6a-5: panic reachability gate for `export C` entries (`--deny-panic-from`, allowlist with reasons) (rhift-design.md §7) — done `r6a-6c`: E0613 names the chain, `--panic-allowlist` `name: reason`, D1004-D1009
 - Rhift G1 gate needs (P, already planned): R6a-1, R6a-2 (rhift-design.md §7)
 
 ## H8 Freestanding + bare metal (after R6, before H9 / G) — design: `docs/architecture/freestanding.md`, spec: amendment §1

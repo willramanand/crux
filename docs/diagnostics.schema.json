@@ -94,6 +94,14 @@
             "unsupported"
           ]
         },
+        "panics": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_run",
+            "unsupported"
+          ]
+        },
         "docs": {
           "enum": [
             "passed",

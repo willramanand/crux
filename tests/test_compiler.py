@@ -8578,6 +8578,140 @@ fn main():i32{
                 data = self.reject(head + body + "\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_deny_panic_from(self):
+        # R6a-5 (D1004-D1009): `--deny-panic-from` proves `export C fn`s reach no panic
+        # (crux_panic, crux_allocate, a call through a fn pointer) and names the chain;
+        # `--panic-allowlist` lines need a reason. Old code: E0005 unknown option.
+        source = self.fixture(
+            "module lib;\n"
+            "fn leaf(a: i32, b: i32): i32 { return a / b; }\n"
+            "fn mid(a: i32): i32 { return leaf(a, 3); }\n"
+            "fn quiet(a: i32): i32 { return a +% 1; }\n"
+            "fn twice(x: i32): i32 { return x *% 2; }\n"
+            "export C fn direct(a: c_int, b: c_int): c_int { return a + b; }\n"
+            "export C fn chain(a: c_int): c_int { return mid(a); }\n"
+            "export C fn pointer(a: c_int): c_int { let f = twice; return f(a); }\n"
+            "export C fn calm(a: c_int): c_int { return quiet(a); }\n"
+            "fn main() {}\n", "deny_panic")
+        folder = source.parent
+
+        def check(*args):
+            return self.envelope(self.invoke("check", source, "--format", "json", *args))
+
+        def allowlist(text):
+            path = folder / "allow.txt"
+            path.write_text(text)
+            return f"--panic-allowlist={path}"
+
+        def messages(data, code):
+            return [d["message"] for d in data["diagnostics"] if d["code"] == code]
+
+        for entry, chain in {
+                "direct": "direct -> crux_panic (P0001)",
+                "chain": "chain -> lib::mid -> lib::leaf -> crux_panic (P0002)",
+                "pointer": "pointer -> <call through a function pointer> (assumed to panic)",
+        }.items():
+            with self.subTest(entry=entry):
+                data = check(f"--deny-panic-from={entry}")
+                self.assertEqual(data["checks"]["panics"], "failed", data)
+                self.assertEqual(len(messages(data, "E0613")), 1, data)
+                self.assertIn(chain, messages(data, "E0613")[0])
+        with self.subTest("every entry reported, safe one passes"):
+            data = check("--deny-panic-from=direct,chain,calm", "--deny-panic-from=pointer")
+            self.assertEqual(len(messages(data, "E0613")), 3, data)
+            self.assertFalse(any("'calm'" in m for m in messages(data, "E0613")), data)
+            data = check("--deny-panic-from=calm")
+            self.assertEqual(data["checks"]["panics"], "passed", data)
+        with self.subTest("allowlist accepts"):
+            data = check("--deny-panic-from=chain,pointer,direct",
+                         allowlist("# accepted\nlib::leaf: divisor is the constant 3\n"
+                                   "pointer: calls only twice\n"
+                                   "direct: C callers keep a + b in range\n"))
+            self.assertEqual(data["status"], "success", data)
+            self.assertEqual(data["checks"]["panics"], "passed", data)
+        with self.subTest("allowlist line without a reason"):
+            for text in ("lib::leaf\n", "lib::leaf:\n", "lib::leaf:   \n"):
+                data = check("--deny-panic-from=chain", allowlist(text))
+                self.assertTrue(any("needs a reason" in m for m in messages(data, "E0005")), data)
+        with self.subTest("allowlist names no function"):
+            data = check("--deny-panic-from=chain", allowlist("lib::gone: stale\n"))
+            self.assertTrue(any("'lib::gone'" in m for m in messages(data, "E0005")), data)
+        with self.subTest("entry must be an export C fn"):
+            for name in ("mid", "lib::mid", "nope"):
+                data = check(f"--deny-panic-from={name}")
+                self.assertTrue(any("names no `export C fn`" in m
+                                    for m in messages(data, "E0005")), data)
+        with self.subTest("build and release gate too"):
+            executable = folder / ("lib.exe" if os.name == "nt" else "lib")
+            for mode in ([], ["--release"]):
+                result = self.invoke("build", source, "-o", executable, "--format", "json",
+                                     "--deny-panic-from=chain", *mode)
+                data = self.envelope(result)
+                self.assertEqual(len(messages(data, "E0613")), 1, data)
+                self.assertEqual(data["checks"]["panics"], "failed", data)
+                self.assertNotIn("code_generation", data["checks"], data)
+                self.assertFalse(executable.exists())
+        with self.subTest("gate not skipped by a no-op cache hit"):
+            # The no-op key holds no gate input: an ungated build then the same build gated
+            # must still run the gate (old code: "Built (cache hit)", exit 0).
+            executable = folder / ("again.exe" if os.name == "nt" else "again")
+            first = self.invoke("build", source, "-o", executable, "--format", "json")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            result = self.invoke("build", source, "-o", executable, "--format", "json",
+                                 "--deny-panic-from=chain")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            data = self.envelope(result)
+            self.assertEqual(data["checks"]["panics"], "failed", data)
+            # An allowlist edited between builds is read again, not served from the cache.
+            accepted = ["--deny-panic-from=chain", allowlist("lib::leaf: constant divisor\n")]
+            built = self.invoke("build", source, "-o", executable, "--format", "json", *accepted)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            allowlist("lib::leaf\n")
+            result = self.invoke("build", source, "-o", executable, "--format", "json", *accepted)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_deny_panic_from_rhift_shape(self):
+        # R6a-5: the Rhift use case: a C library surface (handles, wrapping hash math, status
+        # codes) proven panic-free with no allowlist, across modules and generics; one checked
+        # add in a helper two modules down fails it with the whole chain.
+        files = {
+            "main.cx": ("module main;\n"
+                        "import rhift::api;\n"
+                        "fn main() {}\n"),
+            "rhift/api.cx": ("module rhift::api;\n"
+                             "import rhift::hash;\n"
+                             "c struct Digest { lo: u64; hi: u64; }\n"
+                             "export C fn rhift_version(): c_int { return 3; }\n"
+                             "export C fn rhift_digest(seed: u64, n: u64): Digest {\n"
+                             "    return Digest { lo: hash::mix(seed, n), hi: hash::pick(seed, n) };\n"
+                             "}\n"
+                             "export C fn rhift_count(n: u64): u64 { return hash::grow(n); }\n"),
+            "rhift/hash.cx": ("module rhift::hash;\n"
+                              "fn same<T>(a: T): T { return move a; }\n"
+                              "pub fn mix(a: u64, b: u64): u64 { return same(a *% 31 +% b ^ a); }\n"
+                              "pub fn pick(a: u64, b: u64): u64 { if (a < b) { return a; } return b; }\n"
+                              "pub fn grow(n: u64): u64 { return n + 1; }\n"),
+        }
+        folder = RUN / "deny_panic_rhift"
+        for name, text in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+        source = folder / "main.cx"
+
+        def check(entries):
+            return self.envelope(self.invoke("check", source, "--module-root", folder,
+                                             "--format", "json",
+                                             f"--deny-panic-from={entries}"))
+
+        data = check("rhift_version,rhift_digest")
+        self.assertEqual(data["checks"]["panics"], "passed", data)
+        data = check("rhift_version,rhift_digest,rhift_count")
+        found = [d for d in data["diagnostics"] if d["code"] == "E0613"]
+        self.assertEqual(len(found), 1, data)
+        self.assertIn("rhift_count -> rhift::hash::grow -> crux_panic (P0001)",
+                      found[0]["message"])
+        self.assertTrue(found[0]["primary_span"]["file"].endswith("api.cx"), found)
+
     def test_ref_struct_two_level_runs(self):
         # R4b b7 (spec 6 Borrowed structs, D745): `self: &mut Tokens` methods, `from self.text`
         # results that outlive the next `next()` call, a Rhift-style context of `&mut World`

@@ -7,6 +7,7 @@
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
 #include "codegen/llvm_sink.hpp"
+#include "codegen/panic_gate.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/sink_check.hpp"
 #include "config.hpp"
@@ -64,6 +65,8 @@ void help() {
                  "[--fuzz-target=FN]\n"
                  "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
                  "default on, off with --release)\n"
+                 "  cruxc check|build|run FILE.cx [--deny-panic-from=SYM,..]... "
+                 "[--panic-allowlist=FILE] (export C fns that must not panic)\n"
                  "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
                  "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
                  "  cruxc check|build|run FILE.cx [--cpu=x86-64-v3] [--target-feature=+a,-b]... "
@@ -451,6 +454,8 @@ static int run_compiler(int argc, char** argv) {
     std::vector<std::string> test_modules;
     // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
     std::optional<bool> unsafe_checks_flag;
+    // R6a-5: `--deny-panic-from=SYM,..` / `--panic-allowlist=FILE` (codegen/panic_gate.hpp).
+    PanicGateOptions panic_gate;
     // H5.3b: `--profile=NAME` (custom names inherit release with --release, else dev) and
     // `--feature=NAME` (single-file builds: declares + enables, D-H5.12).
     std::string profile;
@@ -584,6 +589,25 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", "--unsafe-checks must be on or off", {0, 0});
                 }
                 unsafe_checks_flag = setting == "on";
+            } else if (arg.starts_with("--deny-panic-from=")) {
+                auto& entries = panic_gate.entries;
+                for (size_t at = 18; at <= arg.size();) {
+                    const auto comma = std::min(arg.find(',', at), arg.size());
+                    auto entry = arg.substr(at, comma - at);
+                    at = comma + 1;
+                    if (entry.empty()) {
+                        source.fail("E0005", "--deny-panic-from takes `export C fn` symbols",
+                                    {0, 0});
+                    }
+                    if (std::find(entries.begin(), entries.end(), entry) == entries.end()) {
+                        entries.push_back(std::move(entry));
+                    }
+                }
+            } else if (arg.starts_with("--panic-allowlist=")) {
+                panic_gate.allowlist_path = arg.substr(18);
+                if (panic_gate.allowlist_path.empty()) {
+                    source.fail("E0005", "--panic-allowlist takes a file", {0, 0});
+                }
             } else if (arg.starts_with("--fuzz-target=")) {
                 fuzz_target = arg.substr(14);
                 if (fuzz_target.empty()) {
@@ -953,8 +977,11 @@ static int run_compiler(int argc, char** argv) {
         // builds take the no-op too and a level change is a miss.
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
-        const bool input_fast_path = command != "check" && !emit_llvm && layout_path.empty() &&
-                                     fault == IrFault::None && noop_allowed(request);
+        // R6a-5: the panic gate is no part of the request identity, so a gated build never takes
+        // the fast path (a hit would skip the gate the previous, ungated build never ran).
+        const bool input_fast_path =
+            command != "check" && !emit_llvm && layout_path.empty() && panic_gate.entries.empty() &&
+            panic_gate.allowlist_path.empty() && fault == IrFault::None && noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
@@ -1074,6 +1101,18 @@ static int run_compiler(int argc, char** argv) {
             for (auto& d : lint(program)) {
                 source.warnings.push_back(std::move(d));
             }
+        }
+        if (!panic_gate.entries.empty() || !panic_gate.allowlist_path.empty()) {
+            // R6a-5 (D1009): opt-in; plain checks and builds never lower for it.
+            if (panic_gate.entries.empty()) {
+                source.fail("E0005", "--panic-allowlist needs --deny-panic-from", {0, 0});
+            }
+            active = "panics";
+            panic_gate.release = release;
+            panic_gate.unsafe_checks = unsafe_checks;
+            check_panic_reachability(program, source, panic_gate);
+            checks[active] = "passed";
+            active.clear();
         }
         if (doc_check) {
             // Opt-in (D309): plain checks and builds never build doc data.

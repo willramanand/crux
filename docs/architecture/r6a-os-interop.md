@@ -196,6 +196,23 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   `io::Error` from `GetLastError`. Alt: abandoned = error kind; EINTR = shortened remaining wait.
 - D893 (R6a-3) `WaitResult` = enum `signalled` / `timeout` impl `Eq` + `is_signalled()`; module `std::os`
   (new, OS objects shared by both families; `std::sys::*` stays private). Alt: `bool` (true = signalled).
+- D1004 (R6a-5) gate names: C fn = its symbol, others `module::name` in source spelling (`rhift::hash::mix`,
+  `m::Type.method`); a generic instance shows / allowlists as its generic (one entry covers every instance).
+  Alt: link names; per-instance entries.
+- D1005 (R6a-5) panic sinks = `crux_panic` (every check, trap, `panic`) + `crux_allocate` (allocation
+  failure P0005; allowlistable by that name). ASan-only P0009 in `crux_deallocate` / `crux_rt_*` not
+  counted (sanitizer builds only). Alt: allocation failure not a panic (hides OOM exits from the host).
+- D1006 (R6a-5) callees with no Crux body (`extern C`, runtime) count as returning; C calling back into Crux
+  can only enter through an `export C fn`, itself checkable. Alt: refuse every `extern C` call.
+- D1007 (R6a-5) a call through a function pointer may panic (no points-to analysis); allowlist the caller
+  with the reason. Alt: every address-taken fn of the matching signature as a target.
+- D1008 (R6a-5) allowlist file = `name: reason` lines, `#` comments; reasonless line or a name that is no
+  program function (nor `crux_allocate`) = E0005 (stale lists fail); 1 MiB cap; an allowlisted fn is not
+  entered. Alt: TOML; per-edge entries.
+- D1009 (R6a-5) gate = opt-in after ownership on check / build / run (no cost unflagged, new check key
+  `panics`), call graph from pre-optimization text IR of the build's own partition + unsafe-checks setting;
+  BFS -> shortest chain, one E0613 per failing entry, all reported. No all-exports form yet. Alt: AST call
+  graph (misses lowering-added checks); post-opt IR (fewer false hits, unstable across LLVM versions).
 - D980 backends = Win32 W-APIs / libc syscall wrappers, never CRT stdio (UTF-8 paths, no hidden buffers, no-libc
   swap). Alt: CRT `fopen` / stdio.
 - D981 OS strings lossless (`OsString`: Win WTF-8, POSIX bytes), `.to_str()` fails. Alt: strict UTF-8, refuse rest.
@@ -1262,3 +1279,25 @@ Estimate: 11 steps / 27 slices
   count +1 then back after drop), Linux eventfd (timeout, eventfd_write -> signalled, fd number reused after
   drop), O0 + O2 on the host, other target type-checks; `from_raw` outside unsafe = E0830. Linux leg run by
   hand in WSL (mirror build): both modes exit 42. Manual ch21 "Waiting on OS objects" (doctested).
+
+### R6a-5 panic gate (branch `r6a-6c`, implementation notes)
+- Rhift need (rhift-design.md §7): a C host must never see a Crux library end the process.
+  `cruxc check|build|run --deny-panic-from=SYM,.. [--panic-allowlist=FILE]`.
+- `src/codegen/panic_gate.cpp` `check_panic_reachability`: runs after ownership (check key `panics`),
+  only when flagged (D1009). Lowers every CGU of `partition(program, release)` to text IR with the
+  build's `unsafe_checks`, parses `define` bodies for `call` edges (`@sym(` direct, `%reg(` indirect,
+  `llvm.*` skipped), unions linkonce instances across CGUs. BFS from each entry; first sink on the
+  frontier ends it -> shortest chain + the `@.panic.Pxxxx` code of the raising call.
+- Sinks (D1005-D1007): `crux_panic`, `crux_allocate`, indirect call. Bodyless callees return (D1006).
+- Names (D1004): display map from program functions (`crux_fn_<module>$` prefix stripped, module dots
+  -> `::`), `$g<hash>` instance suffix -> generic. Entries must be `export C fn` symbols (E0005).
+- Allowlist (D1008): validated before lowering; allowlisted node never enqueued; an allowlisted entry
+  passes outright.
+- Diagnostics: E0613 on the entry's span (location from its unit, other modules too), all entries
+  reported, then Stop. Schema gains `checks.panics`.
+- Tests: `test_deny_panic_from` (direct P0001, transitive P0002 via 2 helpers, fn pointer, several
+  entries + one safe, allowlist accept, 3 reasonless forms, unknown name, non-export / module-qualified
+  / missing entry, build O0 + O2 stop before codegen), `test_deny_panic_from_rhift_shape` (multi-module
+  C API with c struct result + generic + wrapping math passes; a checked add two modules down fails
+  with the chain and the api.cx span). Old code: E0005 unknown option.
+- Debt: `docs/hardening-debt.md` rows `panic gate | R6a-5`.

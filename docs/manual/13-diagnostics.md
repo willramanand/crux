@@ -471,6 +471,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0610` | C binding feature not implemented yet (`export C let` / `var`: Crux-defined storage C reads) | [17](17-c-interop.md) |
 | `E0611` | duplicate C symbol across the program (`@link::name` symbols included), or one reserved by the runtime (`main`, `crux_*`) | [17](17-c-interop.md) |
 | `E0612` | `c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked) | 13 |
+| `E0613` | an `export C fn` named by `--deny-panic-from` can reach a panic (run-time check, `panic`, allocation failure, or a call through a function pointer); the message names the call chain | [17](17-c-interop.md) |
 | `E0801` | unknown built-in annotation (`@layout::...`), or one on a declaration it does not attach to | 13 |
 | `E0802` | bad built-in annotation argument (`@layout::align(3)`: not a power of two) | 13 |
 | `E0803` | built-in directive repeated on one declaration | 13 |

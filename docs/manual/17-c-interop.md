@@ -134,6 +134,33 @@ fn main(): i32 {
 A C function's name must be a plain ASCII C identifier (`E0603`); `main` and `crux_*` belong to
 the runtime, and one symbol may be declared once in the whole program (`E0611`).
 
+### Proving an entry never panics: `--deny-panic-from`
+
+A panic ends the whole process, the C host included. A library can prove its C entries never
+reach one:
+
+```text
+cruxc check lib.cx --deny-panic-from=api_version,api_hash --panic-allowlist=panics.txt
+```
+
+The check (also on `build` and `run`) follows every call from each named `export C fn` through
+the program, generic instances and other modules included. A path to a panic is `E0613`, with the
+shortest call chain: `api_hash -> lib::mix -> crux_panic (P0001)`. Panics are every run-time check
+(`P0001` overflow, `P0002` division, `P0003` shift count, bounds, ...), `panic`, `crux_allocate` (allocation failure,
+`P0005`) and any call through a function pointer, which could reach anything. Use the wrapping
+operators (`+%`, `*%`, ...) and checked lookups to remove them, or accept one in the allowlist:
+
+```text
+# panics.txt: `name: reason`, one per line
+lib::grow: n is a small count, never near u64 max
+crux_allocate: the host gives the process enough memory
+```
+
+Names are `module::function` (`module::Type.method`), or the symbol for a C function. An allowlisted
+function is not followed. A line without a reason, or a name that is no function of the program,
+is `E0005`, so a stale allowlist fails instead of hiding a panic. The check reads the code before
+LLVM optimization: a check that the optimizer would remove still counts.
+
 ## C function pointers: `extern C fn(T): R`
 
 A C callback is a code pointer with the C calling convention: `extern C fn(T): R`. Naming an
