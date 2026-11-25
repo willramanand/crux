@@ -1267,6 +1267,11 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             source.fail("E0102", "an array length must be an integer, not a string literal",
                         e.span);
         }
+        // HX1.4: a char / byte literal is not a count (its scalar was folded as the length).
+        if (e.literal == Expr::Literal::Char || e.literal == Expr::Literal::Byte) {
+            source.fail("E0102", "an array length must be an integer, not a character literal",
+                        e.span);
+        }
         const auto& text = e.text;
         unsigned base = 10;
         size_t at = 0;

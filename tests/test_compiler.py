@@ -10417,6 +10417,21 @@ fn main():i32{
             "var h = Grid<u8> { cells: [1, 1, 1, 1] }; h[0] = 2;\n"
             "return g[1] + g[2] + h[0] as i32; }\n", 7 + 33 + 2)
 
+    def test_char_literal_is_not_an_array_length(self):
+        # HX1.4 (R2.1 row): `[v; 'a']` folded the char's scalar as a count of 97 elements.
+        for length in ("'a'", "b'a'"):
+            with self.subTest(length=length):
+                self.reject(
+                    "module main;\n"
+                    f"fn main(): i32 {{ let a: i32[97] = [0; {length}]; return a[0]; }}\n",
+                    "E0102",
+                )
+                self.reject(
+                    "module main;\n"
+                    f"fn main(): i32 {{ let a: i32[{length}] = [0; 97]; return a[0]; }}\n",
+                    "E0102",
+                )
+
     def test_generic_view_from_fixed_array(self):
         # HX1.4 (L1444): a generic `Slice<T>` / `SliceMut<T>` parameter binds T from a `&T[N]`
         # / `&mut T[N]` argument, as the non-generic coercion already does.
