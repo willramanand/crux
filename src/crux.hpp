@@ -594,6 +594,13 @@ struct Type {
     bool c_fn_pointer() const {
         return form == FnPointer && name.str().starts_with("extern C ");
     }
+    // H4.2c (D889): `T*?` / `(const T*)?` / `(extern C fn ..)?` is one pointer word with a null
+    // niche (None = null; a `T*` / C code pointer is never null by type), as C stores it.
+    bool null_niche() const {
+        return form == Optional && element &&
+               (element->form == Pointer || element->form == ConstPointer ||
+                element->c_fn_pointer());
+    }
     // Composite builders. Without an unresolved length spelling they are interned per thread by
     // the identity of the parts' names (see interned_type_name_bytes): the same parts return the
     // same shared Type.

@@ -360,6 +360,14 @@ class Backend {
     // The referent of reference expression `reference`, typed `type` (the IR erases it).
     Addr referent(const Expr& reference, const Type& type);
     std::pair<Addr, Value> array_storage(const Expr& base);
+    // An optional of `type` at `optional`: {i1 tag, payload}, or one pointer word with a null
+    // niche (H4.2c, D889, Type::null_niche: the payload is the word itself, None = null).
+    Value optional_present(const Addr& optional, const Type& type);
+    Addr optional_payload(const Addr& optional, const Type& type);
+    // Stores None, or Some(`pointer`) when `present` (a niche optional stores null for None).
+    void optional_none(const Addr& dest, const Type& type);
+    void optional_pointer(const Addr& dest, const Type& type, const Value& present,
+                          const Value& pointer);
     Value subslice(const Expr& e);
     // H2.2a `p.add(n)` .. `p.cast<U>()` (Expr::PointerMethod). `present`: the D588 null test of a
     // `T*?` result (wrapping_* / with_addr), set when non-null.

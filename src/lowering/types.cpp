@@ -29,7 +29,8 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
     if (t.interface_reference() || t.owned_closure()) {
         return types.literal({types.ptr(), types.ptr()}, true); // R4d d1: {data, vtable}
     }
-    if (t.reference() || t.form == Type::Owner || t.pointer() || t.fn_pointer()) {
+    // H4.2c (D889): `T*?` is one pointer word, None = null (Type::null_niche).
+    if (t.reference() || t.form == Type::Owner || t.pointer() || t.fn_pointer() || t.null_niche()) {
         return types.ptr();
     }
     if (t.form == Type::Array || t.form == Type::Optional) {

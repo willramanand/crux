@@ -185,8 +185,8 @@ void Backend::emit_drop(const Type& type) {
     };
     if (type.owned_closure()) {
         release_owned_closure(fn.load(object));
-    } else if (type.form == Type::Array && type.length == 0) {
-        // Nothing to drop.
+    } else if ((type.form == Type::Array && type.length == 0) || type.null_niche()) {
+        // Nothing to drop (H4.2c: a niche `T*?` is a plain word).
     } else if (type.form == Type::Array) {
         // DF.1a: elements drop in reverse index order (spec section 10 arrays), one loop
         // whatever N is.

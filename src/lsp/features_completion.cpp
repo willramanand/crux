@@ -697,7 +697,7 @@ class Collector {
     // checker's own table, each also as `<name>_explicit` with its MemoryOrder parameters. Only
     // the ops `value` (the instance's T; null = unknown, all ops) has, by the checker's rule.
     void atomic_members(const Type* value) {
-        const bool pointer = value && value->pointer();
+        const bool pointer = value && (value->pointer() || value->null_niche());
         const bool flag = value && value->form == Type::Named && value->name.str() == "bool";
         for (const auto& op : crux::atomic_methods) {
             if (!crux::atomic_method_allowed(op, pointer, flag)) {

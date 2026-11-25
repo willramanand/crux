@@ -139,9 +139,28 @@ Tally *c_tally_new(int32_t start) {
 void c_tally_add(Tally *c, int32_t d) { c->n += d; }
 int32_t c_tally_get(const Tally *c) { return c->n; }
 int32_t c_tally_free(Tally *c) { int32_t was = c->live; c->live = 0; return was; }
+
+/* H4.2c: nullable pointer fields in a C struct are one word (NULL = None): layout pinned against
+   clang, both directions, by pointer and by value (24 bytes: Win64 indirect, SysV MEMORY). */
+typedef struct { int32_t (*cb)(int32_t); const uint8_t *data; uint32_t n; } Hook;
+uint32_t c_hook_layout(void) {
+    return (uint32_t)(sizeof(Hook) * 10000 + offsetof(Hook, data) * 100 + offsetof(Hook, n));
+}
+static const uint8_t c_bytes[2] = {7, 9};
+static int32_t c_twice(int32_t v) { return v * 2; }
+int32_t c_hook_run(const Hook *h) {
+    int32_t r = h->cb ? h->cb((int32_t)h->n) : -1;
+    return r * 10 + (h->data ? h->data[0] : 0);
+}
+int32_t c_hook_value(Hook h) { return (h.cb == NULL) + (h.data == NULL) * 2 + (int32_t)h.n * 4; }
+Hook c_hook_make(int32_t full) {
+    Hook h = {full ? c_twice : NULL, full ? c_bytes : NULL, 5};
+    return h;
+}
 """
 
 CRUX_SOURCE = """module app;
+import std::memory;
 c struct Pair { a: i32; b: i32; }
 c struct Vec2 { x: f64; y: f64; }
 c struct Big { a: i64; b: i64; c: i64; }
@@ -174,6 +193,11 @@ extern C fn c_tally_new(start: i32): Tally*?;
 extern C fn c_tally_add(c: Tally*, d: i32);
 extern C fn c_tally_get(c: const Tally*): i32;
 extern C fn c_tally_free(c: Tally*): i32;
+c struct Hook { cb: (extern C fn(i32): i32)?; data: (const u8*)?; n: u32; }
+extern C fn c_hook_layout(): u32;
+extern C fn c_hook_run(h: const Hook*): i32;
+extern C fn c_hook_value(h: Hook): i32;
+extern C fn c_hook_make(full: i32): Hook;
 export C fn flip_status(s: Status): Status {
     match s {
         .ok => { return Status.failed; }
@@ -181,6 +205,7 @@ export C fn flip_status(s: Status): Status {
     }
 }
 export C fn add3(a: i32, b: i32): i32 { return a + b + 3; }
+export C fn plus3(v: i32): i32 { return v + 3; }
 extern C fn c_set_opt(h: (extern C fn(void*, i32): i32)?, ctx: void*?): i32;
 extern C fn c_get_ctx(): void*?;
 extern C fn c_get_opt(): (extern C fn(void*, i32): i32)?;
@@ -325,6 +350,25 @@ fn main(): i32 {
         }
     }
     if (k != 43) { return 31; }
+    // H4.2c: nullable pointer fields = one word each, NULL = None, as clang lays them out.
+    unsafe { k = c_hook_layout() as i32; }
+    if (k != 240816 || memory::size_of<Hook>() != 24) { return 32; }
+    var bytes: u8[1] = [3];
+    let full = Hook { cb: plus3, data: &raw bytes[0], n: 4 };
+    let empty = Hook { cb: null, data: null, n: 6 };
+    unsafe { k = c_hook_run(&raw full) * 1000 + c_hook_run(&raw empty); }
+    if (k != 73000 - 10) { return 33; }
+    unsafe { k = c_hook_value(full) * 100 + c_hook_value(empty); }
+    if (k != 1600 + 27) { return 34; }
+    var seen = 0;
+    unsafe {
+        let made = c_hook_make(1);
+        if let f = made.cb { seen = f(20); }
+        if let d = made.data { seen = seen + d.read() as i32; }
+        let none = c_hook_make(0);
+        if (none.cb == null && none.data == null && none.n == 5) { seen = seen + 100; }
+    }
+    if (seen != 147) { return 35; }
     return 0;
 }
 """

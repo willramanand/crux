@@ -320,6 +320,9 @@ bool Backend::memory(const Type& type) const {
     if (type.form == Type::Array) {
         return type.length != Type::unsized;
     }
+    if (type.null_niche()) {
+        return false; // H4.2c (D889): one pointer word, an SSA value like `T*`
+    }
     if (type.form == Type::Optional || type.form == Type::Result) {
         return true;
     }
@@ -342,6 +345,11 @@ Addr Backend::view(const Expr& e) {
         return field(e);
     }
     auto dest = scratch(e.type);
+    if (!memory(e.type)) {
+        // H4.2c: a scalar rvalue (a niche `T*?` call result) is spilled, not constructed.
+        fn.store(expression(e), dest);
+        return dest;
+    }
     construct(e, dest);
     return dest;
 }
@@ -517,12 +525,13 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             // A14 / D588: a pointer maker into `T*?` is None at address 0 (no P0008 check).
             Value present;
             auto pointer = pointer_method(inner, &present);
-            fn.store(present, fn.field(dest, 0));
-            fn.store(pointer, fn.field(dest, 1));
+            optional_pointer(dest, e.type, present, pointer);
             return;
         }
-        fn.store(fn.boolean(true), fn.field(dest, 0));
-        into(*e.args[0], fn.field(dest, 1));
+        if (!e.type.null_niche()) {
+            fn.store(fn.boolean(true), fn.field(dest, 0));
+        }
+        into(*e.args[0], optional_payload(dest, e.type));
         consume(*e.args[0]);
         return;
     case Expr::Cast: {
@@ -537,7 +546,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         return;
     }
     case Expr::Null:
-        fn.store(fn.boolean(false), fn.field(dest, 0));
+        optional_none(dest, e.type);
         return;
     case Expr::PointerMethod: {
         if (e.text == "distinct_repr") {
@@ -552,7 +561,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             return;
         }
         if (e.text.starts_with("atomic.")) {
-            atomic_operation(e, &dest); // H4.2 compare_exchange*: `T fails T`
+            // H4.2 compare_exchange*: `T fails T`; H4.2c: a `T*?` load / swap is a memory value.
+            if (const auto value = atomic_operation(e, &dest)) {
+                fn.store(value, dest);
+            }
             return;
         }
         if (e.text.starts_with("read")) {
@@ -576,8 +588,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         // `T*?` from wrapping_* / with_addr (D588): None when the address is 0.
         Value present;
         auto pointer = pointer_method(e, &present);
-        fn.store(present, fn.field(dest, 0));
-        fn.store(pointer, fn.field(dest, 1));
+        optional_pointer(dest, e.type, present, pointer);
         return;
     }
     case Expr::Match:
@@ -763,14 +774,39 @@ Value Backend::expression_value(const Expr& e) {
         return array_storage(*e.args[0]).second;
     case Expr::Subslice:
         return subslice(e);
-    case Expr::PointerMethod:
-        return pointer_method(e, nullptr);
+    case Expr::PointerMethod: {
+        if (!e.type.null_niche()) {
+            return pointer_method(e, nullptr);
+        }
+        // H4.2c: a `T*?` result (wrapping_* / with_addr, D588) is None exactly at address 0.
+        Value present;
+        auto pointer = pointer_method(e, &present);
+        return present ? fn.select(present, pointer, fn.null_pointer()) : pointer;
+    }
+    case Expr::Null:
+        if (e.type.null_niche()) {
+            return fn.null_pointer();
+        }
+        throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
+    case Expr::Present:
+        if (e.type.null_niche()) {
+            // `some(p)` of a never-null `T*` / code pointer is the word itself.
+            if (const auto& inner = *e.args[0];
+                inner.kind == Expr::PointerMethod &&
+                (inner.text == "with_exposed_provenance" || inner.text == "without_provenance")) {
+                Value present;
+                auto pointer = pointer_method(inner, &present);
+                return fn.select(present, pointer, fn.null_pointer());
+            }
+            auto value = expression(*e.args[0]);
+            consume(*e.args[0]);
+            return value;
+        }
+        throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Initializer:
     case Expr::ArrayLiteral:
     case Expr::ArrayRepeat:
     case Expr::Variant:
-    case Expr::Present:
-    case Expr::Null:
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Dereference:
         return fn.load(address(e));
@@ -784,7 +820,7 @@ Value Backend::expression_value(const Expr& e) {
         return fn.load(address(e));
     case Expr::OptionalTest: {
         auto optional = view(*e.args[0]);
-        auto present = fn.load(fn.field(optional, 0));
+        auto present = optional_present(optional, e.args[0]->type);
         return e.text == "!=" ? present : fn.binary(BinOp::Xor, present, fn.boolean(true));
     }
     case Expr::Name:
@@ -957,11 +993,15 @@ Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
     const auto narrow = [&](const Value& v) {
         return flag ? fn.cast(CastOp::Trunc, v, value_type) : v;
     };
+    // H4.2c: a `T*?` operand (`null`, `some(p)`) is a memory value: built, then read as its word.
+    const auto operand = [&](const Expr& arg) {
+        return widen(memory(arg.type) ? fn.load(view(arg)) : expression(arg));
+    };
     if (op == "load") {
         return narrow(fn.atomic_load(cell, pointer, align, order));
     }
     if (op == "store") {
-        fn.atomic_store(widen(expression(*e.args[1])), pointer, align, order);
+        fn.atomic_store(operand(*e.args[1]), pointer, align, order);
         return {};
     }
     if (op.starts_with("compare_exchange")) {
@@ -969,8 +1009,8 @@ Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
             // `T fails T` is a memory value: only `into` lowers it (expression() refuses).
             throw std::logic_error("internal error: compare_exchange lowered as an SSA value");
         }
-        const auto expected = widen(expression(*e.args[1]));
-        const auto desired = widen(expression(*e.args[2]));
+        const auto expected = operand(*e.args[1]);
+        const auto desired = operand(*e.args[2]);
         const AtomicOrder failure =
             comma == std::string_view::npos ? order : atomic_order(orders.substr(comma + 1));
         const auto pair = fn.cmpxchg(pointer, expected, desired, align, order, failure,
@@ -1005,7 +1045,7 @@ Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
         rmw = is_signed ? AtomicRmw::Max : AtomicRmw::UMax;
     }
     // bool: and / or / xor / swap keep the byte 0 / 1 (the checker refuses nand and arithmetic).
-    return narrow(fn.atomic_rmw(rmw, pointer, widen(expression(*e.args[1])), align, order));
+    return narrow(fn.atomic_rmw(rmw, pointer, operand(*e.args[1]), align, order));
 }
 Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
@@ -1236,6 +1276,32 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     return result;
 }
+Value Backend::optional_present(const Addr& optional, const Type& type) {
+    if (type.null_niche()) {
+        return fn.icmp(Pred::Ne, fn.load(optional), fn.null_pointer());
+    }
+    return fn.load(fn.field(optional, 0));
+}
+Addr Backend::optional_payload(const Addr& optional, const Type& type) {
+    return type.null_niche() ? optional : fn.field(optional, 1);
+}
+void Backend::optional_none(const Addr& dest, const Type& type) {
+    if (type.null_niche()) {
+        fn.store(fn.null_pointer(), dest);
+        return;
+    }
+    fn.store(fn.boolean(false), fn.field(dest, 0));
+}
+void Backend::optional_pointer(const Addr& dest, const Type& type, const Value& present,
+                               const Value& pointer) {
+    if (type.null_niche()) {
+        // The address-0 result of a maker / wrapping_* may keep provenance: None is plain null.
+        fn.store(fn.select(present, pointer, fn.null_pointer()), dest);
+        return;
+    }
+    fn.store(present, fn.field(dest, 0));
+    fn.store(pointer, fn.field(dest, 1));
+}
 Value Backend::subslice(const Expr& e) {
     const auto& base = *e.args[0];
     auto [pointer, length] = array_storage(base);
@@ -1278,12 +1344,13 @@ Value Backend::subslice(const Expr& e) {
 // `a ?? b`: the payload is copied on the present edge, the fallback built on the other.
 Value Backend::coalesce(const Expr& e, const Addr& dest) {
     auto optional = view(*e.args[0]);
-    auto present = fn.load(fn.field(optional, 0));
+    const auto& optional_type = e.args[0]->type;
+    auto present = optional_present(optional, optional_type);
     consume(*e.args[0]);
     auto yes = label(), no = label(), end = label();
     fn.br(present, yes, no);
     begin(yes);
-    auto payload = fn.field(optional, 1);
+    auto payload = optional_payload(optional, optional_type);
     Value value;
     if (!dest) {
         value = fn.load(payload);

@@ -13911,6 +13911,9 @@ fn main(): i32 {
                   " return match a.compare_exchange_weak_explicit(1, 2, .acq_rel, .relaxed) {"
                   " ok(v) => true, err(v) => false, }; }"
                   "fn fe() { atomic::fence(.acquire); atomic::compiler_fence(.release); }"
+                  "fn lo(a: &Atomic<u32*?>): u32*? { return a.load(); }"
+                  "fn cn(a: &Atomic<u32*?>, p: u32*): bool {"
+                  " return match a.compare_exchange(null, p) { ok(v) => true, err(v) => false, }; }"
                   "fn main() {}")
         source = self.fixture(shapes)
         executable = source.parent / ("atomic-ir.exe" if os.name == "nt" else "atomic-ir")
@@ -13930,6 +13933,9 @@ fn main(): i32 {
             "sw": r"atomicrmw xchg ptr %v\d+, i8 %v\d+ seq_cst, align 1",
             "cx": r"cmpxchg weak ptr %v\d+, i64 1, i64 2 acq_rel monotonic, align 8",
             "fe": r"fence acquire\n\s*fence syncscope\(\"singlethread\"\) release",
+            # H4.2c (D889): `T*?` is one word, None = null: the pointer ops as for `T*`.
+            "lo": r"load atomic ptr, ptr %v\d+ seq_cst, align 8",
+            "cn": r"cmpxchg ptr %v\d+, ptr null, ptr %v\d+ seq_cst seq_cst, align 8",
         }
         for name, pattern in expected.items():
             with self.subTest(ir=name):
@@ -13961,6 +13967,71 @@ fn main(): i32 {
             self.assertTrue(has(r"\txchgl\t"), "no xchg seq_cst store")
             self.assertTrue(has(r"\tmfence|lock\s*(?:\n[^\n]*\t)?orl\t\$0x0, \(%rsp\)"),
                             "no full fence")
+
+    def test_optional_pointer_null_niche_run(self):
+        # H4.2c (D889): `T*?` / `(const T*)?` / `(extern C fn ..)?` is one pointer word, None =
+        # null (the C boundary's repr, now everywhere): size 8, `c struct` fields, `Atomic<T*?>`
+        # (load / store / swap / compare_exchange, a `static` head), and the Optional surface
+        # (`if let`, `??`, `== null`, borrowed `if let`, generic pass-through, maker / wrapping_*
+        # None at address 0) unchanged. Old code: E0609 on the c struct fields, E0860 on Atomic.
+        source = (
+            self.ATOMIC_PRELUDE + " import std::memory;\n"
+            "struct Node { v: i32; next: Node*?; }\n"
+            "struct Pair { a: u8*?; b: i32; }\n"
+            "c struct Hook { cb: (extern C fn(c_int): c_int)?; data: (const u8*)?; n: u32; }\n"
+            "static HEAD: Atomic<i32*?> = Atomic.new(null);\n"
+            "fn id<T>(x: T): T { return move x; }\n"
+            "fn pass(p: Pair): Pair { return p; }\n"
+            "fn some(x: i32*): i32*? { return x; }\n"
+            "fn pick(o: &(i32*?)): i32 {\n"
+            "    if let q = o { unsafe { return (*q).read(); } }\n"
+            "    return -1;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    if (memory::size_of<i32*?>() != 8 || memory::align_of<i32*?>() != 8) { return 1; }\n"
+            "    if (memory::size_of<(const u8*)?>() != 8) { return 2; }\n"
+            "    if (memory::size_of<Node>() != 16 || memory::size_of<Hook>() != 24) { return 3; }\n"
+            "    var x: i32 = 7; var byte: u8 = 3;\n"
+            "    let none: i32*? = null; let one: i32*? = &raw mut x;\n"
+            "    if (pick(&none) != -1 || pick(&one) != 7) { return 4; }\n"
+            "    if (none != null || one == null) { return 5; }\n"
+            "    let fallback = none ?? &raw mut x;\n"
+            "    unsafe { if (fallback.read() != 7) { return 6; } }\n"
+            "    let p = pass(Pair { a: &raw mut byte, b: 4 });\n"
+            "    if let q = p.a { unsafe { if (q.read() != 3) { return 7; } } } else { return 8; }\n"
+            "    let g = id<i32*?>(some(&raw mut x));\n"
+            "    if (pick(&g) != 7) { return 9; }\n"
+            "    let a = Atomic<i32*?>.new(null);\n"
+            "    if (a.load() != null) { return 10; }\n"
+            "    a.store(&raw mut x);\n"
+            "    let loaded = a.load(); if (pick(&loaded) != 7) { return 11; }\n"
+            "    let old = a.swap(null);\n"
+            "    if (pick(&old) != 7 || a.load() != null) { return 12; }\n"
+            "    match a.compare_exchange(null, &raw mut x) {\n"
+            "        ok(prev) => { if (prev != null) { return 13; } }\n"
+            "        err(cur) => { return 14; }\n"
+            "    }\n"
+            "    if (HEAD.load() != null) { return 15; }\n"
+            "    HEAD.store(&raw mut x);\n"
+            "    let head = HEAD.load(); if (pick(&head) != 7) { return 16; }\n"
+            "    let h = Hook { cb: null, data: null, n: 3 };\n"
+            "    if (h.cb != null || h.data != null) { return 17; }\n"
+            "    let w: i32*? = (&raw mut x).wrapping_sub(0);\n"
+            "    if (w == null) { return 18; }\n"
+            "    var zero: i32*? = &raw mut x;\n"
+            "    unsafe { zero = memory::without_provenance<i32>(0); }\n"
+            "    if (zero != null) { return 19; }\n"
+            "    // An rvalue niche scrutinee (a call result) is spilled before the test.\n"
+            "    if let q = some(&raw mut x) { unsafe { if (q.read() != 7) { return 20; } } }\n"
+            "    else { return 21; }\n"
+            "    if let q = a.load() { unsafe { if (q.read() != 7) { return 22; } } }\n"
+            "    else { return 23; }\n"
+            "    return 42;\n"
+            "}\n")
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for mode in ["debug", "release"]:
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
 
     def test_atomic_aarch64_object(self):
         # H4.2b aarch64 (memory-model.md B table): host IR retargeted (vendored LLVM is X86-only,
@@ -14074,8 +14145,9 @@ fn main(): i32 {
             ("fn f(a: &Atomic<f32>): f32 { return a.load(); }", "E0860", "no lock-free atomic"),
             ("fn f(): f32 { let a = Atomic<f32>.new(1.0); return a.into_inner(); }", "E0860",
              "no lock-free atomic"),
-            ("fn f(a: &Atomic<u32*?>): u32*? { return a.load(); }", "E0860",
-             "use Atomic<u32*> with null"),
+            # H4.2c (D889): `Atomic<T*?>` exists (one word); it has the pointer ops only.
+            ("fn f(a: &Atomic<u32*?>): u32*? { return a.fetch_add_wrapping(null); }", "E0102",
+             "D-H4.5"),
             ("fn f(a: &Atomic<u32*>): u32* { return a.fetch_add_wrapping(null); }", "E0102",
              "D-H4.5"),
             ("fn f(a: &Atomic<bool>): bool { return a.fetch_add_wrapping(true); }", "E0102",
@@ -18261,7 +18333,9 @@ fn main(): i32 {
                  ('struct N{x:i32;} c struct S{n:N;}','E0609','has no C layout'),
                  ('c struct S{o:own i32;}','E0609','has no C layout'),
                  ('c struct S{o:i32?;}','E0609','has no C layout'),
-                 ('c struct S{p:u8*?;}','E0609','has no C layout'),
+                 # H4.2c (D889): `u8*?` is one null-niche word, a C field now; a native
+                 # `fn(..)?` (Crux convention, tagged) stays out.
+                 ('c struct S{p:(fn(i32))?;}','E0609','has no C layout'),
                  ('c struct S<T>{v:T;}','E0609','cannot be generic'),
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
                  ('@layout::gpu("hlsl_cbuffer") c struct S{v:u32;}','E0901','(H3.4b)'),

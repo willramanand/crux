@@ -477,20 +477,20 @@ const Structure* packed_record(const Program& program, const Type& t) {
 }
 // H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
-// references, results and native structs need a C-facing wrapper (E0609). A `T*?` c struct
-// field too: in a record it is still laid out {flag, pointer} (16 bytes), not the null pointer
-// C expects (signatures differ, below).
+// references, results and native structs need a C-facing wrapper (E0609).
 // R6a.7 slice 2: `T*?` / `(extern C fn ..)?` in a C signature crosses as one C pointer
-// (None = null; lowering/c_abi.cpp c_pass `nullable`).
+// (None = null; lowering/c_abi.cpp c_pass `nullable`). H4.2c (D889): stored as that one word
+// everywhere (Type::null_niche), so it is a c struct field too.
 bool c_nullable(const Type& t) {
-    return t.form == Type::Optional && t.element &&
-           (t.element->pointer() || t.element->c_fn_pointer());
+    return t.null_niche();
 }
 bool c_compatible(const Program& program, const Type& t, std::set<std::string>& open_distinct) {
     switch (t.form) {
     case Type::Pointer:
     case Type::ConstPointer:
         return true;
+    case Type::Optional:
+        return t.null_niche();
     case Type::FnPointer:
         // R6a.7: `extern C fn(..)` is a code pointer with the C convention (WNDCLASS-style
         // callback fields); a native `fn(..)` has the Crux convention.
@@ -2258,14 +2258,8 @@ std::string atomic_lock_free(const Program& program, const Type& value) {
                 .append(" need cx16 (cpu = \"x86-64-v2\", H5.2); use a Mutex or two 64-bit "
                         "atomics");
         }
-    } else if (value.form == Type::Optional && value.element && value.element->pointer()) {
-        // H4.2b (D866): `T*?` is a {tag, pointer} pair today, not one nullable word.
-        return std::string("no lock-free atomic for `")
-            .append(display_type(value))
-            .append("`: an optional pointer is two words; use Atomic<")
-            .append(display_type(*value.element))
-            .append("> with null as the empty value");
-    } else if (!value.pointer() && !flag && !value.integer()) {
+    } else if (!value.pointer() && !value.null_niche() && !flag && !value.integer()) {
+        // H4.2c (D889): `T*?` is one pointer word (null niche), so `Atomic<T*?>` is lock-free.
         return std::string("no lock-free atomic for `")
             .append(display_type(value))
             .append("` on ")
@@ -3110,8 +3104,9 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
     if (type.slice() || type.interface_reference() || type.owned_closure()) {
         return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
-    if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer()) {
-        return {8, 8};
+    if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer() ||
+        type.null_niche()) {
+        return {8, 8}; // H4.2c (D889): `T*?` = one pointer word, None = null
     }
     if (type.form == Type::Array) {
         if (type.length == Type::unsized) {
@@ -3341,14 +3336,14 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         }
         return measured;
     };
-    if (type.form == Type::Optional) {
+    if (type.form == Type::Optional && !type.null_niche()) { // H4.2c: a niche `T*?` is a word
         auto [inner, depth] = measure_layout(program, active, *type.element, source, span);
         StorageLayout out{1, 1};
         append_field(out, inner);
         return check({finish_record(out), depth + 1});
     }
     if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-        type.fn_pointer() || type.form == Type::Parameter) {
+        type.fn_pointer() || type.null_niche() || type.form == Type::Parameter) {
         return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
     }
     if (type.form == Type::Array) {
@@ -7597,6 +7592,11 @@ class Checker {
             }
             self(self, st->body.get());
             self(self, st->otherwise.get());
+            self(self, st->init.get());
+            self(self, st->increment.get());
+        };
+        walk_stmt = [&](const Stmt* st) { stmt(stmt, st); };
+        stmt(stmt, f.body.get());
         // A callee the closure itself binds (a fn-typed parameter, capture or local spelled like
         // a module fn) is not that module fn: `$param.f` / `$outer.f` resolve by the binding's
         // `fn(..)` type in `passes_mutably`, a body local is unknown (empty).
@@ -7613,11 +7613,6 @@ class Checker {
                 }
             }
         }
-            self(self, st->init.get());
-            self(self, st->increment.get());
-        };
-        walk_stmt = [&](const Stmt* st) { stmt(stmt, st); };
-        stmt(stmt, f.body.get());
         std::erase_if(f.closure_captures, [&](const Function::Capture& c) {
             return std::ranges::find(merged_only, c.name) != merged_only.end() &&
                    std::ranges::find(rebound, c.name) != rebound.end();
@@ -8572,7 +8567,7 @@ class Checker {
         if (value.form == Type::Parameter) {
             return; // a generic body: each instance is checked at its own calls
         }
-        const bool pointer = value.pointer();
+        const bool pointer = value.pointer() || value.null_niche(); // H4.2c: `T*?` too
         const bool flag = value.form == Type::Named && value.name.str() == "bool";
         if (!atomic_method_allowed(op, pointer, flag)) {
             s.fail("E0102",
@@ -13799,6 +13794,9 @@ class Checker {
         constant_initializer = true;
         expression(init, type);
         constant_initializer = false;
+        if (init->kind == Expr::Null && type.null_niche()) {
+            return; // H4.2c: a niche None is one null (all-zero) word
+        }
         lowering::IrTypes types;
         std::set<std::string> open;
         const auto laid = laid_out(types, program, type, open);

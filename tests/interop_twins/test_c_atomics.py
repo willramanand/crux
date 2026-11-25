@@ -79,6 +79,18 @@ void c_join(void) {
 uint32_t c_load(uint32_t *p) { return atomic_load((_Atomic uint32_t *)p); }
 uint32_t c_size(void) { return sizeof(_Atomic uint32_t); }
 uint32_t c_align(void) { return _Alignof(_Atomic uint32_t); }
+/* H4.2c: Atomic<i32*?> is C's `_Atomic(int32_t *)` (one word, NULL = None). */
+uint32_t c_ptr_layout(void) {
+    return (uint32_t)(sizeof(_Atomic(int32_t *)) * 100 + _Alignof(_Atomic(int32_t *)));
+}
+int32_t c_ptr_cas(int32_t **slot, int32_t *want) {
+    int32_t *expected = NULL;
+    return atomic_compare_exchange_strong((_Atomic(int32_t *) *)slot, &expected, want);
+}
+int32_t c_ptr_read(int32_t **slot) {
+    int32_t *p = atomic_load((_Atomic(int32_t *) *)slot);
+    return p ? *p : -1;
+}
 """
 
 CRUX_SOURCE = """module app;
@@ -89,6 +101,9 @@ extern C fn c_join();
 extern C fn c_load(p: u32*): u32;
 extern C fn c_size(): u32;
 extern C fn c_align(): u32;
+extern C fn c_ptr_layout(): u32;
+extern C fn c_ptr_cas(slot: (i32*?)*, want: i32*): i32;
+extern C fn c_ptr_read(slot: (i32*?)*): i32;
 fn main(): i32 {
     var size: u32 = 0;
     var align: u32 = 0;
@@ -115,6 +130,25 @@ fn main(): i32 {
     var seen: u32 = 0;
     unsafe { seen = c_load(hits.as_ptr()); }
     if (seen != 2 * n) { return 4; }
+    // H4.2c: a null-niche Atomic<i32*?> shared with C's `_Atomic(int32_t *)`.
+    let head = Atomic<i32*?>.new(null);
+    var value: i32 = 42;
+    var other: i32 = 7;
+    var got: i32 = 0;
+    unsafe { got = c_ptr_layout() as i32 * 1000 + c_ptr_read(head.as_ptr()); }
+    if (got != 808000 - 1 || memory::size_of<Atomic<i32*?>>() != 8) { return 5; }
+    unsafe { got = c_ptr_cas(head.as_ptr(), &raw mut value); }
+    if (got != 1 || head.load() == null) { return 6; }
+    let lost = match head.compare_exchange(null, &raw mut other) {
+        ok(v) => false,
+        err(v) => true,
+    };
+    if (!lost) { return 7; }
+    unsafe { got = c_ptr_read(head.as_ptr()) + c_ptr_cas(head.as_ptr(), &raw mut other); }
+    if (got != 42) { return 8; }
+    head.store(null);
+    unsafe { got = c_ptr_read(head.as_ptr()); }
+    if (got != -1) { return 9; }
     return 0;
 }
 """.replace("ROUNDS", str(ROUNDS))

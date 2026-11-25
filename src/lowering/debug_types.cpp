@@ -175,6 +175,13 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         made->target = pointee(*type.element);
         made->size_bits = 64;
         made->align_bits = 64;
+    } else if (type.null_niche()) {
+        // H4.2c (D889): one pointer word, None = null; shown as the pointer (0x0 = none).
+        made->kind = DebugType::Pointer;
+        made->target =
+            type.element->pointer() ? pointee(*type.element->element) : pointee(Type{"void"});
+        made->size_bits = 64;
+        made->align_bits = 64;
     } else if (type.form == Type::Optional) {
         // D296: `{tag: none | some (u8), value: T}` as stored (i1 tag, natural layout).
         made->kind = DebugType::Struct;

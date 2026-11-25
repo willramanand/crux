@@ -71,8 +71,7 @@ uint64_t part_size(IrType type) {
 } // namespace
 
 CPass Backend::c_pass(const Type& type, bool result, CRegisters* registers) {
-    if (type.form == Type::Optional && type.element &&
-        (type.element->pointer() || type.element->c_fn_pointer())) {
+    if (type.null_niche()) {
         // R6a.7 slice 2: the null niche, one pointer register like any C pointer.
         if (registers && !result && registers->integer > 0) {
             --registers->integer;
@@ -119,7 +118,7 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
             }
             return;
         }
-        if (t.pointer() || t.fn_pointer()) {
+        if (t.pointer() || t.fn_pointer() || t.null_niche()) {
             leaves.push_back({at * 8, 64, types.ptr(), false, view});
             return;
         }
@@ -456,9 +455,8 @@ void Backend::c_arguments(const CPass& how, const Addr& copy, std::vector<Arg>& 
 // Stores the Coerce part(s) `lo` (and `hi`) into `dest` (the record's bytes).
 void Backend::c_store_parts(const CPass& how, const Value& lo, const Value* hi, const Addr& dest) {
     if (how.nullable) {
-        // C pointer -> `T*?`: Some exactly when non-null.
-        fn.store(fn.icmp(Pred::Ne, lo, fn.null_pointer()), fn.field(dest, 0));
-        fn.store(lo, fn.field(dest, 1));
+        // C pointer -> `T*?`: the same word (H4.2c null niche, D889).
+        fn.store(lo, dest);
         return;
     }
     const auto align = dest.align != 0 && dest.align < how.align ? dest.align : how.align;
@@ -481,9 +479,8 @@ void Backend::c_store_result(const CPass& how, const Value& value, const Addr& d
 // The Coerce result read back from `slot` (`{ lo, hi }` for two eightbytes).
 Value Backend::c_load_result(const CPass& how, const Addr& slot) {
     if (how.nullable) {
-        // `T*?` -> C pointer: the payload when Some, else null (None's payload is not 0).
-        const auto present = fn.load(fn.field(slot, 0));
-        return fn.select(present, fn.load(fn.field(slot, 1)), fn.null_pointer());
+        // `T*?` -> C pointer: the same word (H4.2c null niche, D889).
+        return fn.load(slot);
     }
     const auto base = slot.value(types);
     auto lo = fn.raw_load(how.coerce, base, static_cast<unsigned>(how.align), false);

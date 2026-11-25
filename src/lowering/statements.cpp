@@ -483,15 +483,16 @@ void Backend::lower_statement(const Stmt& st) {
         Value cond;
         if (st.kind == Stmt::IfLet && st.condition->type.reference()) {
             // A borrowed scrutinee (`if let v = &o`) binds a reference to the payload in place.
-            auto optional = referent(*st.condition, *st.condition->type.element);
-            cond = fn.load(fn.field(optional, 0));
-            fn.store(fn.field(optional, 1).value(types), place(st.symbol));
+            const auto& optional_type = *st.condition->type.element;
+            auto optional = referent(*st.condition, optional_type);
+            cond = optional_present(optional, optional_type);
+            fn.store(optional_payload(optional, optional_type).value(types), place(st.symbol));
         } else if (st.kind == Stmt::IfLet) {
             // The payload is copied before temporaries are flushed, present or not; it only
             // becomes live on the present edge.
             auto optional = view(*st.condition);
-            cond = fn.load(fn.field(optional, 0));
-            transfer(place(st.symbol), fn.field(optional, 1), st.type);
+            cond = optional_present(optional, st.condition->type);
+            transfer(place(st.symbol), optional_payload(optional, st.condition->type), st.type);
             consume(*st.condition);
         } else {
             cond = expression(*st.condition);
