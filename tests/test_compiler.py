@@ -19864,8 +19864,12 @@ fn main(): i32 {
         self.assertIn("'@layout::align' attaches to a `static`",
                       data['diagnostics'][0]['message'],data)
         # h3-1a nit: a stacked declaration's span starts at its first `@` (old: at `@target`, 31).
-        data=self.reject('module bad; @layout::align(16) @target::os("windows") struct S{x:i32;}'
-                         ' @layout::align(16) @target::os("windows") struct S{x:i32;} fn main(){}','E0123')
+        # The selector names the host OS so both declarations stay (HX1.5: was "windows", which a
+        # Linux host drops -> accepted).
+        host=('windows' if sys.platform.startswith('win') else
+              'macos' if sys.platform=='darwin' else 'linux')
+        twice=f'@layout::align(16) @target::os("{host}") struct S{{x:i32;}}'
+        data=self.reject(f'module bad; {twice} {twice} fn main(){{}}','E0123')
         self.assertEqual(data['diagnostics'][0]['related'][0]['span']['start_byte'],12,data)
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         rows={row['name']:row for row in caps['builtin_annotations']}
