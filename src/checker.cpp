@@ -9482,7 +9482,7 @@ class Checker {
                 message += structure.name;
                 message += "' has no field '";
                 message += pattern.fields[i];
-                message += "'";
+                message += '\'';
                 s.fail("E0102", message, pattern.spans[i]);
             }
             const auto index = static_cast<size_t>(field - structure.fields.begin());
