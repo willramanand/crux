@@ -17503,8 +17503,10 @@ fn main(): i32 {
         source=self.fixture("module cache; pub fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
         output=source.parent/"program with spaces.exe"
         timing=source.parent/"timings.json"
+        # A recheck build never takes the no-op path (L926), so the sweep's env is pinned off here.
+        no_recheck={"CRUX_INTERNAL_RECHECK_INSTANCES":"0"}
         def build():
-            self.envelope(self.invoke("build",source,"-o",output,"--timings",timing,"--format","json"))
+            self.envelope(self.invoke("build",source,"-o",output,"--timings",timing,"--format","json",env=no_recheck))
             return json.loads(timing.read_text())
         first=build(); second=build()
         self.assertTrue(second["cache_hit"])
