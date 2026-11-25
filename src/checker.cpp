@@ -6408,6 +6408,14 @@ class Checker {
         if (pattern.form != actual.form && !reborrow) {
             return false;
         }
+        // L1444: `&T[N]` / `&mut T[N]` coerce to a `Slice<T>` / `SliceMut<T>` view, so a fixed
+        // array behind a reference binds the view's element.
+        if (pattern.reference() && pattern.element && pattern.element->form == Type::Array &&
+            pattern.element->length == Type::unsized && actual.element &&
+            actual.element->form == Type::Array && pattern.element->element &&
+            actual.element->element) {
+            return unify(f, *pattern.element->element, *actual.element->element, bound);
+        }
         if (pattern.form == Type::Array && pattern.length != actual.length) {
             return false;
         }

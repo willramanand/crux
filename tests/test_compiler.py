@@ -10231,6 +10231,20 @@ fn main():i32{
             "var h = Grid<u8> { cells: [1, 1, 1, 1] }; h[0] = 2;\n"
             "return g[1] + g[2] + h[0] as i32; }\n", 7 + 33 + 2)
 
+    def test_generic_view_from_fixed_array(self):
+        # HX1.4 (L1444): a generic `Slice<T>` / `SliceMut<T>` parameter binds T from a `&T[N]`
+        # / `&mut T[N]` argument, as the non-generic coercion already does.
+        self.native(
+            "module main;\n"
+            "fn first<T: Copy>(xs: Slice<T>): T { return xs[0]; }\n"
+            "fn fill<T: Copy>(xs: SliceMut<T>, v: T) {\n"
+            "    var i: usize = 0; while (i < xs.len()) { xs[i] = v; i += 1; } }\n"
+            "fn plain(xs: Slice<i32>): i32 { return xs[1]; }\n"
+            "fn main(): i32 {\n"
+            "    var a: i32[3] = [1, 2, 3]; fill(&mut a, 4);\n"
+            "    var b: u8[2] = [9, 8]; fill(&mut b, 1 as u8);\n"
+            "    return a[2] * 10 + first(&a) + plain(&a) + first(&b) as i32; }\n", 40 + 4 + 4 + 1)
+
     def test_operator_index_run(self):
         # R4c c7 slice 4 (D736): `a[i]` = `*a.index(i)`, `a[i] = v` / `a[i] += v` / `&mut a[i]`
         # / `a[i].f = v` = `*a.index_mut(i)`; nested user-in-user, through `&mut`, a generic body
