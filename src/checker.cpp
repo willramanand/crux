@@ -12664,8 +12664,9 @@ class Checker {
             e->field_names.assign(count, "payload");
             e->result_constructor = true;
         }
+        // An expected `E?` wraps below: the constant is checked against E there (HX1.5).
         if ((e->kind == Expr::Name || (e->kind == Expr::Variant && e->args.empty())) &&
-            c_enum_constant(e, expected)) {
+            !(expected && expected->form == Type::Optional) && c_enum_constant(e, expected)) {
             // R6a.7 slice 3: `Status.ok` / `.ok` against an expected c enum
             if (expected) {
                 coerce(e, *expected);

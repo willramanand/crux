@@ -9876,6 +9876,44 @@ fn main():i32{
                     "fn same(h: H*): const Handle* { unsafe { let p = &raw *h; return p; } }\n"
                     "fn main() {}\n")
 
+    def test_c_enum_opaque_matrix(self):
+        # HX1.5 matrix: c enums of each repr width (u8 / i16 / c_int / u64) held in struct
+        # fields, arrays, optionals and generic instances, passed by value through export C fns
+        # (out-of-range raw values survive, D-C240 open enum); c opaque pointers through an
+        # alias, an optional and a c struct field; O0 + O2. A constant against an expected `E?`
+        # (`let o: E64? = E64.big;`, `.b`) was E0102 "expected E?, found E" on the old binary.
+        program = (
+            "module main;\n"
+            "c enum E8: u8 { a = 1, b = 255 }\n"
+            "c enum E16: i16 { lo = -32768, hi = 32767 }\n"
+            "c enum Ei { x = -1, y = 2 }\n"
+            "c enum E64: u64 { big = 0xFFFFFFFFFFFFFFFF, one = 1 }\n"
+            "c opaque Op;\n"
+            "type OpA = Op;\n"
+            "c struct Rec { e8: E8; e16: E16; ei: Ei; e64: E64; h: OpA*?; }\n"
+            "struct Gen<T> { v: T; n: u8; }\n"
+            "export C fn pass(r: Rec, e: E16, w: E64): Rec {\n"
+            "    return Rec { e8: E8.from_raw(r.e8.raw() - 1), e16: e, ei: r.ei, e64: w, h: r.h };\n}\n"
+            "fn opaque_null(h: OpA*?): bool { return h == null; }\n"
+            "fn main(): i32 {\n"
+            "    let r = Rec { e8: E8.b, e16: E16.lo, ei: Ei.from_raw(77), e64: E64.big, h: null };\n"
+            "    let out = pass(r, E16.hi, E64.from_raw(5));\n"
+            "    if (out.e8.raw() != 254 || out.e16 != E16.hi || out.ei.raw() != 77) { return 1; }\n"
+            "    if (out.e64.raw() != 5 || !opaque_null(out.h)) { return 2; }\n"
+            "    var xs: E16[3] = [E16.lo; 3];\n"
+            "    xs[2] = E16.from_raw(-1);\n"
+            "    if (xs[0].raw() != -32768 || xs[2].raw() != -1) { return 3; }\n"
+            "    let o: E64? = E64.big;\n"
+            "    if let v = o { if (v.raw() != 0xFFFFFFFFFFFFFFFF) { return 4; } } else { return 4; }\n"
+            "    let s: E8? = .b;\n"
+            "    if let v = s { if (v != E8.b) { return 6; } } else { return 6; }\n"
+            "    let g = Gen<Ei> { v: Ei.x, n: 3 };\n"
+            "    if (g.v.raw() != -1 || g.n != 3) { return 5; }\n"
+            "    return 42;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_c_distinct_value(self):
         # R6a.9b (bind-c handles): a `distinct D: T` over an integer <= 64 bits crosses a C
         # signature / fn pointer as that integer; a distinct over a float / bool / distinct
