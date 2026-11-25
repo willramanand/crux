@@ -10355,6 +10355,19 @@ fn main():i32{
         self.accept(
             "module main;\npub c enum E: c_int { a = 0 }\npub c enum U { b = 1 }\n"
             "pub type F = extern C fn(E, U): E;\nextern C fn reg(cb: F?);\nfn main() {}\n")
+        # RF1.f (Rhift F-009): a `c enum` of another module as a `c struct` field (its repr is
+        # still unresolved when the importer's structs resolve). Old code: E0609.
+        source = self.module_fixture({
+            "main.cx": "module app;\nimport d3d as d;\n"
+                       "pub c struct Clear { pub format: d::FMT; pub color: f32[4]; }\n"
+                       "fn main(): i32 {\n    let c: Clear = { format: d::FMT.b, "
+                       "color: [0.0, 0.0, 0.0, 0.0] };\n    return c.format.raw();\n}\n",
+            "d3d.cx": "module d3d;\npub c enum FMT: c_int { a = 0, b = 7 }\n",
+        })
+        executable = source.parent / ("cenum.exe" if os.name == "nt" else "cenum")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 7)
         for repr in ("f64", "bool", "H"):
             with self.subTest(repr=repr):
                 self.reject(f"module main;\ndistinct H: u64;\ndistinct D: {repr};\n"

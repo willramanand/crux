@@ -505,6 +505,12 @@ bool c_compatible(const Program& program, const Type& t, std::set<std::string>& 
             return false;
         }
         const auto found = program.structures->find(t.name.str());
+        if (found != program.structures->end() && found->second->c_enum) {
+            // RF1.f (F-009): a `c enum` always has an integer repr (a non-integer one is its own
+            // E0609), so it is C layout even while another module's repr is still unresolved
+            // (modules resolve in order; `c_int` of a later module is not yet numeric here).
+            return true;
+        }
         if (found != program.structures->end() && found->second->distinct) {
             // H3.1c (spec section 15 C ABI rule 5): a distinct has its representation's ABI.
             // A distinct cycle (`distinct A: A`) is the recursive by-value E0102's to report, so
