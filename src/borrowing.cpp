@@ -1338,7 +1338,8 @@ class MayDefs {
     std::vector<uint32_t> parent, size;
     std::vector<int32_t> pointee;
     std::unordered_map<int, uint32_t> nodes;
-    std::vector<int> parameters; // borrowing parameters (their referents live outside the body)
+    // Borrowing parameters (their referents live outside the body) + raw pointer bindings.
+    std::vector<int> parameters;
     std::unordered_map<const Stmt*, int32_t> slots;          // indirect Assign -> its place's class
     std::unordered_map<uint32_t, std::vector<int>> members_; // class root -> its locals (lazy)
 
@@ -1460,6 +1461,10 @@ class MayDefs {
             return e.symbol >= 0 ? deref(node(e.symbol)) : -1;
         case Expr::Borrow:
             return address(*e.args[0]);
+        case Expr::Subslice: // HX1.2: a view points into its base's storage (like a borrow)
+            return address(e);
+        case Expr::RawAddress: // HX1.2: `&raw mut v` points to v's storage
+            return address(*e.args[0]);
         case Expr::Temporary: {
             const int32_t v = value(*e.args[0]);
             bind(e.symbol, v, false);
@@ -1469,7 +1474,6 @@ class MayDefs {
             return owner(*e.args[0]) ? value(*e.args[0]) : deref(value(*e.args[0]));
         case Expr::Member:
         case Expr::Index:
-        case Expr::Subslice:
         case Expr::Length:
             return deref(address(e));
         case Expr::Match: {
@@ -1537,6 +1541,11 @@ class MayDefs {
         case Stmt::Binding:
             if (st.expr) {
                 bind(st.symbol, value(*st.expr), false);
+            }
+            if (st.symbol >= 0 && st.type.pointer()) {
+                // HX1.2: a place through a raw pointer roots at the pointer, like a parameter's
+                // referent at the parameter (`let m = &mut *p; m.x = 1` defines p).
+                parameters.push_back(st.symbol);
             }
             break;
         case Stmt::Assign: {

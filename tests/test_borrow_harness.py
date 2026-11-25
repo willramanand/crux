@@ -678,6 +678,11 @@ class CrosscheckTests(unittest.TestCase):
             "param_field": "struct S { n: i32; } fn g(e: &mut S): i32 { let n = &mut e.n; *n += 1; return 0; }",
             "param_match": "enum E { none, data { n: i32 }, } fn g(e: &mut E): i32 { "
                            "match e { .none => {} .data { n } => { *n += 1; } } return 0; }",
+            # HX1.2: a view (`&mut b[..]`, the `for (x in &mut b)` form) points into its base,
+            # and a place through a raw pointer roots at the pointer; old binary E9000 on each.
+            "view_for": "fn g(): i32 { var b: i32[2] = [1, 1]; for (x in &mut b) { *x = 2; } return b[0]; }",
+            "raw_reborrow": "struct P { x: u32; } fn g(): i32 { var v = P { x: 1 }; let p = &raw mut v; "
+                            "unsafe { let m = &mut *p; m.x = 40; } return 0; }",
             "branches": "fn g(c: bool): i32 { var o: i32? = 3; var t: i32 = 0; if let v = o { t = v; } "
                         "while (c) { t = t + 1; if (t > 3) { break; } } return t; }",
         }
