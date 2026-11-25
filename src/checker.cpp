@@ -18765,10 +18765,12 @@ class Phases {
                     }
                 });
                 const auto& after = *instance->type.traits;
+                // linear_root follows the `<linear T>` arguments, which settle in this loop too.
                 changed = changed || before.copyable != after.copyable ||
                           before.cleanup != after.cleanup || before.results != after.results ||
                           before.interior != after.interior ||
-                          before.loan_drop != after.loan_drop || before.linear != after.linear;
+                          before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.linear_root != after.linear_root;
             }
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
@@ -18784,10 +18786,12 @@ class Phases {
                 });
                 instance->type.traits->enumeration = true;
                 const auto& after = *instance->type.traits;
+                // linear_root follows the `<linear T>` arguments, which settle in this loop too.
                 changed = changed || before.copyable != after.copyable ||
                           before.cleanup != after.cleanup || before.results != after.results ||
                           before.interior != after.interior ||
-                          before.loan_drop != after.loan_drop || before.linear != after.linear;
+                          before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.linear_root != after.linear_root;
             }
         } while (changed);
         program.traits_final = true;

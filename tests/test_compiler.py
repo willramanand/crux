@@ -8126,6 +8126,8 @@ fn main():i32{
                                + arms + " }", "E0202"),
             "copy linear": ("fn f() { let x = 1; let t = Token.a { r: &x }; let u = t; "
                             "end(move t); end(move u); }", "E0205"),
+            "plain linear enum dropped": ("linear enum L { a { n: i32 }, b }\n"
+                                          "fn f() { let l = L.a { n: 1 }; }", "E0208"),
         }
         for name, (body, code) in cases.items():
             with self.subTest(name=name):
@@ -8138,6 +8140,8 @@ fn main():i32{
             "fn f() { let x = 1; let t = Token.a { r: &x }; end(move t); }",
             "fn f(): i32 { var x = 1; let p = P.one { r: &x }; match p { .one { r } => "
             "{ x = 0; }, _ => {} } return x; }",
+            "linear enum L { a { n: i32 }, b }\nfn f() { let l = L.a { n: 1 }; "
+            "match move l { .a { n } => {}, .b => {} } }",
         ]
         for body in accepts:
             with self.subTest(body=body):
