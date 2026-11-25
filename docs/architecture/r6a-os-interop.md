@@ -300,7 +300,9 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   WRITE_FAULT / READ_FAULT / IO_DEVICE, so a read or write the device fails mid-file is named,
   not `other`. Rust folds these into `Uncategorized`; Go and C name EIO. Other faults keep the
   OS's own answer, as Rust: write_atomic onto a file open without delete sharing =
-  `permission_denied` (MoveFileExW ERROR_ACCESS_DENIED), create_dir_all through a file = Windows
+  `permission_denied` (MoveFileExW ERROR_ACCESS_DENIED, after up to 7 retries 5 ms apart on
+  ACCESS_DENIED / SHARING_VIOLATION that ride out short-lived scanner / indexer handles, as the
+  build cache's ObjectStore::put; Rust fails at once), create_dir_all through a file = Windows
   `already_exists` / POSIX `not_a_directory`.
 - D852 (R6a.4f) global buffered stdout: `print` / `println` share one process-global 8 KiB buffer
   (C stdio rule): line-buffered when stdout is a console (GetConsoleMode) / terminal (isatty),

@@ -25203,6 +25203,31 @@ fn main(): i32 {
                     finally:
                         kernel32.CloseHandle(handle)
                     self.assertEqual(target.read_bytes(), b"old")
+                    # A short-lived holder (on-access scanner): closed ~20 ms after write_atomic's
+                    # temp file shows up, so the first MoveFileExW fails and a retry replaces it.
+                    handle = kernel32.CreateFileW(str(target), 0x80000000, 0, None, 3, 0, None)
+                    self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
+
+                    done = threading.Event()
+
+                    def release():
+                        deadline = time.monotonic() + 30 * SCALE
+                        while (not done.is_set() and time.monotonic() < deadline
+                               and len(os.listdir(home)) < 2):
+                            pass
+                        time.sleep(0.02)
+                        kernel32.CloseHandle(handle)
+
+                    closer = threading.Thread(target=release)
+                    closer.start()
+                    try:
+                        self.assertEqual(case("atomic", "held.txt"), "ok")
+                    finally:
+                        done.set()
+                        closer.join()
+                    self.assertEqual(target.read_bytes(), b"new")
+                    self.assertEqual(sorted(os.listdir(home)), ["held.txt"])
+                    target.write_bytes(b"old")
                     self.assertEqual(sorted(os.listdir(home)), ["held.txt"])
                 self.assertEqual(case("atomic", "held.txt"), "ok")
                 self.assertEqual(target.read_bytes(), b"new")
