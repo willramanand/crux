@@ -2,6 +2,7 @@
 
 #include "crux.hpp"
 
+#include <algorithm>
 #include <array>
 
 namespace crux {
@@ -124,6 +125,24 @@ const TargetDescription* find_target(std::string_view name) {
         }
     }
     return nullptr;
+}
+bool triple_has_comdats(std::string_view triple) {
+    // arch-vendor-os[-env]: whole components, as codegen's object_format reads them.
+    size_t start = 0;
+    for (int index = 0; start <= triple.size(); ++index) {
+        const size_t end = std::min(triple.find('-', start), triple.size());
+        const std::string_view part = triple.substr(start, end - start);
+        if (index == 1 && part == "apple") {
+            return false;
+        }
+        if (index >= 2 &&
+            (part.starts_with("darwin") || part.starts_with("macos") || part.starts_with("ios") ||
+             part.starts_with("tvos") || part.starts_with("watchos"))) {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
 }
 const TargetDescription& host_target() noexcept {
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))

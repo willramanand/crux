@@ -148,6 +148,7 @@ LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::
                    const TargetDescription& target, bool keep_value_names)
     : api(llvm), context(llvm_context), keep_names(keep_value_names) {
     codeview = std::string_view(target.os) == "windows";
+    comdats = triple_has_comdats(target.llvm_triple);
     if (!keep_names) {
         api.LLVMContextSetDiscardValueNames(context, 1);
     }
@@ -919,7 +920,9 @@ void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee
         // A drop helper every CGU that needs it defines (D34): the linker keeps one copy.
         api.LLVMSetLinkage(current, LLVMLinkOnceODRLinkage);
         api.LLVMSetVisibility(current, LLVMHiddenVisibility);
-        api.LLVMSetComdat(current, api.LLVMGetOrInsertComdat(module, callee.name.c_str()));
+        if (comdats) {
+            api.LLVMSetComdat(current, api.LLVMGetOrInsertComdat(module, callee.name.c_str()));
+        }
     } else {
         internal("define @" + callee.name + " linkage " + linkage);
     }
@@ -1335,7 +1338,9 @@ Ref LlvmSink::vtable(const std::string& name, bool comdat,
     if (comdat) {
         api.LLVMSetLinkage(variable, LLVMLinkOnceODRLinkage);
         api.LLVMSetVisibility(variable, LLVMHiddenVisibility);
-        api.LLVMSetComdat(variable, api.LLVMGetOrInsertComdat(module, name.c_str()));
+        if (comdats) {
+            api.LLVMSetComdat(variable, api.LLVMGetOrInsertComdat(module, name.c_str()));
+        }
     } else {
         api.LLVMSetLinkage(variable, LLVMInternalLinkage);
     }

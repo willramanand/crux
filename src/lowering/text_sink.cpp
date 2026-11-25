@@ -181,7 +181,7 @@ void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attribut
 void TextSink::define(const std::string& linkage, const Callee& callee,
                       const std::vector<Parameter>& parameters, const Attributes& attributes) {
     const auto name = function_name(callee.name);
-    const bool comdat = linkage.starts_with("linkonce_odr");
+    const bool comdat = comdats && linkage.starts_with("linkonce_odr");
     if (comdat) {
         declarations << '$' << name.substr(1) << " = comdat any\n";
     }
@@ -397,7 +397,7 @@ Ref TextSink::call(const Callee& callee, const std::vector<Ref>& arguments, Ref 
 Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
                      const std::vector<uint64_t>& words) {
     const auto spelled = function_name(name);
-    if (comdat) {
+    if (comdat && comdats) {
         declarations << '$' << spelled.substr(1) << " = comdat any\n";
     }
     const size_t count = slots.size() + words.size();
@@ -414,7 +414,7 @@ Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Cal
         globals << (i || !slots.empty() ? ", " : "[") << "ptr inttoptr (i64 " << words[i]
                 << " to ptr)";
     }
-    globals << (count == 0 ? "" : "]") << (comdat ? ", comdat\n" : "\n");
+    globals << (count == 0 ? "" : "]") << (comdat && comdats ? ", comdat\n" : "\n");
     return named(spelled);
 }
 Ref TextSink::function_address(const Callee& callee) {

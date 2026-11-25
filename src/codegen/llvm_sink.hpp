@@ -161,6 +161,8 @@ class LlvmSink final : public lowering::Sink {
     LLVMMetadataRef frame_location = nullptr;
     unsigned di_line = 0, di_column = 0;
     bool codeview = false;
+    // Mach-O has no COMDATs: `linkonce_odr` alone becomes a weak_def and ld64 keeps one copy.
+    bool comdats = true;
     // What a Ref points at (D27): the LLVM value, and the constant spelling TextSink's known_bool
     // reads (`true` / `1` -> true, `false` / `0` -> false). Recorded at creation, never read back
     // from the value: the IRBuilder folds constant operands, so a folded `icmp` is a ConstantInt

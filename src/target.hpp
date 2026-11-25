@@ -22,6 +22,9 @@ struct TargetDescription {
 std::span<const TargetDescription> target_descriptions();
 const TargetDescription* find_target(std::string_view name);
 const TargetDescription& host_target() noexcept;
+// Whether the object format of an LLVM `triple` has COMDATs: Mach-O (`arm64-apple-darwin`) has
+// none, so a `linkonce_odr` definition there carries no `comdat` (ld64 keeps one weak_def copy).
+bool triple_has_comdats(std::string_view triple);
 bool native_target_available(const TargetDescription& target);
 std::string target_description_json(const TargetDescription& target);
 bool target_predicate_value(std::string_view predicate, std::string_view value);

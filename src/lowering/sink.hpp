@@ -6,6 +6,7 @@
 // the textual IR; a Sink that builds LLVM objects implements the same interface (fast-builds
 // P1b step 10). Refs belong to the Sink that made them.
 #include "lowering/builder.hpp"
+#include "target.hpp"
 
 #include <deque>
 #include <sstream>
@@ -220,7 +221,8 @@ class TextSink final : public Sink {
     // `datalayout` and `triple` head the module finish() assembles (an empty datalayout is
     // left out).
     explicit TextSink(IrTypes& types, std::string datalayout = {}, std::string triple = {})
-        : types(types), datalayout(std::move(datalayout)), triple(std::move(triple)) {}
+        : types(types), datalayout(std::move(datalayout)), triple(std::move(triple)),
+          comdats(triple_has_comdats(this->triple)) {}
     // The module text: header, globals, the runtime's declarations, declarations, code.
     std::string finish() const;
     // The module text so far, by section.
@@ -320,6 +322,8 @@ class TextSink final : public Sink {
     void frame_line(const std::string& instruction_text);
     IrTypes& types;
     std::string datalayout, triple;
+    // Mach-O has no COMDATs: a `linkonce_odr` definition there carries none.
+    bool comdats;
     std::ostringstream globals, declarations, code, frame, body;
     // Every operand's spelling; a deque keeps the addresses Refs hold.
     std::deque<std::string> strings;
