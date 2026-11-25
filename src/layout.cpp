@@ -223,6 +223,41 @@ struct GpuChecker {
                     span);
     }
 
+    // H7.3g (simd.md "GPU layout of `Simd`", D901): `Simd<T, 2>` / `Simd<T, 4>` of a GPU
+    // scalar = vecN (CPU size / align == GPU); N = 3 (16 vs 12 bytes), 1 or > 4 and lanes with
+    // no GPU scalar are E0841 with the fix.
+    // (`@layout::vec` on a Simd field is E0802 before this check runs.)
+    GpuType describe_simd(const Type& t, const Field& field) {
+        const auto lane = display_type(*t.element);
+        const auto n = t.length;
+        const auto at = "field '" + field.name + "' is " + display_type(t);
+        const auto s = gpu_scalar(*t.element);
+        if (s == 0) {
+            fail(at + ": lane type " + lane +
+                     " has no GPU scalar; use i16 / u16 / i32 / u32 / f16 / bf16 / f32 / i64 / "
+                     "u64 / f64 lanes",
+                 field.span);
+        }
+        if (n == 3) {
+            fail(at + ": " + std::to_string(simd_layout(t).size) +
+                     " bytes on the CPU, a GPU vec3 is " + std::to_string(3 * s) +
+                     " (the next member packs at +" + std::to_string(3 * s) +
+                     "); write `@layout::vec " + lane + "[3]`",
+                 field.span);
+        }
+        if (n != 2 && n != 4) {
+            fail(at + ": GPUs have vec2 / vec3 / vec4 only; use " +
+                     (n == 1 ? lane : lane + "[" + std::to_string(n) + "]"),
+                 field.span);
+        }
+        GpuType out;
+        out.vector = true;
+        out.size = n * s;
+        out.align = rule == "scalar" ? s : n * s;
+        out.what = "vec" + std::to_string(n) + " of " + lane;
+        return out;
+    }
+
     GpuType describe(const Type& t, bool vec, const Field& field) {
         if (vec) {
             const auto s = t.form == Type::Array ? gpu_scalar(*t.element) : 0;
@@ -233,6 +268,9 @@ struct GpuChecker {
             out.align = rule == "scalar" ? s : (n == 3 ? 4 * s : n * s);
             out.what = "vec" + std::to_string(n) + " of " + display_type(*t.element);
             return out;
+        }
+        if (t.simd()) {
+            return describe_simd(t, field);
         }
         if (const auto s = gpu_scalar(t)) {
             return {s, s, 0, false, false, display_type(t)};
@@ -271,8 +309,8 @@ struct GpuChecker {
         }
         fail("field '" + field.name + "' has type " + display_type(t) +
                  ", which is not GPU-representable (use i16 / u16 / i32 / u32 / f16 / bf16 / "
-                 "f32 / i64 / u64 / f64, `@layout::vec T[2..4]`, fixed arrays of those or a "
-                 "c struct)",
+                 "f32 / i64 / u64 / f64, `Simd<T, 2 | 4>`, `@layout::vec T[2..4]`, fixed arrays "
+                 "of those or a c struct)",
              field.span);
     }
 

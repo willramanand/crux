@@ -1099,6 +1099,21 @@ Type canonical_type(const TypeName& name) {
     }
     return found->second;
 }
+Type Type::simd_of(const Type& lane, uint64_t lanes) {
+    const std::string spelled = "Simd<" + lane.name.str() + ", " + std::to_string(lanes) + ">";
+    auto found = type_table().primitives.find(spelled);
+    if (found == type_table().primitives.end()) {
+        Type made{TypeName(spelled)};
+        made.element = std::make_shared<const Type>(canonical_type(lane.name));
+        made.length = lanes;
+        found = type_table().primitives.emplace(spelled, std::move(made)).first;
+    }
+    return found->second;
+}
+StorageLayout simd_layout(const Type& simd) {
+    const uint64_t lane = static_cast<uint64_t>((simd.element->bits() + 7) / 8);
+    return {std::bit_ceil(lane * simd.length), std::bit_ceil(lane * simd.length)};
+}
 Type Type::result(Type value, Type error) {
     return interned(
         {Result, value.name.identity(), error.name.identity(), 0, value.spelling, error.spelling},

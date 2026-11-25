@@ -24273,6 +24273,42 @@ fn main(): i32 {
                 self.assertEqual(data['diagnostics'][0]['code'], code, data)
                 self.assertIn(text, data['diagnostics'][0]['message'], data)
 
+    def test_simd_type_layout(self):
+        # H7.3 (D-H7.1, D-H7.2, D903): `Simd<T, N>` / `TxN` aliases, layout next_pow2(N * size)
+        # aligned to it, Plain iff no tail padding (E0832), lane rules E0850.
+        self.accept("""module main; import std::memory;
+c struct C { a: f32; v: Simd<f32, 3>; w: f64x4; }
+static_assert(memory::size_of<f32x4>() == 16 && memory::align_of<f32x4>() == 16, "f32x4");
+static_assert(memory::size_of<Simd<f32, 3>>() == 16, "f32x3");
+static_assert(memory::size_of<Simd<f32, 5>>() == 32, "f32x5");
+static_assert(memory::size_of<u8x16>() == 16 && memory::size_of<i64x8>() == 64, "ints");
+static_assert(memory::size_of<Simd<f16, 4>>() == 8 && memory::size_of<f16x4>() == 8, "half");
+static_assert(memory::align_of<std::simd::Simd<i128, 2>>() == 32, "i128");
+static_assert(memory::offset_of<C>(.v) == 16 && memory::offset_of<C>(.w) == 32, "c");
+fn main() {}""")
+        self.reject("module main; fn f(v: Simd<f32, 65>) {} fn main() {}", "E0850")
+        self.reject("module main; fn f(v: Simd<f32, 0>) {} fn main() {}", "E0850")
+        self.reject("module main; fn f(v: Simd<bool, 4>) {} fn main() {}", "E0850")
+        self.reject("module main; fn f(v: f32x3) {} fn main() {}", "E0100")
+        self.reject("module main; import std::memory;"
+                    " fn f(v: Simd<f32, 3>): u8[16] { return memory::bitcast<u8[16]>(v); }"
+                    " fn main() {}", "E0832")
+
+    def test_simd_gpu_layout_rows(self):
+        # H7.3g (Rhift H3-2, D901): Simd rows beyond the glslang fixtures: no GPU vecN for
+        # N = 1 / N > 4, lanes without a GPU scalar (`@layout::vec` on a Simd = E0802).
+        rows = [("v: f32x8;", "use f32[8]"), ("v: Simd<f32, 1>;", "use f32"),
+                ("v: u8x16;", "lane type u8 has no GPU scalar"),
+                ("v: Simd<f32, 3>;", "16 bytes on the CPU, a GPU vec3 is 12"),
+                ("v: Simd<f32, 3>;", "write `@layout::vec f32[3]`"),
+                ("v: Simd<f64, 3>;", "32 bytes on the CPU, a GPU vec3 is 24"),
+                ("v: Simd<f16, 3>;", "8 bytes on the CPU, a GPU vec3 is 6")]
+        for field, text in rows:
+            with self.subTest(field=field):
+                data = self.reject('module main; @layout::gpu("std430") c struct S { ' + field +
+                                   ' } fn main() {}', "E0841")
+                self.assertIn(text, data['diagnostics'][0]['message'])
+
     def test_gpu_layout_fixtures(self):
         # H3.4a (D815): scripts/gen_gpu_layout_fixtures.py reflects each case's GLSL block
         # (glslangValidator + spirv-reflect). Per case: the `@layout::gpu` twin gets one

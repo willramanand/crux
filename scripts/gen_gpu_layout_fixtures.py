@@ -73,6 +73,20 @@ CASES = [
      '@layout::gpu("scalar") c struct S { b: bf16; c: bf16; a: f32; d: bf16; }', "ok"),
     ("f16_std140", "std140", F16, "float16_t h; float16_t xs[2];",
      '@layout::gpu("std140") c struct S { h: f16; xs: f16[2]; }', "E0841"),
+    # H7.3g (D901): Simd<T, 2 | 4> = vecN, CPU size / align == GPU; Simd<T, 3> is 16 bytes vs
+    # vec3 12 (the next member packs at +12 on the GPU).
+    ("simd_std140", "std140", "", "float a; vec2 v; vec4 w; ivec4 i;",
+     '@layout::gpu("std140") c struct S { a: f32; _p: u32; v: f32x2; w: f32x4; i: i32x4; }',
+     "ok"),
+    ("simd_std430", "std430", F16, "f16vec4 h; vec2 v; float a; uvec2 u;",
+     '@layout::gpu("std430") c struct S { h: f16x4; v: f32x2; a: f32; _p: u32; u: u32x2; }',
+     "ok"),
+    ("simd_scalar", "scalar", F16, "vec4 w; f16vec2 h; float b;",
+     '@layout::gpu("scalar") c struct S { w: f32x4; h: Simd<f16, 2>; b: f32; }', "ok"),
+    ("simd_f64x4_std430", "std430", "", "dvec4 d; double e; dvec2 f;",
+     '@layout::gpu("std430") c struct S { d: f64x4; e: f64; _p: u64; f: f64x2; }', "ok"),
+    ("simd_f32x3_std430", "std430", "", "vec3 v; float a;",
+     '@layout::gpu("std430") c struct S { v: Simd<f32, 3>; a: f32; }', "E0841"),
 ]
 
 

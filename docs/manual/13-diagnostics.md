@@ -486,6 +486,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
 | `E0841` | a `@layout::gpu` field whose CPU offset, array stride or type breaks the GPU rule (std140 / std430 / scalar): misaligned offset, std140 array stride 4 vs 16, a member inside the padding after a struct / array, `bool`, a pointer or bitfield; the text names the CPU and GPU values and the fix | [14](14-unsafe-raw-memory.md) |
 | `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits | [14](14-unsafe-raw-memory.md) |
+| `E0850` | `Simd<T, N>` with a lane type that is not an integer, float, `f16` or `bf16`, or a lane count outside 1..64 | [24](24-simd.md) |
 | `E0844` | `memory::alloc` / `free` / `realloc` with a constant alignment that is not a power of two | [14](14-unsafe-raw-memory.md) |
 | `E0860` | `Atomic<T>` with a `T` that has no lock-free atomic on the target (not bool / integer / raw pointer, or 128-bit on x86-64 without `cx16`); the text names the target and the missing feature | [22](22-atomics.md) |
 | `E0861` | invalid memory order for the operation (load releasing, store acquiring, compare_exchange failure order releasing, relaxed fence) or an order that is not a `MemoryOrder` case written at the call | [22](22-atomics.md) |

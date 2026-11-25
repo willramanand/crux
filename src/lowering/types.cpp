@@ -63,6 +63,9 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
     if (const int bits = t.bits()) {
         return types.integer(static_cast<unsigned>(bits));
     }
+    if (t.simd()) {
+        return types.vector(t.length, *part(*t.element)); // H7.3: `<N x T>`
+    }
     return named(t);
 }
 namespace {

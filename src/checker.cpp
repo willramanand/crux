@@ -498,8 +498,8 @@ bool c_compatible(const Program& program, const Type& t, std::set<std::string>& 
     case Type::Array:
         return t.length != Type::unsized && c_compatible(program, *t.element, open_distinct);
     case Type::Named: {
-        if (t.numeric()) {
-            return true;
+        if (t.numeric() || t.simd()) {
+            return true; // H7.3: Simd = clang `vector_size` / `__m128` field layout
         }
         if (!program.structures) {
             return false;
@@ -651,6 +651,16 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     }
     if (t.integer() || t.floating()) {
         return true;
+    }
+    if (t.simd()) {
+        // H7.3 (D-H7.2): Plain iff no tail padding (`Simd<f32, 3>` is 16 bytes, 12 of data).
+        if (simd_layout(t).size * 8 == t.length * static_cast<uint64_t>(t.element->bits())) {
+            return true;
+        }
+        return fail([&] {
+            return shown() + " has tail padding (" + std::to_string(t.length) + " lanes in " +
+                   std::to_string(simd_layout(t).size) + " bytes)";
+        });
     }
     const std::string name = t.name.str();
     if (name == "bool") {
@@ -2761,6 +2771,46 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         });
     return instance.type;
 }
+// H7.3 (spec SIMD rule 1): `TxN` names `Simd<T, N>` when N * bits(T) is 64, 128, 256 or 512
+// and T is an integer, float or half lane type; nullopt for every other name.
+std::optional<std::pair<std::string, uint64_t>> simd_alias(const std::string& name) {
+    const auto x = name.find('x');
+    if (x == std::string::npos || x < 2 || x + 1 >= name.size() || name.size() > 8) {
+        return std::nullopt;
+    }
+    const std::string lane = name.substr(0, x);
+    uint64_t lanes = 0;
+    for (size_t i = x + 1; i < name.size(); ++i) {
+        if (name[i] < '0' || name[i] > '9' || (i == x + 1 && name[i] == '0')) {
+            return std::nullopt;
+        }
+        lanes = lanes * 10 + static_cast<uint64_t>(name[i] - '0');
+    }
+    const Type t{TypeName(lane)};
+    if (!(t.integer() || t.floating()) || t.character()) {
+        return std::nullopt;
+    }
+    const uint64_t total = lanes * static_cast<uint64_t>(t.bits());
+    if (total != 64 && total != 128 && total != 256 && total != 512) {
+        return std::nullopt;
+    }
+    return std::pair{lane, lanes};
+}
+// `Simd<lane, lanes>` after the D-H7.1 checks (E0850).
+Type simd_type(Source& source, const Type& lane, Wide lanes, Span span) {
+    if (lane.form != Type::Named || !(lane.integer() || lane.floating()) || lane.character()) {
+        source.fail("E0850",
+                    "Simd lane type must be an integer, float, f16 or bf16 type, found " +
+                        display_type(lane),
+                    span);
+    }
+    if (lanes < 1 || lanes > 64) {
+        source.fail("E0850",
+                    "Simd lane count must be 1 to 64 (D-H7.1), found " + const_argument_text(lanes),
+                    span);
+    }
+    return Type::simd_of(lane, static_cast<uint64_t>(lanes));
+}
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
     if (type.fn_pointer()) {
@@ -2829,6 +2879,26 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               span);
         }
         return made;
+    }
+    if (type.form == Type::Named && type.args &&
+        (type.name == "Simd" || type.name == "simd.Simd" || type.name == "std.simd.Simd")) {
+        // H7.3 (spec SIMD rule 1): compiler-known, no import (like Slice / Result; D907).
+        const auto& written = *type.args;
+        if (written.size() != 2 || written[0].value || !written[1].value) {
+            unit.source->fail("E0102", "Simd takes a lane type and a lane count: Simd<T, N>", span);
+        }
+        auto lane = resolve_type(program, unit, written[0].type, written[0].span, locals);
+        Wide lanes = 0;
+        {
+            const PlaceholderScope placeholder_scope;
+            lanes = fold_length_value(program, unit, *written[1].value, locals);
+        }
+        return simd_type(*unit.source, lane, lanes, written[1].span);
+    }
+    if (type.form == Type::Named && !type.args) {
+        if (const auto alias = simd_alias(type.name.str())) {
+            return Type::simd_of(canonical_type(alias->first), alias->second);
+        }
     }
     if (type.args) {
         return instantiate_type(program, unit, type, span, locals);
@@ -3337,6 +3407,11 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         auto bytes = (bits + 7) / 8;
         return {bytes, bytes};
     }
+    if (type.simd()) {
+        // H7.3 (D-H7.2, D903): `<N x T>` = N * size(T) rounded up to a power of two, aligned
+        // to that size (x86-64 / riscv64 C ABI; aarch64's 16-byte cap waits for H7.0b).
+        return simd_layout(type);
+    }
     return nominal(type);
 }
 template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
@@ -3548,7 +3623,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         return check({finish_record(out), depth + 1});
     }
     if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-        type.fn_pointer() || type.null_niche() || type.form == Type::Parameter) {
+        type.fn_pointer() || type.null_niche() || type.form == Type::Parameter || type.simd()) {
         return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
     }
     if (type.form == Type::Array) {

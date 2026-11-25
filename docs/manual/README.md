@@ -33,6 +33,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 21 | [OS and files: `std::env`, `std::path`, `std::fs`](21-os-files.md) | written (R6a.5) |
 | 22 | [Atomics and statics: `std::atomic`, `static`](22-atomics.md) | written (H4.5) |
 | 23 | [Threads: `std::thread`](23-threads.md) | started (R8.1) |
+| 24 | [SIMD: `Simd<T, N>`](24-simd.md) | started (H7.3) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 

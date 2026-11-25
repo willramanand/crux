@@ -337,6 +337,115 @@
      "stride": 16
     }
    ]
+  },
+  {
+   "name": "simd_std140",
+   "rule": "std140",
+   "glsl": " float a; vec2 v; vec4 w; ivec4 i;",
+   "crux": "@layout::gpu(\"std140\") c struct S { a: f32; _p: u32; v: f32x2; w: f32x4; i: i32x4; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "v",
+     "offset": 8
+    },
+    {
+     "name": "w",
+     "offset": 16
+    },
+    {
+     "name": "i",
+     "offset": 32
+    }
+   ]
+  },
+  {
+   "name": "simd_std430",
+   "rule": "std430",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require f16vec4 h; vec2 v; float a; uvec2 u;",
+   "crux": "@layout::gpu(\"std430\") c struct S { h: f16x4; v: f32x2; a: f32; _p: u32; u: u32x2; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "h",
+     "offset": 0
+    },
+    {
+     "name": "v",
+     "offset": 8
+    },
+    {
+     "name": "a",
+     "offset": 16
+    },
+    {
+     "name": "u",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "name": "simd_scalar",
+   "rule": "scalar",
+   "glsl": "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require vec4 w; f16vec2 h; float b;",
+   "crux": "@layout::gpu(\"scalar\") c struct S { w: f32x4; h: Simd<f16, 2>; b: f32; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "w",
+     "offset": 0
+    },
+    {
+     "name": "h",
+     "offset": 16
+    },
+    {
+     "name": "b",
+     "offset": 20
+    }
+   ]
+  },
+  {
+   "name": "simd_f64x4_std430",
+   "rule": "std430",
+   "glsl": " dvec4 d; double e; dvec2 f;",
+   "crux": "@layout::gpu(\"std430\") c struct S { d: f64x4; e: f64; _p: u64; f: f64x2; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "d",
+     "offset": 0
+    },
+    {
+     "name": "e",
+     "offset": 32
+    },
+    {
+     "name": "f",
+     "offset": 48
+    }
+   ]
+  },
+  {
+   "name": "simd_f32x3_std430",
+   "rule": "std430",
+   "glsl": " vec3 v; float a;",
+   "crux": "@layout::gpu(\"std430\") c struct S { v: Simd<f32, 3>; a: f32; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "v",
+     "offset": 0
+    },
+    {
+     "name": "a",
+     "offset": 12
+    }
+   ]
   }
  ]
 }

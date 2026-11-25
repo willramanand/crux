@@ -3,6 +3,7 @@
 #include "lowering/sink.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <iomanip>
 #include <sstream>
@@ -480,7 +481,9 @@ uint64_t IrTypes::alignment(IrType type) const {
     case IrTypeNode::Array:
         return alignment(type->element);
     case IrTypeNode::Vector:
-        return type->length * alloc_size(type->element); // power-of-two lane bytes only
+        // H7.3 (D-H7.2, D903): `<3 x float>` = 16 / 16, as clang `vector_size` and LLVM
+        // x86-64 / riscv64 datalayouts (aarch64 cap 16 waits for H7.0b).
+        return std::bit_ceil(type->length * alloc_size(type->element));
     case IrTypeNode::Struct: {
         const auto* body = fields(type);
         if (!body) {

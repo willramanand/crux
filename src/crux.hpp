@@ -754,6 +754,12 @@ struct Type {
     bool half() const {
         return name == "f16" || name == "bf16";
     }
+    // H7.3 (simd.md): `Simd<T, N>` (alias `TxN`), a compiler-known Named leaf spelled
+    // "Simd<T, N>" with `element` = the lane type and `length` = N; IR `<N x T>`.
+    static Type simd_of(const Type& lane, uint64_t lanes);
+    bool simd() const {
+        return form == Named && element && name.str().starts_with("Simd<");
+    }
     // `char`: a Unicode scalar value held as u32 (R2 step 1); compares only, no arithmetic (D534).
     bool character() const {
         return form == Named && name == "char";
@@ -2029,6 +2035,8 @@ StorageLayout storage_layout(const Program& program, const Type& type);
 // every laid-out non-generic struct / c struct / c union of the non-std modules, sorted by
 // name: {"records":[{name, kind, size, align, fields:[{name, offset, size, align}]}]}.
 std::string layout_report(const Program& program);
+// H7.3: storage of a `Simd<T, N>`: next_pow2(N * size(T)), aligned to that size.
+StorageLayout simd_layout(const Type& simd);
 // Whether `type` holds a sized array by value; valid once traits are final.
 bool contains_array(const Program& program, const Type& type);
 // Fills the memos lowering reads through `const Program&` (contains_array's per-nominal-type
