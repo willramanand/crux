@@ -875,7 +875,8 @@ Lane C (tooling):
       (slice 1: aarch64 object check, get_mut / is_lock_free D865, T*? E0860 D866, LSP; slice 2: LSP per-T
       ops, ctest c-atomic-twins, bare `fence` import D867, lldb atomics)
 - [x] H4.2c [O] `T*?` null-niche storage layout (one word, as at the C boundary) -> `Atomic<T*?>` (D866;
-      friction-log 2026-11-24). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
+      friction-log 2026-11-24). **G1 gate** (hx1-hardening.md call 1: Vulkan `pNext` / NULL callback fields,
+      debt L412 + L525; done early by lane B, D889 / D890). Check: `size_of<T*?>() == 8`, layout probe vs clang, atomic ops on `T*?`
 - [x] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
       Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests
 - [x] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;
@@ -1449,6 +1450,15 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
   carries, RED proofs for soundness guards, test matrices for features built in fast mode. Planner splits into
   5-8 steps from the list. Exit: every line ticked or moved to a named later phase; concept ledger check
   (D-C222): features since the last pass state concepts added / retired, net count vs simplicity-review.md §4.
+  HX1 plan: `docs/architecture/hx1-hardening.md` section 4 (one step per row; check = `scripts/debt_check.py`).
+  - [x] HX1.1 [S] gates on tip (phase_end A1-B2) + debt tooling; cross-cutting tags ticked / re-tagged / moved
+  - [ ] HX1.2 [O] borrow soundness + RED (lane A)
+  - [ ] HX1.3 [O] borrow test matrices + oracle tiers (lane A)
+  - [ ] HX1.4 [O] checker / generics / closures soundness + matrices (lane B)
+  - [ ] HX1.5 [O] C interop / ABI / layout / unsafe for G1 (lane B after HX1.4)
+  - [ ] HX1.6 [O] std + runtime soundness + matrices (lane C)
+  - [ ] HX1.7 [O] tooling + untrusted input (lane C after HX1.6)
+  - [ ] HX1.8 [O] phase end + concept ledger + exit (all lanes merged)
 
 ## S Self-hosting (formatter first, then compiler; parallel lane to G; design doc first)
 
