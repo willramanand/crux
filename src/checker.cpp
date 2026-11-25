@@ -804,9 +804,31 @@ const GenericParam* scope_type_parameter(const Program& program, const Type& t) 
             if (p.name == t.name && !p.const_type) {
                 found = &p;
             }
+            for (const auto& q : p.projections) {
+                if (q.name == t.name) {
+                    found = &q; // R4-2: a bounded projection `T.Name`
+                }
+            }
         }
     }
     return found;
+}
+// R4-2 (D1013): calls `visit` on each non-projection scope parameter named `name` and each
+// bounded projection `T.Name` (GenericParam::projections) of that spelling.
+template <typename Visit>
+void each_named_parameter(const std::vector<GenericParam>* scope, const std::string& name,
+                          Visit&& visit) {
+    for (size_t i = 0; scope && i < scope->size(); ++i) {
+        const auto& p = (*scope)[i];
+        if (p.name == name) {
+            visit(p);
+        }
+        for (const auto& q : p.projections) {
+            if (q.name == name) {
+                visit(q);
+            }
+        }
+    }
 }
 // (type name, share) pairs whose parts are being checked (marker_rule's coinductive set).
 using MarkerOpen = std::set<std::pair<std::string, bool>>;
@@ -2406,19 +2428,13 @@ bool satisfies_interface(const Program& program, const Type& type, const Interfa
         return true;
     }
     if (type.form == Type::Parameter) {
-        const auto* scope = program.type_parameters;
-        for (size_t i = 0; scope && i < scope->size(); ++i) {
-            const auto& p = (*scope)[i];
-            if (p.name != type.name) {
-                continue;
-            }
+        bool met = false;
+        each_named_parameter(program.type_parameters, type.name.str(), [&](const GenericParam& p) {
             for (const auto& [_, bound] : p.interfaces) {
-                if (bound == interface) {
-                    return true;
-                }
+                met = met || bound == interface;
             }
-        }
-        return false;
+        });
+        return met;
     }
     if (program.conformances.contains({interface, type.name})) {
         return true;
@@ -2462,21 +2478,15 @@ bool satisfies_bound(const Program& program, const Type& type, const Interface* 
         return satisfies_interface(program, type, interface);
     }
     if (type.form == Type::Parameter) {
-        const auto* scope = program.type_parameters;
-        for (size_t i = 0; scope && i < scope->size(); ++i) {
-            const auto& p = (*scope)[i];
-            if (p.name != type.name) {
-                continue;
-            }
+        bool met = false;
+        each_named_parameter(program.type_parameters, type.name.str(), [&](const GenericParam& p) {
             for (size_t j = 0; j < p.interfaces.size(); ++j) {
-                if (p.interfaces[j].second == interface &&
-                    (j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{}) ==
-                        written) {
-                    return true;
-                }
+                met = met || (p.interfaces[j].second == interface &&
+                              (j < p.interface_args.size() ? p.interface_args[j]
+                                                           : std::vector<Type>{}) == written);
             }
-        }
-        return false;
+        });
+        return met;
     }
     if (builtin_operator_conformance(type, interface) &&
         std::ranges::all_of(written, [&](const Type& a) { return a == type; })) {
@@ -5795,6 +5805,13 @@ class Checker {
         }
         for (const auto& p : current_function->generics) {
             if (!p.const_type && name.compare(0, dot, p.name) == 0 && p.name.size() == dot) {
+                // R4-2: `T.Dev.make(..)` on a bounded projection calls Dev's bound.
+                for (const auto& q : p.projections) {
+                    if (name.size() > q.name.size() && name.starts_with(q.name) &&
+                        name[q.name.size()] == '.') {
+                        return &q;
+                    }
+                }
                 return &p;
             }
         }
@@ -6050,11 +6067,8 @@ class Checker {
                            const std::string* qualified = nullptr) {
         const GenericParam* param = nullptr;
         if (current_function) {
-            for (const auto& p : current_function->generics) {
-                if (p.name == type.name) {
-                    param = &p;
-                }
-            }
+            each_named_parameter(&current_function->generics, type.name.str(),
+                                 [&](const GenericParam& p) { param = &p; });
         }
         if (!param) {
             s.fail("E0102", "type parameter '" + type.name + "' has no methods here", span);
@@ -16913,6 +16927,9 @@ class Phases {
                         requirement_from(*unit, r);
                         requirement_lends_fails(*unit->source, interface, r);
                     }
+                    for (const auto& a : interface.types) {
+                        associated_type_bound(*unit, a); // R4-2: bounds resolve, used or not
+                    }
                 });
             }
             // Impl targets first: their methods' signatures need the implementing type.
@@ -17358,6 +17375,7 @@ class Phases {
             check_conformances(*unit);
             check_unclaimed_consts(*unit);
         }
+        check_associated_bounds();
         // HX1.4: `import m::NAME` of a static, once every static has its type (units above run
         // in index order, not dependency order).
         for (size_t index : units_in_index_order()) {
@@ -17406,6 +17424,36 @@ class Phases {
     // parameter's method source. Bounds are not types: no Self / alias / generic interfaces.
     void resolve_bounds(Unit& unit, Function& f) {
         resolve_bounds(unit, f.generics, true);
+    }
+    // R4-2 (D1013): `type Name: B1 + B2;` resolved once, in the interface's unit `owner`;
+    // interface bounds only (a marker bound is E0901). Null when Name has no bound.
+    const GenericParam* associated_type_bound(Unit& owner, const AssociatedType& a) {
+        if (a.bound.empty()) {
+            return nullptr;
+        }
+        if (!a.bound_resolved) {
+            a.bound_resolved = true; // first, so a failure below is reported once
+            const auto* scope = program.type_parameters;
+            program.type_parameters = nullptr; // the interface's module: no params of ours
+            struct Restore {
+                Program& program;
+                const std::vector<GenericParam>* scope;
+                ~Restore() {
+                    program.type_parameters = scope;
+                }
+            } restore{program, scope};
+            resolve_bounds(owner, a.bound, false);
+            const auto& b = a.bound.front();
+            if (b.copy_bound || b.plain_bound || b.share_bound || b.transfer_bound ||
+                b.linear_bound) {
+                owner.source->fail("E0901",
+                                   "a marker bound (Copy / Plain / Share / Transfer) on "
+                                   "associated type '" +
+                                       a.name + "' is not supported; bound it by interfaces",
+                                   a.span);
+            }
+        }
+        return &a.bound.front();
     }
     // Whether `t` names type parameter `name` anywhere (instances via their args).
     bool names_parameter(const Type& t, const std::string& name) const {
@@ -17730,6 +17778,27 @@ class Phases {
                 }
                 p.interfaces.emplace_back(owner, interface);
                 p.interface_args.push_back(std::move(arguments));
+            }
+            // R4-2 (D1013): each bounded associated type of a bound gives the projection
+            // `T.Name` its bounds (one level), so `T.Device` meets `D: Device` and its methods
+            // dispatch per instance like `T`'s.
+            p.projections.clear();
+            if (function_bounds && p.type.form == Type::Parameter) {
+                for (const auto& [owner, interface] : p.interfaces) {
+                    for (const auto& a : interface->types) {
+                        const auto* bound = owner ? associated_type_bound(*owner, a) : nullptr;
+                        if (!bound) {
+                            continue;
+                        }
+                        GenericParam q;
+                        q.name = p.name + "." + a.name;
+                        q.span = p.span;
+                        q.type = projection_type(p.type, a.name, a.ref);
+                        q.interfaces = bound->interfaces;
+                        q.interface_args = bound->interface_args;
+                        p.projections.push_back(std::move(q));
+                    }
+                }
             }
             // R8.1 (D861): `F: FnOnce(): R + Transfer` may outlive the caller's frame (another
             // thread runs it), so a Transfer closure bound does not imply `ref`: the closure
@@ -18908,6 +18977,45 @@ class Phases {
     // of I as the module constant `written.NAME` of type T (E0412 missing, E0413 another type);
     // recorded for `T.NAME` in generic instances (program.associated_consts).
     std::set<const Constant*> claimed_consts;
+    // R4-2 (D1013): a conformance's `type X.Name = Y;` whose interface bounds Name; checked once
+    // every conformance is known (check_associated_bounds), since Y's may come later.
+    struct PendingAssociatedBound {
+        Unit* unit;
+        Unit* owner; // the interface's unit
+        const Interface* interface;
+        std::string name;
+        Type type;
+        Span span;
+    };
+    std::vector<PendingAssociatedBound> pending_associated_bounds;
+    void check_associated_bounds() {
+        for (const auto& b : pending_associated_bounds) {
+            recover(*b.unit->source, [&] {
+                for (const auto& a : b.interface->types) {
+                    const auto* bound =
+                        a.name == b.name && b.owner ? associated_type_bound(*b.owner, a) : nullptr;
+                    if (!bound || type_mentions_parameter(b.type)) {
+                        continue; // FAST: a template's own `T` is not checked per instance
+                    }
+                    for (size_t j = 0; j < bound->interfaces.size(); ++j) {
+                        const auto* interface = bound->interfaces[j].second;
+                        const auto& written = bound->interface_args[j];
+                        if (!satisfies_bound(program, b.type, interface, written)) {
+                            b.unit->source->fail("E0414",
+                                                 "associated type '" + b.name + "' of " +
+                                                     b.interface->name + " is `" +
+                                                     display_type(b.type) +
+                                                     "`, which does not implement " +
+                                                     bound_display(interface, written) +
+                                                     " (its bound in the interface)",
+                                                 b.span);
+                        }
+                    }
+                }
+            });
+        }
+        pending_associated_bounds.clear();
+    }
     void check_associated_consts(Unit& unit, Unit* interface_unit, const Interface& interface,
                                  const std::string& written, const std::string& key,
                                  const std::string& what, Span span) {
@@ -19093,6 +19201,8 @@ class Phases {
                         source.fail("E0101", "duplicate associated type '" + a.name + "'", a.span);
                     }
                     associated_capability_fails(source, *interface, a.name, assoc_type, a.span);
+                    pending_associated_bounds.push_back(
+                        {&unit, owner, interface, a.name, assoc_type, a.span});
                 }
                 for (const auto& r : interface->types) {
                     if (!c.types.contains(r.name)) {
@@ -19488,6 +19598,9 @@ class Phases {
                 // After the emplace: a refused type still answers `Self.Name` (no cascade).
                 associated_capability_fails(source, *entry.interface.interface, d.name, *d.resolved,
                                             d.span);
+                pending_associated_bounds.push_back({&unit, entry.interface.owner,
+                                                     entry.interface.interface, d.name, *d.resolved,
+                                                     d.span});
             });
             if (d.poisoned) {
                 failed_definitions.emplace(d.owner.name.str(), d.name);

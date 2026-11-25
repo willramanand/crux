@@ -459,6 +459,10 @@ LAYOUT_SNIPPETS = {
     "associated-consts": (b"module m;\ninterface L { const SLOTS: u32; fn id(self: &Self): u32; }\n"
                           b"const G.SLOTS: u32 = 3;\nfn f<T: L>(): u32 { return T.SLOTS + G.SLOTS; }\n"),
     "reject-assoc-const-default": b"module m;\ninterface L { const S: u32 = 1; }\n",
+    # R4-2: associated-type bounds (interface paths + args, `+`-joined).
+    "associated-type-bounds": (b"module m;\ninterface R { type Dev: Device + ops::Mul<f32>;\n"
+                               b"ref type V: q::Seq; fn d(self: &Self): Self.Dev; }\n"),
+    "reject-assoc-type-fn-bound": b"module m;\ninterface R { type F: Fn(): i32; }\n",
     "reject-raw-float": b"module m;\nfn f() { let a = &raw 1.5; }\n",
     "reject-raw-keyword": b"module m;\nfn f() { let a = &raw if; }\n",
     "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",

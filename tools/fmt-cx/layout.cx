@@ -1607,6 +1607,23 @@ fn struct_declaration(src: StringView, p: &mut Layout, c_record: bool) {
     need(src, p, "}");
 }
 
+// R4-2 (C++ `associated_type`): `type Name: B1 + B2<A>;` bounds, interface paths only.
+fn associated_bounds(src: StringView, p: &mut Layout) {
+    if (eat(src, p, ":") == false) {
+        return;
+    }
+    path(src, p);
+    if (at(src, p, "<")) {
+        type_arguments(src, p);
+    }
+    while (p.failed == 0 && eat(src, p, "+")) {
+        path(src, p);
+        if (at(src, p, "<")) {
+            type_arguments(src, p);
+        }
+    }
+}
+
 fn interface_declaration(src: StringView, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
@@ -1616,8 +1633,10 @@ fn interface_declaration(src: StringView, p: &mut Layout) {
         if (eat(src, p, "ref")) {
             need(src, p, "type");
             identifier(src, p);
+            associated_bounds(src, p);
         } else if (eat(src, p, "type")) {
             identifier(src, p);
+            associated_bounds(src, p);
         } else if (eat(src, p, "const")) {
             identifier(src, p); // R4-11: `const NAME: T;` associated constant
             need(src, p, ":");

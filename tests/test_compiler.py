@@ -14092,6 +14092,54 @@ fn main():i32{
         self.assertIn("`main::Holder<T>` depends on a type parameter",
                       data["diagnostics"][0]["message"])
 
+    def test_r4_2_assoc_type_bounds(self):
+        # R4-2 (D1013): `type Dev: Device;` gives `R.Dev` Device's methods in a generic body
+        # (value + static calls, passing it to `<D: Device>`); O0 + O2 instances dispatch.
+        rhi = ("module main; interface Device { fn id(self: &Self): u32; fn make(): Self; }"
+               " interface Rhi { type Dev: Device; fn device(self: &Self): Self.Dev; }"
+               " struct Gpu impl Device { n: u32; }"
+               " fn Gpu.id(self: &Gpu): u32 { return self.n; }"
+               " fn Gpu.make(): Gpu { return Gpu { n: 5 }; }"
+               " struct Vk impl Rhi { k: u32; } type Vk.Dev = Gpu;"
+               " fn Vk.device(self: &Vk): Gpu { return Gpu { n: self.k }; }")
+        program = (rhi +
+                   " struct Cpu impl Device { m: u32; }"
+                   " fn Cpu.id(self: &Cpu): u32 { return self.m * 2; }"
+                   " fn Cpu.make(): Cpu { return Cpu { m: 1 }; }"
+                   " struct Soft impl Rhi { } type Soft.Dev = Cpu;"
+                   " fn Soft.device(self: &Soft): Cpu { return Cpu { m: 4 }; }"
+                   " fn use_dev<D: Device>(d: &D): u32 { return d.id() + 100; }"
+                   " fn run<R: Rhi>(r: &R): u32 { let d = r.device(); let e = R.Dev.make();"
+                   " return d.id() + use_dev(&d) + e.id(); }"
+                   " fn main(): i32 { let v = Vk { k: 3 }; let s = Soft { };"
+                   " if (run<Vk>(&v) != 111) { return 1; }"
+                   " if (run<Soft>(&s) != 118) { return 2; }"
+                   " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        unbounded = rhi.replace("type Dev: Device;", "type Dev;")
+        for text, code, fragment, status in [
+            # Without the bound `R.Dev` has no methods (the pre-R4-2 behaviour).
+            (unbounded + " fn run<R: Rhi>(r: &R): u32 { return r.device().id(); } fn main() {}",
+             "E0102", "has no methods", "error"),
+            # The definition must implement the bound, also when the conformance is a statement.
+            (rhi.replace("type Vk.Dev = Gpu;", "type Vk.Dev = u32;")
+                .replace("fn Vk.device(self: &Vk): Gpu { return Gpu { n: self.k }; }",
+                         "fn Vk.device(self: &Vk): u32 { return self.k; }") + " fn main() {}",
+             "E0414", "does not implement Device", "error"),
+            (rhi + " u8 impl Rhi; type u8.Dev = bool; fn u8.device(self: &u8): bool"
+                   " { return true; } fn main() {}",
+             "E0414", "is `bool`", "error"),
+            (rhi.replace("type Dev: Device;", "type Dev: Copy;") + " fn main() {}",
+             "E0901", "marker bound", "unsupported"),
+            (rhi.replace("type Dev: Device;", "type Dev: Nope;") + " fn main() {}",
+             "E0102", "unknown interface 'Nope'", "error"),
+        ]:
+            with self.subTest(text=text[-60:]):
+                data = self.reject(text, code, status=status)
+                self.assertIn(fragment, data["diagnostics"][0]["message"])
+
     def test_r4_11_assoc_consts(self):
         # Rhift R4-11 (r4-foundations.md "Rhift R4 needs", D1011/D1012): `const NAME: T;` in an
         # interface, `const X.NAME: T = v;` per conformance (list + statement form, generic

@@ -1676,8 +1676,8 @@ struct AssociatedType {
     size_t head = std::string::npos; // interface member: start of `[ref] type`; npos = unset
     // R4-2 (D1013): `type Name: B1 + B2;` = one parameter named Name holding the written
     // bounds (parser), resolved once in the interface's unit (checker, `bound_resolved`).
-    std::vector<GenericParam> bound = {};
-    bool bound_resolved = false;
+    mutable std::vector<GenericParam> bound = {};
+    mutable bool bound_resolved = false;
 };
 // R4-11 (D1011): `const NAME: T;` in an interface; a conformance gives `const X.NAME: T = v;`.
 struct AssociatedConst {
