@@ -40,7 +40,7 @@ fn main(): i32 {
     }
     var data: u8[1000] = [0; 1000];
     for (var i: usize = 0; i < 1000; i += 1) {
-        data[i] = 'a' as u8 + (i % 26) as u8;
+        data[i] = b'a' + (i % 26) as u8;
     }
     var out = io::stdout();
     match io::write_all(&mut out, &data) {
@@ -137,7 +137,7 @@ fn run(): i32 fails io::Error {
     var second: u8[1000] = [0; 1000];
     for (var i: usize = 0; i < 1000; i += 1) {
         first[i] = (i % 251) as u8;
-        second[i] = 'a' as u8 + (i % 26) as u8;
+        second[i] = b'a' + (i % 26) as u8;
     }
     try fs::write_file(path, &first);
     let back = try fs::read_file(path, AllocRef.heap());
@@ -277,7 +277,7 @@ fn main(): i32 {
     unsafe {
         fault_install();
     }
-    if (args.len() > 1 && args[1].as_bytes()[0] == 'e' as u8) {
+    if (args.len() > 1 && args[1].as_bytes()[0] == b'e') {
         match io::println("held") {
             ok() => {},
             err(e) => {

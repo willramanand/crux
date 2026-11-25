@@ -19,6 +19,12 @@ pub fn StringView.bytes(self: Self): Slice<u8> {
     return self.data;
 }
 
+/// The UTF-8 byte at byte offset `i` (bounds-checked: past the end panics). SO.2 D936:
+/// `src.byte(i)` for `src.bytes()[i]`; a scalar walk uses `chars`.
+pub fn StringView.byte(self: Self, i: usize): u8 {
+    return self.data[i];
+}
+
 /// The text's length in bytes (not scalars).
 pub fn StringView.byte_len(self: Self): usize {
     return self.data.len();

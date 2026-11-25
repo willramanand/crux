@@ -46,7 +46,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
-- `std::string::view` (3 items, `stdlib/std/string/view.cx`)
+- `std::string::view` (4 items, `stdlib/std/string/view.cx`)
 - `std::sync` (14 items, `stdlib/std/sync.cx`)
 - `std::sync::arc` (12 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
@@ -986,6 +986,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 |---|---|---|---|
 | `StringView` | ref struct | `pub ref struct StringView` | Read-only view of well-formed UTF-8 bytes: pointer + length, 16 bytes, Copy, no allocation. |
 | `StringView.bytes` | fn | `pub fn StringView.bytes(self: Self): Slice<u8>` | The text's UTF-8 bytes, borrowing what the view borrows. |
+| `StringView.byte` | fn | `pub fn StringView.byte(self: Self, i: usize): u8` | The UTF-8 byte at byte offset `i` (bounds-checked: past the end panics). |
 | `StringView.byte_len` | fn | `pub fn StringView.byte_len(self: Self): usize` | The text's length in bytes (not scalars). |
 
 ## `std::sync`

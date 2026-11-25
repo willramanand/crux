@@ -406,7 +406,7 @@ fn main(): i32 {
     for (kv in counts) {
         total += kv.value;
     }
-    let l: u8 = 'l' as u8;
+    let l: u8 = b'l';
     if (total != 5 || counts.len() != 4) {
         return 4;
     }
@@ -440,7 +440,7 @@ fn main(): i32 {
     for (c in "banana".bytes()) {
         *counts.entry(*c).or_insert(0) += 1;
     }
-    var a = counts.entry('a' as u8);
+    var a = counts.entry(b'a');
     a.and_modify(fn(n: &mut i32) { *n *= 10; });   // only runs when 'a' is stored
     if (*a.or_insert(0) != 30) {
         return 1;
@@ -450,7 +450,7 @@ fn main(): i32 {
     for (n in move vs) {
         *n += 1;
     }
-    let n: u8 = 'n' as u8;
+    let n: u8 = b'n';
     if (counts.len() != 2) {
         return 2;
     }
@@ -540,7 +540,7 @@ fn main(): i32 {
     if (shared != 1 || others != 3 || seen.is_subset(&vowels)) {
         return 2;
     }
-    let s: u8 = 's' as u8;
+    let s: u8 = b's';
     if (!seen.remove(&s) || seen.contains(&s)) {
         return 3;
     }

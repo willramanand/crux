@@ -23236,12 +23236,12 @@ fn main(): i32 {
             "struct Drip impl Read { left: usize; }\n"
             "fn Drip.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {\n"
             "    if (self.left == 0 || buf.len() == 0) { return ok(0); }\n"
-            "    buf[0] = 'a' as u8 + (self.left % 26) as u8; self.left -= 1; return ok(1); }\n"
+            "    buf[0] = b'a' + (self.left % 26) as u8; self.left -= 1; return ok(1); }\n"
             "fn main(): i32 {\n"
             "    var t = Trickle { got: ArrayList<u8>.new(), cap: 3 };\n"
             "    match io::write_all(&mut t, \"hello world\".bytes()) {"
             " ok() => {}, err(e) => { return 1; }, }\n"
-            "    if (t.got.len() != 11 || t.got[10] != 'd' as u8) { return 2; }\n"
+            "    if (t.got.len() != 11 || t.got[10] != b'd') { return 2; }\n"
             "    var z = Trickle { got: ArrayList<u8>.new(), cap: 0 };\n"
             "    match io::write_all(&mut z, \"x\".bytes()) { ok() => { return 3; },"
             " err(e) => { if (e.code != 0) { return 4; } match (e.kind) { .write_zero => {}, _ => { return 9; }, } }, }\n"
@@ -23250,7 +23250,7 @@ fn main(): i32 {
             "    var out = ArrayList<u8>.new(); out.push(7);\n"
             "    match io::read_to_end(&mut d, &mut out) {"
             " ok(n) => { if (n != 20000) { return 6; } }, err(e) => { return 7; }, }\n"
-            "    if (out.len() != 20001 || out[0] != 7 || out[1] != 'g' as u8) {"
+            "    if (out.len() != 20001 || out[0] != 7 || out[1] != b'g') {"
             " return 8; }\n"
             "    return 42; }\n")
         for mode in ("debug", "release"):
@@ -23966,27 +23966,27 @@ fn main(): i32 {
             if let p = v {
                 put(out, p.as_bytes());
             } else {
-                out.push('-' as u8);
+                out.push(b'-');
             }
             out.push(9);
         }
 
         fn flag(out: &mut ArrayList<u8>, b: bool) {
             if (b) {
-                out.push('1' as u8);
+                out.push(b'1');
             } else {
-                out.push('0' as u8);
+                out.push(b'0');
             }
             out.push(9);
         }
 
         fn kind_letter(c: &Component): u8 {
             match (c.kind) {
-                .prefix => { return 'P' as u8; },
-                .root => { return 'R' as u8; },
-                .cur_dir => { return 'C' as u8; },
-                .parent_dir => { return 'D' as u8; },
-                .normal => { return 'N' as u8; },
+                .prefix => { return b'P'; },
+                .root => { return b'R'; },
+                .cur_dir => { return b'C'; },
+                .parent_dir => { return b'D'; },
+                .normal => { return b'N'; },
             }
         }
 
@@ -23996,7 +23996,7 @@ fn main(): i32 {
             while (true) {
                 if let c = p.next_component(&mut cursor) {
                     if (!first) {
-                        out.push('|' as u8);
+                        out.push(b'|');
                     }
                     first = false;
                     out.push(kind_letter(&c));
@@ -24036,7 +24036,7 @@ fn main(): i32 {
                 var d = c;
                 while (bytes[d] != 10) { d += 1; }
                 var st = Style.posix;
-                if (style == 'w' as u8) {
+                if (style == b'w') {
                     st = Style.windows;
                 }
                 line(&mut out, PathView.with_style_bytes(bytes[a..b], st), PathView.with_style_bytes(bytes[c..d], st));
@@ -24352,7 +24352,7 @@ fn main(): i32 {
             let cwd = try env::current_dir();
             var long = Path.from_os(move cwd);
             // The harness made `a` * 120 / `b` * 120 (no create_dir yet).
-            let letters: u8[3] = ['a' as u8, 'b' as u8, 'n' as u8];
+            let letters: u8[3] = [b'a', b'b', b'n'];
             for (var k: usize = 0; k < 3; k += 1) {
                 var name = ArrayList<u8>.new();
                 for (var i: usize = 0; i < 120; i += 1) {
@@ -24661,7 +24661,7 @@ fn main(): i32 {
             try fs::write_atomic(p("tree/keep.txt".bytes()), "kept".bytes());
             // Relative long path (> 248 bytes): made absolute + verbatim at the call on Windows.
             var long = Path.from("long");
-            let letters: u8[2] = ['a' as u8, 'b' as u8];
+            let letters: u8[2] = [b'a', b'b'];
             for (var k: usize = 0; k < 2; k += 1) {
                 var name = ArrayList<u8>.new();
                 for (var i: usize = 0; i < 130; i += 1) {
@@ -24859,31 +24859,31 @@ fn main(): i32 {
             let case = args[1].as_bytes()[0];
             let path = PathView.from_bytes(args[2].as_bytes());
             var outcome: i32 = 0;
-            if (case == 'r' as u8) {
+            if (case == b'r') {
                 match whole(path) { ok() => {}, err(e) => { try report(e); }, }
-            } else if (case == 'a' as u8) {
+            } else if (case == b'a') {
                 match fs::write_atomic(path, "new".bytes()) {
                     ok() => { try io::println("ok"); },
                     err(e) => { try report(e); },
                 }
-            } else if (case == 'm' as u8) {
+            } else if (case == b'm') {
                 match fs::metadata(path) {
                     ok(m) => { try io::println("ok"); },
                     err(e) => { try report(e); },
                 }
-            } else if (case == 'c' as u8) {
+            } else if (case == b'c') {
                 match fs::canonical(path) {
                     ok(c) => { try io::println("ok"); },
                     err(e) => { try report(e); },
                 }
-            } else if (case == 't' as u8) {
+            } else if (case == b't') {
                 match fs::create_dir_all(path) {
                     ok() => { try io::println("ok"); },
                     err(e) => { try report(e); },
                 }
-            } else if (case == 'd' as u8) {
+            } else if (case == b'd') {
                 match deleted(path) { ok() => {}, err(e) => { try report(e); }, }
-            } else if (case == 'l' as u8) {
+            } else if (case == b'l') {
                 match listing(path, 50) { ok() => {}, err(e) => { try report(e); }, }
             } else {
                 outcome = 3;

@@ -143,7 +143,7 @@ fn text_end(src: StringView, it: Item): usize {
     let start = it.start as usize;
     var e = it.end as usize;
     if ((it.info & is_line_comment) != 0) {
-        while (e > start && src.bytes()[e - 1] == b'\r') {
+        while (e > start && src.byte(e - 1) == b'\r') {
             e -= 1;
         }
     }
@@ -159,7 +159,7 @@ fn is(src: StringView, it: Item, word: StringView): bool {
     }
     var i: usize = 0;
     while (i < word.byte_len()) {
-        if (src.bytes()[start + i] != word.bytes()[i]) {
+        if (src.byte(start + i) != word.byte(i)) {
             return false;
         }
         i += 1;
@@ -172,7 +172,7 @@ fn columns(src: StringView, start: usize, end: usize): usize {
     var n: usize = 0;
     var i = start;
     while (i < end) {
-        let c = src.bytes()[i];
+        let c = src.byte(i);
         if ((c & 0xC0) != 0x80 && c != b'\r') {
             n += 1;
         }
@@ -186,7 +186,7 @@ fn newlines(src: StringView, left: usize, right: usize, minimum: usize): bool {
     var n: usize = 0;
     var i = left;
     while (i < right) {
-        if (src.bytes()[i] == b'\n') {
+        if (src.byte(i) == b'\n') {
             n += 1;
             if (n >= minimum) {
                 return true;
@@ -292,7 +292,7 @@ fn write(src: StringView, f: &mut Format, start: usize, end: usize) {
     var i = start;
     var newline = end;
     while (i < end) {
-        let c = src.bytes()[i];
+        let c = src.byte(i);
         push(f, c);
         if (c == b'\n') {
             newline = i;
@@ -678,16 +678,16 @@ fn collect(src: StringView, p: &mut layout::Layout, f: &mut Format) {
         }
         if (code == 8 && newline_known == false) {
             var i = t.start;
-            while (i < t.end && src.bytes()[i] != b'\n') {
+            while (i < t.end && src.byte(i) != b'\n') {
                 i += 1;
             }
             if (i < t.end) {
-                f.crlf = i > 0 && src.bytes()[i - 1] == b'\r';
+                f.crlf = i > 0 && src.byte(i - 1) == b'\r';
                 newline_known = true;
             }
         }
         if (code == 9 && newline_known == false && t.end < src.bytes().len()) {
-            f.crlf = t.end > 0 && src.bytes()[t.end - 1] == b'\r';
+            f.crlf = t.end > 0 && src.byte(t.end - 1) == b'\r';
             newline_known = true;
         }
         if (code == 9 || code == 10) {
@@ -862,7 +862,7 @@ fn piece_is(src: StringView, pc: Piece, word: StringView): bool {
     }
     var i: usize = 0;
     while (i < word.byte_len()) {
-        if (src.bytes()[pc.start + i] != word.bytes()[i]) {
+        if (src.byte(pc.start + i) != word.byte(i)) {
             return false;
         }
         i += 1;
@@ -887,7 +887,7 @@ fn logical(src: StringView, splits: Slice<usize>, cur: &mut Cursor): Piece {
             cur.at = t.end;
             var e = t.end;
             if (code == 9) {
-                while (e > t.start && src.bytes()[e - 1] == b'\r') {
+                while (e > t.start && src.byte(e - 1) == b'\r') {
                     e -= 1;
                 }
             }
@@ -994,7 +994,7 @@ pub fn safety_net(src: StringView, p: &mut layout::Layout, f: &mut Format, c: &m
     }
     i = 0;
     while (i < f.len) {
-        if (f.out[i] != out.bytes()[i]) {
+        if (f.out[i] != out.byte(i)) {
             f.failed = 6;
             return;
         }
