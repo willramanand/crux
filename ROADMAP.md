@@ -808,8 +808,8 @@ Lane C (tooling):
       outside `unsafe` -> E0830; a `u32` read at an odd address
       (`memory::with_exposed_provenance<u32>(p.expose_provenance() + 1)`) O0 -> P0008 alignment, `--release`
       -> no check, `--release --unsafe-checks=on` -> P0008; `bitcast<bool>` -> E0832
-- [ ] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate** — raw-memory.md D573 / D574 (anchor-scoped view), slice H2.2c, checks H2.4b
-- [ ] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate** — raw-memory.md D572 (foreign provenance, no expose needed); C-twin test in R6a M3 (D578)
+- [x] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate** — raw-memory.md D573 / D574 (anchor-scoped view), slice H2.2c, checks H2.4b (done g1-rows-b: ctest c-foreign-twins mapped-memory view, D894)
+- [x] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate** — raw-memory.md D572 (foreign provenance, no expose needed); C-twin test in R6a M3 (D578) (done g1-rows-b: c-foreign-twins proc addresses Win + Linux, O2, D895)
 - Rhift G1 gate needs (P, already planned): H2-1, H2-2, H2-3 (rhift-design.md §7) — raw-memory.md D576 (H2.2c), D577 (H2.3c), H2.3b + `T: Plain` bound D575 (R4-10)
 
 ## H3 Layout control (after H2) — design: `docs/architecture/layout-control.md`, spec: amendment §0 annotations + §6
@@ -1312,7 +1312,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
 - [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks; imports keep calling conventions (H6),
       packed / aligned / bitfield records (H3), `_Atomic` as `Atomic<T>` (H4); generated headers + ABI manifest
       emit layout attrs + `_Static_assert(offsetof ...)` (amendment §6 rule 7)
-- [ ] Rhift need R6a-3: `os::WaitHandle` (owned Win32 HANDLE / fd, `wait(timeout)`) for waitable swapchains + host loops (rhift-design.md §7) **G1 gate**
+- [x] Rhift need R6a-3: `os::WaitHandle` (owned Win32 HANDLE / fd, `wait(timeout)`) for waitable swapchains + host loops (rhift-design.md §7) **G1 gate** (done g1-rows-b: std::os WaitHandle, D891-D893)
 - [ ] Rhift need R6a-5: panic reachability gate for `export C` entries (`--deny-panic-from`, allowlist with reasons) (rhift-design.md §7)
 - Rhift G1 gate needs (P, already planned): R6a-1, R6a-2 (rhift-design.md §7)
 
