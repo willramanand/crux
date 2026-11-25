@@ -196,7 +196,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D921 (H7.7) **User 2026-11-25: switch to a tuple once L2 tuples land (ROADMAP L2 row).** `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
 - D922 (H7.7) **Overruled (user 2026-11-25) -> trap on lo > hi / NaN bound; implemented H7.7f (D929).** `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
   checked (no panic, unlike Rust). Alt: P-code trap on lo > hi or NaN bounds.
-- D923 (H7.7) **Overruled (user 2026-11-25) -> vendor CORE-MATH CR versions, ROADMAP H7.7f.** f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
+- D923 (H7.7) **Overruled (user 2026-11-25) -> vendor CORE-MATH CR versions; implemented H7.7f (D930).** f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
   with fdlibm formulas over the CR exp / expm1 / log / log1p: <= 1 ulp measured, same bits everywhere, not CR.
   Alt: vendor CORE-MATH now (CR; later, debt row).
 - D924 (H7.7) Reference vectors = `tests/vectors/math.json` from scripts/gen_math_vectors.py (decimal oracle at
@@ -222,6 +222,14 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   `P0011: invalid argument: clamp needs lo <= hi, neither NaN`), one guard `!(lo <= hi)` before the
   select chain; constant bounds fold it away at O2. Simd has no clamp (nothing to extend). Alt: reuse
   P0009 assertion failed (Rust's clamp is an assert) or one code per method.
+- D930 (H7.7f) CORE-MATH (MIT) at f83ac5e3 vendored by scripts/vendor_core_math.py: 6 binary64 .c files
+  + LICENSE (git blobs, not the CRLF checkout), MANIFEST sha256 + `upstream` hash of patched files, ctest
+  `core-math-vendor`. One patch: `~0ul` -> `~0ull` (upstream's `~0ul>>12` mantissa mask is 2^20 - 1 on
+  LLP64 Windows). runtime/math.cpp kind 7 includes the .c inside the C++ TU with `__builtin_fma` ->
+  LLVM libc `fputil::fma` (hardware FMA where the target has it, exact software fma at x86-64 v1): no
+  `fma` libcall, `llvm-nm -u` = `_fltused` only; `-Dcr_<name>=crux_math_<name>`, one member per function.
+  0 ulp on the 160-case vectors O0 + O2; MATH_DERIVED_XOR pins dropped (reference XOR). Alt: compile as C
+  + a separate `crux_math_fma` member (one more member, an extra call per fma).
 - D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 

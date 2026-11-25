@@ -253,23 +253,25 @@ if(CRUX_RUNTIME_TRIPLE)
   # freestanding with the libc OS / errno / fenv / assert layers configured away
   # (scripts/vendor_llvm_headers.py LIBC_MATH_FLAGS, same flags); kind = runtime/math.cpp signature.
   set(CRUX_LIBC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm-libc")
+  set(CRUX_CORE_MATH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/core-math/src/binary64")
   set(CRUX_MATH_FUNCTIONS
       cbrtf:1 hypotf:2 expf:1 exp2f:1 expm1f:1 logf:1 log2f:1 log10f:1 log1pf:1 powf:2
       sinf:1 cosf:1 tanf:1 sincosf:5 asinf:1 acosf:1 atanf:1 atan2f:2
       sinhf:1 coshf:1 tanhf:1 asinhf:1 acoshf:1 atanhf:1
       cbrt:3 hypot:4 exp:3 exp2:3 expm1:3 log:3 log2:3 log10:3 log1p:3 pow:4
       sin:3 cos:3 tan:3 sincos:6 asin:3 acos:3 atan:3 atan2:4
-      sinh:7 cosh:8 tanh:9 asinh:10 acosh:11 atanh:12)
+      sinh:7 cosh:7 tanh:7 asinh:7 acosh:7 atanh:7)
   foreach(entry IN LISTS CRUX_MATH_FUNCTIONS)
     string(REPLACE ":" ";" parts "${entry}")
     list(GET parts 0 name)
     list(GET parts 1 kind)
-    # Kinds 7-12 (D923): f64 hyperbolics LLVM libc lacks, derived in runtime/math.cpp itself.
+    # Kind 7 (H7.7f, D930): f64 hyperbolics LLVM libc lacks, from vendored CORE-MATH
+    # (third_party/core-math, MIT; scripts/vendor_core_math.py), entry cr_<name> renamed.
     set(header -include "shared/math/${name}.h")
     set(header_file "${CRUX_LIBC_DIR}/shared/math/${name}.h")
-    if(kind GREATER 6)
-      set(header "")
-      set(header_file "")
+    if(kind EQUAL 7)
+      set(header "-I${CRUX_CORE_MATH_DIR}/${name}" "-Dcr_${name}=crux_math_${name}")
+      set(header_file "${CRUX_CORE_MATH_DIR}/${name}/${name}.c")
     endif()
     set(member "${CRUX_RUNTIME_DIR}/math/crux_math_${name}.o")
     add_custom_command(
@@ -416,6 +418,8 @@ install(FILES third_party/llvm/LICENSE.TXT DESTINATION share/licenses/crux RENAM
 # int128.a helpers built from it are embedded in cruxc and linked into every program.
 install(FILES third_party/compiler-rt/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-compiler-rt.txt)
 install(FILES third_party/llvm-libc/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-llvm-libc.txt)
+# H7.7f: the CORE-MATH (MIT) hyperbolics in builtins.a are linked into programs that call them.
+install(FILES third_party/core-math/LICENSE DESTINATION share/licenses/crux RENAME LICENSE-CORE-MATH.txt)
 install(FILES third_party/blake3/LICENSE_A2 DESTINATION share/licenses/crux RENAME LICENSE-BLAKE3.txt)
 # Vendored C (vendored-c.md step 6, D-C32): `scripts/vendor_c.py stage <lib> --into` this dir lays
 # out <lib>/{archives, ARCHIVES, DEPS, NOTICE.txt}; installed as lib/crux/vendor/<lib>/ (cruxc
@@ -712,6 +716,9 @@ if(BUILD_TESTING)
   # H7.7: the vendored LLVM libc math closure matches its MANIFEST (sha256 + source pin).
   add_test(NAME llvm-libc-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
     --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm-libc")
+  # H7.7f: the vendored CORE-MATH hyperbolics match their MANIFEST (sha256, patch, source pin).
+  add_test(NAME core-math-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_core_math.py"
+    --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/core-math")
   # H7.7 stop rule: every crux_math_* archive member links without libc (errno / TLS / libm).
   if(CRUX_INT128_ARCHIVE AND CRUX_LLVM_NM)
     add_test(NAME math-archive COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_math_archive.py"
@@ -1181,7 +1188,7 @@ if(BUILD_TESTING)
     CompilerTests.test_generic_instance_impl_bound)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
+  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other

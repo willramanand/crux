@@ -227,13 +227,6 @@ def math_vector_program(table):
     return "\n".join(out) + "\n"
 
 
-# H7.7 (D923): XOR of the derived f64 hyperbolics' result bits over their math.json cases,
-# recorded on Windows x64 (O0 == O2); `test_float_math_vectors` on Linux must print the same.
-MATH_DERIVED_XOR = {"acosh.f64": 9195389906375769601, "asinh.f64": 9178160390787095795,
-                    "atanh.f64": 179532509384004499, "cosh.f64": 5406618762657710630,
-                    "sinh.f64": 9475427222323706376, "tanh.f64": 9379318443353738654}
-
-
 def arraylist_model_hash(sequences):
     """Python-list model of test_std_arraylist_differential: same xorshift64 stream, same ops,
     same fold; returns the final hash the Crux program must reach."""
@@ -16291,12 +16284,11 @@ fn main(): i32 {
 
     def test_float_math_vectors(self):
         # H7.7 (simd.md D-H7.10, D924): every f32 / f64 math method against the committed
-        # reference table (scripts/gen_math_vectors.py, decimal oracle): 0 ulp everywhere (CR,
-        # vendored LLVM libc) except the derived f64 hyperbolics (D923: <= 1 ulp). O0 and O2.
+        # reference table (scripts/gen_math_vectors.py, decimal oracle): 0 ulp everywhere (CR:
+        # vendored LLVM libc; f64 hyperbolics vendored CORE-MATH since H7.7f, D930). O0 and O2.
         table = json.loads((ROOT / "tests/vectors/math.json").read_text(encoding="ascii"))
         self.assertEqual(len(table), 48)
         source = self.fixture(math_vector_program(table))
-        derived = {f"{name}.f64" for name in ("sinh", "cosh", "tanh", "asinh", "acosh", "atanh")}
         for mode in ((), ("--release",)):
             with self.subTest(mode=mode):
                 result = self.invoke("run", source, *mode)
@@ -16305,14 +16297,10 @@ fn main(): i32 {
                         (line.split() for line in result.stdout.splitlines())}
                 self.assertEqual(set(rows), set(table))
                 for key, (ulps, acc) in sorted(rows.items()):
-                    self.assertLessEqual(int(ulps), 1 if key in derived else 0, key)
-                    # Same bits on every host (D923 "same bits everywhere"): the XOR of the
-                    # results = the reference's for the CR functions, the Windows-recorded
-                    # value for the <= 1 ulp derived ones (a Linux run of this test = the
-                    # Win == Linux output hash).
-                    want = MATH_DERIVED_XOR.get(key)
-                    if want is None:
-                        want = functools.reduce(operator.xor, (int(case[-1], 16) for case in table[key]), 0)
+                    self.assertEqual(int(ulps), 0, key)
+                    # Same bits on every host: the XOR of the results = the reference's (a Linux
+                    # run of this test = the Win == Linux output hash).
+                    want = functools.reduce(operator.xor, (int(case[-1], 16) for case in table[key]), 0)
                     self.assertEqual(int(acc), want, key)
 
     def test_float_math_methods(self):
