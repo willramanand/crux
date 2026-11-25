@@ -205,7 +205,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   `select`, `any` / `all`, `shuffle` (E0852), reductions, checked `as`, `load` / `store`, math methods; debug info
   (vector DWARF, natvis); manual chapter 21. Check: each op x T x N in {1,2,3,4,8,16,64} vs scalar loop, O0 + O2;
   trap per lane position; E0850 / E0852 / E0832 (`Simd<f32, 3>` bytes); asm rows SSE2 + NEON; C ABI twins per
-  "Vector ABI per target" row (win64 by pointer, sysv XMM, aarch64 IR only); D896-D898, D903 layout.
+  "Vector ABI per target" row (win64 by pointer, sysv XMM, aarch64 IR only); D896-D898, D903 layout; spec rule 1 wording "target data layout" -> "target C ABI layout of the vector type" (D903, h7-0 review).
 - H7.3g [O] GPU layout rows (Rhift H3-2, G1 gate): `Simd` / `f16` / `bf16` rows of D-C60 in `src/layout.cpp`
   (section "GPU layout of `Simd` / `f16` / `bf16`", D901-D903); needs H7.2 + H7.3 (+ H3.4b `hlsl_cbuffer`, else
   its bf16 row waits). Check: std140 / std430 / scalar / hlsl fixtures accept `f32x2` / `f32x4` / `f16x4` / `f64x4`

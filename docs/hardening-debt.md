@@ -112,6 +112,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] tests | H7.1 fast mode: bit methods checked vs a Python reference hash, not C builtin twins; no signed exhaustive (i8 / i16), no asm rows (`popcnt` / `lzcnt` / `rol`), fold == run time only by examples | tests/test_compiler.py test_integer_bit_methods_exhaustive | HX
 - [ ] lsp | H7.1: integer bit methods not offered in completion / hover; `crux doc` has no page for them | src/lsp, src/checker.cpp int_method_info | HX
+- [ ] spec | h7-0 review: spec rule 1 Simd layout wording "target data layout" -> "target C ABI layout of the vector type" (D903) waits for H7.3 | docs/Crux_Language_Spec.md Simd rule 1 | H7.3
 
 ## Review carries
 - [x] lsp | D277 pinned part (C batch 16, narrowed C batch 17): loader E0110 import message spells `::` (import_spelling); a local named like an import alias (`d.n`, alias `d`) is not respelled in E0102 / E0202 messages | tests/test_compiler.py test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots | R3d.2b

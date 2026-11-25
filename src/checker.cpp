@@ -4050,13 +4050,36 @@ void settle_pending_instances(Program& program) {
         throw;
     }
 }
+// `T.from_le_bytes([..])` / `from_be_bytes` / `from_ne_bytes` on an integer T: an array literal
+// argument that folds to a scalar (H7.1), so it is no composite constant.
+static bool int_bytes_call(const Expr& e) {
+    if (e.kind != Expr::Call || e.args.size() != 1 || !e.args[0] ||
+        e.args[0]->kind != Expr::ArrayLiteral) {
+        return false;
+    }
+    const auto dot = e.text.find('.');
+    if (dot == std::string::npos) {
+        return false;
+    }
+    const std::string_view member = std::string_view(e.text).substr(dot + 1);
+    return Type{e.text.substr(0, dot)}.integer() &&
+           (member == "from_le_bytes" || member == "from_be_bytes" || member == "from_ne_bytes");
+}
 // Struct, variant, `new` or array value anywhere in an initializer (iterative: parser-bounded
-// but untrusted depth).
+// but untrusted depth). The byte array of `T.from_le_bytes([..])` folds to a scalar: not one.
 bool composite_value(const Expr& root) {
     std::vector<const Expr*> pending{&root};
     while (!pending.empty()) {
         const Expr& e = *pending.back();
         pending.pop_back();
+        if (int_bytes_call(e)) {
+            for (const auto& byte : e.args[0]->args) {
+                if (byte) {
+                    pending.push_back(byte.get());
+                }
+            }
+            continue;
+        }
         switch (e.kind) {
         case Expr::Initializer:
         case Expr::Variant:
@@ -9503,9 +9526,35 @@ class Checker {
                                         counted ? *e->args[1]->constant : Wide{0}, t, e->span)) {
                     e->constant = *folded;
                 }
+            } else if (op.ends_with("_bytes") && op.starts_with("from_") &&
+                       arg->kind == Expr::ArrayLiteral) {
+                if (const auto folded = fold_int_bytes(op, *arg, t)) {
+                    e->constant = *folded;
+                }
             }
         }
         return true;
+    }
+    // `T.from_le_bytes([1, 2, 3, 4])` with constant bytes: the folded T (little-endian targets
+    // only, so `ne` = `le`); nothing when a byte is not constant.
+    static std::optional<Wide> fold_int_bytes(std::string_view op, const Expr& bytes,
+                                              const Type& t) {
+        using Bits = unsigned _BitInt(256);
+        const int w = t.bits();
+        if (w <= 0 || bytes.args.size() != static_cast<size_t>(w / 8)) {
+            return std::nullopt;
+        }
+        Bits r = 0;
+        const bool big = op == "from_be_bytes";
+        for (size_t i = 0; i < bytes.args.size(); ++i) {
+            const auto& b = bytes.args[big ? bytes.args.size() - 1 - i : i];
+            if (!b || !b->constant) {
+                return std::nullopt;
+            }
+            r |= (static_cast<Bits>(*b->constant) & 0xff) << (8 * i);
+        }
+        return t.signed_int() && ((r >> (w - 1)) & 1) ? static_cast<Wide>(r) - (Wide{1} << w)
+                                                      : static_cast<Wide>(r);
     }
     // H3.1c (D-C63): `a == b` / `a != b` on one distinct D compare the representations (both
     // operands wrapped in "distinct_repr", the T compare lowers as usual); any other operator

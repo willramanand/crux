@@ -14130,6 +14130,13 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(self.INT_BITS_EXAMPLE, 0, mode=mode)
+        # h7-0 review: a byte-array argument folds to a scalar const (was E0901 "composite").
+        self.native("module main; const A: u32 = u32.from_le_bytes([1, 2, 3, 4]);"
+                    " const B: u32 = u32.from_be_bytes([1, 2, 3, 4]);"
+                    " const C: i16 = i16.from_be_bytes([0xff, 0xfe]);"
+                    " const D: u16 = u16.from_ne_bytes([0x34, 0x12]);"
+                    " fn main(): i32 { if (A != 0x04030201 || B != 0x01020304 || C != -2"
+                    " || D != 0x1234) { return 1; } return 0; }", 0)
         self.native("module main; fn f(x: u8): u8 { return x.next_power_of_two(); }"
                     " fn main(): i32 { return f(200) as i32; }", panic="P0001")
         self.reject("module main; fn main(): i32 { let x: i32 = 4; if (x.is_power_of_two()) {"
