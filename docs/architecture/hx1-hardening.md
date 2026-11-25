@@ -303,10 +303,10 @@ Line numbers = the debt doc on the hx1-1 tip (plan numbers +8 below L218, +16 ab
 - Found by G3 under CROSSCHECK (main + hx1-1 binaries too, 22 / 143 ctests failed, 811 E9000 lines, all "static
   defs miss symbol"): a write through a reborrow of a `&mut` parameter's referent (`let n = &mut *e; *n = 1;`,
   `&mut e.n`, `match e` bindings) writes the parameter's root, absent from the Steensgaard slot class. Main fixed the
-  class meanwhile (e2b7cdd9); c498073d keeps the shapes; RED `test_static_defs` param_reborrow / param_field /
+  class meanwhile (e2b7cdd9); 48e711f1 keeps the shapes; RED `test_static_defs` param_reborrow / param_field /
   param_match: old binary 6 / 6 subtests E9000, tip green. G3 rerun: 811 -> 10 E9000 lines, two more classes
   (`for (x in &mut b)` view = Subslice took the pointee class; raw-pointer reborrow roots at the pointer) fixed
-  20c26182, RED view_for / raw_reborrow old 4 / 4 E9000; the failing conformance tests pass under CROSSCHECK.
+  79e3e321, RED view_for / raw_reborrow old 4 / 4 E9000; the failing conformance tests pass under CROSSCHECK.
   Rest of that run = timing / timeouts under CROSSCHECK (oracle doubles work; debt sp6j slice 2 row), the 60 min
   gate cap hit.
 - L162 fixed (sizing before `compute_liveness`, index guard): no user shape throws there, so no RED test.
