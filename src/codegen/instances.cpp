@@ -972,25 +972,15 @@ void place_instances_in(const Program& program, Partition& result);
 
 // HX1.4 (L1438): an instance error lands in the source of the unit that declares the generic
 // (a std unit, another module); only the entry source is reported, so the diagnostics move
-// there as the borrow check does (D202), or the build exits 1 with no diagnostic.
+// there as the borrow check does (D202), or the build exits 1 with no diagnostic. Merged on
+// success too, like check_borrows, so a diagnostic recorded without a Stop is not dropped.
 void place_instances(const Program& program, Partition& result) {
     if (program.units.empty()) {
         place_instances_in(program, result);
         return;
     }
-    auto& entry = *program.units[0]->source;
-    const size_t entry_start = entry.diagnostics.size();
-    std::vector<std::pair<const Source*, size_t>> starts;
-    starts.reserve(program.units.size());
-    for (const auto& unit : program.units) {
-        starts.emplace_back(unit->source, unit->source->diagnostics.size());
-    }
-    try {
-        place_instances_in(program, result);
-    } catch (const Stop&) {
-        merge_diagnostics(entry, entry_start, starts);
-        throw;
-    }
+    with_merged_diagnostics(*program.units[0]->source, program.units,
+                            [&] { place_instances_in(program, result); });
 }
 
 namespace {

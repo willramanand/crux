@@ -166,6 +166,26 @@ template <typename Body> bool recover(Source& source, Body&& body) {
 // to `root` are skipped.
 void merge_diagnostics(Source& root, size_t root_start,
                        const std::vector<std::pair<const Source*, size_t>>& others);
+// Runs `work`, then moves what it reported into `units`' sources over to `root`
+// (merge_diagnostics) whether it returns or stops; a Stop is rethrown after the merge. A pass
+// that reports into several units' sources (instance placement, the borrow check) goes through
+// this so no path drops a unit's diagnostic.
+template <typename Units, typename Work>
+void with_merged_diagnostics(Source& root, const Units& units, Work&& work) {
+    const size_t root_start = root.diagnostics.size();
+    std::vector<std::pair<const Source*, size_t>> starts;
+    starts.reserve(units.size());
+    for (const auto& unit : units) {
+        starts.emplace_back(unit->source, unit->source->diagnostics.size());
+    }
+    try {
+        work();
+    } catch (const Stop&) {
+        merge_diagnostics(root, root_start, starts);
+        throw;
+    }
+    merge_diagnostics(root, root_start, starts);
+}
 // Decimal count without sign or separators; nullopt when malformed or above SIZE_MAX.
 std::optional<size_t> parse_count(const std::string& text);
 std::string json_string(const std::string& value);

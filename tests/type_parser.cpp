@@ -293,12 +293,43 @@ void package_spellings_follow_their_plan() {
     require(crux::display_name("p_app.main.Mine") == "app::main::Mine",
             "default is back after the scope");
 }
+// HX1.5 (alias-perf nit): a multi-unit pass moves each unit's new diagnostics to the root
+// source on success and on Stop alike (instance placement used to merge on Stop only).
+void merged_diagnostics_on_both_paths() {
+    struct Unit {
+        crux::Source* source;
+    };
+    crux::Source root{"root.cx", "module root;", {}};
+    crux::Source other{"other.cx", "module other;", {}};
+    std::vector<std::unique_ptr<Unit>> units;
+    units.push_back(std::make_unique<Unit>(Unit{&root}));
+    units.push_back(std::make_unique<Unit>(Unit{&other}));
+    other.diagnostics.push_back({"E0100", "before the pass", {}, {}});
+    crux::with_merged_diagnostics(root, units, [&] {
+        crux::Diagnostic recorded{"E0102", "recorded, no stop", {}, {}};
+        recorded.sequence = 1;
+        other.diagnostics.push_back(recorded);
+    });
+    require(root.diagnostics.size() == 1 && root.diagnostics[0].message == "recorded, no stop",
+            "a diagnostic recorded without a Stop must reach the root source");
+    bool stopped = false;
+    try {
+        crux::with_merged_diagnostics(root, units,
+                                      [&] { other.fail("E0103", "stopped", crux::Span{}); });
+    } catch (const crux::Stop&) {
+        stopped = true;
+    }
+    require(stopped, "a Stop must be rethrown after the merge");
+    require(root.diagnostics.size() == 2 && root.diagnostics[1].message == "stopped",
+            "a diagnostic that stops the pass must reach the root source");
+}
 } // namespace
 
 int main() {
     try {
         run();
         package_spellings_follow_their_plan();
+        merged_diagnostics_on_both_paths();
         std::puts("Type and compiler-storage tests passed.");
         return 0;
     } catch (const std::exception& error) {
