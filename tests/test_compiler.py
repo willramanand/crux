@@ -1589,6 +1589,30 @@ class CompilerTests(unittest.TestCase):
         self.accept(head + "fn k<linear U>(x: U): Lx<U> { return Lx<U> { v: move x }; }"
                     " fn main() {}")
 
+    def test_type_fact_memos_answer_per_body(self):
+        # HX1.5 (alias-perf review): the checker's TypeFacts memo and the borrow run's
+        # memoized_type_flags answer parameter-free types once per run; a type naming a
+        # parameter (`T?`, `T[1]`) is walked per body, since `T` is linear in one body and plain
+        # in the next. Each pair runs in both orders so a memo warmed by one body cannot answer
+        # for the other; the deep alias rows check a memoized linear fact through aliases.
+        head = ("module main; linear struct L { v: i32; } fn eat(l: L) { let L { v } = move l; }"
+                " struct Bx<T> { v: T; }\n")
+        plain_array = "fn p<T>(x: T): i32 { let a: T[1] = [move x]; return 0; }"
+        linear_array = "fn q<linear T>(x: T): i32 { let a: T[1] = [move x]; return 0; }"
+        plain_box = "fn p<T>(x: T): T { let s: Bx<T>? = null; return move x; }"
+        linear_box = "fn q<linear T>(x: T): T { let s: Bx<T>? = null; return move x; }"
+        for first, second, code, status in ((plain_array, linear_array, "E0901", "unsupported"),
+                                            (plain_box, linear_box, "E0102", "error")):
+            for order in ((first, second), (second, first)):
+                with self.subTest(order=order):
+                    self.reject(head + " ".join(order) + " fn main() {}", code, status)
+            with self.subTest(plain=first):
+                self.accept(head + first + " fn main() {}")
+        aliases = "type A0 = L; type A1 = A0?; type A2 = A1; type A3 = A2;\n"
+        keep = "fn keep(x: A3) { if let l = move x { eat(move l); } }"
+        self.accept(head + aliases + keep + " fn main() {}")
+        self.reject(head + aliases + keep + " fn lose(x: A3) {} fn main() {}", "E0208")
+
     def test_linear_struct_rejections(self):
         cases = [
             ("fn main(){let t=Txn.open(1);}", "E0208"),

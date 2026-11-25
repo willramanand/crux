@@ -4068,7 +4068,8 @@ namespace {
 // DF.1a (D-DF8): whether `type` is, or by value holds, a `<linear T>` parameter of the body
 // being checked: through optional / result / array wrappers and the fields of a generic struct
 // or enum instance (the walk of the checker's holds_linear; `seen` stops recursive instances).
-// Not memoized: the same spelling `T` names other parameters elsewhere.
+// A parameter-free type answers from its memoized TypeFacts; a type naming a parameter is
+// walked each time, since the same spelling `T` names other parameters elsewhere.
 bool holds_linear_parameter(const Program& program, const Type& type,
                             std::unordered_set<std::string>& seen) {
     if (type.pointer() || type.reference()) {
