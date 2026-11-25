@@ -401,6 +401,10 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
   in a caller local). Registry form needs owned interface values (`Holder<I>`) plus a non-borrow way to reach world
   data (handle + store passed per query), or `ref struct` in containers -> R4d / R5 check.
 - QUIC: R9 lists sockets / TLS / HTTP, not QUIC -> add msquic (or ngtcp2) wrap to R9 or R7 when kiln_net starts.
+- Server admin web console (C++ phase 76.89, `ProjectVortex/docs/architecture/server-admin-console.md`; user
+  2026-11-25: keep in rewrite) = Crux's web-service dogfood: HTTPS server + fuzzed HTTP parser, JSON REST commands
+  with typed args, accounts + KDF password hashes + session cookies, audit log, LAN-only filter, backup / restore,
+  scheduled restarts. Needs R9 HTTP + TLS server side, std crypto (KDF, CSPRNG), JSON. No DB driver needed.
 - Package API snapshot (`crux api --format json`, spec §18 reserved command) -> needed for §2.5 item 4.
 
 ### 6.4 Risks
