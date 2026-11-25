@@ -218,6 +218,10 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 5. L685 pulled from HX2 into HX1.2; the other borrow HX2 rows stay in HX2.
 6. L1609: sibling-group loan rather than a doc-only unsafe obligation.
 7. R8-owned threading lines left alone while R8 is in flight; destinations validated only.
+8. D-C329 (HX1.6, L1414): `DROP_SLOT` stays a hand constant; a slot shift is caught at run time by the size-8 check
+   in `AllocRef.shared` (assert names the cause). Compile-time `drop_slot` intrinsic -> HX2. Overrule: intrinsic now.
+9. D-C330 (HX1.6, L354): a `--test` runner hands its whole argv to std::env (runner flags included), as Rust's
+   harness does. Overrule: strip the `--crux-test-*` flags.
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
@@ -244,3 +248,25 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
   L1308 kept (lsp: same class failed lsp-2 / lsp-3 under G10 / Linux Release).
 - Linux-only rows ticked / noted from G4 where the ctest ran unskipped: L1369 ticked; L1374, L1405, L1591, L1615, L1632
   noted. Interop twin rows (L508, L520, L522) not ticked: c-*-twins run in 0.2 s on Linux (harness may skip) -> HX1.5.
+
+### HX1.6 (branch hx1-6, lane C)
+- Fixes, each with a test; RED = fails on the base binary (C:\repos\tmp\hx1-6\old, d8c3ec30):
+  - shrink_to_fit: failure keeps the block; Failing(Counting) case in test_std_arraylist_ops.
+  - Arena: align > 16 carved from a fresh chunk (test_std_arena_chunks A5 / A8, RED 11 != 42); free_until asserts on
+    a bad header; D860 marker test rejects `S<Arena>` / `X<Arena>` (E0863).
+  - runtime alloc: Linux posix_memalign; Windows ASan poisons the over-align slack; ASan-only size / align check on free
+    (P0009). test_sanitizers SLACK / BAD_FREE cases, RED on old Windows.
+  - Linux panic exits 3 (`_exit(3)`), test_std_thread_panic_serialized; RED on old Linux (-6).
+  - DROP_SLOT: D-C329 (call 8). Env / path size loops capped (GROW_TRIES 16); race documented in the std::env header.
+  - Verbatim `push` resolves `.` / `..` / roots: nine path vectors, RED on old.
+  - Win32 info buffers 8-aligned: test_fs_win32_buffers_aligned (IR allocas), RED on old (`alloca [52 x i8]`).
+  - `--test` runner sets POSIX args (D-C330): test_test_env_args, RED on old Linux (P0009 abort).
+  - Cell O2 exploit in test_cell: returns 1 with the GE.1b branch of abi.cpp disabled, 42 now.
+  - Nits: checker enum trait fixpoint follows linear_root; test_ref_enum_rules linear rows.
+- Matrices: test_std_slice_split_mut_matrix (noncopyable + drop, zero-size, empty; O0 / O2 / ASan; shared twins),
+  test_std_map_model_diff (6 seeded 3000-op walks vs an array model + try_* Failing sweep k 0..7), Shared / Weak Share
+  rejections. Linux leg (WSL): 80 of 82 std / io / fs / path / env / cell tests green, 1 skip (Win32 only), 1 known
+  (L1781 host clang, -> user call). Linux sanitize-address green.
+- Debt: `debt_check --area std,runtime,interior,io,std-io` exit 0 (87 lines): 21 ticked, 59 moved (HX2 25, R6b 14,
+  N 10, P2 5, R8.8 3, H9.1a 1, user call 1), 2 new rows (GROW_TRIES race test -> HX2, two `&mut` through two split parts
+  = E0202 -> GE.3). std-map L1651 / L1692 moved to HX2 with the sweep / model-diff notes.
