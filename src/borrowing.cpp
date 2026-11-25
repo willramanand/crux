@@ -4917,7 +4917,10 @@ class BorrowChecker {
             }
             path.push_back(at->field_indices[0]);
         }
-        if (at->kind != Expr::Name || !at->link_name.empty()) {
+        if (at->kind == Expr::Name && !at->link_name.empty()) {
+            source.fail("E0205", "a static is never moved out; borrow it with `&`", e.span);
+        }
+        if (at->kind != Expr::Name) {
             source.fail("E0902", "partial moves of noncopyable places are not implemented", e.span);
         }
         std::reverse(path.begin(), path.end());
@@ -5307,6 +5310,14 @@ class BorrowChecker {
                 access(place, false, state, e.span);
             }
             if (!e.link_name.empty()) {
+                // HX1.4 (H4.3): a module-level value is never copied out unless Copy (a
+                // `let p = STATIC;` duplicated a noncopyable static and dropped the copy).
+                if (!inspect && !e.type.copyable()) {
+                    source.fail("E0205",
+                                "a noncopyable static cannot be copied or moved out; borrow it "
+                                "with `&`",
+                                e.span);
+                }
                 return unknown(e.type);
             }
             const auto* found = state.local(e.symbol);
@@ -5421,7 +5432,10 @@ class BorrowChecker {
                                 "(`slice::swap(view, i, j)` exchanges two elements)",
                                 e.span);
                 }
-                if (e.args[0]->kind != Expr::Name || !e.args[0]->link_name.empty()) {
+                if (e.args[0]->kind == Expr::Name && !e.args[0]->link_name.empty()) {
+                    source.fail("E0205", "a static is never moved out; borrow it with `&`", e.span);
+                }
+                if (e.args[0]->kind != Expr::Name) {
                     source.fail("E0902", "partial moves of noncopyable places are not implemented",
                                 e.span);
                 }

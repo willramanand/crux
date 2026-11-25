@@ -519,6 +519,23 @@ class Loader {
         find(target.aliases, Unit::ImportedSymbol::Alias);
         find(target.interfaces, Unit::ImportedSymbol::Interface); // D733: `import std::ops::Add;`
         if (!result) {
+            // HX1.4 (H4.3): `import m::TICKS;` binds a `static` (not an `extern C` global).
+            for (const auto& global : target.globals) {
+                if (!global.is_static || global.name != name) {
+                    continue;
+                }
+                if (!global.public_symbol) {
+                    unit.source->fail("E0111",
+                                      "imported symbol '" + import_spelling(import.path) +
+                                          "' is private; expose it with pub",
+                                      import.span);
+                }
+                result = Unit::ImportedSymbol{
+                    Unit::ImportedSymbol::Static, dependency, name, global.span, import.span,
+                    import.public_symbol};
+            }
+        }
+        if (!result) {
             // R5.3d: a `pub import` of the dependency re-exports the defining declaration itself
             // (same unit + name, never a copy); follow() visited the dependency first.
             const auto& bound = program.units[dependency]->imported_symbols;

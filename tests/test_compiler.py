@@ -14891,6 +14891,48 @@ fn main(): i32 {
                     self.assertEqual(result.returncode,0,self.envelope(result))
                     self.assertEqual(subprocess.run([str(executable)]).returncode,expected)
 
+    def test_static_symbol_import_and_moves(self):
+        # HX1.4 (H4.3 L13): `import m::NAME` binds a static like `m::NAME` (pub only).
+        source=self.module_fixture({
+            "main.cx":"module app; import lib::K; import lib::HITS; import lib;\n"
+                      "fn main(): i32 { HITS.fetch_add_wrapping(2); lib::bump();\n"
+                      "return K + lib::K + (HITS.load() as i32); }",
+            "lib.cx":"module lib; import std::atomic::Atomic;\npub static K: i32 = 6;\n"
+                     "pub static HITS: Atomic<u32> = Atomic.new(1);\n"
+                     "pub fn bump() { HITS.fetch_add_wrapping(1); }\n",
+        })
+        executable=source.parent/("static_import.exe" if os.name=="nt" else "static_import")
+        result=self.invoke("build",source,"-o",executable,"--format","json")
+        self.assertEqual(result.returncode,0,self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode,6+6+4)
+        source=self.module_fixture({
+            "main.cx":"module app; import lib::K;\nfn main(): i32 { return K; }",
+            "lib.cx":"module lib;\nstatic K: i32 = 6;\n",
+        })
+        result=self.invoke("check",source,"--format","json")
+        self.assertIn("E0111",[d["code"] for d in self.envelope(result)["diagnostics"]])
+        source=self.module_fixture({
+            "main.cx":"module app; import lib::K;\nfn main(): i32 { K = 3; return K; }",
+            "lib.cx":"module lib;\npub static K: i32 = 6;\n",
+        })
+        result=self.invoke("check",source,"--format","json")
+        self.assertIn("E0862",[d["code"] for d in self.envelope(result)["diagnostics"]])
+        # L16: a noncopyable static is never copied, moved or field-moved out (a `let p = X;`
+        # duplicated it and ran the destructor on the copy); a destructor never runs on it.
+        head=("module main; import std::atomic::Atomic;\n"
+              "static DROPS: Atomic<u32> = Atomic.new(0);\n"
+              "struct D { x: i32; }\ndrop fn D(self: &mut D) { DROPS.fetch_add_wrapping(1); }\n"
+              "struct H { d: D; n: i32; }\nstatic X: D = D { x: 4 };\n"
+              "static Y: H = H { d: D { x: 5 }, n: 1 };\n"
+              "fn take(d: D): i32 { return d.x; }\n")
+        for body in ("let p = X; return p.x;","return take(move X);","return take(X);",
+                     "let d = move Y.d; return d.x;"):
+            with self.subTest(body=body):
+                self.reject(head+"fn main(): i32 { "+body+" }\n","E0205")
+        self.native(head+"fn main(): i32 { let r = &X; let n = Y.n + Y.d.x;\n"
+                    "{ let local = D { x: 1 }; } return r.x * 100 + n * 10 + (DROPS.load() as i32); }\n",
+                    4*100+6*10+1)
+
     def test_static_rejections(self):
         # H4.3: T Share, constant init, never assigned (E0862); R8.5 aggregates (D878).
         cases=[

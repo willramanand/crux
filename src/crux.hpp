@@ -1797,7 +1797,7 @@ struct Unit {
     std::map<std::string, size_t> imports;
     std::map<std::string, size_t> import_paths;
     struct ImportedSymbol {
-        enum Kind { Structure, Enumeration, Function, Constant, Alias, Interface } kind;
+        enum Kind { Structure, Enumeration, Function, Constant, Alias, Interface, Static } kind;
         size_t unit; // the defining unit, also through `pub import` re-exports (R5.3d)
         std::string name;
         Span declaration_span, import_span;

@@ -4305,13 +4305,14 @@ class Checker {
     }
     // H4.3: a `static` binds at module scope, never assignable; a Name naming it carries its
     // global as link_name (lowering: the defining CGU's global, else a hidden declaration).
-    void bind_static(const GlobalDeclaration& g) {
+    // `name` = the local spelling: the declaration's own, or an `import m::NAME` (HX1.4).
+    void bind_static(const GlobalDeclaration& g, const std::string& name, Span span) {
         auto& scope = scopes.front();
-        if (scope.contains(g.name)) {
-            s.fail("E0101", "duplicate module item '" + g.name + "'", g.span);
+        if (scope.contains(name)) {
+            s.fail("E0101", "duplicate module item '" + name + "'", span);
         }
-        const int id = fresh_id(g.span);
-        scope[g.name] = {g.type, id, false, {}, {}, g.link_name};
+        const int id = fresh_id(span);
+        scope[name] = {g.type, id, false, {}, {}, g.link_name};
         static_symbols.insert(id);
     }
 
@@ -16921,12 +16922,30 @@ class Phases {
                 if (global.is_static && checkers[index]) {
                     each(*unit->source, global, [&] {
                         static_signature(*unit, global, index);
-                        checkers[index]->bind_static(global);
+                        checkers[index]->bind_static(global, global.name, global.span);
                     });
                 }
             }
             check_statements(*unit);
             check_conformances(*unit);
+        }
+        // HX1.4: `import m::NAME` of a static, once every static has its type (units above run
+        // in index order, not dependency order).
+        for (size_t index : units_in_index_order()) {
+            auto& unit = *program.units[index];
+            const Visiting visiting(program, &unit);
+            for (const auto& [name, symbol] : unit.imported_symbols) {
+                if (symbol.kind != Unit::ImportedSymbol::Static || !checkers[index]) {
+                    continue;
+                }
+                for (const auto& global : program.units[symbol.unit]->module.globals) {
+                    if (global.is_static && global.name == symbol.name && !global.poisoned) {
+                        recover(*unit.source, [&] {
+                            checkers[index]->bind_static(global, name, symbol.import_span);
+                        });
+                    }
+                }
+            }
         }
         // D478: every conformance is known now; instances written before it check their bounds.
         program.instance_bounds_ready = true;
