@@ -179,6 +179,7 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
   windows-x64 where both are one convention (portable code stays portable; `efiapi` likewise distinct).
 - D-C366 (H6.1) Generic body form (`extern <abi> fn f<T>`, methods of generic types) -> E0901 until H9.3d: a fn
   reference with explicit type args (`f<u32>`, `Box<T>.cb`) is itself E0901 today, so a thunk has no way to be named.
+  Lifted (h6-1b, H9.3d slice 1): one internal per-instance fn with its convention, named by `f<T>` (D-C369).
 - D-C369 (H6.1c) `f<A>` as a value: the type-argument scan closes before `;` `,` `)` `]` too (no turbofish);
   explicit args must bind every parameter (no inference from an expected `fn(..)` type yet).
 - D-C367 (H6.1) Kept `Function::CAbi { None, Extern, Export, Local }` + separate `Abi` (doc said one merged enum):

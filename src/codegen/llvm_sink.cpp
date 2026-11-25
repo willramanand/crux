@@ -941,10 +941,11 @@ void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee
         api.LLVMSetLinkage(current, LLVMLinkOnceODRLinkage);
         api.LLVMSetVisibility(current, LLVMHiddenVisibility);
         if (comdats) {
-            api.LLVMSetComdat(current, api.LLVMGetOrInsertComdat(module, callee.name.c_str()));
+            api.LLVMSetComdat(
+                current, api.LLVMGetOrInsertComdat(module, lowering::symbol_of(callee).c_str()));
         }
     } else {
-        internal("define @" + callee.name + " linkage " + linkage);
+        internal("define @" + lowering::symbol_of(callee) + " linkage " + linkage);
     }
     add_attributes(current, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex), attributes);
     parameters.clear();

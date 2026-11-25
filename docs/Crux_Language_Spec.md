@@ -1350,7 +1350,10 @@ Rules:
    - The ABI is part of function-pointer type identity. [T2, T13]
 2. `extern <abi> fn name(...) { body }` (with a body) defines a Crux function with that ABI. It keeps ordinary Crux
    visibility, gets a mangled name and is not exported; these are the section 14 "local C-ABI-only functions". Without a
-   body it stays an import, and `export <abi> fn` defines and exports. [T7: reuses existing syntax]
+   body it stays an import, and `export <abi> fn` defines and exports. Inside a generic item (a generic fn, a
+   method of a generic type) it is one such function per instance, named by its instance (`f<T>`,
+   `Object<T>.release`); every instance's signature must be C-compatible, so a bare type parameter in it is
+   refused (E0609). [T7: reuses existing syntax]
 3. `interrupt` (x86-64 `x86_intrcc`, riscv64 interrupt attribute; aarch64 -> E0608, use a vector table in asm):
    - Definitions only.
    - x86-64 signature: `(frame: &InterruptFrame)` or `(frame: &InterruptFrame, code: u64)`.

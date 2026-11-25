@@ -15965,12 +15965,9 @@ class Phases {
                                   a.span);
             }
         }
-        if (!f.generics.empty() || f.owner_generics != 0) {
-            unit.source->fail("E0901",
-                              "a generic `extern <abi> fn` body is not implemented yet (H9.3d "
-                              "per-instance thunks)",
-                              f.span);
-        }
+        // H9.3d (D-C73, D-C366 lifted): a generic body form is one internal mangled fn per
+        // instance (`f<T>` names one as a value, D-C369); its signature crosses as C per
+        // instance, so a bare type parameter in it is refused at the declaration (E0609).
     }
     void c_symbol(Unit& unit, const Function& f) {
         const bool plain =

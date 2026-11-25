@@ -28169,12 +28169,75 @@ fn main(): i32 {
                                   "fn p(g: extern vectorcall fn(H): i128) {}\nfn main() {}\n"),
             "--target", "windows-x64", "--format", "json"))
         self.assertEqual([], data["diagnostics"], data)
-        # Storage takes no convention; a body form names no C symbol and is not generic yet.
+        # Storage takes no convention; a body form names no C symbol. H9.3d: a generic body
+        # form is one thunk per instance; a bare type parameter in its signature stays E0609.
         self.reject("module main;\nextern win64 let x: c_int;\nfn main() {}\n", "E0610")
         self.reject("module main;\n@link::name(\"k\") extern win64 fn f(): i32 { return 0; }\n"
                     "fn main() {}\n", "E0603")
-        self.reject("module main;\nextern C fn f<T>(x: i32): i32 { return x; }\nfn main() {}\n",
-                    "E0901", status="unsupported")
+        self.reject("module main;\nextern C fn f<T>(x: T): i32 { return 0; }\nfn main() {}\n",
+                    "E0609")
+
+    def test_generic_abi_body_form_run(self):
+        # H9.3d (D-C73, D-C366 lifted): `extern <abi> fn f<T>` / `extern <abi> fn Obj.m` on a
+        # generic type: one internal thunk per instance with the convention, named by
+        # `f<T>` (D-C369), called directly, through its pointer and from a generic body.
+        source = (
+            "module main;\n"
+            "struct Obj<T> { refs: u32; value: T; }\n"
+            "extern C fn bump<T>(o: Obj<T>*): u32 {\n"
+            "    unsafe { (*o).refs += 1; return (*o).refs; }\n"
+            "}\n"
+            "extern sysv64 fn Obj.peek(o: Obj<T>*): u32 { unsafe { return (*o).refs * 10; } }\n"
+            "fn drive<T>(o: Obj<T>*): u32 {\n"
+            "    let f = bump<T>;\n"
+            "    unsafe { return f(o); }\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var o = Obj<u64> { refs: 1, value: 9 };\n"
+            "    let p = &raw mut o;\n"
+            "    let f: extern C fn(Obj<u64>*): u32 = bump<u64>;\n"
+            "    let g: extern sysv64 fn(Obj<u64>*): u32 = Obj<u64>.peek;\n"
+            "    var r: u32 = 0;\n"
+            "    unsafe { r = f(p) + g(p); }\n"
+            "    if (r != 2 + 20) { return 1; }\n"
+            "    if (drive<u64>(p) != 3) { return 2; }\n"
+            "    var b = Obj<u8> { refs: 0, value: 1 };\n"
+            "    if (bump<u8>(&raw mut b) != 1) { return 3; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        if os.name == "nt":
+            # Fix round 1: a vectorcall instance (symbol `\01name@@N`) keeps its comdat on the
+            # symbol; old code: LLVM "Associative COMDAT symbol ... does not exist" at O0.
+            vector = (
+                "module main;\n"
+                "struct Obj<T> { refs: u32; value: T; }\n"
+                "extern vectorcall fn bump<T>(o: Obj<T>*, k: u32): u32 {\n"
+                "    unsafe { (*o).refs += k; return (*o).refs; }\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    var o = Obj<u64> { refs: 1, value: 9 };\n"
+                "    let p = &raw mut o;\n"
+                "    let f: extern vectorcall fn(Obj<u64>*, u32): u32 = bump<u64>;\n"
+                "    var r: u32 = 0;\n"
+                "    unsafe { r = f(p, 2) + bump<u64>(p, 3); }\n"
+                "    if (r != 3 + 6) { return 1; }\n"
+                "    return 42;\n"
+                "}\n")
+            for mode in ("debug", "release"):
+                with self.subTest(vectorcall=mode):
+                    self.native(vector, 42, mode=mode)
+        # ABI guard: an instance keeps its convention in the pointer type (D-C365).
+        head = ("module main;\nstruct Obj<T> { refs: u32; }\n"
+                "extern sysv64 fn Obj.peek(o: Obj<T>*): u32 { return 1; }\n"
+                "extern C fn bump<T>(o: Obj<T>*): u32 { return 2; }\n")
+        for line in ("let f: extern C fn(Obj<u64>*): u32 = Obj<u64>.peek;",
+                     "let f: fn(Obj<u64>*): u32 = bump<u64>;",
+                     "let f: extern C fn(Obj<u8>*): u32 = bump<u64>;"):
+            with self.subTest(line=line):
+                self.reject(head + "fn main() { " + line + " }\n", "E0102")
         # `...` stays C-only.
         self.reject("module main;\nfn f(p: extern win64 fn(i32, ...)) {}\nfn main() {}\n",
                     "E0871")

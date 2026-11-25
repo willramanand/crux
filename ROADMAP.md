@@ -1409,7 +1409,8 @@ D-H8.1..12 in doc.
       tests, manual ch. 25, H9.6 debt rows fixed / routed, gates; native-interop.md `### H9.6 Win / Linux phase
       end`. Tick after H9.3e lands (user overrule orders H9.3e first): re-review its delta + ch. 25 safe-call text)
 - [ ] H9.3d [O] Crux-implemented COM objects (D-C73, `com::Object<T>`, N25 / N26, WIC consumes a Crux `IStream`).
-      Needs H6.1 (`extern <abi> fn` bodies in generics). Carried from H9.3
+      Needs H6.1 (`extern <abi> fn` bodies in generics). Carried from H9.3 (h6-1b slice 1: generic body form +
+      `f<T>` values done; slice 2 = `com::Object<T>`, vtable, N25 / N26, WIC; native-interop.md H9.3d line)
 - [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run
 - [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a; + D-C238 ownership pairs -> linear owners, error conventions -> `fails`, WinMD input (user 2026-11-23; G1 needs vk parts only) (H9.6 final: G1 parts met = SAL + vk.xml contracts in the manifest; open = typed wrappers H9.3a slice 2 + D-C238 slice 3, so row stays open)
 - [x] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b

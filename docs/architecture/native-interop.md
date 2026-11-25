@@ -548,7 +548,12 @@ Each row: case — expected — test (step).
   off -> "conflicting DEFINE_GUID" RED.
 - Fixes on the way: C11 typedef restatements compare canonical types (`LANGID` = `USHORT` / `WORD`).
 - H9.3d (Crux-implemented objects, N25 / N26, WIC consuming a Crux IStream, spec rule 2 sentence) carried: needs
-  H6.1 (debt row).
+  H6.1 (debt row). h6-1b slice 1 done: generic body form (`extern <abi> fn f<T>` / methods of generic types, one
+  `linkonce_odr hidden` thunk per instance with its convention, bare `T` in the signature = E0609), named by
+  `f<T>` values (codegen-control.md H6.1c, D-C369), spec rule 2 sentence; test_compiler
+  `test_generic_abi_body_form_run`. Left = slice 2: `com::Object<T>` (generic `c struct` is E0609 today:
+  plain struct behind `T*` or lift it), static per-T vtable, QI / AddRef / Release over `Atomic<u32>`, N25, N26,
+  WIC consuming a Crux `IStream`.
 - Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
 
 ### H9.3e safe `Com<X>` calls (h9-6)
