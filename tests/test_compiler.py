@@ -15877,7 +15877,8 @@ fn main(): i32 {
             return subprocess.run([str(executable)], capture_output=True, text=True,
                                   timeout=10 * SCALE)
         plain = run("plain", "module main;\nfn main() { assert(false, \"boom\"); }\n")
-        self.assertNotEqual(plain.returncode, 0)
+        # HX1.6: a panic exits 3 on every host (old Linux: SIGABRT, returncode -6).
+        self.assertEqual(plain.returncode, 3, plain.stderr)
         self.assertRegex(plain.stderr, r"^main\.cx:2:\d+: P0009: assertion failed: boom")
         self.assertNotIn("thread '", plain.stderr)
         named = run("named", "module main; import std::thread::Builder; import std::io;\n"

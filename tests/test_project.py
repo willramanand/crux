@@ -427,7 +427,7 @@ class ProjectTests(unittest.TestCase):
         app=self.new('trace-app')
         (app/'src/main.cx').write_text('module main;\nfn inner(i:usize):i32{\nlet a:u8[2]=[1,2];\nreturn a[i] as i32;}\n'
                                        'fn outer(i:usize):i32{\nreturn inner(i)+1;}\nfn main():i32{\nreturn outer(2);}\n')
-        panic_code=3 if os.name=='nt' else 134
+        panic_code=3  # a panic leaves through _exit(3) on every host (runtime/panic.c crux_panic_exit)
         report=self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=panic_code)
         stderr=report['program_stderr']
         self.assertTrue(stderr.startswith('main.cx:4:8: P0006'),stderr)

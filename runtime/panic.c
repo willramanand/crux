@@ -234,7 +234,27 @@ uint64_t crux_rt_claim_main_thread(uint64_t id) {
     }
     return main_thread;
 }
-// A panicking thread that lost the race waits here until the winner's abort ends the process.
+// A panic ends the process with status 3 on every host (HX1.6): Windows abort() with the
+// report / message off exits 3; POSIX abort() would raise SIGABRT (status -6 / 134), so it
+// leaves through _exit(3) instead (no atexit handlers, no stdio flush beyond the caller's).
+// A libFuzzer binary keeps abort(): its SIGABRT handler writes the crash-* reproducer, and _exit
+// reaches neither that handler nor libFuzzer's atexit callback. libFuzzer defines
+// __libfuzzer_is_present, so a non-null address means the fuzzer is linked in.
+#ifndef _WIN32
+extern int __libfuzzer_is_present __attribute__((weak));
+#endif
+static _Noreturn void crux_panic_exit(void) {
+#ifdef _WIN32
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    abort();
+#else
+    if (&__libfuzzer_is_present != NULL) {
+        abort();
+    }
+    _exit(3);
+#endif
+}
+// A panicking thread that lost the race waits here until the winner's exit ends the process.
 static _Noreturn void crux_panic_park(void) {
     for (;;) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -258,10 +278,7 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
                 crux_panic_park();
             }
             fflush(stderr);
-#ifdef _WIN32
-            _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#endif
-            abort();
+            crux_panic_exit();
         }
         crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
         // The label hook writes into this fixed buffer and allocates nothing, so it cannot
@@ -280,10 +297,7 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
     }
     crux_trace();
     fflush(stderr);
-#ifdef _WIN32
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#endif
-    abort();
+    crux_panic_exit();
 }
 // R5.1a (r5-alloc-collections.md): every block has a power-of-two alignment. Up to
 // CRUX_MALLOC_ALIGN the plain malloc family serves it (x64 / arm64 malloc returns 16-byte
