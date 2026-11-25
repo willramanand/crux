@@ -19194,7 +19194,7 @@ class Phases {
     // R4-11 (D1011): the conformance `written impl I` (in `unit`) gives every `const NAME: T;`
     // of I as the module constant `written.NAME` of type T (E0412 missing, E0413 another type);
     // recorded for `T.NAME` in generic instances (program.associated_consts).
-    std::set<const Constant*> claimed_consts;
+    std::map<const Constant*, const Interface*> claimed_consts;
     // R4-2 (D1013): a conformance's `type X.Name = Y;` whose interface bounds Name; checked once
     // every conformance is known (check_associated_bounds), since Y's may come later.
     struct PendingAssociatedBound {
@@ -19270,7 +19270,16 @@ class Phases {
                 message.append(": ").append(display_type(r.type)).append(" = ..;`");
                 source.fail("E0412", message, span);
             }
-            claimed_consts.insert(given);
+            // D1016: one `const X.N` cannot serve two interfaces that both declare N.
+            if (const auto [at, fresh] = claimed_consts.emplace(given, &interface);
+                !fresh && at->second != &interface) {
+                std::string message = "associated constant '" + r.name + "' is declared by both ";
+                message.append(at->second->name).append(" and ").append(interface.name);
+                message.append(", which ").append(written).append(" implements; one `const ");
+                message.append(written).append(".").append(r.name);
+                message.append("` cannot serve both (rename one of them)");
+                source.fail("E0416", message, given->span);
+            }
             if (given->poisoned) {
                 continue;
             }

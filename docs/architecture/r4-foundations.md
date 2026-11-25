@@ -2064,6 +2064,14 @@ Calls (lane A):
       more. Qualified `const T.I.NAME` for two interfaces declaring one name -> E0901 until needed.
 1013. D1013 associated-type bounds: interface bounds only (`Copy` / `Plain` / markers -> E0901), one
       projection level; no `T.A.B`.
+1014. D1014 (hx1-8) a definition `type Box.Dev = Wrap<T>;` naming template params: E0414 at definition
+      when the template has no conformance to the bound; a bare `T` / conditional conformance -> E0414
+      per instance (clone pass, call-site span, names assoc type + instance).
+1015. D1015 (hx1-8) `T.NAME` as an array length in a generic body -> precise E0901 (lengths fold once on
+      the template, no per-instance array types); concrete `u32[S.N]` folds. Per-instance fold -> HX2 row.
+1016. D1016 (hx1-8) a type implementing two interfaces that both declare `const N` cannot share one
+      `const S.N`: E0416 (same code as two bounds declaring one name); qualified `const S.I.N` form
+      stays D1012's later lift.
 
 Implementation notes (r4-rn):
 - R4-10: Plain already shipped (D575); added `copy_reason` (E0102 tail) + interplay tests.

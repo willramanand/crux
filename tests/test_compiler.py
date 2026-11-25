@@ -14293,6 +14293,17 @@ fn main():i32{
                     " fn main(): i32 { return f<Q>() as i32; }",
                     "E0901", status="unsupported")
 
+    def test_r4_11_assoc_const_two_interfaces(self):
+        # D1016: S implementing I and J that both declare `const N` cannot share one
+        # `const S.N` (old: accepted, silently serving both).
+        data = self.reject("module main; interface I { const N: u32; }"
+                           " interface J { const N: u32; } struct S impl I, J { a: u32; }"
+                           " const S.N: u32 = 1; fn main() {}", "E0416")
+        self.assertIn("declared by both I and J", data["diagnostics"][0]["message"])
+        self.accept("module main; interface I { const N: u32; } interface J { const M: u32; }"
+                    " struct S impl I, J { a: u32; } const S.N: u32 = 1; const S.M: u32 = 2;"
+                    " fn main() {}")
+
     def test_r4_11_assoc_consts(self):
         # Rhift R4-11 (r4-foundations.md "Rhift R4 needs", D1011/D1012): `const NAME: T;` in an
         # interface, `const X.NAME: T = v;` per conformance (list + statement form, generic
