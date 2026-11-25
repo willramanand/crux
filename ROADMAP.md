@@ -1354,6 +1354,8 @@ D-H8.1..12 in doc.
       rejected; load / call / close; no current-directory search
 - [ ] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
       WIC decodes a PNG via `CoCreateInstance`; WIC consumes a Crux `IStream`
+      (h9-3: H9.3a overlays, H9.3b `bind-c --com`, H9.3c `Com<T>` / HResult / ole done, WIC PNG decode + D3D12 WARP
+      pass; H9.3d Crux-implemented objects + Bstr open: H9.3d needs H6.1)
       + (lead proposal 2026-11-22) `Bstr` owner type: length-prefixed UTF-16 from `SysAllocStringLen`, drop ->
       `SysFreeString`, null = empty, embedded NUL kept, borrows as `Utf16View`; [in] = caller-owned borrow, [out] =
       callee-allocated, caller frees (binding tool maps both). Check: BSTR round trip through a COM method, leak
@@ -1381,8 +1383,9 @@ D-H8.1..12 in doc.
 - [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run
 - [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a; + D-C238 ownership pairs -> linear owners, error conventions -> `fails`, WinMD input (user 2026-11-23; G1 needs vk parts only)
 - [x] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b
-- [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c
-- Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7)
+- [x] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c (h9-3: overlay `[[interface]]` citations -> `X impl unsafe Share / Transfer`)
+- Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7) — met h9-3 (D-C71 member form: C++ twin 8 B /
+  56 B + D3D12 GetAdapterLuid / ID3D12Resource.GetDesc on WARP)
 
 ## GE Game-dev ergonomics (user 2026-11-22: "are we falling into Rust's borrow-checker trap?"; before HX2 / G1)
 

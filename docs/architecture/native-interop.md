@@ -339,6 +339,24 @@ Each row: case — expected — test (step).
 - D-C337 (H9.2b) `resolve_table` lookup = `&mut FnMut(const c_char*): void*?` (names point into the static
   descriptor, NUL-terminated); a missing required field is `missing` with an empty `os_message` (a resolver gives no
   text). `load_table` takes `self: Library` (call as `(move lib).load_table<T>()`).
+- D-C338 [L] (H9.3b) Wrapper methods live on the interface struct (`X.Method`, reached as `com.get().Method()`),
+  not on `Com<X>`: methods are defined in the type's own module, and `Com<T>` is std's. IIDs are `fn X.iid()`
+  (composite constants not implemented), the `com::Interface` conformance carries them.
+- D-C339 (H9.3c) Apartment / object creation (`CoInitializeEx`, `CoCreateInstance`) in `std::win::ole`, linked by
+  an explicit `--link-lib=ole32`; `std::win::com` itself links nothing (pay for what you use; ole32 is not a default
+  library).
+- D-C340 (H9.3b) A slot bind-c cannot type (a record with an anonymous member by value) stays `void*?` with a skip
+  line, never dropping the interface (every slot is one pointer); a pointer to such a record inside a COM slot /
+  wrapper becomes an untyped pointer.
+- D-C341 (H9.3b) IIDs come from `DEFINE_GUID(IID_X, ..)` expansions and a raw-text `MIDL_INTERFACE("uuid") X` scan
+  of the bound files (wincodec.h / objidlbase.h declare IIDs only there); two different values for one name drop the
+  IID (skip line), never guessed.
+- D-C342 (H9.3b) Member-form and `RetVal` results go through `memory::Uninit<R>` (SDK records have padding, so
+  `zeroed` does not apply); `RetVal` = the SDK's explicit `R* (X*, R* RetVal)` form, detected by that name.
+- D-C343 (H9.3b) Out-parameters: trailing `REFIID, void**` -> generic `<U: com::Interface>` returning `Com<U>`;
+  trailing `Y**` (Y has an IID, inner pointer not const) -> `Com<Y>`; `Y* const*` is an input array.
+- D-C344 (H9.3b) Binding all of windows.h next to std collides with std's kernel32 declarations (E0611); until
+  identical C redeclarations are allowed (R5.10 carry), COM programs bind the COM headers only (debt row).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -364,4 +382,27 @@ Each row: case — expected — test (step).
   truncated lookup); OS text copied into fixed buffers; current directory never searched (Windows flags, Linux
   env check, macOS absolute candidates); `exe_path` buffer doubles to a 32768-unit / 64 KiB cap. Each mitigation
   mutated once and its test went RED (N13 absolute check, N14 SYSTEM32 flag, N15 env check, N18 NUL check).
+- Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
+### H9.3 (h9-3: a 122bdb0c, c 13707eb7, b 845fa4eb + 6be40b90; d carried)
+- H9.3a overlays: see the section above (SAL, vk.xml via scripts/vk_overlay.py, overlay TOML, manifest contracts).
+- H9.3c `stdlib/std/win/com.cx`: `Guid`, `HResult` (distinct i32, `message` via `sys::error_text`), `Interface`,
+  `IUnknown`, `Com<T>` (from_raw / into_raw / as_raw / get / clone / cast / adopt_out / adopt_ptr, drop =
+  Release; Share / Transfer exactly when `T` is), wrapper helpers (`require`, `status`, `this_ptr`, `void_slot`,
+  `out_slot`). `stdlib/std/win/ole.cx`: `initialize(): Apartment` (drop = CoUninitialize), `create_instance<U>`.
+- H9.3b `crux bind-c --com` (windows targets only; others refused, nothing written): `XVtbl` slots with non-null
+  `this`, member-form aggregate results (D-C71), `X impl com::Interface` + `fn X.iid()` when an IID is known
+  (D-C341), overlay `[[interface]]` share / transfer citations -> `X impl unsafe Share / Transfer` (D-C75), overlay
+  `[[status]]` -> `HResult` value (D-C72), wrapper shapes per D-C343, layout-only slots per D-C340.
+- Tests: ctest `std-com` (C twin refcounts, N21-N24, E0863 negatives, ole32 leg: CO_E_NOTINITIALIZED, WIC
+  factory, bogus CLSID), `bind-c-com` (golden, conflicting / malformed IIDs, layout-only + untyped slots, C++
+  virtual-method twin = MSVC member ABI incl. 8 B `Pair` and 56 B `Desc`, O0 + O2), `bind-c-com-sdk` (real
+  d3d12.h / dxgi1_4.h / wincodec.h: WARP device, GetAdapterLuid == DXGI LUID, CreateCommittedResource + 56 B
+  GetDesc, WIC PNG decode through a memory IWICStream cast to IStream, O0 + O2).
+- Security review (header text = untrusted): DEFINE_GUID exactly 12 args, `IID_` identifier, each part a literal in
+  range; MIDL_INTERFACE uuid exactly 36 chars with fixed dashes + hex digits, identifier <= 256 bytes, files read
+  through `read_bounded`; conflicts drop the IID. Mutations: hex check off -> "malformed uuids" RED; conflict rule
+  off -> "conflicting DEFINE_GUID" RED.
+- Fixes on the way: C11 typedef restatements compare canonical types (`LANGID` = `USHORT` / `WORD`).
+- H9.3d (Crux-implemented objects, N25 / N26, WIC consuming a Crux IStream, spec rule 2 sentence) carried: needs
+  H6.1 (debt row).
 - Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
