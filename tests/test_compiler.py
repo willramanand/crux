@@ -20539,6 +20539,192 @@ fn main(): i32 {
         self.reject(head + "fn main() { var m = Map<u32, u32>.new(); var d = m.drain();"
                     " let n = m.len(); let x = d.next(); }", "E0202")
 
+    def test_std_map_model_diff(self):
+        # HX1.6 (R5.10b FAST debt): Map<u64, u64> against an array model over keys 0..63 for
+        # seeded random runs of insert / remove / extend / reserve / get_mut / drain / clear,
+        # checking len, every key and the iteration after each op. Failing sweep: the
+        # try_* twins (try_insert, try_reserve, try_extend) under Failing at request k leave
+        # the map equal to the model on failure; Counting: no leak. O0 + O2.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::Map;
+        import std::memory::AllocRef;
+        import std::memory::Heap;
+        import std::memory::testing::Counting;
+        import std::memory::testing::Failing;
+        import std::shared::Shared;
+
+        struct Model { present: bool[64]; vals: u64[64]; n: usize; }
+
+        fn rng(s: &mut u64): u64 {
+            var x = *s;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *s = x;
+            return x;
+        }
+
+        fn agrees(m: &Map<u64, u64>, model: &Model): bool {
+            if (m.len() != model.n) { return false; }
+            var k: u64 = 0;
+            while (k < 64) {
+                let i = k as usize;
+                if let v = m.get(&k) {
+                    if (!model.present[i] || *v != model.vals[i]) { return false; }
+                } else if (model.present[i]) {
+                    return false;
+                }
+                k += 1;
+            }
+            var seen: usize = 0;
+            for (kv in m.iter()) {
+                if (kv.key >= 64 || !model.present[kv.key as usize]) { return false; }
+                seen += 1;
+            }
+            return seen == model.n;
+        }
+
+        fn put(model: &mut Model, k: u64, v: u64) {
+            let i = k as usize;
+            if (!model.present[i]) { model.n += 1; }
+            model.present[i] = true;
+            model.vals[i] = v;
+        }
+
+        // A batch of up to 8 random entries (later key wins), applied to the model by `apply`.
+        fn batch(s: &mut u64): Map<u64, u64> {
+            var o = Map<u64, u64>.new();
+            let cnt = rng(s) % 9;
+            var j: u64 = 0;
+            while (j < cnt) { let x = o.insert(rng(s) % 64, rng(s)); j += 1; }
+            return move o;
+        }
+
+        fn apply(model: &mut Model, o: &Map<u64, u64>) {
+            for (kv in o.iter()) { put(model, kv.key, kv.value); }
+        }
+
+        fn model_run(seed: u64, steps: u64): i32 {
+            var s = seed;
+            var m = Map<u64, u64>.new();
+            var model = Model { present: [false; 64], vals: [0; 64], n: 0 };
+            var step: u64 = 0;
+            while (step < steps) {
+                let op = rng(&mut s) % 10;
+                let k = rng(&mut s) % 64;
+                let v = rng(&mut s);
+                let i = k as usize;
+                if (op <= 2) {
+                    if let o = m.insert(k, v) {
+                        if (!model.present[i] || o != model.vals[i]) { return 1; }
+                    } else if (model.present[i]) {
+                        return 2;
+                    }
+                    put(&mut model, k, v);
+                } else if (op <= 4) {
+                    if let o = m.remove(&k) {
+                        if (!model.present[i] || o != model.vals[i]) { return 3; }
+                        model.present[i] = false;
+                        model.n -= 1;
+                    } else if (model.present[i]) {
+                        return 4;
+                    }
+                } else if (op == 5) {
+                    let o = batch(&mut s);
+                    apply(&mut model, &o);
+                    m.extend(move o);
+                } else if (op == 6) {
+                    m.reserve((v % 50) as usize);
+                } else if (op == 7) {
+                    if let p = m.get_mut(&k) {
+                        *p = *p ^ 1;
+                        model.vals[i] = model.vals[i] ^ 1;
+                    } else if (model.present[i]) {
+                        return 5;
+                    }
+                } else if (op == 8 && v % 8 == 0) {
+                    var want: u64 = 0;
+                    var j: usize = 0;
+                    while (j < 64) { if (model.present[j]) { want ^= model.vals[j] ^ (j as u64); } j += 1; }
+                    var got: u64 = 0;
+                    var seen: usize = 0;
+                    var d = m.drain();
+                    for (kv in move d) { got ^= kv.value ^ kv.key; seen += 1; }
+                    if (got != want || seen != model.n) { return 6; }
+                    model = Model { present: [false; 64], vals: [0; 64], n: 0 };
+                } else if (op == 9 && v % 16 == 0) {
+                    m.clear();
+                    model = Model { present: [false; 64], vals: [0; 64], n: 0 };
+                }
+                if (!agrees(&m, &model)) { return 7; }
+                step += 1;
+            }
+            return 0;
+        }
+
+        // The same walk through the try_* twins on an allocator failing at request `fail`:
+        // a failed op leaves the map equal to the model; returns 0 once a failure was seen.
+        fn sweep(fail: usize, seed: u64): i32 {
+            let c = Shared.new(Counting.new(Failing.new(Heap {}, fail)));
+            var failed = false;
+            {
+                var s = seed;
+                var m = Map<u64, u64>.using(AllocRef.shared(c.clone()));
+                var model = Model { present: [false; 64], vals: [0; 64], n: 0 };
+                var step: u64 = 0;
+                while (step < 400) {
+                    let op = rng(&mut s) % 4;
+                    let k = rng(&mut s) % 64;
+                    let v = rng(&mut s);
+                    if (op <= 1) {
+                        match m.try_insert(k, v) {
+                            ok() => { put(&mut model, k, v); },
+                            err(e) => { failed = true; },
+                        }
+                    } else if (op == 2) {
+                        match m.try_reserve((v % 40) as usize) {
+                            ok() => {},
+                            err(e) => { failed = true; },
+                        }
+                    } else {
+                        let o = batch(&mut s);
+                        var next = Model { present: model.present, vals: model.vals, n: model.n };
+                        apply(&mut next, &o);
+                        match m.try_extend(move o) {
+                            ok() => { model = next; },
+                            err(e) => { failed = true; },
+                        }
+                    }
+                    if (!agrees(&m, &model)) { return 30; }
+                    step += 1;
+                }
+            }
+            if (c.get().live_blocks() != 0) { return 31; }
+            if (!failed) { return 32; }
+            return 0;
+        }
+
+        fn main(): i32 {
+            var seed: u64 = 1;
+            while (seed <= 6) {
+                let r = model_run(seed *% 0x9E3779B97F4A7C15, 3000);
+                if (r != 0) { return r + 10 * (seed as i32); }
+                seed += 1;
+            }
+            var fail: usize = 0;
+            while (fail < 8) {
+                let r = sweep(fail, 0x2545F4914F6CDD1D + fail as u64);
+                if (r != 0) { return r; }
+                fail += 1;
+            }
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+
     def test_sealed_builtin_methods(self):
         # R5c.1 slice a (D-R5c.10): std::slice defines sealed methods on the built-in views
         # (`fn Slice.first`, `fn SliceMut.reverse`); user code cannot (E0415), O0 + O2.
