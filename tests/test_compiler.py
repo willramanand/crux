@@ -13706,6 +13706,14 @@ fn main():i32{
             "primitive dangle": ("fn bad(): SliceMut<u32> { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs;"
                                  " let p = v.as_mut_ptr(); unsafe { return SliceMut.from_raw_parts_split(v, p, 1); } }"
                                  " fn main() {}", "E0204"),
+            # HX1.2 (D1001): the anchor itself used while a split view lives, inside and after the
+            # unsafe block (sibling-group loan). Old binary accepted both.
+            "anchor live": ("fn main() { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs; let p = v.as_mut_ptr();"
+                            " unsafe { let a = SliceMut.from_raw_parts_split(v, p, 1); v[0] = 3; a[0] = 4; } }", "E0202"),
+            "anchor after block": ("fn main() { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs;"
+                                   " let p = v.as_mut_ptr(); var a: SliceMut<u32>? = null;"
+                                   " unsafe { let t = SliceMut.from_raw_parts_split(v, p, 1); a = move t; }"
+                                   " v[0] = 3; if let s = move a { s[0] = 4; } }", "E0202"),
             "anchor twice": ("fn main() { var xs: u32[2] = [1, 2]; let v: SliceMut<u32> = &mut xs; let p = v.as_mut_ptr();"
                              " unsafe { let a = SliceMut.from_raw_parts_mut(v, p, 1);"
                              " let b = SliceMut.from_raw_parts_mut(v, p, 1); a[0] = 1; b[0] = 2; } }", "E0202"),

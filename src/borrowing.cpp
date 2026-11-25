@@ -5904,17 +5904,44 @@ class BorrowChecker {
             const bool bytes_view =
                 e.kind == Expr::PointerMethod && (e.text == "bytes_of" || e.text == "bytes_of_mut");
             if (e.kind == Expr::PointerMethod && e.text == "from_raw_parts_split") {
-                // DF.3c (D772): the split anchor. The view holds the named anchor's own
-                // references (read, not moved, no new loan), so sibling views cut from one
-                // anchor share its loans and never conflict with each other, while the owner
-                // stays borrowed (writing it while a view lives is E0202) and a view never
-                // outlives the anchor's loans (E0204). Disjointness is the unsafe obligation.
+                // DF.3c (D772): the split anchor. The named anchor is read, not moved; the
+                // owner stays borrowed (writing it while a view lives is E0202) and a view
+                // never outlives the anchor's loans (E0204). Disjointness is the unsafe
+                // obligation. HX1.2 (D1001): sibling-group loan. Each view takes a loan below
+                // each anchor loan at a split origin of its call site, so views cut from one
+                // anchor never conflict with each other (split origins are disjoint), while
+                // the anchor itself (`view[0] = 1`, a place at the anchor loan) conflicts with
+                // every live view for the views' whole life, not only inside the unsafe block.
                 auto anchor = expression(*e.args[0], state, true);
-                result.references = anchor.references;
                 result.moves.insert(anchor.moves.begin(), anchor.moves.end());
                 for (size_t i = 1; i < e.args.size(); ++i) {
                     auto value = expression(*e.args[i], state);
                     result.moves.insert(value.moves.begin(), value.moves.end());
+                }
+                if (!state.reachable()) {
+                    return result;
+                }
+                if (!returned_origins.contains(&e) &&
+                    returned_origins.size() >= split_origin_span - 1) { // carried_use_origin
+                    source.fail("E0002", "a function exceeds 2^61 returned-borrow origins", e.span);
+                }
+                const size_t origin =
+                    returned_origins.try_emplace(&e, returned_origins.size()).first->second;
+                const LoanSet anchor_refs = anchor.references.def();
+                for (const auto& reference : anchor_refs) {
+                    // Copy the loan before borrow() can grow and reallocate the loan table.
+                    const auto loan = loans.at(static_cast<size_t>(reference.loan));
+                    Access place{loan.path, reference.permits, loan.mut, anchor_refs.size() == 1};
+                    add_parent(place, reference.loan);
+                    if (std::find(place.path.fields.begin(), place.path.fields.end(),
+                                  split_projection - origin) != place.path.fields.end()) {
+                        source.fail(
+                            "E0902",
+                            "loop-carried returned-borrow origin requires a more precise analysis",
+                            e.span);
+                    }
+                    place.path.fields.push_back(split_projection - origin);
+                    result.references.add(borrow(e, place, loan.mut, state));
                 }
                 return result;
             }
