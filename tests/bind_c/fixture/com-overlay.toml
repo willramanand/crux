@@ -6,6 +6,12 @@ schema = 1
 name = "ICounter"
 transfer = "test twin: refcounts are touched only by the thread holding the reference"
 
+# `n` is count-like (D-C359), so Add's `_Out_ int* total` is proved one element here.
+[[single]]
+interface = "ICounter"
+method = "Add"
+param = "total"
+
 [[status]]
 interface = "ICounter"
 method = "Poll"

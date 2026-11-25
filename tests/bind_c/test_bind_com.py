@@ -466,6 +466,73 @@ def main():
     return 0
 
 
+def wrapper_line(text, method):
+    """The `pub [unsafe] fn I.M(` line of one wrapper, else empty."""
+    for line in text.splitlines():
+        if line.startswith((f"pub fn {method}(", f"pub fn {method}<",
+                            f"pub unsafe fn {method}(", f"pub unsafe fn {method}<")):
+            return line
+    return ""
+
+
+def unsound_legs(crux, work):
+    """H9.3e verifier round (D-C358..D-C361): annotations that understate the callee's reach."""
+    out = work / "unsound" / "bound.cx"
+    out.parent.mkdir()
+    ran = bind(crux, out, "windows-x64", ["--com"], header="com-unsound.h",
+               overlay="com-unsound-overlay.toml")
+    text = out.read_text(encoding="utf-8") if ran.returncode == 0 else ""
+    if not expect("bind-c --com com-unsound.h", ran.returncode == 0, ran.stdout + ran.stderr):
+        return
+
+    def unsafe(method):
+        return wrapper_line(text, f"IHole.{method}").startswith("pub unsafe fn ")
+
+    def safe(method):
+        return wrapper_line(text, f"IHole.{method}").startswith("pub fn ")
+
+    expect("MIDL-sized trailing `Y**` / `BSTR*` keep the raw array parameter (unsafe)",
+           unsafe("SetMany") and "items: IHole**?" in wrapper_line(text, "IHole.SetMany") and
+           unsafe("Names") and "names: BSTR*?" in wrapper_line(text, "IHole.Names"), text)
+    expect("unannotated trailing `Y**` / `BSTR*` result forms are `unsafe fn`",
+           unsafe("Bare") and "com::Com<IHole>" in wrapper_line(text, "IHole.Bare") and
+           unsafe("BareText") and "bstr::Bstr" in wrapper_line(text, "IHole.BareText"), text)
+    expect("`__RPC__deref_out_opt` single out slots stay the safe result forms",
+           wrapper_line(text, "IHole.One") ==
+           "pub fn IHole.One(self: &IHole): com::Com<IHole> fails com::HResult {" and
+           wrapper_line(text, "IHole.OneText") ==
+           "pub fn IHole.OneText(self: &IHole): bstr::Bstr fails com::HResult {", text)
+    expect("a count-like integer beside a SAL pointer keeps it raw (unsafe)",
+           unsafe("SetTargets") and unsafe("SetSized") and unsafe("GetCounted"), text)
+    expect("overlay [[single]] proves a counted pointer; no count = proved",
+           wrapper_line(text, "IHole.SetOne") ==
+           "pub fn IHole.SetOne(self: &IHole, NumViews: UINT, pTarget: &HOLE_POINT) {" and
+           wrapper_line(text, "IHole.SetAt") ==
+           "pub fn IHole.SetAt(self: &IHole, Index: UINT, pTarget: &HOLE_POINT) {", text)
+    for method in ("Write", "View", "Jump", "Slot", "Token", "GetHandle"):
+        expect(f"address-like value keeps IHole.{method} unsafe", unsafe(method),
+               wrapper_line(text, f"IHole.{method}"))
+    expect("non-const character pointers stay raw in every direction",
+           unsafe("Rename") and unsafe("Fill") and unsafe("Mark") and
+           "&mut WCHAR" not in text and "&mut c_char" not in text, text)
+    expect("every IHole wrapper is accounted for",
+           all(wrapper_line(text, f"IHole.{m}") for m in (
+               "SetMany", "Names", "Bare", "BareText", "One", "OneText", "SetTargets",
+               "SetSized", "GetCounted", "SetOne", "SetAt", "Write", "View", "Jump", "Slot",
+               "Token", "GetHandle", "Rename", "Fill", "Mark")), text)
+    typo = work / "unsound" / "typo.toml"
+    typo.write_text('schema = 1\n[[single]]\ninterface = "IHole"\nmethod = "SetOne"\n'
+                    'param = "pTargte"\n[[address]]\ntype = "HOLE_TOKNE"\n', encoding="utf-8")
+    ran = bind(crux, work / "unsound" / "typo.cx", "windows-x64", ["--com"],
+               header="com-unsound.h", overlay=typo)
+    typo_text = ((work / "unsound" / "typo.cx").read_text(encoding="utf-8")
+                 if ran.returncode == 0 else "")
+    expect("overlay [[single]] / [[address]] typos are reported, the wrapper stays unsafe",
+           "no such COM parameter IHole.SetOne.pTargte" in typo_text and
+           "HOLE_TOKNE" in typo_text and wrapper_line(typo_text, "IHole.SetOne").startswith("pub unsafe fn "),
+           ran.stdout + ran.stderr + typo_text)
+
+
 def windows_legs(crux, cruxc, work):
     bound = work / "bound.cx"
     ran = bind(crux, bound, "windows-x64", ["--com"])
@@ -538,6 +605,7 @@ def windows_legs(crux, cruxc, work):
            "pub unsafe fn IBuf.Edit(self: &IBuf, text: BSTR*?) fails com::HResult" in sized_text
            and "pub unsafe fn IBuf.Edit2(self: &IBuf, text: BSTR*?) fails com::HResult"
            in sized_text, sized_text)
+    unsound_legs(crux, work)
     drop = work / "drop" / "bound.cx"
     drop.parent.mkdir()
     ran = bind(crux, drop, "windows-x64", ["--com"], header="com-drop.h")

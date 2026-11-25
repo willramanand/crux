@@ -46,6 +46,12 @@ struct Overlay {
     // "Interface.Method" whose wrapper stays `unsafe fn` although its arguments are proved
     // (D-C355: a contract beyond argument validity).
     std::set<std::string> unsafe_methods;
+    // "Interface.Method.param": a pointer proved one element although a count-like integer
+    // parameter sits beside it (D-C359).
+    std::set<std::string> single_params;
+    // C type names (typedef or record tag) whose integer value is an address (D-C360): never
+    // part of a proved COM wrapper parameter.
+    std::set<std::string> address_types;
 };
 
 // Whether `kind` is a contract kind an overlay may state.

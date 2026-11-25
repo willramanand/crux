@@ -1,0 +1,16 @@
+# H9.3e COM binding config for the Windows SDK leg (test_bind_com_sdk.py; D-C360): d3d12.h
+# descriptor handles and GPU virtual addresses are integers that hold CPU / GPU addresses. bind-c
+# already treats `*HANDLE*` / `*ADDRESS*` names as address-like; listing them here keeps them so
+# should the name rule ever narrow. A wrapper taking one (by value, by pointer, or inside a
+# record) stays `unsafe fn`: `CreateSampler(desc, DestDescriptor)` writes to whatever address the
+# handle holds.
+schema = 1
+
+[[address]]
+type = "D3D12_CPU_DESCRIPTOR_HANDLE"
+
+[[address]]
+type = "D3D12_GPU_DESCRIPTOR_HANDLE"
+
+[[address]]
+type = "D3D12_GPU_VIRTUAL_ADDRESS"

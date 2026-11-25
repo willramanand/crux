@@ -16,6 +16,9 @@ typedef const IID* REFIID;
 #define DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) extern const GUID name
 /* H9.3e: SAL `_Out_` on a pointer-free pointee proves the parameter (`&mut c_int`). */
 #define _Out_
+/* D-C358: a trailing result slot (`Com<Y>`, `Com<U>`, `Bstr`) is proved only under a
+   single-element out annotation. */
+#define _COM_Outptr_
 
 DEFINE_GUID(IID_ICounter, 0x11223344, 0x5566, 0x7788, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
             0x08);
@@ -53,8 +56,9 @@ typedef struct ICounterVtbl {
     Desc*(STDMETHODCALLTYPE* GetDesc)(ICounter* This, Desc* RetVal);
     UINT(STDMETHODCALLTYPE* Count)(ICounter* This);
     void(STDMETHODCALLTYPE* Reset)(ICounter* This);
-    HRESULT(STDMETHODCALLTYPE* Clone)(ICounter* This, ICounter** ppCounter);
-    HRESULT(STDMETHODCALLTYPE* Query)(ICounter* This, int tag, REFIID riid, void** ppv);
+    HRESULT(STDMETHODCALLTYPE* Clone)(ICounter* This, _COM_Outptr_ ICounter** ppCounter);
+    HRESULT(STDMETHODCALLTYPE* Query)(ICounter* This, int tag, REFIID riid,
+                                      _COM_Outptr_ void** ppv);
 } ICounterVtbl;
 
 struct ICounter {
@@ -161,10 +165,10 @@ typedef struct ITextVtbl {
     ULONG(STDMETHODCALLTYPE* AddRef)(IText* This);
     ULONG(STDMETHODCALLTYPE* Release)(IText* This);
     /* out = a fresh copy of in (embedded NULs kept); null in -> null out; "fail" -> E_FAIL. */
-    HRESULT(STDMETHODCALLTYPE* Echo)(IText* This, BSTR in, BSTR* out);
+    HRESULT(STDMETHODCALLTYPE* Echo)(IText* This, BSTR in, _Out_ BSTR* out);
     /* The callee's SysStringLen of value. */
     UINT(STDMETHODCALLTYPE* Length)(IText* This, BSTR value);
-    HRESULT(STDMETHODCALLTYPE* Name)(IText* This, LPBSTR name);
+    HRESULT(STDMETHODCALLTYPE* Name)(IText* This, _Out_ LPBSTR name);
 } ITextVtbl;
 struct IText {
     const struct ITextVtbl* lpVtbl;

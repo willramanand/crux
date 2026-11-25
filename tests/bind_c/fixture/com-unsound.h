@@ -1,0 +1,98 @@
+/* H9.3e soundness (verifier round): shapes whose annotations understate what the callee reads
+   or writes. Every wrapper here must stay `unsafe fn` unless the overlay proves it
+   (com-unsound-overlay.toml). */
+typedef long HRESULT;
+typedef unsigned long ULONG;
+typedef unsigned int UINT;
+typedef unsigned long long SIZE_T;
+typedef unsigned long long UINT64;
+typedef struct _GUID {
+    unsigned long Data1;
+    unsigned short Data2;
+    unsigned short Data3;
+    unsigned char Data4[8];
+} GUID;
+typedef GUID IID;
+typedef const IID* REFIID;
+#define STDMETHODCALLTYPE __stdcall
+#define DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) extern const GUID name
+#define _In_
+#define _In_opt_
+#define _Out_
+#define _Inout_
+#define _COM_Outptr_
+#define __RPC__in
+#define __RPC__out
+#define __RPC__inout
+#define __RPC__deref_out_opt
+#define __RPC__in_ecount_full(n)
+#define __RPC__out_ecount_full(n)
+typedef unsigned short WCHAR;
+typedef WCHAR OLECHAR;
+typedef OLECHAR* BSTR;
+typedef WCHAR* LPWSTR;
+
+/* Address-like values: an integer that is a CPU / GPU address (d3d12.h descriptor handles,
+   D3D12_GPU_VIRTUAL_ADDRESS). Passing one lets the callee write anywhere. */
+typedef struct HOLE_CPU_DESCRIPTOR_HANDLE {
+    SIZE_T ptr;
+} HOLE_CPU_DESCRIPTOR_HANDLE;
+typedef UINT64 HOLE_GPU_VIRTUAL_ADDRESS;
+typedef struct HOLE_BUFFER_VIEW {
+    HOLE_GPU_VIRTUAL_ADDRESS BufferLocation;
+    UINT SizeInBytes;
+} HOLE_BUFFER_VIEW;
+/* Name gives nothing away; the sole pointer-sized integer field `ptr` does. */
+typedef struct HOLE_SLOT {
+    SIZE_T ptr;
+} HOLE_SLOT;
+/* Neither name nor layout gives it away: the overlay lists it under [[address]]. */
+typedef UINT64 HOLE_TOKEN;
+typedef struct HOLE_POINT {
+    int x;
+    int y;
+} HOLE_POINT;
+
+DEFINE_GUID(IID_IHole, 0x11121314, 0x1516, 0x1718, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20);
+
+typedef struct IHole IHole;
+typedef struct IHoleVtbl {
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(IHole* This, REFIID riid, void** ppvObject);
+    ULONG(STDMETHODCALLTYPE* AddRef)(IHole* This);
+    ULONG(STDMETHODCALLTYPE* Release)(IHole* This);
+    /* 1. MIDL-sized trailing `Y**` / `BSTR*` (wincodec.h SetColorContexts): an array, never the
+       single `Com<Y>` / `Bstr` out slot. */
+    HRESULT(STDMETHODCALLTYPE* SetMany)(IHole* This, UINT cCount,
+                                        __RPC__in_ecount_full(cCount) IHole** items);
+    HRESULT(STDMETHODCALLTYPE* Names)(IHole* This, UINT n, __RPC__out_ecount_full(n) BSTR* names);
+    /* An unannotated trailing `Y**` / `BSTR*` is not known to be a single out slot. */
+    HRESULT(STDMETHODCALLTYPE* Bare)(IHole* This, IHole** item);
+    HRESULT(STDMETHODCALLTYPE* BareText)(IHole* This, BSTR* text);
+    /* Annotated single out slots stay the safe result forms. */
+    HRESULT(STDMETHODCALLTYPE* One)(IHole* This, __RPC__deref_out_opt IHole** item);
+    HRESULT(STDMETHODCALLTYPE* OneText)(IHole* This, __RPC__deref_out_opt BSTR* text);
+    /* 2. SAL understates an array (d3d12.h OMSetRenderTargets): a count parameter beside a
+       pointer makes every pointer unproved. */
+    void(STDMETHODCALLTYPE* SetTargets)(IHole* This, UINT NumTargets,
+                                        _In_opt_ const HOLE_POINT* pTargets);
+    void(STDMETHODCALLTYPE* SetSized)(IHole* This, _In_ const HOLE_POINT* pRects, UINT cRects);
+    void(STDMETHODCALLTYPE* GetCounted)(IHole* This, UINT Count, _Out_ HOLE_POINT* pOut);
+    /* The overlay's [[single]] entry proves `pTarget` one element despite `NumViews`. */
+    void(STDMETHODCALLTYPE* SetOne)(IHole* This, UINT NumViews, _In_ const HOLE_POINT* pTarget);
+    /* No count-like integer: the pointer stays proved. */
+    void(STDMETHODCALLTYPE* SetAt)(IHole* This, UINT Index, _In_ const HOLE_POINT* pTarget);
+    /* 3. Address-like values, by value or by pointer, keep the wrapper unsafe. */
+    void(STDMETHODCALLTYPE* Write)(IHole* This, HOLE_CPU_DESCRIPTOR_HANDLE Dest);
+    void(STDMETHODCALLTYPE* View)(IHole* This, _In_opt_ const HOLE_BUFFER_VIEW* pDesc);
+    void(STDMETHODCALLTYPE* Jump)(IHole* This, HOLE_GPU_VIRTUAL_ADDRESS Where);
+    void(STDMETHODCALLTYPE* Slot)(IHole* This, HOLE_SLOT Where);
+    void(STDMETHODCALLTYPE* Token)(IHole* This, HOLE_TOKEN Where);
+    void(STDMETHODCALLTYPE* GetHandle)(IHole* This, _Out_ HOLE_CPU_DESCRIPTOR_HANDLE* pOut);
+    /* 4. A non-const character pointer is a string buffer in every direction. */
+    HRESULT(STDMETHODCALLTYPE* Rename)(IHole* This, __RPC__inout LPWSTR name);
+    HRESULT(STDMETHODCALLTYPE* Fill)(IHole* This, _Out_ WCHAR* text);
+    HRESULT(STDMETHODCALLTYPE* Mark)(IHole* This, _Inout_ char* text);
+} IHoleVtbl;
+struct IHole {
+    const struct IHoleVtbl* lpVtbl;
+};

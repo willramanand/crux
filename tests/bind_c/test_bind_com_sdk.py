@@ -15,6 +15,7 @@ A missing SDK or non-Windows host is a printed SKIP, not a failure.
 Usage: python -I tests/bind_c/test_bind_com_sdk.py <crux> <cruxc> <work_dir>
 """
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -269,7 +270,7 @@ def main():
             return 0
         shutil.copyfile(source, com_root / name)
     args = ["--define", "UNICODE", "--include", str(com_root), "--system-include",
-            str(clang_builtin_include())]
+            str(clang_builtin_include()), "--overlay", str(HERE / "sdk" / "com-overlay.toml")]
     for root in bound_roots + system_roots:
         args += ["--system-include", str(root)]
     out = work / "bound.cx"
@@ -299,6 +300,23 @@ def main():
     expect("no safe wrapper borrows a character: `&c_ushort` / `&c_char`",
            not any(line.startswith("pub fn ") and ("&c_ushort" in line or "&c_char" in line)
                    for line in text.splitlines()))
+    # Verifier round (D-C358..D-C361): a MIDL-sized trailing `Y**`, a SAL pointer beside a count
+    # and address-like descriptor handles / GPU addresses never prove a wrapper.
+    for method in ("IWICBitmapEncoder.SetColorContexts", "IWICBitmapFrameEncode.SetColorContexts",
+                   "ID3D12GraphicsCommandList.OMSetRenderTargets", "ID3D12Device.CreateSampler",
+                   "ID3D12Device.CreateConstantBufferView", "ID3D12Device.CopyDescriptorsSimple"):
+        expect(f"unsafe: {method}", f"\npub unsafe fn {method}(" in text and
+               f"\npub fn {method}(" not in text)
+    # A parameter (`, name: T`), not a result (`): T`): returning an address reads nothing.
+    address_param = re.compile(r", \w+: [^,):]*(DESCRIPTOR_HANDLE|GPU_VIRTUAL_ADDRESS)")
+    expect("no safe wrapper takes an address-like D3D12 value",
+           not [line for line in text.splitlines()
+                if line.startswith("pub fn ") and address_param.search(line)])
+    safe_count = sum(1 for line in text.splitlines()
+                     if line.startswith("pub fn ") and "(self: &" in line)
+    unsafe_count = sum(1 for line in text.splitlines()
+                       if line.startswith("pub unsafe fn ") and "(self: &" in line)
+    print(f"info safe COM wrappers: {safe_count}, unsafe: {unsafe_count}")
     png = png_bytes()
     main_cx = (MAIN.replace("@N@", str(len(png))).replace("@BYTES@", ", ".join(map(str, png)))
                .replace("@W@", str(PNG_W)).replace("@H@", str(PNG_H)))

@@ -156,8 +156,9 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
         return std::nullopt;
     }
     Reader read{error};
-    if (!read.keys(doc, "overlay",
-                   {"schema", "param", "result", "interface", "status", "unsafe"})) {
+    if (!read.keys(
+            doc, "overlay",
+            {"schema", "param", "result", "interface", "status", "unsafe", "single", "address"})) {
         return std::nullopt;
     }
     if (doc["schema"].value_exact<int64_t>() != int64_t{1}) {
@@ -165,7 +166,8 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
         return std::nullopt;
     }
     Overlay overlay;
-    for (std::string_view array_key : {"param", "result", "interface", "status", "unsafe"}) {
+    for (std::string_view array_key :
+         {"param", "result", "interface", "status", "unsafe", "single", "address"}) {
         if (doc.get(array_key) && !read.tables(doc, array_key)) {
             return std::nullopt;
         }
@@ -262,6 +264,37 @@ std::optional<Overlay> parse_overlay(std::string_view text, std::string& error) 
                 return std::nullopt;
             }
             into->insert(*interface + "." + *method);
+        }
+    }
+    // `[[single]]` (D-C359): one COM method parameter proved one element despite a count-like
+    // integer beside it.
+    if (const toml::array* singles = read.tables(doc, "single")) {
+        for (const toml::node& node : *singles) {
+            const toml::table& entry = *node.as_table();
+            if (!read.keys(entry, "[[single]]", {"interface", "method", "param"})) {
+                return std::nullopt;
+            }
+            const auto interface = read.name(entry, "interface", "[[single]]");
+            const auto method = interface ? read.name(entry, "method", "[[single]]") : std::nullopt;
+            const auto param = method ? read.name(entry, "param", "[[single]]") : std::nullopt;
+            if (!param) {
+                return std::nullopt;
+            }
+            overlay.single_params.insert(*interface + "." + *method + "." + *param);
+        }
+    }
+    // `[[address]]` (D-C360): a C type (typedef or record tag) whose integer holds an address.
+    if (const toml::array* addresses = read.tables(doc, "address")) {
+        for (const toml::node& node : *addresses) {
+            const toml::table& entry = *node.as_table();
+            if (!read.keys(entry, "[[address]]", {"type"})) {
+                return std::nullopt;
+            }
+            const auto type = read.name(entry, "type", "[[address]]");
+            if (!type) {
+                return std::nullopt;
+            }
+            overlay.address_types.insert(*type);
         }
     }
     return overlay;

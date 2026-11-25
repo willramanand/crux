@@ -1,0 +1,12 @@
+# H9.3e soundness config for com-unsound.h: SetOne's pointer is one element despite the
+# count-like `NumViews` (D-C359); HOLE_TOKEN is an address although its name and layout do not
+# say so (D-C360).
+schema = 1
+
+[[single]]
+interface = "IHole"
+method = "SetOne"
+param = "pTarget"
+
+[[address]]
+type = "HOLE_TOKEN"

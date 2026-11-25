@@ -345,6 +345,36 @@ class Generator {
         for (const std::string& method : overlay_->unsafe_methods) {
             report(method, "unsafe");
         }
+        // `[[single]]` "I.M.param": the method's slot must have that parameter.
+        for (const std::string& entry : overlay_->single_params) {
+            const size_t dot = entry.find('.');
+            const size_t last = entry.rfind('.');
+            bool found = false;
+            if (dot != last) {
+                const auto slots = com_vtbls_.find(entry.substr(0, dot) + "Vtbl");
+                if (slots != com_vtbls_.end() && bound.contains(entry.substr(0, dot))) {
+                    for (const ComSlot& slot : slots->second) {
+                        found = found || (slot.name == entry.substr(dot + 1, last - dot - 1) &&
+                                          slot.params.size() > 1 &&
+                                          std::find(slot.params.begin() + 1, slot.params.end(),
+                                                    entry.substr(last + 1)) != slot.params.end());
+                    }
+                }
+            }
+            if (!found) {
+                skip("overlay", entry.substr(0, dot),
+                     cat("no such COM parameter ", entry,
+                         " bound (--com): its single config is not applied"));
+            }
+        }
+        // `[[address]]`: a type no COM wrapper parameter reached (typo, or not used by --com).
+        for (const std::string& type : overlay_->address_types) {
+            if (!address_seen_.contains(type)) {
+                skip("overlay", type,
+                     "no COM wrapper parameter reaches this [[address]] type (--com): check "
+                     "the spelling");
+            }
+        }
     }
 
     // Object-like macros with a body, in bound files, in definition order (R6a.9b).
@@ -668,6 +698,11 @@ class Generator {
     void preprocessor(CXCursor cursor) {
         if (cursor.kind == CXCursor_MacroExpansion) {
             const std::string name = spelling(cursor);
+            if (com_ && single_out_name(name) && in_bound_file(cursor)) {
+                // Recorded beside (not instead of) the SAL / MIDL tables below: `_Out_` is both.
+                const Location where = location(cursor);
+                out_slot_[where.file].insert(where.offset);
+            }
             if (name == "VK_DEFINE_NON_DISPATCHABLE_HANDLE") {
                 handle_sites_.insert(location(cursor));
             } else if (com_ && name == "DEFINE_GUID" && in_bound_file(cursor)) {
@@ -757,12 +792,44 @@ class Generator {
     // `_Outptr_result_buffer_(n)`, `_Out_writes_opt_(n)`, ..): it only tells a slot's pointer
     // parameter is an array, never a single `Com<Y>` out slot (slot_sized), so it carries no
     // contract.
+    // H9.3e (D-C358): also the MIDL sized forms (`__RPC__in_ecount_full(n)`,
+    // `__RPC__out_bcount_part(n, m)`, `[size_is]` / `[length_is]` slots) and the SAL 1 ones
+    // (`__in_ecount(n)`, `_Out_cap_(n)`), so no COM wrapper proves a sized parameter.
     static bool sal_sized_name(std::string_view name) {
         const auto has = [&](std::string_view part) { return name.find(part) != name.npos; };
-        return (name.starts_with("_In_") || name.starts_with("_Out_") ||
-                name.starts_with("_Inout_") || name.starts_with("_Outptr_")) &&
-               (has("reads_") || has("writes_") || has("updates_") || has("result_buffer") ||
-                has("result_bytebuffer"));
+        if ((name.starts_with("_In_") || name.starts_with("_Out_") || name.starts_with("_Inout_") ||
+             name.starts_with("_Outptr_")) &&
+            (has("reads_") || has("writes_") || has("updates_") || has("result_buffer") ||
+             has("result_bytebuffer") || has("cap_") || has("count_"))) {
+            return true;
+        }
+        return name.starts_with("__") && (has("ecount") || has("bcount") || has("_cap") ||
+                                          has("size_is") || has("length_is"));
+    }
+
+    // H9.3e (D-C358): an explicit single-element out-slot annotation on a trailing `Y**` /
+    // `void**` / `BSTR*` (exact names; sized forms are sal_sized_name). Without one the trailing
+    // result forms (`Com<Y>`, `Com<U>`, `Bstr`) keep the wrapper `unsafe`.
+    static bool single_out_name(std::string_view name) {
+        static const std::set<std::string_view> names = {
+            "_Out_",
+            "_Out_opt_",
+            "_Outptr_",
+            "_Outptr_opt_",
+            "_Outptr_result_maybenull_",
+            "_Outptr_opt_result_maybenull_",
+            "_Outptr_result_nullonfailure_",
+            "_Outptr_opt_result_nullonfailure_",
+            "_COM_Outptr_",
+            "_COM_Outptr_opt_",
+            "_COM_Outptr_result_maybenull_",
+            "_COM_Outptr_opt_result_maybenull_",
+            "_Deref_out_",
+            "_Deref_out_opt_",
+            "__RPC__deref_out",
+            "__RPC__deref_out_opt",
+        };
+        return names.contains(name);
     }
 
     // The top-level comma-separated arguments of a function-like macro use, each as its
@@ -2109,6 +2176,126 @@ class Generator {
         return first != sized.end() && *first <= to;
     }
 
+    // Whether parameter `index` of a slot carries an explicit single-element out-slot
+    // annotation (single_out_name: `_COM_Outptr_`, `_Out_`, `__RPC__deref_out_opt`, ..) and no
+    // sized one (D-C358).
+    bool slot_single_out(const ComSlot& slot, int index) {
+        if (index < 0 || size_t(index) >= slot.windows.size() || slot_sized(slot, index)) {
+            return false;
+        }
+        const auto [from, to] = slot.windows[size_t(index)];
+        const auto& outs = out_slot_[slot.file];
+        const auto first = outs.upper_bound(from);
+        return first != outs.end() && *first <= to;
+    }
+
+    // H9.3e (D-C359): an integer parameter whose name says it counts something (`NumViews`,
+    // `cCount`, `nItems`, `cbSize`, `Count`, `BufferSize`, `Length`): SAL / MIDL may annotate the
+    // pointer beside it as one element although the callee reads or writes that many.
+    static bool count_name(std::string_view name) {
+        std::string lower(name);
+        for (char& c : lower) {
+            c = char(std::tolower(static_cast<unsigned char>(c)));
+        }
+        const auto has = [&](std::string_view part) { return lower.find(part) != lower.npos; };
+        if (has("num") || has("count") || has("elements") || lower.ends_with("size") ||
+            lower.ends_with("length") || lower.ends_with("len") || lower == "n" || lower == "c") {
+            return true;
+        }
+        // Hungarian count prefixes: `c` / `cb` / `cch` / `n` before an upper-case letter or digit.
+        for (std::string_view prefix : {"cch", "cb", "c", "n"}) {
+            if (name.size() > prefix.size() && name.starts_with(prefix)) {
+                const char next = name[prefix.size()];
+                if ((next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next == '_') {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool integer_type(CXType type) {
+        switch (clang_.clang_getCanonicalType(type).kind) {
+        case CXType_Char_U:
+        case CXType_UChar:
+        case CXType_UShort:
+        case CXType_UInt:
+        case CXType_ULong:
+        case CXType_ULongLong:
+        case CXType_UInt128:
+        case CXType_Char_S:
+        case CXType_SChar:
+        case CXType_Short:
+        case CXType_Int:
+        case CXType_Long:
+        case CXType_LongLong:
+        case CXType_Int128:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // H9.3e (D-C360): an integer that holds a CPU / GPU address (d3d12.h
+    // `D3D12_CPU_DESCRIPTOR_HANDLE { SIZE_T ptr; }`, `D3D12_GPU_VIRTUAL_ADDRESS`): any typedef or
+    // record name on the sugar chain containing `HANDLE` / `ADDRESS` (any case) or listed under
+    // overlay `[[address]]`, or a record whose sole field is a pointer-sized integer named
+    // `ptr` / `address` / `addr`. Passing one lets the callee write anywhere.
+    bool address_like(CXType type) {
+        const auto named = [&](const std::string& name) {
+            if (overlay_ && overlay_->address_types.contains(name)) {
+                address_seen_.insert(name);
+                return true;
+            }
+            std::string upper(name);
+            for (char& c : upper) {
+                c = char(std::toupper(static_cast<unsigned char>(c)));
+            }
+            return upper.find("HANDLE") != upper.npos || upper.find("ADDRESS") != upper.npos;
+        };
+        CXType at = unwrap(type);
+        for (int depth = 0; at.kind == CXType_Typedef && depth < 64; ++depth) {
+            const CXCursor declaration = clang_.clang_getTypeDeclaration(at);
+            if (named(spelling(declaration))) {
+                return true;
+            }
+            at = unwrap(clang_.clang_getTypedefDeclUnderlyingType(declaration));
+        }
+        const CXType canonical = clang_.clang_getCanonicalType(type);
+        if (canonical.kind != CXType_Record) {
+            return false;
+        }
+        const CXCursor definition =
+            clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(canonical));
+        if (invalid(definition)) {
+            return false;
+        }
+        if (named(spelling(definition))) {
+            return true;
+        }
+        struct Fields {
+            Generator* self;
+            int count;
+            bool address;
+        } fields{this, 0, false};
+        clang_.clang_visitChildren(
+            definition,
+            [](CXCursor child, CXCursor, CXClientData data) {
+                auto& f = *static_cast<Fields*>(data);
+                if (child.kind == CXCursor_FieldDecl) {
+                    ++f.count;
+                    const std::string name = f.self->spelling(child);
+                    const CXType field = f.self->clang_.clang_getCursorType(child);
+                    f.address = f.self->integer_type(field) &&
+                                f.self->clang_.clang_Type_getSizeOf(field) >= 4 &&
+                                (name == "ptr" || name == "address" || name == "addr");
+                }
+                return CXChildVisit_Continue;
+            },
+            &fields);
+        return fields.count == 1 && fields.address;
+    }
+
     bool guid_pointer(CXType type) {
         const CXType outer = clang_.clang_getCanonicalType(type);
         if (outer.kind != CXType_Pointer) {
@@ -2162,7 +2349,7 @@ class Generator {
     // no caller contract.
     bool pointer_free(CXType type, int depth = 0) {
         const CXType canonical = clang_.clang_getCanonicalType(type);
-        if (depth > 32) {
+        if (depth > 32 || address_like(type)) {
             return false;
         }
         if (canonical.kind == CXType_Enum || scalar(canonical.kind) ||
@@ -2170,7 +2357,16 @@ class Generator {
             return true;
         }
         if (canonical.kind == CXType_ConstantArray) {
-            return pointer_free(clang_.clang_getArrayElementType(canonical), depth + 1);
+            // The declared element (typedef sugar kept: `D3D12_GPU_VIRTUAL_ADDRESS a[4]`).
+            CXType declared = unwrap(type);
+            while (declared.kind == CXType_Typedef) {
+                declared = unwrap(clang_.clang_getTypedefDeclUnderlyingType(
+                    clang_.clang_getTypeDeclaration(declared)));
+            }
+            return pointer_free(declared.kind == CXType_ConstantArray
+                                    ? clang_.clang_getArrayElementType(declared)
+                                    : clang_.clang_getArrayElementType(canonical),
+                                depth + 1);
         }
         if (canonical.kind != CXType_Record) {
             return false;
@@ -2223,7 +2419,10 @@ class Generator {
         std::string pass;
     };
 
-    ComParam com_param(const ComSlot& slot, int index, CXType arg, std::string& reason) {
+    // `counted`: the method has a count-like integer parameter (count_name, D-C359), so a
+    // pointer is proved only when overlay `[[single]]` names it (`single`).
+    ComParam com_param(const ComSlot& slot, int index, CXType arg, std::string& reason,
+                       bool counted, bool single) {
         const auto raw = [&]() -> ComParam {
             const auto mapped = map_param(arg, reason);
             if (!mapped) {
@@ -2234,6 +2433,12 @@ class Generator {
             const bool array = kind == CXType_ConstantArray || kind == CXType_IncompleteArray;
             return {*mapped, !array && pointer_free(arg) ? "#" : ""};
         };
+        // Any sized annotation (SAL `_In_reads_(n)`, MIDL `__RPC__in_ecount_full(n)`) = an
+        // array: never proved, whatever else the parameter carries (D-C358).
+        if (slot_sized(slot, index)) {
+            const auto mapped = map_param(arg, reason);
+            return mapped ? ComParam{*mapped, ""} : ComParam{};
+        }
         // The declared pointer (typedef sugar kept for the pointee's name: `const GUID*`).
         CXType pointer = unwrap(arg);
         while (pointer.kind == CXType_Typedef) {
@@ -2256,10 +2461,16 @@ class Generator {
         if (!pointer_free(pointee) || !(read_only ? in || in_opt : out)) {
             return raw();
         }
-        // A const character / 1- or 2-byte integer under unsized `_In_` is a NUL-terminated
-        // string (`LPCWSTR`, `LPCSTR`): the callee reads past one element, so it is never a
-        // proved single-element borrow (D-C354).
-        if (read_only) {
+        // SAL alone does not give an element count: beside a count-like integer the pointer may
+        // be that many elements (d3d12.h `OMSetRenderTargets`), unless the overlay says one.
+        if (counted && !single) {
+            return raw();
+        }
+        // A character / 1- or 2-byte integer pointee is a string buffer in every direction
+        // (`LPCWSTR`, `LPCSTR` in; `LPWSTR` / `char*` under `_Out_` / `_Inout_` /
+        // `__RPC__inout`): the callee reads or writes past one element, so it is never a
+        // proved single-element borrow (D-C354, D-C361).
+        {
             const CXType element = clang_.clang_getCanonicalType(pointee);
             const long long size = clang_.clang_Type_getSizeOf(element);
             if ((scalar(element.kind) || element.kind == CXType_WChar) && size > 0 && size <= 2 &&
@@ -2364,11 +2575,27 @@ class Generator {
         bool uses_bstr = false; // set com_bstr_ only once the wrapper is emitted
         // H9.3e (D-C354): safe when every parameter is proved; the overlay may veto (D-C355).
         bool proved = !(overlay_ && overlay_->unsafe_methods.contains(method));
+        // D-C358: a trailing result form (`Com<U>`, `Com<Y>`, `Bstr`) hands the callee one
+        // out slot; only an explicit single-element out annotation proves that is all it writes.
+        if (shape == Shape::Generic || shape == Shape::Typed || shape == Shape::Text) {
+            proved = proved && slot_single_out(slot, count - 1);
+        }
+        // D-C359: a count-like integer anywhere in the slot (the trailing out slot included).
+        bool counted = false;
+        for (int i = 1; i < count; ++i) {
+            const std::string name = size_t(i) < slot.params.size() ? slot.params[size_t(i)] : "";
+            counted = counted || (integer_type(clang_.clang_getArgType(function, unsigned(i))) &&
+                                  count_name(name));
+        }
         for (int i = 1; i < last; ++i) {
             const CXType arg = clang_.clang_getArgType(function, unsigned(i));
             const bool text_in = bstr_type(arg);
-            const ComParam form =
-                text_in ? ComParam{"&bstr::Bstr", "#.as_raw()"} : com_param(slot, i, arg, reason);
+            std::string key = method;
+            key += '.';
+            key += size_t(i) < slot.params.size() ? slot.params[size_t(i)] : std::string();
+            const bool single = overlay_ && overlay_->single_params.contains(key);
+            const ComParam form = text_in ? ComParam{"&bstr::Bstr", "#.as_raw()"}
+                                          : com_param(slot, i, arg, reason, counted, single);
             if (form.type.empty()) {
                 return std::nullopt;
             }
@@ -2503,6 +2730,10 @@ class Generator {
     std::map<std::string, std::set<unsigned>> sal_sized_;
     // H9.3e: MIDL `__RPC__in` .. expansions (--com) by offset -> the SAL name (rpc_sal).
     std::map<std::string, std::map<unsigned, std::string>> rpc_sal_;
+    // H9.3e (D-C358): offsets of single-element out-slot annotations (single_out_name, --com).
+    std::map<std::string, std::set<unsigned>> out_slot_;
+    // H9.3e (D-C360): overlay `[[address]]` names a type walk reached (the rest are reported).
+    std::set<std::string> address_seen_;
     std::map<std::string, unsigned> sal_floor_; // per file: end of the last function bound
     const Overlay* overlay_ = nullptr;
     std::vector<std::string> conflicts_;
