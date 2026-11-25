@@ -8,6 +8,7 @@
 #include "hash.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +30,28 @@
 
 namespace crux {
 namespace {
+std::atomic<uint64_t> borrow_runs{0};
+// Activates this thread's TypeFlags memo for the body checks of a check_borrows run.
+class TypeFlagsScope {
+    TypeFlagsMemo* outer = active_type_flags;
+
+  public:
+    explicit TypeFlagsScope(const Program& program) {
+        if (program.borrow_run == 0 || (outer && type_flags_run(*outer) != program.borrow_run)) {
+            active_type_flags = nullptr; // outside a run, or nested in another program's
+            return;
+        }
+        if (outer) {
+            return; // nested in this run's own scope
+        }
+        active_type_flags = type_flags_for_run(program.borrow_run);
+    }
+    TypeFlagsScope(const TypeFlagsScope&) = delete;
+    TypeFlagsScope& operator=(const TypeFlagsScope&) = delete;
+    ~TypeFlagsScope() {
+        active_type_flags = outer;
+    }
+};
 
 // These small analysis sets move without allocating, including with MSVC's debug STL.
 template <class T> class Facts {
@@ -7274,6 +7297,7 @@ uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
                                      .count());
 }
 void check_body(Source& source, Function& function, Program& program, Replay& replay) {
+    const TypeFlagsScope flags_scope(program);
     const Engine engine = borrow_engine();
     const size_t first = source.diagnostics.size();
     // The facts sink's sizes before the body, so a replay can drop the sparse run's facts.
@@ -7622,6 +7646,19 @@ void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts
             }
         }
     } const sink(facts);
+    // The TypeFlags memos answer for this run only (types and traits are final while it lasts).
+    struct Run {
+        Program& program;
+        uint64_t outer;
+        explicit Run(Program& p) : program(p), outer(p.borrow_run) {
+            program.borrow_run = ++borrow_runs;
+        }
+        Run(const Run&) = delete;
+        Run& operator=(const Run&) = delete;
+        ~Run() {
+            program.borrow_run = outer;
+        }
+    } const run(program);
     // Diagnostics reach the entry source once, in report order (D202); any error stops the
     // build after every function was checked.
     auto& entry = *program.units[0]->source;

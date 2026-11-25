@@ -1127,6 +1127,60 @@ Type Type::array(Type element, uint64_t length, std::string length_text) {
     return interned({Array, element.name.identity(), nullptr, length, element.spelling, {}},
                     [&] { return make_array(std::move(element), length, {}); });
 }
+// Per thread, for one check_borrows run (crux.hpp TypeFlags): each distinct composite type's
+// facts once, built from its parts' entries, so a deep alias costs its depth once per thread
+// instead of once per question. An entry keeps its name text alive, so no other type reuses
+// the address while the run lasts; a new run (or another program) starts the memo afresh.
+struct TypeFlagsMemo {
+    struct Entry {
+        TypeName name;
+        TypeFlags flags;
+        bool cached = false; // false: the type holds a parameter (never answered from here)
+    };
+    std::unordered_map<const std::string*, Entry> entries;
+    uint64_t run = 0;
+};
+thread_local TypeFlagsMemo* active_type_flags = nullptr;
+namespace {
+// Whether `type`'s own node is the same in every body (not a parameter or a parametric
+// instance, whose spelling names different parameters in different bodies).
+bool body_independent(const Type& type) {
+    return type.form != Type::Parameter &&
+           !(type.form == Type::Named && type.traits && type.traits->parametric);
+}
+} // namespace
+const TypeFlags* memoized_type_flags(const Type& type) {
+    auto& entries = active_type_flags->entries;
+    if (auto found = entries.find(type.name.identity()); found != entries.end()) {
+        return found->second.cached ? &found->second.flags : nullptr;
+    }
+    // Parts first (a leaf part answers in O(1)); then this node's walk reads their entries.
+    bool cached = body_independent(type);
+    for (const auto* part : {type.element.get(), type.error.get()}) {
+        if (part) {
+            cached = cached && (part->element ? memoized_type_flags(*part) != nullptr
+                                              : body_independent(*part));
+        }
+    }
+    TypeFlagsMemo::Entry entry{type.name, {}, cached};
+    if (cached) {
+        entry.flags = {type.contains_result_walk(), type.contains_linear_walk(),
+                       type.contains_borrow_walk()};
+    }
+    const auto& stored = entries.emplace(type.name.identity(), std::move(entry)).first->second;
+    return stored.cached ? &stored.flags : nullptr;
+}
+TypeFlagsMemo* type_flags_for_run(uint64_t run) {
+    thread_local TypeFlagsMemo memo;
+    if (memo.run != run) {
+        memo.entries.clear();
+        memo.run = run;
+    }
+    return &memo;
+}
+uint64_t type_flags_run(const TypeFlagsMemo& memo) {
+    return memo.run;
+}
 Type Type::compose(Form form, Type element) {
     return interned({form, element.name.identity(), nullptr, 0, element.spelling, {}},
                     [&] { return make_composite(form, std::move(element)); });

@@ -522,6 +522,21 @@ class TypeName {
     }
 };
 struct TypeArgument;
+struct Type;
+// The recursive facts of one composite type (contains_result / _linear / _borrow), memoized
+// per distinct type while check_borrows runs (borrowing.cpp, TypeFlagsScope): the borrow
+// checker asks them of every value's type, and a deep alias chain (`type A4000 = A3999[1]`)
+// would cost its depth per question, D x U over U uses. Null outside that scope and for a type
+// holding a type parameter (the same spelling names other parameters in other bodies).
+struct TypeFlags {
+    bool result = false, linear = false, borrow = false;
+};
+struct TypeFlagsMemo;
+extern thread_local TypeFlagsMemo* active_type_flags;
+const TypeFlags* memoized_type_flags(const Type& type);
+// This thread's memo for check_borrows run `run` (emptied when the run changes).
+TypeFlagsMemo* type_flags_for_run(uint64_t run);
+uint64_t type_flags_run(const TypeFlagsMemo& memo);
 struct Type {
     enum Form {
         Named,
@@ -618,6 +633,14 @@ struct Type {
     // Whether a value of this type carries result obligations. A reference does not: the
     // obligation stays with the owner of the referent (R4a.7, D148).
     bool contains_result() const {
+        if (element && active_type_flags) {
+            if (const auto* flags = memoized_type_flags(*this)) {
+                return flags->result;
+            }
+        }
+        return contains_result_walk();
+    }
+    bool contains_result_walk() const {
         return !reference() && !pointer() && !fn_pointer() &&
                (form == Result || (traits && traits->results) ||
                 (element && element->contains_result()));
@@ -625,6 +648,14 @@ struct Type {
     // DF.4a (spec 9 Linear): whether a value of this type holds a linear value (a must-consume
     // obligation that only a move ends). References and pointers never own their referent.
     bool contains_linear() const {
+        if (element && active_type_flags) {
+            if (const auto* flags = memoized_type_flags(*this)) {
+                return flags->linear;
+            }
+        }
+        return contains_linear_walk();
+    }
+    bool contains_linear_walk() const {
         return !reference() && !pointer() && !fn_pointer() &&
                ((traits && traits->linear) || (element && element->contains_linear()) ||
                 (error && error->contains_linear()));
@@ -669,6 +700,14 @@ struct Type {
         return form == Owner && element && element->fn_interface();
     }
     bool contains_borrow() const {
+        if (element && active_type_flags) {
+            if (const auto* flags = memoized_type_flags(*this)) {
+                return flags->borrow;
+            }
+        }
+        return contains_borrow_walk();
+    }
+    bool contains_borrow_walk() const {
         return !pointer() && !fn_pointer() &&
                (reference() || ref_struct() || (element && element->contains_borrow()) ||
                 (error && error->contains_borrow()));
@@ -1899,6 +1938,8 @@ struct Program {
     std::map<std::string, std::string, std::less<>> std_overlays;
     // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
     bool traits_final = false;
+    // Nonzero (unique per process) while check_borrows runs: scopes the TypeFlags memos.
+    uint64_t borrow_run = 0;
     // Per nominal type: exact storage, filled by the checker's layout pass before traits_final,
     // and (after traits_final) whether it holds an array by value. Memoized because nested
     // structs would otherwise be re-walked exponentially.
