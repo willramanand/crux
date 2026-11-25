@@ -146,6 +146,13 @@ SO.2 calls (lane B):
 - D-B5 `process::exit(code: i64)`: every integer up to `i64` / `u32` passes without `as` (D935); `u64` /
   `usize` still cast (no integer bound to be generic over). Status = low 32 bits, same as D-B4. Alt: keep
   `i32`.
+- D-B6 (RF1.h, Rhift F-001 / F-002) package tooling: each `tests/*.cx` program = entry of a copy of the root
+  package (id `<root>_tests`, same source root, so `import <src module>;` still works) + dependency alias
+  `<package name>` (`-` -> `_`; no valid alias = stderr warning) -> root package; `import rhift;` = consumer view. Library = root entry stem `lib`
+  (`crux new --lib` layout): `crux build` runs `cruxc check`, no executable, `-o` / `--timings` PKG0001.
+  Alt: manifest `kind = "lib"` field; `cruxc build --emit-obj` for libraries (needs a no-main build mode).
+- D-B7 (RF1.h, F-003): configure falls back to versioned sonames (`libclang-23.so.23`, `.so.1`) under
+  `/usr/lib/llvm-23/lib` when `find_library` misses (no `-dev` symlink); runtime `CRUX_LIBCLANG` unchanged.
 
 ## Call-site friction audit
 

@@ -1,0 +1,33 @@
+# Checks scripts/find_libclang.cmake (RF1.h F-003): a directory holding only versioned libclang
+# sonames resolves to the 23 soname first, then the .so.1 one; an empty directory gives "".
+# Inputs: SCRIPT (the helper), WORK (scratch directory).
+cmake_minimum_required(VERSION 3.25)
+include("${SCRIPT}")
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}/both" "${WORK}/one" "${WORK}/none")
+file(WRITE "${WORK}/both/libclang-23.so.1" "")
+file(WRITE "${WORK}/both/libclang-23.so.23" "")
+file(WRITE "${WORK}/one/libclang-23.so.1" "")
+file(WRITE "${WORK}/none/libclang-cpp.so.23.1" "")
+
+crux_find_versioned_libclang(found "${WORK}/none" "${WORK}/both")
+if(NOT found STREQUAL "${WORK}/both/libclang-23.so.23")
+  message(FATAL_ERROR "versioned soname not found: '${found}'")
+endif()
+crux_find_versioned_libclang(found "${WORK}/one")
+if(NOT found STREQUAL "${WORK}/one/libclang-23.so.1")
+  message(FATAL_ERROR ".so.1 fallback not found: '${found}'")
+endif()
+crux_find_versioned_libclang(found "${WORK}/none")
+if(NOT found STREQUAL "")
+  message(FATAL_ERROR "no libclang should give an empty path: '${found}'")
+endif()
+if(DEFINED REAL_DIR)
+  # Optional host check (Linux): -DREAL_DIR=/usr/lib/llvm-23/lib must resolve to a file.
+  crux_find_versioned_libclang(found "${REAL_DIR}")
+  if(NOT EXISTS "${found}")
+    message(FATAL_ERROR "no versioned libclang under ${REAL_DIR}")
+  endif()
+  message(STATUS "found ${found}")
+endif()
+file(REMOVE_RECURSE "${WORK}")

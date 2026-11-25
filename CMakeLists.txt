@@ -67,6 +67,14 @@ if(WIN32)
   find_file(CRUX_LIBCLANG_LIBRARY NAMES libclang.dll HINTS "${CRUX_LLVM_CLANG_DIR}" NO_DEFAULT_PATH)
 else()
   find_library(CRUX_LIBCLANG_LIBRARY NAMES clang-23 clang HINTS /usr/lib/llvm-23/lib "${CRUX_LLVM_CLANG_DIR}/../lib" NO_DEFAULT_PATH)
+  if(NOT CRUX_LIBCLANG_LIBRARY)
+    # RF1.h (F-003): no unversioned -dev symlink -> the versioned soname (libclang-23.so.23).
+    include(scripts/find_libclang.cmake)
+    crux_find_versioned_libclang(crux_versioned_libclang /usr/lib/llvm-23/lib "${CRUX_LLVM_CLANG_DIR}/../lib")
+    if(crux_versioned_libclang)
+      set(CRUX_LIBCLANG_LIBRARY "${crux_versioned_libclang}" CACHE FILEPATH "libclang crux bind-c loads" FORCE)
+    endif()
+  endif()
 endif()
 if(NOT CRUX_LIBCLANG_LIBRARY)
   set(CRUX_LIBCLANG_LIBRARY "")
@@ -949,6 +957,10 @@ if(BUILD_TESTING)
            "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-build-id"
            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/build_id_test.cmake")
+  add_test(NAME find-libclang COMMAND "${CMAKE_COMMAND}"
+           "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/find_libclang.cmake"
+           "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-find-libclang"
+           -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/find_libclang_test.cmake")
   add_custom_target(format-check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --format-only VERBATIM)
   # tidy/quality need the generated build_id.hpp: build it first rather than letting check_cpp.py
   # start a nested build inside this one.
@@ -1202,7 +1214,7 @@ if(BUILD_TESTING)
     CompilerTests.test_generic_instance_impl_bound)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
+  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
