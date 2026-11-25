@@ -14408,6 +14408,38 @@ fn main(): i32 {
                     " fn main(): i32 { let h = f(65520); return 0; }", panic="P0004")
         self.reject("module main; c struct H { a: f16; b: f16; } extern C fn take(h: H): c_int;"
                     " fn main(): i32 { return 0; }", "E0609")
+        # h7-2 nit: a hex / binary literal past 53 bits rounds once (2^60 + 2^52 + 1 is above
+        # the bf16 midpoint; a double parse first lands on it and ties to 2^60).
+        binary = "0b" + bin((1 << 60) + (1 << 52) + 1)[2:]
+        self.native("module main; fn main(): i32 { let x: bf16 = 0x1010_0000_0000_0001;"
+                    f" let y: bf16 = {binary};"
+                    " let z: bf16 = 0x1020_0000_0000_0000;"
+                    " if (x == z && y == x) { return 0; } return 1; }",
+                    0)
+
+    def test_half_float_fold_matches_runtime(self):
+        # h7-2 nit: const-folded f16 / bf16 arithmetic == the run-time f32-then-round path, bit
+        # for bit, on a sample of ops (ties, subnormals, overflow to inf, cancellation).
+        cases = [("+", "0.1", "0.2"), ("-", "1.0", "0.0009765625"), ("*", "0.1", "3.0"),
+                 ("/", "1.0", "3.0"), ("*", "300.0", "300.0"), ("/", "0.00006103515625", "3.0"),
+                 ("+", "2048.0", "1.0"), ("-", "0.3", "0.30000001")]
+        lines = []
+        for t in ("f16", "bf16"):
+            for i, (op, a, b) in enumerate(cases):
+                lines.append(f"const C_{t}_{i}: {t} = {a} {op} {b};")
+                lines.append(f"fn r_{t}_{i}(a: {t}, b: {t}): {t} {{ return a {op} b; }}")
+        checks = []
+        for t in ("f16", "bf16"):
+            for i, (op, a, b) in enumerate(cases):
+                checks.append(f"if (b_{t}(C_{t}_{i}) != b_{t}(r_{t}_{i}({a}, {b}))) "
+                              f"{{ return {len(checks) + 1}; }}")
+        lines.append("fn b_f16(v: f16): u16 { return memory::bitcast<u16>(v); }")
+        lines.append("fn b_bf16(v: bf16): u16 { return memory::bitcast<u16>(v); }")
+        source = ("module main; import std::memory;\n" + "\n".join(lines) +
+                  "\nfn main(): i32 {\n" + "\n".join(checks) + "\nreturn 0; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 0, mode=mode)
 
     def test_half_floats_exhaustive(self):
         # H7.2: every f16 / bf16 bit pattern widens to the f32 Python reads (struct 'e' / the

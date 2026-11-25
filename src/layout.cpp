@@ -270,10 +270,9 @@ struct GpuChecker {
             }
         }
         fail("field '" + field.name + "' has type " + display_type(t) +
-                 ", which is not GPU-representable (use i16 / u16 / i32 / u32 / f16 / bf16 / f32 / "
-                 "i64 "
-                 "/ u64 / f64, "
-                 "`@layout::vec T[2..4]`, fixed arrays of those or a c struct)",
+                 ", which is not GPU-representable (use i16 / u16 / i32 / u32 / f16 / bf16 / "
+                 "f32 / i64 / u64 / f64, `@layout::vec T[2..4]`, fixed arrays of those or a "
+                 "c struct)",
              field.span);
     }
 

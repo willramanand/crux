@@ -8705,19 +8705,32 @@ class Checker {
                            e.span);
                 }
                 value = rounded;
+            } else if (target.half()) {
+                // Exact integer, then one rounding (D900): a double parse first would round
+                // twice past 53 significant bits. 2^128 and above is inf in both formats.
+                size_t first = digits.find_first_not_of('0');
+                if (first != std::string::npos && digits.size() - first > 32) {
+                    s.fail("E0501", "integer literal is outside the floating destination range",
+                           e.span);
+                }
+                Wide exact = 0;
+                for (size_t i = first == std::string::npos ? digits.size() : first;
+                     i < digits.size(); ++i) {
+                    const char c = digits[i];
+                    const int nibble = c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
+                    exact = exact * 16 + nibble;
+                }
+                value = integer_to_floating(exact, target);
+                if (std::isinf(value)) {
+                    s.fail("E0501", "integer literal is outside the floating destination range",
+                           e.span);
+                }
             } else {
                 auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), value,
                                               std::chars_format::hex);
                 if (parsed.ec != std::errc{}) {
                     s.fail("E0501", "integer literal is outside the floating destination range",
                            e.span);
-                }
-                if (target.half()) {
-                    value = round_floating(value, target);
-                    if (std::isinf(value)) {
-                        s.fail("E0501", "integer literal is outside the floating destination range",
-                               e.span);
-                    }
                 }
             }
             return value;
