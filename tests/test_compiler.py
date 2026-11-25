@@ -9705,6 +9705,25 @@ fn main():i32{
             self.accept(text, env=sparse)
             self.native(text, exit_code=42)
         self.native(frame, exit_code=42, mode="release")
+        # The graph in its own module (Rhift `rhift::graph` shape): the plan crosses modules.
+        module = graph.replace("module main;", "module graph;").replace("struct ", "pub struct ")
+        module = module.replace("ref pub struct", "pub ref struct").replace("fn Graph.", "pub fn Graph.")
+        module = module.replace("type PassFn", "pub type PassFn").replace("{log:", "{pub log:")
+        user = ("module main; import graph::Graph; import graph::Pass; import std::memory::arena::Arena;"
+                "import std::memory::AllocRef;\nfn main():i32{" + arena + "let s:i32=3;"
+                "var g=Graph.begin(&arena);var a=fn(p:&mut Pass){p.log=p.log*10+s;};g.pass(1,&mut a);"
+                "var b=fn(p:&mut Pass){p.log=p.log*10+s+1;};g.pass(2,&mut b);var p=Pass{log:0};"
+                "g.execute(&mut p);return p.log+8;}\n")
+        source = self.module_fixture({"main.cx": user, "graph.cx": module})
+        output = source.parent / ("graph.exe" if os.name == "nt" else "graph")
+        self.envelope(self.invoke("build", source, "-o", output, "--format", "json"))
+        self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+        dangling = user.replace("let s:i32=3;var g=Graph.begin(&arena);",
+                                "var g=Graph.begin(&arena);{let s:i32=3;").replace(
+                                    "g.pass(2,&mut b);", "g.pass(2,&mut b);}")
+        source.write_text(dangling)
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertIn("E0204", [d["code"] for d in data["diagnostics"]], data)
         refused = {
             "captured write while stored": (graph, "fn main():i32{" + arena + "var s:i32=3;"
                                             "var g=Graph.begin(&arena);var c=fn(p:&mut Pass){p.log=s;};"

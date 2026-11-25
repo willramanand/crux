@@ -476,6 +476,15 @@ a field (E0204).
   &mut Graph, name, f: &mut F)` storing into `self.passes`), D1023-D1025.
 - Slice 3: `Arena.create<ref T>` (closure envs that borrow, created in the arena: fresh place + carried loans),
   so `g.pass(.., fn ..)` needs no named local; `&T` / `&mut T` element access (lift E0902) + iteration.
+  Tried on `r4-5b` (not kept): `create<ref T>` + `SlotPtr<ref T>` + E0902 exemption for the sealed
+  create + fresh place permits / parents / `borrowed_carried` = the value's loans. Findings: (1)
+  unsound as is: `keep = arena.create(fn .. s ..)` in a block, `s` dead after = accepted (the result
+  value holds only the fresh loan; escape needs the value's loans in the result's references, with
+  deref provenance that skips them); (2) `**r` of `create(&a)` = E0902 "dereference provenance";
+  (3) `g.pass(arena.create(fn ..))` = E0202 vs the graph's shared arena loan; (4) a `&mut F` local
+  (closure type) is not callable (`f(&mut p)` E0102: coerce to `&mut FnMut` first); (5) a generic
+  body cannot `create(move f)` of a non-Copy type parameter (D959 E0102 "may have a destructor"),
+  so `Graph.pass` takes `&mut F` and the caller creates. Needs its own design pass (lane A).
 
 ### 7. Slice-1 review calls
 - **D1022** `pop_front(self: &mut Self): T? from self` kept: the result holds the list's exclusive
@@ -515,7 +524,8 @@ D-C315). Rule = SA.12 signature rule widened, plus the D-C316 callee relaxation 
 - Seams: `checker.cpp` `store_plan` (`container`), sealed push sets `opaque`; `borrowing.cpp`
   `whole_store_call`, `direct_parameter`, `relaxed_store`, `same_loan_store` relaxed branch.
 - Tests `test_container_store`: accept (O0 + frame O2 = 42, sparse crosscheck) frame graph `Graph`
-  (`pass(name, &mut c)` x2 + `execute`), `Bag.put` then move out a field, `Box.set` field assign.
+  (`pass(name, &mut c)` x2 + `execute`; also with `Graph` in its own module `graph`, plus a
+  dangling-scene E0204 there), `Bag.put` then move out a field, `Box.set` field assign.
   Refused: captured write while stored (E0202), callee keeps an alias (`push(f)` then `f(..)`,
   E0204), callee local stored (E0204), stored loan dangles, field moved out dangles, escape via
   return, field store dangles (E0204), reset with live loans (E0202), plain param (E0204), through
