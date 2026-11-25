@@ -963,7 +963,9 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       `std::math` constants, 0 ulp vectors (`h7-0b`, D920-D926; debt rows `H7.7`)
 - [ ] H7.7f [O] user overrules 2026-11-25 (lane B, next): D909 -> `Simd` x scalar broadcast (`v * 2.0`,
       `2.0 * v`; scalar of the lane type only, no implicit conversions; shifts by scalar count), D922 -> `clamp`
-      traps on `lo > hi` or NaN bound (P-code, like Rust's panic). Spec + tests + manual rows.
+      traps on `lo > hi` or NaN bound (P-code, like Rust's panic), D923 -> vendor CORE-MATH (MIT) CR f64
+      `sinh cosh tanh asinh acosh atanh` (one object per fn, lazy; replaces fdlibm-derived versions; 0 ulp
+      vectors). Spec + tests + manual rows.
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 

@@ -196,7 +196,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D921 (H7.7) **User 2026-11-25: switch to a tuple once L2 tuples land (ROADMAP L2 row).** `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
 - D922 (H7.7) **Overruled (user 2026-11-25) -> trap on lo > hi / NaN bound, ROADMAP H7.7f.** `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
   checked (no panic, unlike Rust). Alt: P-code trap on lo > hi or NaN bounds.
-- D923 (H7.7) f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
+- D923 (H7.7) **Overruled (user 2026-11-25) -> vendor CORE-MATH CR versions, ROADMAP H7.7f.** f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
   with fdlibm formulas over the CR exp / expm1 / log / log1p: <= 1 ulp measured, same bits everywhere, not CR.
   Alt: vendor CORE-MATH now (CR; later, debt row).
 - D924 (H7.7) Reference vectors = `tests/vectors/math.json` from scripts/gen_math_vectors.py (decimal oracle at
