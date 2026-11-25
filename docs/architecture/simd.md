@@ -325,7 +325,9 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   v1 `llvm.roundeven` = `roundeven` libcall, absent in UCRT); fract = x - trunc; signum = select(uno, x,
   copysign(1, x)); to_radians / to_degrees = one multiply; rest = `crux_math_*` declared on first use
   (src/lowering/module.cpp resolve). Measured 0 ulp on every CR function f32 + f64 at O0 / O2, incl. f64 pow /
-  atan / atan2 (LLVM's table says 1 ulp; the 160-case set found none). Hello world --release 158720 B = main.
+  atan / atan2 (LLVM's table says 1 ulp; the 160-case set found none). Hello world --release 158720 B = main (h7-3d: another
+  hello source; the `discard io::println("hello, world")` hello is 156672 B at 5d9b1be5, 47a93e83, 4cfa4338,
+  5032bf0d, 718b3ed3 and c59b537e = no growth; ctest `link-size` io rows pin that no CR math member links).
   Perf vs UCRT (clang -O2 C loop, 10^7 calls, x86-64 v1 objects, ns/call crux / ucrt): sinf 5.4 / 4.2, expf
   3.7 / 2.3, logf 2.8 / 2.4, sin 11.7 / 4.0, exp 5.9 / 3.1, log 4.3 / 3.5, pow 13.0 / 7.2 -> CR costs 1.2-2.9x,
   mostly no FMA at v1 (fast tier H7.8 + FMA multiversion = debt). Debt: hardening-debt.md `H7.7` rows.

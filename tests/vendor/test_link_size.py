@@ -95,7 +95,11 @@ def surviving_symbols(map_text, inputs):
     names = None if inputs is None else {Path(path).name for path in inputs}
     symbols = set()
     if WINDOWS:
-        # lld-link: ` 0001:00000000  <symbol>  <address>  [f] [i] <object>` (archive: lib(member)).
+        # lld-link: ` 0001:00000000  <symbol>  <address>  [f] [i] <object>`; an archive member
+        # reads `<lib stem>:<member>.o` (`builtins:crux_math_sin.o`, no `.a`), so an archive
+        # input also matches by its stem.
+        if names is not None:
+            names = names | {Path(name).stem for name in names if name.endswith((".a", ".lib"))}
         for row in map_text.splitlines():
             parts = row.split()
             if len(parts) >= 4 and re.match(r"^[0-9a-f]{4}:[0-9a-f]{8}$", parts[0]):
@@ -246,9 +250,23 @@ def main():
             banned = [s for s in own if any(p in s for p in (
                 "std.process", "std.fs", "read", "stdin", "stderr", "collection"))]
             expect(f"{label}: no read / process / fs / collection code", not banned, f"{sorted(banned)}")
+            # H7.7: the CR math members sit in the runtime archive; a program without math
+            # methods links none of them (hello --release stayed 156672 B through H7.7).
+            math = sorted(s for s in symbols if s.startswith("crux_math_"))
+            expect(f"{label}: no CR math member linked", not math, f"{math}")
             if label == "io-debug":
                 plain = {re.sub(r"\$g[0-9a-f]+$", "", s) for s in own}
                 expect(f"{label}: Crux functions == stream write path", plain == IO_DEBUG, f"{sorted(plain)}")
+
+    # Positive control for the check above: a program calling `.sin()` links a CR math member
+    # (Windows map rows name it `builtins:crux_math_<fn>.o`), so the filter can see one.
+    (work / "math.cx").write_text(
+        "module math_only;\n\n"
+        "fn main(): i32 {\n    let x: f32 = 0.5;\n    return (x.sin() * 2.0) as i32;\n}\n", encoding="utf-8")
+    built, math_exe, math_line, text = build(cruxc, work, "math", "--release", source="math.cx")
+    if expect("math: builds", built.returncode == 0 and math_exe.is_file(), built.stdout + built.stderr):
+        math = sorted(s for s in surviving_symbols(text, crux_inputs(math_line, work)) if s.startswith("crux_math_"))
+        expect("math: a `.sin()` program links a CR math member", bool(math), f"{math}")
 
     # 6. R6a.3 args-only: a program counting env::args keeps the args path (Windows: own
     # command-line split; POSIX: the runtime argv hook) and no var / current_dir / stdout code.
