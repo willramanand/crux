@@ -34,6 +34,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 22 | [Atomics and statics: `std::atomic`, `static`](22-atomics.md) | written (H4.5) |
 | 23 | [Threads: `std::thread`](23-threads.md) | started (R8.1) |
 | 24 | [SIMD: `Simd<T, N>`](24-simd.md) | started (H7.3) |
+| 25 | [Native interop: COM, `BSTR`, binding overlays](25-native-interop.md) | written (H9.6) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 
