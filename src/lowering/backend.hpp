@@ -326,6 +326,7 @@ class Backend {
     const ResourceSlot& owned_temporary(const Expr& e, bool pooled = true);
     void drop_at(const Type& type, const Addr& pointer);
     void guarded_drop(const ResourceSlot& resource);
+    void destructured_drop(int symbol, const Type& type);
     // D110: per-field drop flags for a local some move local.f.. takes fields out of.
     void moved_slots(int symbol);
     // Drops the value at pointer (the local's subvalue at prefix), skipping fields moved out.

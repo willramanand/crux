@@ -183,3 +183,55 @@ fn main(): i32 {
 ```
 
 Not yet: moving a field out through a reference or an owning handle (`E0902`); arrays of owners (`E0901`).
+
+## Destructuring a struct
+
+`let T { a, b: x, .. } = move v;` takes a struct apart in one statement: each listed field moves into its own
+binding (`b: x` renames it, `var` makes the bindings mutable), and `..` drops the fields you leave out, at the
+end of the statement. Without `..` every field must be listed. The struct itself is gone afterwards: its
+destructor does not run, and a linear value counts as consumed. That is why destructuring a linear struct or one
+with a destructor is allowed only in the type's own module (`E0208` / `E0206` elsewhere); other structs can be
+destructured wherever their fields are visible.
+
+```crux run expect-exit=42
+module ownership::destructure;
+
+struct Buffer {
+    size: i32;
+}
+
+struct Frame {
+    pixels: own Buffer;
+    width: i32;
+    height: i32;
+}
+
+fn main(): i32 {
+    let frame: Frame = { pixels: new Buffer { size: 40 }, width: 2, height: 1 };
+    let Frame { pixels, width: w, .. } = move frame;
+    return pixels.size + w;
+}
+```
+
+`..` cannot hide a linear field (it would drop it unconsumed):
+
+```crux expect-error=E0208
+module ownership::destructure_rest;
+
+linear struct Token {
+    id: u32;
+}
+
+fn Token.redeem(self: Token) {
+}
+
+struct Ticket {
+    token: Token;
+    seat: u32;
+}
+
+fn main() {
+    let ticket = Ticket { token: Token { id: 1 }, seat: 4 };
+    let Ticket { seat, .. } = move ticket;
+}
+```

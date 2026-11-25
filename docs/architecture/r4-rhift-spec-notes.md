@@ -356,9 +356,29 @@ Calls:
 
 ## R4-4 Destructure-consume of a linear value (G1 gate)
 
-Not built (r4-34 stopped on a plan gap): the step assumes `linear struct` exists, but it is DF.4a (ROADMAP,
-unbuilt: the parser has only the `<linear T>` prefix), and Crux has no struct destructuring `let T { a, .. } =`
-at all (patterns are enum variants only). R4-4 needs DF.4a first (or folded in), plus the new `let` struct
-pattern: parser + checker (field visibility, defining-module rule, `..` rest droppable) + borrow engine (moves
-each named field, discharges the obligation, skips the destructor as a `drop fn` body may) + lowering (D110
-partial-move flags already drop the rest fields) + fmt / tree-sitter.
+Landed (branch `df-4a`, after DF.4a `linear struct` in the same branch). Spec 9 bullet "Destructuring", grammar
+`binding`, manual ch5 `## Destructuring a struct` (doctested).
+- Parser (`destructure`): `let T {` / `let a::T {` / `let T<A> {` -> hidden `let $dN = v;` carrying
+  `Stmt::Destructure` (written type, fields, names, `..`), then `let a = move $dN.a; ..` (`destructure_part`)
+  and an end marker (`Discard` of `$dN`, `destructure_end`); block() splices them in (`spliced`). For-init /
+  increment heads refuse it (E0003). Both fmt engines lay it out from tokens (no change).
+- Checker (`check_destructure`): struct value, written name (and args when written) match, every field listed
+  unless `..`, no unknown / repeated field, `..` hides no linear (E0208) / result (E0301) field, linear or
+  destructor struct only in its module (E0208 with consumer hint / E0206). Privacy: the `move $dN.f` bindings
+  (E0111).
+- Borrow engine: `destructured` symbols may move fields out past a destructor (move_field); the end marker clears
+  every pending obligation of `$dN` (root included) and marks it moved.
+- Lowering (`destructured_drop`): at the marker, the unmoved fields drop field by field (D110 flags skip the moved
+  ones); the struct destructor never runs; the live flag clears so scope end does nothing.
+- Tests: `test_destructure_let_runs` (O0 + release: plain, rename, `var`, generic + explicit args, linear,
+  consumer destructuring `self`), `test_destructure_let_skips_destructor` (trace), `test_destructure_let_rejections`
+  (12 rows + cross-module linear / destructor / private / `..` private ok); RECHECK + sparse crosscheck green.
+
+Calls:
+- **D-C323** `..` rest fields drop at the end of the destructuring statement (Rust drops them with the
+  temporary too), not at scope end.
+- **D-C324** A struct with a destructor may be destructured only in its defining module (E0206 elsewhere):
+  destructuring skips the destructor, which only the type's own code may decide (Rust forbids destructuring
+  Drop types entirely, E0509). Same rule as linear structs.
+- **D-C325** Destructuring is a `let` / `var` statement form only (no nested patterns, no `if let T {..}`, no
+  for-init); a field binds a name, never a sub-pattern.

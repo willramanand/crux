@@ -127,6 +127,32 @@ void Backend::guarded_drop(const ResourceSlot& resource) {
     jump(end);
     begin(end);
 }
+// R4-4: the end of a destructuring `let`: the fields left in the hidden binding (the `..` rest)
+// drop now, field by field; the struct destructor never runs (spec 6 destructuring).
+void Backend::destructured_drop(int symbol, const Type& type) {
+    if (!type.needs_cleanup()) {
+        return;
+    }
+    const auto resource = local_resource(symbol, type);
+    auto active = fn.load(resource.flag);
+    auto yes = label(), end = label();
+    fn.br(active, yes, end);
+    begin(yes);
+    fn.store(fn.boolean(false), resource.flag);
+    const auto& structure = *program.structures->at(type.name);
+    std::vector<size_t> prefix;
+    for (size_t field = structure.fields.size(); field > 0; --field) {
+        const auto& member = structure.fields[field - 1];
+        if (member.type.needs_cleanup()) {
+            prefix.push_back(field - 1);
+            partial_drop(member.type, fn.field(resource.pointer, field - 1), prefix,
+                         resource.moved);
+            prefix.pop_back();
+        }
+    }
+    jump(end);
+    begin(end);
+}
 void Backend::cleanup_from(size_t depth) {
     for (size_t i = scopes.size(); i > depth; --i) {
         for (auto action = scopes[i - 1].rbegin(); action != scopes[i - 1].rend(); ++action) {
@@ -404,6 +430,10 @@ void Backend::lower_statement(const Stmt& st) {
     }
     case Stmt::Expression:
     case Stmt::Discard:
+        if (st.destructure_end) {
+            destructured_drop(st.expr->symbol, st.expr->type);
+            break;
+        }
         discard(*st.expr);
         if (st.kind == Stmt::Expression && st.expr->kind == Expr::Call && st.expr->terminates) {
             // H2.1d: a `never` call does not come back: no temporaries, cleanup or defers run, so

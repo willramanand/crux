@@ -1154,6 +1154,20 @@ struct Stmt {
     // `&mut xs`. The checker swaps in the Iterator protocol form for a non-view iterable.
     bool for_in = false;
     bool for_exclusive = false;
+    // R4-4: the statements a destructuring `let` became after its hidden binding (one field
+    // binding per listed field, then the end marker: a Discard naming the hidden binding that
+    // drops the rest fields and never runs the destructor).
+    bool destructure_part = false;
+    bool destructure_end = false;
+    // R4-4: `let T { a, b: x, .. } = v;` is the hidden binding `let $dN = v;` carrying the
+    // written pattern, then `let a = move $dN.a; let x = move $dN.b;` and the end marker.
+    struct Destructure {
+        Type type;
+        std::vector<std::string> fields, names;
+        std::vector<Span> spans;
+        bool rest = false;
+    };
+    std::shared_ptr<const Destructure> destructure;
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;

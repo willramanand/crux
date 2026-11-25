@@ -433,6 +433,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lang | DF.4a: `<linear T>` body obligations, `fn lose<linear T>(x: T) {}`, closures capturing linear (K19), `errdefer` owner rows not built | src/borrowing.cpp | DF.4b
 - [ ] test | DF.4a: pre-existing CRUX_INTERNAL_SPARSE_CROSSCHECK=1 E9000 "static defs miss symbol" in test_linear_through_parameter (`Owner<u8>` forget row; main build too) | src/borrowing.cpp sparse | HX
 - [ ] test | DF.4a fast mode: no borrow_model seeds / fuzz seeds / ASan run for linear obligations | tests/borrow_model, tests/test_sanitizers.py | DF.8b
+- [ ] tooling | R4-4: tree-sitter grammar has no destructuring `let` (tree-sitter CLI not on host, parser.c not regenerable); Zed queries untouched so the pin check holds | editors/tree-sitter-crux/grammar.js | HX
+- [ ] lsp | R4-4: hover / rename / goto on destructured field bindings and the hidden `$dN` not probed | src/lsp | R3
+- [ ] test | R4-4 fast mode: no borrow_model seeds, ASan or fuzz seeds for destructuring (destructor skip + rest drop) | tests/borrow_model, tests/test_sanitizers.py | DF.8b
 
 ## Tooling (lane C)
 - [x] build-config | H5.3a slice 1: root feature set applied to every package (done slice 2: per-package sets, `dep/feat`) | src/project_main.cpp | H5.3a slice 2

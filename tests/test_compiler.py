@@ -1609,6 +1609,85 @@ class CompilerTests(unittest.TestCase):
                     "fn main(){var s=Sink{total:0};var h=Holder{t:Txn.open(1),n:2};swap_in(&mut h,&mut s);"
                     "take(move h.t,&mut s);}")
 
+    DESTRUCTURE = ("struct Sink{total:u32;} linear struct Txn{id:u32;log:u32;} "
+                   "fn Txn.open(id:u32):Txn{return Txn{id:id,log:0};} "
+                   "fn Txn.commit(self:Txn,s:&mut Sink){let Txn{id,..}=move self;s.total+=id;} "
+                   "struct Pair{a:u32;b:u32;} struct Big{t:Txn;n:u32;} struct Box<T>{v:T;n:u32;} "
+                   "fn take(t:Txn,s:&mut Sink){(move t).commit(s);} ")
+
+    def test_destructure_let_runs(self):
+        # R4-4 (spec 6 destructuring): `let T { a, b: x, .. } = v;` for plain, generic and linear
+        # structs; a consumer may destructure `self`.
+        body = ("fn get<T>(b:Box<T>):T{let Box{v,..}=move b;return move v;} "
+                "fn main():i32{var s=Sink{total:0};let p=Pair{a:40,b:2};let Pair{a,b:x}=p;"
+                "let Pair{a:a2,..}=p;var Pair{a:m,b:k}=Pair{a:1,b:2};m=0;"
+                "let t=Txn.open(5);let Txn{id,log}=move t;let Txn{id:i2,..}=Txn.open(7);"
+                "let Big{t:inner,n}=Big{t:Txn.open(3),n:0};take(move inner,&mut s);"
+                "Txn.open(100).commit(&mut s);let Box<u32>{v,..}=Box<u32>{v:8,n:1};"
+                "return (a+x+a2+m*k+id+log+i2+n+s.total+v+get(Box<u32>{v:1,n:0})-206) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native("module destructure_runs; " + self.DESTRUCTURE + body, 0, mode=mode)
+
+    def test_destructure_let_skips_destructor(self):
+        # The rest fields drop at the statement, the bound ones at scope end; W's destructor and
+        # the consumed linear root never run.
+        body = ("struct D{v:i32;} drop fn D(self:&mut D){} struct W{a:D;b:D;n:i32;} "
+                "drop fn W(self:&mut W){} linear struct L{d:D;} drop fn L(self:&mut L){} "
+                "fn main():i32{let w=W{a:D{v:1},b:D{v:2},n:40};let W{a,n,..}=move w;"
+                "let L{d}=L{d:D{v:0}};return a.v+n+1+d.v;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, drops=["D", "D", "D"], mode=mode)
+
+    def test_destructure_let_rejections(self):
+        cases = [
+            ("fn main(){let Big{n,..}=Big{t:Txn.open(3),n:0};}", "E0208"),  # `..` hides linear
+            ("fn main(){let Big{t,n}=Big{t:Txn.open(3),n:0};}", "E0208"),  # bound, unconsumed
+            ("fn main(){let t=Txn.open(1);let Txn{id,log}=move t;let Txn{id:i,log:l}=move t;}",
+             "E0201"),  # use after destructure
+            ("fn main(){let t=Txn.open(1);let Txn{id,log}=t;}", "E0205"),
+            ("fn main(){let Pair{a}=Pair{a:1,b:2};}", "E0102"),  # missing field, no `..`
+            ("fn main(){let Pair{a,c,..}=Pair{a:1,b:2};}", "E0102"),
+            ("fn main(){let Pair{a,a:z,..}=Pair{a:1,b:2};}", "E0102"),
+            ("fn main(){let Pair{a,..}=Txn.open(1);}", "E0102"),
+            ("fn main(){let Pair{a,..}=5;}", "E0102"),
+            ("fn main(){let Box<u8>{v,..}=Box<u32>{v:1,n:1};}", "E0102"),
+            ("enum E{bad} struct R{r:Result<u32,E>;n:u32;} fn main(){let R{n,..}=R{r:ok(1),n:0};}", "E0301"),
+            ("fn main(){for(let Pair{a,..}=Pair{a:1,b:2};;){}}", "E0003"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module destructure_rejects; " + self.DESTRUCTURE + body, code)
+        # Outside the defining module: a linear struct (E0208, the hint names its consumers), a
+        # struct with a destructor (E0206) and a private field (E0111) are refused; `..` over a
+        # private field and a plain struct are fine.
+        other = ("module other;\npub linear struct Txn { pub id: u32; }\n"
+                 "pub fn Txn.open(id: u32): Txn { return Txn { id: id }; }\n"
+                 "pub fn Txn.close(self: Txn) {}\npub struct Guard { pub n: u32; }\n"
+                 "drop fn Guard(self: &mut Guard) {}\npub struct Priv { pub a: u32; b: u32; }\n"
+                 "pub fn mk(): Priv { return Priv { a: 1, b: 2 }; }\n"
+                 "pub struct Tag<linear T> { pub k: u32; }\n")
+        head = ("module main;\nimport other;\nimport other::Txn;\nimport other::Guard;\n"
+                "import other::Priv;\nimport other::Tag;\n")
+        for body, code, text in (
+                ("let Txn { id } = Txn.open(1);", "E0208", "close"),
+                ("let Guard { n } = Guard { n: 1 };", "E0206", "destructor"),
+                ("let Priv { a, b } = other::mk();", "E0111", "private"),
+                ("let t = Tag<Txn> { k: 1 }; let Tag<Txn> { .. } = move t;", "E0208", "destructured"),
+                ("let Priv { a, .. } = other::mk();", None, None)):
+            with self.subTest(body=body):
+                source = self.fixture(head + "fn main() { " + body + " }\n")
+                (source.parent / "other.cx").write_text(other)
+                result = self.invoke("check", source, "--format", "json")
+                data = self.envelope(result)
+                if code is None:
+                    self.assertEqual(result.returncode, 0, data)
+                    continue
+                found = [d for d in data["diagnostics"] if d["code"] == code]
+                self.assertTrue(found, data)
+                self.assertIn(text, found[0]["message"])
+
     def test_linear_phantom_parameter(self):
         # r4-34 nit (D869 + D-C318): a `<linear T>` phantom given a linear argument is linear even
         # though no field holds a T; a plain phantom `T` does not admit a linear argument.

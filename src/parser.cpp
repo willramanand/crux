@@ -438,6 +438,9 @@ class Parser {
     size_t closure_count = 0;
     // L1: numbers the hidden locals of each range `for` (`$i1`, `$end1`, `$s1`).
     size_t hidden_loops = 0;
+    size_t hidden_destructures = 0;
+    // R4-4: statements a destructuring `let` adds after itself; block() splices them in.
+    std::vector<S> spliced;
     // L1 slice 5 (D628): a range value names `std::ops::Range` / `RangeInclusive` through a
     // hidden import (`$Range` / `$RangeInclusive`), added once per module that writes one.
     bool range_value_used = false;
@@ -2552,7 +2555,12 @@ class Parser {
             auto origin = pos;
             try {
                 b->statements.push_back(stmt());
+                for (auto& part : spliced) {
+                    b->statements.push_back(std::move(part));
+                }
+                spliced.clear();
             } catch (const Stop&) {
+                spliced.clear();
                 recover(origin, false);
                 ++resyncs;
             }
@@ -2581,7 +2589,73 @@ class Parser {
         tree_limit(*range);
         return range;
     }
+    // R4-4: `let T {` / `let a::T {` / `let T<A> {` starts a destructuring `let`.
+    bool destructure_follows() const {
+        if (!(at("let") || at("var")) || pos + 2 >= ts.size() || ts[pos + 1].kind != Token::Word) {
+            return false;
+        }
+        const auto& next = ts[pos + 2].text;
+        return next == "{" || next == "::" || next == "<";
+    }
+    // R4-4 (spec 6 destructuring): `let T { a, b: x, .. } = v;` becomes the hidden binding
+    // `let $dN = v;` (carrying the pattern), `let a = move $dN.a; let x = move $dN.b;` and an
+    // end marker; the checker validates the pattern on the hidden binding, the borrow checker
+    // moves the fields and ends the value, lowering drops the rest fields (D110 flags) and never
+    // runs the destructor.
+    S destructure(bool semicolon) {
+        const auto keyword = take();
+        const bool mutable_binding = keyword.text == "var";
+        auto pattern = std::make_shared<Stmt::Destructure>();
+        pattern->type = type();
+        need("{");
+        mark_previous(SyntaxLayout::List);
+        if (!at("}")) {
+            do {
+                if (eat("..")) {
+                    pattern->rest = true;
+                    break;
+                }
+                const auto field = identifier();
+                pattern->fields.push_back(field.text);
+                pattern->spans.push_back(field.span);
+                pattern->names.push_back(eat(":") ? identifier().text : field.text);
+            } while (eat(",") && !at("}"));
+        }
+        need("}");
+        need("=");
+        auto value = value_expr();
+        if (!semicolon) {
+            s.fail("E0003", "a destructuring `let` is a statement of its own", keyword.span);
+        }
+        need(";");
+        const Span span{keyword.span.start, ts[pos - 1].span.end};
+        const auto hidden = "$d" + std::to_string(++hidden_destructures);
+        auto head = hidden_binding(hidden, false, std::move(value), span);
+        for (size_t i = 0; i < pattern->fields.size(); ++i) {
+            auto member = synthetic(Expr::Member, pattern->fields[i], pattern->spans[i]);
+            member->args.push_back(synthetic(Expr::Name, hidden, pattern->spans[i]));
+            auto moved = synthetic(Expr::Move, "move", pattern->spans[i]);
+            moved->args.push_back(std::move(member));
+            auto field = hidden_binding(pattern->names[i], mutable_binding, std::move(moved),
+                                        pattern->spans[i]);
+            field->destructure_part = true;
+            local_names.push_back(pattern->names[i]);
+            spliced.push_back(std::move(field));
+        }
+        auto end = std::make_unique<Stmt>();
+        end->kind = Stmt::Discard;
+        end->expr = synthetic(Expr::Name, hidden, span);
+        end->span = span;
+        end->destructure_part = true;
+        end->destructure_end = true;
+        spliced.push_back(std::move(end));
+        head->destructure = std::move(pattern);
+        return head;
+    }
     S simple(bool semicolon = true) {
+        if (destructure_follows()) {
+            return destructure(semicolon);
+        }
         auto st = std::make_unique<Stmt>();
         st->span.start = peek().span.start;
         if (at("let") || at("var")) {

@@ -485,6 +485,7 @@ drop File {
 - After the body, fields still owned by `self` are destroyed in reverse declaration order. Ordinary aggregates need no custom destructor.
 - Safe destruction runs once on ordinary exit, early return, error propagation, reassignment, and completed cancellation. Moving ownership transfers cleanup responsibility.
 - A moved-from field makes its aggregate unusable until reinitialized. Partial moves are forbidden for types with custom destructors and may initially be rejected for all aggregates with an explicit limitation diagnostic.
+- Destructuring (R4-4): `let T { a, b: x, .. } = move v;` (or `var`, binding mutable names) moves each listed field into a new binding (`b: x` renames) and ends `v` as a whole: a linear root's obligation is consumed and the struct's destructor never runs. Fields hidden by `..` drop at the end of the statement, in reverse declaration order (D-C323); without `..` every field must be listed (`E0102`, as are unknown, repeated and wrong-type patterns). `..` cannot hide a linear field (`E0208`) or one holding a result (`E0301`). A linear struct is destructured only in its defining module (`E0208`, the hint names its consumers), and so is a struct with a destructor (`E0206`), since destructuring skips the destructor; any other struct may be destructured wherever its fields are visible (a listed private field is `E0111`; `..` may hide one). A noncopyable value needs `move` as for any binding (`E0205`); `v` is moved afterwards (`E0201`).
 - Destructors are not guaranteed after abort, process kill, or power loss. Deterministic cleanup is not a promise that destructor bodies never block.
 
 ```c
@@ -1985,7 +1986,9 @@ bound       = module_path [ "<" generic_arg { "," generic_arg } ">" ] | fn_inter
 generic_arg = type | const_expr ;
 parameters  = parameter { "," parameter } [ "," "..." ] ;
 parameter   = [ "var" ] identifier ":" type ;
-binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
+binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";"
+            | ( "let" | "var" ) type "{" [ field_bind { "," field_bind } [ "," ".." ] | ".." ] [ "," ] "}" "=" expression ";" ;
+field_bind  = identifier [ ":" identifier ] ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
 struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] "struct" identifier [ generic_params ]
               [ conf_list ] "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;

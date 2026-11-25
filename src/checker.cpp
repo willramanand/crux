@@ -9429,6 +9429,98 @@ class Checker {
         message += linear_hint_text(program, type);
         s.fail("E0208", message, span);
     }
+    // R4-4 (spec 6 destructuring): the pattern of a destructuring `let` against its value.
+    // Field privacy is checked by the `move $dN.f` bindings that follow.
+    void check_destructure(Stmt& st) {
+        const auto& pattern = *st.destructure;
+        const auto found =
+            st.type.form == Type::Named && st.type.traits && !st.type.traits->enumeration
+                ? program.structures->find(st.type.name)
+                : program.structures->end();
+        if (found == program.structures->end()) {
+            std::string message = "a destructuring `let` needs a struct value, found ";
+            message += display_type(st.type);
+            s.fail("E0102", message, st.expr->span);
+        }
+        const Structure& structure = *found->second;
+        std::string_view written = pattern.type.name.str();
+        if (const auto cut = written.find_last_of(":."); cut != std::string_view::npos) {
+            written.remove_prefix(cut + 1);
+        }
+        bool same = written == structure.name;
+        if (same && pattern.type.args) {
+            same = resolve_local(pattern.type, st.span).name == st.type.name;
+        }
+        if (!same) {
+            std::string message = "this pattern destructures '";
+            message += pattern.type.name.str();
+            message += "', but the value is ";
+            message += display_type(st.type);
+            s.fail("E0102", message, st.span);
+        }
+        const bool foreign = structure.module_name != module.name;
+        // Argument-linear instances (`Tag<Txn>` of a `<linear T>` parameter, D869) count as linear
+        // too: `..` in a foreign module would otherwise end them silently.
+        if (foreign && (structure.linear || st.type.traits->linear_root)) {
+            fail_unconsumed(st.type,
+                            "a linear struct can be destructured only in its defining module",
+                            st.span);
+        }
+        if (foreign && structure.has_destructor()) {
+            std::string message = "destructuring '";
+            message += structure.name;
+            message += "' would skip its destructor; only its defining module may (move the "
+                       "whole value instead)";
+            s.fail("E0206", message, st.span);
+        }
+        std::vector<bool> listed(structure.fields.size(), false);
+        for (size_t i = 0; i < pattern.fields.size(); ++i) {
+            const auto field = std::ranges::find_if(
+                structure.fields, [&](const Field& f) { return f.name == pattern.fields[i]; });
+            if (field == structure.fields.end()) {
+                std::string message = "struct '";
+                message += structure.name;
+                message += "' has no field '";
+                message += pattern.fields[i];
+                message += "'";
+                s.fail("E0102", message, pattern.spans[i]);
+            }
+            const auto index = static_cast<size_t>(field - structure.fields.begin());
+            if (listed[index]) {
+                std::string message = "field '";
+                message += pattern.fields[i];
+                message += "' is listed twice";
+                s.fail("E0102", message, pattern.spans[i]);
+            }
+            listed[index] = true;
+        }
+        for (size_t i = 0; i < structure.fields.size(); ++i) {
+            if (listed[i]) {
+                continue;
+            }
+            const auto& field = structure.fields[i];
+            if (!pattern.rest) {
+                std::string message = "the pattern does not list field '";
+                message += field.name;
+                message += "' of '";
+                message += structure.name;
+                message += "'; bind it or end the pattern with `..`";
+                s.fail("E0102", message, st.span);
+            }
+            if (field.type.contains_linear()) {
+                std::string message = "`..` cannot drop the linear field '";
+                message += field.name;
+                message += "'; bind it and consume it";
+                s.fail("E0208", message, st.span);
+            }
+            if (field.type.contains_result()) {
+                std::string message = "`..` cannot drop the field '";
+                message += field.name;
+                message += "' holding a result; bind it and handle it";
+                s.fail("E0301", message, st.span);
+            }
+        }
+    }
     bool holds_linear(const Type& t, std::unordered_set<std::string>& seen) const {
         if (t.pointer() || t.reference()) {
             return false;
@@ -13029,6 +13121,9 @@ class Checker {
             }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;
+            if (st.destructure) {
+                check_destructure(st);
+            }
             // DF.3b slice 7 (D769): a local may hold a reference to a borrow-carrying value
             // (`let rr = &r`); each use of rr reads r's loans (borrow_cfg referents). Nested
             // forms (`(&R)?`, `&R[2]`, `& &R`) stay E0902 (D745: two-level loans at the top).
@@ -13054,7 +13149,8 @@ class Checker {
             return st.expr->kind == Expr::Call && st.expr->terminates;
         case Stmt::Discard:
             expression(st.expr);
-            if (st.expr->type.contains_linear()) {
+            // R4-4: a destructuring `let` end marker ends its value (fields moved out).
+            if (!st.destructure_end && st.expr->type.contains_linear()) {
                 // DF.4a (spec 9 Linear): only a move ends a linear value.
                 fail_unconsumed(st.expr->type, "`discard` cannot end a linear value", st.span);
             }

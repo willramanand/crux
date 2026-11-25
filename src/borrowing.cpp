@@ -4694,6 +4694,8 @@ class BorrowChecker {
     // without a custom destructor (spec l.340). Through a reference or an owned allocation the
     // move stays unsupported (E0902), except the DF.2b move-restore (D759): through `&mut`
     // references only, as the one `move` of the place stored by the same statement.
+    // R4-4: hidden bindings of destructuring `let`s (their destructor never runs).
+    std::unordered_set<int> destructured;
     void move_field(const Expr& e, const Value& moved_value, State& state) {
         SiteScope site_scope(Site::version);
         Projection path;
@@ -4727,7 +4729,9 @@ class BorrowChecker {
                             "implemented",
                             e.span);
             }
-            if (found->second->has_destructor()) {
+            const bool destructuring =
+                at->args[0]->kind == Expr::Name && destructured.contains(at->args[0]->symbol);
+            if (found->second->has_destructor() && !destructuring) {
                 source.fail("E0206",
                             "cannot move a field out of '" + found->second->name +
                                 "': it has a custom destructor (move the whole value instead)",
@@ -5878,6 +5882,9 @@ class BorrowChecker {
             if (st.name.starts_with("$s")) {
                 for_heads.push_back(st.span); // L1 slice 2: a `for` loop's view / iterator
             }
+            if (st.destructure) {
+                destructured.insert(st.symbol); // R4-4: its fields move out past a destructor
+            }
             auto value = expression(*st.expr, state);
             if (!state.reachable()) {
                 return;
@@ -6063,6 +6070,16 @@ class BorrowChecker {
         }
         case Stmt::Expression:
         case Stmt::Discard:
+            if (st.destructure_end) {
+                // R4-4: every obligation-bearing field moved out (checker: `..` hides none),
+                // so the destructured value ends here, root obligation included.
+                auto& local = state.local_mut(st.expr->symbol);
+                local.pending_results = {};
+                local.status = Local::Moved;
+                local.move_site = {st.span};
+                local.value.references.clear();
+                break;
+            }
             expression(*st.expr, state);
             break;
         case Stmt::Defer:
