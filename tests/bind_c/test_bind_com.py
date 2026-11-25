@@ -11,6 +11,7 @@ Every OS: `--com` with a non-Windows target is a clean refusal, nothing written;
 DEFINE_GUID drops the IID (never guessed).
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -121,73 +122,76 @@ fn make(): Com<ICounter> {
 
 // ok(index of the first failing check), 0 = all pass.
 fn run(): i32 fails com::HResult {
-    let c = make();
-    var total: c_int = 0;
-    try c.get().Add(5, &raw mut total);
-    if (total != 5) {
-        return ok(1);
-    }
-    if ((try c.get().Poll()).code() != com::S_OK) {
-        return ok(2);
-    }
-    try c.get().Add(10, &raw mut total);
-    if ((try c.get().Poll()).code() != 0x087A0001) {
-        return ok(3);
-    }
-    match c.get().Add(-1, &raw mut total) {
-        ok() => {
-            return ok(4);
-        },
-        err(e) => {
-            if (e.code() != -2147024809) {
-                return ok(5);
-            }
-        },
-    }
-    let p = c.get().GetPair(3);
-    if (p.x != 45 || p.y != -7) {
-        return ok(6);
-    }
-    let d = c.get().GetDesc();
-    if (d.a != 0x1122334455667788 || d.b != 15 || d.c != 56 || d.d[4] != 99) {
-        return ok(7);
-    }
-    if (c.get().Count() != 15) {
-        return ok(8);
-    }
-    c.get().Reset();
-    if (c.get().Count() != 0) {
-        return ok(9);
-    }
-    {
-        let k = try c.get().Clone();
-        if (refs() != 2) {
-            return ok(10);
+    // SAFETY: the wrappers are called on a live Com<ICounter>; every pointer argument is a live local.
+    unsafe {
+        let c = make();
+        var total: c_int = 0;
+        try c.get().Add(5, &raw mut total);
+        if (total != 5) {
+            return ok(1);
         }
-    }
-    if (refs() != 1) {
-        return ok(11);
-    }
-    {
-        let u = try c.get().Query<IUnknown>(1);
-        if (refs() != 2) {
-            return ok(12);
+        if ((try c.get().Poll()).code() != com::S_OK) {
+            return ok(2);
         }
-    }
-    match c.get().Query<ICounter>(0) {
-        ok(q) => {
-            return ok(13);
-        },
-        err(e) => {
-            if (e.code() != com::E_FAIL) {
-                return ok(14);
+        try c.get().Add(10, &raw mut total);
+        if ((try c.get().Poll()).code() != 0x087A0001) {
+            return ok(3);
+        }
+        match c.get().Add(-1, &raw mut total) {
+            ok() => {
+                return ok(4);
+            },
+            err(e) => {
+                if (e.code() != -2147024809) {
+                    return ok(5);
+                }
+            },
+        }
+        let p = c.get().GetPair(3);
+        if (p.x != 45 || p.y != -7) {
+            return ok(6);
+        }
+        let d = c.get().GetDesc();
+        if (d.a != 0x1122334455667788 || d.b != 15 || d.c != 56 || d.d[4] != 99) {
+            return ok(7);
+        }
+        if (c.get().Count() != 15) {
+            return ok(8);
+        }
+        c.get().Reset();
+        if (c.get().Count() != 0) {
+            return ok(9);
+        }
+        {
+            let k = try c.get().Clone();
+            if (refs() != 2) {
+                return ok(10);
             }
-        },
+        }
+        if (refs() != 1) {
+            return ok(11);
+        }
+        {
+            let u = try c.get().Query<IUnknown>(1);
+            if (refs() != 2) {
+                return ok(12);
+            }
+        }
+        match c.get().Query<ICounter>(0) {
+            ok(q) => {
+                return ok(13);
+            },
+            err(e) => {
+                if (e.code() != com::E_FAIL) {
+                    return ok(14);
+                }
+            },
+        }
+        if (refs() != 1) {
+            return ok(15);
+        }
+        return ok(0);
     }
-    if (refs() != 1) {
-        return ok(15);
-    }
-    return ok(0);
 }
 
 fn main(): i32 {
@@ -216,10 +220,44 @@ def expect(name, condition, detail=""):
     return False
 
 
-def bind(crux, out, target, extra=()):
-    args = [str(crux), "bind-c", "--header", str(FIXTURE / "com.h"), "--module", "bound",
+UNSAFE_CALLS = """module main;
+
+import bound::ICounter;
+import std::win::com;
+import std::win::com::Com;
+
+// The wrappers are `unsafe fn`s: a pointer argument and a forged `ICounter` (its `lpVtbl` is a
+// public field) must each need `unsafe` (E0830).
+fn pointer_arg(c: &Com<ICounter>): i32 fails com::HResult {
+    var total: c_int = 0;
+    try c.get().Add(5, &raw mut total);
+    return ok(total);
+}
+
+fn forged(c: &Com<ICounter>): u32 {
+    let fake = ICounter { lpVtbl: c.get().lpVtbl };
+    return fake.Count();
+}
+
+fn main(): i32 {
+    return 0;
+}
+"""
+
+GUID_ONLY_MAIN = """module main;
+
+import bound;
+
+fn main(): i32 {
+    return 0;
+}
+"""
+
+
+def bind(crux, out, target, extra=(), header="com.h", overlay="com-overlay.toml"):
+    args = [str(crux), "bind-c", "--header", str(FIXTURE / header), "--module", "bound",
             "--target", target, "--out", str(out), "--overlay",
-            str(FIXTURE / "com-overlay.toml")] + list(extra)
+            str(FIXTURE / overlay)] + list(extra)
     return subprocess.run(args, capture_output=True, text=True, timeout=120)
 
 
@@ -262,10 +300,42 @@ def windows_legs(crux, cruxc, work):
            "0x6d, 0x7e, 0x8f, 0x90]" in text)
     expect("an unbindable slot stays layout-only; later slots keep their wrappers",
            "    /// Not bound (see the skip line); layout only.\n    pub Take: void*?;\n" in text
-           and "pub fn IMidl.After(" in text and "pub fn IMidl.Take(" not in text, text)
+           and "pub unsafe fn IMidl.After(" in text and "IMidl.Take(" not in text, text)
     expect("a pointer to an unbound record degrades to an untyped pointer in a slot",
-           "pub fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult" in text,
-           text)
+           "pub unsafe fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult"
+           in text, text)
+    expect("every wrapper is unsafe (a safe wrapper is a reviewed contract, spec 14)",
+           "pub unsafe fn ICounter.Add(" in text and
+           not re.search(r"^pub fn \w+\.\w+(<[^>]*>)?\(self: &", text, re.MULTILINE), text)
+    expect("a sized `_Out_writes_(n) Y**` keeps raw parameters; `_COM_Outptr_` is a Com<Y>",
+           "pub unsafe fn ISized.GetMany(self: &ISized, n: UINT, items: ISized**?) fails "
+           "com::HResult" in text and
+           "pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult"
+           in text, text)
+    typo = work / "typo.cx"
+    ran = bind(crux, typo, "windows-x64", ["--com"], overlay="com-typo-overlay.toml")
+    typo_text = typo.read_text(encoding="utf-8") if ran.returncode == 0 else ""
+    expect("overlay entries naming nothing bound are reported, not dropped",
+           ran.returncode == 0 and
+           "// overlay ICounterr: no such COM interface bound" in typo_text and
+           "// overlay ICounter: no such COM method ICounter.Pol bound" in typo_text and
+           "// overlay no_such_function: no such function" in typo_text and
+           "// overlay also_missing: no such function" in typo_text and
+           "// overlay com_poke: parameter valu does not exist" in typo_text,
+           ran.stdout + ran.stderr + typo_text)
+    guid = work / "guid" / "bound.cx"
+    guid.parent.mkdir()
+    ran = bind(crux, guid, "windows-x64", ["--com"], header="com-guid-only.h")
+    expect("--com over a header with GUID but no interface imports std::win::com",
+           ran.returncode == 0 and "com::Guid" in guid.read_text(encoding="utf-8") and
+           "import std::win::com;" in guid.read_text(encoding="utf-8"),
+           ran.stdout + ran.stderr)
+    (guid.parent / "main.cx").write_text(GUID_ONLY_MAIN, encoding="utf-8")
+    built = subprocess.run([str(cruxc), "build", str(guid.parent / "main.cx"), "-o",
+                            str(guid.parent / f"guid{EXE}"), "--cache-root",
+                            str(work / "cache-guid")],
+                           capture_output=True, text=True, timeout=300, cwd=guid.parent)
+    expect("the GUID-only module compiles", built.returncode == 0, built.stdout + built.stderr)
     expect("malformed MIDL_INTERFACE uuids give no IID",
            "IBadHex impl com::Interface" not in text and "IShort impl com::Interface" not in text
            and "no DEFINE_GUID IID_IShort or MIDL_INTERFACE(..) IShort" in text)
@@ -288,6 +358,14 @@ def windows_legs(crux, cruxc, work):
     env = dict(os.environ)
     env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
     env["CRUX_INTERNAL_VENDOR_LINKS"] = "main=ccom"
+    (work / "unsafe_calls.cx").write_text(UNSAFE_CALLS, encoding="utf-8")
+    refused = subprocess.run([str(cruxc), "build", str(work / "unsafe_calls.cx"), "-o",
+                              str(work / f"unsafe_calls{EXE}"), "--cache-root",
+                              str(work / "cache-unsafe")],
+                             capture_output=True, text=True, timeout=300, cwd=work, env=env)
+    expect("a safe call with a pointer argument, and one on a forged ICounter, are E0830",
+           refused.returncode != 0 and (refused.stdout + refused.stderr).count("E0830") >= 2,
+           refused.stdout + refused.stderr)
     for level, flags in (("O0", []), ("O2", ["--release"])):
         exe = work / f"com-{level}{EXE}"
         built = subprocess.run([str(cruxc), "build", str(work / "main.cx"), "-o", str(exe),

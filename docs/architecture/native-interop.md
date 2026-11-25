@@ -341,7 +341,10 @@ Each row: case — expected — test (step).
   text). `load_table` takes `self: Library` (call as `(move lib).load_table<T>()`).
 - D-C338 [L] (H9.3b) Wrapper methods live on the interface struct (`X.Method`, reached as `com.get().Method()`),
   not on `Com<X>`: methods are defined in the type's own module, and `Com<T>` is std's. IIDs are `fn X.iid()`
-  (composite constants not implemented), the `com::Interface` conformance carries them.
+  (composite constants not implemented), the `com::Interface` conformance carries them. Every wrapper is
+  `pub unsafe fn` (fix round 1): the interface is a public-field `c struct` safe code can forge and a raw pointer
+  argument is the C method's contract (spec section 14: a safe wrapper is a reviewed contract); safe `Com<T>` /
+  `Slice` wrappers wait for H9.3a slice 2.
 - D-C339 (H9.3c) Apartment / object creation (`CoInitializeEx`, `CoCreateInstance`) in `std::win::ole`, linked by
   an explicit `--link-lib=ole32`; `std::win::com` itself links nothing (pay for what you use; ole32 is not a default
   library).
@@ -354,7 +357,10 @@ Each row: case — expected — test (step).
 - D-C342 (H9.3b) Member-form and `RetVal` results go through `memory::Uninit<R>` (SDK records have padding, so
   `zeroed` does not apply); `RetVal` = the SDK's explicit `R* (X*, R* RetVal)` form, detected by that name.
 - D-C343 (H9.3b) Out-parameters: trailing `REFIID, void**` -> generic `<U: com::Interface>` returning `Com<U>`;
-  trailing `Y**` (Y has an IID, inner pointer not const) -> `Com<Y>`; `Y* const*` is an input array.
+  trailing `Y**` (Y has an IID, inner pointer not const) -> `Com<Y>`; `Y* const*` is an input array, and a
+  slot parameter with a sized SAL contract (`_Out_writes_(n)` / `_In_reads_(n)`) is an array too: that method
+  keeps raw parameters. An overlay entry naming no bound function / parameter / interface / method is a skip
+  line (`overlay <name>: ..`), never silently dropped.
 - D-C344 (H9.3b) Binding all of windows.h next to std collides with std's kernel32 declarations (E0611); until
   identical C redeclarations are allowed (R5.10 carry), COM programs bind the COM headers only (debt row).
 

@@ -154,6 +154,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] interop | H9.3d not built: Crux-implemented COM objects (D-C73, `com::Object<T>`, N25 / N26, WIC consuming a Crux IStream, spec §15 Codegen rule 2 sentence) need H6.1 (`extern C fn` bodies inside generics) | stdlib/std/win/com.cx | H6.1 then H9.3d
 - [ ] tests | H9.3b FAST MODE: no fuzz corpus for the DEFINE_GUID / MIDL_INTERFACE scanners (fixture covers conflict, non-hex, short uuid) | src/bind_c/bind_c.cpp scan_midl | HX2
 - [ ] tests | H9.3a FAST MODE: no fuzz corpus for the overlay TOML reader / vk_overlay.py; real vk.xml (Vulkan SDK) never run through vk_overlay in ctest | tests/bind_c/test_bind_overlay.py | HX2
+- [ ] interop | H9.3 fix 1: every `--com` wrapper is `pub unsafe fn` (forgeable `c struct` interface + raw pointer contracts); safe typed wrappers (`Com<T>` receiver with a non-forgeable handle, `Slice` args) wait for H9.3a slice 2 | src/bind_c/bind_c.cpp com_wrapper | H9.3a slice 2
+- [ ] std | H9.3 fix 1: nothing ties a `Com<T>` to the `ole::Apartment` it was created under; a `Com` outliving the Apartment is released after CoUninitialize (in-proc server may be unloaded). `Apartment` is now !Share / !Transfer (thread_bound) | stdlib/std/win/ole.cx, stdlib/std/win/com.cx | HX
+- [ ] bind-c | H9.3 fix 1: a slot's sized SAL (`_Out_writes_(n)`) only keeps raw parameters; it is not yet turned into a `Slice<Uninit<Com<Y>>>` wrapper; SAL on a slot is read only in the C vtable (CINTERFACE) section | src/bind_c/bind_c.cpp slot_sized | H9.3a slice 2
 - [ ] tests | H9.2 FAST MODE: no fuzz of names / `LD_LIBRARY_PATH` splitting; `out_of_memory` and `os_message` truncation (1 KiB / 512 units) untested; no symlinked-exe `open_beside_exe` row | tests/interop_twins/test_dylib.py | HX
 
 ## Review carries

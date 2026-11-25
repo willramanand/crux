@@ -280,6 +280,55 @@ class Generator {
         if (com_) {
             com_finish();
         }
+        overlay_unused();
+    }
+
+    // An overlay entry that names nothing bound is a typo or a stale name: its contract / grant
+    // would otherwise vanish silently, so each is reported (the parameter level is checked in
+    // function()).
+    void overlay_unused() {
+        if (!overlay_) {
+            return;
+        }
+        for (const auto& [function, params] : overlay_->params) {
+            if (!seen_functions_.contains(function)) {
+                skip("overlay", function,
+                     "no such function in the bound headers: its parameter "
+                     "contracts are not applied");
+            }
+        }
+        for (const auto& [function, kind] : overlay_->results) {
+            if (!seen_functions_.contains(function)) {
+                skip("overlay", function,
+                     "no such function in the bound headers: its result "
+                     "contract is not applied");
+            }
+        }
+        const std::set<std::string> bound(com_interfaces_.begin(), com_interfaces_.end());
+        for (const auto& [iface, config] : overlay_->interfaces) {
+            if (!bound.contains(iface)) {
+                skip("overlay", iface,
+                     "no such COM interface bound (--com): its Share / Transfer grants are not "
+                     "applied");
+            }
+        }
+        for (const std::string& method : overlay_->status) {
+            const size_t dot = method.find('.');
+            bool found = false;
+            if (dot != std::string::npos) {
+                const auto slots = com_vtbls_.find(method.substr(0, dot) + "Vtbl");
+                if (slots != com_vtbls_.end() && bound.contains(method.substr(0, dot))) {
+                    for (const ComSlot& slot : slots->second) {
+                        found = found || slot.name == method.substr(dot + 1);
+                    }
+                }
+            }
+            if (!found) {
+                skip("overlay", method.substr(0, dot),
+                     "no such COM method " + method +
+                         " bound (--com): its status config is not applied");
+            }
+        }
     }
 
     // Object-like macros with a body, in bound files, in definition order (R6a.9b).
@@ -322,7 +371,7 @@ class Generator {
             out << banner_from << header_name;
         }
         out << banner_end << "\nmodule " << module << ";\n";
-        if (!com_interfaces_.empty()) {
+        if (!com_interfaces_.empty() || com_guid_) {
             out << (com_memory_ ? "\nimport std::memory;\n" : "\n") << "import std::win::com;\n";
         }
         for (const std::string& item : items_) {
@@ -395,6 +444,11 @@ class Generator {
         std::string name;
         CXType function;
         std::vector<std::string> params; // C parameter names (empty = unnamed)
+        // SAL: the slot's file, the offset its name starts at, and each parameter's
+        // (previous end, own end] offset window (sal_ sites are read after the visit).
+        std::string file;
+        unsigned begin = 0;
+        std::vector<std::pair<unsigned, unsigned>> windows;
     };
 
     Location location(CXCursor cursor) const {
@@ -1251,6 +1305,15 @@ class Generator {
         }
         const auto* stated =
             overlay_ && overlay_->params.contains(name) ? &overlay_->params.at(name) : nullptr;
+        if (stated) {
+            for (const auto& [stated_param, ignored] : *stated) {
+                if (!c_params.contains(stated_param)) {
+                    skip("overlay", name,
+                         "parameter " + stated_param +
+                             " does not exist: the overlay entry is not applied");
+                }
+            }
+        }
         unsigned window = here.offset;
         std::optional<Contract> result_contract;
         if (const unsigned floor = sal_floor_[here.file]; floor < here.offset) {
@@ -1375,6 +1438,7 @@ class Generator {
             // H9.3b: the SDK GUID is std::win::com::Guid (same C layout), so IIDs and
             // `REFIID` parameters meet `Interface.iid()` without a cast.
             records_[where] = "com::Guid";
+            com_guid_ = true;
             return;
         }
         const std::string crux = crux_name(crux_source);
@@ -1477,7 +1541,8 @@ class Generator {
                         mapped = "void*?";
                         state.body << "    /// Not bound (see the skip line); layout only.\n";
                     }
-                    ComSlot slot{field, function, {}};
+                    const Location at = g.location(child);
+                    ComSlot slot{field, function, {}, at.file, at.offset, {}};
                     std::pair<Generator*, ComSlot*> names{&g, &slot};
                     g.clang_.clang_visitChildren(
                         child,
@@ -1485,6 +1550,12 @@ class Generator {
                             auto& s = *static_cast<std::pair<Generator*, ComSlot*>*>(data);
                             if (parm.kind == CXCursor_ParmDecl) {
                                 s.second->params.push_back(s.first->spelling(parm));
+                                const unsigned from = s.second->windows.empty()
+                                                          ? s.second->begin
+                                                          : s.second->windows.back().second;
+                                s.second->windows.emplace_back(
+                                    from, s.first->offset_of(s.first->clang_.clang_getRangeEnd(
+                                              s.first->clang_.clang_getCursorExtent(parm))));
                             }
                             return CXChildVisit_Continue;
                         },
@@ -1925,6 +1996,25 @@ class Generator {
         return it != records_.end() && com_with_iid_.contains(it->second) ? it->second : "";
     }
 
+    // Whether parameter `index` of a slot carries a sized SAL contract (`_Out_writes_(n)`,
+    // `_In_reads_(n)`): an array, never the single out slot a `Com<Y>` wrapper passes.
+    bool slot_sized(const ComSlot& slot, int index) {
+        if (index < 0 || size_t(index) >= slot.windows.size()) {
+            return false;
+        }
+        const auto& sites = sal_[slot.file];
+        const auto [from, to] = slot.windows[size_t(index)];
+        for (auto site = sites.upper_bound(from); site != sites.end() && site->first <= to;
+             ++site) {
+            const std::string_view kind =
+                sal_kind(site->second.name) ? sal_kind(site->second.name) : std::string_view();
+            if (kind.starts_with("reads") || kind.starts_with("writes")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool guid_pointer(CXType type) {
         const CXType outer = clang_.clang_getCanonicalType(type);
         if (outer.kind != CXType_Pointer) {
@@ -1946,7 +2036,10 @@ class Generator {
                    CXType_Void;
     }
 
-    // One wrapper `pub fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72):
+    // One wrapper `pub unsafe fn X.Method(self: &X, ..): R` over a vtable slot (D-C71, D-C72).
+    // Every wrapper is `unsafe`: the interface is a plain `c struct` safe code can forge, and a
+    // raw pointer argument is the C method's contract, which no header proves (spec section 14: a
+    // safe wrapper is a reviewed contract; contract-typed wrappers wait for H9.3a slice 2):
     // - HRESULT + trailing `REFIID, void**` -> `<U: com::Interface>` returning `com::Com<U>`;
     // - HRESULT + trailing `Y**` (Y a COM interface) -> `com::Com<Y>`;
     // - HRESULT + overlay `status` -> the success code as `com::HResult`;
@@ -1985,10 +2078,11 @@ class Generator {
             shape = Shape::Status;
         } else if (hresult && count >= 3 &&
                    guid_pointer(clang_.clang_getArgType(function, unsigned(count - 2))) &&
-                   void_out(clang_.clang_getArgType(function, unsigned(count - 1)))) {
+                   void_out(clang_.clang_getArgType(function, unsigned(count - 1))) &&
+                   !slot_sized(slot, count - 1)) {
             shape = Shape::Generic;
             last = count - 2;
-        } else if (hresult && count >= 2 &&
+        } else if (hresult && count >= 2 && !slot_sized(slot, count - 1) &&
                    !(out_iface =
                          com_out_interface(clang_.clang_getArgType(function, unsigned(count - 1))))
                         .empty()) {
@@ -2020,7 +2114,7 @@ class Generator {
             args += ", " + name;
         }
         const std::string call = "((*self.lpVtbl)." + crux_name(slot.name) + ")(";
-        std::string signature = "pub fn " + iface + "." + crux_name(slot.name);
+        std::string signature = "pub unsafe fn " + iface + "." + crux_name(slot.name);
         std::string body = "        let com_this = com::this_ptr(self);\n";
         std::string after;
         switch (shape) {
@@ -2072,10 +2166,10 @@ class Generator {
             break;
         }
         return signature +
-               " {\n    // SAFETY: generated (bind-c --com): `self` is the interface of a live "
-               "object\n" +
-               "    // (reached through com::Com.get()), the call is its vtable slot.\n    unsafe "
-               "{\n" +
+               " {\n    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps "
+               "`self` the\n    // interface of a live object (com::Com.get()) and every pointer "
+               "argument valid for the\n    // method's contract; the call is its vtable slot.\n"
+               "    unsafe {\n" +
                body + "    }\n" + after + "}\n";
     }
 
@@ -2120,6 +2214,7 @@ class Generator {
     // with the DEFINE_GUID IID, typed wrapper methods on `X`.
     bool com_ = false;
     bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
+    bool com_guid_ = false;   // the output names com::Guid (needs `import std::win::com`)
     bool com_slot_ = false;   // mapping a COM slot / wrapper: unbound record pointee -> void
     std::string com_this_;    // while mapping a vtable: its interface's Crux name
     std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots

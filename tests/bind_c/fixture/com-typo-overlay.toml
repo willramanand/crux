@@ -1,0 +1,25 @@
+# Typos: every entry names something that is not bound, so each is reported (never silently
+# dropped).
+schema = 1
+
+[[interface]]
+name = "ICounterr"
+transfer = "typo"
+
+[[status]]
+interface = "ICounter"
+method = "Pol"
+
+[[param]]
+function = "no_such_function"
+param = "p"
+contract = "nonnull"
+
+[[param]]
+function = "com_poke"
+param = "valu"
+contract = "nonnull"
+
+[[result]]
+function = "also_missing"
+contract = "nullable"

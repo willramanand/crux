@@ -84,102 +84,104 @@ fn adopt<T: com::Interface>(hr: i32, out: void*?): Com<T> fails com::HResult {
 
 // ok(index of the first failing check), 0 = all pass.
 fn d3d12(): i32 fails com::HResult {
-    var out: void*? = null;
-    let factory_iid = bound::IDXGIFactory4.iid();
-    var hr: i32 = 0;
-    // SAFETY: CreateDXGIFactory2 writes one AddRef'd IDXGIFactory4 pointer or null.
+    // SAFETY: live COM objects through their Com<T> handles; every pointer argument is a live local.
     unsafe {
+        var out: void*? = null;
+        let factory_iid = bound::IDXGIFactory4.iid();
+        var hr: i32 = 0;
+        // CreateDXGIFactory2 writes one AddRef'd IDXGIFactory4 pointer or null.
         hr = bound::CreateDXGIFactory2(0, &raw factory_iid, com::void_slot(&mut out));
-    }
-    let factory = try adopt<bound::IDXGIFactory4>(hr, out);
-    let adapter = try factory.get().EnumWarpAdapter<bound::IDXGIAdapter>();
-    var desc = memory::zeroed<bound::DXGI_ADAPTER_DESC>();
-    try adapter.get().GetDesc(&raw mut desc);
-    var device_out: void*? = null;
-    let device_iid = bound::ID3D12Device.iid();
-    // SAFETY: an IDXGIAdapter is an IUnknown; D3D12CreateDevice writes one reference or null.
-    unsafe {
+        let factory = try adopt<bound::IDXGIFactory4>(hr, out);
+        let adapter = try factory.get().EnumWarpAdapter<bound::IDXGIAdapter>();
+        var desc = memory::zeroed<bound::DXGI_ADAPTER_DESC>();
+        try adapter.get().GetDesc(&raw mut desc);
+        var device_out: void*? = null;
+        let device_iid = bound::ID3D12Device.iid();
+        // An IDXGIAdapter is an IUnknown; D3D12CreateDevice writes one reference or null.
         let unknown = memory::transmute<UnknownPtr>(adapter.as_raw());
         hr = bound::D3D12CreateDevice(unknown, bound::D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_0,
                                       &raw device_iid, com::void_slot(&mut device_out));
+        let device = try adopt<bound::ID3D12Device>(hr, device_out);
+        let luid = device.get().GetAdapterLuid();
+        if (luid.LowPart != desc.AdapterLuid.LowPart || luid.HighPart != desc.AdapterLuid.HighPart) {
+            return ok(1);
+        }
+        let heap = bound::D3D12_HEAP_PROPERTIES {
+            Type: bound::D3D12_HEAP_TYPE.D3D12_HEAP_TYPE_DEFAULT,
+            CPUPageProperty: bound::D3D12_CPU_PAGE_PROPERTY.D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            MemoryPoolPreference: bound::D3D12_MEMORY_POOL.D3D12_MEMORY_POOL_UNKNOWN,
+            CreationNodeMask: 0,
+            VisibleNodeMask: 0,
+        };
+        let rd = bound::D3D12_RESOURCE_DESC {
+            Dimension: bound::D3D12_RESOURCE_DIMENSION.D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment: 0,
+            Width: 64,
+            Height: 32,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: bound::DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: bound::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: bound::D3D12_TEXTURE_LAYOUT.D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: bound::D3D12_RESOURCE_FLAGS.D3D12_RESOURCE_FLAG_NONE,
+        };
+        let resource = try device.get().CreateCommittedResource<bound::ID3D12Resource>(
+            &raw heap, bound::D3D12_HEAP_FLAGS.D3D12_HEAP_FLAG_NONE, &raw rd,
+            bound::D3D12_RESOURCE_STATES.D3D12_RESOURCE_STATE_COMMON, null);
+        // 56 bytes, returned through the hidden RetVal pointer (member form).
+        let back = resource.get().GetDesc();
+        if (memory::size_of<bound::D3D12_RESOURCE_DESC>() != 56) {
+            return ok(2);
+        }
+        if (back.Width != 64 || back.Height != 32 || back.MipLevels != 1 ||
+            back.DepthOrArraySize != 1 || back.SampleDesc.Count != 1 ||
+            back.Format != bound::DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM ||
+            back.Dimension != bound::D3D12_RESOURCE_DIMENSION.D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
+            return ok(3);
+        }
+        return ok(0);
     }
-    let device = try adopt<bound::ID3D12Device>(hr, device_out);
-    let luid = device.get().GetAdapterLuid();
-    if (luid.LowPart != desc.AdapterLuid.LowPart || luid.HighPart != desc.AdapterLuid.HighPart) {
-        return ok(1);
-    }
-    let heap = bound::D3D12_HEAP_PROPERTIES {
-        Type: bound::D3D12_HEAP_TYPE.D3D12_HEAP_TYPE_DEFAULT,
-        CPUPageProperty: bound::D3D12_CPU_PAGE_PROPERTY.D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-        MemoryPoolPreference: bound::D3D12_MEMORY_POOL.D3D12_MEMORY_POOL_UNKNOWN,
-        CreationNodeMask: 0,
-        VisibleNodeMask: 0,
-    };
-    let rd = bound::D3D12_RESOURCE_DESC {
-        Dimension: bound::D3D12_RESOURCE_DIMENSION.D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        Alignment: 0,
-        Width: 64,
-        Height: 32,
-        DepthOrArraySize: 1,
-        MipLevels: 1,
-        Format: bound::DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: bound::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Layout: bound::D3D12_TEXTURE_LAYOUT.D3D12_TEXTURE_LAYOUT_UNKNOWN,
-        Flags: bound::D3D12_RESOURCE_FLAGS.D3D12_RESOURCE_FLAG_NONE,
-    };
-    let resource = try device.get().CreateCommittedResource<bound::ID3D12Resource>(
-        &raw heap, bound::D3D12_HEAP_FLAGS.D3D12_HEAP_FLAG_NONE, &raw rd,
-        bound::D3D12_RESOURCE_STATES.D3D12_RESOURCE_STATE_COMMON, null);
-    // 56 bytes, returned through the hidden RetVal pointer (member form).
-    let back = resource.get().GetDesc();
-    if (memory::size_of<bound::D3D12_RESOURCE_DESC>() != 56) {
-        return ok(2);
-    }
-    if (back.Width != 64 || back.Height != 32 || back.MipLevels != 1 ||
-        back.DepthOrArraySize != 1 || back.SampleDesc.Count != 1 ||
-        back.Format != bound::DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM ||
-        back.Dimension != bound::D3D12_RESOURCE_DIMENSION.D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
-        return ok(3);
-    }
-    return ok(0);
 }
 
 fn wic(): i32 fails com::HResult {
-    let scope = try ole::initialize();
-    // CLSID_WICImagingFactory = cacaf262-9370-4615-a13b-9f5539da4c0a.
-    let clsid = com::Guid {
-        data1: 0xcacaf262,
-        data2: 0x9370,
-        data3: 0x4615,
-        data4: [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a],
-    };
-    let factory = try ole::create_instance<bound::IWICImagingFactory>(&clsid);
-    let stream = try factory.get().CreateStream();
-    var bytes = png();
-    try stream.get().InitializeFromMemory(&raw mut bytes[0], @N@);
-    let istream = try stream.cast<bound::IStream>();
-    let decoder = try factory.get().CreateDecoderFromStream(
-        istream.as_raw(), null, bound::WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
-    var format = memory::zeroed<com::Guid>();
-    try decoder.get().GetContainerFormat(&raw mut format);
-    // GUID_ContainerFormatPng = 1b7cfaf4-713f-473c-bbcd-6137425faeaf.
-    let png = com::Guid {
-        data1: 0x1b7cfaf4,
-        data2: 0x713f,
-        data3: 0x473c,
-        data4: [0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf],
-    };
-    if (!format.equals(&png)) {
-        return ok(11);
+    // SAFETY: live COM objects through their Com<T> handles; every pointer argument is a live local.
+    unsafe {
+        let scope = try ole::initialize();
+        // CLSID_WICImagingFactory = cacaf262-9370-4615-a13b-9f5539da4c0a.
+        let clsid = com::Guid {
+            data1: 0xcacaf262,
+            data2: 0x9370,
+            data3: 0x4615,
+            data4: [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a],
+        };
+        let factory = try ole::create_instance<bound::IWICImagingFactory>(&clsid);
+        let stream = try factory.get().CreateStream();
+        var bytes = png();
+        try stream.get().InitializeFromMemory(&raw mut bytes[0], @N@);
+        let istream = try stream.cast<bound::IStream>();
+        let decoder = try factory.get().CreateDecoderFromStream(
+            istream.as_raw(), null, bound::WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
+        var format = memory::zeroed<com::Guid>();
+        try decoder.get().GetContainerFormat(&raw mut format);
+        // GUID_ContainerFormatPng = 1b7cfaf4-713f-473c-bbcd-6137425faeaf.
+        let png = com::Guid {
+            data1: 0x1b7cfaf4,
+            data2: 0x713f,
+            data3: 0x473c,
+            data4: [0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf],
+        };
+        if (!format.equals(&png)) {
+            return ok(11);
+        }
+        let frame = try decoder.get().GetFrame(0);
+        var w: u32 = 0;
+        var h: u32 = 0;
+        try frame.get().GetSize(&raw mut w, &raw mut h);
+        if (w != @W@ || h != @H@) {
+            return ok(12);
+        }
+        return ok(0);
     }
-    let frame = try decoder.get().GetFrame(0);
-    var w: u32 = 0;
-    var h: u32 = 0;
-    try frame.get().GetSize(&raw mut w, &raw mut h);
-    if (w != @W@ || h != @H@) {
-        return ok(12);
-    }
-    return ok(0);
 }
 
 type UnknownPtr = bound::IUnknown*;

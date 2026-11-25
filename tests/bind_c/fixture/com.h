@@ -34,6 +34,9 @@ typedef struct Desc {
     unsigned long long d[5];
 } Desc;
 
+/* A free function: the typo overlay misspells its parameter. */
+int com_poke(int *value);
+
 typedef struct ICounter ICounter;
 
 typedef struct ICounterVtbl {
@@ -120,4 +123,23 @@ typedef struct IShortVtbl {
 } IShortVtbl;
 struct IShort {
     const struct IShortVtbl *lpVtbl;
+};
+
+/* SAL on slots (sal.h spelling, defined empty): a sized out-array `_Out_writes_(n) Y**` is not
+   the single out slot of a `Com<Y>` wrapper (the callee writes n pointers), so GetMany keeps raw
+   parameters; `_COM_Outptr_` GetOne is typed. */
+#define _Out_writes_(n)
+#define _COM_Outptr_
+DEFINE_GUID(IID_ISized, 0x55667788, 0x99aa, 0xbbcc, 0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x08);
+
+typedef struct ISized ISized;
+typedef struct ISizedVtbl {
+    HRESULT(STDMETHODCALLTYPE *QueryInterface)(ISized *This, REFIID riid, void **ppvObject);
+    ULONG(STDMETHODCALLTYPE *AddRef)(ISized *This);
+    ULONG(STDMETHODCALLTYPE *Release)(ISized *This);
+    HRESULT(STDMETHODCALLTYPE *GetMany)(ISized *This, UINT n, _Out_writes_(n) ISized **items);
+    HRESULT(STDMETHODCALLTYPE *GetOne)(ISized *This, _COM_Outptr_ ISized **item);
+} ISizedVtbl;
+struct ISized {
+    const struct ISizedVtbl *lpVtbl;
 };

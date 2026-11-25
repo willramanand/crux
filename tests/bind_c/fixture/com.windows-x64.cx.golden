@@ -28,6 +28,8 @@ pub c struct Desc {
     pub d: c_ulonglong[5];
 }
 
+pub extern C fn com_poke(value: c_int*?): c_int;
+
 pub c struct ICounterVtbl {
     pub QueryInterface: extern C fn(ICounter*, REFIID?, void**?): HRESULT;
     pub AddRef: extern C fn(ICounter*): ULONG;
@@ -90,6 +92,18 @@ pub c struct IShort {
     pub lpVtbl: const IShortVtbl*;
 }
 
+pub c struct ISizedVtbl {
+    pub QueryInterface: extern C fn(ISized*, REFIID?, void**?): HRESULT;
+    pub AddRef: extern C fn(ISized*): ULONG;
+    pub Release: extern C fn(ISized*): ULONG;
+    pub GetMany: extern C fn(ISized*, UINT, ISized**?): HRESULT;
+    pub GetOne: extern C fn(ISized*, ISized**?): HRESULT;
+}
+
+pub c struct ISized impl com::Interface {
+    pub lpVtbl: const ISizedVtbl*;
+}
+
 pub fn ICounter.iid(): com::Guid {
     return com::Guid { data1: 0x11223344, data2: 0x5566, data3: 0x7788, data4: [0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8] };
 }
@@ -97,9 +111,10 @@ pub fn ICounter.iid(): com::Guid {
 /// Invariant: test twin: refcounts are touched only by the thread holding the reference
 ICounter impl unsafe Transfer;
 
-pub fn ICounter.Add(self: &ICounter, n: c_int, total: c_int*?) fails com::HResult {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.Add(self: &ICounter, n: c_int, total: c_int*?) fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         try com::require(((*self.lpVtbl).Add)(com_this, n, total) as i32);
@@ -107,18 +122,20 @@ pub fn ICounter.Add(self: &ICounter, n: c_int, total: c_int*?) fails com::HResul
     return ok();
 }
 
-pub fn ICounter.Poll(self: &ICounter): com::HResult fails com::HResult {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.Poll(self: &ICounter): com::HResult fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return com::status(((*self.lpVtbl).Poll)(com_this) as i32);
     }
 }
 
-pub fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_ret = memory::Uninit<Pair>.new();
@@ -127,9 +144,10 @@ pub fn ICounter.GetPair(self: &ICounter, scale: c_int): Pair {
     }
 }
 
-pub fn ICounter.GetDesc(self: &ICounter): Desc {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.GetDesc(self: &ICounter): Desc {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_ret = memory::Uninit<Desc>.new();
@@ -138,27 +156,30 @@ pub fn ICounter.GetDesc(self: &ICounter): Desc {
     }
 }
 
-pub fn ICounter.Count(self: &ICounter): UINT {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.Count(self: &ICounter): UINT {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return ((*self.lpVtbl).Count)(com_this);
     }
 }
 
-pub fn ICounter.Reset(self: &ICounter) {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.Reset(self: &ICounter) {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         ((*self.lpVtbl).Reset)(com_this);
     }
 }
 
-pub fn ICounter.Clone(self: &ICounter): com::Com<ICounter> fails com::HResult {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.Clone(self: &ICounter): com::Com<ICounter> fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         var com_out: ICounter*? = null;
@@ -167,9 +188,10 @@ pub fn ICounter.Clone(self: &ICounter): com::Com<ICounter> fails com::HResult {
     }
 }
 
-pub fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<U> fails com::HResult {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<U> fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         let com_iid = U.iid();
@@ -183,18 +205,20 @@ pub fn IMidl.iid(): com::Guid {
     return com::Guid { data1: 0xa1b2c3d4, data2: 0xe5f6, data3: 0x718, data4: [0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90] };
 }
 
-pub fn IMidl.After(self: &IMidl): UINT {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn IMidl.After(self: &IMidl): UINT {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         return ((*self.lpVtbl).After)(com_this);
     }
 }
 
-pub fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult {
-    // SAFETY: generated (bind-c --com): `self` is the interface of a live object
-    // (reached through com::Com.get()), the call is its vtable slot.
+pub unsafe fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
     unsafe {
         let com_this = com::this_ptr(self);
         try com::require(((*self.lpVtbl).Peek)(com_this, value) as i32);
@@ -202,14 +226,43 @@ pub fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult {
     return ok();
 }
 
+pub fn ISized.iid(): com::Guid {
+    return com::Guid { data1: 0x55667788, data2: 0x99aa, data3: 0xbbcc, data4: [0xf, 0xe, 0xd, 0xc, 0xb, 0xa, 0x9, 0x8] };
+}
+
+pub unsafe fn ISized.GetMany(self: &ISized, n: UINT, items: ISized**?) fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        try com::require(((*self.lpVtbl).GetMany)(com_this, n, items) as i32);
+    }
+    return ok();
+}
+
+pub unsafe fn ISized.GetOne(self: &ISized): com::Com<ISized> fails com::HResult {
+    // SAFETY: generated (bind-c --com): the caller of this `unsafe fn` keeps `self` the
+    // interface of a live object (com::Com.get()) and every pointer argument valid for the
+    // method's contract; the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        var com_out: ISized*? = null;
+        let com_hr = ((*self.lpVtbl).GetOne)(com_this, com::out_slot(&mut com_out));
+        return com::Com<ISized>.adopt_ptr(com_hr as i32, com_out);
+    }
+}
+
 // Not bound:
 // macro DEFINE_GUID: function-like macros are not bound
+// macro _Out_writes_: function-like macros are not bound
 // variable IID_ICounter: C globals are not bound yet
 // variable IID_IOrphan: C globals are not bound yet
 // variable IID_IOrphan: C globals are not bound yet
 // struct Split: an anonymous struct / union member is not bound yet
 // typedef Split: uses struct Split, which is not bound
 // method Take: of IMidl: uses typedef Split, which is not bound
+// variable IID_ISized: C globals are not bound yet
 // interface IOrphan: IID_IOrphan is defined twice with different values: no com::Interface
 // interface IBadHex: no DEFINE_GUID IID_IBadHex or MIDL_INTERFACE(..) IBadHex in the bound headers: no com::Interface
 // interface IShort: no DEFINE_GUID IID_IShort or MIDL_INTERFACE(..) IShort in the bound headers: no com::Interface
