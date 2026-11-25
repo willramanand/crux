@@ -7520,6 +7520,50 @@ fn main():i32{
                 data = self.reject("module main;\n" + body + "\n", "E0901", status="unsupported")
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_generic_fn_reference_with_type_args_run(self):
+        # D-C369 (H6.1b): `f<u32>` / `Box<u8>.pick` name one instance as a fn pointer value
+        # (in a let, an argument, a generic body); old code: E0003 (parse) / E0901.
+        source = (
+            "module main;\n"
+            "fn twice<T: Copy>(x: T): T { return x; }\n"
+            "fn add<T: Copy>(a: T, b: T): T { return a; }\n"
+            "struct Box<T> { v: T; }\n"
+            "fn Box<T: Copy>.pick(a: T, b: T): T { return b; }\n"
+            "fn via<T: Copy>(x: T): T {\n"
+            "    let f = twice<T>;\n"
+            "    let m = Box<T>.pick;\n"
+            "    return m(x, f(x));\n"
+            "}\n"
+            "fn apply(f: fn(i32): i32, x: i32): i32 { return f(x); }\n"
+            "fn main(): i32 {\n"
+            "    let g = twice<u32>;\n"
+            "    let h: fn(i64, i64): i64 = add<i64>;\n"
+            "    if (g(7) != 7) { return 1; }\n"
+            "    if (h(3, 4) != 3) { return 2; }\n"
+            "    let p = Box<u8>.pick;\n"
+            "    if (p(1, 2) != 2) { return 3; }\n"
+            "    if (via<i16>(5) != 5) { return 4; }\n"
+            "    if (apply(twice<i32>, 9) != 9) { return 5; }\n"
+            "    let lt = 1 < 2;\n"
+            "    if (!lt) { return 6; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        # Without args a generic fn still has no pointer; wrong arity / an unmet bound are the
+        # call's errors.
+        self.reject("module main;\nfn id<T>(x: T): T { return x; }\n"
+                    "fn main() { let f = id; }\n", "E0901", status="unsupported")
+        self.reject("module main;\nfn id<T>(x: T): T { return x; }\n"
+                    "fn main() { let f = id<u8, u8>; }\n", "E0102")
+        # A non-generic fn takes no type args as a value either (the call form's E0102).
+        self.reject("module main;\nfn g(x: u8): u8 { return x; }\n"
+                    "fn main() { let p = g<u8>; }\n", "E0102")
+        self.reject("module main;\nimport std::ops;\nstruct S { a: u8; }\n"
+                    "fn id<T: ops::Eq>(x: T): T { return x; }\n"
+                    "fn main() { let f = id<S>; }\n", "E0414")
+
     def test_closure_mut_reference_capture_passed_to_mut_param_run(self):
         # H4.6 (h4-4 debt BUG): a captured `h: &mut u64` passed to a `&mut u64` parameter
         # reborrows exclusively (FnMut env). Old code captured it shared -> E0102 "expected

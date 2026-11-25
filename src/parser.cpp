@@ -1517,7 +1517,10 @@ class Parser {
                         bool closes = o.height == height;
                         if (closes) {
                             const auto& next = ts[i + 1].text;
-                            closes = next == "(" || next == "." || next == "::" || next == "{";
+                            // D-C369 (H6.1b): `f<u32>` as a value ends at `;` `,` `)` `]`
+                            // (no comparison does: `a < b > ;` is no expression).
+                            closes = next == "(" || next == "." || next == "::" || next == "{" ||
+                                     next == ";" || next == "," || next == ")" || next == "]";
                         }
                         verdicts[o.at] = closes ? 1 : 2;
                         open.pop_back();

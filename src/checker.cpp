@@ -5711,7 +5711,14 @@ class Checker {
                    (owner_end == dot ||
                     (f->conformance_qualifier && qualified_member_name(*f) == e->text));
         };
-        if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall &&
+        // D-C369: `f<A>` / `Type<A>.m` as a value binds its args where the Name resolves
+        // (generic_function_value).
+        const auto fn_value = [&] {
+            return e->kind == Expr::Name && !local_root(e->text) &&
+                   (e->type_args_on_type ? owner_args()
+                                         : find_function(e->text, e->span) != nullptr);
+        };
+        if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall && !fn_value() &&
             (e->kind != Expr::Call || (e->type_args_on_type && !owner_args()) ||
              ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
               !memory_intrinsic_name(e->text) && !find_function(e->text, e->span)))) {
@@ -7723,9 +7730,25 @@ class Checker {
         }
         return nullptr;
     }
-    // The `fn(..)` pointer type of `f` (E0901 for the forms a pointer cannot carry yet).
-    Type function_pointer_of(const Function& f, Span span) {
-        if (!f.generics.empty()) {
+    // D-C369 (H6.1b): a generic fn named with explicit type args (`f<u32>`, `Box<u8>.cb`) as
+    // a value: the args bind as for a call with no arguments (generic_call records the
+    // instance and its link name; bounds, arity and inference errors are the call's), and the
+    // pointer type is the substituted signature.
+    Type generic_function_value(E& e, const Function& f) {
+        generic_call(e, f, std::nullopt, false);
+        Bindings bound;
+        if (e->instance_call) {
+            for (const auto& argument : e->instance_call->args) {
+                bound.emplace_back(argument);
+            }
+        }
+        bound.resize(f.generics.size());
+        return function_pointer_of(f, e->span, &bound);
+    }
+    // The `fn(..)` pointer type of `f` (E0901 for the forms a pointer cannot carry yet);
+    // `bound` = a generic fn's instance args (D-C369).
+    Type function_pointer_of(const Function& f, Span span, const Bindings* bound = nullptr) {
+        if (!f.generics.empty() && !bound) {
             s.fail("E0901",
                    "a generic function cannot become a function pointer yet; wrap one instance "
                    "in a non-generic fn",
@@ -7744,7 +7767,8 @@ class Checker {
                    "a function with replaced parameters cannot become a function pointer yet",
                    span);
         }
-        if (f.result.contains_borrow() || f.borrow_source) {
+        const Type returned = bound ? substitute(f, f.result, *bound) : f.result;
+        if (returned.contains_borrow() || f.borrow_source) {
             s.fail("E0901",
                    "a function pointer returning a borrow is not implemented (R4d d3 closures)",
                    span);
@@ -7752,11 +7776,11 @@ class Checker {
         std::vector<Type> params;
         params.reserve(f.parameters.size());
         for (const auto& p : f.parameters) {
-            params.push_back(p.type);
+            params.push_back(bound ? substitute(f, p.type, *bound) : p.type);
         }
         // R6a.7: a C-convention fn is an `extern C fn(A): R` (a native `fn(A): R` call would
         // use the Crux signature lowering: sret / aggregates differ).
-        return Type::function_pointer(std::move(params), f.result, f.c_abi != Function::CAbi::None,
+        return Type::function_pointer(std::move(params), returned, f.c_abi != Function::CAbi::None,
                                       f.c_variadic, f.abi);
     }
     // R4d d2: `f(x)` through a local fn pointer, `(e)(x)` / `a[i](x)` (parser: text "", args[0]
@@ -12282,6 +12306,9 @@ class Checker {
             }
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
+                if (e->type_args && !named->generics.empty()) {
+                    return std::nullopt; // D-C369: typed where it is checked
+                }
                 return function_pointer_of(*named, e->span);
             }
             return lookup(e->text, e->span).type;
@@ -13494,9 +13521,19 @@ class Checker {
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
                 // R4d d2: a named function as a value is its `fn(..)` pointer.
-                e->type = function_pointer_of(*named, e->span);
+                if (e->type_args && !e->type_args_on_type && named->generics.empty()) {
+                    s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
+                           e->span);
+                }
+                const bool instance = e->type_args && !named->generics.empty();
+                e->type = instance ? generic_function_value(e, *named)
+                                   : function_pointer_of(*named, e->span);
                 index_call(*e, *named, false);
-                e->link_name = named->link_name;
+                // A generic instance keeps the link name generic_call recorded; inside a
+                // generic body none is recorded and the clone substitutes it.
+                if (!instance || e->link_name.empty()) {
+                    e->link_name = named->link_name;
+                }
                 e->symbol = -1;
                 e->dyn_slot = Expr::fn_pointer_slot;
                 e->is_place = false;

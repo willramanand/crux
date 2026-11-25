@@ -108,6 +108,15 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
 - H6.1b [x] [O] vectorcall records: HFA / HVA (<= 4 same f32 / f64 members) `inreg` in unused XMM after the scalar
   pass, by reference when none left, non-HFA records = win64 rule; HFA results in XMM0-3; i128. Check: vectorcall
   HFA twin both ways (Win), E0609 rows removed. (h6-1b: `### H6.1b vectorcall records`, D-C368)
+- H6.1c [x] fn refs with explicit type args as values (H9.3d prerequisite, D-C366 / D-C369). Design:
+  - Parse: a `<..>` type-argument scan after a name also closes before `;` `,` `)` `]` (`let g = f<u32>;`,
+    `apply(f<i32>, 9)`); no comparison ends there, so `a < b` stays less-than.
+  - Check: a Name that names a generic fn with written args (`f<A>`, `Type<A>.m`) runs `generic_call` with no
+    arguments: explicit args bind (arity E0102, bounds E0414, uninferred E0102 as for a call), the instance
+    (`InstanceCall`) and its mangled link name are recorded, a generic body's `f<T>` substitutes in its clone.
+    Type = the substituted `fn(..)` pointer (`function_pointer_of` with the bindings). No args = E0901 as before.
+  - Lowering / instances: unchanged (any expression with `instance_call` is a root; `fn_pointer_slot` Name takes
+    the instance's address). Check: test_compiler `test_generic_fn_reference_with_type_args_run` (O0 + O2).
 - H6.2 [O] Link directives + weak import. Static rows need H4.3. Check: `llvm-readobj --sections --symbols` ELF +
   COFF (section, WEAK, visibility; skip with reason if tool absent); weak-absent import takes null path (run Win +
   Linux); E0825 per format; E0611; E0803 source vs bind config.
@@ -170,6 +179,8 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
   windows-x64 where both are one convention (portable code stays portable; `efiapi` likewise distinct).
 - D-C366 (H6.1) Generic body form (`extern <abi> fn f<T>`, methods of generic types) -> E0901 until H9.3d: a fn
   reference with explicit type args (`f<u32>`, `Box<T>.cb`) is itself E0901 today, so a thunk has no way to be named.
+- D-C369 (H6.1c) `f<A>` as a value: the type-argument scan closes before `;` `,` `)` `]` too (no turbofish);
+  explicit args must bind every parameter (no inference from an expected `fn(..)` type yet).
 - D-C367 (H6.1) Kept `Function::CAbi { None, Extern, Export, Local }` + separate `Abi` (doc said one merged enum):
   `Local` = body form (mangled `crux_fn_`, internal); `abi_call_conv` returns 0 for the target default (D-H6.1).
 
