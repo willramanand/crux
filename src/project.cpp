@@ -80,7 +80,12 @@ fs::path contained(const fs::path& root, const std::string& relative) {
     if (fs::path(relative).is_absolute()) {
         fail("PKG0001", "package source paths must be relative: " + relative);
     }
-    auto path = fs::weakly_canonical(root / relative);
+    // A name the OS cannot inspect (a segment over NAME_MAX, say) is refused, never thrown.
+    std::error_code error;
+    auto path = fs::weakly_canonical(root / relative, error);
+    if (error) {
+        fail("PKG0001", "package source path cannot be resolved: " + relative);
+    }
     auto at = path.begin();
     for (const auto& part : root) {
         if (at == path.end() || *at++ != part) {
@@ -600,7 +605,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         }
     }
     package.entry = contained(root, entry);
-    if (!fs::is_regular_file(package.entry)) {
+    std::error_code entry_error;
+    if (!fs::is_regular_file(package.entry, entry_error)) {
         fail("PKG0002", "missing package entry: " + package.entry.string());
     }
     if (package.entry.extension() != ".cx") {
@@ -635,9 +641,11 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             }
             auto path = required(*requirement, "path");
             auto version = (*requirement)["version"].value_or(std::string{});
-            const auto selected = fs::weakly_canonical(root / path);
-            if (!fs::is_directory(selected)) {
-                fail("PKG0002", "local dependency is unavailable: " + selected.string());
+            std::error_code selected_error;
+            const auto selected = fs::weakly_canonical(root / path, selected_error);
+            if (selected_error || !fs::is_directory(selected, selected_error)) {
+                fail("PKG0002", "local dependency is unavailable: " +
+                                    (selected_error ? path : selected.string()));
             }
             Dependency dependency{selected, version};
             toml::table locked{{"path", portable(selected, root)}, {"version", version}};
