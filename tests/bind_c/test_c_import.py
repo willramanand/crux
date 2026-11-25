@@ -515,7 +515,7 @@ def env_root_cases(crux, work):
                and not (root / ".crux" / "c-import" / "c" / "demo.cx").exists(), output)
     else:
         print("skip env-rooted include swap race (no junction / symlink support)")
-    builtins =MANIFEST + "clang_builtins = true\n"
+    builtins = MANIFEST + "clang_builtins = true\n"
     header = HEADER + "#include <stddef.h>\ntypedef struct demo_span { size_t len; } demo_span;\n"
     main = MAIN.replace("    return 0;\n}", "    let s = demo::demo_span { len: 3 };\n"
                         "    if (s.len != 3) {\n        return 4;\n    }\n    return 0;\n}")
