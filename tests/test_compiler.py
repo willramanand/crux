@@ -20291,6 +20291,55 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_fmt_handler_forms_matrix(self):
+        # HX1.4 (R5.9a): a `$".."` handler inside a generic fn body (per instance), with a
+        # `T: fmt::Describe` hole, inside a closure, in a loop, with an aligned literal hole;
+        # then each refused form with its code (call receivers keep ordinary lookup: E0100).
+        program = self.FMT_PRELUDE.replace("module main;", "module main; import std::fmt;") + (
+            "struct Tag impl fmt::Describe { n: i32; }\n"
+            "fn Tag.description(self: &Self): StringView { return \"tag\"; }\n"
+            "fn twice<T: Copy>(b: &mut Buffer, n: i32, t: T): bool {"
+            " let u = t; return wrote(b.try_write($\"<{n}>\")); }\n"
+            "fn put<T: fmt::Describe>(b: &mut Buffer, t: &T, n: i32): bool {"
+            " return wrote(b.try_write($\"{n}:{*t};\")); }\n"
+            "fn main(): i32 {\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = Buffer.over(&mut storage);\n"
+            "    if (!twice(&mut buf, 5, true) || !twice(&mut buf, 6, 1 as u8)) { return 1; }\n"
+            "    let k = 3;\n"
+            "    let f = fn(b: &mut Buffer): bool { return wrote(b.try_write($\"[{k}]\")); };\n"
+            "    if (!f(&mut buf)) { return 2; }\n"
+            "    var i = 0;\n"
+            "    while (i < 2) { if (!wrote(buf.try_write($\"{i}\"))) { return 3; } i += 1; }\n"
+            "    if (!wrote(buf.try_write($\"{\"x3y\",4}\"))) { return 4; }\n"
+            "    let t = Tag { n: 1 };\n"
+            "    if (!put(&mut buf, &t, 7)) { return 5; }\n"
+            "    if (!same(buf.as_bytes(), \"<5><6>[3]01 x3y7:tag;\")) { return 6; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        head = "module main; import std::fmt::Buffer; import std::fmt::FormatOverflow;\n"
+        local = "var s: u8[8] = [0; 8]; var b = Buffer.over(&mut s); "
+        rows = [
+            ("fn put<T: Copy>(b: &mut Buffer, t: T) { let r = b.try_write($\"{t}\"); }\n"
+             "fn main() {}", "E0102", "error"),
+            ("fn main() { " + local + "let x = 1; let p = &x; let r = b.try_write($\"{p}\"); }",
+             "E0102", "error"),
+            ("fn main() { " + local + "let x: i128 = 1; let r = b.try_write($\"{x}\"); }",
+             "E0901", "unsupported"),
+            ("const W: i32 = 4;\nfn main() { " + local +
+             "let x = 1; let r = b.try_write($\"{x,W}\"); }", "E0125", "error"),
+            ("fn main() { " + local +
+             "let x = 1; let r = Buffer.over(&mut s).try_write($\"{x}\"); }", "E0100", "error"),
+            ("fn main() { let x = 1; let v = $\"{x}\"; }", "E0901", "unsupported"),
+            ("fn main() { " + local + "let k = 1; let r = b.try_write($\"{$\"x{k}\",4}\"); }",
+             "E0901", "unsupported"),
+        ]
+        for body, code, status in rows:
+            with self.subTest(body=body):
+                self.reject(head + body + "\n", code, status)
+
     def test_fmt_int_vectors(self):
         # R5.9a: every tests/vectors/fmt_int.json case (.NET invariant culture output,
         # scripts/gen_fmt_int_vectors.ps1) through `buf.try_write($"{v<hole>}")`. main returns
