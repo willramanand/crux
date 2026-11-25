@@ -4,7 +4,7 @@
 /// ```crux
 /// // SAFETY: the library's initializers run here; `cl_add` has this C signature.
 /// unsafe {
-///     let lib = try Library.open(PathView.new("/opt/plugin/libcl.so".bytes()));
+///     let lib = try Library.open("/opt/plugin/libcl.so");
 ///     let add = try lib.symbol<extern C fn(c_int, c_int): c_int>("cl_add");
 ///     let three = add.get()(1, 2);
 /// }
@@ -28,6 +28,7 @@ module std::dylib;
 import std::collection::ArrayList;
 import std::collection;
 import std::memory;
+import std::path::PathLike;
 import std::path::PathView;
 import std::string::String;
 import std::string::StringView;
@@ -185,7 +186,11 @@ fn load_bare(bytes: Slice<u8>): Library fails DylibError {
 /// Loads the shared library at `path`: an absolute path, or a bare name searched in the system
 /// directories only (module doc, D-C68). Unsafe: the library's initializers run now, with no
 /// check of what they do.
-pub unsafe fn Library.open(path: PathView): Library fails DylibError {
+pub unsafe fn Library.open<ref P: PathLike>(path: P): Library fails DylibError {
+    return open_view(path.as_path_view());
+}
+
+fn open_view(path: PathView): Library fails DylibError {
     let bytes = path.as_bytes();
     if (!name_ok(bytes)) {
         return err(fail(DylibErrorKind.invalid_name, bytes, "".bytes()));

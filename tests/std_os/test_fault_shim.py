@@ -132,7 +132,7 @@ fn run(): i32 fails io::Error {
         fault_install();
         fault_install_reads();
     }
-    let path = PathView.new("f.txt".bytes());
+    let path = PathView.new("f.txt");
     var first: u8[1000] = [0; 1000];
     var second: u8[1000] = [0; 1000];
     for (var i: usize = 0; i < 1000; i += 1) {
@@ -206,7 +206,7 @@ fn run(): i32 fails io::Error {
         fault_fail_reads_after(-1);
     }
     // The harness checks the readable text of both errors (rule 9f).
-    match fs::read_file(PathView.new("missing".bytes()), AllocRef.heap()) {
+    match fs::read_file("missing", AllocRef.heap()) {
         ok(data) => {
             return ok(10);
         },
@@ -224,7 +224,7 @@ fn run(): i32 fails io::Error {
     try io::println($"{shown}");
     // R6a.4d: a plain write_file running out of space fails storage_full (no atomicity promised:
     // the file holds a prefix, removed here so the harness sees only f.txt).
-    let other = PathView.new("g.txt".bytes());
+    let other = PathView.new("g.txt");
     unsafe {
         fault_fail_writes_after(2);
     }

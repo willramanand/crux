@@ -394,7 +394,7 @@ const LONG_PATH: usize = 248;
 // first (GetFullPathNameW, R6a.4c) and then prefixed the same way; if that fails the path goes
 // to the OS as written and the call reports the error.
 fn wide_path(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
-    let view = PathView.with_style(path, Style.windows);
+    let view = PathView.with_style_bytes(path, Style.windows);
     if (path.len() < LONG_PATH) {
         return put_wide(path, out);
     }

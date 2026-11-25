@@ -15,6 +15,7 @@ import std::ffi::OsString;
 import std::io;
 import std::memory::AllocRef;
 import std::path::Path;
+import std::path::PathLike;
 import std::path::PathView;
 import std::string::StringView;
 @target::os("windows")
@@ -89,25 +90,37 @@ fn check_path(path: PathView) fails io::Error {
 }
 
 /// Opens an existing file for reading.
-pub fn File.open(path: PathView): File fails io::Error {
+pub fn File.open<ref P: PathLike>(path: P): File fails io::Error {
+    return open_view(path.as_path_view());
+}
+
+fn open_view(path: PathView): File fails io::Error {
     var options = OpenOptions.new();
     options.read = true;
-    return File.open_with(path, &options);
+    return open_with_view(path, &options);
 }
 
 /// Creates a file for writing, or truncates the existing one.
-pub fn File.create(path: PathView): File fails io::Error {
+pub fn File.create<ref P: PathLike>(path: P): File fails io::Error {
+    return create_view(path.as_path_view());
+}
+
+fn create_view(path: PathView): File fails io::Error {
     var options = OpenOptions.new();
     options.write = true;
     options.create = true;
     options.truncate = true;
-    return File.open_with(path, &options);
+    return open_with_view(path, &options);
 }
 
 /// Opens `path` as `options` say. Combinations that cannot work fail `invalid_input` before any
 /// OS call: no access at all, `truncate` without `write` (or with `append`), `create` /
 /// `create_new` without `write` / `append`.
-pub fn File.open_with(path: PathView, options: &OpenOptions): File fails io::Error {
+pub fn File.open_with<ref P: PathLike>(path: P, options: &OpenOptions): File fails io::Error {
+    return open_with_view(path.as_path_view(), options);
+}
+
+fn open_with_view(path: PathView, options: &OpenOptions): File fails io::Error {
     let writes = options.write || options.append;
     if (!options.read && !writes) {
         return err(invalid());
@@ -169,8 +182,12 @@ drop fn File(self: &mut File) {
 /// The whole file, in a list made with `allocator`. Reads to end of file, so a file that grows
 /// or shrinks meanwhile gives what was there at each read, never a cut-off short read; on a
 /// failure nothing partial is returned.
-pub fn read_file(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::Error {
-    var file = try File.open(path);
+pub fn read_file<ref P: PathLike>(path: P, allocator: AllocRef): ArrayList<u8> fails io::Error {
+    return read_file_view(path.as_path_view(), move allocator);
+}
+
+fn read_file_view(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::Error {
+    var file = try open_view(path);
     var out = ArrayList<u8>.using(move allocator);
     try io::read_to_end(&mut file, &mut out);
     return ok(move out);
@@ -178,14 +195,22 @@ pub fn read_file(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::E
 
 /// Writes `bytes` as the whole file (created, or truncated first). Not atomic: a failure can
 /// leave a partial file; see `write_atomic`.
-pub fn write_file(path: PathView, bytes: Slice<u8>) fails io::Error {
-    var file = try File.create(path);
+pub fn write_file<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error {
+    return write_file_view(path.as_path_view(), bytes);
+}
+
+fn write_file_view(path: PathView, bytes: Slice<u8>) fails io::Error {
+    var file = try create_view(path);
     try io::write_all(&mut file, bytes);
     return ok();
 }
 
 /// Deletes the file at `path`.
-pub fn remove_file(path: PathView) fails io::Error {
+pub fn remove_file<ref P: PathLike>(path: P) fails io::Error {
+    return remove_file_view(path.as_path_view());
+}
+
+fn remove_file_view(path: PathView) fails io::Error {
     try check_path(path);
     let bytes = path.as_bytes();
     match sys::remove_file(bytes) {
@@ -231,7 +256,7 @@ fn temp_beside(path: PathView, name: PathView, salt: u64): Path {
         file.push(hex_digit((value >> (60 - 4 * i)) & 15));
     }
     collection::extend_from_slice(&mut file, ".tmp".bytes());
-    let leaf = PathView.with_style(file.as_slice(), path.style());
+    let leaf = PathView.with_style_bytes(file.as_slice(), path.style());
     if let parent = path.parent() {
         return parent.join(leaf);
     }
@@ -269,7 +294,11 @@ fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Erro
 /// minus umask / inherited ACL). Copying the permissions is best effort: a file system that
 /// refuses the change (CIFS, FUSE, vfat) leaves the new file at the defaults and the write still
 /// succeeds.
-pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
+pub fn write_atomic<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error {
+    return write_atomic_view(path.as_path_view(), bytes);
+}
+
+fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
     try check_path(path);
     var name_end: usize = 0;
     if let name = path.file_name() {
@@ -297,7 +326,7 @@ pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
         if let name = path.file_name() {
             temp = temp_beside(path, name, tries as u64);
         }
-        match File.open_with(temp.view(), &options) {
+        match open_with_view(temp.view(), &options) {
             ok(file) => {
                 match fill(move file, bytes, keep_mode, mode) {
                     ok() => {},
@@ -334,7 +363,7 @@ pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
 
 // Best-effort removal of a temporary file; true when it went.
 fn fs_remove_quiet(path: PathView): bool {
-    return match remove_file(path) { ok() => true, err(e) => false, };
+    return match remove_file_view(path) { ok() => true, err(e) => false, };
 }
 
 // ---- Metadata and directories (R6a.4c) ----
@@ -420,12 +449,20 @@ fn stat_of(path: PathView, follow: bool): Metadata fails io::Error {
 
 /// Kind, size and modification time of what `path` names, following symlinks (a dangling
 /// link is `not_found`).
-pub fn metadata(path: PathView): Metadata fails io::Error {
+pub fn metadata<ref P: PathLike>(path: P): Metadata fails io::Error {
+    return metadata_view(path.as_path_view());
+}
+
+fn metadata_view(path: PathView): Metadata fails io::Error {
     return stat_of(path, true);
 }
 
 /// Like `metadata`, but a symlink (Windows: junction too) describes the link itself.
-pub fn symlink_metadata(path: PathView): Metadata fails io::Error {
+pub fn symlink_metadata<ref P: PathLike>(path: P): Metadata fails io::Error {
+    return symlink_metadata_view(path.as_path_view());
+}
+
+fn symlink_metadata_view(path: PathView): Metadata fails io::Error {
     return stat_of(path, false);
 }
 
@@ -433,7 +470,11 @@ pub fn symlink_metadata(path: PathView): Metadata fails io::Error {
 /// `not_found` means false; any other failure (no permission, NUL in the path) is an error,
 /// so "cannot tell" never reads as "missing". The answer can be stale by the time it is used:
 /// to create a file only when missing, use `OpenOptions.create_new` instead.
-pub fn exists(path: PathView): bool fails io::Error {
+pub fn exists<ref P: PathLike>(path: P): bool fails io::Error {
+    return exists_view(path.as_path_view());
+}
+
+fn exists_view(path: PathView): bool fails io::Error {
     match stat_of(path, true) {
         ok(m) => {
             return ok(true);
@@ -467,7 +508,11 @@ fn is_dir_now(path: PathView): bool {
 /// verbatim (`\\?\C:\..`); the prefix is dropped when the plain form names the same file
 /// (D849: drive or UNC form, under 260 bytes, no reserved device name such as `CON` / `nul.txt`,
 /// no name ending in `.` or space, no character Win32 paths forbid), else it is kept.
-pub fn canonical(path: PathView): Path fails io::Error {
+pub fn canonical<ref P: PathLike>(path: P): Path fails io::Error {
+    return canonical_view(path.as_path_view());
+}
+
+fn canonical_view(path: PathView): Path fails io::Error {
     try check_path(path);
     var out = ArrayList<u8>.new();
     match sys::final_path(path.as_bytes(), &mut out) {
@@ -582,7 +627,11 @@ fn simplify_verbatim(bytes: Slice<u8>): ArrayList<u8> {
 /// the drive's current directory, `.` / `..` folded, `/` -> `\`); a verbatim path comes back
 /// unchanged. POSIX (Rust's rule): joined to the current directory, `.` and repeated `/`
 /// dropped, `..` kept (it may cross a symlink), a leading `//` kept. Empty = `invalid_input`.
-pub fn absolute(path: PathView): Path fails io::Error {
+pub fn absolute<ref P: PathLike>(path: P): Path fails io::Error {
+    return absolute_view(path.as_path_view());
+}
+
+fn absolute_view(path: PathView): Path fails io::Error {
     if (path.is_empty()) {
         return err(invalid());
     }
@@ -653,7 +702,11 @@ fn absolute_of(path: PathView): Path fails io::Error {
 
 /// Creates the directory `path`; its parent must exist (`not_found` otherwise) and nothing may
 /// be at `path` (`already_exists`).
-pub fn create_dir(path: PathView) fails io::Error {
+pub fn create_dir<ref P: PathLike>(path: P) fails io::Error {
+    return create_dir_view(path.as_path_view());
+}
+
+fn create_dir_view(path: PathView) fails io::Error {
     try check_path(path);
     match sys::create_dir(path.as_bytes()) {
         ok() => {
@@ -668,11 +721,15 @@ pub fn create_dir(path: PathView) fails io::Error {
 /// Creates `path` and every missing parent. A directory that is already there (made by
 /// someone else meanwhile too: create_dir_all racing itself is fine) counts as success; a
 /// file in the way fails. Rust's rule: empty `path` = ok.
-pub fn create_dir_all(path: PathView) fails io::Error {
+pub fn create_dir_all<ref P: PathLike>(path: P) fails io::Error {
+    return create_dir_all_view(path.as_path_view());
+}
+
+fn create_dir_all_view(path: PathView) fails io::Error {
     if (path.is_empty()) {
         return ok();
     }
-    match create_dir(path) {
+    match create_dir_view(path) {
         ok() => {
             return ok();
         },
@@ -689,11 +746,11 @@ pub fn create_dir_all(path: PathView) fails io::Error {
         },
     }
     if let parent = path.parent() {
-        try create_dir_all(parent);
+        try create_dir_all_view(parent);
     } else {
         return err(io::Error { kind: io::ErrorKind.not_found, code: 0 });
     }
-    match create_dir(path) {
+    match create_dir_view(path) {
         ok() => {
             return ok();
         },
@@ -708,7 +765,11 @@ pub fn create_dir_all(path: PathView) fails io::Error {
 
 /// Removes the empty directory `path` (`directory_not_empty` otherwise). A symlink / junction
 /// to a directory: Windows removes the link; POSIX fails `not_a_directory`.
-pub fn remove_dir(path: PathView) fails io::Error {
+pub fn remove_dir<ref P: PathLike>(path: P) fails io::Error {
+    return remove_dir_view(path.as_path_view());
+}
+
+fn remove_dir_view(path: PathView) fails io::Error {
     try check_path(path);
     match sys::remove_dir(path.as_bytes()) {
         ok() => {
@@ -731,7 +792,11 @@ pub struct DirEntry {
 
 /// The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). The list
 /// is read in full before return, so changes made meanwhile may or may not show.
-pub fn read_dir(path: PathView): ArrayList<DirEntry> fails io::Error {
+pub fn read_dir<ref P: PathLike>(path: P): ArrayList<DirEntry> fails io::Error {
+    return read_dir_view(path.as_path_view());
+}
+
+fn read_dir_view(path: PathView): ArrayList<DirEntry> fails io::Error {
     try check_path(path);
     var names = ArrayList<OsString>.new();
     var kinds = ArrayList<u8>.new();
@@ -751,7 +816,7 @@ pub fn read_dir(path: PathView): ArrayList<DirEntry> fails io::Error {
             if (k == sys::KIND_UNKNOWN) {
                 // The file system did not say (POSIX DT_UNKNOWN): ask lstat.
                 let full = path.join(
-                    PathView.with_style(name.as_bytes(), path.style())
+                    PathView.with_style_bytes(name.as_bytes(), path.style())
                 );
                 k = match sys::stat_path(full.as_bytes(), false) {
                     ok(s) => s.kind,

@@ -269,7 +269,7 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   `normalize()` is Crux's own and lexical: drops `.`, folds `name/..`, keeps leading `..` of a relative
   path, drops `..` at a root, empty -> `.`, verbatim unchanged. Windows long paths: absolute drive / UNC
   >= 248 bytes -> normalize then `\\?\` / `\\?\UNC\` at the OS call; relative ones not prefixed (debt).
-  Alt: `PathView.new(StringView)` once D557 tracks views; process long-path manifest opt-in.
+  Alt: process long-path manifest opt-in. (Text constructors: D933.)
 - D849 (R6a.4c) dirs + metadata shape: `fs::canonical` drops the verbatim prefix of the
   GetFinalPathNameByHandleW answer only when the plain form reads the same (the `dunce` crate rules:
   `\\?\X:\..` or `\\?\UNC\..`, under 260 bytes, no reserved device name (CON PRN AUX NUL COM0-9 LPT0-9,
@@ -279,6 +279,14 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D933 (so-0, user 2026-11-25) path text API: `PathView.new` / `posix` / `windows` / `with_style` take
+  `text: StringView` (zero-cost, `from text`; StringView loans are tracked since D776); byte forms are
+  `from_bytes` / `posix_bytes` / `windows_bytes` / `with_style_bytes`. `std::path::PathLike`
+  (`fn as_path_view(self: &Self): PathView from self`) is implemented by `StringView` (target style),
+  `PathView` and `Path`; `join`, `push`, every `pub` path parameter of `std::fs` and `Library.open` take
+  `<ref P: PathLike>`, so `dir.join("lib.cx")` / `fs::exists("out")` need no wrapper. `&Path` is not
+  `PathLike` (pass `p.view()`; a by-value `Path` moves). Alt: Rust's `AsRef<Path>` (needs blanket
+  `&T` impls); overloads per type (no overloading).
 - D855 (fix-g3-main, R6a.5 review nit) `env::var_os` name bytes that are not WTF-8 (only reachable
   through `unsafe` `StringView.from_utf8_unchecked`) = `invalid_input` on Windows, like
   `fs::check_path` (D854), not unset: a refused input stays visible. POSIX passes the bytes.

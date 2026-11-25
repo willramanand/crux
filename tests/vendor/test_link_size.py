@@ -292,7 +292,7 @@ def main():
     # and no write / atomic / remove / stream / env code.
     (work / "fs_read.cx").write_text(
         "module fs_read;\nimport std::fs;\nimport std::memory::AllocRef;\nimport std::path::PathView;\n\n"
-        "fn main(): i32 {\n    match fs::read_file(PathView.new(\"fs_read.cx\".bytes()), AllocRef.heap()) {\n"
+        "fn main(): i32 {\n    match fs::read_file(\"fs_read.cx\", AllocRef.heap()) {\n"
         "        ok(data) => {\n            if (data.len() > 10) {\n                return 0;\n            }\n"
         "            return 1;\n        },\n        err(e) => {\n            return 2;\n        },\n    }\n}\n",
         encoding="utf-8")

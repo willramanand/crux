@@ -15,6 +15,7 @@ import std::collection;
 import std::ffi::OsStr;
 import std::ffi::OsString;
 import std::string::StringView;
+import std::string::view as sv;
 
 const SLASH: u8 = 47;
 const BACKSLASH: u8 = 92;
@@ -88,41 +89,85 @@ pub struct Cursor {
 }
 
 /// A borrowed path.
-pub ref struct PathView {
+pub ref struct PathView impl PathLike {
     bytes: Slice<u8>;
     win: bool;
 }
 
 /// An owned path (an `OsString` plus its style).
-pub struct Path {
+pub struct Path impl PathLike {
     os: OsString;
     win: bool;
 }
 
 // ---- Construction ----
 
-// A `PathView` borrows bytes (`"a/b".bytes()`, `OsString.as_bytes()`, `Path.view()`); there is
-// no constructor from a `StringView` value, since a view's loan is not tracked (D557).
+// A `PathView` borrows text (`PathView.posix("a/b")`) or OS bytes (`PathView.from_bytes`,
+// `OsString.as_bytes()`, `Path.view()`); both are zero-cost and keep the input's loan (D933).
+
+/// Text as a path of the target's style.
+pub fn PathView.new(text: StringView): Self from text {
+    return PathView { bytes: text.bytes(), win: is_windows(native_style()) };
+}
+
+/// Text as a path of `style`.
+pub fn PathView.with_style(text: StringView, style: Style): Self from text {
+    return PathView { bytes: text.bytes(), win: is_windows(style) };
+}
+
+/// Text as a POSIX path (`/` only, no prefixes).
+pub fn PathView.posix(text: StringView): Self from text {
+    return PathView { bytes: text.bytes(), win: false };
+}
+
+/// Text as a Windows path (`\` and `/`, prefixes).
+pub fn PathView.windows(text: StringView): Self from text {
+    return PathView { bytes: text.bytes(), win: true };
+}
 
 /// OS bytes (POSIX bytes / Windows WTF-8) as a path of the target's style.
-pub fn PathView.new(bytes: Slice<u8>): Self from bytes {
+pub fn PathView.from_bytes(bytes: Slice<u8>): Self from bytes {
     return PathView { bytes: bytes, win: is_windows(native_style()) };
 }
 
 /// Bytes as a path of `style`.
-pub fn PathView.with_style(bytes: Slice<u8>, style: Style): Self from bytes {
+pub fn PathView.with_style_bytes(bytes: Slice<u8>, style: Style): Self from bytes {
     return PathView { bytes: bytes, win: is_windows(style) };
 }
 
-/// Bytes as a POSIX path (`/` only, no prefixes).
-pub fn PathView.posix(bytes: Slice<u8>): Self from bytes {
+/// Bytes as a POSIX path.
+pub fn PathView.posix_bytes(bytes: Slice<u8>): Self from bytes {
     return PathView { bytes: bytes, win: false };
 }
 
-/// Bytes as a Windows path (`\` and `/`, prefixes).
-pub fn PathView.windows(bytes: Slice<u8>): Self from bytes {
+/// Bytes as a Windows path (WTF-8).
+pub fn PathView.windows_bytes(bytes: Slice<u8>): Self from bytes {
     return PathView { bytes: bytes, win: true };
 }
+
+/// Anything that reads as a borrowed path: `StringView` (target style), `PathView`, `Path`.
+/// Path-taking functions accept `P: PathLike`, so `dir.join("lib.cx")` needs no wrapper.
+pub interface PathLike {
+    /// This value as a path view.
+    fn as_path_view(self: &Self): PathView from self;
+}
+
+/// Itself.
+pub fn PathView.as_path_view(self: &Self): PathView from self {
+    return PathView { bytes: self.bytes, win: self.win };
+}
+
+/// The text as a path of the target's style.
+pub fn sv::StringView.as_path_view(self: &Self): PathView from self {
+    return PathView.new(*self);
+}
+
+/// `Path.view`.
+pub fn Path.as_path_view(self: &Self): PathView from self {
+    return self.view();
+}
+
+sv::StringView impl PathLike;
 
 fn is_windows(style: Style): bool {
     match (style) {
@@ -607,28 +652,32 @@ fn separator(win: bool): u8 {
 /// one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`)
 /// keeps only this path's prefix; otherwise `other` joins after a separator. Onto a verbatim
 /// path (`\\?\..`) `other`'s `.` / `..` are resolved first (the OS would read them literally).
-pub fn Path.push(self: &mut Self, other: PathView) {
+pub fn Path.push<ref P: PathLike>(self: &mut Self, other: P) {
+    push_view(self, other.as_path_view());
+}
+
+fn push_view(dest: &mut Path, other: PathView) {
     let o = other.layout();
     var replace = other.is_absolute();
-    if (self.win && o.prefix.len > 0) {
+    if (dest.win && o.prefix.len > 0) {
         replace = true;
     }
     var bytes = ArrayList<u8>.new();
-    let mine = self.os.as_bytes();
+    let mine = dest.os.as_bytes();
     if (!replace) {
-        let me = PathView { bytes: mine, win: self.win };
+        let me = PathView { bytes: mine, win: dest.win };
         let l = me.layout();
-        if (self.win && l.verbatim) {
-            self.os = OsString.from_bytes(push_verbatim(me, other));
+        if (dest.win && l.verbatim) {
+            dest.os = OsString.from_bytes(push_verbatim(me, other));
             return;
         }
-        if (self.win && o.has_root) {
+        if (dest.win && o.has_root) {
             collection::extend_from_slice(&mut bytes, mine[0..l.prefix.len]);
         } else {
             collection::extend_from_slice(&mut bytes, mine);
             let n = mine.len();
             var need_sep = n > 0 && !me.sep_at(n - 1, false);
-            if (self.win && l.prefix.len == n) {
+            if (dest.win && l.prefix.len == n) {
                 match (l.prefix.kind) {
                     .disk => {
                         need_sep = false;
@@ -637,12 +686,12 @@ pub fn Path.push(self: &mut Self, other: PathView) {
                 }
             }
             if (need_sep) {
-                bytes.push(separator(self.win));
+                bytes.push(separator(dest.win));
             }
         }
     }
     collection::extend_from_slice(&mut bytes, other.bytes);
-    self.os = OsString.from_bytes(move bytes);
+    dest.os = OsString.from_bytes(move bytes);
 }
 
 /// `Path.push` onto a verbatim path (D848 revised, HX1.6; Rust's `PathBuf::push`): the OS reads
@@ -731,9 +780,9 @@ fn push_verbatim(me: PathView, other: PathView): ArrayList<u8> {
 }
 
 /// This path followed by `other` (see `Path.push`).
-pub fn PathView.join(self: &Self, other: PathView): Path {
+pub fn PathView.join<ref P: PathLike>(self: &Self, other: P): Path {
     var out = self.to_path();
-    out.push(other);
+    push_view(&mut out, other.as_path_view());
     return move out;
 }
 

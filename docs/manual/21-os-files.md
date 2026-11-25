@@ -66,10 +66,12 @@ that import `std::env`, so others pay nothing.
 
 ## Paths: `std::path`
 
-A `PathView` borrows path bytes; a `Path` owns them (an `OsString` inside). Build a view from bytes:
-`PathView.new("src/main.cx".bytes())`, `PathView.new(os_string.as_bytes())` or `path.view()`. (There is no
-constructor from a `StringView` value: a view's borrow is not tracked yet.) Everything in `std::path` is
-lexical: no call reaches the file system.
+A `PathView` borrows path bytes; a `Path` owns them (an `OsString` inside). Build a view from text,
+`PathView.new("src/main.cx")` (or `.posix(..)` / `.windows(..)` for a fixed style), from OS bytes,
+`PathView.from_bytes(os_string.as_bytes())`, or from a `Path`, `path.view()`. Each borrows its input; no
+copy. Functions that take a path (`join`, `push`, `fs::read_file`, `File.open`, ..) accept any
+`PathLike`: a `StringView`, `PathView` or `Path`, so `dir.join("lib.cx")` and `fs::exists("out")` need no
+wrapper. Everything in `std::path` is lexical: no call reaches the file system.
 
 The rules follow Rust's `std::path`. `next_component` walks prefix, root, a leading `.`, then names and
 `..` (repeated separators and inner `.` skipped); `parent()`, `file_name()`, `extension()` and
@@ -84,24 +86,24 @@ import std::path::Path;
 import std::path::PathView;
 
 fn main(): i32 {
-    let p = PathView.posix("src/fmt/main.cx".bytes());
+    let p = PathView.posix("src/fmt/main.cx");
     if let ext = p.extension() {
         if (ext.len() != 2) {
             return 1;
         }
     }
     if let parent = p.parent() {
-        let joined = parent.join(PathView.posix("lib.cx".bytes()));
+        let joined = parent.join("lib.cx");
         if (joined.len() != 14) { // src/fmt/lib.cx
             return 2;
         }
     }
-    let n = PathView.posix("a/./b/../c/".bytes()).normalize();
+    let n = PathView.posix("a/./b/../c/").normalize();
     if (n.len() != 3) { // a/c
         return 3;
     }
-    let w = PathView.windows("C:\\work\\x.txt".bytes());
-    if (!w.is_absolute() || PathView.windows("\\work".bytes()).is_absolute()) {
+    let w = PathView.windows("C:\\work\\x.txt");
+    if (!w.is_absolute() || PathView.windows("\\work").is_absolute()) {
         return 4;
     }
     return 0;
@@ -131,7 +133,7 @@ import std::memory::AllocRef;
 import std::path::PathView;
 
 fn run(): i32 fails io::Error {
-    let path = PathView.new("manual-fs-demo.txt".bytes());
+    let path = PathView.new("manual-fs-demo.txt");
     try fs::write_atomic(path, "old".bytes());
     try fs::write_atomic(path, "new text".bytes());
     let data = try fs::read_file(path, AllocRef.heap());
@@ -210,22 +212,22 @@ import std::io;
 import std::path::PathView;
 
 fn run(): i32 fails io::Error {
-    let top = PathView.new("manual-dirs-demo".bytes());
-    let deep = PathView.new("manual-dirs-demo/a/b".bytes());
+    let top = PathView.new("manual-dirs-demo");
+    let deep = PathView.new("manual-dirs-demo/a/b");
     try fs::create_dir_all(deep);
     try fs::create_dir_all(deep); // already there: fine
-    try fs::write_file(PathView.new("manual-dirs-demo/a/note.txt".bytes()), "hi".bytes());
-    let info = try fs::metadata(PathView.new("manual-dirs-demo/a/note.txt".bytes()));
+    try fs::write_file("manual-dirs-demo/a/note.txt", "hi".bytes());
+    let info = try fs::metadata("manual-dirs-demo/a/note.txt");
     if (!info.is_file() || info.size != 2) {
         return ok(1);
     }
-    let entries = try fs::read_dir(PathView.new("manual-dirs-demo/a".bytes()));
+    let entries = try fs::read_dir("manual-dirs-demo/a");
     if (entries.len() != 2) {
         return ok(2);
     }
-    try fs::remove_file(PathView.new("manual-dirs-demo/a/note.txt".bytes()));
+    try fs::remove_file("manual-dirs-demo/a/note.txt");
     try fs::remove_dir(deep);
-    try fs::remove_dir(PathView.new("manual-dirs-demo/a".bytes()));
+    try fs::remove_dir("manual-dirs-demo/a");
     try fs::remove_dir(top);
     if (try fs::exists(top)) {
         return ok(3);

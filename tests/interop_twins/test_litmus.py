@@ -462,7 +462,7 @@ fn worker() {
 }
 
 fn stop_requested(): bool {
-    match fs::exists(PathView.new("STOP_PATH".bytes())) {
+    match fs::exists("STOP_PATH") {
         ok(yes) => { return yes; },
         err(e) => { return false; },
     }

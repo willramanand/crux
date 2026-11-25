@@ -30,7 +30,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::os` (10 items, `stdlib/std/os.cx`)
-- `std::path` (40 items, `stdlib/std/path.cx`)
+- `std::path` (48 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (26 items, `stdlib/std/slice.cx`)
@@ -251,7 +251,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `DylibError` | struct | `pub struct DylibError` | A failed `Library.open` / `open_beside_exe` / `symbol`: the kind, the name asked for and the OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing`. |
 | `Library` | struct | `pub struct Library` | A loaded shared library; unloaded when dropped. |
 | `Symbol` | ref struct | `pub ref struct Symbol<F>` | A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872). |
-| `Library.open` | fn | `pub unsafe fn Library.open(path: PathView): Library fails DylibError` | Loads the shared library at `path`: an absolute path, or a bare name searched in the system directories only (module doc, D-C68). |
+| `Library.open` | fn | `pub unsafe fn Library.open<ref P: PathLike>(path: P): Library fails DylibError` | Loads the shared library at `path`: an absolute path, or a bare name searched in the system directories only (module doc, D-C68). |
 | `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
 | `Library.symbol` | fn | `pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self` | The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw pointer (E0872 otherwise). |
 | `Symbol.get` | fn | `pub fn Symbol.get(self: &Self): F` | The symbol's value: the function pointer (or data pointer) itself. |
@@ -351,30 +351,30 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `OpenOptions` | struct | `pub struct OpenOptions` | How `File.open_with` opens a file (all false from `OpenOptions.new()`). |
 | `OpenOptions.new` | fn | `pub fn OpenOptions.new(): Self` | No access, no creation. |
 | `File` | struct | `pub struct File impl io::Read, io::Write` | An open file. |
-| `File.open` | fn | `pub fn File.open(path: PathView): File fails io::Error` | Opens an existing file for reading. |
-| `File.create` | fn | `pub fn File.create(path: PathView): File fails io::Error` | Creates a file for writing, or truncates the existing one. |
-| `File.open_with` | fn | `pub fn File.open_with(path: PathView, options: &OpenOptions): File fails io::Error` | Opens `path` as `options` say. |
+| `File.open` | fn | `pub fn File.open<ref P: PathLike>(path: P): File fails io::Error` | Opens an existing file for reading. |
+| `File.create` | fn | `pub fn File.create<ref P: PathLike>(path: P): File fails io::Error` | Creates a file for writing, or truncates the existing one. |
+| `File.open_with` | fn | `pub fn File.open_with<ref P: PathLike>(path: P, options: &OpenOptions): File fails io::Error` | Opens `path` as `options` say. |
 | `File.read` | fn | `pub fn File.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | One OS read (0 = end of file). |
 | `File.write` | fn | `pub fn File.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | One OS write (may be short). |
-| `read_file` | fn | `pub fn read_file(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::Error` | The whole file, in a list made with `allocator`. |
-| `write_file` | fn | `pub fn write_file(path: PathView, bytes: Slice<u8>) fails io::Error` | Writes `bytes` as the whole file (created, or truncated first). |
-| `remove_file` | fn | `pub fn remove_file(path: PathView) fails io::Error` | Deletes the file at `path`. |
-| `write_atomic` | fn | `pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
+| `read_file` | fn | `pub fn read_file<ref P: PathLike>(path: P, allocator: AllocRef): ArrayList<u8> fails io::Error` | The whole file, in a list made with `allocator`. |
+| `write_file` | fn | `pub fn write_file<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Writes `bytes` as the whole file (created, or truncated first). |
+| `remove_file` | fn | `pub fn remove_file<ref P: PathLike>(path: P) fails io::Error` | Deletes the file at `path`. |
+| `write_atomic` | fn | `pub fn write_atomic<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
 | `FileKind` | enum | `pub enum FileKind` | What a path or directory entry names. |
 | `Metadata` | struct | `pub struct Metadata` | What `metadata` / `symlink_metadata` found. |
 | `Metadata.is_file` | fn | `pub fn Metadata.is_file(self: &Self): bool` | True for a regular file. |
 | `Metadata.is_dir` | fn | `pub fn Metadata.is_dir(self: &Self): bool` | True for a directory. |
 | `Metadata.is_symlink` | fn | `pub fn Metadata.is_symlink(self: &Self): bool` | True for a symlink (only from `symlink_metadata`). |
-| `metadata` | fn | `pub fn metadata(path: PathView): Metadata fails io::Error` | Kind, size and modification time of what `path` names, following symlinks (a dangling link is `not_found`). |
-| `symlink_metadata` | fn | `pub fn symlink_metadata(path: PathView): Metadata fails io::Error` | Like `metadata`, but a symlink (Windows: junction too) describes the link itself. |
-| `exists` | fn | `pub fn exists(path: PathView): bool fails io::Error` | True when `path` names something (symlinks followed: a dangling link is false). |
-| `canonical` | fn | `pub fn canonical(path: PathView): Path fails io::Error` | The absolute path of `path` with every symlink / junction resolved and `.` / `..` gone (realpath(3) / GetFinalPathNameByHandleW). |
-| `absolute` | fn | `pub fn absolute(path: PathView): Path fails io::Error` | `path` made absolute without touching the file system beyond the current directory (symlinks are not resolved; `path` need not exist). |
-| `create_dir` | fn | `pub fn create_dir(path: PathView) fails io::Error` | Creates the directory `path`; its parent must exist (`not_found` otherwise) and nothing may be at `path` (`already_exists`). |
-| `create_dir_all` | fn | `pub fn create_dir_all(path: PathView) fails io::Error` | Creates `path` and every missing parent. |
-| `remove_dir` | fn | `pub fn remove_dir(path: PathView) fails io::Error` | Removes the empty directory `path` (`directory_not_empty` otherwise). |
+| `metadata` | fn | `pub fn metadata<ref P: PathLike>(path: P): Metadata fails io::Error` | Kind, size and modification time of what `path` names, following symlinks (a dangling link is `not_found`). |
+| `symlink_metadata` | fn | `pub fn symlink_metadata<ref P: PathLike>(path: P): Metadata fails io::Error` | Like `metadata`, but a symlink (Windows: junction too) describes the link itself. |
+| `exists` | fn | `pub fn exists<ref P: PathLike>(path: P): bool fails io::Error` | True when `path` names something (symlinks followed: a dangling link is false). |
+| `canonical` | fn | `pub fn canonical<ref P: PathLike>(path: P): Path fails io::Error` | The absolute path of `path` with every symlink / junction resolved and `.` / `..` gone (realpath(3) / GetFinalPathNameByHandleW). |
+| `absolute` | fn | `pub fn absolute<ref P: PathLike>(path: P): Path fails io::Error` | `path` made absolute without touching the file system beyond the current directory (symlinks are not resolved; `path` need not exist). |
+| `create_dir` | fn | `pub fn create_dir<ref P: PathLike>(path: P) fails io::Error` | Creates the directory `path`; its parent must exist (`not_found` otherwise) and nothing may be at `path` (`already_exists`). |
+| `create_dir_all` | fn | `pub fn create_dir_all<ref P: PathLike>(path: P) fails io::Error` | Creates `path` and every missing parent. |
+| `remove_dir` | fn | `pub fn remove_dir<ref P: PathLike>(path: P) fails io::Error` | Removes the empty directory `path` (`directory_not_empty` otherwise). |
 | `DirEntry` | struct | `pub struct DirEntry` | One entry of `read_dir`: its file name (no directory part) and kind (a symlink is `symlink`, not followed). |
-| `read_dir` | fn | `pub fn read_dir(path: PathView): ArrayList<DirEntry> fails io::Error` | The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). |
+| `read_dir` | fn | `pub fn read_dir<ref P: PathLike>(path: P): ArrayList<DirEntry> fails io::Error` | The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). |
 
 ## `std::hash`
 
@@ -661,12 +661,20 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `ComponentKind` | enum | `pub enum ComponentKind` | What a component is. |
 | `Component` | struct | `pub struct Component` | One component: its kind and its byte range in the path (`PathView.part` gives the bytes). |
 | `Cursor` | struct | `pub struct Cursor` | Where `PathView.next_component` continues; start with `PathView.cursor()`. |
-| `PathView` | ref struct | `pub ref struct PathView` | A borrowed path. |
-| `Path` | struct | `pub struct Path` | An owned path (an `OsString` plus its style). |
-| `PathView.new` | fn | `pub fn PathView.new(bytes: Slice<u8>): Self from bytes` | OS bytes (POSIX bytes / Windows WTF-8) as a path of the target's style. |
-| `PathView.with_style` | fn | `pub fn PathView.with_style(bytes: Slice<u8>, style: Style): Self from bytes` | Bytes as a path of `style`. |
-| `PathView.posix` | fn | `pub fn PathView.posix(bytes: Slice<u8>): Self from bytes` | Bytes as a POSIX path (`/` only, no prefixes). |
-| `PathView.windows` | fn | `pub fn PathView.windows(bytes: Slice<u8>): Self from bytes` | Bytes as a Windows path (`\` and `/`, prefixes). |
+| `PathView` | ref struct | `pub ref struct PathView impl PathLike` | A borrowed path. |
+| `Path` | struct | `pub struct Path impl PathLike` | An owned path (an `OsString` plus its style). |
+| `PathView.new` | fn | `pub fn PathView.new(text: StringView): Self from text` | Text as a path of the target's style. |
+| `PathView.with_style` | fn | `pub fn PathView.with_style(text: StringView, style: Style): Self from text` | Text as a path of `style`. |
+| `PathView.posix` | fn | `pub fn PathView.posix(text: StringView): Self from text` | Text as a POSIX path (`/` only, no prefixes). |
+| `PathView.windows` | fn | `pub fn PathView.windows(text: StringView): Self from text` | Text as a Windows path (`\` and `/`, prefixes). |
+| `PathView.from_bytes` | fn | `pub fn PathView.from_bytes(bytes: Slice<u8>): Self from bytes` | OS bytes (POSIX bytes / Windows WTF-8) as a path of the target's style. |
+| `PathView.with_style_bytes` | fn | `pub fn PathView.with_style_bytes(bytes: Slice<u8>, style: Style): Self from bytes` | Bytes as a path of `style`. |
+| `PathView.posix_bytes` | fn | `pub fn PathView.posix_bytes(bytes: Slice<u8>): Self from bytes` | Bytes as a POSIX path. |
+| `PathView.windows_bytes` | fn | `pub fn PathView.windows_bytes(bytes: Slice<u8>): Self from bytes` | Bytes as a Windows path (WTF-8). |
+| `PathLike` | interface | `pub interface PathLike` | Anything that reads as a borrowed path: `StringView` (target style), `PathView`, `Path`. |
+| `PathView.as_path_view` | fn | `pub fn PathView.as_path_view(self: &Self): PathView from self` | Itself. |
+| `sv::StringView.as_path_view` | fn | `pub fn sv::StringView.as_path_view(self: &Self): PathView from self` | The text as a path of the target's style. |
+| `Path.as_path_view` | fn | `pub fn Path.as_path_view(self: &Self): PathView from self` | `Path.view`. |
 | `PathView.as_bytes` | fn | `pub fn PathView.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
 | `PathView.style` | fn | `pub fn PathView.style(self: &Self): Style` | The style. |
 | `PathView.len` | fn | `pub fn PathView.len(self: &Self): usize` | Length in bytes. |
@@ -691,8 +699,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Path.as_bytes` | fn | `pub fn Path.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
 | `Path.len` | fn | `pub fn Path.len(self: &Self): usize` | Length in bytes. |
 | `Path.as_os_str` | fn | `pub fn Path.as_os_str(self: &Self): OsStr from self` | A borrowed OS string. |
-| `Path.push` | fn | `pub fn Path.push(self: &mut Self, other: PathView)` | Appends `other` the way Rust's `PathBuf::push` does: an absolute `other` (or, on Windows, one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`) keeps only this pa... |
-| `PathView.join` | fn | `pub fn PathView.join(self: &Self, other: PathView): Path` | This path followed by `other` (see `Path.push`). |
+| `Path.push` | fn | `pub fn Path.push<ref P: PathLike>(self: &mut Self, other: P)` | Appends `other` the way Rust's `PathBuf::push` does: an absolute `other` (or, on Windows, one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`) keeps only this pa... |
+| `PathView.join` | fn | `pub fn PathView.join<ref P: PathLike>(self: &Self, other: P): Path` | This path followed by `other` (see `Path.push`). |
 | `PathView.normalize` | fn | `pub fn PathView.normalize(self: &Self): Path` | The lexical normal form: `.` dropped, `name/..` pairs removed, `..` at a root dropped, repeated separators collapsed, separators written as the style's own (`\` on Windows), no trailing separator. |
 
 ## `std::process`

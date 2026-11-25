@@ -23114,7 +23114,7 @@ fn main(): i32 {
 
             fn main() fails io::Error {
                 try io::println("before");
-                try fs::remove_file(PathView.new("no-such-file.txt".bytes()));
+                try fs::remove_file("no-such-file.txt");
                 try io::println("after");
                 return ok();
             }
@@ -23762,7 +23762,7 @@ fn main(): i32 {
                 if (style == 'w' as u8) {
                     st = Style.windows;
                 }
-                line(&mut out, PathView.with_style(bytes[a..b], st), PathView.with_style(bytes[c..d], st));
+                line(&mut out, PathView.with_style_bytes(bytes[a..b], st), PathView.with_style_bytes(bytes[c..d], st));
                 i = d + 1;
             }
             var o = io::stdout();
@@ -23896,6 +23896,77 @@ fn main(): i32 {
                     self.assertEqual(line.split("\t"), want, f"{v[0]} {v[1]!r}")
                 self.assertEqual(len(got), len(self.PATH_VECTORS) + 1)
 
+    def test_path_text_api(self):
+        # D933: PathView constructors take text (zero-cost, loan from the text), byte forms are
+        # `*_bytes` / `from_bytes`, and `join` / `push` take any PathLike (StringView, PathView,
+        # Path), so a literal joins without a wrapper.
+        program = textwrap.dedent("""\
+            module main;
+            import std::path::Path;
+            import std::path::PathView;
+            import std::path::Style;
+            import std::string::StringView;
+
+            fn same(a: Slice<u8>, b: StringView): bool {
+                let t = b.bytes();
+                if (a.len() != t.len()) {
+                    return false;
+                }
+                for (var i: usize = 0; i < a.len(); i += 1) {
+                    if (a[i] != t[i]) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            fn main(): i32 {
+                let p = PathView.posix("src/fmt/main.cx");
+                if let parent = p.parent() {
+                    let lib = parent.join("lib.cx");
+                    if (!same(lib.as_bytes(), "src/fmt/lib.cx")) {
+                        return 1;
+                    }
+                    var q = parent.to_path();
+                    q.push("x");
+                    q.push(lib.view().file_name() ?? PathView.posix(""));
+                    let r = PathView.posix("y").join(move q);
+                    if (!same(r.as_bytes(), "y/src/fmt/x/lib.cx")) {
+                        return 2;
+                    }
+                } else {
+                    return 3;
+                }
+                let n = PathView.posix("a/./b/../c/").normalize();
+                if (!same(n.as_bytes(), "a/c")) {
+                    return 4;
+                }
+                let w = PathView.windows("C:\\\\work\\\\x.txt");
+                if (!w.is_absolute() || PathView.windows("\\\\work").is_absolute()) {
+                    return 5;
+                }
+                let b = PathView.with_style_bytes("C:/a".bytes(), Style.windows);
+                if (!b.is_absolute() || PathView.posix_bytes("C:/a".bytes()).is_absolute()) {
+                    return 6;
+                }
+                if (!same(PathView.windows_bytes("d\\\\e".bytes()).join("f").as_bytes(), "d\\\\e\\\\f")) {
+                    return 7;
+                }
+                if (PathView.from_bytes("q".bytes()).len() != 1 || PathView.new("q/r").len() != 3) {
+                    return 8;
+                }
+                if (PathView.with_style("C:/a", Style.posix).is_absolute()) {
+                    return 9;
+                }
+                return 0;
+            }
+            """)
+        self.native(program, exit_code=0)
+        # The view borrows the text: a view of a dropped String cannot escape.
+        self.reject("module main;\nimport std::path::PathView;\nimport std::string::String;\n"
+                    "fn bad(): PathView { let s = String.from(\"a/b\"); "
+                    "return PathView.posix(s.view()); }\nfn main() { let v = bad(); }\n", "E0204")
+
     FS_PROGRAM = """\
         module main;
         import std::io;
@@ -23938,24 +24009,24 @@ fn main(): i32 {
 
         fn run(): i32 fails io::Error {
             // Empty file.
-            try fs::write_file(PathView.new("empty.bin".bytes()), "".bytes());
-            let empty = try read(PathView.new("empty.bin".bytes()));
+            try fs::write_file("empty.bin", "".bytes());
+            let empty = try read(PathView.new("empty.bin"));
             if (empty.len() != 0) { return ok(1); }
             // Binary: every byte value, 70 KiB (crosses the 8 KiB read chunk).
             var data = ArrayList<u8>.new();
             for (var i: usize = 0; i < 71680; i += 1) {
                 data.push((i * 7 % 256) as u8);
             }
-            try fs::write_file(PathView.new("bin.dat".bytes()), data.as_slice());
-            let back = try read(PathView.new("bin.dat".bytes()));
+            try fs::write_file("bin.dat", data.as_slice());
+            let back = try read(PathView.new("bin.dat"));
             if (!same(&back, data.as_slice())) { return ok(2); }
             // Missing file.
-            match read(PathView.new("missing.txt".bytes())) {
+            match read(PathView.new("missing.txt")) {
                 ok(x) => { return ok(3); },
                 err(e) => { if (!kind_is(e, io::ErrorKind.not_found)) { return ok(4); } },
             }
             // NUL inside the path: refused before any OS call.
-            match fs::write_file(PathView.new("bin.dat\\u{0}x".bytes()), "a".bytes()) {
+            match fs::write_file("bin.dat\\u{0}x", "a".bytes()) {
                 ok() => { return ok(5); },
                 err(e) => { if (!kind_is(e, io::ErrorKind.invalid_input)) { return ok(6); } },
             }
@@ -23963,40 +24034,40 @@ fn main(): i32 {
             var excl = OpenOptions.new();
             excl.write = true;
             excl.create_new = true;
-            match File.open_with(PathView.new("bin.dat".bytes()), &excl) {
+            match File.open_with("bin.dat", &excl) {
                 ok(f) => { return ok(7); },
                 err(e) => { if (!kind_is(e, io::ErrorKind.already_exists)) { return ok(8); } },
             }
             // Append.
-            try fs::write_file(PathView.new("log.txt".bytes()), "ab".bytes());
+            try fs::write_file("log.txt", "ab".bytes());
             {
                 var app = OpenOptions.new();
                 app.append = true;
-                var f = try File.open_with(PathView.new("log.txt".bytes()), &app);
+                var f = try File.open_with("log.txt", &app);
                 try io::write_all(&mut f, "cd".bytes());
             }
-            let log = try read(PathView.new("log.txt".bytes()));
+            let log = try read(PathView.new("log.txt"));
             if (!same(&log, "abcd".bytes())) { return ok(9); }
             // Invalid option combination.
             var bad = OpenOptions.new();
             bad.read = true;
             bad.truncate = true;
-            match File.open_with(PathView.new("log.txt".bytes()), &bad) {
+            match File.open_with("log.txt", &bad) {
                 ok(f) => { return ok(10); },
                 err(e) => { if (!kind_is(e, io::ErrorKind.invalid_input)) { return ok(11); } },
             }
             // write_atomic: new file, then replace.
-            try fs::write_atomic(PathView.new("atom.txt".bytes()), "old".bytes());
-            try fs::write_atomic(PathView.new("atom.txt".bytes()), "new content".bytes());
-            let atom = try read(PathView.new("atom.txt".bytes()));
+            try fs::write_atomic("atom.txt", "old".bytes());
+            try fs::write_atomic("atom.txt", "new content".bytes());
+            let atom = try read(PathView.new("atom.txt"));
             if (!same(&atom, "new content".bytes())) { return ok(12); }
             // write_atomic onto a directory fails; the temp file is removed (checked by the harness).
-            match fs::write_atomic(PathView.new("sub".bytes()), "x".bytes()) {
+            match fs::write_atomic("sub", "x".bytes()) {
                 ok() => { return ok(13); },
                 err(e) => {},
             }
             // No file name.
-            match fs::write_atomic(PathView.new("..".bytes()), "x".bytes()) {
+            match fs::write_atomic("..", "x".bytes()) {
                 ok() => { return ok(14); },
                 err(e) => { if (!kind_is(e, io::ErrorKind.invalid_input)) { return ok(15); } },
             }
@@ -24010,7 +24081,7 @@ fn main(): i32 {
                 for (var i: usize = 0; i < 120; i += 1) {
                     name.push(letters[k]);
                 }
-                long.push(PathView.new(name.as_slice()));
+                long.push(PathView.from_bytes(name.as_slice()));
             }
             if (long.len() <= 300) { return ok(16); }
             try fs::write_file(long.view(), "long".bytes());
@@ -24021,8 +24092,8 @@ fn main(): i32 {
             if (!same(&got2, "longer".bytes())) { return ok(18); }
             try fs::remove_file(long.view());
             // remove_file.
-            try fs::remove_file(PathView.new("log.txt".bytes()));
-            match fs::remove_file(PathView.new("log.txt".bytes())) {
+            try fs::remove_file("log.txt");
+            match fs::remove_file("log.txt") {
                 ok() => { return ok(19); },
                 err(e) => { if (!kind_is(e, io::ErrorKind.not_found)) { return ok(20); } },
             }
@@ -24084,11 +24155,11 @@ fn main(): i32 {
             import std::path::PathView;
 
             fn main(): i32 {
-                let v = PathView.new(".".bytes());
+                let v = PathView.new(".");
                 var n = 0;
                 match fs::metadata(v) { ok(m) => { if (m.is_dir()) { n += 1; } }, err(e) => { return 9; }, }
                 match fs::read_dir(v) { ok(list) => { n += 1; }, err(e) => { return 8; }, }
-                let f = PathView.new("aligned.txt".bytes());
+                let f = PathView.new("aligned.txt");
                 match fs::write_atomic(f, "x".bytes()) { ok() => { n += 1; }, err(e) => { return 7; }, }
                 match fs::write_atomic(f, "y".bytes()) { ok() => { n += 1; }, err(e) => { return 6; }, }
                 return n;
@@ -24126,7 +24197,7 @@ fn main(): i32 {
         // Run in the directory the harness prepared. Prints `key=value` lines; exit 0 = every check
         // passed, else the failing check's number. `race <tag>`: create_dir_all on shared deep paths.
         fn p(bytes: Slice<u8>): PathView from bytes {
-            return PathView.new(bytes);
+            return PathView.from_bytes(bytes);
         }
 
         fn say(out: &mut io::Stdout, key: StringView, value: Slice<u8>) fails io::Error {
@@ -24181,7 +24252,7 @@ fn main(): i32 {
             for (var i: u64 = 0; i < 200; i += 1) {
                 var path = Path.from("race");
                 let n = digits(i);
-                path.push(PathView.new(n.as_slice()));
+                path.push(PathView.from_bytes(n.as_slice()));
                 path.push(p("x/y/z".bytes()));
                 try fs::create_dir_all(path.view());
                 if (!(try fs::metadata(path.view())).is_dir()) { return ok(1); }
@@ -24240,7 +24311,7 @@ fn main(): i32 {
                     } else {
                         collection::extend_from_slice(&mut raw, "\\dot.".bytes());
                     }
-                    let c = try fs::canonical(PathView.new(raw.as_slice()));
+                    let c = try fs::canonical(PathView.from_bytes(raw.as_slice()));
                     try say(&mut out, "canon_odd", c.as_bytes());
                 }
             }
@@ -24319,7 +24390,7 @@ fn main(): i32 {
                 for (var i: usize = 0; i < 130; i += 1) {
                     name.push(letters[k]);
                 }
-                long.push(PathView.new(name.as_slice()));
+                long.push(PathView.from_bytes(name.as_slice()));
             }
             try fs::create_dir_all(long.view());
             if (!(try fs::metadata(long.view())).is_dir()) { return ok(33); }
@@ -24475,7 +24546,7 @@ fn main(): i32 {
             for (var r: usize = 0; r < rounds; r += 1) {
                 let entries = try fs::read_dir(dir);
                 for (var i: usize = 0; i < entries.len(); i += 1) {
-                    let child = dir.join(PathView.new(entries[i].name.as_bytes()));
+                    let child = dir.join(PathView.from_bytes(entries[i].name.as_bytes()));
                     match fs::metadata(child.view()) {
                         ok(m) => {
                             seen += 1;
@@ -24509,7 +24580,7 @@ fn main(): i32 {
             }
             // Cases by first letter: read, atomic, meta, canon, tree, deleted, listing.
             let case = args[1].as_bytes()[0];
-            let path = PathView.new(args[2].as_bytes());
+            let path = PathView.from_bytes(args[2].as_bytes());
             var outcome: i32 = 0;
             if (case == 'r' as u8) {
                 match whole(path) { ok() => {}, err(e) => { try report(e); }, }
@@ -24686,7 +24757,7 @@ fn main(): i32 {
             }
             // Not WTF-8 (0xFF): Windows would alias it with U+FFFD; POSIX takes the bytes.
             let bad: u8[5] = [98, 255, 46, 116, 120];
-            let p = PathView.new(&bad);
+            let p = PathView.from_bytes(&bad);
             try show("write", match fs::write_file(p, "x".bytes()) { ok() => null, err(e) => e, });
             try show("atomic", match fs::write_atomic(p, "x".bytes()) { ok() => null, err(e) => e, });
             try show("read", match fs::read_file(p, AllocRef.heap()) { ok(d) => null, err(e) => e, });
@@ -24702,7 +24773,7 @@ fn main(): i32 {
             }
             try show("env", name_failed);
             // write_atomic onto a symlink replaces the link, never writes through it.
-            let link = PathView.new("link".bytes());
+            let link = PathView.new("link");
             if (try fs::exists(link)) {
                 try show("link", match fs::write_atomic(link, "new".bytes()) { ok() => null, err(e) => e, });
             }

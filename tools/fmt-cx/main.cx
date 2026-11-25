@@ -169,7 +169,7 @@ fn fail(code: StringView, message: StringView, what: Slice<u8>): void fails Stop
 }
 
 fn absolute(given: Slice<u8>): Path fails Stop {
-    match fs::absolute(PathView.new(given)) {
+    match fs::absolute(PathView.from_bytes(given)) {
         ok(path) => {
             return ok(path.view().normalize());
         },
@@ -311,7 +311,7 @@ fn walk(tool: &mut Tool, dir: &Path): void fails Stop {
     while (j < order.len()) {
         let entry = &entries[order[j]];
         let name = entry.name.as_bytes();
-        let child = dir.view().join(PathView.new(name));
+        let child = dir.view().join(PathView.from_bytes(name));
         match utf8::view(name) {
             ok(text) => {
                 try visit(tool, &child, entry.kind, text);
@@ -332,7 +332,7 @@ fn response_file(tool: &mut Tool, list: Slice<u8>): void fails Stop {
         try io::eprintln("FMT0001: @ must be followed by a path list file");
         return err(.reported);
     }
-    let path = PathView.new(list).to_path();
+    let path = PathView.from_bytes(list).to_path();
     let bytes = try read_all(&path, "cannot read path list: @");
     let body = bytes.as_slice()[bom(bytes.as_slice())..bytes.len()];
     // C++ checks each line for a NUL byte, then for UTF-8, before using any path.
@@ -654,7 +654,7 @@ fn options_for(tool: &mut Tool, file: PathView): writer::Options fails Stop {
         tool.cache_options = writer::defaults();
         var at = dir.to_path();
         while (true) {
-            let candidate = at.view().join(PathView.new("crux-fmt.toml".bytes()));
+            let candidate = at.view().join("crux-fmt.toml");
             var kind = 0;
             match fs::metadata(candidate.view()) {
                 ok(m) => {
@@ -816,7 +816,9 @@ fn run_files(
     while (i < tool.entries.len()) {
         let e = tool.entries[i];
         if (!e.dropped) {
-            let path = PathView.new(tool.names.as_slice()[e.name_start..e.name_end]).to_path();
+            let path = PathView.from_bytes(
+                tool.names.as_slice()[e.name_start..e.name_end]
+            ).to_path();
             let regular = match fs::metadata(path.view()) {
                 ok(m) => m.is_file(),
                 err(x) => false,
@@ -853,7 +855,7 @@ fn run_files(
         while (i < tool.entries.len()) {
             let e = tool.entries[i];
             if (!e.dropped) {
-                let path = PathView.new(
+                let path = PathView.from_bytes(
                     tool.names.as_slice()[e.name_start..e.name_end]
                 ).to_path();
                 let same_bytes = match fs::read_file(path.view(), AllocRef.heap()) {
@@ -885,7 +887,9 @@ fn run_files(
             } else {
                 // Write through links: replace the canonical target, not a link to it.
                 match fs::write_atomic(
-                    PathView.new(tool.keys.as_slice()[e.key_start..e.key_end]),
+                    PathView.from_bytes(
+                        tool.keys.as_slice()[e.key_start..e.key_end]
+                    ),
                     tool.outs.as_slice()[e.out_start..e.out_end]
                 ) {
                     ok() => {},
