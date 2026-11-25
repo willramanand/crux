@@ -720,7 +720,7 @@ steps before G1), hardening debt (-> HX1), sign-offs (user).
 - [x] Rhift need R4-1: receiver-less interface functions, called through a type param (`B.create_buffer(..)`) (rhift-design.md §7) **G1 gate** — user-approved D946 / D947 (`r4-rhift-spec-notes.md`), done in 3 slices (notes `### R4-1 slice 1`, `### R4-1 slices 2-3`)
 - [ ] Rhift need R4-2: bounds on associated types (`type Device: RawDevice;`) (rhift-design.md §7)
 - [x] Rhift need R4-3: phantom / unused type parameters (zero size, variance-free; `Pipeline<Bind, Push, Vert>`) (rhift-design.md §7) **G1 gate** — `r4-34`: already worked, pinned by tests + spec 11 / manual ch4, D-C318 (`r4-rhift-spec-notes.md` `## R4-3`)
-- [ ] Rhift need R4-4: destructure-consume of a linear value in its defining module (`let CommandList { raw, .. } = move cl;`) (rhift-design.md §7) **G1 gate** — blocked: needs DF.4a `linear struct` + a new `let` struct pattern (`r4-rhift-spec-notes.md` `## R4-4`)
+- [x] Rhift need R4-4: destructure-consume of a linear value in its defining module (`let CommandList { raw, .. } = move cl;`) (rhift-design.md §7) **G1 gate** — done `df-4a` (destructuring `let`, `r4-rhift-spec-notes.md` `## R4-4`, D-C323..D-C325)
 - [ ] Rhift need R4-5: containers of `ref` values in an arena (`ArenaList<ref T>`: borrowing closures stored until `execute`) (rhift-design.md §7) G2 gate (frame graph)
 - [ ] Rhift need R4-10: `Plain` / `Copy` as generic bounds (`fn Mapping.write<T: Plain>`) (rhift-design.md §7)
 - [ ] Rhift need R4-11: associated constants in interfaces (`const LAYOUT: LayoutDesc;`) (rhift-design.md §7)
@@ -1538,7 +1538,7 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
       payload: `return memory::replace(&mut self.v, null)` is E0102 (friction-log 2026-11-24 DF.3b slice 9)
 - [ ] DF.3d [O] Owning closure bound (`F: own Fn(..)` or a no-`ref` opt-out, checked per instance) + fn pointer
       types over type parameters (friction-log 2026-11-24 DF.3b slice 5)
-- [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10
+- [x] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-12 (done `df-4a`, D-C319..D-C322)
 - [ ] DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer (errdefer cut, SA.8)
 - [ ] DF.4c [O] Linear closures (D125, K19) + model `lin`; P4 as written
 - [ ] DF.5a [O] Fn const params, `N` as value, inference from lengths, const-item args; deep-11
