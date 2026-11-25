@@ -2732,6 +2732,31 @@ class BorrowChecker {
             if (loans_in.empty()) {
                 continue;
             }
+            if (entry.whole) {
+                // R4-5 (D1018): the value's loans join the list at its root; a list reached
+                // through a parameter or a field of something else cannot take new loans.
+                LoanSet rooted;
+                for (auto reference : loans_in) {
+                    reference.at.clear();
+                    rooted.insert(reference);
+                }
+                for (const auto& target : dests[entry.dest]) {
+                    const auto& loan = loans.at(static_cast<size_t>(target.loan));
+                    if (loan.path.root.is_local() && loan.path.fields.empty() &&
+                        borrowed_carried.contains(target.loan) && local_find(state, loan.path)) {
+                        const Path path = loan.path;
+                        store_into_local(path, rooted, state);
+                    } else if (region_checks) {
+                        source.fail("E0204",
+                                    "`ArenaList.push` of a borrowed value needs the list itself "
+                                    "as a local (`list.push(v)` on a `var list`); a list behind "
+                                    "a parameter or inside another value cannot take new loans "
+                                    "yet",
+                                    e.args[entry.sources[0].index]->span);
+                    }
+                }
+                continue;
+            }
             if (e.store_result && e.borrow_source && entry.exact &&
                 entry.dest == *e.borrow_source) {
                 result_stored.merge(loans_in);

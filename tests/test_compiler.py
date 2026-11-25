@@ -9540,6 +9540,68 @@ fn main():i32{
                 with self.subTest(name, env=env is not None):
                     self.reject(self.REPLACE_HEAD + put + body, code, env=env)
 
+    def test_arena_list_ref(self):
+        # R4-5 (r4-rhift-spec-notes.md `## R4-5`, D1018-D1021): `ArenaList<ref T>` stores borrowed
+        # values; the sealed `push` adds the value's loans to the local list. Old compiler: every
+        # borrowed push E0204 "only `T`, `&T` and `&mut T` arguments are tracked".
+        sparse = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        head = ("module main;\nimport std::memory::arena::Arena;\nimport std::memory::arena::ArenaList;\n"
+                "import std::memory::AllocRef;\n")
+        arena = "let arena=Arena.new(AllocRef.heap());"
+        # Frame-graph shape: two passes, closures (each its own type) borrow the scene, stored as
+        # `&mut FnMut(&mut Pass)` until execute runs them in push order (3 * 10 + 4 = 34).
+        graph = head + (
+            "struct Scene{base:i32;} struct Pass{log:i32;} type PassFn=&mut FnMut(&mut Pass);\n"
+            "fn render(arena:&Arena,scene:&Scene):i32{var p=Pass{log:0};"
+            "var passes=ArenaList<PassFn>.new(arena);"
+            "var geometry=fn(p:&mut Pass){p.log=p.log*10+scene.base;};passes.push(&mut geometry);"
+            "var tonemap=fn(p:&mut Pass){p.log=p.log*10+scene.base+1;};passes.push(&mut tonemap);"
+            "while(true){if let f=passes.pop_front(){f(&mut p);}else{break;}}return p.log;}\n"
+            "fn main():i32{" + arena + "let scene=Scene{base:3};return render(&arena,&scene)+8;}\n")
+        many = head + ("fn main():i32{" + arena + "let a:u32=30;let b:u32=12;"
+                       "var l=ArenaList<&u32>.new(&arena);l.push(&a);l.push(&b);var i:usize=0;"
+                       "while(i<10){l.push(&a);i+=1;}var s:u32=l.len() as u32;"
+                       "while(true){if let r=l.pop_front(){s+=*r;}else{break;}}"
+                       "return (s-312) as i32;}\n")
+        plain = head + ("fn main():i32{" + arena + "var l=ArenaList<u32>.new(&arena);l.push(40);"
+                        "l.push(2);var s:u32=0;while(true){if let x=l.pop_front(){s+=x;}else{break;}}"
+                        "return s as i32;}\n")
+        for source in (graph, many, plain):
+            self.accept(source, env=sparse)
+            self.native(source, exit_code=42)
+        self.native(graph, exit_code=42, mode="release")
+        for name, (body, code) in {
+            "stored loan dangles": ("var l=ArenaList<&u32>.new(&arena);{let b:u32=2;l.push(&b);}"
+                                    "return l.len() as i32;", "E0204"),
+            "popped value outlives": ("let a:u32=1;var r=&a;var l=ArenaList<&u32>.new(&arena);"
+                                      "{let b:u32=2;l.push(&b);if let x=l.pop_front(){r=x;}}"
+                                      "return (*r) as i32;", "E0204"),
+            "write while stored": ("var b:u32=1;var l=ArenaList<&u32>.new(&arena);l.push(&b);b=3;"
+                                   "return l.len() as i32;", "E0202"),
+            "list behind a reborrow": ("var l=ArenaList<&u32>.new(&arena);{let b:u32=2;let m=&mut l;"
+                                       "m.push(&b);}return l.len() as i32;", "E0204"),
+        }.items():
+            with self.subTest(name):
+                self.reject(head + "fn main():i32{" + arena + body + "}\n", code)
+        for name, (text, code) in {
+            "reset with live list": ("fn main():i32{var arena=Arena.new(AllocRef.heap());let a:u32=1;"
+                                     "var l=ArenaList<&u32>.new(&arena);l.push(&a);arena.reset();"
+                                     "return l.len() as i32;}", "E0202"),
+            "arena moved under list": ("fn main():i32{var arena=Arena.new(AllocRef.heap());let a:u32=1;"
+                                       "var l=ArenaList<&u32>.new(&arena);l.push(&a);let m=move arena;"
+                                       "return l.len() as i32;}", "E0202"),
+            "escape via return": ("fn f(arena:&Arena):ArenaList<&u32> from arena{let b:u32=1;"
+                                  "var l=ArenaList<&u32>.new(arena);l.push(&b);return move l;}"
+                                  "fn main():i32{return 0;}", "E0204"),
+            "store through a param": ("fn add(l:&mut ArenaList<&u32>,r:&u32){l.push(r);}"
+                                      "fn main():i32{return 0;}", "E0204"),
+            "store into a field": ("ref struct G{l:ArenaList<&u32>;} fn main():i32{" + arena +
+                                   "let a:u32=1;var g=G{l:ArenaList<&u32>.new(&arena)};g.l.push(&a);"
+                                   "return 0;}", "E0204"),
+        }.items():
+            with self.subTest(name):
+                self.reject(head + text + "\n", code)
+
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
         # dropped at its scope end, so its loans do not end early. Old compiler accepted every

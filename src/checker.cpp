@@ -17484,6 +17484,19 @@ class Phases {
                                     !f.receiver && f.name == "scope";
                     // SA.12 (D-C314): stores into `&mut T` parameters, by signature.
                     f.store_into = store_plan(f);
+                    // R4-5 (D1018): the sealed audited arena store (spec 6, as D958's
+                    // `Arena.create`): `ArenaList.push(self: &mut Self, value: T)` stores
+                    // `value` whole; its loans join the list's (store_call).
+                    if (unit->shipped_std && unit->module.name == "std.memory.arena" &&
+                        f.receiver && f.name == "ArenaList.push" && f.store_into &&
+                        f.store_into->size() == 1 && f.parameters.size() == 2 &&
+                        f.parameters[1].type.form == Type::Parameter) {
+                        auto plan = *f.store_into;
+                        plan[0].whole = true;
+                        plan[0].sources = {{1, StoreInto::Value}};
+                        f.store_into =
+                            std::make_shared<const std::vector<StoreInto>>(std::move(plan));
+                    }
                     // H9.2b: the sealed table loaders (E0872 per call); set before the
                     // borrow-free early return below.
                     f.foreign_table = unit->shipped_std && unit->module.name == "std.dylib" &&

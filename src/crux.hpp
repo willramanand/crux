@@ -1047,6 +1047,10 @@ struct StoreInto {
     std::vector<Source> sources;
     size_t dest;
     bool exact;
+    // R4-5 (D1018): the sealed audited `ArenaList.push`: the dest's referent is an opaque
+    // container of `T` (no fields the caller can name), so the `Value` source's loans join
+    // the referent's own at its root (a local dest), whatever their position inside `T`.
+    bool whole = false;
 };
 using StorePlan = std::shared_ptr<const std::vector<StoreInto>>;
 struct Expr {

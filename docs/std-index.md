@@ -29,7 +29,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::math` (19 items, `stdlib/std/math.cx`)
 - `std::memory` (28 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
-- `std::memory::arena` (6 items, `stdlib/std/memory/arena.cx`)
+- `std::memory::arena` (11 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (42 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
@@ -580,6 +580,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Arena.try_create` | fn | `pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
 | `Arena.reset` | fn | `pub fn Arena.reset(self: &mut Arena)` | Clears the arena: every value created so far is gone. |
 | `Arena.chunk_bytes` | fn | `pub fn Arena.chunk_bytes(self: &Arena): usize` | Bytes held in chunks (bump chunks and own chunks), for tests and tuning. |
+| `ArenaList` | ref struct | `pub ref struct ArenaList<ref T>` | A growable list whose element block lives in an arena (Rhift R4-5, D1018-D1021). |
+| `ArenaList.new` | fn | `pub fn ArenaList.new(arena: &Arena): Self from arena` | An empty list in `arena`; nothing is allocated until the first push. |
+| `ArenaList.len` | fn | `pub fn ArenaList.len(self: &Self): usize` | The number of elements not yet taken by `pop_front`. |
+| `ArenaList.push` | fn | `pub fn ArenaList.push(self: &mut Self, value: T)` | Appends `value`; the list then carries the loans `value` carries. |
+| `ArenaList.pop_front` | fn | `pub fn ArenaList.pop_front(self: &mut Self): T? from self` | Moves the oldest element out (first pushed, first taken), or `null` when none is left. |
 
 ## `std::memory::core`
 

@@ -276,3 +276,89 @@ pub fn Arena.chunk_bytes(self: &Arena): usize {
 drop fn Arena(self: &mut Arena) {
     self.free_until(self.head.get(), null);
 }
+
+/// A slot of an `ArenaList` block: an element, or `null` once `pop_front` moved it out.
+type ListSlot<ref T> = (T?)*;
+
+/// A growable list whose element block lives in an arena (Rhift R4-5, D1018-D1021). It may hold
+/// borrowed values (`ArenaList<&mut FnMut(..)>`: closures that borrow a scene, stored until a
+/// frame graph runs them). The list is a `ref struct` with a shared loan on its arena, so the
+/// arena cannot be reset, moved or dropped while the list is live, and the list cannot leave
+/// the arena's scope. `push` is on the sealed audited store list (D1018): each pushed value's
+/// loans join the list's own, so every borrow a stored value holds outlives the list. Growth
+/// takes a new block from the arena (twice the size) and leaves the old one to the arena.
+/// Elements left in the list are never dropped (D1019, as `Arena.create`): store values
+/// without a destructor, or take them out with `pop_front`.
+pub ref struct ArenaList<ref T> {
+    arena: &Arena;
+    /// `room` slots from the arena; `start..count` hold elements.
+    ptr: ListSlot<T>;
+    start: usize;
+    count: usize;
+    room: usize;
+}
+
+/// An empty list in `arena`; nothing is allocated until the first push.
+pub fn ArenaList.new(arena: &Arena): Self from arena {
+    unsafe {
+        return ArenaList<T> {
+            arena: arena,
+            ptr: memory::without_provenance<T?>(memory::align_of<T?>()),
+            start: 0,
+            count: 0,
+            room: 0,
+        };
+    }
+}
+
+/// The number of elements not yet taken by `pop_front`.
+pub fn ArenaList.len(self: &Self): usize {
+    return self.count - self.start;
+}
+
+/// Appends `value`; the list then carries the loans `value` carries. Grows by taking a block
+/// twice the size from the arena; stops the program (P0009) when the allocator fails.
+pub fn ArenaList.push(self: &mut Self, value: T) {
+    if (self.count == self.room) {
+        var room = self.room * 2;
+        if (room < 4) {
+            room = 4;
+        }
+        let size = memory::size_of<T?>();
+        assert(room <= MAX_BYTES / size, "ArenaList: capacity overflow");
+        let found: u8*? = match self.arena.bump(room * size, memory::align_of<T?>()) {
+            ok(p) => p,
+            err(e) => null,
+        };
+        assert(found != null, "ArenaList: allocation failed");
+        unsafe {
+            let block = memory::transmute<ListSlot<T>>(
+                found ?? memory::without_provenance<u8>(0)
+            );
+            memory::copy_nonoverlapping(self.ptr.cast_const(), block, self.count);
+            self.ptr = block;
+        }
+        self.room = room;
+    }
+    let slot: T? = move value;
+    unsafe {
+        memory::copy_nonoverlapping(&raw slot, self.ptr.add(self.count), 1);
+        memory::forget(move slot);
+    }
+    self.count = self.count + 1;
+}
+
+/// Moves the oldest element out (first pushed, first taken), or `null` when none is left. The
+/// result holds the loans the list holds (a frame graph's `execute` takes its passes in order).
+pub fn ArenaList.pop_front(self: &mut Self): T? from self {
+    if (self.start == self.count) {
+        return null;
+    }
+    let at = self.start;
+    self.start = at + 1;
+    var taken: T? = null;
+    unsafe {
+        memory::copy_nonoverlapping(self.ptr.add(at).cast_const(), &raw mut taken, 1);
+    }
+    return move taken;
+}
