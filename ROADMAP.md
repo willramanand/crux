@@ -93,7 +93,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   FAST MODE: steps = build + G2 + few example tests; phase ends = G1 G8 G2 G7 G3 (pushable); Linux / TSan / fuzz /
   RED matrices -> `HX`; review blockers only; debt -> `docs/hardening-debt.md`. Bug found in use -> fix + one test
   at once. Cycle (user 2026-11-20): fast features -> hardening phase (clear `docs/hardening-debt.md` + full
-  tests) -> milestone prototype -> next features. HX1 before S1 fmt (all lanes join), HX2 before G1 Rhift triangle.
+  tests) -> milestone prototype -> next features. HX1 after S1 fmt landed (all lanes join; S1 went first), HX2 before G1 Rhift triangle.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
 - Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
@@ -1513,7 +1513,7 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
       lock / archive / path-escape fixtures rejected
 
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
-- HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
+- HX1: after R6a + S1 `crux fmt` (S1 landed first; HX1 joined all lanes on the merged tip). HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
 - [ ] HX1 / [ ] HX2: work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
   carries, RED proofs for soundness guards, test matrices for features built in fast mode. Planner splits into
   5-8 steps from the list. Exit: every line ticked or moved to a named later phase; concept ledger check
@@ -1526,7 +1526,8 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
   - [x] HX1.5 [O] C interop / ABI / layout / unsafe for G1 (lane B after HX1.4)
   - [x] HX1.6 [O] std + runtime soundness + matrices (lane C)
   - [x] HX1.7 [O] tooling + untrusted input (lane C after HX1.6)
-  - [ ] HX1.8 [O] phase end + concept ledger + exit (all lanes merged)
+  - [x] HX1.8 [O] phase end + concept ledger + exit (all lanes merged) - G1 G8 G2 G5 + G3 Win green on tip; G4 = 7 pre-existing
+    harness fails (fixed by g4-fix); G10 / B / B2 / T1-T3 not run (lead stopped reruns); HX1 exit box left open; D1017 = user call
 
 ## S Self-hosting (formatter first, then compiler; parallel lane to G; design doc first)
 
