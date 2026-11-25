@@ -236,6 +236,9 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
     name inside the package; the opened handle's final path must sit under the package root (unreadable = refused).
     bind-c gets `--confine <root>` from `crux build`. Race seams `CRUX_INTERNAL_EMBED_RACE` /
     `CRUX_INTERNAL_C_IMPORT_RACE` are test-only. Overrule: accept in-package hard links (needs an inode walk).
+14. D1003 (HX1.3): libFuzzer borrowdiff ran time-capped (4 h, 8 jobs) instead of the D96 run count: the ASan build
+    does ~4-5 exec/s per job, so 28.2M runs = days. The full-count campaign (or a non-ASan borrowdiff build) -> HX2
+    debt row. Overrule: run the full count on a dedicated host.
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
@@ -340,3 +343,35 @@ Line numbers = the debt doc on the hx1-1 tip (plan numbers +8 below L218, +16 ab
   incl. vendor aarch64), 2 new rows (macOS fuzz run -> H9, config fuzz count -> HX2).
 - Checks: G4 leg (Linux Debug: target-model, embed, c-import, fuzz-replay-*, lsp*, ergonomics-corpus + targeted
   test_project / test_compiler), G11 PASS, hello --release 114688 bytes = base.
+
+### HX1.3 (branch hx1-3)
+Old binary = hx1-3 base (d0da905d) build.
+- HX1.2 nits: duplicate D1000 row removed; pre-rebase hashes in this doc + the debt doc mapped to main hashes.
+- RED `test_ref_struct_field_overwrite_drop` (soundness nit): a field / nested-field overwrite of a drop-reading ref
+  struct (`t.r = ..`, `o.i.r = ..`, holder inside a struct) drops the old value, now a carried-loan use (D1000) ->
+  E0202 under a live `&mut *t.r`; old binary accepted 3 / 4 rejects. Referent overwrite (`*q = ..`) was already E0204
+  (DF.2 same-loan store). Accept case exit 51 at O0 + O2, RECHECK too. Overwrite of a moved-out field skips it.
+- Seeds (`seeds.py`, recorded verdicts): RS1-RS7 ref struct fields + `&R` two-level loans, SN1-SN6 store_through
+  (Slice / SliceMut / nested), MS1-MS4 move_restore, CL1-CL9 closures (`&mut` reborrow, by-copy `&T`, nested, `&Fn`,
+  own `FnOnce`), SP1-SP3 / SV1-SV3 split items + StringView loans, A10 / A10b / A11 arena (getter, loop).
+- Generator (`gen.py` + `model.py`): nested view fields (OView / OMView), SliceMut view field (SMView) through
+  viewof / store_through / move_restore, closures over `&i32` / `&mut i32` params (own rng streams, old seeds
+  byte-identical). `borrow_shapes.matrix_shapes`: ref_fields / closures / splits / views, each with a reject twin,
+  in the borrow_diff shapes corpus.
+- Model slow tier 20k: unsound 0, invalid 0, imprecise 31 -> 24, over_strict 28 -> 22 (agree 5036 accept / 14918
+  reject). borrow-diff slow --oracle: hard 0, soft 0, expected 4 (budget), 18432 replays.
+- CROSSCHECK: borrow-diff slow (20294 programs, 168518 bodies: model + seeds + examples + shapes + budget) with
+  CRUX_INTERNAL_SPARSE_CROSSCHECK=1 on the candidate: hard 0, soft 0, 0 E9000. G3 full ctest under CROSSCHECK (60 min
+  cap hit at 120 / 144): 0 borrow E9000; 4 fails = timing / scale bounds (chain_pools, nested-loops budget,
+  borrow-scaling widematch, type_aliases timeout) + sanitize-address slack: the known CROSSCHECK work-doubling class.
+- libFuzzer borrowdiff (Linux, ASan, sparse vs dense oracle): 8 jobs, 4 h cap (D1003), >= 163k runs, 0 crashes,
+  0 differential aborts; 15 slow-unit artifacts only.
+- `borrow_diff.py` stale-log unlink retries WinError 32 (L1589).
+- Triage `debt_check --area borrow`: 129 -> 0 open of 192; 17 ticked (seeds / generator / runs above, 3 stale sp5
+  Shadow rows), 80 moved -> HX2 (precision, leftover sp* / DF.3 / stale-step rows, 6 with the slow-tier part done),
+  27 -> P2 (meter / perf), 5 -> GE.3 (ref struct ergonomics, call 4). New rows -> HX2: chained split precision, A10b
+  getter create precision, generator stream gaps, D1003 fuzz run count, field-overwrite drop precision.
+- Known imprecision (seed FO1, recorded E0202): the field-overwrite drop (`h.g = G{..}`) uses ALL loans of the root
+  local (the Value has no per-field loans), so a reborrow of a sibling field (`let p = &mut *h.k; h.g = ..; *p = 3`)
+  is E0202 where the pre-HX1.3 build accepted it (sound, only imprecise; the note blames the destructor). Narrowing
+  needs per-field loan sets in `Value` -> HX2 precision row.
