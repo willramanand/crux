@@ -2453,7 +2453,7 @@ class Generator {
         if (!overlay_) {
             return false;
         }
-        for (const std::string& key : {iface + "." + method, iface + ".*"}) {
+        for (const std::string& key : {cat(iface, ".", method), cat(iface, ".*")}) {
             if (overlay_->addref.contains(key)) {
                 addref_used_.insert(key);
                 return true;
