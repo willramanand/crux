@@ -266,6 +266,15 @@ _A10_HEAD = (ARENA_PRELUDE + "struct Holder { a: Arena; }\n"
 RAW["A10"] = (f"module a10;\n{_A10_HEAD}h.a.reset(); *x += 1; }}\n", "reject: reset under a live result")
 RAW["A10b"] = (f"module a10b;\n{_A10_HEAD}let y = h.arena().create(2); *x += *y; h.a.reset(); }}\n",
                "accept (model); E0202 today: getter result is not a fresh loan")
+# HX1.3 imprecision: a field overwrite of a drop-reading ref struct drops the old value with ALL the
+# holder's loans (the Value has no per-field loans), so a reborrow of the sibling field `h.k`, live
+# across `h.g = ..`, is E0202 (HX2 precision row in hardening-debt.md; accepted before HX1.3).
+RAW["FO1"] = ("module fo1;\nref struct G { r: &mut u32; }\ndrop fn G(self: &mut G) { *self.r = *self.r + 10; }\n"
+              "ref struct K { g: G; k: &mut u32; }\n"
+              "fn main() { var x: u32 = 1; var y: u32 = 1; var z: u32 = 1; "
+              "var h = K { g: G { r: &mut x }, k: &mut z }; let p = &mut *h.k; "
+              "h.g = G { r: &mut y }; *p = 3; }\n",
+              "accept (sound: p reborrows the sibling field); E0202 today: the drop uses all of h's loans")
 
 # HX1.3 matrices (hx1-hardening.md HX1.3): shapes outside the model AST, as raw text with the
 # sound verdict as target. id -> (module text, target). RS: ref struct fields + `&R` two-level
@@ -460,7 +469,7 @@ RECORDED = {
     "R13": "E0902", "R14": "E0902", "R15": "E0301",
     # R5.6a (D838): sealed fresh loans (`Arena.create`).
     "A1": "accept", "A2": "E0202", "A3": "E0202", "A4": "E0204", "A5": "accept", "A6": "accept",
-    "A7": "E0202", "A8": "E0202", "A9": "E0204", "A10": "E0202", "A10b": "E0202", "A11": "accept",
+    "A7": "E0202", "A8": "E0202", "A9": "E0204", "A10": "E0202", "A10b": "E0202", "A11": "accept", "FO1": "E0202",
     # R4-14 slice 2 (D-C246): `from p, q` union; every reject is the model's 'invalid-ref' / 'escape'.
     "U1": "E0202", "U2": "E0202", "U3": "accept", "U4": "E0202", "U5": "accept", "U6": "accept",
     "U7": "E0204", "U8": "E0202",
