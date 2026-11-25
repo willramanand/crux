@@ -13676,6 +13676,82 @@ fn main():i32{
                 self.reject(head + body, code)
                 self.reject(head + body, code, env=recheck)
 
+    def test_std_slice_split_mut_matrix(self):
+        # HX1.6 (DF.3c slice 2 FAST debt): split_first_mut / split_at_mut beyond u32: a
+        # noncopyable element with a drop (values moved between the parts via replace, an
+        # assignment drops the old element once, scope end drops each once), a zero-size T
+        # (lengths only), zero-length arrays (data pointer of an empty view); O0 + O2 + ASan.
+        program = textwrap.dedent("""\
+            module main;
+            import std::slice;
+            import std::memory;
+            import std::atomic::Atomic;
+            static DROPS: Atomic<u32> = Atomic.new(0);
+            struct Item { v: u32; }
+            drop fn Item(self: &mut Item) { DROPS.fetch_add_wrapping(1); }
+            struct Zst {}
+            fn items(): i32 {
+                var xs: Item[3] = [Item { v: 1 }, Item { v: 2 }, Item { v: 3 }];
+                let s = slice::split_at_mut<Item>(&mut xs, 1);
+                s.right[0] = Item { v: 20 };
+                if (DROPS.load() != 1) { return 1; }
+                let a = memory::replace<Item>(&mut s.left[0], Item { v: 0 });
+                let b = memory::replace<Item>(&mut s.right[1], move a);
+                s.left[0] = move b;
+                if (DROPS.load() != 2) { return 11; }
+                let f = slice::split_first_mut<Item>(&mut xs);
+                f.rest[1].v += 100;
+                *f.first = Item { v: 30 };
+                if (xs[0].v != 30 || xs[1].v != 20 || xs[2].v != 101 || DROPS.load() != 3) { return 2; }
+                var none: Item[0] = [];
+                let e = slice::split_at_mut<Item>(&mut none, 0);
+                if (e.left.len() != 0 || e.right.len() != 0) { return 3; }
+                var one: Item[1] = [Item { v: 7 }];
+                let g = slice::split_first_mut<Item>(&mut one);
+                if (g.first.v != 7 || g.rest.len() != 0) { return 4; }
+                return 0;
+            }
+            fn zero_size(): i32 {
+                var zs: Zst[4] = [Zst {}, Zst {}, Zst {}, Zst {}];
+                let a = slice::split_at_mut<Zst>(&mut zs, 3);
+                if (a.left.len() != 3 || a.right.len() != 1) { return 5; }
+                let b = slice::split_at_mut<Zst>(a.left, 0);
+                if (b.left.len() != 0 || b.right.len() != 3) { return 6; }
+                let f = slice::split_first_mut<Zst>(&mut zs);
+                if (f.rest.len() != 3) { return 7; }
+                var empty: u32[0] = [];
+                let e = slice::split_at_mut<u32>(&mut empty, 0);
+                if (e.left.len() != 0 || e.right.len() != 0) { return 8; }
+                var nz: Zst[0] = [];
+                let z = slice::split_at_mut<Zst>(&mut nz, 0);
+                if (z.left.len() != 0 || z.right.len() != 0) { return 9; }
+                return 0;
+            }
+            fn main(): i32 {
+                let r = items();
+                if (r != 0) { return r; }
+                if (DROPS.load() != 7) { return 20 + DROPS.load() as i32; }
+                let z = zero_size();
+                if (z != 0) { return z; }
+                return 42;
+            }
+            """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        # The empty-view data pointer and the parts' bounds under ASan (O0 and O2).
+        for mode in ([], ["--release"]):
+            with self.subTest(sanitize=mode):
+                source = self.fixture(program)
+                executable = source.parent / ("split.exe" if os.name == "nt" else "split")
+                result = self.invoke("build", source, "-o", executable, "--sanitize=address",
+                                     "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=30 * SCALE)
+                self.assertEqual(run.returncode, 42, run.stderr)
+
     def test_k16_split_items(self):
         # K16b-d (DF.3c slice 4, D124): a `from self.rest` result through `&mut self` on an
         # exclusive loan the field holds is a split item at the caller, disjoint per call, so two
