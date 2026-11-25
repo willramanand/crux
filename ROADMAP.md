@@ -1738,7 +1738,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF1.j [lane A] syntax / checker nits: F-013 method chain on a qualified variant
         (`vk::E.V.raw()`) + `|` on C flag enums; F-015 `err(_)` wildcard only (lead pushback: block-arm `match`
         values + expression `unsafe { .. }` = implicit tail values, against the explicit-return rule; expression arms
-        `true => 1` stay the way; user call pending); F-016 explicit
+        `true => 1` stay the way; user rejected both 2026-11-25); F-016 explicit
         `Slice<u8>.from_raw_parts(p.cast<u8>(), n)` (type args on static calls: shares lane C's fn-ref type-arg
         work; inline pointer anchor E0902); F-017 `(*self.ptr).field.m()` inside unsafe = same as via a local
   - [ ] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
