@@ -1714,7 +1714,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
       2026-11-25 in rhift repo, tip c994945: D3D12 + Vulkan 1.3 triangle, Win + Linux lavapipe, offscreen golden;
       friction F-001..F-011 in rhift `docs/crux-friction.md`, 0 blockers -> RF1 below)
 - **G2 go (user 2026-11-25: Rhift G2 waits for friction fixes + needs):** lead tells user "go G2" when all done:
-  RF1 a-i, R4-5 slices 2-3, H5.5, H7.4-H7.6 + H7m math (vec/mat), R8 rest (threads, scoped jobs, mutex, channels,
+  RF1 a-k, R4-5 slices 2-3, H5.5, H7.4-H7.6 + H7m math (vec/mat), R8 rest (threads, scoped jobs, mutex, channels,
   R8-5 linear join), `Share` / `Transfer` impls for Rhift types (rhift-design.md G1 input) — then G1 G8 G2 G7 G3
   green on main + pushed; rhift-cc worktree refreshed to that tip.
 - [ ] RF1 Rhift G1 friction (before Rhift G2; each row removes a Rhift `TEMP WORKAROUND`, then Rhift drops it):
@@ -1734,7 +1734,15 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         checks / builds without `main`; F-003 CMake finds versioned `libclang-23.so.23`
   - [ ] RF1.i [lane C, measure first] large-binding compile time: release O2 of Rhift triangle (48k-line `d3d12.cx`
         + 23k-line `win32.cx`) takes ~60-90 s (rhift-design.md §7 F-005 note): profile `--timings`, then lower only
-        reachable decls of binding modules (unused C decls / COM vtables never lowered); A/B vs baseline
+        reachable decls of binding modules (unused C decls / COM vtables never lowered); A/B vs baseline (= F-012)
+  - [ ] RF1.j [lane A] syntax / checker nits: F-013 method chain on a qualified variant
+        (`vk::E.V.raw()`) + `|` on C flag enums; F-015 `err(_)` wildcard, block-arm `match` as an expression,
+        expression `unsafe { .. }` initializer (check vs unsafe readability rule, D-call); F-016 explicit
+        `Slice<u8>.from_raw_parts(p.cast<u8>(), n)` (type args on static calls: shares lane C's fn-ref type-arg
+        work; inline pointer anchor E0902); F-017 `(*self.ptr).field.m()` inside unsafe = same as via a local
+  - [ ] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
+        `Handle*` (`VkDevice*?` -> non-null handle) take `&raw mut` of a nullable local / `Uninit<T>` out-slot helper
+        (pairs with RF1.g); F-019 bind-c `.bind-c.toml` `key` hashes header contents, not the temp umbrella path
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
