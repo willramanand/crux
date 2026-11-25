@@ -584,6 +584,10 @@ fn type_atom(src: StringView, p: &mut Layout) {
         mark_need(src, p, "(", list);
         if (at(src, p, ")") == false) {
             while (p.failed == 0) {
+                // H9.1 (D-C78): `extern C fn(A, ...)`; the checker refuses it elsewhere (E0871).
+                if (eat(src, p, "...")) {
+                    break;
+                }
                 parse_type(src, p);
                 if (eat(src, p, ",") == false || at(src, p, ")")) {
                     break;
@@ -1362,6 +1366,10 @@ fn signature(src: StringView, p: &mut Layout) {
         while (p.failed == 0) {
             if (p.variadic) {
                 fail(p); // C++ E0124: a `params` parameter must be the last parameter
+            }
+            // H9.1: a C variadic import's `...` (C++ `signature`; E0871 off an import).
+            if (eat(src, p, "...")) {
+                break;
             }
             // R5.8a (D615): contextual `params` before a parameter name (C++ `signature`).
             if (at(src, p, "params")) {
@@ -2616,6 +2624,11 @@ fn scan_function_type(src: StringView, t: lex::Token, before: lex::Token): bool 
     if (is(src, lex::next(src, t.end), "(") == false) {
         return false;
     }
+    return scan_type_start(src, before);
+}
+
+// The token before a type that starts inside a type-argument list.
+fn scan_type_start(src: StringView, before: lex::Token): bool {
     return is(src, before, "<") || is(src, before, ",") ||
         is(src, before, "(") || is(src, before, "&") || is(src, before, ":");
 }
@@ -2634,6 +2647,7 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
     var parens: i64 = 0;
     var t = p.tok;
     var before = lex::Token { kind: .end, start: 0, end: 0, error: 0 };
+    var earlier = before;
     var first = true;
     while (p.failed == 0) {
         let kind = lex::code(t.kind);
@@ -2724,11 +2738,19 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
             // H2.3a: `const` of a `const T*` pointee in a type argument.
             let pointee = is(src, t, "const") && (is(src, before, "<") ||
                 is(src, before, ",") || is(src, before, "("));
+            // H9.2: `extern C fn(A): R` (`lib.symbol<extern C fn(c_int): c_int>(..)`).
+            let c_function = is(src, t, "fn") && is(src, before, "C") &&
+                is(src, earlier, "extern") && is(src, lex::next(src, t.end), "(");
+            let extern_type = is(src, t, "extern") &&
+                is(src, lex::next(src, t.end), "C") && scan_type_start(src, before);
             if (pointee == false && scan_function_type(src, t, before) == false &&
-                scan_reserved(src, p, t)) {
+                c_function == false && extern_type == false && scan_reserved(src, p, t)) {
                 fail_open(p, head, count);
                 head = count;
             }
+        } else if (is(src, t, "...") && parens > 0 &&
+            (is(src, before, ",") || is(src, before, "("))) {
+            // H9.2: a C variadic pointer type's `...` (`extern C fn(A, ...)`).
         } else if (kind != 1 && kind != 6 && is(src, t, "::") == false &&
             (scan_result_colon(src, t, before) == false || parens < 0) &&
             is(src, t, ",") == false && is(src, t, "&") == false &&
@@ -2740,6 +2762,7 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
         if (head == count) {
             return;
         }
+        earlier = before;
         before = t;
         first = false;
         t = lex::next(src, t.end);

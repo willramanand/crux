@@ -1553,14 +1553,21 @@ class Parser {
                 const bool pointee =
                     x == "const" && (before == "<" || before == "," || before == "(");
                 // R4d d2: `fn(A): R` in a type argument (`size_of<fn(i32): i32>()`).
-                const bool function_type = x == "fn" && ts[i + 1].text == "(" &&
-                                           (before == "<" || before == "," || before == "(" ||
-                                            before == "&" || before == ":");
-                if (reserved_word(x) && x != "mut" && x != "own" && !pointee && !function_type) {
+                // H9.2: `extern C fn(A): R` too (`lib.symbol<extern C fn(c_int): c_int>(..)`).
+                const bool type_start = before == "<" || before == "," || before == "(" ||
+                                        before == "&" || before == ":";
+                const bool c_function = i >= 2 && before == "C" && ts[i - 2].text == "extern";
+                const bool function_type =
+                    x == "fn" && ts[i + 1].text == "(" && (type_start || c_function);
+                const bool extern_type = x == "extern" && ts[i + 1].text == "C" && type_start;
+                if (reserved_word(x) && x != "mut" && x != "own" && !pointee && !function_type &&
+                    !extern_type) {
                     fail_all();
                 }
-            } else if (x == ":" && before == ")" && parens >= 0) {
-                // R4d d2: a function pointer type's `): R` result.
+            } else if ((x == ":" && before == ")" && parens >= 0) ||
+                       (x == "..." && parens > 0 && (before == "," || before == "("))) {
+                // R4d d2: a function pointer type's `): R` result. H9.2: a C variadic
+                // pointer type's `...` (`extern C fn(A, ...)`).
             } else if (t.kind != Token::Number && t.kind != Token::Char && x != "::" && x != "," &&
                        x != "&" && x != "?" && x != "[" && x != "]") {
                 fail_all();

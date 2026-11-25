@@ -784,8 +784,8 @@ fn operator(src: StringView, at: usize): usize {
         starts(src, at, "??") || starts(src, at, "=>")) {
         return 2;
     }
-    if (starts(src, at, "..=")) {
-        return 3;
+    if (starts(src, at, "...") || starts(src, at, "..=")) {
+        return 3; // H9.1: `...` ends a C variadic parameter list
     }
     if (starts(src, at, "..")) {
         return 2;

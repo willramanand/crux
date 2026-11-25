@@ -574,6 +574,11 @@ RENDER_SNIPPETS = {
     "render-extern-c-fn": (b"module m;\nextern C fn hook(flush: extern C fn());\n"
                            b"struct S { a: extern C fn(i32, u8*): i32; b: (extern C fn())?; c: (extern C fn())[2]; }\n"
                            b"fn f(g: &extern C fn(): u8) { let h: extern C fn() = k; }\n"),
+    # H9.1 / H9.2: C variadic `...` (imports, pointer types) and `extern C fn` type arguments.
+    "render-c-variadic": (b"module m;\nextern C fn printf(f: const c_char*,...): c_int;\n"
+                          b"fn f(p: extern C fn(c_int,  ...): c_int) {\n"
+                          b"    let s = lib.symbol<extern C fn(c_int, c_int): c_int>(\"add\");\n"
+                          b"    let v = lib.symbol<extern C fn(const c_char*, ...): c_int>(\"printf\");\n}\n"),
     "render-pointer-type-args": (b"module m;\nfn f() {\n    let a = memory::transmute<void*>(x);\n"
                                  b"    let b = size_of<u8*>() + size_of<const u8*>() + size_of<u8**>();\n"
                                  b"    let c = g<i32*?, u8*[2]>(1); let d = h<(u8*)>(2);\n"
