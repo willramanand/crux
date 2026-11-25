@@ -655,7 +655,9 @@ Entry format:
 - Workaround: `c_size*` out-param + `memory::transmute<ConstU16Ptr>` into a local.
 - Proposal: spec the `T*?` C layout (null niche) or reject `T*?*` in extern signatures (E06xx);
   pointer methods on any pointer-typed expression. ROADMAP R8 carry row.
-- Outcome: H4.2c (D889) specs the layout: `T*?` is one null-niche word everywhere, so `((const u16*)?)*` is C's `PCWSTR*` (pointer methods on expressions: R8 carry row).
+- Outcome: H4.2c (D889) specs the layout: `T*?` is one null-niche word everywhere, so `((const u16*)?)*` is C's `PCWSTR*` (pointer methods on expressions: R8 carry row). R8 carries: a generic call result named by an
+  explicit argument (`transmute<P>(x)`) takes pointer methods (`test_pointer_method_on_transmute_result`);
+  std::sys::windows drops the `c_size*` workaround for `((const u16*)?)*`.
 
 ## 2026-11-24 R8.1 slice 2 severity medium: a closure cannot capture a match-arm binding
 

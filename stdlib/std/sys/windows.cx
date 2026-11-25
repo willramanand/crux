@@ -7,7 +7,6 @@ module std::sys::windows;
 import std::collection::ArrayList;
 import std::collection;
 import std::ffi::OsString;
-import std::memory;
 import std::path::PathView;
 import std::path::Style;
 import std::string::utf16;
@@ -1081,9 +1080,8 @@ extern C fn Sleep(millis: u32);
 extern C fn GetActiveProcessorCount(group: u16): u32;
 extern C fn GetCurrentThread(): c_size;
 extern C fn SetThreadDescription(thread: c_size, name: const u16*): i32;
-extern C fn GetThreadDescription(thread: c_size, name: c_size*): i32;
-extern C fn LocalFree(memory: c_size): c_size;
-type ConstU16Ptr = const u16*;
+extern C fn GetThreadDescription(thread: c_size, name: ((const u16*)?)*): i32;
+extern C fn LocalFree(memory: (const u16*)?): c_size;
 extern C fn CreateWaitableTimerExW(attributes: c_size, name: c_size, flags: u32, access: u32): c_size;
 extern C fn SetWaitableTimer(
     timer: c_size,
@@ -1257,7 +1255,7 @@ pub fn thread_clear_inherited_name() {}
 
 /// Unit count of the NUL-terminated description at `text`, at most MAX_THREAD_NAME (a cut never
 /// ends on the first half of a surrogate pair).
-fn description_len(text: ConstU16Ptr): usize {
+fn description_len(text: const u16*): usize {
     var size: usize = 0;
     var last: u16 = 0;
     while (size < MAX_THREAD_NAME) {
@@ -1306,7 +1304,7 @@ fn wtf8_bytes(value: u32, out: &mut u8[4]): usize {
 /// bytes and never a cut character; the byte count, 0 when it has none. Nothing on the Crux
 /// heap: the panic path calls it (an allocation failure there would panic again).
 pub fn thread_name_into(out: u8*, capacity: usize): usize {
-    var found: c_size = 0;
+    var found: (const u16*)? = null;
     var status: i32 = 0;
     // SAFETY: `found` is a live local; the OS stores a LocalAlloc'd string there on success.
     unsafe {
@@ -1316,11 +1314,10 @@ pub fn thread_name_into(out: u8*, capacity: usize): usize {
         return 0;
     }
     var size: usize = 0;
-    if (found != 0) {
-        // SAFETY: a non-zero `found` is the NUL-terminated string's address; the view covers
+    if let text = found {
+        // SAFETY: a non-null `found` is the NUL-terminated string's address; the view covers
         // only units before the NUL and ends before the LocalFree below.
         unsafe {
-            let text = memory::transmute<ConstU16Ptr>(found);
             let units = Slice.from_raw_parts(text, description_len(text));
             var at: usize = 0;
             var bytes: u8[4] = [0; 4];
@@ -1357,7 +1354,7 @@ pub fn thread_name_into(out: u8*, capacity: usize): usize {
 
 /// Appends the calling thread's name (its description, WTF-8) to `out`; false when it has none.
 pub fn thread_name(out: &mut ArrayList<u8>): bool {
-    var found: c_size = 0;
+    var found: (const u16*)? = null;
     var status: i32 = 0;
     // SAFETY: `found` is a live local; the OS stores a LocalAlloc'd string there on success.
     unsafe {
@@ -1367,10 +1364,9 @@ pub fn thread_name(out: &mut ArrayList<u8>): bool {
         return false;
     }
     var named = false;
-    if (found != 0) {
+    if let text = found {
         // SAFETY: as in `thread_name_into`.
         unsafe {
-            let text = memory::transmute<ConstU16Ptr>(found);
             let units = Slice.from_raw_parts(text, description_len(text));
             if (units.len() > 0) {
                 named = match utf16::to_wtf8(units, out) { ok() => true, err(e) => false, };

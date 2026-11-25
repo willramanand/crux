@@ -12268,6 +12268,17 @@ class Checker {
                     if (f->result.form != Type::Parameter) {
                         return f->result;
                     }
+                    // R8 carry: a bare-parameter result named by an explicit argument
+                    // (`transmute<const u16*>(x)`) is that type, so a pointer / builtin method
+                    // on the call result dispatches like one on a local.
+                    const auto index = parameter_index(*f, f->result);
+                    if (index && e->type_args && !e->type_args_on_type && f->owner_generics == 0 &&
+                        *index < e->type_args->size() && !projection_parts(f->result)) {
+                        const auto& w = (*e->type_args)[*index];
+                        if (!w.value) {
+                            return resolve_local(w.type, w.span);
+                        }
+                    }
                 } else if (e->type_args && e->type_args->size() == f->generics.size()) {
                     Bindings explicit_bound(f->generics.size());
                     bool all = true;

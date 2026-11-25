@@ -8258,6 +8258,24 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
 
+    def test_pointer_method_on_transmute_result(self):
+        # R8 carry (friction-log 2026-11-24 R8.1 slice 2): a pointer method on a generic call
+        # result whose type comes from an explicit argument. Old code: E0102 "type 'u32*' has
+        # no methods".
+        source = (
+            "module main;\n"
+            "import std::memory;\n"
+            "fn main(): i32 {\n"
+            "    var xs: u32[3] = [1, 2, 42];\n"
+            "    var v: u32 = 0;\n"
+            "    unsafe {\n"
+            "        let a = memory::transmute<usize>(&raw mut xs[0]);\n"
+            "        v = memory::transmute<u32*>(a).add(2).read();\n"
+            "    }\n"
+            "    return v as i32;\n"
+            "}\n")
+        self.native(source, 42)
+
     def test_closure_nested_chain_captures_run(self):
         # R4d d3 slice 5 (D750): a closure nested in a closure captures a name from beyond the
         # enclosing closure; the enclosing closure captures it too and the inner env borrows
