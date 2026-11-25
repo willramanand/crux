@@ -755,15 +755,16 @@ class ProjectTests(unittest.TestCase):
             # Reachable, well-formed, but not where `common`'s declaring manifest points: stale,
             # and the decoy is never opened.
             ('undeclared path',path_line(original,"'../decoy'"),'lockfile is stale'),
+            # A name the OS cannot resolve (Windows: over MAX_PATH; Linux: ENAMETOOLONG, a
+            # segment over NAME_MAX) is PKG0007, never an uncaught filesystem_error (HX1.7 L505).
+            ('unresolvable name',path_line(original,"'../"+'x'*40000+"'"),'invalid locked package path'),
         ]
         if os.name=='nt':
             # Drive letters compare case-insensitively: `c:` is the project's own `C:` root, not
-            # "another root" that only an absolute spelling can name. Names Windows cannot
-            # resolve are PKG0007, never an uncaught filesystem_error.
+            # "another root" that only an absolute spelling can name.
             spelled=decoy.resolve().as_posix()
             folded=spelled[0].swapcase()+spelled[1:]
-            cases+=[('drive letter case',path_line(original,"'"+folded+"'"),'locked package paths must be relative'),
-                    ('unresolvable name',path_line(original,"'../"+'x'*40000+"'"),'invalid locked package path')]
+            cases+=[('drive letter case',path_line(original,"'"+folded+"'"),'locked package paths must be relative')]
         for name,text,message in cases:
             with self.subTest(name):
                 self.assertNotEqual(text,original)
