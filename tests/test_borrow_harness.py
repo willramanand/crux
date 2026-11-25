@@ -672,6 +672,12 @@ class CrosscheckTests(unittest.TestCase):
             "deref_field_result": "enum E { bad, } struct H { r: Result<i32, E>; } fn g(): i32 { "
                                   "let h = H { r: ok(42) }; let q = &h; let s = (*q).r; "
                                   "return match s { ok(n) => n, err(_) => 0, }; }",
+            # HX1.2: a write through a reborrow of a `&mut` parameter's referent writes the
+            # parameter's root (its referent places are rooted at it); old binary E9000 on each.
+            "param_reborrow": "fn g(e: &mut i32): i32 { let n = &mut *e; *n = 1; return 0; }",
+            "param_field": "struct S { n: i32; } fn g(e: &mut S): i32 { let n = &mut e.n; *n += 1; return 0; }",
+            "param_match": "enum E { none, data { n: i32 }, } fn g(e: &mut E): i32 { "
+                           "match e { .none => {} .data { n } => { *n += 1; } } return 0; }",
             "branches": "fn g(c: bool): i32 { var o: i32? = 3; var t: i32 = 0; if let v = o { t = v; } "
                         "while (c) { t = t + 1; if (t > 3) { break; } } return t; }",
         }
