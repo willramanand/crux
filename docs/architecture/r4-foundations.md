@@ -2015,3 +2015,52 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Exit gate (rebased tip): G1 PASS, G8 PASS 114 files, G2 PASS 111 / 111, G7 PASS, G3 PASS 135 / 135.
 - Numbers: conformance methods 432 (0.3.23) -> 556; ctest 135 tests; debt R4d rows 70 open / 12 closed
   (all R4-tagged: 200 open / 98 closed); friction log `R4d d5` 21 entries -> DF.
+
+### Rhift R4 needs (R4-10, R4-11, R4-2)
+
+Branch `r4-rn`; D1010-D1015. Rhift design §7 rows (mapped memory `Mapping.write<T: Plain>`, generated
+group layouts `const LAYOUT`, split backend interfaces `type Device: RawDevice;`).
+
+- **Problem.** R4-10: `Plain` / `Copy` bounds exist (H2.3b D575, c3 D458) but an unmet `Copy` names no
+  reason; interplay with linear / ref struct / `@layout` untested. R4-11: interfaces declare only `fn` and
+  `type` members. R4-2: spec 11 "no bounds on associated types", so a generic body cannot call methods on
+  a `T.Device` value.
+- **R4-10 approach.** `copy_reason` (checker, beside `plain_failure_tail`) walks the failing part: linear,
+  owner, `&mut`, destructor, unbounded parameter, then fields / payloads in order -> E0102 tail
+  (`field `o: Ow`: field `b: own Pt`: ... is an owner`). Linear args stay E0102 "does not admit linear";
+  ref structs E0204 (`<ref T>`) for `Copy`, E0832 naming the reference field for `Plain`; a `@layout::gpu`
+  `c struct` with no padding is Plain (positive run test).
+- **R4-11 approach.** Interface member `const NAME: T;` (`Interface::constants`, `AssociatedConst`). A
+  conformance provides it at module scope like an associated type: `const Group0.LAYOUT: u32 = 3;` (an
+  ordinary `Constant` named `Group0.LAYOUT`, so `Group0.LAYOUT` reads it in concrete code). Conformance
+  check: missing -> E0412, type differs -> E0413, `const T.X` with no requirement X -> E0413.
+  `program.associated_consts` {interface, conformance key} -> name -> Constant. Generic body: `T.NAME`
+  (T bounded by an interface declaring NAME) is a Name expr with `bound_interface` set and the declared
+  type; `codegen/instances.cpp` clone resolves it per instance to the conformance's constant (value +
+  link name), so O0 / O2 fold it as any constant. Scalar consts only (composite consts are E0901 today).
+- **R4-2 approach.** Interface member `type Name: B1 + B2;` (`AssociatedType::bound`, one `GenericParam`
+  parsed by the generic-param bound parser). Checker resolves it lazily in the interface's unit. A
+  function's bounded param `T: I` gets one synthetic `GenericParam` per bounded associated type of its
+  bounds (`GenericParam::projections`, name `T.Name`, type = the projection leaf), found by
+  `scope_type_parameter` / `bound_method` / `satisfies_*`, so `d.m()` on `d: &T.Device`, `T.Device.f()`
+  and passing `T.Device` to a `<D: RawDevice>` callee all type-check; instances dispatch through the
+  existing `bound_interface` + projected concrete type. Conformance: `type X.Device = Y;` with Y missing
+  a bound -> E0414. One level only (no projection of a projection), so interface cycles
+  (`type A: J;` in I, `type B: I;` in J) terminate.
+- **File map.** `src/crux.hpp` (AssociatedType::bound, AssociatedConst, Interface::constants,
+  GenericParam::projections, Program::associated_consts), `src/parser.cpp` (interface members,
+  `const T.NAME` items), `src/checker.cpp` (copy_reason, bounds, conformance check, `T.NAME` lookup),
+  `src/codegen/instances.cpp` (clone), `src/formatter.cpp` (new members), `editors/tree-sitter-crux`
+  grammar if it rejects them, spec 11 + manual, `tests/test_compiler.py`, `tests/test_fmt_cx.py`.
+- **Tests.** `test_r4_10_copy_plain_bounds`, `test_r4_11_assoc_consts`, `test_r4_2_assoc_type_bounds`
+  (O0 + O2 runs, negatives per error code), fmt round trip of the new members.
+
+Calls (lane A):
+1010. D1010 unmet `Copy` gets a reason tail naming the first failing part (same shape as Plain's E0832
+      tail); code stays E0102.
+1011. D1011 associated const access is `T.NAME` / `Type.NAME` (member dot, like `T.Name` types and
+      `T.f()` calls), not `T::NAME` (`::` = module paths only).
+1012. D1012 no default values for interface consts yet (every conformance writes it); lifting accepts
+      more. Qualified `const T.I.NAME` for two interfaces declaring one name -> E0901 until needed.
+1013. D1013 associated-type bounds: interface bounds only (`Copy` / `Plain` / markers -> E0901), one
+      projection level; no `T.A.B`.
