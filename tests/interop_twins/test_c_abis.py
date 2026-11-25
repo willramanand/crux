@@ -7,11 +7,14 @@ Usage: python -I tests/interop_twins/test_c_abis.py <cruxc> <work_dir>
 Per ABI the C side defines `<p>_c_*` with the matching clang attribute (`ms_abi`, `sysv_abi`,
 `vectorcall`) and Crux exports `<p>_x_*`. Every host runs win64, sysv64 and efiapi, so the foreign
 one (sysv64 on Windows, win64 / efiapi on Linux) crosses with an explicit LLVM convention; Windows
-also runs vectorcall (scalars and pointers only, D-C364). Shapes: small-integer extension, nine
+also runs vectorcall (H6.1b: every shape plus the HFA block). Shapes: small-integer extension, nine
 mixed scalars (stack slots), `c_bool`, 8 / 16 / 24 / 3-byte records and a float+int record by value
 both ways (Win64 coercion / indirect vs SysV eightbytes), a body-form callback handed to C, a C
 pointer handed back and called. Crux's `main` checks the c_* calls, C's `<p>_c_drive` checks the
-x_* exports; a failing check returns its index (abi number * 40 + check, under 256). The O0 leg also runs
+x_* exports; a failing check returns its index (abi number * 40 + check, under 256). Vectorcall
+adds HFA lines (/*HFA*/, //HFA): 4 x f32 and 3 x f64 records in and out, XMM exhaustion (a second
+HFA, an HFA after five doubles -> by reference, a later one-member HFA still in XMM), an HFA past
+the sixth parameter, and `i128` (by reference in, XMM0 out). The O0 leg also runs
 with CRUX_INTERNAL_SINK_CHECK=1 (text and LLVM sinks print the same conventions).
 """
 import os
@@ -33,7 +36,7 @@ ABIS = [("win64", "w", "__attribute__((ms_abi))", True),
         ("sysv64", "s", "__attribute__((sysv_abi))", True),
         ("efiapi", "e", "__attribute__((ms_abi))", True)]
 if WINDOWS:
-    ABIS.append(("vectorcall", "v", "__vectorcall", False))
+    ABIS.append(("vectorcall", "v", "__vectorcall", True))
 
 C_HEADER = r"""
 #include <stdint.h>
@@ -42,6 +45,9 @@ typedef struct { double x; double y; } Vec2;
 typedef struct { int64_t a; int64_t b; int64_t c; } Big;
 typedef struct { uint8_t b[3]; } Odd;
 typedef struct { float f; int32_t i; } Mix;
+typedef struct { float a; float b; float c; float d; } H4f;
+typedef struct { double v[3]; } H3d;
+typedef struct { float a; } H1f;
 """
 
 # One definition per line; lines tagged REC need records by value.
@@ -77,6 +83,20 @@ ATTR Odd P_x_odd(uint8_t s); /*REC*/
 ATTR int32_t P_x_odd_sum(Odd o); /*REC*/
 ATTR Mix P_x_mix(int32_t s); /*REC*/
 ATTR double P_x_mix_sum(Mix m); /*REC*/
+ATTR H4f P_c_h4(float s) { H4f h = {s, s + 1, s + 2, s + 3}; return h; } /*HFA*/
+ATTR float P_c_h4_sum(H4f a, H4f b) { return a.a + a.b * 2 + a.c * 3 + a.d * 4 + b.a * 10 + b.b * 20 + b.c * 30 + b.d * 40; } /*HFA*/
+ATTR H3d P_c_h3(double s) { H3d h = {{s, s * 2, s * 3}}; return h; } /*HFA*/
+ATTR double P_c_h_late(double a, double b, double c, double d, double e, Vec2 v, H1f f) { return a + b + c + d + e + v.x * 10 + v.y * 100 + f.a * 1000; } /*HFA*/
+ATTR double P_c_h_mixed(Vec2 a, double b, H3d c, int32_t i) { return a.x + a.y * 10 + b * 100 + c.v[0] * 1000 + c.v[1] * 10000 + c.v[2] * 100000 + i * 1000000.0; } /*HFA*/
+ATTR double P_c_h_seventh(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, H1f h) { return a + b + c + d + e + f + g + h.a * 100; } /*HFA*/
+ATTR __int128 P_c_wide(__int128 v, int32_t k) { return v * k; } /*HFA*/
+ATTR H4f P_x_h4(float s); /*HFA*/
+ATTR float P_x_h4_sum(H4f a, H4f b); /*HFA*/
+ATTR H3d P_x_h3(double s); /*HFA*/
+ATTR double P_x_h_late(double a, double b, double c, double d, double e, Vec2 v, H1f f); /*HFA*/
+ATTR double P_x_h_mixed(Vec2 a, double b, H3d c, int32_t i); /*HFA*/
+ATTR double P_x_h_seventh(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, H1f h); /*HFA*/
+ATTR __int128 P_x_wide(__int128 v, int32_t k); /*HFA*/
 int P_c_drive(void) {
     if (P_x_ext(-3, 200, -300, 60000) != 59897) return 1;
     if (P_x_many(-1, 2.5, -3, 1.5f, 40, 0.25, 65535, 8.0, -9) != 65574.25) return 2;
@@ -92,6 +112,13 @@ int P_c_drive(void) {
     { Odd o = {{1, 2, 3}}; if (P_x_odd_sum(o) != 321) return 12; } /*REC*/
     { Mix m = P_x_mix(6); if (m.f != 3.0f || m.i != 6) return 13; } /*REC*/
     { Mix m = {0.5f, 4}; if (P_x_mix_sum(m) != 40.5) return 14; } /*REC*/
+    { H4f h = P_x_h4(1.5f); if (h.a != 1.5f || h.b != 2.5f || h.c != 3.5f || h.d != 4.5f) return 15; } /*HFA*/
+    { H4f a = {1, 2, 3, 4}, b = {0.5f, 1, 1.5f, 2}; if (P_x_h4_sum(a, b) != 180.0f) return 15; } /*HFA*/
+    { Vec2 v = {0.5, 0.25}; H1f f = {0.125f}; if (P_x_h_late(1, 2, 3, 4, 5, v, f) != 170.0) return 16; } /*HFA*/
+    { H3d h = P_x_h3(2.0); if (h.v[0] != 2.0 || h.v[1] != 4.0 || h.v[2] != 6.0) return 17; } /*HFA*/
+    { Vec2 a = {1, 2}; H3d c = {{4, 5, 6}}; if (P_x_h_mixed(a, 3, c, 7) != 7654321.0) return 17; } /*HFA*/
+    { H1f h = {0.5f}; if (P_x_h_seventh(1, 2, 3, 4, 5, 6, 7, h) != 78.0) return 18; } /*HFA*/
+    { __int128 v = (__int128)3 << 64; if (P_x_wide(v, 5) != (__int128)15 << 64) return 19; } /*HFA*/
     return 0;
 }
 """
@@ -102,6 +129,9 @@ c struct Vec2 { x: f64; y: f64; }
 c struct Big { a: i64; b: i64; c: i64; }
 c struct Odd { b: u8[3]; }
 c struct Mix { f: f32; i: i32; }
+c struct H4f { a: f32; b: f32; c: f32; d: f32; }
+c struct H3d { v: f64[3]; }
+c struct H1f { a: f32; }
 """
 
 CRUX_TEMPLATE = """
@@ -122,6 +152,20 @@ extern ABI fn P_c_mix_sum(m: Mix): f64; //REC
 extern ABI fn P_c_apply(cb: extern ABI fn(i64, f64): i64, v: i64, w: f64): i64;
 extern C fn P_c_get(): extern ABI fn(i64, f64): i64;
 extern C fn P_c_drive(): c_int;
+extern ABI fn P_c_h4(s: f32): H4f; //HFA
+extern ABI fn P_c_h4_sum(a: H4f, b: H4f): f32; //HFA
+extern ABI fn P_c_h3(s: f64): H3d; //HFA
+extern ABI fn P_c_h_late(a: f64, b: f64, c: f64, d: f64, e: f64, v: Vec2, f: H1f): f64; //HFA
+extern ABI fn P_c_h_mixed(a: Vec2, b: f64, c: H3d, i: i32): f64; //HFA
+extern ABI fn P_c_h_seventh(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: H1f): f64; //HFA
+extern ABI fn P_c_wide(v: i128, k: i32): i128; //HFA
+export ABI fn P_x_h4(s: f32): H4f { return H4f { a: s, b: s + 1.0, c: s + 2.0, d: s + 3.0 }; } //HFA
+export ABI fn P_x_h4_sum(a: H4f, b: H4f): f32 { return a.a + a.b * 2.0 + a.c * 3.0 + a.d * 4.0 + b.a * 10.0 + b.b * 20.0 + b.c * 30.0 + b.d * 40.0; } //HFA
+export ABI fn P_x_h3(s: f64): H3d { return H3d { v: [s, s * 2.0, s * 3.0] }; } //HFA
+export ABI fn P_x_h_late(a: f64, b: f64, c: f64, d: f64, e: f64, v: Vec2, f: H1f): f64 { return a + b + c + d + e + v.x * 10.0 + v.y * 100.0 + (f.a as f64) * 1000.0; } //HFA
+export ABI fn P_x_h_mixed(a: Vec2, b: f64, c: H3d, i: i32): f64 { return a.x + a.y * 10.0 + b * 100.0 + c.v[0] * 1000.0 + c.v[1] * 10000.0 + c.v[2] * 100000.0 + (i as f64) * 1000000.0; } //HFA
+export ABI fn P_x_h_seventh(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: H1f): f64 { return ((a + b + c + d + e + f + g) as f64) + (h.a as f64) * 100.0; } //HFA
+export ABI fn P_x_wide(v: i128, k: i32): i128 { return v * (k as i128); } //HFA
 export ABI fn P_x_ext(a: i8, b: u8, c: i16, d: u16): i32 { return (a as i32) + (b as i32) + (c as i32) + (d as i32); }
 export ABI fn P_x_many(a: i8, b: f64, c: i32, d: f32, e: i64, f: f64, g: u16, h: f64, i: i32): f64 { return (a as f64) + b + (c as f64) + (d as f64) + (e as f64) + f + (g as f64) + h + (i as f64); }
 export ABI fn P_x_not(v: c_bool): c_bool { return !v; }
@@ -170,6 +214,19 @@ fn P_check(): i32 {
         if (m.f != 3.0 || m.i != 6) { return 13; } //REC
         if (P_c_mix_sum(Mix { f: 0.5, i: 4 }) != 40.5) { return 14; } //REC
     } //REC
+    unsafe { //HFA
+        let h = P_c_h4(1.5); //HFA
+        if (h.a != 1.5 || h.b != 2.5 || h.c != 3.5 || h.d != 4.5) { return 18; } //HFA
+        if (P_c_h4_sum(H4f { a: 1.0, b: 2.0, c: 3.0, d: 4.0 }, H4f { a: 0.5, b: 1.0, c: 1.5, d: 2.0 }) != 180.0) { return 19; } //HFA
+        let t = P_c_h3(2.0); //HFA
+        if (t.v[0] != 2.0 || t.v[1] != 4.0 || t.v[2] != 6.0) { return 30; } //HFA
+        if (P_c_h_late(1.0, 2.0, 3.0, 4.0, 5.0, Vec2 { x: 0.5, y: 0.25 }, H1f { a: 0.125 }) != 170.0) { return 31; } //HFA
+        if (P_c_h_mixed(Vec2 { x: 1.0, y: 2.0 }, 3.0, H3d { v: [4.0, 5.0, 6.0] }, 7) != 7654321.0) { return 32; } //HFA
+        if (P_c_h_seventh(1, 2, 3, 4, 5, 6, 7, H1f { a: 0.5 }) != 78.0) { return 33; } //HFA
+        let half: i128 = 4294967296; //HFA
+        let big = half * half * 3; //HFA
+        if (P_c_wide(big, 5) != big * 5) { return 34; } //HFA
+    } //HFA
     // The body form: safe to call from Crux, its address an `extern ABI fn` pointer for C.
     if (P_cb(1, 2.0) != 5) { return 15; }
     let local: extern ABI fn(i64, f64): i64 = P_cb;
@@ -198,10 +255,10 @@ def expect(name, condition, detail=""):
     return False
 
 
-def instantiate(template, abi, prefix, attr, records, marker):
+def instantiate(template, abi, prefix, attr, records, marker, hfa_marker):
     lines = []
     for line in template.splitlines():
-        if marker in line and not records:
+        if (marker in line and not records) or (hfa_marker in line and abi != "vectorcall"):
             continue
         lines.append(line.replace("ATTR", attr).replace("ABI", abi).replace("P_", prefix + "_"))
     return "\n".join(lines) + "\n"
@@ -212,8 +269,8 @@ def sources():
     crux = CRUX_HEADER
     main = "fn main(): i32 {\n    var r = 0;\n"
     for index, (abi, prefix, attr, records) in enumerate(ABIS, start=1):
-        c += instantiate(C_TEMPLATE, abi, prefix, attr, records, "/*REC*/")
-        crux += instantiate(CRUX_TEMPLATE, abi, prefix, attr, records, "//REC")
+        c += instantiate(C_TEMPLATE, abi, prefix, attr, records, "/*REC*/", "/*HFA*/")
+        crux += instantiate(CRUX_TEMPLATE, abi, prefix, attr, records, "//REC", "//HFA")
         main += f"    r = {prefix}_check();\n    if (r != 0) {{ return {index * 40} + r; }}\n"
     return c, crux + main + "    return 0;\n}\n"
 

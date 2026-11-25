@@ -32,6 +32,8 @@ const char* text(Attribute attribute) {
         return "sanitize_address";
     case Attribute::SanitizeThread:
         return "sanitize_thread";
+    case Attribute::InReg:
+        return "inreg";
     }
     return "";
 }

@@ -211,7 +211,7 @@ host, for declarations, `export` definitions and pointer types alike:
 | `sysv64` | System V x86-64 (`__attribute__((sysv_abi))`), x86-64 only |
 | `win64` | Microsoft x64 (`__attribute__((ms_abi))`), x86-64 only |
 | `efiapi` | UEFI: `win64` on x86-64, `C` on aarch64 |
-| `vectorcall` | Microsoft `__vectorcall`, windows-x64 only; records and `i128` by value wait (`E0609`) |
+| `vectorcall` | Microsoft `__vectorcall`, windows-x64 only; HFA / HVA records (1-4 members of one float / vector type) go in free XMM registers, other records and `i128` follow `win64` |
 
 ```crux
 module app;

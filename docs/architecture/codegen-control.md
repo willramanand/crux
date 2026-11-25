@@ -1,7 +1,7 @@
 # H6 Codegen control
 
 Status: design (planner, 2026-11-23); H6.0 feasibility audit done (h9-6, Implementation notes: every feature
-reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367; vectorcall HFA / HVA = H6.1b); next H6.1b. Spec: `docs/Crux_Language_Spec.md` §15
+reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367; vectorcall HFA / HVA = H6.1b); H6.1b done (h6-1b, D-C368); next H6.2. Spec: `docs/Crux_Language_Spec.md` §15
 "Codegen control" (= amendment §2, SH8-SH11), §19 E0608 / E0611 / E0803 / E0816 / E0821-E0825 / PKG0011. Roadmap
 `ROADMAP.md` `## H6` ("before R6 C interop" stale: R6a already running). Consumers: H9.3d COM thunks
 (`docs/architecture/native-interop.md:113-117` need body form), Rhift H6-1 hidden visibility
@@ -105,9 +105,9 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
   cases of `tests/interop_twins/test_c_structs.py` per ABI, vectorcall HFA twin (Win); E0608 rows; C-vs-win64 fn
   pointer mismatch rejected; bind_c binds an `ms_abi` header. (h6-1: all but the HFA twin -> H6.1b; generic
   body form -> H9.3d, D-C366)
-- H6.1b [O] vectorcall records: HFA / HVA (<= 4 same f32 / f64 members) `inreg` in unused XMM after the scalar
+- H6.1b [x] [O] vectorcall records: HFA / HVA (<= 4 same f32 / f64 members) `inreg` in unused XMM after the scalar
   pass, by reference when none left, non-HFA records = win64 rule; HFA results in XMM0-3; i128. Check: vectorcall
-  HFA twin both ways (Win), E0609 rows removed.
+  HFA twin both ways (Win), E0609 rows removed. (h6-1b: `### H6.1b vectorcall records`, D-C368)
 - H6.2 [O] Link directives + weak import. Static rows need H4.3. Check: `llvm-readobj --sections --symbols` ELF +
   COFF (section, WEAK, visibility; skip with reason if tool absent); weak-absent import takes null path (run Win +
   Linux); E0825 per format; E0611; E0803 source vs bind config.
@@ -164,7 +164,7 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
   (E0611) and bind_c imports use the decorated name, which matches MSVC headers.
 - D-C351 (H6.0) `link::visibility(hidden)` on COFF is accepted as a no-op (COFF has no visibility; hidden = not
   exported = COFF default); Mach-O hidden = private extern; `protected` stays E0825 off ELF.
-- D-C364 (H6.1) vectorcall records and `i128` by value -> E0609 until H6.1b (HFA / HVA register pass); scalars
+- D-C364 (H6.1; lifted by H6.1b) vectorcall records and `i128` by value -> E0609 until H6.1b (HFA / HVA register pass); scalars
   (ints, floats, pointers) work now. Silent win64 passing would be wrong for HFAs, so refuse, never approximate.
 - D-C365 [L] (H6.1) Pointer ABI identity is the written name: `extern C fn(..)` != `extern win64 fn(..)` even on
   windows-x64 where both are one convention (portable code stays portable; `efiapi` likewise distinct).
@@ -172,6 +172,10 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
   reference with explicit type args (`f<u32>`, `Box<T>.cb`) is itself E0901 today, so a thunk has no way to be named.
 - D-C367 (H6.1) Kept `Function::CAbi { None, Extern, Export, Local }` + separate `Abi` (doc said one merged enum):
   `Local` = body form (mangled `crux_fn_`, internal); `abi_call_conv` returns 0 for the target default (D-H6.1).
+
+- D-C368 (H6.1b) A vectorcall fn's symbol is spelled by Crux as clang does, `\01name@@N` with N = the
+  source parameter sizes each rounded up to 8 (`Callee::symbol`): LLVM's own decoration (D-C350) counts IR
+  parameters, so a record passed by reference would decorate as 8 bytes and miss the MSVC / clang symbol.
 
 ## Implementation notes
 ### H6.0 feasibility audit (h9-6; LLVM 23.1.1 LLVM-C.dll, C API only, spike in a scratch dir, deleted)
@@ -220,3 +224,14 @@ the asm parsers are the missing part).
   vectorcall scalars on Windows; scalars, small-int extension, `c_bool`, 5 record shapes both ways, body-form
   callback into C, C pointer back; O0 + sink check, O2), `bind-c` fixture `shapes_foreign_abi` + callback run,
   test_compiler `test_abi_names` (E0102 / E0603 / E0608 x8 / E0609 / E0610 / E0830 / E0871 / E0901).
+
+### H6.1b vectorcall records (h6-1b)
+- Lowering (`src/lowering/c_abi.cpp` `vectorcall_params`, clang `WinX86_64ABIInfo::computeInfo`): pass 1 gives
+  each scalar float among the first six parameters an XMM register and each HFA / HVA a pointer; pass 2, in
+  parameter order (sixth-and-later included), moves an HFA / HVA into the free XMM registers (`inreg`, literal
+  `{ base.. }`) while enough are left. HFA results = literal `{ base.. }` (XMM0-3). Non-HFA records, `i128` = win64.
+- `homogeneous(type, x86)` = the AAPCS64 walk factored out; x86 bases: floats, 128 / 256 / 512-bit Simd.
+- Symbol: `Callee::symbol` (`symbol_of`) = `\01name@@N` (D-C368); registry key stays the link name.
+- Tests: ctest `c-abi-twins` vectorcall leg runs every record shape plus an HFA block (4 x f32, 3 x f64 in / out,
+  second HFA by reference, HFA after five doubles by reference with a later one-member HFA in XMM, HFA past the
+  sixth parameter, `i128` in / out), O0 + sink check and O2; `test_abi_names` checks records / i128 accepted.

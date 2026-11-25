@@ -464,7 +464,7 @@ void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRe
     }
 }
 LLVMValueRef LlvmSink::function(const lowering::Callee& callee) {
-    if (auto* found = api.LLVMGetNamedFunction(module, callee.name.c_str())) {
+    if (auto* found = api.LLVMGetNamedFunction(module, lowering::symbol_of(callee).c_str())) {
         return found;
     }
     std::vector<LLVMTypeRef> params;
@@ -480,7 +480,7 @@ LLVMValueRef LlvmSink::function(const lowering::Callee& callee) {
     auto* signature =
         api.LLVMFunctionType(type(callee.result), params.data(),
                              static_cast<unsigned>(params.size()), callee.variadic ? 1 : 0);
-    auto* created = api.LLVMAddFunction(module, callee.name.c_str(), signature);
+    auto* created = api.LLVMAddFunction(module, lowering::symbol_of(callee).c_str(), signature);
     add_signature_attributes(created, nullptr, callee);
     return created;
 }

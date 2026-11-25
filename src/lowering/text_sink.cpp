@@ -119,12 +119,12 @@ Ref TextSink::static_storage(const std::string& name, IrType type, const Init* i
     return named(name);
 }
 void TextSink::declare(const Callee& callee) {
-    declarations << "declare " << callee.result.text() << ' ' << function_name(callee.name) << '('
-                 << join(callee.params) << ")\n";
+    declarations << "declare " << callee.result.text() << ' ' << function_name(symbol_of(callee))
+                 << '(' << join(callee.params) << ")\n";
 }
 void TextSink::declare_external(const Callee& callee) {
     declarations << (callee.foreign ? "declare " : "declare hidden ") << result_text(callee) << ' '
-                 << function_name(callee.name) << '(';
+                 << function_name(symbol_of(callee)) << '(';
     const char* separator = "";
     if (callee.sret) {
         declarations << "ptr noalias sret(" << callee.sret.text() << ')';
@@ -204,7 +204,7 @@ void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attribut
 
 void TextSink::define(const std::string& linkage, const Callee& callee,
                       const std::vector<Parameter>& parameters, const Attributes& attributes) {
-    const auto name = function_name(callee.name);
+    const auto name = function_name(symbol_of(callee));
     const bool comdat = comdats && linkage.starts_with("linkonce_odr");
     if (comdat) {
         declarations << '$' << name.substr(1) << " = comdat any\n";
@@ -416,7 +416,7 @@ Ref TextSink::phi(IrType type, const std::vector<std::pair<Ref, std::string>>& i
     return instruction(instruction_text);
 }
 Ref TextSink::call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) {
-    return call_text(callee, function_name(callee.name), arguments, sret);
+    return call_text(callee, function_name(symbol_of(callee)), arguments, sret);
 }
 Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
                      const std::vector<uint64_t>& words) {
@@ -442,7 +442,7 @@ Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Cal
     return named(spelled);
 }
 Ref TextSink::function_address(const Callee& callee) {
-    return named(function_name(callee.name));
+    return named(function_name(symbol_of(callee)));
 }
 Ref TextSink::call_indirect(const Callee& callee, Ref target, const std::vector<Ref>& arguments,
                             Ref sret) {

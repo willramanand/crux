@@ -283,6 +283,16 @@ class Backend {
     CPass c_pass(const Type& type, bool result, CRegisters* registers, CAggregateRule rule);
     CPass sysv_pass(const Type& type, bool result, CRegisters* registers);
     CPass aapcs64_pass(const Type& type, bool result);
+    // clang isHomogeneousAggregate over a record: 1-4 members of one floating / vector base
+    // (`x86` = Windows x64 vectorcall bases: f16 / bf16 / f32 / f64, 128 / 256 / 512-bit Simd;
+    // else AAPCS64: floats, 64 / 128-bit Simd). `fields` = the literal shape, one per member.
+    struct Homogeneous {
+        IrType base;
+        uint64_t members = 0;
+        std::vector<IrType> fields;
+    };
+    std::optional<Homogeneous> homogeneous(const Type& type, bool x86);
+    std::vector<CPass> vectorcall_params(const Function& f); // H6.1b, per parameter
     Value c_load_coerced(const CPass& how, const Value& base, unsigned align);
     void c_store_coerced(const CPass& how, const Value& value, const Value& base, unsigned align);
     // The callee of a direct call to an `extern C` / `export C` fn, else null.

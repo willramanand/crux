@@ -28117,12 +28117,14 @@ fn main(): i32 {
             "check", self.fixture("module main;\nextern efiapi fn f(x: u64): u64;\n"
                                   "fn main() {}\n"), "--target", "macos-arm64", "--format", "json"))
         self.assertEqual([], data["diagnostics"], data)
-        # vectorcall: scalars and pointers only until the HFA / HVA rule (D-C364).
+        # H6.1b: vectorcall records (HFA / HVA or not) and i128 pass by value (D-C364 lifted).
         data = self.envelope(self.invoke(
             "check", self.fixture("module main;\nc struct H { x: f32; y: f32; }\n"
-                                  "extern vectorcall fn f(h: H): f32;\nfn main() {}\n"),
+                                  "c struct M { x: f32; y: i32; }\n"
+                                  "extern vectorcall fn f(h: H, m: M, w: i128): H;\n"
+                                  "fn p(g: extern vectorcall fn(H): i128) {}\nfn main() {}\n"),
             "--target", "windows-x64", "--format", "json"))
-        self.assertEqual(["E0609"], [d["code"] for d in data["diagnostics"]], data)
+        self.assertEqual([], data["diagnostics"], data)
         # Storage takes no convention; a body form names no C symbol and is not generic yet.
         self.reject("module main;\nextern win64 let x: c_int;\nfn main() {}\n", "E0610")
         self.reject("module main;\n@link::name(\"k\") extern win64 fn f(): i32 { return 0; }\n"

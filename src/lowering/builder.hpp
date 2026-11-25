@@ -281,7 +281,8 @@ enum class Attribute {
     NoInline,
     NoReturn,
     SanitizeAddress,
-    SanitizeThread
+    SanitizeThread,
+    InReg // H6.1b: a vectorcall HFA / HVA parameter in XMM registers
 };
 const char* text(Attribute attribute);
 
@@ -324,6 +325,9 @@ struct CPass {
     // truncate. `stack_align` = the AAPCS64 HFA / HVA `alignstack(8 | 16)` (not Apple / Windows).
     uint64_t bytes = 0;
     uint64_t stack_align = 0;
+    // H6.1b vectorcall: an HFA / HVA parameter that got free XMM registers (`inreg`, the
+    // literal `{ base.. }` as Coerce).
+    bool inreg = false;
     bool operator==(const CPass& other) const = default;
 };
 
@@ -354,6 +358,10 @@ struct Callee {
     // params; a call's copy (Backend::c_callee) appends one param per extra argument.
     bool variadic = false;
     size_t fixed = 0;
+    // H6.1b: the emitted symbol when it differs from `name` (the registry key): a vectorcall
+    // fn spells clang's `\01name@@N` (N = source parameter bytes, each rounded up to 8), since
+    // LLVM would count IR parameters (a by-reference record = 8). Read through symbol_of.
+    std::string symbol = {};
     bool operator==(const Callee& other) const = default;
 };
 
@@ -404,6 +412,10 @@ std::string join(const std::vector<IrType>& types);
 // H7.3: an LLVM intrinsic overload suffix (`i32`, `f16`, `v4f32`).
 std::string intrinsic_suffix(IrType type);
 
+// The symbol a sink emits for `callee` (Callee::symbol, else its name).
+inline const std::string& symbol_of(const Callee& callee) {
+    return callee.symbol.empty() ? callee.name : callee.symbol;
+}
 // Throws the type-mismatch internal error.
 [[noreturn]] void type_mismatch(const std::string& op, const std::string& expected,
                                 const std::string& got, const std::string& function);

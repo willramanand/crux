@@ -311,9 +311,7 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
     }
     return out;
 }
-CPass Backend::aapcs64_pass(const Type& type, bool result) {
-    const auto layout = storage_layout(program, type);
-    const uint64_t size = layout.size;
+std::optional<Backend::Homogeneous> Backend::homogeneous(const Type& type, bool x86) {
     // clang isHomogeneousAggregate: the first base fixes vector-ness and size; every leaf must
     // match both (so f16 + bf16 mix, the base type is the first). Members add up in a struct,
     // take the max in a union, multiply in an array; a record with padding is no aggregate.
@@ -367,7 +365,8 @@ CPass Backend::aapcs64_pass(const Type& type, bool result) {
         IrType leaf;
         const bool vector = t.simd();
         const uint64_t bytes = storage_layout(program, t).size;
-        if (vector && (bytes == 8 || bytes == 16)) {
+        if (vector &&
+            (x86 ? bytes == 16 || bytes == 32 || bytes == 64 : bytes == 8 || bytes == 16)) {
             leaf = ir(t);
         } else if (!vector && t.floating()) {
             leaf = t.name == "f16"    ? types.f16()
@@ -392,18 +391,26 @@ CPass Backend::aapcs64_pass(const Type& type, bool result) {
         return true;
     };
     uint64_t members = 0;
-    if (walk(type, 0, members) && members >= 1 && members <= 4 && slots.size() == members) {
+    if (!walk(type, 0, members) || members < 1 || members > 4 || slots.size() != members) {
+        return std::nullopt;
+    }
+    std::sort(slots.begin(), slots.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    Homogeneous out{base, members, {}};
+    out.fields.reserve(slots.size());
+    for (const auto& slot : slots) {
+        out.fields.push_back(slot.second);
+    }
+    return out;
+}
+CPass Backend::aapcs64_pass(const Type& type, bool result) {
+    const auto layout = storage_layout(program, type);
+    const uint64_t size = layout.size;
+    if (const auto found = homogeneous(type, false)) {
         if (result) {
-            std::sort(slots.begin(), slots.end(),
-                      [](const auto& a, const auto& b) { return a.first < b.first; });
-            std::vector<IrType> fields;
-            fields.reserve(slots.size());
-            for (const auto& slot : slots) {
-                fields.push_back(slot.second);
-            }
-            return {CPass::Kind::Coerce, types.literal(fields, true), layout.align};
+            return {CPass::Kind::Coerce, types.literal(found->fields, true), layout.align};
         }
-        CPass out{CPass::Kind::Coerce, types.array(members, base), layout.align};
+        CPass out{CPass::Kind::Coerce, types.array(found->members, found->base), layout.align};
         const std::string_view os = program.target->os;
         if (os != "macos" && os != "windows") {
             out.stack_align = layout.align >= 16 ? 16 : 8; // AAPCS64 C.? NSAA rounding
@@ -461,6 +468,41 @@ void Backend::c_store_coerced(const CPass& how, const Value& value, const Value&
     fn.raw_store(fn.extract(value, 0), base, align, false);
     tail(fn.extract(value, 1), c_high_half(base), how.bytes - 8);
 }
+// H6.1b vectorcall parameters (clang WinX86_64ABIInfo::computeInfo): the first pass gives each
+// scalar float / double among the first six parameters one of six XMM registers and every HFA /
+// HVA record a pointer to a caller copy; the second pass, in parameter order, moves each HFA /
+// HVA into the XMM registers still free (`inreg` literal `{ base.. }`, one per member) while
+// enough are left. Other records and `i128` keep the win64 rule.
+std::vector<CPass> Backend::vectorcall_params(const Function& f) {
+    std::vector<CPass> out;
+    unsigned free_sse = 6;
+    for (size_t i = 0; i < f.parameters.size(); ++i) {
+        const auto& type = f.parameters[i].type;
+        if (i < 6 && !memory(type) && type.form == Type::Named && type.floating()) {
+            --free_sse;
+        }
+        out.push_back(c_pass(type, false, nullptr, CAggregateRule::Win64));
+    }
+    for (size_t i = 0; i < f.parameters.size(); ++i) {
+        const auto& type = f.parameters[i].type;
+        if (!memory(type) || type.form == Type::Array) {
+            continue;
+        }
+        const auto found = homogeneous(type, true);
+        if (!found) {
+            continue;
+        }
+        const auto align = storage_layout(program, type).align;
+        if (free_sse >= found->members) {
+            free_sse -= static_cast<unsigned>(found->members);
+            out[i] = {CPass::Kind::Coerce, types.literal(found->fields, true), align};
+            out[i].inreg = true;
+        } else {
+            out[i] = {CPass::Kind::Indirect, {}, align};
+        }
+    }
+    return out;
+}
 Callee Backend::c_signature(const Function& f) {
     const bool extend = c_extends_small_integers(*program.target, f.abi);
     const auto rule = c_aggregate_rule(*program.target, f.abi);
@@ -489,7 +531,17 @@ Callee Backend::c_signature(const Function& f) {
     // SysV: free argument registers, consumed in order (the sret pointer first).
     CRegisters free{6, 8};
     CRegisters* registers = rule == CAggregateRule::SysV ? &free : nullptr;
-    const auto result = c_pass(f.result, true, registers, rule);
+    // H6.1b (clang WinX86_64ABIInfo, IsVectorCall): an HFA / HVA result comes back in XMM0-3
+    // as its literal shape; parameters get theirs from vectorcall_params.
+    const bool vectorcall =
+        f.abi == Abi::VectorCall && std::string_view(program.target->arch) == "x86_64";
+    const auto result_hfa =
+        vectorcall && memory(f.result) ? homogeneous(f.result, true) : std::nullopt;
+    const auto result = result_hfa
+                            ? CPass{CPass::Kind::Coerce, types.literal(result_hfa->fields, true),
+                                    storage_layout(program, f.result).align}
+                            : c_pass(f.result, true, registers, rule);
+    const auto vector_params = vectorcall ? vectorcall_params(f) : std::vector<CPass>{};
     const auto result_type = [&]() {
         if (result.kind == CPass::Kind::Indirect) {
             return types.void_type();
@@ -512,7 +564,15 @@ Callee Backend::c_signature(const Function& f) {
     callee.c_abi = true;
     callee.call_conv = abi_call_conv(*program.target, f.abi);
     callee.c_result = result;
-    for (const auto& p : f.parameters) {
+    if (vectorcall) {
+        uint64_t bytes = 0;
+        for (const auto& p : f.parameters) {
+            bytes += round_up(storage_layout(program, p.type).size, 8);
+        }
+        callee.symbol = "\x01" + f.link_name + "@@" + std::to_string(bytes);
+    }
+    for (size_t index = 0; index < f.parameters.size(); ++index) {
+        const auto& p = f.parameters[index];
         if (registers && !memory(p.type)) {
             // A scalar takes one register of its class while any is left (`i128`: two).
             if (p.type.form == Type::Named && p.type.floating()) {
@@ -523,13 +583,16 @@ Callee Backend::c_signature(const Function& f) {
                 free.integer -= free.integer > 0 ? 1 : 0;
             }
         }
-        const auto how = c_pass(p.type, false, registers, rule);
+        const auto how = vectorcall ? vector_params[index] : c_pass(p.type, false, registers, rule);
         callee.c_params.push_back(how);
         if (how.kind == CPass::Kind::Coerce) {
             callee.params.push_back(how.coerce);
             callee.pointees.push_back(IrType());
             callee.param_attributes.emplace_back();
             callee.param_attributes.back().stack_align = how.stack_align;
+            if (how.inreg) {
+                callee.param_attributes.back().kinds.push_back(Attribute::InReg);
+            }
             if (how.coerce_hi) {
                 callee.params.push_back(how.coerce_hi);
                 callee.pointees.push_back(IrType());

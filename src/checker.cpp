@@ -3019,10 +3019,10 @@ Type simd_type(Source& source, const Type& lane, Wide lanes, Span span) {
     }
     return Type::simd_of(lane, static_cast<uint64_t>(lanes));
 }
-// H6.1 (spec 15): an `extern <abi>` signature names a convention the target has (E0608);
-// vectorcall passes scalars and pointers only until its HFA / HVA rule lands (D-C364, E0609).
-void abi_supported(const Program& program, Source& source, Abi abi, const std::vector<Type>& params,
-                   const Type& result, Span span) {
+// H6.1 (spec 15): an `extern <abi>` signature names a convention the target has (E0608).
+// H6.1b: vectorcall records and `i128` pass by value (HFA / HVA rule, lowering/c_abi.cpp).
+void abi_supported(const Program& program, Source& source, Abi abi, const std::vector<Type>&,
+                   const Type&, Span span) {
     if (!program.target || abi == Abi::C) {
         return;
     }
@@ -3032,22 +3032,6 @@ void abi_supported(const Program& program, Source& source, Abi abi, const std::v
                         "' is not available on target " + program.target->name + ": " + why,
                     span);
     }
-    if (abi != Abi::VectorCall) {
-        return;
-    }
-    const auto check = [&](const Type& t) {
-        if (c_record(program, t) || (t.form == Type::Named && t.integer() && t.bits() == 128)) {
-            source.fail("E0609",
-                        "type '" + display_type(t) +
-                            "' cannot pass by value in a vectorcall signature yet (records and "
-                            "128-bit integers wait for the HFA / HVA rule); pass a pointer",
-                        span);
-        }
-    };
-    for (const auto& p : params) {
-        check(p);
-    }
-    check(result);
 }
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
