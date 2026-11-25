@@ -1508,9 +1508,9 @@ const MESSAGE_UNITS: usize = 512;
 // GetModuleFileNameW: the longest path Windows has (UNICODE_STRING bound, 32767 units + NUL).
 const MODULE_PATH_UNITS: u32 = 32768;
 
-// Appends the system text for Win32 error `code` to `out` (WTF-8, the trailing line break
-// dropped, at most MESSAGE_UNITS units). Nothing when the OS has no text.
-fn error_text(code: u32, out: &mut ArrayList<u8>) {
+/// Appends the system text for Win32 error / HRESULT `code` to `out` (WTF-8, the trailing line
+/// break dropped, at most 512 UTF-16 units). Nothing when the OS has no text.
+pub fn error_text(code: u32, out: &mut ArrayList<u8>) {
     var units: u16[512] = [0; 512];
     var n: u32 = 0;
     let into: SliceMut<u16> = &mut units;

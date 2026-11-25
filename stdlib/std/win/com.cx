@@ -1,0 +1,249 @@
+/// COM (Windows; spec §14 "COM (Windows)", native-interop.md `### COM`, H9.3c): reference-owning
+/// interface pointers, HRESULT failures and object creation.
+///
+/// Interfaces are the `c struct`s `crux bind-c --com` emits from SDK C declarations
+/// (`c struct IFoo impl com::Interface { lpVtbl: const IFooVtbl*; }` + `fn IFoo.iid()` + typed
+/// wrapper methods on `IFoo`). `Com<IFoo>` owns one reference: `clone` = AddRef, drop = Release,
+/// `cast<U>` = QueryInterface; `get()` reaches the wrapper methods.
+///
+/// ```crux
+/// let scope = try com::initialize();
+/// let factory = try com::create_instance<IWICImagingFactory>(&CLSID_WICImagingFactory);
+/// let decoder = try factory.get().CreateDecoderFromFilename(..);
+/// ```
+///
+/// HRESULT (D-C72): `HResult` is `distinct i32`; a wrapper fails with it when the code is
+/// negative. Positive success codes (`S_FALSE`, `DXGI_STATUS_OCCLUDED`) are returned as the value
+/// only by methods the binding config marks `status`.
+///
+/// Thread-safety (D-C75): `Com<T>` is `Share` / `Transfer` exactly when the interface struct `T`
+/// is; the binding tool grants those per interface from its config, with the SDK citation as the
+/// invariant. Unlisted interfaces are neither.
+///
+/// Creating objects and apartments needs `ole32` (`--link-lib=ole32` or `[libraries]`); a program
+/// that only passes `Com<T>` around links nothing extra. Off Windows only the platform-neutral
+/// part (`Guid`, `HResult`, `Interface`, `Com<T>` over pointers from elsewhere) exists.
+module std::win::com;
+
+import std::collection::ArrayList;
+import std::memory;
+import std::string::String;
+@target::os("windows")
+import std::sys::windows as sys;
+
+/// A COM interface / class identifier (`GUID`, C layout).
+pub c struct Guid {
+    /// First 8 hex digits.
+    pub data1: u32;
+    /// Next 4.
+    pub data2: u16;
+    /// Next 4.
+    pub data3: u16;
+    /// Last 16, as bytes.
+    pub data4: u8[8];
+}
+
+/// Field-wise equality.
+pub fn Guid.equals(self: &Guid, other: &Guid): bool {
+    if (self.data1 != other.data1 || self.data2 != other.data2 || self.data3 != other.data3) {
+        return false;
+    }
+    for (var i: usize = 0; i < 8; i += 1) {
+        if (self.data4[i] != other.data4[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A COM `HRESULT` (D-C72): negative = failure, 0 = `S_OK`, positive = a success code.
+pub distinct HResult: i32;
+
+/// `S_OK`.
+pub const S_OK: i32 = 0;
+/// `S_FALSE`: success, "nothing done" / "false".
+pub const S_FALSE: i32 = 1;
+/// `E_NOINTERFACE`: QueryInterface has no such interface.
+pub const E_NOINTERFACE: i32 = -2147467262;
+/// `E_POINTER`: a null pointer where an object was expected.
+pub const E_POINTER: i32 = -2147467261;
+/// `E_FAIL`: unspecified failure.
+pub const E_FAIL: i32 = -2147467259;
+
+/// The `HResult` for a raw code.
+pub fn HResult.new(code: i32): HResult {
+    return HResult.from_repr(code);
+}
+
+/// The raw code.
+pub fn HResult.code(self: HResult): i32 {
+    return self.repr();
+}
+
+/// Whether the code is a failure (negative).
+pub fn HResult.failed(self: HResult): bool {
+    return self.repr() < 0;
+}
+
+/// The system text for the code (`FormatMessageW`, at most 512 UTF-16 units; empty when the OS
+/// has none, and always empty off Windows).
+pub fn HResult.message(self: HResult): String {
+    var bytes = ArrayList<u8>.new();
+    message_text(self.repr(), &mut bytes);
+    return String.from_utf8_lossy(bytes.as_slice());
+}
+
+@target::os("windows")
+fn message_text(code: i32, out: &mut ArrayList<u8>) {
+    // The DWORD with the same bits (failure codes are negative as i32).
+    var wide = code as i64;
+    if (wide < 0) {
+        wide += 4294967296;
+    }
+    sys::error_text(wide as u32, out);
+}
+
+@target::family("posix")
+fn message_text(code: i32, out: &mut ArrayList<u8>) {}
+
+/// `Ok(())`-style check: fails with the code when it is negative.
+pub fn check(code: i32): i32 fails HResult {
+    if (code < 0) {
+        return err(HResult.from_repr(code));
+    }
+    return ok(code);
+}
+
+/// A COM interface struct: its first field is the vtable pointer, whose first three slots are
+/// IUnknown's. `crux bind-c --com` emits the conformance with the interface's IID.
+pub interface Interface {
+    /// The interface identifier (IID).
+    fn iid(): Guid;
+}
+
+/// IUnknown's vtable (every interface's first three slots).
+pub c struct IUnknownVtbl {
+    /// `QueryInterface(this, riid, ppv)`.
+    pub QueryInterface: extern C fn(IUnknown*, const Guid*, void**): i32;
+    /// `AddRef(this)`: the new count.
+    pub AddRef: extern C fn(IUnknown*): u32;
+    /// `Release(this)`: the new count.
+    pub Release: extern C fn(IUnknown*): u32;
+}
+
+/// `IUnknown`: the root interface.
+pub c struct IUnknown impl Interface {
+    /// The vtable.
+    pub lpVtbl: const IUnknownVtbl*;
+}
+
+/// `IID_IUnknown` = 00000000-0000-0000-C000-000000000046.
+pub fn IUnknown.iid(): Guid {
+    return Guid { data1: 0, data2: 0, data3: 0, data4: [192, 0, 0, 0, 0, 0, 0, 70] };
+}
+
+// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type argument).
+type UnknownPtr = IUnknown*;
+type VoidPtrPtr = void**;
+
+/// One owned reference to a COM object through interface `T`.
+pub struct Com<T: Interface> {
+    raw: T*;
+}
+
+/// Invariant: a `Com<T>` is one counted reference; AddRef / Release are thread-safe on every COM
+/// object, so the handle itself may cross threads whenever the interface may (`T: Transfer`,
+/// granted per interface by the binding config with the SDK citation).
+Com<T: Transfer> impl unsafe Transfer;
+/// Invariant: `&Com<T>` only reaches `&T` methods; calling them from several threads at once is
+/// allowed exactly when the interface is free-threaded (`T: Share`, from the binding config).
+Com<T: Share> impl unsafe Share;
+
+// The IUnknown view of any interface pointer (every vtable starts with IUnknown's slots).
+fn unknown<T>(raw: T*): IUnknown* {
+    // SAFETY: COM interface pointers share the IUnknown layout prefix (spec §14 COM).
+    unsafe {
+        return memory::transmute<UnknownPtr>(raw);
+    }
+}
+
+/// Adopts one reference the caller owns (an out-parameter a COM call filled); released on drop.
+/// Unsafe: `raw` must be a live interface pointer of type `T` carrying a reference.
+pub unsafe fn Com.from_raw(raw: T*): Com<T> {
+    return Com<T> { raw: raw };
+}
+
+/// Gives the reference back as a raw pointer (no Release); the caller owns it.
+pub fn Com.into_raw(self: Self): T* {
+    let raw = self.raw;
+    memory::forget(move self);
+    return raw;
+}
+
+/// The interface pointer (borrowed: no AddRef), for passing as a COM `this` / argument.
+pub fn Com.as_raw(self: &Self): T* {
+    return self.raw;
+}
+
+/// The interface struct, to call its wrapper methods (`factory.get().CreateDecoder(..)`).
+pub fn Com.get(self: &Self): &T from self {
+    // SAFETY: `raw` is a live object while this reference is held (we own a count).
+    unsafe {
+        return &*self.as_raw();
+    }
+}
+
+/// Another reference to the same object (AddRef).
+pub fn Com.clone(self: &Self): Self {
+    // SAFETY: a live object (we own a count); AddRef is slot 1 of every vtable.
+    unsafe {
+        let u = unknown(self.raw);
+        discard ((*(*u).lpVtbl).AddRef)(u);
+    }
+    return Com<T> { raw: self.raw };
+}
+
+/// The same object through interface `U` (QueryInterface with `U`'s IID): fails with the
+/// HRESULT (`E_NOINTERFACE`) when the object does not implement it; nothing leaks either way.
+pub fn Com.cast<U: Interface>(self: &Self): Com<U> fails HResult {
+    let iid = U.iid();
+    var out: void*? = null;
+    var hr: i32 = 0;
+    // SAFETY: a live object; QueryInterface writes one AddRef'd pointer or null into `out`.
+    unsafe {
+        let u = unknown(self.raw);
+        let slot: void** = memory::transmute<VoidPtrPtr>(&raw mut out);
+        hr = ((*(*u).lpVtbl).QueryInterface)(u, &raw iid, slot);
+    }
+    // SAFETY: QueryInterface wrote a `U` pointer for `U`'s IID, or failed.
+    unsafe {
+        return Com<U>.adopt_out(hr, out);
+    }
+}
+
+/// Adopts the reference an out-parameter call (`QueryInterface`, `CoCreateInstance`, a
+/// generated `_COM_Outptr_` wrapper) wrote to `out`: fails with `hr` when it is negative, with
+/// `E_POINTER` when the call succeeded but wrote null.
+/// Unsafe: on success `out` must be a `T` interface pointer carrying one reference.
+pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult {
+    if (hr < 0) {
+        return err(HResult.from_repr(hr));
+    }
+    if let p = out {
+        // SAFETY: the caller's contract: `p` is a `T` pointer carrying one reference.
+        unsafe {
+            return ok(Com<T>.from_raw(memory::transmute<TPtr<T>>(p)));
+        }
+    }
+    return err(HResult.from_repr(E_POINTER));
+}
+
+type TPtr<T> = T*;
+
+drop fn Com(self: &mut Com<T>) {
+    // SAFETY: we own one count; Release is slot 2 of every vtable.
+    unsafe {
+        let u = unknown(self.raw);
+        discard ((*(*u).lpVtbl).Release)(u);
+    }
+}

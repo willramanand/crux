@@ -40,9 +40,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::sync` (48 items, `stdlib/std/sync.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
 - `std::sys::posix` (61 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (50 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
+- `std::win::com` (24 items, `stdlib/std/win/com.cx`)
+- `std::win::ole` (3 items, `stdlib/std/win/ole.cx`)
 
 ## `std::arena`
 
@@ -987,6 +989,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit). |
 | `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). |
 | `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
+| `error_text` | fn | `pub fn error_text(code: u32, out: &mut ArrayList<u8>)` | Appends the system text for Win32 error / HRESULT `code` to `out` (WTF-8, the trailing line break dropped, at most 512 UTF-16 units). |
 | `dylib_open` | fn | `pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32` | Loads the DLL `name` (WTF-8, NUL-free, checked by std::dylib): a bare name from System32 only; an absolute path (`absolute`) with its dependencies from its own directory and System32. |
 | `dylib_symbol` | fn | `pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*?` | The address of export `name` (NUL-terminated bytes) in the DLL `handle`, or null with the OS text appended to `message`. |
 | `dylib_close` | fn | `pub fn dylib_close(handle: usize)` | Unloads the DLL `handle` (one FreeLibrary per successful load). |
@@ -1032,3 +1035,40 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Duration.subsec_nanos` | fn | `pub fn Duration.subsec_nanos(self: &Self): u32` | The nanoseconds past the whole seconds (below one second). |
 | `Duration.as_millis` | fn | `pub fn Duration.as_millis(self: &Self): u64` | The span in whole milliseconds, saturating at `u64::MAX`. |
 | `Duration.is_zero` | fn | `pub fn Duration.is_zero(self: &Self): bool` | True when the span is zero. |
+
+## `std::win::com`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Guid` | c struct | `pub c struct Guid` | A COM interface / class identifier (`GUID`, C layout). |
+| `Guid.equals` | fn | `pub fn Guid.equals(self: &Guid, other: &Guid): bool` | Field-wise equality. |
+| `S_OK:` | const | `pub const S_OK: i32 = 0` | `S_OK`. |
+| `S_FALSE:` | const | `pub const S_FALSE: i32 = 1` | `S_FALSE`: success, "nothing done" / "false". |
+| `E_NOINTERFACE:` | const | `pub const E_NOINTERFACE: i32 = -2147467262` | `E_NOINTERFACE`: QueryInterface has no such interface. |
+| `E_POINTER:` | const | `pub const E_POINTER: i32 = -2147467261` | `E_POINTER`: a null pointer where an object was expected. |
+| `E_FAIL:` | const | `pub const E_FAIL: i32 = -2147467259` | `E_FAIL`: unspecified failure. |
+| `HResult.new` | fn | `pub fn HResult.new(code: i32): HResult` | The `HResult` for a raw code. |
+| `HResult.code` | fn | `pub fn HResult.code(self: HResult): i32` | The raw code. |
+| `HResult.failed` | fn | `pub fn HResult.failed(self: HResult): bool` | Whether the code is a failure (negative). |
+| `HResult.message` | fn | `pub fn HResult.message(self: HResult): String` | The system text for the code (`FormatMessageW`, at most 512 UTF-16 units; empty when the OS has none, and always empty off Windows). |
+| `check` | fn | `pub fn check(code: i32): i32 fails HResult` | `Ok(())`-style check: fails with the code when it is negative. |
+| `Interface` | interface | `pub interface Interface` | A COM interface struct: its first field is the vtable pointer, whose first three slots are IUnknown's. |
+| `IUnknownVtbl` | c struct | `pub c struct IUnknownVtbl` | IUnknown's vtable (every interface's first three slots). |
+| `IUnknown` | c struct | `pub c struct IUnknown impl Interface` | `IUnknown`: the root interface. |
+| `IUnknown.iid` | fn | `pub fn IUnknown.iid(): Guid` | `IID_IUnknown` = 00000000-0000-0000-C000-000000000046. |
+| `Com` | struct | `pub struct Com<T: Interface>` | One owned reference to a COM object through interface `T`. |
+| `Com.from_raw` | fn | `pub unsafe fn Com.from_raw(raw: T*): Com<T>` | Adopts one reference the caller owns (an out-parameter a COM call filled); released on drop. |
+| `Com.into_raw` | fn | `pub fn Com.into_raw(self: Self): T*` | Gives the reference back as a raw pointer (no Release); the caller owns it. |
+| `Com.as_raw` | fn | `pub fn Com.as_raw(self: &Self): T*` | The interface pointer (borrowed: no AddRef), for passing as a COM `this` / argument. |
+| `Com.get` | fn | `pub fn Com.get(self: &Self): &T from self` | The interface struct, to call its wrapper methods (`factory.get().CreateDecoder(..)`). |
+| `Com.clone` | fn | `pub fn Com.clone(self: &Self): Self` | Another reference to the same object (AddRef). |
+| `Com.cast` | fn | `pub fn Com.cast<U: Interface>(self: &Self): Com<U> fails HResult` | The same object through interface `U` (QueryInterface with `U`'s IID): fails with the HRESULT (`E_NOINTERFACE`) when the object does not implement it; nothing leaks either way. |
+| `Com.adopt_out` | fn | `pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult` | Adopts the reference an out-parameter call (`QueryInterface`, `CoCreateInstance`, a generated `_COM_Outptr_` wrapper) wrote to `out`: fails with `hr` when it is negative, with `E_POINTER` when the... |
+
+## `std::win::ole`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Apartment` | struct | `pub struct Apartment` | This thread's membership of the multithreaded apartment, from `initialize`; `CoUninitialize` on drop. |
+| `initialize` | fn | `pub fn initialize(): Apartment fails HResult` | Joins this thread to the multithreaded apartment (`CoInitializeEx(COINIT_MULTITHREADED)`); `S_FALSE` (already joined) succeeds too. |
+| `create_instance` | fn | `pub fn create_instance<U: Interface>(clsid: &Guid): Com<U> fails HResult` | Creates an in-process object of class `clsid` and asks it for interface `U` (`CoCreateInstance(CLSCTX_INPROC_SERVER)`); needs `initialize` on this thread. |

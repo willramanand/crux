@@ -145,6 +145,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] bind-c | H9.3a: contracts reach the manifest only; typed wrappers (`Slice<T>` + `.len()` for reads / len, `&mut Slice<Uninit<T>>` for writes, `Com<T>` for com_outptr) not generated yet | src/bind_c/bind_c.cpp function() | H9.3a slice 2
 - [ ] bind-c | H9.3a: D-C238 ownership pairs (vk `parent` / `vkDestroy*`, overlay `owner`), error conventions (`successcodes` -> `fails VkError`, `SetLastError` -> `Win32Error`) and WinMD input not implemented | scripts/vk_overlay.py, src/bind_c/overlay.cpp | H9.3a slice 3
 - [ ] bind-c | H9.3a: SAL result window = text between the previous bound function and the name (a `_Ret_maybenull_` before an unbound decl in between is credited to the next function) | src/bind_c/bind_c.cpp function() | HX
+- [ ] std | H9.3c: `std::win::ole` needs `--link-lib=ole32` by hand (no std-module system-library table; a missing flag is a raw E9002 link error, not a named diagnostic) | src/modules.cpp std_links, stdlib/std/win/ole.cx | H9.6
+- [ ] std | H9.3c: no `Com<T>` debug assert that `T` really is the object's interface (adopt / from_raw trust the caller), no `Com<T>.eq` identity (QI IUnknown compare) | stdlib/std/win/com.cx | HX
 - [ ] tests | H9.3a FAST MODE: no fuzz corpus for the overlay TOML reader / vk_overlay.py; real vk.xml (Vulkan SDK) never run through vk_overlay in ctest | tests/bind_c/test_bind_overlay.py | HX2
 - [ ] tests | H9.2 FAST MODE: no fuzz of names / `LD_LIBRARY_PATH` splitting; `out_of_memory` and `os_message` truncation (1 KiB / 512 units) untested; no symlinked-exe `open_beside_exe` row | tests/interop_twins/test_dylib.py | HX
 

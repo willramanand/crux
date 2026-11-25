@@ -776,6 +776,12 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-dylib")
   set_tests_properties(std-dylib PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG}")
+  # H9.3c (D-C72, D-C75): std::win::com Com<T> / HResult vs a clang C counter object (N21-N24),
+  # O0 + O2; Windows: std::win::ole CoCreateInstance of the WIC factory.
+  add_test(NAME std-com COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_com.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-com")
+  set_tests_properties(std-com PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # R6a.2b: std::io::write_all over an always-short write (+ EINTR on Linux) via a C fault shim.
   add_test(NAME std-os-fault COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/std_os/test_fault_shim.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-os-fault")

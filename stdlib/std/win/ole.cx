@@ -1,0 +1,73 @@
+/// COM apartments and object creation (Windows, `ole32`; H9.3c, native-interop.md `### COM`).
+///
+/// Split from `std::win::com` so only programs that create objects link `ole32`: build them
+/// with `--link-lib=ole32` (or `[libraries] ole32` in `crux.toml`). `Com<T>` itself needs no
+/// library.
+///
+/// ```crux
+/// let apartment = try ole::initialize();
+/// let factory = try ole::create_instance<IWICImagingFactory>(&clsid_wic_imaging_factory());
+/// ```
+module std::win::ole;
+
+import std::memory;
+import std::win::com::Com;
+import std::win::com::Guid;
+import std::win::com::HResult;
+import std::win::com::IUnknown;
+import std::win::com::Interface;
+import std::win::com;
+
+/// This thread's membership of the multithreaded apartment, from `initialize`;
+/// `CoUninitialize` on drop.
+pub struct Apartment {
+    live: bool;
+}
+
+extern C fn CoInitializeEx(reserved: void*?, flags: u32): i32;
+extern C fn CoUninitialize();
+extern C fn CoCreateInstance(
+    clsid: const Guid*,
+    outer: IUnknown*?,
+    context: u32,
+    iid: const Guid*,
+    out: void**
+): i32;
+
+type VoidPtrPtr = void**;
+
+/// Joins this thread to the multithreaded apartment (`CoInitializeEx(COINIT_MULTITHREADED)`);
+/// `S_FALSE` (already joined) succeeds too. Keep the `Apartment` alive while using COM.
+pub fn initialize(): Apartment fails HResult {
+    var hr: i32 = 0;
+    // SAFETY: no reserved pointer; flags = COINIT_MULTITHREADED (0).
+    unsafe {
+        hr = CoInitializeEx(null, 0);
+    }
+    discard try com::check(hr);
+    return ok(Apartment { live: true });
+}
+
+drop fn Apartment(self: &mut Apartment) {
+    if (self.live) {
+        // SAFETY: paired with the successful CoInitializeEx of `initialize`.
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+/// Creates an in-process object of class `clsid` and asks it for interface `U`
+/// (`CoCreateInstance(CLSCTX_INPROC_SERVER)`); needs `initialize` on this thread. Fails with the
+/// HRESULT (`REGDB_E_CLASSNOTREG`, `E_NOINTERFACE`, `CO_E_NOTINITIALIZED`, ...).
+pub fn create_instance<U: Interface>(clsid: &Guid): Com<U> fails HResult {
+    let iid = U.iid();
+    var out: void*? = null;
+    var hr: i32 = 0;
+    // SAFETY: valid GUID pointers; CoCreateInstance writes one AddRef'd `U` pointer or null.
+    unsafe {
+        let slot: void** = memory::transmute<VoidPtrPtr>(&raw mut out);
+        hr = CoCreateInstance(&raw *clsid, null, 1, &raw iid, slot);
+        return Com<U>.adopt_out(hr, out);
+    }
+}
