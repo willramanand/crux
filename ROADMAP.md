@@ -1454,7 +1454,7 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
   (D-C222): features since the last pass state concepts added / retired, net count vs simplicity-review.md §4.
   HX1 plan: `docs/architecture/hx1-hardening.md` section 4 (one step per row; check = `scripts/debt_check.py`).
   - [x] HX1.1 [S] gates on tip (phase_end A1-B2) + debt tooling; cross-cutting tags ticked / re-tagged / moved
-  - [ ] HX1.2 [O] borrow soundness + RED (lane A)
+  - [x] HX1.2 [O] borrow soundness + RED (lane A)
   - [ ] HX1.3 [O] borrow test matrices + oracle tiers (lane A)
   - [ ] HX1.4 [O] checker / generics / closures soundness + matrices (lane B)
   - [ ] HX1.5 [O] C interop / ABI / layout / unsafe for G1 (lane B after HX1.4)

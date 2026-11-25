@@ -222,6 +222,16 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
    in `AllocRef.shared` (assert names the cause). Compile-time `drop_slot` intrinsic -> HX2. Overrule: intrinsic now.
 9. D-C330 (HX1.6, L354): a `--test` runner hands its whole argv to std::env (runner flags included), as Rust's
    harness does. Overrule: strip the `--crux-test-*` flags.
+10. D1000 (HX1.2, L1613): a use of a value carrying loans that may reach through them (its destructor at scope end,
+    `&t`, `&mut t`, a `&mut self` method) accesses each carried loan's place one level below, at a reserved split
+    origin (`carried_use_origin`). It conflicts with a live reborrow through a field (`&mut *t.r`), not with K16c split
+    items. Rejected rather than documented as sound: the old binary ran a destructor write through `t.r` while `p`
+    was live. The value's own loans are permitted as a union, so `from self, buf` results still check.
+11. D1001 (HX1.2, L1625): each `from_raw_parts_split` view takes a loan below every anchor loan at its call site's
+    split origin (call 6 built). Sibling views never conflict; anchor use conflicts for the views' whole life.
+12. D1002 (HX1.2, L701): `CRUX_INTERNAL_BORROW_SPARSE_FAULT=oracle` = seeded oracle_verify mismatch (test-only hook,
+     CROSSCHECK only). Meter / perf rows of the borrow engine -> P2 (call 2); slow-tier / model / corpus-run rows ->
+     HX1.3; precision-only rows (sound refusals) -> HX2.
 
 ## 8. Exit
 - `debt_check.py` exit 0 for all areas: every line is `[x]` with evidence or moved to an allowed phase.
@@ -270,3 +280,34 @@ Place in order: after R6a, before H9 Win/Linux -> HX2 (light) -> G1 Rhift triang
 - Debt: `debt_check --area std,runtime,interior,io,std-io` exit 0 (87 lines): 21 ticked, 59 moved (HX2 25, R6b 14,
   N 10, P2 5, R8.8 3, H9.1a 1, user call 1), 2 new rows (GROW_TRIES race test -> HX2, two `&mut` through two split parts
   = E0202 -> GE.3). std-map L1651 / L1692 moved to HX2 with the sweep / model-diff notes.
+
+### HX1.2 (branch hx1-2)
+Line numbers = the debt doc on the hx1-1 tip (plan numbers +8 below L218, +16 above). Old binary = hx1-1 tip build.
+- RED `debt_check.py --area ""` (empty list): old script checked every area (exit 1, "1084 open of 1704"), now a
+  usage error, exit 2, self-test row.
+- RED L1613 (D1000) `test_ref_struct_carried_loan_uses`: old binary 5 / 5 rejects accepted (drop, drop through
+  `break`, `peek(&t)`, `poke(&mut t)`, `t.poke()` while `p = &mut *t.r` lives; drop shape ran, exit 3); now E0202
+  (drop: note naming the destructor). Accept run exit 23 at O0 + O2, RECHECK too.
+- RED L1625 (D1001) `test_std_slice_split_mut` anchor live / anchor after block: old accepted (rc 0), now E0202.
+- RED L701 (D1002) `test_sparse_oracle_verify_fault`: old binary no E9000 (unknown fault = off), now E9000
+  "differs from the dense oracle".
+- RED L625: FAULT=static_m `test_static_defs` E9000 "static defs miss" (existing hook) + mutant below.
+- RED L211 mutant (drop `Expr::Dereference` from StaticDefs reach): `test_borrow_harness -k test_static_defs`
+  deref_result / field_result E9000 "static defs miss symbol 0"; tip green.
+- RED L1495 mutant (drop `shipped_std` from `fresh_loan`): `test_std_arena_fresh_loans` FAIL; tip green. Fuzz
+  shapes part -> HX1.3.
+- Found by G3 under CROSSCHECK (main + hx1-1 binaries too, 22 / 143 ctests failed, 811 E9000 lines, all "static
+  defs miss symbol"): a write through a reborrow of a `&mut` parameter's referent (`let n = &mut *e; *n = 1;`,
+  `&mut e.n`, `match e` bindings) writes the parameter's root, absent from the Steensgaard slot class. Fixed
+  f609d5df (parameter listed on its pointee chain); RED `test_static_defs` param_reborrow / param_field /
+  param_match: old binary 6 / 6 subtests E9000, tip green. G3 rerun: 811 -> 10 E9000 lines, two more classes
+  (`for (x in &mut b)` view = Subslice took the pointee class; raw-pointer reborrow roots at the pointer) fixed
+  9a2954e2, RED view_for / raw_reborrow old 4 / 4 E9000; the failing conformance tests pass under CROSSCHECK.
+  Rest of that run = timing / timeouts under CROSSCHECK (oracle doubles work; debt sp6j slice 2 row), the 60 min
+  gate cap hit.
+- L162 fixed (sizing before `compute_liveness`, index guard): no user shape throws there, so no RED test.
+- Re-checks (no bug found, guard test `test_sparse_ref_struct_seams`, old binary passes too): L165, L168, L187, L190
+  ticked; L186 field site now shown firing (`test_sparse_holder_index_fault` field), reinstate / join_deferred
+  still unreachable -> HX2. L1602 comment added.
+- Triage (debt_check `--area borrow`): 138 -> 126 open of 182; 12 ticked, 26 meter / perf rows -> P2,
+  17 slow-tier / model / corpus rows -> HX1.3, 16 precision / leftover sp* rows -> HX2.
