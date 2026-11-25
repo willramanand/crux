@@ -854,7 +854,7 @@ Lane C (tooling):
 - [ ] H3.5 [S] Interface hash includes layout directives; formatter + grammars + LSP; manual chapter "Layout".
       Check: interface-change cache test; manual-doctest
 - [ ] H3.6 [O] Phase end: reviewer high (ABI) + gates
-- [ ] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate** — answered D-C60 / D-C62: rows in H3.4b, tests when H7 lands `Simd` / `f16`; owner step H7.3g (simd.md)
+- [x] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate** — answered D-C60 / D-C62: rows in H3.4b, tests when H7 lands `Simd` / `f16`; owner step H7.3g (simd.md)
 - Rhift G1 gate needs (P, already planned): H3-1, H3-4 (rhift-design.md §7)
 
 ## H4 Atomics + memory model + statics (user 2026-11-23: H4.0 + H4.1 before G1, H4.2-H4.3 lanes B / C now; after H3; before P2, R8, G; R5 needs only H4.1 `InteriorMut<T>` for `Shared<T>` mutation, rest parallel to R5, user 2026-11-22) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
@@ -947,9 +947,9 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       C builtins; constant-fold tests
 - [x] H7.2 [O] `f16` / `bf16`: literals, arithmetic, casts, C ABI, runtime helpers. Check: all 2^16 values
       convert = reference vectors; ops = f32-rounded oracle; C twin ABI; Plain (raw-memory.md D691)
-- [ ] H7.3 [O] `Simd<T, N>` + aliases: ops (checked / wrapping), lane masks, select, shuffle (E0852), reductions,
+- [x] H7.3 [O] `Simd<T, N>` + aliases: ops (checked / wrapping), lane masks, select, shuffle (E0852), reductions,
       conversions, slice load / store; Plain iff T Plain and no tail padding (raw-memory.md D691; decide padded non-power-of-two N here, update spec section 15 rule 7). Check: per-op vs scalar reference, N incl. non-power-of-two, O0 + O2
-- [ ] H7.3g [O] GPU layout rows `Simd` / `f16` / `bf16` (Rhift H3-2, G1 gate; simd.md "GPU layout of `Simd` / `f16` / `bf16`").
+- [x] H7.3g [O] GPU layout rows `Simd` / `f16` / `bf16` (Rhift H3-2, G1 gate; simd.md "GPU layout of `Simd` / `f16` / `bf16`").
       Check: gpu fixtures accept vec2 / vec4 / f16 / bf16, E0841 + fix for `f32x3`, N = 1 / > 4, hlsl `bf16`
 - [ ] H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), runtime detection (lazy atomic cache).
       Check: dispatch takes fast path on host and fallback under test override; rejection tests

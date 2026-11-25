@@ -117,6 +117,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | H7.2: no debugger script / natvis rows for f16 / bf16; CodeView has one 16-bit float kind, so cdb / VS show a bf16 as IEEE half | runtime/debug, src/lowering/debug_types.cpp | HX
 - [ ] c-abi | H7.2 (D905): c struct / c union holding f16 / bf16 by value = E0609; a C fn pointer type taking such a record is not checked (c_part) and would classify the field as f32 | src/checker.cpp c_signature / c_part, src/lowering/c_abi.cpp walk | HX
 - [ ] std | H7.2: no fmt / print support for f16 / bf16 (cast to f32), no `sqrt` / `mul_add` / `abs` methods (H7.7 math) | stdlib/std/fmt | H7.7
+- [ ] abi | H7.3 (D-H7.3): Crux ABI passes every Simd by value (`<8 x double>` too); plan = > 16 B by hidden pointer / sret, independent of caller / callee features | src/lowering/abi.cpp | HX
+- [ ] c-abi | H7.3: no C twins for Simd params / returns (win64 by pointer, sysv XMM / YMM, aarch64 IR) and no E0851 for 256 / 512-bit extern params; c struct fields are layout-checked only | tests/interop_twins, src/lowering/c_abi.cpp | HX
+- [ ] layout | H7.3 (D903): aarch64 align cap 16 not applied (x86 rule everywhere); waits H7.0b cross targets | src/checker.cpp layout_step, src/lowering/builder.cpp IrTypes::alignment | H7.0b
+- [ ] gpu | H7.3g (D902): hlsl_cbuffer `bf16` E0841 not checked (no hlsl rule until H3.4b) | src/layout.cpp | H3.4b
+- [ ] lowering | H7.3 (D896): a lane trap does not name the first failing lane (one OR-reduced guard, generic message); `reduce_add_unordered` (reassoc) not built | src/lowering/simd.cpp | HX
+- [ ] debug | H7.3: no vector DWARF / CodeView type or natvis row for Simd (debuggers show the raw bytes) | src/lowering/debug_types.cpp, runtime/debug | HX
+- [ ] tests | H7.3: examples per op, not the each op x T x N in {1,2,3,4,8,16,64} vs scalar-loop matrix; no trap-per-lane-position test, no asm rows (SSE2 / NEON), no WSL leg | tests/test_compiler.py test_simd_* | HX
 - [ ] spec | h7-0 review: spec rule 1 Simd layout wording "target data layout" -> "target C ABI layout of the vector type" (D903) waits for H7.3 | docs/Crux_Language_Spec.md Simd rule 1 | H7.3
 
 ## Review carries
