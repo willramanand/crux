@@ -7463,6 +7463,35 @@ fn main():i32{
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
 
+    def test_owned_closure_in_container(self):
+        # HX1.4 (L1442): an `own FnMut` held in a container is callable by index and through a
+        # `&mut` binding (`h(x)` = `(*h)(x)`); a shared binding cannot call an FnMut.
+        self.native(
+            "module main;\n"
+            "fn main(): i32 {\n"
+            "    var total = 0;\n"
+            "    var list: (own FnMut(i32): i32)[1] =\n"
+            "        [new fn [move total](x: i32): i32 { total += x; return total; }];\n"
+            "    let a = list[0](7);\n"
+            "    let h = &mut list[0];\n"
+            "    let b = h(5);\n"
+            "    let c = (*h)(1);\n"
+            "    return a * 10 + b + c; }\n", 70 + 12 + 13)
+        self.reject(
+            "module main;\n"
+            "fn main(): i32 {\n"
+            "    var k = 1;\n"
+            "    var list: (own FnMut(i32): i32)[1] =\n"
+            "        [new fn [move k](x: i32): i32 { k += x; return k; }];\n"
+            "    let h = &list[0];\n"
+            "    return h(5); }\n", "E0104")
+        # A borrowing closure literal is not an owner: an array slot of `own FnMut` took its
+        # env bits as the fat pointer (vtable garbage, a free of a stack env).
+        for init in ("var list: (own FnMut(i32))[1] = [fn(x: i32) { total += x; }];",
+                     "var g: own FnMut(i32) = fn(x: i32) { total += x; };"):
+            self.reject("module main;\nfn main(): i32 { var total = 0;\n" + init +
+                        "\nreturn total; }\n", "E0102")
+
     def test_closure_parameter_flow_rules(self):
         # HX1.4 (L1499, D911): a Fn-bounded F holds its closure's loans, so in a generic body it
         # cannot flow into another generic's (or struct's) unbounded T (E0204, `<ref T>` rule)

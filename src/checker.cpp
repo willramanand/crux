@@ -7417,6 +7417,18 @@ class Checker {
             e->text.clear();
         }
         expression(e->args[0]);
+        // L1442: `h(x)` on `h: &own Fn(..)` / `&mut own FnMut(..)` calls `(*h)(x)`.
+        if (const Type& held = e->args[0]->type;
+            held.reference() && held.element && held.element->owned_closure()) {
+            auto dereference = std::make_unique<Expr>();
+            dereference->kind = Expr::Dereference;
+            dereference->span = e->args[0]->span;
+            dereference->type = *held.element;
+            dereference->is_place = true;
+            dereference->mutable_place = held.form == Type::MutableReference;
+            dereference->args.push_back(std::move(e->args[0]));
+            e->args[0] = std::move(dereference);
+        }
         const Type pointer = e->args[0]->type;
         // R4d d3 slice 2 (D747): `f(a)` on `f: F` with `F: Fn(A): R` passes `&f` (`&mut f`
         // for FnMut) as the callee; each instance turns it into a direct call of the closure
@@ -8467,6 +8479,15 @@ class Checker {
             e->args.push_back(std::move(borrow));
         }
         expression(e, env_type);
+        // HX1.4: a borrowing closure literal is never an owning `own Fn..` value (an array
+        // literal slot took its env as the fat owner's bits); `new fn [..]` makes one.
+        if (expected && expected->owned_closure()) {
+            s.fail("E0102",
+                   "expected " + display(*expected) +
+                       ", found a closure that borrows its captures; note: write `new fn [..] "
+                       "(..) { .. }`",
+                   e->span);
+        }
     }
     // D746: does `x.m(..)` on a T take `self: &mut T`? A method found on a struct decides; an
     // unknown one (enum, impl, interface, missing) is conservatively mutating.
