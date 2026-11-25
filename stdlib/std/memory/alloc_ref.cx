@@ -55,7 +55,8 @@ type BytePtr = u8*;
 type DropFn = fn(u8*);
 
 /// Vtable words after the `Allocator` requirements (alloc, free, realloc; D828): drop glue,
-/// size, align.
+/// size, align. A new requirement shifts them: `shared` then reads the drop glue where it
+/// expects the size (a code address, not 8) and stops before any slot is used (D-C329).
 const DROP_SLOT: usize = 3;
 const SIZE_SLOT: usize = 4;
 const ALIGN_SLOT: usize = 5;
@@ -94,7 +95,7 @@ pub fn AllocRef.shared<A: Allocator>(allocator: Shared<A>): AllocRef {
         let parts = memory::transmute<RawParts>(erased);
         let table = parts.table;
         assert(table.add(SIZE_SLOT).read() == 8 && table.add(ALIGN_SLOT).read() == 8,
-               "AllocRef: ByShared is not one pointer");
+               "AllocRef: Allocator vtable layout changed or ByShared is not one pointer");
         // The bits move into `word`; `holder` itself ends without a drop (no count change).
         let bits: u8* = memory::transmute<BytePtr>(move holder);
         return AllocRef {
