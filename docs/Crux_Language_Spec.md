@@ -191,7 +191,7 @@ Arithmetic rules:
 
 Primitive scalars, raw pointers, shared references, and checked handles are copyable. Mutable references, owning pointers, owning collections, results containing owned values, and custom-destructor types are not copyable.
 
-An aggregate is eligible for implicit copy only when all fields are copyable and it has no destructor. Such eligibility is reflected in its published interface. User-defined copy behavior and assignment overloading do not exist. Changing a public type's copyability is an API change.
+An aggregate is eligible for implicit copy only when all fields are copyable and it has no destructor. Such eligibility is reflected in its published interface. User-defined copy behavior and assignment overloading do not exist. Changing a public type's copyability is an API change. Copy eligibility is also the generic bound `T: Copy` (a compiler marker interface, like `Plain` in section 15 rule 7; no conformance can grant either): an instance argument that is not copyable is E0102 naming the first failing part (a linear type, an owner field, a destructor; D1010).
 
 Transferring an existing noncopyable binding, field, or argument requires `move value`. Newly produced temporaries transfer directly. Returning an existing owned binding also requires `return move value;`. `.clone()` is explicit, may allocate, and is not universally available. `&mut T` can be temporarily reborrowed for a call; this does not duplicate its exclusive capability.
 

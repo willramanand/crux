@@ -986,9 +986,80 @@ std::string marker_failure_tail(const Program& program, const Type& t, bool shar
     marker_rule(program, t, share, open, &why);
     return why.empty() ? std::string() : ": " + why;
 }
-// The unmet-bound message tail for the builtin structural bounds (Plain, Share, Transfer).
+// R4-10 (D1010): why `t` does not copy, naming the first failing part ("" when it copies or
+// no part explains it). Mirrors copy eligibility (spec 9): linear, owners, `&mut`, a
+// destructor, an unbounded parameter, then fields / payloads in order. Depth-capped (a
+// by-value cycle is a layout error reported elsewhere).
+std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
+    if (depth > 32 || t.copyable()) {
+        return {};
+    }
+    const auto shown = "`" + display_type(t) + "`";
+    const auto part = [&](const Type& inner) {
+        auto why = copy_reason(program, inner, depth + 1);
+        return why.empty() ? "`" + display_type(inner) + "` does not copy" : why;
+    };
+    switch (t.form) {
+    case Type::Owner:
+        return shown + " is an owner (it moves)";
+    case Type::MutableReference:
+        return shown + " is an exclusive reference";
+    case Type::Parameter:
+        return shown + " has no `" + display_type(t) + ": Copy` bound";
+    case Type::Array:
+    case Type::Optional:
+        return t.element ? "its element " + part(*t.element) : std::string();
+    case Type::Result:
+        return t.element && !t.element->copyable() ? "its value " + part(*t.element)
+               : t.error                           ? "its error " + part(*t.error)
+                                                   : std::string();
+    default:
+        break;
+    }
+    if (t.form != Type::Named) {
+        return {};
+    }
+    if (t.traits && t.traits->linear) {
+        return shown + " is linear";
+    }
+    const std::vector<Field>* fields = nullptr;
+    if (auto s = program.structures->find(t.name); s != program.structures->end()) {
+        if (s->second->has_destructor()) {
+            return shown + " has a destructor";
+        }
+        fields = &s->second->fields;
+    }
+    if (fields) {
+        for (const auto& field : *fields) {
+            if (!field.type.copyable()) {
+                return "field `" + field.name + ": " + display_type(field.type) +
+                       "`: " + part(field.type);
+            }
+        }
+    }
+    if (auto e = program.enumerations->find(t.name); e != program.enumerations->end()) {
+        if (e->second->has_destructor()) {
+            return shown + " has a destructor";
+        }
+        for (const auto& variant : e->second->variants) {
+            for (const auto& field : variant.fields) {
+                if (!field.type.copyable()) {
+                    return "variant `" + variant.name + "` payload `" + display_type(field.type) +
+                           "`: " + part(field.type);
+                }
+            }
+        }
+    }
+    return {};
+}
+// The unmet-bound message tail for the builtin structural bounds (Copy, Plain, Share,
+// Transfer).
 std::string bound_failure_tail(const Program& program, const std::string& bound_name,
                                const Type& argument) {
+    if (bound_name == "Copy") {
+        const auto why = copy_reason(program, argument);
+        return why.empty() ? std::string() : ": " + why;
+    }
     if (bound_name == "Plain") {
         return plain_failure_tail(program, argument);
     }

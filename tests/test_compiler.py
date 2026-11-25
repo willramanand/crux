@@ -14092,6 +14092,48 @@ fn main():i32{
         self.assertIn("`main::Holder<T>` depends on a type parameter",
                       data["diagnostics"][0]["message"])
 
+    def test_r4_10_copy_plain_bounds(self):
+        # Rhift R4-10 (r4-foundations.md "Rhift R4 needs", D1010): `T: Plain` / `T: Copy` on a
+        # ref struct method (`Mapping.write<T: Plain>`) with a `@layout::gpu` c struct, O0 + O2;
+        # an unmet Copy names the failing part (old: no reason tail).
+        prelude = ("module main; import std::memory; "
+                   "@layout::gpu(\"std430\") c struct Light { position: f32[3]; radius: f32; } "
+                   "ref struct Mapping { buf: &mut u8[64]; } "
+                   "fn Mapping.write<T: Plain>(self: &mut Mapping, at: usize, v: T) {"
+                   " let src = memory::bytes_of(&v); var i: usize = 0;"
+                   " while (i < src.len()) { self.buf[at + i] = src[i]; i = i + 1; } } "
+                   "fn dup<T: Copy>(v: T): T { let a = v; return v; } "
+                   "linear struct Tok { a: u32; } ref struct View2 { r: &u32; } "
+                   "struct Pt { x: u32; y: u32; } struct Ow { b: own Pt; } "
+                   "struct Out { n: u32; o: Ow; } struct Dt { a: u32; } drop fn Dt(self: &mut Dt) {} ")
+        program = prelude + (
+            "fn main(): i32 { var bytes: u8[64] = [0; 64];"
+            " { var m = Mapping{buf: &mut bytes};"
+            "   m.write<Light>(0, Light{position: [1.0, 2.0, 3.0], radius: 4.0});"
+            "   m.write<u32>(16, 7); }"
+            " let back = memory::read_from<Light>(bytes[0..64], 0);"
+            " if (back.radius != 4.0 || bytes[16] != 7) { return 1; }"
+            " let p = dup<Pt>(Pt{x: 1, y: 2}); if (p.y != 2) { return 2; }"
+            " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        for body, code, reason in [
+            ("let o = dup<Out>(Out{n: 1, o: Ow{b: new Pt{x: 1, y: 2}}});", "E0102",
+             "field `o: main::Ow`: field `b: own main::Pt`: `own main::Pt` is an owner"),
+            ("let d = dup<Dt>(Dt{a: 1});", "E0102", "`main::Dt` has a destructor"),
+            ("let x: u32 = 1; let v = View2{r: &x}; let t = dup<View2>(v);", "E0204",
+             "declare `<ref T>`"),
+            ("var b: u8[64] = [0; 64]; var m = Mapping{buf: &mut b}; let x: u32 = 1;"
+             " m.write<View2>(0, View2{r: &x});", "E0832", "field `r: &u32`: `&u32` is a reference"),
+            ("var b: u8[64] = [0; 64]; var m = Mapping{buf: &mut b}; m.write<Tok>(0, Tok{a: 1});",
+             "E0102", "does not admit linear types"),
+        ]:
+            with self.subTest(body=body):
+                data = self.reject(prelude + "fn main() {" + body + "}", code)
+                messages = [d["message"] for d in data["diagnostics"] if d["code"] == code]
+                self.assertTrue(any(reason in m for m in messages), messages)
+
     def test_unsafe_checks(self):
         # H2.4a (raw-memory.md Unsafe checks, D581): --unsafe-checks=on|off, default on at O0
         # and off at O2; P0008 alignment before each raw access, zero address on pointer
