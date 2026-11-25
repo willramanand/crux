@@ -2,7 +2,8 @@
 /// slice 2, D834): the items live in the leaves `std::memory::core` and
 /// `std::memory::alloc_ref` and are re-exported here with `pub import`, so
 /// `import std::memory::Heap;` and `memory::AllocRef.heap()` name the same declarations.
-/// The test allocators stay in `std::memory::testing`.
+/// The test allocators stay in `std::memory::testing`. Safe exchanges: `swap` (two places) and
+/// `replace` (put a value, get the old one back); `Uninit<T>` and `InteriorMut<T>` too.
 ///
 /// The compiler-provided operations (`size_of`, `bitcast`, `copy`, `alloc`, ..) are declared
 /// bodiless with `@runtime::builtin` in `std::memory::core` and re-exported here.
