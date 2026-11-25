@@ -13166,8 +13166,11 @@ fn main():i32{
         # still refused. Old compilers matched only a value typed exactly `T` and accepted these.
         # The wrappers name their param `T` (O: `V`), the functions `U` / `V`, so a hit proves
         # field substitution (W.v: T -> U), never a name collision with the wrapper's own `T`.
-        prelude = ("module main; import std::memory; struct W<T>{v:T;} struct P<T>{p:T*;n:u32;}"
-                   "enum E<T>{some{v:T},none} struct O<V>{w:W<V>;n:u32;} ")
+        # HX1.4 (L1418): the wrappers admit linear (`<linear T>`), so a linear argument written in
+        # a signature is legal and the refusal below is forget's own.
+        prelude = ("module main; import std::memory; struct W<linear T>{v:T;}"
+                   " struct P<linear T>{p:T*;n:u32;}"
+                   "enum E<linear T>{some{v:T},none} struct O<linear V>{w:W<V>;n:u32;} ")
         for body in [
             "fn f<linear U>(v:U){memory::forget(W<U>{v:move v});}",
             "fn f<linear U>(v:W<U>){memory::forget(move v);}",
@@ -13177,13 +13180,16 @@ fn main():i32{
             "fn f<linear U>(v:U?){memory::forget(move v);}",
             # Two params, only the second Linear: the W<U> forget is the refused one.
             "fn f<V, linear U>(a:W<V>,v:W<U>){memory::forget(move v);memory::forget(move a);}",
+            # HX1.4 (L1418): `P<U>` needs `P<linear T>`, and forget counts a linear-admitting
+            # wrapper given a linear arg as holding one, even behind `T*` (sound; precision ->
+            # HX2 debt row).
+            "fn f<linear U>(v:P<U>){memory::forget(move v);}",
         ]:
             with self.subTest(body=body):
                 self.reject(prelude + body + " fn main(){}", "E0102")
         # A pointer or a pointer-holding wrapper does not own the Linear value; plain T is fine.
         for body in [
             "fn f<linear U>(p:U*){memory::forget(p);}",
-            "fn f<linear U>(v:P<U>){memory::forget(move v);}",
             "fn f<U>(v:W<U>){memory::forget(move v);}",
             # The wrapper's own `T` is not the function's Linear `U`.
             "fn f<V, linear U>(a:W<V>,v:&W<U>){memory::forget(move a);}",
