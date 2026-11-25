@@ -193,7 +193,7 @@ COM ABI per profile (vs clang `-target <triple>` C twin of the CINTERFACE vtbl +
 | Need | Answer |
 |---|---|
 | H9-1 COM mode from `d3d12.h` / `dxgi1_6.h` / `dcomp.h` C decls incl. struct-returning methods | met: H9.3b COM mode + D-C71 member-form rule; one test per shape: 8-byte (`GetCPUDescriptorHandleForHeapStart`), 8-byte LUID (`GetAdapterLuid`), large (`ID3D12Resource.GetDesc` 56 B), plus an old-SDK by-value declaration rewritten (N10-N12) |
-| H9-2 SAL -> pointer contracts; vk.xml `len` / `optional` | met: H9.3a overlays (D-C74), language rule = spec §14 importer inputs gain annotation overlays; no Rhift workaround |
+| H9-2 SAL -> pointer contracts; vk.xml `len` / `optional` | met for G1 (H9.6 final): H9.3a overlays (D-C74), language rule = spec §14 importer inputs gain annotation overlays; contracts reach the manifest, every bound tested one-over (H9.6). Open: typed `Slice` / `Com` wrappers (H9.3a slice 2) + D-C238 ownership / error conventions (slice 3); G1 calls those raw meanwhile |
 | H9-3 library + symbols bundle | met: D-C69 `Library.load_table<T>()` -> `Loaded<T>` owning both (safe `&T` access) + `resolve_table<T>` for proc-addr loaders (H9.2b). Language first: no Rhift-side raw-pointer bundle needed |
 | H9-4 per-interface Share / Transfer | met: D-C75 binding config -> `unsafe impl` with SDK citation (H9.3c) |
 
@@ -363,6 +363,12 @@ Each row: case — expected — test (step).
   line (`overlay <name>: ..`), never silently dropped.
 - D-C344 (H9.3b) Binding all of windows.h next to std collides with std's kernel32 declarations (E0611); until
   identical C redeclarations are allowed (R5.10 carry), COM programs bind the COM headers only (debt row).
+- D-C345 (H9.6) `[out] BSTR*` wrappers adopt the string into `Bstr` before checking the HRESULT: a callee that
+  fails but still allocates is freed, never leaked; success with null = empty `Bstr` (not E_POINTER, BSTR null is
+  a valid empty string). `BSTR` params are `&bstr::Bstr` (caller keeps ownership, IDL `[in]` rule).
+- D-C346 (H9.6) Shipped std modules name their OS import libraries in a fixed compiler table (`module_system_links`),
+  not via a source annotation: std-only, no user-visible syntax; a `@link::lib` row can replace it if user modules
+  ever need the same (alternative: keep `--link-lib` by hand, rejected: raw E9002 on a forgotten flag).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -412,3 +418,30 @@ Each row: case — expected — test (step).
 - H9.3d (Crux-implemented objects, N25 / N26, WIC consuming a Crux IStream, spec rule 2 sentence) carried: needs
   H6.1 (debt row).
 - Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
+
+### H9.6 Win / Linux phase end (h9-6: 6831d436, bcc142e9, afee9b15, 96fc11f7; row tick waits H9.3e)
+- H9.3 Bstr part: `stdlib/std/win/bstr.cx` `Bstr` (SysAllocStringLen / SysFreeString; null = empty, embedded NULs
+  kept, `units` / `view` / `to_string`, `from_raw` / `into_raw` / `as_raw` / `out_slot`). bind-c `--com`: `BSTR`
+  param -> `&bstr::Bstr` (`as_raw()`), trailing `BSTR*` / `LPBSTR` of an HRESULT slot -> `bstr::Bstr` result,
+  adopted before the HRESULT check (D-C345); 2-byte `wchar_t` -> `u16`. Test: `bind-c-com` IText C++ twin through
+  real oleaut32: embedded NUL, null in / out, E_FAIL, LPBSTR, 20000 x 16 KiB round trips with private commit
+  growth < 32 MiB, O0 + O2.
+- System import libraries (debt H9.3c ole32 row): `module_system_links` fixed table in `src/modules.cpp`
+  (std.win.ole -> ole32, std.win.bstr -> oleaut32; Windows only), appended once after `--link-lib` names (D-C346).
+  Shipped std only (the table is consulted for shipped std modules), so a user module cannot pull a library in.
+- Security review (untrusted: header text, overlay TOML, vk.xml, dylib names):
+  - Overlay TOML: 8 MiB file, 262144 entries per array, 1024-byte strings, control chars, unknown keys, duplicates
+    -> refused, nothing written. One-over tests added for citation length, name length, entry count (the bounds
+    that had none).
+  - vk.xml (`scripts/vk_overlay.py`): DOCTYPE / ENTITY refused, 64 MiB, depth 64, 4 Mi elements; one-over test
+    added for the element count.
+  - COM header scan: DEFINE_GUID / MIDL_INTERFACE bounds + mutations tested in H9.3 (no change).
+  - Dylib: N13-N18 (planted bare names, relative / empty `LD_LIBRARY_PATH`, interior NUL, empty name, `..`) cover
+    D-C68; no new finding.
+  - Bstr: prefix read only for non-null pointers the type owns; `from_units` bounds len to u32::MAX before the
+    allocator call (debt row: that path untested, needs 8 GiB).
+- Debt rows tagged H9.6: ole32 link fixed; anonymous struct / union members + free-function wrappers / SDK
+  `IUnknown` / `_COM_Outptr_opt_` routed to H9.3a slice 2 (G1 calls them raw; no wrong-ABI path).
+- Rhift H9 needs: H9-1, H9-3, H9-4 met; H9-2 met for G1, typed wrappers + D-C238 conventions = H9.3a slices 2 / 3.
+- Manual: chapter 25 "Native interop" (COM, Bstr, bind-c `--com`, overlays); ch. 13 E0870-E0872 rows already
+  present (H9.1 / H9.2, linked to ch. 17).

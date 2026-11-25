@@ -1368,10 +1368,11 @@ D-H8.1..12 in doc.
 - [x] H9.1 [O] C variadic imports (E0870 / E0871; = R6 V1, D-C65). Check: printf / snprintf twins Win (UCRT) + Linux (glibc)
 - [x] H9.2 [O] `std::dylib` (unsafe open / symbol, loans, safe search, E0872). Check: symbol outliving library
       rejected; load / call / close; no current-directory search
-- [ ] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
+- [x] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
       WIC decodes a PNG via `CoCreateInstance`; WIC consumes a Crux `IStream`
       (h9-3: H9.3a overlays, H9.3b `bind-c --com`, H9.3c `Com<T>` / HResult / ole done, WIC PNG decode + D3D12 WARP
-      pass; H9.3d Crux-implemented objects + Bstr open: H9.3d needs H6.1)
+      pass; h9-6: Bstr done (bind-c-com IText twin: round trip, leak trace, NUL / null). Carried: H9.3d
+      Crux-implemented objects + "WIC consumes a Crux IStream" -> after H6.1, row below)
       + (lead proposal 2026-11-22) `Bstr` owner type: length-prefixed UTF-16 from `SysAllocStringLen`, drop ->
       `SysFreeString`, null = empty, embedded NUL kept, borrows as `Utf16View`; [in] = caller-owned borrow, [out] =
       callee-allocated, caller frees (binding tool maps both). Check: BSTR round trip through a COM method, leak
@@ -1398,9 +1399,13 @@ D-H8.1..12 in doc.
       (`com.Method()`, no `unsafe` block); close the forgery hole another way (interface structs not
       constructible / writable from safe code, only bind-c output + `Com<T>` hold them). Design note first.
 - [ ] H9.6 [O] Win / Linux phase end (H9.1-H9.3; gate for HX2 / G1): security review (dylib search, binding
-      inputs) + reviewer high + gates
+      inputs) + reviewer high + gates (h9-6: phase-end work done = std system-lib table, Bstr, one-over bound
+      tests, manual ch. 25, H9.6 debt rows fixed / routed, gates; native-interop.md `### H9.6 Win / Linux phase
+      end`. Tick after H9.3e lands (user overrule orders H9.3e first): re-review its delta + ch. 25 safe-call text)
+- [ ] H9.3d [O] Crux-implemented COM objects (D-C73, `com::Object<T>`, N25 / N26, WIC consumes a Crux `IStream`).
+      Needs H6.1 (`extern <abi> fn` bodies in generics). Carried from H9.3
 - [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run
-- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a; + D-C238 ownership pairs -> linear owners, error conventions -> `fails`, WinMD input (user 2026-11-23; G1 needs vk parts only)
+- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a; + D-C238 ownership pairs -> linear owners, error conventions -> `fails`, WinMD input (user 2026-11-23; G1 needs vk parts only) (H9.6 final: G1 parts met = SAL + vk.xml contracts in the manifest; open = typed wrappers H9.3a slice 2 + D-C238 slice 3, so row stays open)
 - [x] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b
 - [x] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c (h9-3: overlay `[[interface]]` citations -> `X impl unsafe Share / Transfer`)
 - Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7) — met h9-3 (D-C71 member form: C++ twin 8 B /
