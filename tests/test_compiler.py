@@ -3484,14 +3484,17 @@ class CompilerTests(unittest.TestCase):
         # R4a+ sp6g3 (sp6g2b review): CRUX_INTERNAL_BORROW_SPARSE_FAULT=note_<site> drops the
         # region -> holders index notes of one call site, so CROSSCHECK's index completeness
         # check raises E9000 at the first C query that meets the unlisted live holder. Without
-        # the fault each program is a plain E0202. field / reinstate / join_deferred: no user
-        # shape found that reaches them with a live holder (hardening-debt.md sp6g3).
+        # the fault each program is a plain E0202. field: a ref struct field store (HX1.2, ref
+        # struct fields hold references now). reinstate / join_deferred: no user shape found that
+        # reaches them with a live holder (hardening-debt.md sp6g3).
         env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
         cases=[
             ("store","fn f(){var x=1;let r=&mut x;x=2;*r=3;}"),
             ("join_local","fn f(c:bool){var x=1;var y=1;var r=&mut y;while(c){r=&mut x;}x=2;*r=3;}"),
             ("defer","fn use(r:&mut i32){}fn f(){var x=1;defer use(&mut x);x=2;}"),
             ("retain","fn g(p:&i32,q:&mut i32){}fn f(){var x=1;g(&x,&mut x);}"),
+            ("field","ref struct T{r:&mut i32;} fn f(){var y=1;var x=1;var t=T{r:&mut y};"
+                     "t.r=&mut x;x=2;*t.r=3;}"),
         ]
         for site,body in cases:
             with self.subTest(site=site):
@@ -3501,6 +3504,36 @@ class CompilerTests(unittest.TestCase):
                                  env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"note_"+site})
                 self.assertIn("missing from the region holders index",
                               data["diagnostics"][0]["message"])
+
+    def test_sparse_ref_struct_seams(self):
+        # HX1.2 re-check (hardening-debt D186 unite mask / seam paths, sp6g3 close H dead-root):
+        # struct reference fields now exist, so joins, loops and sibling scopes over a ref struct
+        # holding a loan run under CROSSCHECK + CLOSE_CHECK (H == C == explicit, dense oracle,
+        # close hook): no E9000, the same verdict as the dense engine.
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1","CRUX_INTERNAL_CLOSE_CHECK":"1"}
+        dense={"CRUX_INTERNAL_BORROW_DENSE":"1"}
+        head="module seams; ref struct T{r:&mut i32;} "
+        cases=[
+            ("join reject","fn f(c:bool){var x=1;var y=1;var t=T{r:&mut y};if(c){t=T{r:&mut x};}x=2;*t.r=3;}","E0202"),
+            ("join accept","fn f(c:bool){var x=1;var y=1;var t=T{r:&mut y};if(c){t=T{r:&mut x};}*t.r=3;x=2;}",None),
+            ("join field","fn f(c:bool){var x=1;var y=1;var t=T{r:&mut y};if(c){t.r=&mut x;}y=2;*t.r=3;}","E0202"),
+            ("loop accept","fn f(c:bool){var y=1;var t=T{r:&mut y};while(c){let s=&mut *t.r;*s=2;}*t.r=3;y=4;}",None),
+            ("loop reject","fn f(c:bool){var y=1;var t=T{r:&mut y};let s=&mut *t.r;while(c){*t.r=2;}*s=3;}","E0202"),
+            ("sibling escape","fn f(){var y=1;var t=T{r:&mut y};{var x=1;t=T{r:&mut x};}*t.r=3;}","E0204"),
+            ("sibling dead","fn f(){var y=1;{var x=1;let a=T{r:&mut x};*a.r=2;}"
+                            "{var z=1;let b=T{r:&mut z};*b.r=2;}y=2;}",None),
+            ("sibling holder","fn f(){var y=1;var t=T{r:&mut y};{var x=1;let a=T{r:&mut x};*a.r=*t.r;}"
+                              "*t.r=3;y=4;}",None),
+        ]
+        for label,body,code in cases:
+            text=head+body+" fn main(){}"
+            for name,e in (("crosscheck",env),("dense",dense)):
+                with self.subTest(case=label,engine=name):
+                    if code:
+                        data=self.reject(text,code,"error",e)
+                        self.assertNotIn("E9000",[d["code"] for d in data["diagnostics"]])
+                    else:
+                        self.accept(text,e)
 
     def test_sparse_permits_hook(self):
         # R4a+ sp6g3b: CROSSCHECK's I7 hook checks each new reference's permits against the
