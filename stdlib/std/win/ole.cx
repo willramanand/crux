@@ -20,8 +20,15 @@ import std::win::com;
 
 /// This thread's membership of the multithreaded apartment, from `initialize`;
 /// `CoUninitialize` on drop.
+///
+/// Neither `Share` nor `Transfer`: `CoUninitialize` must run on the thread that called
+/// `CoInitializeEx`, so moving it to another thread would unbalance both threads' COM init (the
+/// zero-sized `thread_bound` field states that to the marker rule: its element is a raw pointer).
+/// Hazard (hardening-debt): nothing ties a `Com<T>` to this `Apartment`; one that outlives it is
+/// released after `CoUninitialize` (an in-process server may already be unloaded).
 pub struct Apartment {
     live: bool;
+    thread_bound: u8*[0];
 }
 
 extern C fn CoInitializeEx(reserved: void*?, flags: u32): i32;
@@ -45,7 +52,7 @@ pub fn initialize(): Apartment fails HResult {
         hr = CoInitializeEx(null, 0);
     }
     discard try com::check(hr);
-    return ok(Apartment { live: true });
+    return ok(Apartment { live: true, thread_bound: [] });
 }
 
 drop fn Apartment(self: &mut Apartment) {

@@ -364,6 +364,29 @@ fn main() {
     discard (move h).join();
 }
 """,
+    # Windows only: CoUninitialize must run on the thread that called CoInitializeEx.
+    "apartment": """module main;
+
+import std::thread;
+import std::win::com;
+import std::win::ole;
+
+fn run(): i32 fails com::HResult {
+    let a = try ole::initialize();
+    let h = thread::start(fn [move a](): i32 {
+        let local = move a;
+        return 0;
+    });
+    return ok((move h).join());
+}
+
+fn main() {
+    match run() {
+        ok(v) => {},
+        err(e) => {},
+    }
+}
+""",
 }
 
 # Windows only: `std::win::ole` against the system's WIC class (no C twin; ole32 import library).
@@ -496,6 +519,8 @@ def main():
                    "fails (exit = failing check)", ran.returncode == 0,
                    f"exit {ran.returncode}\n{ran.stdout}{ran.stderr}")
     for name, text in NEGATIVES.items():
+        if name == "apartment" and os.name != "nt":
+            continue
         folder = work / f"neg-{name}"
         folder.mkdir()
         (folder / "main.cx").write_text(text, encoding="utf-8")
