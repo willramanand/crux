@@ -323,6 +323,14 @@ int __sanitizer_get_ownership(const volatile void* pointer);
 size_t __sanitizer_get_allocated_size(const volatile void* pointer);
 #endif
 #endif
+// Windows over-aligned blocks reserve this much past size + align, so a raw block that is
+// already align-aligned (payload = raw + align) still has poisoned slack past the payload:
+// a byte past the user size always reports use-after-poison, whatever malloc returned.
+#ifdef CRUX_ASAN
+#define CRUX_ASAN_SLACK ((size_t)CRUX_MALLOC_ALIGN)
+#else
+#define CRUX_ASAN_SLACK ((size_t)0)
+#endif
 static int crux_align_valid(size_t align) {
     return align && !(align & (align - 1));
 }
@@ -339,10 +347,12 @@ static void* crux_block_allocate(size_t size, size_t align) {
 #ifdef _WIN32
     // align >= 32 > the 16-byte malloc alignment, so payload - raw is in [16, align]: room for
     // the raw pointer below the payload.
-    if (align > CRUX_SIZE_LIMIT - size) {
+    // align is a power of two <= 2^63, so align + CRUX_ASAN_SLACK cannot wrap.
+    size_t pad = align + CRUX_ASAN_SLACK;
+    if (pad > CRUX_SIZE_LIMIT - size) {
         return NULL;
     }
-    char* raw = malloc(size + align);
+    char* raw = malloc(size + pad);
     if (!raw) {
         return NULL;
     }
@@ -351,7 +361,7 @@ static void* crux_block_allocate(size_t size, size_t align) {
 #ifdef CRUX_ASAN
     // Only the payload and the raw-pointer word below it stay addressable.
     __asan_poison_memory_region(raw, (size_t)(payload - sizeof raw - raw));
-    __asan_poison_memory_region(payload + size, (size_t)(raw + size + align - (payload + size)));
+    __asan_poison_memory_region(payload + size, (size_t)(raw + size + pad - (payload + size)));
 #endif
     return payload;
 #else
@@ -374,7 +384,7 @@ static void crux_block_check(void* block, size_t size, size_t align) {
         bad = __sanitizer_get_ownership(block);
         if (!bad) {
             memcpy(&chunk, (char*)block - sizeof chunk, sizeof chunk);
-            expected += align;
+            expected += align + CRUX_ASAN_SLACK;
         }
     }
 #endif
@@ -396,7 +406,7 @@ static void crux_block_free(void* block, size_t size, size_t align) {
         char* raw;
         memcpy(&raw, (char*)block - sizeof raw, sizeof raw);
 #ifdef CRUX_ASAN
-        __asan_unpoison_memory_region(raw, (size ? size : 1) + align);
+        __asan_unpoison_memory_region(raw, (size ? size : 1) + align + CRUX_ASAN_SLACK);
 #endif
         free(raw);
         return;

@@ -113,6 +113,29 @@ fn main():i32{
     return 0;
 }
 """
+# HX1.6 debt (Windows only): the slack case pinned to a malloc block that is already 64-aligned,
+# the layout that left old runtimes no slack (overflow reported past the malloc block instead).
+# The raw block pointer sits in the word below the payload; its low byte says the alignment.
+# Exit 2 = no such block found (test bug, not a pass).
+SLACK_ALIGNED_SOURCE = """module main;
+import std::memory;
+fn main():i32{
+    var spare:u8=0;
+    let f=&raw mut spare;
+    var size:usize=1;
+    while(size<4096){
+        let p=memory::alloc(size,64)??f;
+        unsafe{
+            if((p.sub(8).read()&63)==0){
+                p.add(size).write(1);
+                return 0;
+            }
+        }
+        size+=1;
+    }
+    return 2;
+}
+"""
 # HX1.6: a raw free whose size differs from the allocation (UB) stops the ASan variant.
 BAD_FREE_SOURCE = """module main;
 import std::memory;
@@ -547,8 +570,12 @@ def main() -> int:
     f.check(clean.returncode == 0, f"owned_array: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # HX1.6: over-aligned slack is poisoned (or absent), and a mismatched raw free stops.
     # Windows reports the poisoned slack as use-after-poison, Linux (exact size) as overflow.
+    # Windows always reserves slack past the payload, so a 64-aligned malloc block reports the same.
     slack_kind = "use-after-poison" if WINDOWS else "heap-buffer-overflow"
-    for name, text, want in (("slack", SLACK_SOURCE, f"AddressSanitizer: {slack_kind}"),
+    slack_cases = [("slack", SLACK_SOURCE, f"AddressSanitizer: {slack_kind}")]
+    if WINDOWS:
+        slack_cases.append(("slack_aligned", SLACK_ALIGNED_SOURCE, "AddressSanitizer: use-after-poison"))
+    for name, text, want in (*slack_cases,
                              ("bad_free", BAD_FREE_SOURCE, "P0009: free with a size or align")):
         program_source, program = work / f"{name}.cx", out / f"{name}{suffix}"
         program_source.write_text(text, encoding="utf-8")
