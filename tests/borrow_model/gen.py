@@ -22,6 +22,10 @@ PRELUDE = (
     "fn take(x: own Item) { discard x.a; }\n"
     # DF.3b slice 4: a `<ref T>` instance per reference type (identity: the result keeps x's loan).
     "fn pass<ref T>(x: T): T from x { return move x; }\n"
+    # HX1.3 shapes (add_view_shapes): a nested view field and a SliceMut view field.
+    "ref struct OView { i: View; }\n"
+    "ref struct OMView { i: MView; }\n"
+    "ref struct SMView { s: SliceMut<i32>; }\n"
 )
 
 I32S, I32M, ITS, ITM = ("&", "i32"), ("&mut", "i32"), ("&", "Item"), ("&mut", "Item")
@@ -70,9 +74,9 @@ def render_expr(e):
     if k == "copy":
         return e[1]
     if k == "viewof":
-        return f"{e[1]}.v"
+        return VIEW_FIELD[e[1]]
     if k == "mviewof":
-        return f"&mut *{e[1]}.m"
+        return f"&mut {e[1]}.s[0]" if e[1] == "xs" else f"&mut *{MVIEW_FIELD[e[1]]}"
     if k == "mover":
         return f"move {e[1]}"
     if k == "first":
@@ -82,12 +86,15 @@ def render_expr(e):
     if k == "g":
         return f"g({render_expr(e[1])}, {render_expr(e[2])}, c)"
     if k == "closure":
-        place = f"{e[2][1]}.a" if e[2][0] == "whole" else e[2][1]
+        place = f"{e[2][1]}.a" if e[2][0] == "whole" else render_place(e[2])
         return f"fn() {{ {place} += 1; }}" if e[1] else f"fn(): i32 => {place}"
     raise AssertionError(e)
 
 
 CLOSURE_TYPES = (("&", "fn"), ("&mut", "fn"), "mclo")
+# View parameters by name (add_view_shapes renames `w` / `x`): the field each one stores into.
+VIEW_FIELD = {"w": "w.v", "wo": "wo.i.v"}
+MVIEW_FIELD = {"x": "x.m", "xo": "xo.i.m"}
 
 
 def render_block(body, indent):
@@ -110,9 +117,13 @@ def render_block(body, indent):
         elif k == "bump":
             out.append(f"{pad}bump({render_expr(s[1])});")
         elif k == "store_through":
-            out.append(f"{pad}{s[1]}.v = {render_expr(s[2])};")
+            out.append(f"{pad}{VIEW_FIELD[s[1]]} = {render_expr(s[2])};")
         elif k == "move_restore":
-            out.append(f"{pad}{s[1]}.m = move {s[1]}.m;")
+            if s[1] == "xs":
+                out.append(f"{pad}xs.s = (move xs.s)[0..1];")
+            else:
+                field = MVIEW_FIELD[s[1]]
+                out.append(f"{pad}{field} = move {field};")
         elif k == "take":
             out.append(f"{pad}take(move {s[1]});")
         elif k == "block":
@@ -356,6 +367,8 @@ class Gen:
             params = add_views(random.Random(seed_view(self.seed)), body, list(params))
             params = add_mviews(random.Random(f"mview:{self.seed}"), body, params)
             body = add_refs(random.Random(f"ref:{self.seed}"), body)
+            add_ref_closures(random.Random(f"rclosure:{self.seed}"), body)
+            body, params = add_view_shapes(random.Random(f"vshape:{self.seed}"), body, params)
         if ret is not None:
             e = self.ref_expr(scope, ret)
             while e is None or e[0] == "first":
@@ -485,6 +498,66 @@ def add_refs(rng, body):
         return out
 
     return walk(body)
+
+
+def add_ref_closures(rng, body):
+    """HX1.3: a closure over a top-level reference local: `fn(): i32 => *r` (a `&i32`, captured
+    by copy) or `fn() { *m += 1; }` (a `&mut i32`, captured as a reborrow of its referent),
+    called once or twice later. Own stream, so a seed it skips keeps its program."""
+    if rng.random() >= 0.3:
+        return
+    for k in range(rng.randrange(1, 3)):
+        spots = []
+        for i in range(len(body) + 1):
+            names = [(s[1], s[2]) for s in body[:i] if s[0] == "decl" and s[2] in (I32S, I32M)]
+            if names:
+                spots.append((i, names))
+        if not spots:
+            return
+        i, names = rng.choice(spots)
+        r, t = rng.choice(names)
+        mut = t == I32M
+        c = f"kr{k + 1}"
+        body.insert(i, ("decl", c, ("&mut", "fn") if mut else ("&", "fn"), ("closure", mut, ("deref", r))))
+        call = ("callc", c, "mut" if mut else "fn")
+        for _ in range(rng.randrange(1, 3)):
+            j = rng.randrange(i + 1, len(body) + 1)
+            target = body[j] if j < len(body) else None
+            if target and target[0] in ("while", "if") and rng.random() < 0.5:
+                body[j] = (target[0], [call, *target[1]], *target[2:])
+            else:
+                body.insert(j, call)
+
+
+def add_view_shapes(rng, body, params):
+    """HX1.3: render the DF.2 / DF.2b view parameters as other shapes with the same model
+    semantics: `w` -> `wo: &mut OView` (store through a nested field `wo.i.v`), `x` -> `xo:
+    &mut OMView` (`xo.i.m = move xo.i.m`) or `xs: &mut SMView` (a SliceMut field:
+    `xs.s = (move xs.s)[0..1]`, reborrow `&mut xs.s[0]`). Own stream; renames only."""
+    names = {n for n, _ in params}
+    rename = {}
+    if "w" in names and rng.random() < 0.5:
+        rename["w"] = ("wo", ("&mut", "OView"))
+    if "x" in names:
+        roll = rng.random()
+        if roll < 0.35:
+            rename["x"] = ("xo", ("&mut", "OMView"))
+        elif roll < 0.7:
+            rename["x"] = ("xs", ("&mut", "SMView"))
+    if not rename:
+        return body, params
+
+    def walk(v):
+        if isinstance(v, str):
+            return rename[v][0] if v in rename else v
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, tuple):
+            return tuple(walk(x) for x in v)
+        return v
+
+    params = [(rename[n][0], rename[n][1]) if n in rename else (n, t) for n, t in params]
+    return walk(body), params
 
 
 def generate(seed):

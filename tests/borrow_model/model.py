@@ -585,9 +585,9 @@ class Checker:
             pointee = t[1]
             if pointee == "Item":
                 locs = {("e", name, "a"), ("e", name, "b")}
-            elif pointee == "View":
+            elif pointee in ("View", "OView"):  # HX1.3: OView = View one field down
                 locs = {("e", name, "vs")}
-            elif pointee == "MView":
+            elif pointee in ("MView", "OMView", "SMView"):  # nested / SliceMut field, same rules
                 locs = {("e", name, "ms")}
             else:
                 locs = {("e", name, None)}
