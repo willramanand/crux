@@ -629,6 +629,18 @@ class Collector {
             case Kind::Interface: // D733: `import std::ops::Add;`
                 add(entry(name, InterfaceItem, Items, "interface " + symbol.name));
                 break;
+            case Kind::Static: // HX1.4 (L13): `import m::COUNTER;`
+                if (values) {
+                    for (const auto& item : module.globals) {
+                        if (item.name == symbol.name) {
+                            add(entry(name, VariableItem, Items,
+                                      std::string(item.mutable_binding ? "var " : "let ") +
+                                          item.name));
+                            break;
+                        }
+                    }
+                }
+                break;
             }
         }
     }
