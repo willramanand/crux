@@ -8680,7 +8680,10 @@ TOML_IMPL_NAMESPACE_START
 			case 0x05: return c == U'\u1680' || c == U'\u180E';
 			case 0x07:
 				return (U'\u2000' <= c && c <= U'\u200B') || (U'\u205F' <= c && c <= U'\u2060') || c == U'\u202F';
-			default: TOML_UNREACHABLE;
+			// crux patch (third_party/tomlplusplus/PATCHES.md #2): block 0x3F (U+FB76..U+FEFF) has its
+			// mask bit clear, so U+FB76..U+FEFE reached `TOML_UNREACHABLE` here. Only U+FEFF (handled
+			// above) is whitespace in that block.
+			default: return false;
 		}
 
 		TOML_UNREACHABLE;

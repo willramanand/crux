@@ -10,3 +10,11 @@ fix) on every toml++ update. License unchanged (MIT, `LICENSE`).
    The key loop already reports any non-key character as a `parse_error`. Guarded by
    `tests/fuzz/toml/` (replayed by `test_project.py`
    `test_malformed_toml_replay_is_a_named_diagnostic`). Found in R6a (2026-11).
+2. `impl::is_non_ascii_horizontal_whitespace`: the generated switch's `default` was
+   `TOML_UNREACHABLE`, but block 0x3F (U+FB76..U+FEFF) has its bit clear in the early-out mask, so
+   any of U+FB76..U+FEFE (e.g. the bytes `EF BB BB`) reached it: undefined behaviour in every
+   build (UBSan: "execution reached an unreachable program point"). `default` now returns false;
+   only U+FEFF is whitespace in that block and it is tested before the switch. Every code point
+   through the generated classifiers is clean under UBSan after the patch. Guarded by
+   `tests/fuzz/toml/` seed `refuse-fb76-block-char` (replayed by `fuzz-replay-config` and
+   `test_project.py`). Found by `crux-fuzz-config` in HX1.7 (2026-11).
