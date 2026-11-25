@@ -126,6 +126,15 @@ int __attribute__((ms_abi)) shapes_ms_abi(int a);
 int __attribute__((sysv_abi)) shapes_sysv_abi(int a);
 #endif
 int __attribute__((preserve_most)) shapes_other_convention(int a);
+/* H6.1: the other x86-64 convention binds under its Crux ABI name (functions + pointers) */
+#if defined(_WIN32)
+int __attribute__((sysv_abi)) shapes_foreign_abi(int a);
+typedef int(__attribute__((sysv_abi)) * shapes_foreign_cb)(int a);
+#else
+int __attribute__((ms_abi)) shapes_foreign_abi(int a);
+typedef int(__attribute__((ms_abi)) * shapes_foreign_cb)(int a);
+#endif
+int shapes_take_foreign_cb(shapes_foreign_cb cb);
 
 /* skipped, listed in the report */
 static int shapes_private(void) {

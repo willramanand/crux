@@ -6,12 +6,12 @@ triple = "x86_64-unknown-linux-gnu"
 module = "shapes"
 clang = "<masked>"
 key = "<masked>"
-output = "3eefc60305866a16ab5d9eda6742483ba0f8f8082729e1a073e8ec3bbc02f6ce"
+output = "f5946cd51d2d559a7f2e6550608defa6d82d5f6965bdce9bdedd3bd06b46ceaa"
 
 [[input]]
 root = 0
 path = "shapes.h"
-digest = "967801773d62497fc823df7589433203bfa8d16675218dad8bf63ff1599ba253"
+digest = "e389645383b71e06377b8a8f03638142600c7ab3100b1ea9e8706fc1c8e4d5fe"
 
 [[input]]
 root = 0
@@ -517,6 +517,33 @@ ownership = "unknown"
 params = [{ name = "a" }]
 
 [[item]]
+kind = "function"
+name = "shapes_foreign_abi"
+c_name = "shapes_foreign_abi"
+origin = "shapes.h"
+linkage = "external"
+conv = "win64"
+ownership = "unknown"
+params = [{ name = "a" }]
+
+[[item]]
+kind = "typedef"
+name = "shapes_foreign_cb"
+c_name = "shapes_foreign_cb"
+origin = "shapes.h"
+nullability = "unspecified"
+
+[[item]]
+kind = "function"
+name = "shapes_take_foreign_cb"
+c_name = "shapes_take_foreign_cb"
+origin = "shapes.h"
+linkage = "external"
+conv = "c"
+ownership = "unknown"
+params = [{ name = "cb", nullability = "unspecified" }]
+
+[[item]]
 kind = "constant"
 name = "SHAPES_ANON_ONE"
 c_name = "SHAPES_ANON_ONE"
@@ -583,7 +610,7 @@ reason = "function-like macros are not bound"
 [[skipped]]
 kind = "function"
 name = "shapes_other_convention"
-reason = "calling convention is not the target's C convention"
+reason = "calling convention has no Crux ABI name"
 
 [[skipped]]
 kind = "function"

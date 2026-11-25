@@ -1,6 +1,6 @@
 warning: bind-c: not bound: macro VK_DEFINE_NON_DISPATCHABLE_HANDLE: function-like macros are not bound
 warning: bind-c: not bound: macro SHAPES_SQUARE: function-like macros are not bound
-warning: bind-c: not bound: function shapes_other_convention: calling convention is not the target's C convention
+warning: bind-c: not bound: function shapes_other_convention: calling convention has no Crux ABI name
 warning: bind-c: not bound: function shapes_private: no external linkage (static / inline)
 warning: bind-c: not bound: function shapes_printf: variadic functions wait for H9.1a (D987)
 warning: bind-c: not bound: struct Big: uses an anonymous struct or union, which is not bound

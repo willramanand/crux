@@ -97,7 +97,14 @@ enum : int {
     CXType_Elaborated = 119,
     CXType_Attributed = 163,
 };
-enum : int { CXCallingConv_C = 1, CXCallingConv_Win64 = 10, CXCallingConv_X86_64SysV = 11 };
+enum : int {
+    CXCallingConv_C = 1,
+    CXCallingConv_X86StdCall = 2,
+    CXCallingConv_X86FastCall = 3,
+    CXCallingConv_Win64 = 10,
+    CXCallingConv_X86_64SysV = 11,
+    CXCallingConv_X86VectorCall = 12
+};
 enum : unsigned {
     CXTranslationUnit_DetailedPreprocessingRecord = 0x01,
     CXTranslationUnit_SkipFunctionBodies = 0x40,

@@ -80,6 +80,8 @@ unsigned long long shapes_buffer_id(ShapesBuffer buffer) { return (unsigned long
 int shapes_global = 5;
 int shapes_nn(int *a, int *b, int *c) { return *a + (b ? *b : 0) + (c ? *c : 0); }
 int *shapes_nn_result(shapes_nn_ptr p) { return p; }
+int shapes_foreign_abi(int a) { return a * 7; }
+int shapes_take_foreign_cb(shapes_foreign_cb cb) { return cb(5) + 1; }
 """
 
 # Every `c struct` / `c union` in the golden -> its C spelling; size / align / offsets of each are
@@ -121,6 +123,8 @@ import shapes;
 import std::memory;
 extern C fn shapes_layout(i: c_int): c_ulonglong;
 export C fn triple(x: c_int): c_int { return x * 3; }
+// H6.1: the header's non-default x86-64 convention (sysv64 on Windows, win64 on Linux).
+extern FOREIGN_ABI fn quad(x: c_int): c_int { return x * 4; }
 export C fn mark(context: void*?) {
     unsafe {
         if let p = context { p.cast<c_int>().write(p.cast<c_int>().read() + 1); }
@@ -198,6 +202,8 @@ fn main(): i32 {
         if (shapes::shapes_half(5.0) != 2.5) { return 10; }
         if (shapes::shapes_reopen(null) != null) { return 12; }
         if (shapes::shapes_byte(41) != 42) { return 13; }
+        if (shapes::shapes_foreign_abi(6) != 42) { return 14; }
+        if (shapes::shapes_take_foreign_cb(quad) != 21) { return 15; }
         k = shapes::type_(1);
     }
     if (k != 101) { return 11; }
@@ -359,8 +365,9 @@ def run_case(crux, cruxc, work):
            sorted(name for name, _ in records) == sorted(C_RECORDS), str(records))
     layout_c, layout_checks = layout_sources(records)
     shutil.copy(GOLDENS[HOST], app / "shapes.cx")
-    (app / "main.cx").write_text(MAIN_SOURCE.replace("LAYOUT_CHECKS", layout_checks),
-                                 encoding="utf-8")
+    foreign_abi = "sysv64" if HOST == "windows-x64" else "win64"
+    main = MAIN_SOURCE.replace("LAYOUT_CHECKS", layout_checks).replace("FOREIGN_ABI", foreign_abi)
+    (app / "main.cx").write_text(main, encoding="utf-8")
     clang = vendor_c.find_tool(None, ["clang"])
     ar = vendor_c.find_tool(None, ["llvm-ar"])
     (work / "shapes.c").write_text(C_SOURCE + layout_c, encoding="utf-8")

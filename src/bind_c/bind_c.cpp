@@ -1184,15 +1184,36 @@ class Generator {
         return cursor.kind >= 70 && cursor.kind <= 73;
     }
 
-    bool c_convention(CXType function) const {
-        const int convention = clang_.clang_getFunctionTypeCallingConv(function);
-        return convention == CXCallingConv_C ||
-               convention == (windows_ ? CXCallingConv_Win64 : CXCallingConv_X86_64SysV);
+    // H6.1: the Crux ABI name of a function type's convention (`C`, `win64`, `sysv64`,
+    // `vectorcall`), or null when Crux has none. The target's own convention, and x64
+    // `__stdcall` / `__fastcall` (which x86-64 compilers treat as C), are `C`; `ms_abi` off
+    // Windows is `win64`, `sysv_abi` on Windows `sysv64`.
+    // Asks the canonical type: unwrap() takes an attributed type's *modified* type, which is the
+    // function before `__attribute__((ms_abi))` applied, so its convention is the default.
+    const char* c_convention(CXType function) const {
+        const int convention =
+            clang_.clang_getFunctionTypeCallingConv(clang_.clang_getCanonicalType(function));
+        if (convention == CXCallingConv_C || convention == CXCallingConv_X86StdCall ||
+            convention == CXCallingConv_X86FastCall ||
+            convention == (windows_ ? CXCallingConv_Win64 : CXCallingConv_X86_64SysV)) {
+            return "C";
+        }
+        if (convention == CXCallingConv_Win64) {
+            return "win64";
+        }
+        if (convention == CXCallingConv_X86_64SysV) {
+            return "sysv64";
+        }
+        if (convention == CXCallingConv_X86VectorCall && windows_) {
+            return "vectorcall";
+        }
+        return nullptr;
     }
 
     // `extern C fn(A, B): R` for a C function type (R6a.7); parts map like a signature, so
     // pointers inside are nullable (R6a.7 slice 2).
     std::optional<std::string> fn_pointer(CXType function, std::string& reason) {
+        const CXType written = function; // keeps a `sysv_abi` / `ms_abi` attribute for c_convention
         function = unwrap(function);
         if (clang_.clang_getCanonicalType(function).kind != CXType_FunctionProto) {
             reason = "function pointer without a prototype";
@@ -1202,11 +1223,12 @@ class Generator {
             reason = "variadic function pointers wait for H9.1a (D987)";
             return std::nullopt;
         }
-        if (!c_convention(function)) {
-            reason = "function pointer convention is not the target's C convention";
+        const char* abi = c_convention(written);
+        if (!abi) {
+            reason = "function pointer convention has no Crux ABI name";
             return std::nullopt;
         }
-        std::string result = "extern C fn(";
+        std::string result = std::string("extern ") + abi + " fn(";
         const int count = clang_.clang_getNumArgTypes(function);
         // H9.3b: a COM vtable slot (`com_this_` set) takes a non-null `this: X*`, and an
         // aggregate result is the member form (D-C71): MSVC methods return records through a
@@ -1423,8 +1445,9 @@ class Generator {
             skip("function", name, "variadic functions wait for H9.1a (D987)");
             return;
         }
-        if (!c_convention(type)) {
-            skip("function", name, "calling convention is not the target's C convention");
+        const char* abi = c_convention(type);
+        if (!abi) {
+            skip("function", name, "calling convention has no Crux ABI name");
             return;
         }
         std::string reason;
@@ -1544,10 +1567,16 @@ class Generator {
         if (crux != name) {
             item << "@link::name(\"" << name << "\")\n";
         }
-        item << "pub extern C fn " << crux << "(" << params.str() << ")" << result << ";\n";
+        item << "pub extern " << abi << " fn " << crux << "(" << params.str() << ")" << result
+             << ";\n";
         items_.push_back(item.str());
         // Ownership of pointers is not in a C header: always "unknown" (a 9e overlay may say).
-        std::string extra = "linkage = \"external\"\nconv = \"c\"\nownership = \"unknown\"\n";
+        std::string conv = abi;
+        std::ranges::transform(conv, conv.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        std::string extra =
+            "linkage = \"external\"\nconv = \"" + conv + "\"\nownership = \"unknown\"\n";
         extra += "params = [" + layout + "]\n";
         if (const std::string null = nullability(result_type); !null.empty()) {
             extra += "result_nullability = " + toml_quote(null) + "\n";

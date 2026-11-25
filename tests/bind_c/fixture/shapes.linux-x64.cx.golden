@@ -154,6 +154,12 @@ pub extern C fn shapes_cdecl(a: c_int): c_int;
 
 pub extern C fn shapes_sysv_abi(a: c_int): c_int;
 
+pub extern win64 fn shapes_foreign_abi(a: c_int): c_int;
+
+pub type shapes_foreign_cb = extern win64 fn(c_int): c_int;
+
+pub extern C fn shapes_take_foreign_cb(cb: shapes_foreign_cb?): c_int;
+
 pub const SHAPES_ANON_ONE: c_int = 1;
 pub const SHAPES_ANON_TWO: c_int = 2;
 pub const SHAPES_MAX: c_int = 64;
@@ -167,7 +173,7 @@ pub const SHAPES_MIX: c_int = 65;
 // Not bound:
 // macro VK_DEFINE_NON_DISPATCHABLE_HANDLE: function-like macros are not bound
 // macro SHAPES_SQUARE: function-like macros are not bound
-// function shapes_other_convention: calling convention is not the target's C convention
+// function shapes_other_convention: calling convention has no Crux ABI name
 // function shapes_private: no external linkage (static / inline)
 // function shapes_printf: variadic functions wait for H9.1a (D987)
 // struct Big: uses an anonymous struct or union, which is not bound
