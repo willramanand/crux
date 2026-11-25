@@ -110,6 +110,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] (HX1.1: G4 / G10 / libFuzzer ran in HX1.1, failures in the HX1.1 section; G5 / G6 / G9 rows left for HX1.8) phase-end | R4c phase end (FAST MODE): G4 Linux, G10 TSan, G5, G6, fuzz replay + libFuzzer, full G9 D43 rows (phase_end.ps1 T2 / T3 vs R4a-end cache, Win + Linux) not run; recheck-instances Win Debug only; G9 generics shape 10k O2 / 100k O0 wall budgets missed on both generic + mono trees (PERFORMANCE.md "R4c phase end", D739) | scripts/phase_end.ps1 | R4c c8
 - [ ] perf | `bench_generics.py` has no test (scratch-shaped bench; `test_generics_trees` covers the generator side) | scripts/bench_generics.py | R4c c8 -> P2
 
+- [ ] tests | H7.1 fast mode: bit methods checked vs a Python reference hash, not C builtin twins; no signed exhaustive (i8 / i16), no asm rows (`popcnt` / `lzcnt` / `rol`), fold == run time only by examples | tests/test_compiler.py test_integer_bit_methods_exhaustive | HX
+- [ ] lsp | H7.1: integer bit methods not offered in completion / hover; `crux doc` has no page for them | src/lsp, src/checker.cpp int_method_info | HX
+
 ## Review carries
 - [x] lsp | D277 pinned part (C batch 16, narrowed C batch 17): loader E0110 import message spells `::` (import_spelling); a local named like an import alias (`d.n`, alias `d`) is not respelled in E0102 / E0202 messages | tests/test_compiler.py test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots | R3d.2b
 - [ ] lsp | D277 rest unpinned: E0112 loader paths, warnings, and a field (not local) named like a module / alias have no `::` respelling test; checker.cpp is lane B | src/checker.cpp spell_item_paths | R3d.2b

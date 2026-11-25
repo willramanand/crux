@@ -13893,6 +13893,126 @@ fn main():i32{
         "/// Invariant: `p` points to immutable static data, so threads may read it.\n"
         "struct Doc impl unsafe Share, unsafe Transfer { p: const i32*; }\n")
 
+    # H7.1 (spec 5 SIMD and numeric hardware rule 6, simd.md D904): integer bit / byte methods.
+    INT_BITS_EXAMPLE = (
+        "module main;\n"
+        "const K: u32 = 0xF0; const C: u32 = K.count_ones(); const R: u8 = (0x81 as u8).rotate_left(9);\n"
+        "const B: u16 = u16.from_be(0x1234); const P: bool = K.is_power_of_two();\n"
+        "fn check(ok: bool, code: i32): i32 { if (!ok) { return code; } return 0; }\n"
+        "fn run(x: u32, y: i8, z: u64, w: u128, n: u32): i32 {\n"
+        "  var bad = 0;\n"
+        "  bad += check(x.count_ones() == 3 && x.count_zeros() == 29, 1);\n"
+        "  bad += check(x.leading_zeros() == 28 && x.trailing_zeros() == 1, 2);\n"
+        "  bad += check(y.leading_zeros() == 0 && y.count_ones() == 8 && y.rotate_left(3) == -1, 3);\n"
+        "  bad += check(x.rotate_left(n) == 0xe0 && x.rotate_right(4) == 0xe0000000, 4);\n"
+        "  bad += check(z.swap_bytes() == 0x0e00000000000000 && x.reverse_bits() == 0x70000000, 5);\n"
+        "  bad += check(x.to_be() == 0x0e000000 && u32.from_be(x.to_be()) == x && u32.from_le(x) == x, 6);\n"
+        "  let b = x.to_le_bytes(); let c = x.to_be_bytes(); let d = x.to_ne_bytes();\n"
+        "  bad += check(b[0] == 0x0e && b[3] == 0 && c[3] == 0x0e && c[0] == 0 && d[0] == 0x0e, 7);\n"
+        "  bad += check(u32.from_be_bytes(c) == x && u32.from_le_bytes(b) == x && u32.from_ne_bytes(d) == x, 8);\n"
+        "  bad += check(!x.is_power_of_two() && (16 as u32).is_power_of_two(), 9);\n"
+        "  bad += check(x.next_power_of_two() == 16 && (0 as u32).next_power_of_two() == 1, 10);\n"
+        "  bad += check(w.leading_zeros() == 124 && w.trailing_zeros() == 1, 11);\n"
+        "  let zero: u16 = 0;\n"
+        "  bad += check(zero.leading_zeros() == 16 && zero.trailing_zeros() == 16, 12);\n"
+        "  bad += check(C == 4 && R == 3 && B == 0x3412 && !P, 13);\n"
+        "  return bad;\n"
+        "}\n"
+        "fn main(): i32 { return run(14, -1, 14, 14, 36); }\n")
+
+    def test_integer_bit_methods(self):
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.INT_BITS_EXAMPLE, 0, mode=mode)
+        self.native("module main; fn f(x: u8): u8 { return x.next_power_of_two(); }"
+                    " fn main(): i32 { return f(200) as i32; }", panic="P0001")
+        self.reject("module main; fn main(): i32 { let x: i32 = 4; if (x.is_power_of_two()) {"
+                    " return 1; } return 0; }", "E0102")
+        self.reject("module main; const N: u8 = (200 as u8).next_power_of_two();"
+                    " fn main(): i32 { return 0; }", "E0501")
+        self.reject("module main; fn main(): i32 { let x: u32 = 1; return x.rotate_left() as i32; }",
+                    "E0102")
+
+    def test_integer_bit_methods_exhaustive(self):
+        # Exhaustive u8 / u16 plus xorshift u32 / u64 / u128 inputs (shifted for zero runs): one
+        # FNV-style hash over every method's result, compared to the Python reference. O0 = the
+        # direct intrinsics, O2 = LLVM's folds of the same.
+        def ops(x, w, i):
+            mask = (1 << w) - 1
+            def swap(v):
+                return int.from_bytes(v.to_bytes(w // 8, "little"), "big")
+            k = i % w
+            out = [bin(x).count("1"), w - bin(x).count("1"),
+                   w - x.bit_length(), (x & -x).bit_length() - 1 if x else w,
+                   ((x << k) | (x >> (w - k))) & mask if k else x,
+                   ((x >> k) | (x << (w - k))) & mask if k else x,
+                   swap(x), int(format(x, f"0{w}b")[::-1], 2), swap(x),
+                   1 if x and not x & (x - 1) else 2]
+            if x <= 1 << (w - 1):
+                out.append(1 if x <= 1 else 1 << (x - 1).bit_length())
+            out.append(swap(x))
+            return out
+        def mix(h, v):
+            for part in ((v & (2**64 - 1), v >> 64) if v >> 64 else (v,)):
+                h = ((h ^ part) * 1099511628211) & (2**64 - 1)
+            return h
+        def run():
+            h = 14695981039346656037
+            for t, w, n in (("u8", 8, 256), ("u16", 16, 65536)):
+                for i in range(n):
+                    for v in ops(i, w, i):
+                        h = mix(h, v)
+            s = 88172645463325252
+            for i in range(3000):
+                s ^= (s << 13) & (2**64 - 1); s ^= s >> 7; s ^= (s << 17) & (2**64 - 1)
+                hi = (s * 0x9E3779B97F4A7C15) & (2**64 - 1)
+                for x, w in (((s >> 32) >> (i % 32), 32), (s >> (i % 64), 64),
+                             (((s << 64) | hi) >> (i % 128), 128)):
+                    for v in ops(x, w, i):
+                        h = mix(h, v)
+            return h
+        expected = run()
+        def body(t, w):
+            limit = 1 << (w - 1)
+            return (
+                f"fn hash_{t}(h0: u64, x: {t}, i: u32): u64 {{ var h = h0;\n"
+                f"  h = mix(h, x.count_ones() as u64); h = mix(h, x.count_zeros() as u64);\n"
+                f"  h = mix(h, x.leading_zeros() as u64); h = mix(h, x.trailing_zeros() as u64);\n"
+                f"  h = wide_{t}(h, x.rotate_left(i)); h = wide_{t}(h, x.rotate_right(i));\n"
+                f"  h = wide_{t}(h, x.swap_bytes()); h = wide_{t}(h, x.reverse_bits());\n"
+                f"  h = wide_{t}(h, x.to_be());\n"
+                f"  if (x.is_power_of_two()) {{ h = mix(h, 1); }} else {{ h = mix(h, 2); }}\n"
+                f"  if (x <= {limit}) {{ h = wide_{t}(h, x.next_power_of_two()); }}\n"
+                f"  h = wide_{t}(h, {t}.from_be_bytes(x.to_le_bytes()));\n"
+                f"  return h; }}\n")
+        source = (
+            "module main;\n"
+            "fn mix(h: u64, v: u64): u64 { return (h ^ v) *% 1099511628211; }\n"
+            "fn wide_u8(h: u64, v: u8): u64 { return mix(h, v as u64); }\n"
+            "fn wide_u16(h: u64, v: u16): u64 { return mix(h, v as u64); }\n"
+            "fn wide_u32(h: u64, v: u32): u64 { return mix(h, v as u64); }\n"
+            "fn wide_u64(h: u64, v: u64): u64 { return mix(h, v); }\n"
+            "fn wide_u128(h: u64, v: u128): u64 { let low = (v & 0xffffffffffffffff) as u64;"
+            " let high = (v >> 64) as u64; if (high == 0) { return mix(h, low); }"
+            " return mix(mix(h, low), high); }\n"
+            + "".join(body(t, w) for t, w in (("u8", 8), ("u16", 16), ("u32", 32), ("u64", 64),
+                                               ("u128", 128))) +
+            "fn main(): i32 { var h: u64 = 14695981039346656037;\n"
+            "  for (var i: u32 = 0; i < 256; i += 1) { h = hash_u8(h, i as u8, i); }\n"
+            "  for (var i: u32 = 0; i < 65536; i += 1) { h = hash_u16(h, i as u16, i); }\n"
+            "  var s: u64 = 88172645463325252;\n"
+            "  for (var i: u32 = 0; i < 3000; i += 1) {\n"
+            "    s = s ^ (s << 13); s = s ^ (s >> 7); s = s ^ (s << 17);\n"
+            "    let hi = s *% 0x9E3779B97F4A7C15;\n"
+            "    h = hash_u32(h, ((s >> 32) as u32) >> (i % 32), i);\n"
+            "    h = hash_u64(h, s >> ((i % 64) as u64), i);\n"
+            "    h = hash_u128(h, (((s as u128) << 64) | (hi as u128)) >> ((i % 128) as u128), i);\n"
+            "  }\n"
+            f"  if (h == {expected}) {{ return 0; }} return 1; }}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 0, mode=mode)
+
     ATOMIC_PRELUDE = ("module main; import std::atomic; import std::atomic::Atomic;"
                       "import std::atomic::MemoryOrder;")
 

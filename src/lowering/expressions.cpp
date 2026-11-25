@@ -556,6 +556,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.text == "uninit_value") {
             return; // H2.3c: Uninit.new leaves the slot unwritten (no store at all)
         }
+        if (e.text.starts_with("int.")) {
+            fn.store(int_method(e), dest); // H7.1 `to_*_bytes(): u8[N]`
+            return;
+        }
         if (auto bytes = byte_operation(e)) {
             fn.store(*bytes, dest); // an aggregate target (Plain array / struct)
             return;
@@ -973,6 +977,95 @@ AtomicOrder atomic_order(std::string_view name) {
     return AtomicOrder::SeqCst;
 }
 } // namespace
+Value Backend::int_method(const Expr& e) {
+    const std::string_view op = std::string_view(e.text).substr(std::string_view("int.").size());
+    const auto& t = e.cast_type;
+    const IrType it = ir(t);
+    const unsigned width = static_cast<unsigned>(t.bits());
+    const auto unary = [&](const char* name, const Value& x) {
+        const auto& callee =
+            module.intrinsic({std::string("llvm.") + name + "." + it.text(), it, {it}, {{}}, {}});
+        return *fn.call(callee, {x});
+    };
+    const auto zeros = [&](const char* name, const Value& x) {
+        // `is_zero_poison` false: the bit width for zero (spec rule 6).
+        const auto& callee = module.intrinsic(
+            {std::string("llvm.") + name + "." + it.text(), it, {it, types.i1()}, {{}, {}}, {}});
+        return *fn.call(callee, {x, fn.boolean(false)});
+    };
+    // bswap needs whole 16-bit multiples: one byte swaps to itself.
+    const auto swap = [&](const Value& x) { return width == 8 ? x : unary("bswap", x); };
+    const auto to_u32 = [&](const Value& x) {
+        return width == 32  ? x
+               : width < 32 ? fn.cast(CastOp::Zext, x, types.i32())
+                            : fn.cast(CastOp::Trunc, x, types.i32());
+    };
+    if (op.starts_with("from_") && op.ends_with("_bytes")) {
+        // The array's bytes reread as T (little-endian targets: ne = le).
+        const auto& bytes = *e.args[0];
+        auto slot = scratch(bytes.type);
+        if (memory(bytes.type)) {
+            into(bytes, slot);
+        } else {
+            fn.store(expression(bytes), slot);
+        }
+        consume(bytes);
+        const auto value = fn.raw_load(it, slot.value(types), 1, false);
+        return op == "from_be_bytes" ? swap(value) : value;
+    }
+    const auto x = expression(*e.args[0]);
+    if (op.starts_with("to_") && op.ends_with("_bytes")) {
+        auto slot = scratch(t);
+        fn.store(op == "to_be_bytes" ? swap(x) : x, slot);
+        return fn.raw_load(ir(e.type), slot.value(types), 1, false);
+    }
+    if (op == "count_ones" || op == "count_zeros") {
+        const auto ones = unary("ctpop", x);
+        return to_u32(op == "count_ones"
+                          ? ones
+                          : fn.binary(BinOp::Sub, fn.integer(it, std::to_string(width)), ones));
+    }
+    if (op == "leading_zeros" || op == "trailing_zeros") {
+        return to_u32(zeros(op == "leading_zeros" ? "ctlz" : "cttz", x));
+    }
+    if (op == "rotate_left" || op == "rotate_right") {
+        // fshl / fshr take the count modulo the width (n is u32, the width a power of two).
+        auto n = expression(*e.args[1]);
+        n = width == 32  ? n
+            : width < 32 ? fn.cast(CastOp::Trunc, n, it)
+                         : fn.cast(CastOp::Zext, n, it);
+        const auto& callee = module.intrinsic(
+            {std::string(op == "rotate_left" ? "llvm.fshl." : "llvm.fshr.") + it.text(),
+             it,
+             {it, it, it},
+             {{}, {}, {}},
+             {}});
+        return *fn.call(callee, {x, x, n});
+    }
+    if (op == "swap_bytes" || op == "to_be" || op == "from_be") {
+        return swap(x);
+    }
+    if (op == "to_le" || op == "from_le") {
+        return x;
+    }
+    if (op == "reverse_bits") {
+        return unary("bitreverse", x);
+    }
+    if (op == "is_power_of_two") {
+        return fn.icmp(Pred::Eq, unary("ctpop", x), fn.integer(it, "1"));
+    }
+    // next_power_of_two: 1 for x <= 1, else 1 << (width - ctlz(x - 1)); P0001 when that
+    // shift is the full width (the power does not fit). The unselected shl may be poison.
+    const auto one = fn.integer(it, "1");
+    const auto small = fn.icmp(Pred::Ule, x, one);
+    const auto lz = zeros("ctlz", fn.binary(BinOp::Sub, x, one));
+    const auto zero = fn.integer(it, "0");
+    guard(fn.binary(BinOp::And, fn.icmp(Pred::Eq, lz, zero),
+                    fn.icmp(Pred::Ne, small, fn.boolean(true))),
+          "P0001", e.span);
+    const auto shift = fn.binary(BinOp::Sub, fn.integer(it, std::to_string(width)), lz);
+    return fn.select(small, one, fn.binary(BinOp::Shl, one, shift));
+}
 Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
     const std::string_view op = std::string_view(e.text).substr(std::string_view("atomic.").size());
     const std::string_view orders = e.link_name;
@@ -1050,6 +1143,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
     if (op.starts_with("atomic.")) {
         return atomic_operation(e, nullptr);
+    }
+    if (op.starts_with("int.")) {
+        return int_method(e);
     }
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type

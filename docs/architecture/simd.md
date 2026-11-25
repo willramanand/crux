@@ -168,6 +168,9 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D902 `bf16` under `hlsl_cbuffer` -> E0841 (no HLSL type); GLSL rules accept it (SPV_KHR_bfloat16), f16 = `half`.
 - D903 Simd align follows the target C ABI (clang): aarch64 caps at 16, x86-64 / riscv64 = size. Spec rule 1
   wording changes in H7.3. Alt: LLVM datalayout align (C struct mismatch on aarch64 for > 16 B vectors).
+- D904 (H7.1) `from_be` / `from_le` / `from_*_bytes` are type-associated (`u32.from_be(v)`, like
+  `char.from_u32`), not value methods; `is_power_of_two` / `next_power_of_two` unsigned only (E0102 on signed,
+  Rust parity: no sign question). Count results (`count_ones` ..) are `u32`. Alt: methods on values, signed too.
 
 ## File map
 - Backend: `src/codegen/emit.cpp`, `src/codegen/emit.hpp`, `src/codegen/llvm_api.def`, `src/codegen/llvm_sink.cpp`
@@ -265,3 +268,11 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   "Math lib" row -> H7m.
 
 ## Notes (filled per step)
+- H7.1 (`h7-0`): checker `int_method` / `int_static` / `int_constant_call` (src/checker.cpp) rewrite to
+  Expr::PointerMethod `int.<op>` (cast_type T) and fold constant operands (`fold_int_method`, 256-bit host
+  bits; const items too). Lowering `Backend::int_method` (src/lowering/expressions.cpp): ctpop / ctlz / cttz
+  (zero not poison) / fshl / fshr (count trunc / zext to T, modulo width) / bswap (u8 = identity) / bitreverse;
+  `*_bytes` via a scratch slot + align-1 load; `next_power_of_two` = select(x <= 1, 1, 1 << (w - ctlz(x - 1)))
+  + P0001 guard. Tests: test_integer_bit_methods (examples, P0001, E0102, E0501), _exhaustive (all u8 / u16,
+  3000 xorshift u32 / u64 / u128 shifted for zero runs, O0 + O2, hash vs Python reference). Little-endian
+  only (`ne` = `le`). Not done: C-builtin twin, asm rows, signed exhaustive, LSP completion (hardening-debt.md).

@@ -5328,7 +5328,7 @@ class Checker {
         const auto dot = e->text.find('.');
         if (dot == std::string::npos ||
             (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) ||
-            retype_primitive(*e) || raw_view_call(*e)) {
+            int_static(*e) || retype_primitive(*e) || raw_view_call(*e)) {
             return;
         }
         const auto root = e->text.substr(0, dot);
@@ -9267,6 +9267,243 @@ class Checker {
         e->is_place = false;
         return true;
     }
+    // H7.1 (spec 5 SIMD and numeric hardware rule 6, simd.md D904): compiler-known bit / byte
+    // methods on every integer type. `x.op(..)` and `T.from_*(v)` become Expr::PointerMethod
+    // "int.<op>" (args = the integer or byte array [+ the u32 rotate count], cast_type = the
+    // integer type T); a constant operand folds here, so constants and run time agree.
+    enum class IntResult : uint8_t { Self, U32, Bool, Bytes };
+    struct IntMethodInfo {
+        IntResult result;
+        bool count;         // takes the `n: u32` rotate count
+        bool unsigned_only; // is_power_of_two / next_power_of_two (D904)
+    };
+    static const IntMethodInfo* int_method_info(std::string_view name) {
+        using R = IntResult;
+        static const std::map<std::string, IntMethodInfo, std::less<>> table{
+            {"count_ones", {R::U32, false, false}},
+            {"count_zeros", {R::U32, false, false}},
+            {"leading_zeros", {R::U32, false, false}},
+            {"trailing_zeros", {R::U32, false, false}},
+            {"rotate_left", {R::Self, true, false}},
+            {"rotate_right", {R::Self, true, false}},
+            {"swap_bytes", {R::Self, false, false}},
+            {"reverse_bits", {R::Self, false, false}},
+            {"to_be", {R::Self, false, false}},
+            {"to_le", {R::Self, false, false}},
+            {"to_le_bytes", {R::Bytes, false, false}},
+            {"to_be_bytes", {R::Bytes, false, false}},
+            {"to_ne_bytes", {R::Bytes, false, false}},
+            {"is_power_of_two", {R::Bool, false, true}},
+            {"next_power_of_two", {R::Self, false, true}},
+        };
+        const auto found = table.find(name);
+        return found == table.end() ? nullptr : &found->second;
+    }
+    // `T.from_be(v)` / `T.from_le(v)` / `T.from_{le,be,ne}_bytes(b)` with T an integer type
+    // name: {T, the member}, else nothing.
+    std::optional<std::pair<Type, std::string>> int_static(const Expr& e) const {
+        if (e.kind != Expr::Call || e.type_args || local_root(e.text)) {
+            return std::nullopt;
+        }
+        const auto dot = e.text.find('.');
+        if (dot == std::string::npos || e.text.find('.', dot + 1) != std::string::npos) {
+            return std::nullopt;
+        }
+        const Type t{e.text.substr(0, dot)};
+        std::string member = e.text.substr(dot + 1);
+        if (!t.integer() ||
+            (member != "from_be" && member != "from_le" && member != "from_le_bytes" &&
+             member != "from_be_bytes" && member != "from_ne_bytes")) {
+            return std::nullopt;
+        }
+        return std::pair{t, std::move(member)};
+    }
+    static Type int_bytes_type(const Type& t) {
+        return Type::array(Type{"u8"}, static_cast<uint64_t>(t.bits() / 8));
+    }
+    static std::optional<Type> int_method_type(Type receiver, std::string_view name) {
+        while (receiver.reference()) {
+            receiver = *receiver.element;
+        }
+        const auto* info =
+            receiver.form == Type::Named && receiver.integer() ? int_method_info(name) : nullptr;
+        if (!info) {
+            return std::nullopt;
+        }
+        switch (info->result) {
+        case IntResult::U32:
+            return Type{"u32"};
+        case IntResult::Bool:
+            return Type{"bool"};
+        case IntResult::Bytes:
+            return int_bytes_type(receiver);
+        case IntResult::Self:
+            break;
+        }
+        return receiver;
+    }
+    // The folded value of `int.<op>` on constant bits `v` (rotate count `n`); nothing for a
+    // byte array result. E0501 when next_power_of_two overflows (P0001 at run time).
+    std::optional<Wide> fold_int_method(std::string_view op, Wide v, Wide n, const Type& t,
+                                        Span span) {
+        using Bits = unsigned _BitInt(256);
+        const int w = t.bits();
+        if (w <= 0) {
+            return std::nullopt; // int_method only admits integer types (bits > 0)
+        }
+        const Bits mask = (Bits{1} << w) - 1;
+        const Bits x = static_cast<Bits>(v) & mask;
+        const auto bit = [&](int i) { return ((x >> i) & 1) != 0; };
+        const auto signed_back = [&](Bits r) -> Wide {
+            r &= mask;
+            return t.signed_int() && ((r >> (w - 1)) & 1) ? static_cast<Wide>(r) - (Wide{1} << w)
+                                                          : static_cast<Wide>(r);
+        };
+        const auto swapped = [&] {
+            Bits r = 0;
+            for (int i = 0; i < w / 8; ++i) {
+                r |= ((x >> (8 * i)) & 0xff) << (w - 8 - 8 * i);
+            }
+            return r;
+        };
+        int ones = 0;
+        for (int i = 0; i < w; ++i) {
+            ones += bit(i) ? 1 : 0;
+        }
+        if (op == "count_ones" || op == "count_zeros") {
+            return Wide{op == "count_ones" ? ones : w - ones};
+        }
+        if (op == "leading_zeros" || op == "trailing_zeros") {
+            int zeros = 0;
+            while (zeros < w && !bit(op == "leading_zeros" ? w - 1 - zeros : zeros)) {
+                ++zeros;
+            }
+            return Wide{zeros};
+        }
+        if (op == "rotate_left" || op == "rotate_right") {
+            const int k = static_cast<int>(static_cast<Bits>(n) % static_cast<Bits>(w));
+            const int left = op == "rotate_left" ? k : (w - k) % w;
+            return signed_back(left == 0 ? x : (x << left) | (x >> (w - left)));
+        }
+        if (op == "swap_bytes" || op == "to_be" || op == "from_be") {
+            return signed_back(swapped());
+        }
+        if (op == "to_le" || op == "from_le") {
+            return v; // little-endian targets only (simd.md Lane semantics)
+        }
+        if (op == "reverse_bits") {
+            Bits r = 0;
+            for (int i = 0; i < w; ++i) {
+                r |= static_cast<Bits>(bit(i) ? 1 : 0) << (w - 1 - i);
+            }
+            return signed_back(r);
+        }
+        if (op == "is_power_of_two") {
+            return Wide{ones == 1 ? 1 : 0};
+        }
+        if (op == "next_power_of_two") {
+            Bits p = 1;
+            while (p < x) {
+                p <<= 1;
+            }
+            if (p > mask) {
+                s.fail("E0501",
+                       "invalid constant arithmetic: next_power_of_two overflows " +
+                           display_type(t),
+                       span);
+            }
+            return static_cast<Wide>(p);
+        }
+        return std::nullopt;
+    }
+    // A const initializer's `K.op(..)` / `(e).op(..)` with op an integer method: checked as
+    // the method (its constant receiver folds); false leaves `e` untouched.
+    bool int_constant_call(E& e) {
+        const auto dot = e->text.find_last_of('.');
+        if (e->kind == Expr::Call && dot != std::string::npos && !e->type_args &&
+            int_method_info(std::string_view(e->text).substr(dot + 1))) {
+            auto object = std::make_unique<Expr>();
+            object->kind = Expr::Name;
+            object->text = e->text.substr(0, dot);
+            object->span = e->span;
+            const auto self_hint = hint(object);
+            if (!self_hint || !int_method_type(*self_hint, e->text.substr(dot + 1))) {
+                return false;
+            }
+            e->text = e->text.substr(dot + 1);
+            e->kind = Expr::MethodCall;
+            e->args.insert(e->args.begin(), std::move(object));
+        }
+        return e->kind == Expr::MethodCall && int_method(e);
+    }
+    // `x.count_ones()` .. on an integer receiver (MethodCall) or `T.from_be(v)` .. (Call);
+    // false when `e` is neither.
+    bool int_method(E& e) {
+        Type t;
+        std::string op;
+        if (auto found = int_static(*e)) {
+            t = found->first;
+            op = std::move(found->second);
+            if (e->args.size() != 1) {
+                s.fail("E0102",
+                       e->text + " takes one " +
+                           display_type(op.ends_with("_bytes") ? int_bytes_type(t) : t) + " value",
+                       e->span);
+            }
+            expression(e->args[0], op.ends_with("_bytes") ? int_bytes_type(t) : t);
+            if (op == "from_be" || op == "from_le") {
+                dereference(e->args[0]);
+            }
+        } else if (e->kind == Expr::MethodCall && !e->args.empty()) {
+            const auto self_hint = hint(e->args[0]);
+            if (!self_hint || !int_method_type(*self_hint, e->text)) {
+                return false;
+            }
+            op = e->text;
+            const auto* info = int_method_info(op);
+            if (e->type_args) {
+                s.fail("E0102", "'" + op + "' is not generic; drop the type arguments", e->span);
+            }
+            if (e->args.size() != (info->count ? 2u : 1u)) {
+                s.fail("E0102",
+                       op + (info->count ? " takes one u32 argument" : " takes no arguments"),
+                       e->span);
+            }
+            expression(e->args[0]);
+            dereference(e->args[0]);
+            t = e->args[0]->type;
+            if (info->unsigned_only && t.signed_int()) {
+                s.fail("E0102",
+                       op + " needs an unsigned integer; `" + display_type(t) +
+                           "` is signed (cast to the unsigned type of the same width)",
+                       e->span);
+            }
+            if (info->count) {
+                expression(e->args[1], Type{"u32"});
+                dereference(e->args[1]);
+            }
+        } else {
+            return false;
+        }
+        const auto typed = e->kind == Expr::MethodCall ? int_method_type(t, op) : t;
+        e->kind = Expr::PointerMethod;
+        e->type = *typed;
+        e->cast_type = t;
+        e->is_place = false;
+        e->text = "int." + op;
+        if (e->type.integer() || e->type.name == "bool") {
+            const auto& arg = e->args[0];
+            const bool counted = e->args.size() == 2;
+            if (arg->constant && (!counted || e->args[1]->constant)) {
+                if (const auto folded =
+                        fold_int_method(op, *arg->constant,
+                                        counted ? *e->args[1]->constant : Wide{0}, t, e->span)) {
+                    e->constant = *folded;
+                }
+            }
+        }
+        return true;
+    }
     // H3.1c (D-C63): `a == b` / `a != b` on one distinct D compare the representations (both
     // operands wrapped in "distinct_repr", the T compare lowers as usual); any other operator
     // is refused: D inherits no arithmetic or ordering.
@@ -10836,6 +11073,9 @@ class Checker {
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
         }
+        if (auto found = int_static(*e)) {
+            return found->first;
+        }
         if (auto converted = distinct_conversion_type(*e)) {
             return converted;
         }
@@ -10910,6 +11150,9 @@ class Checker {
                         type ? atomic_method_type(*type, method, e->span) : std::nullopt) {
                     return atomic;
                 }
+                if (auto bits = type ? int_method_type(*type, method) : std::nullopt) {
+                    return bits;
+                }
                 auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return method_hint(f, type);
             }
@@ -10952,6 +11195,9 @@ class Checker {
             }
             if (auto atomic = type ? atomic_method_type(*type, e->text, e->span) : std::nullopt) {
                 return atomic;
+            }
+            if (auto bits = type ? int_method_type(*type, e->text) : std::nullopt) {
+                return bits;
             }
             auto f = type ? any_method(*type, e->text, e->span) : nullptr;
             return method_hint(f, type);
@@ -12162,6 +12408,12 @@ class Checker {
                 layout_query_name(program, unit, *e) && memory_intrinsic(e)) {
                 break;
             }
+            if (int_static(*e) && int_method(e)) {
+                break; // H7.1 `T.from_be(v)` / `T.from_le_bytes(b)` ..
+            }
+            if (constant_initializer && int_constant_call(e)) {
+                break; // H7.1 `K.count_ones()` in a const initializer folds
+            }
             if (constant_initializer) {
                 // Signatures are not resolved yet while constants are checked: resolve the
                 // callee name only, so unknown functions keep E0100.
@@ -12261,6 +12513,9 @@ class Checker {
             }
             if (distinct_conversion(e)) {
                 break;
+            }
+            if (int_method(e)) {
+                break; // H7.1 integer bit / byte methods
             }
             if (fn_pointer_call(e)) {
                 break;

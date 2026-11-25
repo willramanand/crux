@@ -376,6 +376,9 @@ class Backend {
     // H4.2 `Atomic<T>` ops / fences (text `atomic.<op>`, link_name the orderings, cast_type T):
     // one atomic instruction. compare_exchange* writes its `T fails T` into `dest`.
     Value atomic_operation(const Expr& e, const Addr* dest);
+    // H7.1 integer bit / byte methods (text `int.<op>`, cast_type the integer type): LLVM
+    // ctpop / ctlz / cttz / fshl / fshr / bswap / bitreverse; `*_bytes` go through memory.
+    Value int_method(const Expr& e);
     // H2.3b: memory::bitcast / transmute / zeroed / read_from (the value, an SSA load of the
     // target IR type) and bytes_of[_mut] (a {ptr, len} view); empty when `e` is none of them.
     std::optional<Value> byte_operation(const Expr& e);

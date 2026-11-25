@@ -250,9 +250,9 @@ Rules:
 6. Bit intrinsics: safe, constant-foldable, compiler-known methods on every integer type.
    - `count_ones`, `count_zeros`, `leading_zeros`, `trailing_zeros` (the bit width for zero).
    - `rotate_left/right(n: u32)`, with `n` taken modulo the width.
-   - `swap_bytes`, `reverse_bits`, `to_be`, `to_le`, `from_be`, `from_le`.
-   - `to_le_bytes/to_be_bytes/to_ne_bytes(): u8[N]` and `from_*_bytes`.
-   - `is_power_of_two`, and `next_power_of_two` (P0001 on overflow). [T12: conformance vs C builtins]
+   - `swap_bytes`, `reverse_bits`, `to_be`, `to_le`; type-associated `T.from_be(v)`, `T.from_le(v)`.
+   - `to_le_bytes/to_be_bytes/to_ne_bytes(): u8[N]` and `T.from_le_bytes(b)` / `from_be_bytes` / `from_ne_bytes`.
+   - Unsigned only: `is_power_of_two`, and `next_power_of_two` (P0001 on overflow; E0501 when constant). [T12]
 7. Target features: `@codegen::target_feature("avx2", "fma")` compiles a function with those LLVM per-arch
    features (unknown name -> E0802). Calling it, or taking its address, is safe only where the features are known:
    - inside a function with a superset of the features;
