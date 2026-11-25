@@ -14020,6 +14020,14 @@ fn main():i32{
             " return m.into_inner() + (c.into_inner() - 8); }")
         self.native(program, 42)
         self.native(program, 42, mode="release")
+        # HX1.6 exploit: with `noalias readonly` on the by-value slot (pre-GE.1b lowering), O2
+        # keeps the first `b.n.get()` across the opaque write and returns 1.
+        exploit = self.CELL_PRELUDE + (
+            "noinline fn put(c: &Cell<i32>, v: i32) { c.set(v); } "
+            "noinline fn byval(b: Big): i32 { let k = b.n.get(); put(&b.n, k + 41); return b.n.get(); } "
+            "fn main(): i32 { return byval(Big { a: 0, b: 0, c: 0, d: 0, e: 0, n: Cell.new(1) }); }")
+        self.native(exploit, 42)
+        self.native(exploit, 42, mode="release")
         # IR scan: an Indirect by-value parameter holding an InteriorMut (directly, or nested
         # in a field) gets no noalias / readonly; a plain twin keeps them; `&Cell` stays bare.
         scan = self.CELL_PRELUDE + (
