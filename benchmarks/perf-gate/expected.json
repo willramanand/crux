@@ -13,8 +13,8 @@
  "platforms": {
   "linux-x86_64": {
    "project": {
-    "format_version": 2,
-    "crux_digest": "641853eaf8adacfc8622d82d2427207655cdbc364cb3fa0c6a52cefbf7fbe063"
+    "format_version": 3,
+    "crux_digest": "7993ea532b840e0b873d52e4f0a68226de20f3e61a64fcce0a6b8ea02dae0af7"
    },
    "counters": {
     "cold": {
@@ -23,7 +23,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1088486,
+     "bytes_hashed": 1083822,
      "borrow_work": 384329,
      "instances": 0
     },
@@ -33,7 +33,7 @@
      "cgus_built": 0,
      "cgus_reused": 21,
      "processes_spawned": 0,
-     "bytes_hashed": 356401,
+     "bytes_hashed": 354733,
      "borrow_work": 0,
      "instances": 0
     },
@@ -43,14 +43,14 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1088498,
+     "bytes_hashed": 1083834,
      "borrow_work": 384341,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-22T03:15:00+00:00",
-   "reason": "R4a+ perf carry D452 carried to Linux: bodies <= 2048 source bytes take the dense engine, borrow_work 524746 -> 384329, 524764 -> 384341; the cutoff reads body source bytes (gen_project writes LF on both platforms) and borrow_work is platform-independent, so derived from the Windows record like sp2 / sp7 4b (G4 not run in this step); R4c c4 slice 2: `instances` counter added, 0 in every scenario (gen_project 10k has no generic fns; platform-independent)",
-   "crux_version": "crux 0.3.21-prototype"
+   "recorded_utc": "2026-11-25T14:33:35+00:00",
+   "reason": "HX1.8 carried to Linux: L1 gen_project FORMAT_VERSION 3 (fewer source bytes hashed) + H7.2 half-float helpers (+180 B), same as the Windows records; other counters unchanged (G4 had not re-recorded since D452)",
+   "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
    "project": {
@@ -274,6 +274,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-25T05:35:23+00:00",
    "reason": "H7.2 f16/bf16: compiler-rt half-float helpers grow hashed inputs (+180 B)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-25T14:33:35+00:00",
+   "reason": "HX1.8 carried to Linux: L1 gen_project FORMAT_VERSION 3 (fewer source bytes hashed) + H7.2 half-float helpers (+180 B), same as the Windows records; other counters unchanged (G4 had not re-recorded since D452)"
   }
  ]
 }
