@@ -1,0 +1,52 @@
+/// The `barrier` leaf of `std::sync` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::sync::Barrier;`.
+module std::sync::barrier;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::memory;
+import std::memory::InteriorMut;
+import std::memory::Uninit;
+import std::time::Duration;
+import std::sync::mutex::Mutex;
+import std::sync::mutex::Condvar;
+
+/// Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it
+/// can be used again for the next round (frame sync).
+pub struct Barrier {
+    round: Mutex<BarrierRound>;
+    arrived: Condvar;
+    total: usize;
+}
+
+struct BarrierRound {
+    count: usize;
+    generation: u64;
+}
+
+/// A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks).
+pub fn Barrier.new(n: usize): Barrier {
+    let round = Mutex<BarrierRound>.new(BarrierRound { count: 0, generation: 0 });
+    return Barrier { round: move round, arrived: Condvar.new(), total: n };
+}
+
+/// Blocks until `n` threads have called `wait` in this round. True for exactly one of them
+/// (the last to arrive, the leader), false for the others.
+pub fn Barrier.wait(self: &Self): bool {
+    var guard = self.round.lock();
+    let generation = guard.get().generation;
+    guard.get_mut().count += 1;
+    if (guard.get().count < self.total) {
+        while (guard.get().generation == generation) {
+            self.arrived.wait(&mut guard);
+        }
+        return false;
+    }
+    guard.get_mut().count = 0;
+    guard.get_mut().generation = generation + 1;
+    self.arrived.notify_all();
+    return true;
+}

@@ -853,7 +853,7 @@ class LspTests(unittest.TestCase):
     def test_sealed_method_completion_and_hover(self):
         # R5c.1 slice 3: `view.` / `array.` list the sealed std methods (plain + bounded members of
         # Slice / SliceMut); a sealed call hovers with its signature.
-        text=('module main;\nimport std::slice;\nimport std::ascii;\n\n'
+        text=('module main;\nimport std::slice;\nimport std::string::ascii;\n\n'
               'fn main(): i32 {\n    let xs: i32[3] = [1, 2, 3];\n    let v: Slice<i32> = &xs;\n'
               '    let f = v.is_empty();\n    let c: u8 = 65;\n    let g = c.is_ascii_digit();\n'
               '    let n = 1;\n    return n;\n}\n')
@@ -863,7 +863,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual(errors(client.diagnostics(path)),[])
         got=(self.hover_at(client,path,text,'v.is_empty',inside=4) or {}).get('contents',{}).get('value','')
         self.assertIn('Slice.is_empty',got)
-        # A scalar receiver lists its sealed std methods (std::ascii on u8).
+        # A scalar receiver lists its sealed std methods (std::string::ascii on u8).
         expected={'v.':{'len','is_empty','first','last','contains','starts_with','find'},
                   'c.':{'is_ascii_digit','is_ascii_alphabetic','is_ascii_hexdigit'}}
         expected['xs.']=expected['v.']
@@ -883,7 +883,7 @@ class LspTests(unittest.TestCase):
     def test_std_collection_and_string_hover_and_completion(self):
         # R5.4c / R5.5c: `ArrayList<T>` and `String` (generic + plain owners in std) hover as types,
         # methods and locals, and `list.` / `text.` complete their methods with signatures.
-        text=('module main;\nimport std::collection::ArrayList;\nimport std::string::String;\n\n'
+        text=('module main;\nimport std::collection::array_list::ArrayList;\nimport std::string::String;\n\n'
               'fn main(): i32 {\n    var xs = ArrayList<i32>.new();\n    xs.push(1);\n    var s = String.new();\n'
               '    s.push(\'a\');\n    let n = (xs.len() as i32) + (s.len() as i32);\n    return n;\n}\n')
         path=self.write('main.cx',text)
@@ -896,9 +896,9 @@ class LspTests(unittest.TestCase):
         self.assertIn('Instance `ArrayList<i32>`: size 40',got)
         self.assertIn('contiguous growable list',got)
         got=value('xs.push',inside=4)
-        self.assertIn('pub fn ArrayList.push(self: &mut std::collection::ArrayList<T>, value: T)',got)
+        self.assertIn('pub fn ArrayList.push(self: &mut std::collection::array_list::ArrayList<T>, value: T)',got)
         self.assertIn('stops the program when the allocator fails',got)
-        self.assertIn('var xs: std::collection::ArrayList<i32>',value('xs ='))
+        self.assertIn('var xs: std::collection::array_list::ArrayList<i32>',value('xs ='))
         got=value('String.new')
         self.assertIn('pub struct String',got)
         self.assertIn('always well-formed UTF-8 text',got)
@@ -916,7 +916,7 @@ class LspTests(unittest.TestCase):
         self.assertTrue({'len','capacity','push','try_push','push_within_capacity','pop','insert','remove',
                          'swap_remove','truncate','clear','shrink_to_fit','reserve','try_reserve'}<=set(listed),listed)
         self.assertNotIn('bytes',listed)
-        self.assertIn('pub fn ArrayList.pop(self: &mut std::collection::ArrayList<T>): T?',listed['pop'])
+        self.assertIn('pub fn ArrayList.pop(self: &mut std::collection::array_list::ArrayList<T>): T?',listed['pop'])
         listed=complete('s.')
         self.assertTrue({'len','push','try_push','push_str','try_push_str','push_utf8_lossy','view','clear',
                          'reserve'}<=set(listed),listed)

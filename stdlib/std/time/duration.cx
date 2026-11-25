@@ -1,0 +1,67 @@
+/// The `duration` leaf of `std::time` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::time::Duration;`.
+module std::time::duration;
+
+
+const NANOS_PER_MILLI: u32 = 1000000;
+
+const NANOS_PER_MICRO: u32 = 1000;
+
+/// A span of time: whole seconds plus `nanos` (always below one second).
+pub struct Duration {
+    secs: u64;
+    nanos: u32;
+}
+
+/// `secs` seconds.
+pub fn Duration.from_secs(secs: u64): Duration {
+    return Duration { secs: secs, nanos: 0 };
+}
+
+/// `millis` milliseconds.
+pub fn Duration.from_millis(millis: u64): Duration {
+    let rest = (millis % 1000) as u32;
+    return Duration { secs: millis / 1000, nanos: rest * NANOS_PER_MILLI };
+}
+
+/// `micros` microseconds.
+pub fn Duration.from_micros(micros: u64): Duration {
+    let rest = (micros % 1000000) as u32;
+    return Duration { secs: micros / 1000000, nanos: rest * NANOS_PER_MICRO };
+}
+
+/// `nanos` nanoseconds.
+pub fn Duration.from_nanos(nanos: u64): Duration {
+    let rest = (nanos % 1000000000) as u32;
+    return Duration { secs: nanos / 1000000000, nanos: rest };
+}
+
+/// The whole seconds.
+pub fn Duration.as_secs(self: &Self): u64 {
+    return self.secs;
+}
+
+/// The nanoseconds past the whole seconds (below one second).
+pub fn Duration.subsec_nanos(self: &Self): u32 {
+    return self.nanos;
+}
+
+/// The span in whole milliseconds, saturating at `u64::MAX`.
+pub fn Duration.as_millis(self: &Self): u64 {
+    let limit: u64 = 18446744073709551615;
+    let whole = self.secs;
+    if (whole > limit / 1000) {
+        return limit;
+    }
+    let millis = whole * 1000;
+    let part = (self.nanos / NANOS_PER_MILLI) as u64;
+    if (millis > limit - part) {
+        return limit;
+    }
+    return millis + part;
+}
+
+/// True when the span is zero.
+pub fn Duration.is_zero(self: &Self): bool {
+    return self.secs == 0 && self.nanos == 0;
+}

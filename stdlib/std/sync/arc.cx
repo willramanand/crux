@@ -2,7 +2,7 @@
 /// counts, for values several threads hold at once. Re-exported by `std::sync`. Its own module
 /// (R8 D860 carry) so `std::memory::AllocRef` can hold one without importing the OS layer that
 /// `std::sync`'s locks need (no import cycle through `std::collection`).
-module std::sync::atomic_shared;
+module std::sync::arc;
 
 import std::atomic::Atomic;
 import std::memory::core as memory;

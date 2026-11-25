@@ -18,6 +18,7 @@ pub import std::memory::core::Layout;
 pub import std::memory::core::Allocator;
 pub import std::memory::core::Heap;
 pub import std::memory::alloc_ref::AllocRef;
+pub import std::memory::arena::Arena;
 pub import std::memory::core::size_of;
 pub import std::memory::core::align_of;
 pub import std::memory::core::offset_of;

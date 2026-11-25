@@ -1367,8 +1367,9 @@ struct Function {
     // DF.4a (D-DF2): a by-value `self` method of a `linear struct` in its defining module: its
     // success exits end `self` normally (destructor, then fields) instead of requiring a move.
     bool linear_consumer = false;
-    // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped std::arena
-    // only (sealed by path, no user annotation): `&self -> &mut T`, each result a fresh place.
+    // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped
+    // std::memory::arena only (sealed by path, no user annotation): `&self -> &mut T`, each result
+    // a fresh place.
     bool fresh_loan = false;
     // H9.2 (spec 14): the shipped std::dylib `Library.symbol<F>` (sealed by path): F must be an
     // `extern C fn` pointer type or a raw pointer at each call (E0872).

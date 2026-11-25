@@ -200,7 +200,7 @@ together, and each holds a shared loan on the arena while it is used:
 ```crux run expect-exit=13
 module borrowing::arena;
 
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::memory::AllocRef;
 
 fn main(): i32 {
@@ -221,7 +221,7 @@ the arena's scope is `E0204`. Users cannot add functions to the list (no annotat
 ```crux expect-error=E0202
 module borrowing::arena_reset;
 
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::memory::AllocRef;
 
 fn main(): i32 {

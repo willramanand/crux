@@ -6,7 +6,7 @@
 /// is a kind plus a byte span into the caller's source view; `piece` / `next` are pure
 /// functions of (src, at).
 module lex;
-import std::ascii;
+import std::string::ascii;
 import std::slice;
 import std::string::StringView;
 

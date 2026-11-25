@@ -1,0 +1,210 @@
+/// The `error` leaf of `std::io` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::io::ErrorKind;`.
+module std::io::error;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::collection;
+import std::fmt;
+import std::memory::InteriorMut;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16::Utf8ToUtf16;
+import std::string::utf8;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::sys::rt;
+
+/// What went wrong, portable across targets. `Error.code` keeps the OS's own number.
+pub enum ErrorKind {
+    other,
+    not_found,
+    permission_denied,
+    /// Write to a pipe whose reader closed. On POSIX std leaves SIGPIPE at its default (ends the
+    /// process), so this kind reaches the caller only once the program ignores SIGPIPE (D844).
+    broken_pipe,
+    interrupted,
+    invalid_input,
+    unexpected_eof,
+    out_of_memory,
+    write_zero,
+    /// The file (or a directory to create it in) already exists.
+    already_exists,
+    /// A directory where a file was needed.
+    is_a_directory,
+    /// A file where a directory was needed.
+    not_a_directory,
+    /// The directory is not empty.
+    directory_not_empty,
+    /// No space left on the device.
+    storage_full,
+    /// The file system is read-only.
+    read_only_filesystem,
+    /// The name is not a valid file name (or too long) for the OS.
+    invalid_filename,
+    /// Another process holds the file (Windows sharing violation / lock, EBUSY).
+    busy,
+    /// The device failed the read or write (EIO; Windows CRC / read / write fault).
+    device_error,
+}
+
+/// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
+/// std itself found the problem).
+pub struct Error impl fmt::Describe {
+    /// The portable kind.
+    pub kind: ErrorKind;
+    /// The OS error number (errno on POSIX, `GetLastError` on Windows), 0 if none.
+    pub code: i32;
+}
+
+/// The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and
+/// what `main(): .. fails io::Error` shows after `error: ` (D851).
+pub fn Error.description(self: &Self): StringView {
+    return match self.kind {
+        .other => "other error",
+        .not_found => "not found",
+        .permission_denied => "permission denied",
+        .broken_pipe => "broken pipe",
+        .interrupted => "interrupted",
+        .invalid_input => "invalid input",
+        .unexpected_eof => "unexpected end of input",
+        .out_of_memory => "out of memory",
+        .write_zero => "write accepted no bytes",
+        .already_exists => "already exists",
+        .is_a_directory => "is a directory",
+        .not_a_directory => "not a directory",
+        .directory_not_empty => "directory not empty",
+        .storage_full => "no space left on device",
+        .read_only_filesystem => "read-only file system",
+        .invalid_filename => "invalid file name",
+        .busy => "resource busy",
+        .device_error => "input/output error",
+    };
+}
+
+/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939).
+pub fn os_error(code: i32): Error {
+    return Error { kind: kind_of(code), code: code };
+}
+
+/// The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind
+/// comes from the same per-OS map the streams use.
+pub fn Error.from_os(code: i32): Error {
+    return os_error(code);
+}
+
+// Win32 error code -> kind.
+@target::os("windows")
+fn kind_of(code: i32): ErrorKind {
+    if (code == 2 || code == 3) {
+        return ErrorKind.not_found; // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+    }
+    if (code == 5) {
+        return ErrorKind.permission_denied; // ERROR_ACCESS_DENIED
+    }
+    if (code == 109 || code == 232) {
+        return ErrorKind.broken_pipe; // ERROR_BROKEN_PIPE / ERROR_NO_DATA
+    }
+    if (code == 87) {
+        return ErrorKind.invalid_input; // ERROR_INVALID_PARAMETER
+    }
+    if (code == 8 || code == 14) {
+        return ErrorKind.out_of_memory; // ERROR_NOT_ENOUGH_MEMORY / ERROR_OUTOFMEMORY
+    }
+    if (code == 80 || code == 183) {
+        return ErrorKind.already_exists; // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+    }
+    if (code == 267) {
+        return ErrorKind.not_a_directory; // ERROR_DIRECTORY
+    }
+    if (code == 145) {
+        return ErrorKind.directory_not_empty; // ERROR_DIR_NOT_EMPTY
+    }
+    if (code == 39 || code == 112) {
+        return ErrorKind.storage_full; // ERROR_HANDLE_DISK_FULL / ERROR_DISK_FULL
+    }
+    if (code == 19) {
+        return ErrorKind.read_only_filesystem; // ERROR_WRITE_PROTECT
+    }
+    if (code == 123 || code == 161 || code == 206) {
+        return ErrorKind.invalid_filename; // ERROR_INVALID_NAME / BAD_PATHNAME / FILENAME_EXCED_RANGE
+    }
+    if (code == 32 || code == 33) {
+        return ErrorKind.busy; // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+    }
+    if (code == 23 || code == 29 || code == 30 || code == 1117) {
+        return ErrorKind.device_error; // ERROR_CRC / WRITE_FAULT / READ_FAULT / IO_DEVICE
+    }
+    return ErrorKind.other;
+}
+
+// errno -> kind (values shared by Linux and macOS).
+@target::family("posix")
+fn kind_of(code: i32): ErrorKind {
+    if (code == 2) {
+        return ErrorKind.not_found; // ENOENT
+    }
+    if (code == 1 || code == 13) {
+        return ErrorKind.permission_denied; // EPERM / EACCES
+    }
+    if (code == 32) {
+        return ErrorKind.broken_pipe; // EPIPE
+    }
+    if (code == 4) {
+        return ErrorKind.interrupted; // EINTR
+    }
+    if (code == 22) {
+        return ErrorKind.invalid_input; // EINVAL
+    }
+    if (code == 12) {
+        return ErrorKind.out_of_memory; // ENOMEM
+    }
+    if (code == 17) {
+        return ErrorKind.already_exists; // EEXIST
+    }
+    if (code == 21) {
+        return ErrorKind.is_a_directory; // EISDIR
+    }
+    if (code == 20) {
+        return ErrorKind.not_a_directory; // ENOTDIR
+    }
+    if (code == 28) {
+        return ErrorKind.storage_full; // ENOSPC
+    }
+    if (code == 30) {
+        return ErrorKind.read_only_filesystem; // EROFS
+    }
+    if (code == 16) {
+        return ErrorKind.busy; // EBUSY
+    }
+    if (code == 5) {
+        return ErrorKind.device_error; // EIO
+    }
+    return os_kind(code);
+}
+
+// errno values that differ between Linux and macOS.
+@target::os("linux")
+fn os_kind(code: i32): ErrorKind {
+    if (code == 39) {
+        return ErrorKind.directory_not_empty; // ENOTEMPTY
+    }
+    if (code == 36) {
+        return ErrorKind.invalid_filename; // ENAMETOOLONG
+    }
+    return ErrorKind.other;
+}
+
+@target::os("macos")
+fn os_kind(code: i32): ErrorKind {
+    if (code == 66) {
+        return ErrorKind.directory_not_empty; // ENOTEMPTY
+    }
+    if (code == 63) {
+        return ErrorKind.invalid_filename; // ENAMETOOLONG
+    }
+    return ErrorKind.other;
+}

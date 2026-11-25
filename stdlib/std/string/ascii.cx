@@ -1,7 +1,7 @@
 /// ASCII byte classes and case mapping (Rust `u8::is_ascii_*` / `to_ascii_*` parity): sealed
 /// methods `b'7'.is_ascii_digit()` (R5c.1) and the free functions `ascii::is_digit(b'7')`
 /// (D-C284). Bytes 0x80..=0xFF are in no class and map to themselves.
-module std::ascii;
+module std::string::ascii;
 
 /// `A`..=`Z` or `a`..=`z` (Rust `is_ascii_alphabetic`).
 pub fn is_alpha(b: u8): bool {
@@ -46,7 +46,7 @@ pub fn to_upper(b: u8): u8 {
 }
 
 // Sealed methods on `u8` (R5c.1 slice 3, Rust names): `b.is_ascii_digit()` after
-// `import std::ascii;`. The free functions above stay (D-C293).
+// `import std::string::ascii;`. The free functions above stay (D-C293).
 
 /// `A`..=`Z` or `a`..=`z`.
 pub fn u8.is_ascii_alphabetic(self: Self): bool {

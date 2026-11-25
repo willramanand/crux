@@ -42,15 +42,15 @@ MULTI_DEBUG = {"main", "crux_fn_multi$main", "crux_fn_multi$used_helper", "crux_
                "crux_fn_std.string.utf8$continuation"}
 # Reached from an io-only main (generic instances without their `$g<hash>` suffix).
 SYS = "crux_fn_std.sys." + ("windows" if WINDOWS else "posix")
-IO_DEBUG = {"main", "crux_fn_io_only$main", "crux_fn_std.io$stdout", "crux_fn_std.io$write_all",
-            "crux_fn_std.io$Stdout.Write.write", "crux_fn_std.io$write_os", "crux_fn_std.io$os_error",
-            "crux_fn_std.io$kind_of", SYS + "$std_handle", SYS + "$write_handle"}
+IO_DEBUG = {"main", "crux_fn_io_only$main", "crux_fn_std.io.stdio$stdout", "crux_fn_std.io.stream$write_all",
+            "crux_fn_std.io.stdio$Stdout.Write.write", "crux_fn_std.io.stdio$write_os", "crux_fn_std.io.error$os_error",
+            "crux_fn_std.io.error$kind_of", SYS + "$std_handle", SYS + "$write_handle"}
 IO_DEBUG.add(SYS + ("$win32_code" if WINDOWS else "$errno"))
 # R6a.2b: stdout() asks whether the handle is a console; on Windows the console branch converts
 # UTF-8 -> UTF-16 (std::string::utf16 converter + the utf8 decoder it uses) for WriteConsoleW.
-IO_DEBUG.add("crux_fn_std.io$console_of")
+IO_DEBUG.add("crux_fn_std.io.stdio$console_of")
 if WINDOWS:
-    IO_DEBUG.update({"crux_fn_std.io$write_console", SYS + "$is_console", SYS + "$write_console",
+    IO_DEBUG.update({"crux_fn_std.io.stdio$write_console", SYS + "$is_console", SYS + "$write_console",
                      "crux_fn_std.string.utf16$Utf8ToUtf16.new", "crux_fn_std.string.utf16$Utf8ToUtf16.convert",
                      "crux_fn_std.string.utf16$convert_step", "crux_fn_std.string.utf16$put_point",
                      "crux_fn_std.string.utf8$decode_next", "crux_fn_std.string.utf8$first_error",

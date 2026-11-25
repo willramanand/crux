@@ -1,0 +1,123 @@
+/// The `once` leaf of `std::sync` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::sync::Once;`.
+module std::sync::once;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::memory;
+import std::memory::InteriorMut;
+import std::memory::Uninit;
+import std::time::Duration;
+import std::sync::mutex::key;
+
+// Once states.
+const INCOMPLETE: u32 = 0;
+
+const RUNNING: u32 = 1;
+
+const QUEUED: u32 = 2;
+
+const COMPLETE: u32 = 3;
+
+/// A value initialized once, by the first `get_or_init` call; racing callers wait for it and
+/// all get the same `&T`. The initializer runs exactly once.
+pub struct Once<T> {
+    state: Atomic<u32>;
+    value: InteriorMut<Uninit<T>>;
+}
+
+/// Invariant: `value` is written once, by the one thread that moved `state` INCOMPLETE ->
+/// RUNNING, before its release store of COMPLETE; it is read only after an acquire load of
+/// COMPLETE and never written again, so readers on any thread see the whole value. Shared
+/// `&T` reach every thread (`T: Share`) and the value may be made on one thread and dropped
+/// on another (`T: Transfer`).
+Once<T: Share + Transfer> impl unsafe Share;
+
+/// Invariant: the cell owns its (maybe made) `T` outright, so moving it moves a `Transfer` `T`.
+Once<T: Transfer> impl unsafe Transfer;
+
+/// An empty once cell.
+pub fn Once.new(): Once<T> {
+    return Once<T> {
+        state: Atomic<u32>.new(INCOMPLETE),
+        value: InteriorMut<Uninit<T>>.new(Uninit<T>.new())
+    };
+}
+
+/// True once a `get_or_init` has finished.
+pub fn Once.is_completed(self: &Self): bool {
+    return self.state.load_explicit(.acquire) == COMPLETE;
+}
+
+/// The value: runs `f` to make it when no call has yet (other callers block meanwhile), else
+/// returns the stored one (`f` is dropped unrun). `f` calling `get_or_init` on the same cell
+/// deadlocks.
+pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self {
+    if (self.state.load_explicit(.acquire) != COMPLETE) {
+        self.initialize(move f);
+    }
+    unsafe {
+        return &*(*self.value.get_ptr()).as_ptr();
+    }
+}
+
+/// The slow path: claim the cell and run `f`, or wait for the claimer.
+fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
+    var held: F? = move f;
+    while (true) {
+        let state = self.state.load_explicit(.acquire);
+        if (state == COMPLETE) {
+            return;
+        }
+        if (state == INCOMPLETE) {
+            match self.state.compare_exchange_explicit(
+                INCOMPLETE,
+                RUNNING,
+                .acquire,
+                .acquire
+            ) {
+                ok(old) => {
+                    if let run = move held {
+                        let made = run();
+                        unsafe {
+                            (*self.value.get_ptr()).write(move made);
+                        }
+                    }
+                    let word = key(&self.state);
+                    if (self.state.swap_explicit(COMPLETE, .release) == QUEUED) {
+                        sys::futex_wake_all(word);
+                    }
+                    return;
+                },
+                err(current) => {},
+            }
+        } else {
+            if (state == RUNNING) {
+                match self.state.compare_exchange_explicit(
+                    RUNNING,
+                    QUEUED,
+                    .relaxed,
+                    .relaxed
+                ) {
+                    ok(old) => {},
+                    err(current) => {
+                        continue;
+                    },
+                }
+            }
+            sys::futex_wait(key(&self.state), QUEUED, sys::FUTEX_FOREVER);
+        }
+    }
+}
+
+/// Drops the value when one was made.
+drop fn Once(self: &mut Self) {
+    if (self.state.load_explicit(.relaxed) == COMPLETE) {
+        unsafe {
+            let value = (*self.value.get_ptr()).assume_init();
+        }
+    }
+}

@@ -15548,9 +15548,9 @@ class Checker {
     };
     static constexpr std::array<ConstConstructor, 5> const_constructors{{
         {"std.cell", "Cell", "inner"},
-        {"std.sync", "Mutex", "value"},
-        {"std.sync", "Once", ""},
-        {"std.sync", "Condvar", ""},
+        {"std.sync.mutex", "Mutex", "value"},
+        {"std.sync.once", "Once", ""},
+        {"std.sync.mutex", "Condvar", ""},
         {"std.thread", "MainThread", "value"},
     }};
     // The type a `T.new(..)` callee / `T { .. }` literal names: generic arguments and module
@@ -17601,7 +17601,7 @@ class Phases {
                     }
                     // R5.6a (D838): the sealed audited list (spec 6) is the only exception; its
                     // results are fresh places under a shared loan on the receiver.
-                    f.fresh_loan = unit->shipped_std && unit->module.name == "std.arena" &&
+                    f.fresh_loan = unit->shipped_std && unit->module.name == "std.memory.arena" &&
                                    f.receiver && f.borrow_from.empty() &&
                                    (f.name == "Arena.create" || f.name == "Arena.try_create") &&
                                    f.parameters[0].type.form == Type::SharedReference;

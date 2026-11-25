@@ -80,7 +80,7 @@ def view_summary(value, internal_dict):
 
 
 class ListProvider(ViewProvider):
-    """std::collection::ArrayList<T> {ptr, count, room, alloc}: the `count` live elements."""
+    """std::collection::array_list::ArrayList<T> {ptr, count, room, alloc}: the `count` live elements."""
 
     LEN = "count"
 
@@ -240,9 +240,9 @@ def __lldb_init_module(debugger, internal_dict):
     for pattern in ("^Slice<.+>$", "^SliceMut<.+>$"):
         run(f'type synthetic add {category} -x "{pattern}" -l {MODULE}.ViewProvider')
         run(f'type summary add -e {category} -x "{pattern}" -F {MODULE}.view_summary')
-    # R5.4c / R5.5c: std::collection::ArrayList<T> lists its elements, std::string::String shows its text.
-    run(f'type synthetic add {category} -x "^std::collection::ArrayList<.+>$" -l {MODULE}.ListProvider')
-    run(f'type summary add -e {category} -x "^std::collection::ArrayList<.+>$" -F {MODULE}.list_summary')
+    # R5.4c / R5.5c: std::collection::array_list::ArrayList<T> lists its elements, std::string::String shows its text.
+    run(f'type synthetic add {category} -x "^std::collection::array_list::ArrayList<.+>$" -l {MODULE}.ListProvider')
+    run(f'type summary add -e {category} -x "^std::collection::array_list::ArrayList<.+>$" -F {MODULE}.list_summary')
     run(f'type summary add {category} -x "^std::string::String$" -F {MODULE}.string_summary')
     run(f'type synthetic add {category} -x "^Optional<.+>$" -l {MODULE}.OptionalProvider')
     run(f'type summary add -e {category} -x "^Optional<.+>$" -F {MODULE}.optional_summary')

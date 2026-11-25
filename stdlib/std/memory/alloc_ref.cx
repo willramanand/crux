@@ -20,7 +20,7 @@ import std::memory::core::Layout;
 import std::memory::core::AllocError;
 import std::memory::core::Allocator;
 import std::memory::core::Heap;
-import std::sync::atomic_shared::AtomicShared;
+import std::sync::arc::AtomicShared;
 
 /// Forwards every request to the shared allocator. One pointer wide (the `AtomicShared` block), so its
 /// bits fit `AllocRef.word` and `&AllocRef.word` is a valid `&ByShared<A>` (see `AllocRef`).

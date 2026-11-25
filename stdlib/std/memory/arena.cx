@@ -10,12 +10,12 @@
 /// twice the size of the one before; a request too big for the next chunk gets a chunk of its
 /// own. `reset` keeps the first chunk and frees the rest; dropping the arena frees them all.
 /// The arena runs no destructors, so `create` takes only types without one (D959: E0102).
-module std::arena;
+module std::memory::arena;
 
-import std::memory;
-import std::memory::AllocError;
-import std::memory::AllocRef;
-import std::memory::Layout;
+import std::memory::core as memory;
+import std::memory::core::AllocError;
+import std::memory::alloc_ref::AllocRef;
+import std::memory::core::Layout;
 import std::cell::Cell;
 
 type SlotPtr<T> = T*;

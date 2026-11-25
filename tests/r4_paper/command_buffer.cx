@@ -7,7 +7,7 @@ module r4_paper::command_buffer;
 // destructor that stops the program (exit 70) when a buffer is dropped unfinished: a run-time
 // check where the paper has the compile-time E0208.
 
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::collection::ArrayList;
 import std::fmt::Buffer;
 import std::fmt::FormatOverflow;

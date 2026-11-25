@@ -250,7 +250,7 @@ ARENA = {
             "while (i < 3) { let x = a.create(i); *x += 1; s += *x; i += 1; } a.reset();",
             "accept: per-iteration results end before reset"),
 }
-ARENA_PRELUDE = "import std::arena::Arena;\nimport std::memory::AllocRef;\n"
+ARENA_PRELUDE = "import std::memory::arena::Arena;\nimport std::memory::AllocRef;\n"
 for _k, (_body, _target) in ARENA.items():
     RAW[_k] = (f"module {_k.lower()};\n{ARENA_PRELUDE}fn main() {{ {_body} }}\n", _target)
 # The seal (spec 6 audited list): the same shape outside the shipped std is E0204.

@@ -10,7 +10,7 @@
 /// raw pointer suffixes (`T*`, `const T*`). Nothing is skipped any more (D-C49 dropped).
 module layout;
 import lex;
-import std::ascii;
+import std::string::ascii;
 import std::collection::ArrayList;
 import std::string::StringView;
 

@@ -3,7 +3,7 @@
 /// shell32. Pure Crux (checkable and testable on every host). The input is untrusted: every
 /// index is checked against `units.len()` before use, and an argument never holds more units
 /// than the input, so nothing grows past it. Unpaired surrogates survive as WTF-8 (D981).
-module std::sys::cmdline;
+module std::sys::windows::cmdline;
 
 import std::collection::ArrayList;
 import std::ffi::OsString;

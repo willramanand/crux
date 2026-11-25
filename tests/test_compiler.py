@@ -12247,7 +12247,7 @@ fn main():i32{
         # HX1.4 (L1437 / L1438): a std generic (`Arena.create<T>`, sealed fresh loan) passes the
         # recheck (the instance keeps the generic's fresh_loan), and an E9000 raised in a std
         # unit reaches the report (it was dropped: exit 1, status success, no diagnostic).
-        source = self.fixture("module main; import std::arena::Arena; import std::memory::AllocRef;\n"
+        source = self.fixture("module main; import std::memory::arena::Arena; import std::memory::AllocRef;\n"
                               "struct Mesh { id: i32; }\n"
                               "fn main(): i32 { var arena = Arena.new(AllocRef.heap());\n"
                               "let m = arena.create(Mesh { id: 3 }); return m.id; }\n")
@@ -15249,7 +15249,7 @@ fn main():i32{
         # Old: E0102 (no such std function).
         program = (
             "module main;"
-            " import std::ascii;"
+            " import std::string::ascii;"
             " import std::slice;"
             " import std::string;"
             " fn at(x: usize?): i64 {"
@@ -16969,7 +16969,7 @@ fn main(): i32 {
         # crosses threads (neither Share nor Transfer).
         for holder in ["S", "X"]:
             with self.subTest(std="Arena", marker=holder):
-                self.reject(std.replace("module main;", "module main; import std::arena::Arena;")
+                self.reject(std.replace("module main;", "module main; import std::memory::arena::Arena;")
                             + "fn main() { let b = " + holder + "<Arena> { p: null }; }\n",
                             "E0863")
         # The shared-allocator list D859 named: over an AtomicShared count it moves; a
@@ -21500,7 +21500,7 @@ fn main(): i32 {
                 drops = [line.split()[1] for line in run.stderr.splitlines()
                          if line.startswith("crux.drop")]
                 held = "std.memory.testing.Counting<std.memory.core.Heap>"
-                shared = "std.sync.atomic_shared.AtomicShared<" + held + ">"
+                shared = "std.sync.arc.AtomicShared<" + held + ">"
                 self.assertEqual(drops, [shared,
                                          "std.memory.alloc_ref.AllocRef",
                                          "std.memory.alloc_ref.ByShared<" + held + ">",
@@ -22876,10 +22876,10 @@ fn main(): i32 {
         self.assertNotIn("the iterator from", json.dumps(data))
 
     def test_sealed_scalar_methods(self):
-        # R5c.1 slice 3: sealed std methods on a scalar owner (`fn u8.is_ascii_digit`, std::ascii).
+        # R5c.1 slice 3: sealed std methods on a scalar owner (`fn u8.is_ascii_digit`, std::string::ascii).
         program = textwrap.dedent("""\
         module main;
-        import std::ascii;
+        import std::string::ascii;
         fn main(): i32 {
             let d: u8 = b'7';
             if (!d.is_ascii_digit() || d.is_ascii_alphabetic() || !b'f'.is_ascii_hexdigit()) { return 1; }
@@ -22893,7 +22893,7 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, exit_code=42, mode=mode)
         # Another scalar has no such method; a user unit cannot add one (E0415).
-        self.reject("module main; import std::ascii; fn main() { let x: u32 = 7; let b = x.is_ascii_digit(); }",
+        self.reject("module main; import std::string::ascii; fn main() { let x: u32 = 7; let b = x.is_ascii_digit(); }",
                     "E0102")
         self.reject("module main; fn u8.twice(self: Self): u8 { return self * 2; } fn main() {}", "E0415")
 
@@ -25013,7 +25013,7 @@ fn main(): i32 {
         import std::collection::ArrayList;
         import std::collection;
         import std::ffi::OsString;
-        import std::sys::cmdline;
+        import std::sys::windows::cmdline;
 
         // stdin: UTF-16LE command lines, each ended by a 0 unit. stdout per line: each argument
         // (WTF-8) followed by 0x00, then 0xFF.
@@ -25048,7 +25048,7 @@ fn main(): i32 {
         """
 
     def test_cmdline_split(self):
-        # R6a.3 (D982): std::sys::cmdline vs the MSVC rules. Fixed vectors with expected argv
+        # R6a.3 (D982): std::sys::windows::cmdline vs the MSVC rules. Fixed vectors with expected argv
         # (any host), plus on Windows every vector and 400 seeded random lines over the special
         # units (space, tab, quote, backslash, non-BMP) against shell32 CommandLineToArgvW (test-only
         # oracle). Lone surrogates survive as WTF-8. O0 + O2.
@@ -25868,7 +25868,7 @@ fn main(): i32 {
     def test_std_arena_fresh_loans(self):
         # R5.6a (D838): `Arena.create` / `try_create` (`&self -> &mut T`) results mutate together,
         # live inside a ref struct and under a shared `&Arena`; borrow verdicts: borrow_model A1-A9.
-        program = ('module main; import std::arena::Arena; import std::memory::AllocRef;'
+        program = ('module main; import std::memory::arena::Arena; import std::memory::AllocRef;'
                    ' import std::memory::AllocError;'
                    ' ref struct Node { value: &mut i32; other: &mut i32; }'
                    ' fn bump(arena: &Arena): i32 fails AllocError {'
@@ -25884,14 +25884,14 @@ fn main(): i32 {
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
                 self.native(program, 38, mode=mode)
-        # The seal: a user fn of the same shape stays E0204, and so does a non-shipped std::arena.
-        user = ('module std::arena; pub struct Arena { n: i32; }'
+        # The seal: a user fn of the same shape stays E0204, and so does a non-shipped std::memory::arena.
+        user = ('module std::memory::arena; pub struct Arena { n: i32; }'
                 ' pub fn Arena.create(self: &Arena, v: i32): &mut i32 { return &mut self.n; }'
                 ' fn main() {}')
         self.assertIn("exclusive input", self.reject(user, "E0204")["diagnostics"][0]["message"])
 
     ARENA_PRELUDE = (
-        "module main; import std::arena::Arena; import std::memory; import std::memory::AllocRef;"
+        "module main; import std::memory::arena::Arena; import std::memory; import std::memory::AllocRef;"
         " import std::memory::AllocError; import std::memory::Heap;"
         " import std::memory::testing::Counting; import std::memory::testing::Failing;"
         " import std::shared::Shared; import std::sync::AtomicShared;\n"
@@ -26004,7 +26004,7 @@ fn main(): i32 {
     def test_std_arena_rejects_destructors(self):
         # R5.6b (D959): the arena runs no destructors, so create / try_create reject a T with one
         # (direct, inside a field, or an unbounded generic T) and linear T; Copy-bounded T passes.
-        base = ("module main; import std::arena::Arena; import std::memory::AllocRef;"
+        base = ("module main; import std::memory::arena::Arena; import std::memory::AllocRef;"
                 " import std::memory::AllocError;"
                 " struct D { v: i32; } drop fn D(self: &mut D) {}"
                 " struct Holder { d: D; }\n")

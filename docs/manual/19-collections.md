@@ -278,7 +278,7 @@ fn main(): i32 {
 
 ## Arenas: `Arena`
 
-`std::arena::Arena` hands out many small values that all die together. It takes an `AllocRef`, carves
+`std::memory::arena::Arena` hands out many small values that all die together. It takes an `AllocRef`, carves
 values out of chunks (1024 bytes first, each new chunk twice the last; a value too big for the next chunk
 gets a chunk of its own), and `reset()` drops every value at once while keeping the first chunk for the
 next round. Dropping the arena gives every chunk back. `create(v)` takes the arena by `&` and returns
@@ -288,7 +288,7 @@ where `create` stops the program with `P0009` "Arena: allocation failed".
 ```crux run expect-exit=42
 module collections::arena;
 
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::memory::AllocRef;
 
 struct Point { x: i32; y: i32; }
@@ -315,7 +315,7 @@ call; so is a linear type and an unbounded generic `T` (`T: Copy` is fine):
 ```crux expect-error=E0102
 module collections::arena_owner;
 
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::memory::AllocRef;
 import std::string::String;
 

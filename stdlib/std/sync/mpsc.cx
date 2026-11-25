@@ -1,0 +1,285 @@
+/// The `mpsc` leaf of `std::sync` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::sync::Sender;`.
+module std::sync::mpsc;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::memory;
+import std::memory::InteriorMut;
+import std::memory::Uninit;
+import std::time::Duration;
+import std::sync::mutex::Mutex;
+import std::sync::mutex::Condvar;
+import std::sync::arc::AtomicShared;
+
+/// Pointer spelling for `transmute` type arguments (fmt-cx).
+type BytePtr = u8*;
+
+/// `isize::MAX`: the largest byte size one allocation may span (a channel ring stays below it).
+const MAX_RING_BYTES: usize = 9223372036854775807;
+
+// ---- Channels (R8.6, D-R8.6): bounded MPSC, a ring behind a Mutex + two Condvars. ----
+
+/// The queue: `room` slots from `slots`, `count` filled from `head` (wrapping). `senders`
+/// counts live `Sender`s; `receiving` drops to false with the `Receiver`. `full_waits` /
+/// `empty_waits` count threads asleep on `emptied` / `filled`: a send or recv notifies only
+/// when one waits (a Linux futex wake is a system call even with nobody asleep).
+struct Ring<T> {
+    slots: T*;
+    head: usize;
+    count: usize;
+    room: usize;
+    senders: usize;
+    full_waits: usize;
+    empty_waits: usize;
+    receiving: bool;
+}
+
+/// Invariant: the ring owns its queued `T`s outright (the slot block is its own), so moving
+/// it moves `Transfer` values.
+Ring<T: Transfer> impl unsafe Transfer;
+
+type SlotPtr<T> = T*;
+
+fn dangling<T>(): T* {
+    unsafe {
+        return memory::without_provenance<T>(memory::align_of<T>());
+    }
+}
+
+fn Ring.with_room(room: usize): Ring<T> {
+    let size = memory::size_of<T>();
+    assert(room != 0, "channel capacity must be at least 1");
+    // A zero-sized `T` needs no slots: a dangling aligned pointer (as `ArrayList`).
+    var slots = dangling<T>();
+    if (size != 0) {
+        assert(room <= MAX_RING_BYTES / size, "channel capacity too large");
+        let found = memory::alloc(room * size, memory::align_of<T>());
+        assert(found != null, "allocation failed");
+        unsafe {
+            slots = memory::transmute<SlotPtr<T>>(found ?? memory::without_provenance<u8>(0));
+        }
+    }
+    return Ring<T> {
+        slots: slots,
+        head: 0,
+        count: 0,
+        room: room,
+        senders: 1,
+        full_waits: 0,
+        empty_waits: 0,
+        receiving: true
+    };
+}
+
+/// Appends `value`; the caller checked `count < room`.
+fn Ring.push(self: &mut Self, value: T) {
+    var at = self.head + self.count;
+    if (at >= self.room) {
+        at -= self.room;
+    }
+    unsafe {
+        self.slots.add(at).write(move value);
+    }
+    self.count += 1;
+}
+
+/// Takes the oldest value; the caller checked `count > 0`.
+fn Ring.pop(self: &mut Self): T {
+    let at = self.head;
+    self.head += 1;
+    if (self.head == self.room) {
+        self.head = 0;
+    }
+    self.count -= 1;
+    unsafe {
+        return self.slots.add(at).read();
+    }
+}
+
+/// After a pop: wake a sender asleep on a full ring only once the ring is down to half (D885).
+/// Waking on every pop turns a full ring into one futex wake + wait per value (the sender
+/// refills the one slot and sleeps again); waiting for half lets it refill in a batch.
+fn Ring.wake_sender(self: &Self): bool {
+    return self.full_waits != 0 && self.count <= self.room / 2;
+}
+
+/// Drops the values still queued and frees the slots.
+drop fn Ring(self: &mut Self) {
+    while (self.count != 0) {
+        let left = self.pop();
+    }
+    let size = memory::size_of<T>();
+    if (size != 0) {
+        unsafe {
+            memory::free(memory::transmute<BytePtr>(self.slots), self.room * size,
+                         memory::align_of<T>());
+        }
+    }
+}
+
+/// What both ends share: the ring and a condvar per direction (`filled` wakes the receiver,
+/// `emptied` the senders).
+struct ChannelState<T> {
+    ring: Mutex<Ring<T>>;
+    filled: Condvar;
+    emptied: Condvar;
+}
+
+/// The sending end: cloneable, one per producer thread (each clone keeps the channel open).
+pub struct Sender<T> {
+    state: AtomicShared<ChannelState<T>>;
+}
+
+/// The receiving end; one per channel.
+pub struct Receiver<T> {
+    state: AtomicShared<ChannelState<T>>;
+}
+
+/// Both ends of a new channel; move them out (`move ch.sender`).
+pub struct Channel<T> {
+    /// The first sender; clone it for more producers.
+    pub sender: Sender<T>;
+    /// The only receiver.
+    pub receiver: Receiver<T>;
+}
+
+/// `send` found the receiver gone; the value comes back.
+pub struct SendError<T> {
+    /// The value that was not sent.
+    pub value: T;
+}
+
+/// `try_send` could not queue the value now; it comes back.
+pub struct TrySendError<T> {
+    /// The value that was not sent.
+    pub value: T;
+    /// True when the receiver is gone, false when the channel was full.
+    pub disconnected: bool;
+}
+
+/// Why `try_recv` returned nothing.
+pub enum TryRecvError {
+    /// Nothing queued right now; a sender still lives.
+    empty,
+    /// Nothing queued and every sender is gone.
+    disconnected,
+}
+
+/// A bounded channel holding at most `capacity` values (at least 1; 0 stops the program):
+/// `send` blocks while it is full, `recv` while it is empty. Several producers (clone the
+/// sender), one consumer; each sender's values arrive in the order it sent them.
+pub fn channel<T>(capacity: usize): Channel<T> {
+    let state = AtomicShared.new(ChannelState<T> {
+        ring: Mutex.new(Ring<T>.with_room(capacity)),
+        filled: Condvar.new(),
+        emptied: Condvar.new()
+    });
+    let receiver = Receiver<T> { state: state.clone() };
+    return Channel<T> { sender: Sender<T> { state: move state }, receiver: move receiver };
+}
+
+/// Queues `value`, blocking while the channel is full; fails with the value when the receiver
+/// is gone (then or while waiting).
+pub fn Sender.send(self: &Self, value: T) fails SendError<T> {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    // A loop, not `wait_while`: a closure parameter cannot name `T` yet (hardening-debt row).
+    while (guard.get().receiving && guard.get().count == guard.get().room) {
+        guard.get_mut().full_waits += 1;
+        shared.emptied.wait(&mut guard);
+        guard.get_mut().full_waits -= 1;
+    }
+    if (!guard.get().receiving) {
+        return err(SendError<T> { value: move value });
+    }
+    guard.get_mut().push(move value);
+    if (guard.get().empty_waits != 0) {
+        shared.filled.notify_one();
+    }
+    return ok();
+}
+
+/// Queues `value` if there is room now (never blocks); fails with the value when the channel
+/// is full or the receiver is gone.
+pub fn Sender.try_send(self: &Self, value: T) fails TrySendError<T> {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    if (!guard.get().receiving) {
+        return err(TrySendError<T> { value: move value, disconnected: true });
+    }
+    if (guard.get().count == guard.get().room) {
+        return err(TrySendError<T> { value: move value, disconnected: false });
+    }
+    guard.get_mut().push(move value);
+    if (guard.get().empty_waits != 0) {
+        shared.filled.notify_one();
+    }
+    return ok();
+}
+
+/// Another sender on the same channel.
+pub fn Sender.clone(self: &Self): Self {
+    var guard = self.state.get().ring.lock();
+    guard.get_mut().senders += 1;
+    return Sender<T> { state: self.state.clone() };
+}
+
+/// The last sender to go wakes the receiver (its `recv` then drains and returns `null`).
+drop fn Sender(self: &mut Self) {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    guard.get_mut().senders -= 1;
+    if (guard.get().senders == 0) {
+        shared.filled.notify_all();
+    }
+}
+
+/// The oldest queued value, blocking while the channel is empty; `null` once it is empty and
+/// every sender is gone.
+pub fn Receiver.recv(self: &Self): T? {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    while (guard.get().count == 0 && guard.get().senders != 0) {
+        guard.get_mut().empty_waits += 1;
+        shared.filled.wait(&mut guard);
+        guard.get_mut().empty_waits -= 1;
+    }
+    if (guard.get().count == 0) {
+        return null;
+    }
+    let value = guard.get_mut().pop();
+    if (guard.get().wake_sender()) {
+        shared.emptied.notify_one();
+    }
+    return move value;
+}
+
+/// The oldest queued value if there is one now (never blocks).
+pub fn Receiver.try_recv(self: &Self): T fails TryRecvError {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    if (guard.get().count == 0) {
+        if (guard.get().senders == 0) {
+            return err(.disconnected);
+        }
+        return err(.empty);
+    }
+    let value = guard.get_mut().pop();
+    if (guard.get().wake_sender()) {
+        shared.emptied.notify_one();
+    }
+    return ok(move value);
+}
+
+/// Closes the channel: blocked and later sends fail with their value; values still queued
+/// drop with the last end.
+drop fn Receiver(self: &mut Self) {
+    let shared = self.state.get();
+    var guard = shared.ring.lock();
+    guard.get_mut().receiving = false;
+    shared.emptied.notify_all();
+}

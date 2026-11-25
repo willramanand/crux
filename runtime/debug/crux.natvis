@@ -26,7 +26,7 @@
     </Expand>
   </Type>
   <!-- R5.4c: ArrayList<T> {ptr, count, room, alloc}: the `count` live elements. -->
-  <Type Name="std::collection::ArrayList&lt;*&gt;">
+  <Type Name="std::collection::array_list::ArrayList&lt;*&gt;">
     <DisplayString>{{ len={count} }}</DisplayString>
     <Expand>
       <Item Name="[len]">count</Item>

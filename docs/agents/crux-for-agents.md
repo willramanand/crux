@@ -35,7 +35,7 @@ topic; `docs/std-index.md` lists every public std item.
 | `fn f(mut self)` | `fn T.f(var self: T)` (`var` on any parameter) | spec 4 |
 | `&[T]` / `&mut [T]` | `Slice<T>` / `SliceMut<T>`; `&arr`, `arr[a..b]` | manual 11 |
 | `[T; N]` | `T[N]`, literal `[0; 8]` | manual 11 |
-| Zig `Allocator`, arena | `std::memory::AllocRef`, `std::arena::Arena` | manual 14, 19 |
+| Zig `Allocator`, arena | `std::memory::AllocRef`, `std::memory::arena::Arena` | manual 14, 19 |
 | `T: Trait + Other` | `T: Trait + Other` (same) | manual 04 |
 | `T::new()` in a generic body | `T.make(v)` (receiver-less requirement in `T`'s bound) | spec 11 |
 | `Option<T>`, `Some(x)`, `None` | `T?`, plain `x`, `null`; `v ?? d`, `if let x = v { }` | manual 08 |
@@ -349,7 +349,7 @@ fn main(): i32 {
 ```crux run expect-exit=42
 module agents::collections;
 
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::collection;
 import std::collection::ArrayList;
 import std::memory::AllocRef;

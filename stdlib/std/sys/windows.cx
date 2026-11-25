@@ -10,7 +10,7 @@ import std::ffi::OsString;
 import std::path::PathView;
 import std::path::Style;
 import std::string::utf16;
-import std::sys::cmdline;
+import std::sys::windows::cmdline;
 
 extern C fn GetStdHandle(which: u32): c_size;
 extern C fn ReadFile(

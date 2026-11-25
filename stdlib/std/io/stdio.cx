@@ -1,0 +1,882 @@
+/// The `stdio` leaf of `std::io` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::io::Stdin;`.
+module std::io::stdio;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::collection;
+import std::fmt;
+import std::memory::InteriorMut;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16::Utf8ToUtf16;
+import std::string::utf8;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::sys::rt;
+import std::io::error::ErrorKind;
+import std::io::error::Error;
+import std::io::error::os_error;
+import std::io::stream::Read;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::io::buffered::after_last_newline;
+
+/// Standard input.
+pub struct Stdin impl Read {
+    handle: usize;
+}
+
+/// Standard output.
+pub struct Stdout impl Write {
+    handle: usize;
+    console: bool;
+    text: Utf8ToUtf16;
+}
+
+/// Standard error.
+pub struct Stderr impl Write {
+    handle: usize;
+    console: bool;
+    text: Utf8ToUtf16;
+}
+
+/// The process's standard input.
+pub fn stdin(): Stdin {
+    return Stdin { handle: sys::std_handle(0) };
+}
+
+/// The process's standard output.
+pub fn stdout(): Stdout {
+    let handle = sys::std_handle(1);
+    return Stdout { handle: handle, console: console_of(handle), text: Utf8ToUtf16.new() };
+}
+
+/// The process's standard error.
+pub fn stderr(): Stderr {
+    let handle = sys::std_handle(2);
+    return Stderr { handle: handle, console: console_of(handle), text: Utf8ToUtf16.new() };
+}
+
+/// Reads from standard input; a pipe whose writer closed reads as end of input.
+pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
+    match sys::read_handle(self.handle, buf) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(os_error(code));
+        },
+    }
+}
+
+/// One OS write to standard output (may be short), after what `print` buffered.
+pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
+    if (self.console) {
+        return write_console(self.handle, &mut self.text, bytes);
+    }
+    return write_os(self.handle, bytes);
+}
+
+/// Holds standard output for this thread until the lock drops: no other thread's `print` lands
+/// between its writes. `print` / `println` on this thread go through meanwhile.
+pub fn Stdout.lock(self: &Self): StdoutLock {
+    let held = out_enter();
+    if (held == 1) {
+        OUT.owner.store_explicit(sys::current_thread_id(), .relaxed);
+        OUT.depth.store_explicit(1, .relaxed);
+    } else {
+        // Held by an outer StdoutLock of this thread (only a StdoutLock sets owner): count
+        // this one, so the buffer stays held until the last of them drops, however they nest.
+        OUT.depth.store_explicit(OUT.depth.load_explicit(.relaxed) + 1, .relaxed);
+    }
+    return StdoutLock { out: &raw OUT };
+}
+
+/// Standard output held by one thread (`stdout().lock()`); writes go through the `print`
+/// buffer. Not `Transfer`: it stays on the thread that locked it.
+pub struct StdoutLock impl Write {
+    out: const OutLock*;
+}
+
+/// Buffers all of `bytes` (writing the buffer out as `print` does) and returns its length.
+pub fn StdoutLock.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    try out_append(bytes);
+    return ok(bytes.len());
+}
+
+/// Writes out what is buffered.
+pub fn StdoutLock.flush(self: &mut Self) fails Error {
+    return out_flush(false);
+}
+
+drop fn StdoutLock(self: &mut StdoutLock) {
+    // Only the owning thread touches depth; the last StdoutLock to drop releases the buffer.
+    let depth = OUT.depth.load_explicit(.relaxed) - 1;
+    OUT.depth.store_explicit(depth, .relaxed);
+    if (depth == 0) {
+        OUT.owner.store_explicit(0, .relaxed);
+        lock_release(&OUT.state);
+    }
+}
+
+/// One OS write to standard error (may be short), after buffered stdout went out.
+pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
+    if (self.console) {
+        return write_console(self.handle, &mut self.text, bytes);
+    }
+    return write_os(self.handle, bytes);
+}
+
+// Windows: a console stream (GetConsoleMode succeeds) takes UTF-16 text; pipes / files bytes.
+@target::os("windows")
+fn console_of(handle: usize): bool {
+    return sys::is_console(handle);
+}
+
+@target::family("posix")
+fn console_of(handle: usize): bool {
+    return false;
+}
+
+// Converts a prefix of `bytes` (at most one 4096-unit chunk) and writes it with WriteConsoleW.
+// An incomplete trailing sequence is held in `text` and counted as written (D845); invalid
+// UTF-8 shows as U+FFFD.
+@target::os("windows")
+fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    var units: u16[4096] = [0; 4096];
+    let converted = text.convert(bytes, &mut units);
+    var done: usize = 0;
+    while (done < converted.written) {
+        match sys::write_console(handle, units[done..converted.written]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(Error { kind: ErrorKind.write_zero, code: 0 });
+                }
+                done += n;
+            },
+            err(code) => {
+                return err(os_error(code));
+            },
+        }
+    }
+    return ok(converted.read);
+}
+
+@target::family("posix")
+fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
+    return write_os(handle, bytes);
+}
+
+fn write_os(handle: usize, bytes: Slice<u8>): usize fails Error {
+    match sys::write_handle(handle, bytes) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(os_error(code));
+        },
+    }
+}
+
+// ---- print / println / eprint / eprintln (R6a.4e, D850). ----
+// `@runtime::print("kind")`: a statement call formats `$".."` straight into
+// `Printer.to(k)`, k = the kind's index (stdout, stdout_line, stderr, stderr_line).
+
+/// Writes `text` to standard output. `print($"x = {x}")` formats through a 1 KiB stack
+/// buffer (no heap) and writes it with as few OS calls as it can: one for any line that fits.
+@runtime::print("stdout")
+pub fn print(text: StringView) fails Error {
+    var p = Printer.to(0);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// Writes `text` and a newline to standard output; takes `$".."` like `print`.
+@runtime::print("stdout_line")
+pub fn println(text: StringView) fails Error {
+    var p = Printer.to(1);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// Writes `text` to standard error; takes `$".."` like `print`.
+@runtime::print("stderr")
+pub fn eprint(text: StringView) fails Error {
+    var p = Printer.to(2);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// Writes `text` and a newline to standard error; takes `$".."` like `print`.
+@runtime::print("stderr_line")
+pub fn eprintln(text: StringView) fails Error {
+    var p = Printer.to(3);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// The `$".."` handler behind `print` and friends (D850): the statement
+/// `try io::println($"a{x}")` formats into a `Printer` local, the one `fmt::Handler` type
+/// of this module (SA.6, D-C295). Not meant to be named directly.
+pub struct Printer impl fmt::Handler {
+    handle: usize;
+    console: bool;
+    text: Utf8ToUtf16;
+    newline: bool;
+    // stdout (`print` / `println`): bytes go to the global buffer, not straight to the OS.
+    global: bool;
+    failed: bool;
+    error: Error;
+    used: usize;
+    bytes: u8[1024];
+}
+
+/// A printer for `kind`: 0 `print`, 1 `println`, 2 `eprint`, 3 `eprintln`.
+pub fn Printer.to(kind: u8): Printer {
+    var handle: usize = 0;
+    var console = false;
+    if (kind >= 2) {
+        handle = sys::std_handle(2);
+        console = console_of(handle);
+    }
+    return Printer {
+        handle: handle,
+        console: console,
+        text: Utf8ToUtf16.new(),
+        newline: kind == 1 || kind == 3,
+        global: kind < 2,
+        failed: false,
+        error: Error { kind: ErrorKind.other, code: 0 },
+        used: 0,
+        bytes: [0; 1024],
+    };
+}
+
+// Writes the buffered bytes out; after a failure nothing more is written.
+fn Printer.flush(self: &mut Self) {
+    if (self.global) {
+        if (!self.failed) {
+            match out_write(self.bytes[0..self.used]) {
+                ok() => {},
+                err(e) => {
+                    self.failed = true;
+                    self.error = e;
+                },
+            }
+        }
+        self.used = 0;
+        return;
+    }
+    // Standard error, buffered stdout first when the lock is free: a shared terminal / pipe
+    // keeps the program's order. A try-lock: while another thread holds the buffer (it may be
+    // waiting on this one), stderr goes out without flushing stdout rather than blocking.
+    let held = out_enter_try();
+    if (held != 0) {
+        match out_flush(true) {
+            ok() => {},
+            err(e) => {},
+        }
+    }
+    var done: usize = 0;
+    while (done < self.used && !self.failed) {
+        match write_stream(self.handle, self.console, &mut self.text,
+                           self.bytes[done..self.used]) {
+            ok(n) => {
+                if (n == 0) {
+                    self.failed = true;
+                    self.error = Error { kind: ErrorKind.write_zero, code: 0 };
+                }
+                done += n;
+            },
+            err(e) => {
+                self.failed = true;
+                self.error = e;
+            },
+        }
+    }
+    out_leave(held);
+    self.used = 0;
+}
+
+fn write_stream(
+    handle: usize,
+    console: bool,
+    text: &mut Utf8ToUtf16,
+    bytes: Slice<u8>
+): usize fails Error {
+    if (console) {
+        return write_console(handle, text, bytes);
+    }
+    return write_os(handle, bytes);
+}
+
+fn Printer.append(self: &mut Self, b: Slice<u8>) {
+    var at: usize = 0;
+    while (at < b.len()) {
+        if (self.used == 1024) {
+            self.flush();
+        }
+        var room = 1024 - self.used;
+        if (room > b.len() - at) {
+            room = b.len() - at;
+        }
+        let dest: SliceMut<u8> = &mut self.bytes;
+        slice::copy_from(dest[self.used..self.used + room], b[at..at + room]);
+        self.used += room;
+        at += room;
+    }
+}
+
+fn Printer.put(self: &mut Self, b: u8) {
+    if (self.used == 1024) {
+        self.flush();
+    }
+    self.bytes[self.used] = b;
+    self.used += 1;
+}
+
+fn Printer.pad(self: &mut Self, count: u64) {
+    var left = count;
+    while (left > 0) {
+        self.put(0x20);
+        left -= 1;
+    }
+}
+
+fn Printer.finish(self: &mut Self) fails Error {
+    if (self.newline) {
+        self.put(0x0A);
+    }
+    self.flush();
+    if (self.failed) {
+        return err(self.error);
+    }
+    return ok();
+}
+
+/// Starts the one write (handler protocol).
+pub fn Printer.fmt_begin(self: &mut Self): bool {
+    return true;
+}
+
+/// Ends the write: the newline for `println` / `eprintln`, then everything left goes out.
+pub fn Printer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails Error {
+    return self.finish();
+}
+
+/// A literal segment.
+pub fn Printer.fmt_literal(self: &mut Self, text: StringView): bool {
+    self.append(text.bytes());
+    return true;
+}
+
+/// A text hole.
+pub fn Printer.fmt_text(self: &mut Self, text: StringView, align: i64): bool {
+    var width: u64 = 0;
+    if (align != 0) {
+        if let n = utf8::scalar_count(text.bytes()) {
+            width = n as u64;
+        }
+    }
+    self.pad(lead(align, width));
+    self.append(text.bytes());
+    self.pad(trail(align, width));
+    return true;
+}
+
+/// A `bool` hole.
+pub fn Printer.fmt_bool(self: &mut Self, value: bool, align: i64): bool {
+    if (value) {
+        return self.fmt_text("true", align);
+    }
+    return self.fmt_text("false", align);
+}
+
+/// A `char` hole.
+pub fn Printer.fmt_char(self: &mut Self, value: char, align: i64): bool {
+    var encoded: u8[4] = [0; 4];
+    let n = utf8::encode(value, &mut encoded);
+    self.pad(lead(align, 1));
+    self.append(encoded[0..n]);
+    self.pad(trail(align, 1));
+    return true;
+}
+
+/// An unsigned integer hole (`spec` as in `std::fmt::Buffer.fmt_unsigned`).
+pub fn Printer.fmt_unsigned(
+    self: &mut Self,
+    value: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    var radix: u64 = 10;
+    if (spec == 0x58 || spec == 0x78) {
+        radix = 16;
+    } else if (spec == 0x42) {
+        radix = 2;
+    }
+    self.number(value, 0, radix, spec != 0x78, digits, align);
+    return true;
+}
+
+/// A signed integer hole.
+pub fn Printer.fmt_signed(
+    self: &mut Self,
+    value: i64,
+    bits: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    if (value >= 0) {
+        return self.fmt_unsigned(value as u64, align, spec, digits);
+    }
+    let magnitude = ((0 - (value + 1)) as u64) + 1;
+    if (spec == 0x44) {
+        self.number(magnitude, 0x2D, 10, true, digits, align);
+        return true;
+    }
+    if (bits == 64) {
+        return self.fmt_unsigned((18446744073709551615 - magnitude) + 1, align, spec, digits);
+    }
+    return self.fmt_unsigned(((1 as u64) << bits) - magnitude, align, spec, digits);
+}
+
+fn Printer.number(
+    self: &mut Self,
+    magnitude: u64,
+    sign: u8,
+    radix: u64,
+    upper: bool,
+    digits: u64,
+    align: i64
+) {
+    var scratch: u8[64] = [0; 64];
+    var at: usize = 64;
+    var rest = magnitude;
+    while (true) {
+        let d = (rest % radix) as u8;
+        if (d < 10) {
+            scratch[at - 1] = 0x30 + d;
+        } else if (upper) {
+            scratch[at - 1] = 0x37 + d;
+        } else {
+            scratch[at - 1] = 0x57 + d;
+        }
+        at -= 1;
+        rest = rest / radix;
+        if (rest == 0) {
+            break;
+        }
+    }
+    let count = (64 - at) as u64;
+    var zeros: u64 = 0;
+    if (digits > count) {
+        zeros = digits - count;
+    }
+    var width = count + zeros;
+    if (sign != 0) {
+        width += 1;
+    }
+    self.pad(lead(align, width));
+    if (sign != 0) {
+        self.put(sign);
+    }
+    while (zeros > 0) {
+        self.put(0x30);
+        zeros -= 1;
+    }
+    self.append(scratch[at..64]);
+    self.pad(trail(align, width));
+}
+
+// ---- The global stdout buffer behind print / println (R6a.4f D852, R8.5 lock D880). ----
+
+const OUT_CAPACITY: usize = 8192;
+
+const OUT_READY: u32 = 1;
+
+const OUT_LINE: u32 = 2;
+
+const OUT_CONSOLE: u32 = 4;
+
+// Lock states (std::sync::Mutex's futex word).
+const UNLOCKED: u32 = 0;
+
+const LOCKED: u32 = 1;
+
+const CONTENDED: u32 = 2;
+
+const SPINS: u32 = 100;
+
+// What the lock guards.
+struct OutBuffer {
+    used: usize;
+    handle: usize;
+    // 0 not set up yet; else OUT_READY | OUT_LINE line-buffered | OUT_CONSOLE (UTF-16).
+    mode: u32;
+    bytes: u8[OUT_CAPACITY];
+}
+
+// The process's one stdout buffer and its lock: a futex word as `sync::Mutex`, plus the id of
+// the thread holding a `StdoutLock` (0 none), so `print` under that thread's own `StdoutLock`
+// re-enters instead of deadlocking. Internal locking records no owner (two atomic ops a line).
+struct OutLock {
+    state: Atomic<u32>;
+    owner: Atomic<u64>;
+    // StdoutLocks of the owner thread alive (0 when owner is 0); touched only by that thread.
+    depth: Atomic<u32>;
+    data: InteriorMut<OutBuffer>;
+}
+
+/// Invariant: `data` is reached only by the thread that took `state` (acquire / release
+/// ordering), or by the thread whose id is in `owner`, which it set while holding `state` and
+/// clears before releasing it; so one thread at a time touches the buffer.
+OutLock impl unsafe Share;
+
+static OUT: OutLock = OutLock {
+    state: Atomic.new(0),
+    owner: Atomic.new(0),
+    depth: Atomic.new(0),
+    data: InteriorMut.new(OutBuffer { used: 0, handle: 0, mode: 0, bytes: [0; 8192] }),
+};
+
+// Registers the exit / panic flush (runtime/stdout.c takes a `void (*)(void)`).
+extern C fn crux_rt_stdout_hook(flush: extern C fn());
+
+// The runtime's exit / panic / `process::exit` / stderr-first flush (registered on the first
+// buffered write). It never blocks: while another thread holds the buffer, or this thread is
+// inside a buffer operation (a panic there), it does nothing. A failure has nobody to report
+// to and is dropped.
+export C fn crux_rt_io_flush_stdout() {
+    let held = out_enter_try();
+    if (held == 0) {
+        return;
+    }
+    match out_flush(true) {
+        ok() => {},
+        err(e) => {},
+    }
+    out_leave(held);
+}
+
+// How a thread holds the buffer: 0 not at all, 1 took the lock, 2 inside its own StdoutLock.
+fn out_enter(): u32 {
+    match OUT.state.compare_exchange_weak_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
+        ok(old) => {
+            return 1;
+        },
+        err(current) => {},
+    }
+    if (OUT.owner.load_explicit(.relaxed) == sys::current_thread_id()) {
+        return 2;
+    }
+    lock_contended(&OUT.state);
+    return 1;
+}
+
+// `out_enter` without blocking: 0 when another thread holds the buffer, or this thread holds
+// it without a StdoutLock (it is inside out_write / out_flush).
+fn out_enter_try(): u32 {
+    match OUT.state.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
+        ok(old) => {
+            return 1;
+        },
+        err(current) => {},
+    }
+    if (OUT.owner.load_explicit(.relaxed) == sys::current_thread_id()) {
+        return 2;
+    }
+    return 0;
+}
+
+fn out_leave(held: u32) {
+    if (held == 1) {
+        lock_release(&OUT.state);
+    }
+}
+
+// The futex lock's slow path (std::sync::Mutex.acquire_contended); returns holding it.
+fn lock_contended(word: &Atomic<u32>) {
+    var state = lock_spin(word);
+    if (state == UNLOCKED) {
+        match word.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
+            ok(old) => {
+                return;
+            },
+            err(current) => {
+                state = current;
+            },
+        }
+    }
+    while (true) {
+        if (state != CONTENDED && word.swap_explicit(CONTENDED, .acquire) == UNLOCKED) {
+            return;
+        }
+        sys::futex_wait(word.as_ptr().cast_const(), CONTENDED, sys::FUTEX_FOREVER);
+        state = lock_spin(word);
+    }
+}
+
+fn lock_spin(word: &Atomic<u32>): u32 {
+    var left = SPINS;
+    while (true) {
+        let state = word.load_explicit(.relaxed);
+        if (state != LOCKED || left == 0) {
+            return state;
+        }
+        left -= 1;
+    }
+    return LOCKED;
+}
+
+fn lock_release(word: &Atomic<u32>) {
+    let key = word.as_ptr().cast_const();
+    if (word.swap_explicit(UNLOCKED, .release) == CONTENDED) {
+        sys::futex_wake(key);
+    }
+}
+
+// `append_to` / `flush_to` on the buffer; the caller holds it (out_enter).
+fn out_append(bytes: Slice<u8>) fails Error {
+    // SAFETY: OutLock's invariant; the caller holds the buffer for the whole call.
+    unsafe {
+        return append_to(&mut *OUT.data.get_ptr(), bytes);
+    }
+}
+
+fn out_flush(whole: bool) fails Error {
+    // SAFETY: as out_append.
+    unsafe {
+        return flush_to(&mut *OUT.data.get_ptr(), whole);
+    }
+}
+
+// The buffering for a stdout that is a console (UTF-16 writes) / a terminal: line-buffered;
+// anything else (file, pipe) block-buffered, as C stdio.
+fn out_mode_for(console: bool, terminal: bool): u32 {
+    if (console) {
+        return OUT_READY | OUT_LINE | OUT_CONSOLE;
+    }
+    if (terminal) {
+        return OUT_READY | OUT_LINE;
+    }
+    return OUT_READY;
+}
+
+@target::os("windows")
+fn terminal_of(handle: usize): bool {
+    return false;
+}
+
+@target::family("posix")
+fn terminal_of(handle: usize): bool {
+    return sys::is_terminal(handle);
+}
+
+// The stream's mode, set up (handle, mode, exit hook) on first use; the caller holds it.
+fn out_mode(out: &mut OutBuffer): u32 {
+    if (out.mode != 0) {
+        return out.mode;
+    }
+    let handle = sys::std_handle(1);
+    let console = console_of(handle);
+    out.handle = handle;
+    out.mode = out_mode_for(console, !console && terminal_of(handle));
+    // SAFETY: runtime/stdout.c keeps the first hook; this is the module's own flush.
+    unsafe {
+        crux_rt_stdout_hook(crux_rt_io_flush_stdout);
+    }
+    return out.mode;
+}
+
+// Appends `bytes` under the lock (one line of `println` stays whole), writing the buffer out
+// whenever it fills; a line-buffered stream also writes it out after any newline.
+fn out_write(bytes: Slice<u8>) fails Error {
+    let held = out_enter();
+    let result = out_append(bytes);
+    out_leave(held);
+    return result;
+}
+
+fn append_to(out: &mut OutBuffer, bytes: Slice<u8>) fails Error {
+    let mode = out_mode(out);
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        if (out.used == OUT_CAPACITY) {
+            try flush_to(out, false);
+        }
+        var room = OUT_CAPACITY - out.used;
+        if (room > bytes.len() - at) {
+            room = bytes.len() - at;
+        }
+        let dest: SliceMut<u8> = &mut out.bytes;
+        slice::copy_from(dest[out.used..out.used + room], bytes[at..at + room]);
+        out.used += room;
+        at += room;
+    }
+    if ((mode & OUT_LINE) != 0 && has_newline(bytes)) {
+        try flush_to(out, false);
+    }
+    return ok();
+}
+
+// Writes the buffer out; the caller holds it. A console keeps an incomplete trailing UTF-8
+// sequence for the next flush (its UTF-16 conversion cannot split one) unless `whole`. On
+// failure the held bytes are dropped (an unknown prefix went out), as `BufWriter.flush` (D851).
+fn flush_to(out: &mut OutBuffer, whole: bool) fails Error {
+    let used = out.used;
+    if (used == 0) {
+        return ok();
+    }
+    let console = (out.mode & OUT_CONSOLE) != 0;
+    let held: SliceMut<u8> = &mut out.bytes;
+    var keep: usize = 0;
+    if (console && !whole) {
+        keep = utf8_tail(held[0..used]);
+    }
+    var text = Utf8ToUtf16.new();
+    var done: usize = 0;
+    while (done < used - keep) {
+        match write_stream(out.handle, console, &mut text, held[done..used - keep]) {
+            ok(n) => {
+                if (n == 0) {
+                    out.used = 0;
+                    return err(Error { kind: ErrorKind.write_zero, code: 0 });
+                }
+                done += n;
+            },
+            err(e) => {
+                out.used = 0;
+                return err(e);
+            },
+        }
+    }
+    var i: usize = 0;
+    while (i < keep) {
+        held[i] = held[used - keep + i];
+        i += 1;
+    }
+    out.used = keep;
+    return ok();
+}
+
+// Length of an incomplete UTF-8 sequence at the end of `bytes` (0 when it ends complete).
+fn utf8_tail(bytes: Slice<u8>): usize {
+    var k: usize = 1;
+    while (k <= 3 && k <= bytes.len()) {
+        let b = bytes[bytes.len() - k];
+        if (b < 0x80) {
+            return 0;
+        }
+        if (b >= 0xC0) {
+            var need: usize = 2;
+            if (b >= 0xF0) {
+                need = 4;
+            } else if (b >= 0xE0) {
+                need = 3;
+            }
+            if (need > k) {
+                return k;
+            }
+            return 0;
+        }
+        k += 1;
+    }
+    return 0;
+}
+
+/// Writes out what `print` / `println` hold for standard output (R6a.4f). Needed only to show
+/// a partial line on a console before a long computation; exit, `eprint*`, `read_line` and
+/// `process::exit` flush on their own.
+pub fn Stdout.flush(self: &mut Self) fails Error {
+    let held = out_enter();
+    let result = out_flush(true);
+    out_leave(held);
+    return result;
+}
+
+// Spaces before / after a value of `width` scalars for alignment `align` (+n right, -n left).
+fn lead(align: i64, width: u64): u64 {
+    if (align > 0 && (align as u64) > width) {
+        return (align as u64) - width;
+    }
+    return 0;
+}
+
+fn trail(align: i64, width: u64): u64 {
+    if (align < 0) {
+        let n = (0 - (align + 1)) as u64 + 1;
+        if (n > width) {
+            return n - width;
+        }
+    }
+    return 0;
+}
+
+/// Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`.
+pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error {
+    return write_all(self, text.bytes());
+}
+
+/// Writes all of `text`; see `write_all`.
+pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error {
+    return write_all(self, text.bytes());
+}
+
+fn has_newline(bytes: Slice<u8>): bool {
+    return after_last_newline(bytes) > 0;
+}
+
+/// Reads one line from standard input and appends it to `out`, the `\n` (or `\r\n`) kept, as
+/// in Rust. Returns how many bytes were appended: 0 only at end of input; the last line may
+/// lack its newline. Bytes that are not UTF-8 arrive as U+FFFD (D851). Reads one byte per OS
+/// call, so nothing past the line is taken from the stream (other readers see the rest).
+pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error {
+    // A prompt printed without a newline shows before the program waits (R6a.4f).
+    // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
+    var line = ArrayList<u8>.new();
+    var one: u8[1] = [0; 1];
+    while (true) {
+        let n = try self.read(&mut one);
+        if (n == 0) {
+            break;
+        }
+        match line.try_push(one[0]) {
+            ok() => {},
+            err(e) => {
+                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+            },
+        }
+        if (one[0] == 0x0A) {
+            break;
+        }
+    }
+    let before = out.len();
+    match out.try_push_utf8_lossy(line.as_slice()) {
+        ok() => {},
+        err(e) => {
+            return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+        },
+    }
+    return ok(out.len() - before);
+}

@@ -7,11 +7,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 ## Modules
 
-- `std::arena` (6 items, `stdlib/std/arena.cx`)
-- `std::ascii` (14 items, `stdlib/std/ascii.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (38 items, `stdlib/std/collection.cx`)
+- `std::collection` (14 items, `stdlib/std/collection.cx`)
+- `std::collection::array_list` (27 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
 - `std::dylib` (12 items, `stdlib/std/dylib.cx`)
@@ -21,63 +20,45 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::fmt` (19 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
-- `std::io` (50 items, `stdlib/std/io.cx`)
+- `std::io` (20 items, `stdlib/std/io.cx`)
+- `std::io::buffered` (11 items, `stdlib/std/io/buffered.cx`)
+- `std::io::error` (5 items, `stdlib/std/io/error.cx`)
+- `std::io::stdio` (31 items, `stdlib/std/io/stdio.cx`)
+- `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::math` (19 items, `stdlib/std/math.cx`)
-- `std::memory` (27 items, `stdlib/std/memory.cx`)
+- `std::memory` (28 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
+- `std::memory::arena` (6 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (42 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
-- `std::os` (10 items, `stdlib/std/os.cx`)
+- `std::os` (2 items, `stdlib/std/os.cx`)
+- `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (26 items, `stdlib/std/slice.cx`)
 - `std::string` (32 items, `stdlib/std/string.cx`)
+- `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
-- `std::sync` (38 items, `stdlib/std/sync.cx`)
-- `std::sync::atomic_shared` (12 items, `stdlib/std/sync/atomic_shared.cx`)
-- `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
+- `std::sync` (14 items, `stdlib/std/sync.cx`)
+- `std::sync::arc` (12 items, `stdlib/std/sync/arc.cx`)
+- `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
+- `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
+- `std::sync::mutex` (18 items, `stdlib/std/sync/mutex.cx`)
+- `std::sync::once` (4 items, `stdlib/std/sync/once.cx`)
 - `std::sys::posix` (61 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
-- `std::time` (9 items, `stdlib/std/time.cx`)
+- `std::time` (1 items, `stdlib/std/time.cx`)
+- `std::time::duration` (9 items, `stdlib/std/time/duration.cx`)
 - `std::win::bstr` (14 items, `stdlib/std/win/bstr.cx`)
 - `std::win::com` (33 items, `stdlib/std/win/com.cx`)
 - `std::win::ole` (3 items, `stdlib/std/win/ole.cx`)
-
-## `std::arena`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `Arena` | struct | `pub struct Arena` | A region allocator over an owned `AllocRef`. |
-| `Arena.new` | fn | `pub fn Arena.new(alloc: AllocRef): Arena` | An empty arena that allocates from `alloc` (no chunk until the first `create`). |
-| `Arena.create` | fn | `pub fn Arena.create<T>(self: &Arena, value: T): &mut T` | Moves `value` into the arena; the result lives as long as the arena. |
-| `Arena.try_create` | fn | `pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
-| `Arena.reset` | fn | `pub fn Arena.reset(self: &mut Arena)` | Clears the arena: every value created so far is gone. |
-| `Arena.chunk_bytes` | fn | `pub fn Arena.chunk_bytes(self: &Arena): usize` | Bytes held in chunks (bump chunks and own chunks), for tests and tuning. |
-
-## `std::ascii`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `is_alpha` | fn | `pub fn is_alpha(b: u8): bool` | `A`..=`Z` or `a`..=`z` (Rust `is_ascii_alphabetic`). |
-| `is_digit` | fn | `pub fn is_digit(b: u8): bool` | `0`..=`9` (Rust `is_ascii_digit`). |
-| `is_hexdigit` | fn | `pub fn is_hexdigit(b: u8): bool` | `0`..=`9`, `A`..=`F` or `a`..=`f` (Rust `is_ascii_hexdigit`). |
-| `is_alphanumeric` | fn | `pub fn is_alphanumeric(b: u8): bool` | A letter or a digit (Rust `is_ascii_alphanumeric`). |
-| `is_whitespace` | fn | `pub fn is_whitespace(b: u8): bool` | Space, tab, line feed, form feed or carriage return (Rust `is_ascii_whitespace`, the WhatWG set: vertical tab 0x0B is not whitespace). |
-| `to_lower` | fn | `pub fn to_lower(b: u8): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged (Rust `to_ascii_lowercase`). |
-| `to_upper` | fn | `pub fn to_upper(b: u8): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged (Rust `to_ascii_uppercase`). |
-| `u8.is_ascii_alphabetic` | fn | `pub fn u8.is_ascii_alphabetic(self: Self): bool` | `A`..=`Z` or `a`..=`z`. |
-| `u8.is_ascii_digit` | fn | `pub fn u8.is_ascii_digit(self: Self): bool` | `0`..=`9`. |
-| `u8.is_ascii_hexdigit` | fn | `pub fn u8.is_ascii_hexdigit(self: Self): bool` | `0`..=`9`, `A`..=`F` or `a`..=`f`. |
-| `u8.is_ascii_alphanumeric` | fn | `pub fn u8.is_ascii_alphanumeric(self: Self): bool` | A letter or a digit. |
-| `u8.is_ascii_whitespace` | fn | `pub fn u8.is_ascii_whitespace(self: Self): bool` | Space, tab, line feed, form feed or carriage return (not vertical tab). |
-| `u8.to_ascii_lowercase` | fn | `pub fn u8.to_ascii_lowercase(self: Self): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged. |
-| `u8.to_ascii_uppercase` | fn | `pub fn u8.to_ascii_uppercase(self: Self): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged. |
 
 ## `std::atomic`
 
@@ -118,6 +99,14 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Intersection` | re-export | `pub import std::collection::hash_set::Intersection` |  |
 | `Difference` | re-export | `pub import std::collection::hash_set::Difference` |  |
 | `SetDrain` | re-export | `pub import std::collection::hash_set::SetDrain` |  |
+| `ArrayList` | re-export | `pub import std::collection::array_list::ArrayList` |  |
+| `try_extend_from_slice` | re-export | `pub import std::collection::array_list::try_extend_from_slice` |  |
+| `extend_from_slice` | re-export | `pub import std::collection::array_list::extend_from_slice` |  |
+
+## `std::collection::array_list`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
 | `ArrayList` | struct | `pub struct ArrayList<T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
 | `ArrayList.new` | fn | `pub fn ArrayList.new(): Self` | An empty list on the global heap; nothing is allocated until the first push. |
 | `ArrayList.using` | fn | `pub fn ArrayList.using(allocator: AllocRef): Self` | An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet. |
@@ -413,10 +402,57 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `ErrorKind` | re-export | `pub import std::io::error::ErrorKind` |  |
+| `Error` | re-export | `pub import std::io::error::Error` |  |
+| `Read` | re-export | `pub import std::io::stream::Read` |  |
+| `Write` | re-export | `pub import std::io::stream::Write` |  |
+| `write_all` | re-export | `pub import std::io::stream::write_all` |  |
+| `read_to_end` | re-export | `pub import std::io::stream::read_to_end` |  |
+| `write_str` | re-export | `pub import std::io::stream::write_str` |  |
+| `BufWriter` | re-export | `pub import std::io::buffered::BufWriter` |  |
+| `Stdin` | re-export | `pub import std::io::stdio::Stdin` |  |
+| `Stdout` | re-export | `pub import std::io::stdio::Stdout` |  |
+| `Stderr` | re-export | `pub import std::io::stdio::Stderr` |  |
+| `stdin` | re-export | `pub import std::io::stdio::stdin` |  |
+| `stdout` | re-export | `pub import std::io::stdio::stdout` |  |
+| `stderr` | re-export | `pub import std::io::stdio::stderr` |  |
+| `StdoutLock` | re-export | `pub import std::io::stdio::StdoutLock` |  |
+| `print` | re-export | `pub import std::io::stdio::print` |  |
+| `println` | re-export | `pub import std::io::stdio::println` |  |
+| `eprint` | re-export | `pub import std::io::stdio::eprint` |  |
+| `eprintln` | re-export | `pub import std::io::stdio::eprintln` |  |
+| `Printer` | re-export | `pub import std::io::stdio::Printer` |  |
+
+## `std::io::buffered`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BufWriter` | struct | `pub struct BufWriter<W: Write> impl Write` | Collects small writes into one buffer and hands them to `W` in large pieces: a loop of short `write_str` calls costs one OS call per buffer instead of one per call. |
+| `BufWriter.new` | fn | `pub fn BufWriter.new(inner: W): Self` | A writer over `inner` with the default 8 KiB buffer. |
+| `BufWriter.with_capacity` | fn | `pub fn BufWriter.with_capacity(size: usize, inner: W): Self` | A writer over `inner` holding up to `size` bytes (at least 1). |
+| `BufWriter.line_flushed` | fn | `pub fn BufWriter.line_flushed(inner: W): Self` | A writer over `inner` that writes every complete line through at once: a write holding a newline sends everything up to its last newline and keeps the tail after it (Rust's `LineWriter`), so output... |
+| `BufWriter.capacity` | fn | `pub fn BufWriter.capacity(self: &Self): usize` | The buffer size in bytes. |
+| `BufWriter.buffered` | fn | `pub fn BufWriter.buffered(self: &Self): usize` | How many bytes wait in the buffer. |
+| `BufWriter.get_ref` | fn | `pub fn BufWriter.get_ref(self: &Self): &W from self` | The wrapped writer. |
+| `BufWriter.flush` | fn | `pub fn BufWriter.flush(self: &mut Self) fails Error` | Writes everything held to `W`. |
+| `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing. |
+| `after_last_newline` | fn | `pub fn after_last_newline(bytes: Slice<u8>): usize` | Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939). |
+| `BufWriter.write_str` | fn | `pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (into the buffer while it fits). |
+
+## `std::io::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
 | `ErrorKind` | enum | `pub enum ErrorKind` | What went wrong, portable across targets. |
 | `Error` | struct | `pub struct Error impl fmt::Describe` | An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when std itself found the problem). |
-| `Read` | interface | `pub interface Read` | A byte source. |
-| `Write` | interface | `pub interface Write` | A byte sink. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and what `main(): .. |
+| `os_error` | fn | `pub fn os_error(code: i32): Error` | Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939). |
+| `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
+
+## `std::io::stdio`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
 | `Stdin` | struct | `pub struct Stdin impl Read` | Standard input. |
 | `Stdout` | struct | `pub struct Stdout impl Write` | Standard output. |
 | `Stderr` | struct | `pub struct Stderr impl Write` | Standard error. |
@@ -430,8 +466,6 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `StdoutLock.Write.write` | fn | `pub fn StdoutLock.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Buffers all of `bytes` (writing the buffer out as `print` does) and returns its length. |
 | `StdoutLock.flush` | fn | `pub fn StdoutLock.flush(self: &mut Self) fails Error` | Writes out what is buffered. |
 | `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short), after buffered stdout went out. |
-| `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
-| `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
 | `print` | fn | `pub fn print(text: StringView) fails Error` | Writes `text` to standard output. |
 | `println` | fn | `pub fn println(text: StringView) fails Error` | Writes `text` and a newline to standard output; takes `$".."` like `print`. |
 | `eprint` | fn | `pub fn eprint(text: StringView) fails Error` | Writes `text` to standard error; takes `$".."` like `print`. |
@@ -449,20 +483,17 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Stdout.flush` | fn | `pub fn Stdout.flush(self: &mut Self) fails Error` | Writes out what `print` / `println` hold for standard output (R6a.4f). |
 | `Stdout.write_str` | fn | `pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`. |
 | `Stderr.write_str` | fn | `pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text`; see `write_all`. |
-| `write_str` | fn | `pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error` | Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`). |
-| `BufWriter` | struct | `pub struct BufWriter<W: Write> impl Write` | Collects small writes into one buffer and hands them to `W` in large pieces: a loop of short `write_str` calls costs one OS call per buffer instead of one per call. |
-| `BufWriter.new` | fn | `pub fn BufWriter.new(inner: W): Self` | A writer over `inner` with the default 8 KiB buffer. |
-| `BufWriter.with_capacity` | fn | `pub fn BufWriter.with_capacity(size: usize, inner: W): Self` | A writer over `inner` holding up to `size` bytes (at least 1). |
-| `BufWriter.line_flushed` | fn | `pub fn BufWriter.line_flushed(inner: W): Self` | A writer over `inner` that writes every complete line through at once: a write holding a newline sends everything up to its last newline and keeps the tail after it (Rust's `LineWriter`), so output... |
-| `BufWriter.capacity` | fn | `pub fn BufWriter.capacity(self: &Self): usize` | The buffer size in bytes. |
-| `BufWriter.buffered` | fn | `pub fn BufWriter.buffered(self: &Self): usize` | How many bytes wait in the buffer. |
-| `BufWriter.get_ref` | fn | `pub fn BufWriter.get_ref(self: &Self): &W from self` | The wrapped writer. |
-| `BufWriter.flush` | fn | `pub fn BufWriter.flush(self: &mut Self) fails Error` | Writes everything held to `W`. |
-| `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing. |
-| `BufWriter.write_str` | fn | `pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (into the buffer while it fits). |
 | `Stdin.read_line` | fn | `pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error` | Reads one line from standard input and appends it to `out`, the `\n` (or `\r\n`) kept, as in Rust. |
-| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and what `main(): .. |
-| `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
+
+## `std::io::stream`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Read` | interface | `pub interface Read` | A byte source. |
+| `Write` | interface | `pub interface Write` | A byte sink. |
+| `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
+| `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
+| `write_str` | fn | `pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error` | Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`). |
 
 ## `std::iter`
 
@@ -507,6 +538,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Allocator` | re-export | `pub import std::memory::core::Allocator` |  |
 | `Heap` | re-export | `pub import std::memory::core::Heap` |  |
 | `AllocRef` | re-export | `pub import std::memory::alloc_ref::AllocRef` |  |
+| `Arena` | re-export | `pub import std::memory::arena::Arena` |  |
 | `size_of` | re-export | `pub import std::memory::core::size_of` |  |
 | `align_of` | re-export | `pub import std::memory::core::align_of` |  |
 | `offset_of` | re-export | `pub import std::memory::core::offset_of` |  |
@@ -537,6 +569,17 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `AllocRef.alloc` | fn | `pub fn AllocRef.alloc(self: &Self, layout: Layout): u8* fails AllocError` | `Heap.alloc`, or the shared allocator's `alloc`. |
 | `AllocRef.free` | fn | `pub unsafe fn AllocRef.free(self: &Self, block: u8*, layout: Layout)` | `Heap.free`, or the shared allocator's `free`. |
 | `AllocRef.realloc` | fn | `pub unsafe fn AllocRef.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError` | `Heap.realloc`, or the shared allocator's `realloc`. |
+
+## `std::memory::arena`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Arena` | struct | `pub struct Arena` | A region allocator over an owned `AllocRef`. |
+| `Arena.new` | fn | `pub fn Arena.new(alloc: AllocRef): Arena` | An empty arena that allocates from `alloc` (no chunk until the first `create`). |
+| `Arena.create` | fn | `pub fn Arena.create<T>(self: &Arena, value: T): &mut T` | Moves `value` into the arena; the result lives as long as the arena. |
+| `Arena.try_create` | fn | `pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
+| `Arena.reset` | fn | `pub fn Arena.reset(self: &mut Arena)` | Clears the arena: every value created so far is gone. |
+| `Arena.chunk_bytes` | fn | `pub fn Arena.chunk_bytes(self: &Arena): usize` | Bytes held in chunks (bump chunks and own chunks), for tests and tuning. |
 
 ## `std::memory::core`
 
@@ -638,6 +681,13 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `RangeInclusive` | struct | `pub struct RangeInclusive<T: Copy>` | `a..=b` as a value: the integers from `start` through `end` (see `Range`). |
 
 ## `std::os`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WaitResult` | re-export | `pub import std::os::wait::WaitResult` |  |
+| `WaitHandle` | re-export | `pub import std::os::wait::WaitHandle` |  |
+
+## `std::os::wait`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
@@ -796,6 +846,25 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `StringView.split` | fn | `pub fn StringView.split(self: Self, sep: StringView): Split from self, sep` | The pieces of `self` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
 | `Split.next` | fn | `pub fn Split.next(self: &mut Self): StringView? from self.rest` | The next piece, or `null` after the last one. |
 
+## `std::string::ascii`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `is_alpha` | fn | `pub fn is_alpha(b: u8): bool` | `A`..=`Z` or `a`..=`z` (Rust `is_ascii_alphabetic`). |
+| `is_digit` | fn | `pub fn is_digit(b: u8): bool` | `0`..=`9` (Rust `is_ascii_digit`). |
+| `is_hexdigit` | fn | `pub fn is_hexdigit(b: u8): bool` | `0`..=`9`, `A`..=`F` or `a`..=`f` (Rust `is_ascii_hexdigit`). |
+| `is_alphanumeric` | fn | `pub fn is_alphanumeric(b: u8): bool` | A letter or a digit (Rust `is_ascii_alphanumeric`). |
+| `is_whitespace` | fn | `pub fn is_whitespace(b: u8): bool` | Space, tab, line feed, form feed or carriage return (Rust `is_ascii_whitespace`, the WhatWG set: vertical tab 0x0B is not whitespace). |
+| `to_lower` | fn | `pub fn to_lower(b: u8): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged (Rust `to_ascii_lowercase`). |
+| `to_upper` | fn | `pub fn to_upper(b: u8): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged (Rust `to_ascii_uppercase`). |
+| `u8.is_ascii_alphabetic` | fn | `pub fn u8.is_ascii_alphabetic(self: Self): bool` | `A`..=`Z` or `a`..=`z`. |
+| `u8.is_ascii_digit` | fn | `pub fn u8.is_ascii_digit(self: Self): bool` | `0`..=`9`. |
+| `u8.is_ascii_hexdigit` | fn | `pub fn u8.is_ascii_hexdigit(self: Self): bool` | `0`..=`9`, `A`..=`F` or `a`..=`f`. |
+| `u8.is_ascii_alphanumeric` | fn | `pub fn u8.is_ascii_alphanumeric(self: Self): bool` | A letter or a digit. |
+| `u8.is_ascii_whitespace` | fn | `pub fn u8.is_ascii_whitespace(self: Self): bool` | Space, tab, line feed, form feed or carriage return (not vertical tab). |
+| `u8.to_ascii_lowercase` | fn | `pub fn u8.to_ascii_lowercase(self: Self): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged. |
+| `u8.to_ascii_uppercase` | fn | `pub fn u8.to_ascii_uppercase(self: Self): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged. |
+
 ## `std::string::utf16`
 
 | Item | Kind | Signature | Doc |
@@ -853,8 +922,68 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `AtomicShared` | re-export | `pub import std::sync::atomic_shared::AtomicShared` |  |
-| `AtomicWeak` | re-export | `pub import std::sync::atomic_shared::AtomicWeak` |  |
+| `AtomicShared` | re-export | `pub import std::sync::arc::AtomicShared` |  |
+| `AtomicWeak` | re-export | `pub import std::sync::arc::AtomicWeak` |  |
+| `Mutex` | re-export | `pub import std::sync::mutex::Mutex` |  |
+| `MutexGuard` | re-export | `pub import std::sync::mutex::MutexGuard` |  |
+| `Condvar` | re-export | `pub import std::sync::mutex::Condvar` |  |
+| `Once` | re-export | `pub import std::sync::once::Once` |  |
+| `Barrier` | re-export | `pub import std::sync::barrier::Barrier` |  |
+| `Sender` | re-export | `pub import std::sync::mpsc::Sender` |  |
+| `Receiver` | re-export | `pub import std::sync::mpsc::Receiver` |  |
+| `Channel` | re-export | `pub import std::sync::mpsc::Channel` |  |
+| `SendError` | re-export | `pub import std::sync::mpsc::SendError` |  |
+| `TrySendError` | re-export | `pub import std::sync::mpsc::TrySendError` |  |
+| `TryRecvError` | re-export | `pub import std::sync::mpsc::TryRecvError` |  |
+| `channel` | re-export | `pub import std::sync::mpsc::channel` |  |
+
+## `std::sync::arc`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AtomicShared` | struct | `pub struct AtomicShared<T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
+| `AtomicWeak` | struct | `pub struct AtomicWeak<T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
+| `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |
+| `AtomicShared.get` | fn | `pub fn AtomicShared.get(self: &Self): &T from self` | A shared borrow of the value (no count change). |
+| `AtomicShared.clone` | fn | `pub fn AtomicShared.clone(self: &Self): Self` | Another strong reference to the same value (strong + 1). |
+| `AtomicShared.downgrade` | fn | `pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T>` | A weak reference to the same block (weak + 1). |
+| `AtomicShared.strong_count` | fn | `pub fn AtomicShared.strong_count(self: &Self): usize` | The number of strong references (this one included); other threads may change it at once. |
+| `AtomicShared.weak_count` | fn | `pub fn AtomicShared.weak_count(self: &Self): usize` | The number of `AtomicWeak` references; other threads may change it at once. |
+| `AtomicShared.ptr_eq` | fn | `pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool` | True when both refer to the same block. |
+| `AtomicWeak.upgrade` | fn | `pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>?` | A new strong reference while the value lives, else `null`: a compare-exchange loop never raises a strong count that already reached 0. |
+| `AtomicWeak.clone` | fn | `pub fn AtomicWeak.clone(self: &Self): Self` | Another weak reference to the same block (weak + 1). |
+| `AtomicWeak.strong_count` | fn | `pub fn AtomicWeak.strong_count(self: &Self): usize` | The number of strong references left (0 once the value is gone). |
+
+## `std::sync::barrier`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Barrier` | struct | `pub struct Barrier` | Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it can be used again for the next round (frame sync). |
+| `Barrier.new` | fn | `pub fn Barrier.new(n: usize): Barrier` | A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks). |
+| `Barrier.wait` | fn | `pub fn Barrier.wait(self: &Self): bool` | Blocks until `n` threads have called `wait` in this round. |
+
+## `std::sync::mpsc`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Sender` | struct | `pub struct Sender<T>` | The sending end: cloneable, one per producer thread (each clone keeps the channel open). |
+| `Receiver` | struct | `pub struct Receiver<T>` | The receiving end; one per channel. |
+| `Channel` | struct | `pub struct Channel<T>` | Both ends of a new channel; move them out (`move ch.sender`). |
+| `SendError` | struct | `pub struct SendError<T>` | `send` found the receiver gone; the value comes back. |
+| `TrySendError` | struct | `pub struct TrySendError<T>` | `try_send` could not queue the value now; it comes back. |
+| `TryRecvError` | enum | `pub enum TryRecvError` | Why `try_recv` returned nothing. |
+| `channel` | fn | `pub fn channel<T>(capacity: usize): Channel<T>` | A bounded channel holding at most `capacity` values (at least 1; 0 stops the program): `send` blocks while it is full, `recv` while it is empty. |
+| `Sender.send` | fn | `pub fn Sender.send(self: &Self, value: T) fails SendError<T>` | Queues `value`, blocking while the channel is full; fails with the value when the receiver is gone (then or while waiting). |
+| `Sender.try_send` | fn | `pub fn Sender.try_send(self: &Self, value: T) fails TrySendError<T>` | Queues `value` if there is room now (never blocks); fails with the value when the channel is full or the receiver is gone. |
+| `Sender.clone` | fn | `pub fn Sender.clone(self: &Self): Self` | Another sender on the same channel. |
+| `Receiver.recv` | fn | `pub fn Receiver.recv(self: &Self): T?` | The oldest queued value, blocking while the channel is empty; `null` once it is empty and every sender is gone. |
+| `Receiver.try_recv` | fn | `pub fn Receiver.try_recv(self: &Self): T fails TryRecvError` | The oldest queued value if there is one now (never blocks). |
+
+## `std::sync::mutex`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `key` | fn | `pub fn key(word: &Atomic<u32>): const u32*` | `word`'s address as the OS wait / wake key. |
 | `Mutex` | struct | `pub struct Mutex<T>` | A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access. |
 | `Mutex.new` | fn | `pub fn Mutex.new(value: T): Self` | An unlocked mutex holding `value`. |
 | `Mutex.lock` | fn | `pub fn Mutex.lock(self: &Self): MutexGuard<T> from self` | Blocks until this thread holds the lock; the guard gives the `T` and unlocks when it drops. |
@@ -872,48 +1001,15 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Condvar.wait_timeout` | fn | `pub fn Condvar.wait_timeout<T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool` | Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a spurious wake. |
 | `Condvar.notify_one` | fn | `pub fn Condvar.notify_one(self: &Self)` | Wakes one waiting thread, if any. |
 | `Condvar.notify_all` | fn | `pub fn Condvar.notify_all(self: &Self)` | Wakes every waiting thread. |
+
+## `std::sync::once`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
 | `Once` | struct | `pub struct Once<T>` | A value initialized once, by the first `get_or_init` call; racing callers wait for it and all get the same `&T`. |
 | `Once.new` | fn | `pub fn Once.new(): Once<T>` | An empty once cell. |
 | `Once.is_completed` | fn | `pub fn Once.is_completed(self: &Self): bool` | True once a `get_or_init` has finished. |
 | `Once.get_or_init` | fn | `pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self` | The value: runs `f` to make it when no call has yet (other callers block meanwhile), else returns the stored one (`f` is dropped unrun). |
-| `Barrier` | struct | `pub struct Barrier` | Holds `n` threads at `wait` until all `n` have arrived, then releases them together; it can be used again for the next round (frame sync). |
-| `Barrier.new` | fn | `pub fn Barrier.new(n: usize): Barrier` | A barrier for `n` threads (`n` of 0 or 1: `wait` never blocks). |
-| `Barrier.wait` | fn | `pub fn Barrier.wait(self: &Self): bool` | Blocks until `n` threads have called `wait` in this round. |
-| `Sender` | struct | `pub struct Sender<T>` | The sending end: cloneable, one per producer thread (each clone keeps the channel open). |
-| `Receiver` | struct | `pub struct Receiver<T>` | The receiving end; one per channel. |
-| `Channel` | struct | `pub struct Channel<T>` | Both ends of a new channel; move them out (`move ch.sender`). |
-| `SendError` | struct | `pub struct SendError<T>` | `send` found the receiver gone; the value comes back. |
-| `TrySendError` | struct | `pub struct TrySendError<T>` | `try_send` could not queue the value now; it comes back. |
-| `TryRecvError` | enum | `pub enum TryRecvError` | Why `try_recv` returned nothing. |
-| `channel` | fn | `pub fn channel<T>(capacity: usize): Channel<T>` | A bounded channel holding at most `capacity` values (at least 1; 0 stops the program): `send` blocks while it is full, `recv` while it is empty. |
-| `Sender.send` | fn | `pub fn Sender.send(self: &Self, value: T) fails SendError<T>` | Queues `value`, blocking while the channel is full; fails with the value when the receiver is gone (then or while waiting). |
-| `Sender.try_send` | fn | `pub fn Sender.try_send(self: &Self, value: T) fails TrySendError<T>` | Queues `value` if there is room now (never blocks); fails with the value when the channel is full or the receiver is gone. |
-| `Sender.clone` | fn | `pub fn Sender.clone(self: &Self): Self` | Another sender on the same channel. |
-| `Receiver.recv` | fn | `pub fn Receiver.recv(self: &Self): T?` | The oldest queued value, blocking while the channel is empty; `null` once it is empty and every sender is gone. |
-| `Receiver.try_recv` | fn | `pub fn Receiver.try_recv(self: &Self): T fails TryRecvError` | The oldest queued value if there is one now (never blocks). |
-
-## `std::sync::atomic_shared`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `AtomicShared` | struct | `pub struct AtomicShared<T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
-| `AtomicWeak` | struct | `pub struct AtomicWeak<T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
-| `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |
-| `AtomicShared.get` | fn | `pub fn AtomicShared.get(self: &Self): &T from self` | A shared borrow of the value (no count change). |
-| `AtomicShared.clone` | fn | `pub fn AtomicShared.clone(self: &Self): Self` | Another strong reference to the same value (strong + 1). |
-| `AtomicShared.downgrade` | fn | `pub fn AtomicShared.downgrade(self: &Self): AtomicWeak<T>` | A weak reference to the same block (weak + 1). |
-| `AtomicShared.strong_count` | fn | `pub fn AtomicShared.strong_count(self: &Self): usize` | The number of strong references (this one included); other threads may change it at once. |
-| `AtomicShared.weak_count` | fn | `pub fn AtomicShared.weak_count(self: &Self): usize` | The number of `AtomicWeak` references; other threads may change it at once. |
-| `AtomicShared.ptr_eq` | fn | `pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool` | True when both refer to the same block. |
-| `AtomicWeak.upgrade` | fn | `pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>?` | A new strong reference while the value lives, else `null`: a compare-exchange loop never raises a strong count that already reached 0. |
-| `AtomicWeak.clone` | fn | `pub fn AtomicWeak.clone(self: &Self): Self` | Another weak reference to the same block (weak + 1). |
-| `AtomicWeak.strong_count` | fn | `pub fn AtomicWeak.strong_count(self: &Self): usize` | The number of strong references left (0 once the value is gone). |
-
-## `std::sys::cmdline`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
 
 ## `std::sys::posix`
 
@@ -1037,6 +1133,12 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `dylib_close` | fn | `pub fn dylib_close(handle: usize)` | Unloads the DLL `handle` (one FreeLibrary per successful load). |
 | `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Appends the path of the running executable (WTF-8) to `out` (GetModuleFileNameW, buffer doubled while it truncates, up to the longest Windows path). |
 
+## `std::sys::windows::cmdline`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
+
 ## `std::thread`
 
 | Item | Kind | Signature | Doc |
@@ -1065,6 +1167,12 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `MainThread.with` | fn | `pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with `&mut T`. |
 
 ## `std::time`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Duration` | re-export | `pub import std::time::duration::Duration` |  |
+
+## `std::time::duration`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|

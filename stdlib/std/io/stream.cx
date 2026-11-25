@@ -1,0 +1,74 @@
+/// The `stream` leaf of `std::io` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::io::Read;`.
+module std::io::stream;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::collection;
+import std::fmt;
+import std::memory::InteriorMut;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16::Utf8ToUtf16;
+import std::string::utf8;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::sys::rt;
+import std::io::error::ErrorKind;
+import std::io::error::Error;
+
+/// A byte source.
+pub interface Read {
+    /// Reads up to `buf.len()` bytes into the front of `buf` and returns how many; 0 means end
+    /// of input (or an empty `buf`).
+    fn read(self: &mut Self, buf: SliceMut<u8>): usize fails Error;
+}
+
+/// A byte sink. Unlike `std::fmt::Writer` (whole or nothing, D964), a write may be short.
+pub interface Write {
+    /// Writes a prefix of `bytes` and returns its length (0 only for an empty `bytes`).
+    fn write(self: &mut Self, bytes: Slice<u8>): usize fails Error;
+}
+
+/// Writes all of `bytes`, looping over short writes. A sink that accepts nothing fails
+/// `write_zero`; on any failure an unknown prefix of `bytes` may already be written.
+pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error {
+    var done: usize = 0;
+    while (done < bytes.len()) {
+        let n = try w.write(bytes[done..bytes.len()]);
+        if (n == 0) {
+            return err(Error { kind: ErrorKind.write_zero, code: 0 });
+        }
+        done += n;
+    }
+    return ok();
+}
+
+/// Reads until end of input, appending to `out`, and returns how many bytes were added. On a
+/// read failure the bytes read so far stay in `out`. Running out of memory fails
+/// `out_of_memory`.
+pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error {
+    var chunk: u8[8192] = [0; 8192];
+    var total: usize = 0;
+    while (true) {
+        let n = try r.read(&mut chunk);
+        if (n == 0) {
+            return ok(total);
+        }
+        match collection::try_extend_from_slice(out, chunk[0..n]) {
+            ok() => {},
+            err(e) => {
+                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+            },
+        }
+        total += n;
+    }
+}
+
+/// Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`).
+pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error {
+    return write_all(w, text.bytes());
+}

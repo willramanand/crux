@@ -1,0 +1,152 @@
+/// The `buffered` leaf of `std::io` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::io::BufWriter;`.
+module std::io::buffered;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::collection;
+import std::fmt;
+import std::memory::InteriorMut;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16::Utf8ToUtf16;
+import std::string::utf8;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::sys::rt;
+import std::io::error::ErrorKind;
+import std::io::error::Error;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+
+// ---- BufWriter / read_line (R6a.4e slice 2, D851). ----
+
+/// Collects small writes into one buffer and hands them to `W` in large pieces: a loop of
+/// short `write_str` calls costs one OS call per buffer instead of one per call. The buffer is
+/// allocated on the first write; a write at least as large as the buffer goes straight to `W`.
+/// `flush` writes everything held; dropping the writer flushes too, and a failure there is
+/// lost (call `flush` to see it, as in Rust).
+pub struct BufWriter<W: Write> impl Write {
+    inner: W;
+    held: ArrayList<u8>;
+    size: usize;
+    line: bool;
+}
+
+/// A writer over `inner` with the default 8 KiB buffer.
+pub fn BufWriter.new(inner: W): Self {
+    return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: 8192, line: false };
+}
+
+/// A writer over `inner` holding up to `size` bytes (at least 1).
+pub fn BufWriter.with_capacity(size: usize, inner: W): Self {
+    var bytes = size;
+    if (bytes == 0) {
+        bytes = 1;
+    }
+    return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: bytes, line: false };
+}
+
+/// A writer over `inner` that writes every complete line through at once: a write holding a
+/// newline sends everything up to its last newline and keeps the tail after it (Rust's
+/// `LineWriter`), so output shows up line by line, as an interactive program wants.
+pub fn BufWriter.line_flushed(inner: W): Self {
+    return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: 8192, line: true };
+}
+
+/// The buffer size in bytes.
+pub fn BufWriter.capacity(self: &Self): usize {
+    return self.size;
+}
+
+/// How many bytes wait in the buffer.
+pub fn BufWriter.buffered(self: &Self): usize {
+    return self.held.len();
+}
+
+/// The wrapped writer.
+pub fn BufWriter.get_ref(self: &Self): &W from self {
+    return &self.inner;
+}
+
+/// Writes everything held to `W`. On failure the held bytes are dropped (an unknown prefix
+/// may have gone out), so a retry never repeats output.
+pub fn BufWriter.flush(self: &mut Self) fails Error {
+    if (self.held.len() == 0) {
+        return ok();
+    }
+    let held = self.held.as_slice();
+    let result = write_all(&mut self.inner, held);
+    self.held.clear();
+    return result;
+}
+
+/// Takes all of `bytes` (buffered or written through); a failure comes from flushing. A
+/// `line_flushed` writer writes complete lines (up to the last newline) through at once and
+/// keeps the tail after it, as Rust's `LineWriter`.
+pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    if (self.line) {
+        let lines = after_last_newline(bytes);
+        if (lines > 0) {
+            try self.flush();
+            try write_all(&mut self.inner, bytes[0..lines]);
+            try self.hold(bytes[lines..bytes.len()]);
+            return ok(bytes.len());
+        }
+    }
+    try self.hold(bytes);
+    return ok(bytes.len());
+}
+
+// Buffers all of `bytes`, flushing first when they do not fit; one at least as large as the
+// buffer goes straight to `W`.
+fn BufWriter.hold(self: &mut Self, bytes: Slice<u8>) fails Error {
+    if (bytes.len() == 0) {
+        return ok();
+    }
+    if (self.held.len() + bytes.len() > self.size) {
+        try self.flush();
+    }
+    if (bytes.len() >= self.size) {
+        return write_all(&mut self.inner, bytes);
+    }
+    if (self.held.capacity() < self.size) {
+        let room = self.size - self.held.len();
+        match self.held.try_reserve(room) {
+            ok() => {},
+            err(e) => {
+                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+            },
+        }
+    }
+    collection::extend_from_slice(&mut self.held, bytes);
+    return ok();
+}
+
+// Index just past the last `\n` in `bytes`, or 0 when there is none.
+/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939).
+pub fn after_last_newline(bytes: Slice<u8>): usize {
+    var i = bytes.len();
+    while (i > 0) {
+        if (bytes[i - 1] == 0x0A) {
+            return i;
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+/// Writes all of `text` (into the buffer while it fits).
+pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error {
+    return write_all(self, text.bytes());
+}
+
+drop fn BufWriter(self: &mut Self) {
+    match self.flush() {
+        ok() => {},
+        err(e) => {},
+    }
+}

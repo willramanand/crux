@@ -259,7 +259,7 @@ fn main(): i32 {
 }
 """
 ARENA_SOURCE = """module main;
-import std::arena::Arena;
+import std::memory::arena::Arena;
 import std::memory::Heap;
 import std::memory::testing::Counting;
 import std::memory::AllocRef;

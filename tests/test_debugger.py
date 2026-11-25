@@ -486,7 +486,7 @@ def formatter_cases(kind: str) -> list[tuple[Path, str, int, list[str], list[str
              ["(Slice<i32>) view = len=2 {\n  [0] = 20\n  [1] = 30\n}"]),
             (VARS, "vars.cx", VARS_INNER_LINE, ["small", "byte"], ["small = -5", "byte = 200"]),
             (LISTS, "lists.cx", LISTS_TOTAL_LINE, ["numbers", "empty", "text"],
-             ["(std::collection::ArrayList<i32>) numbers = len=3 {\n  [0] = 10\n  [1] = 20\n  [2] = 30\n}",
+             ["(std::collection::array_list::ArrayList<i32>) numbers = len=3 {\n  [0] = 10\n  [1] = 20\n  [2] = 30\n}",
               "empty = len=0", '(std::string::String) text = "hello list"']),
         ]
     if kind == "gdb":
@@ -505,7 +505,7 @@ def formatter_cases(kind: str) -> list[tuple[Path, str, int, list[str], list[str
          ["rect", "circle", "some(11)", "none", "ok(7)", "err(invalid)"]),
         (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"], ["[len]", "[0]", "20", "[1]", "30"]),
         (LISTS, "lists.cx", LISTS_TOTAL_LINE, ["numbers", "empty", "text"],
-         ["{ len=0x3 } [Type: std::collection::ArrayList<i32>]", "[capacity]       : 0x4",
+         ["{ len=0x3 } [Type: std::collection::array_list::ArrayList<i32>]", "[capacity]       : 0x4",
           "[0]              : 10 [Type: int]", "[2]              : 30 [Type: int]", "{ len=0x0 }",
           'text             : "hello list" [Type: std::string::String]']),
         # `,en` is a no-op on a non-enum err payload: an int prints its value, a struct `{...}`.
@@ -600,7 +600,7 @@ def check_natvis(cruxc: str, llvm_bin: Path, work: Path) -> int:
             errors += natvis_errors(linked, "linked natvis")
             for want in ('<Type Name="enums::Shape">', '<ExpandedItem Condition="tag == 2">rect</ExpandedItem>',
                          '<DisplayString Condition="tag == 0">empty</DisplayString>', 'Name="Slice&lt;*&gt;"',
-                         'Name="std::collection::ArrayList&lt;*&gt;"', 'Name="std::string::String"'):
+                         'Name="std::collection::array_list::ArrayList&lt;*&gt;"', 'Name="std::string::String"'):
                 if want not in linked:
                     errors.append(f"linked natvis lacks {want}")
             for unwanted in ('Name="enums::Color"', 'Name="Result&lt;i32', "crux:enums"):
