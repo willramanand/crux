@@ -9828,11 +9828,32 @@ fn main():i32{
             "opaque param": ("fn f(h: Handle) {}\nfn main() {}", "E0607", "behind a pointer"),
             "opaque array": ("fn f(h: Handle[2]*) {}\nfn main() {}", "E0607", "no size"),
             "from_raw on distinct": ("distinct D: u32;\nfn main() { let d = D.from_raw(1); }", "E0110", ""),
+            # HX1.5 (L621 / L622): range at the declaration, used or not; `*p` of an opaque
+            # pointee (direct or through an alias) and value uses of an opaque alias.
+            "unused constant range": ("c enum B: u8 { ok = 1, big = 300 }\nfn main() {}", "E0501", ""),
+            "negative unsigned constant": ("c enum B: u16 { low = -1 }\nfn main() {}", "E0501", ""),
+            "opaque deref": ("fn f(h: Handle*) { unsafe { let v = *h; } }\nfn main() {}", "E0607",
+                             "dereferencing needs a sized pointee"),
+            "opaque deref place": ("fn f(h: Handle*, g: Handle*) { unsafe { *h = *g; } }\nfn main() {}",
+                                   "E0607", "dereferencing needs a sized pointee"),
+            "alias deref": ("type H = Handle;\nfn f(h: H*) { unsafe { let v = *h; } }\nfn main() {}",
+                            "E0607", "dereferencing needs a sized pointee"),
+            "alias read": ("type H = Handle;\nfn f(h: H*) { unsafe { let v = h.read(); } }\nfn main() {}",
+                           "E0607", "sized pointee"),
+            "alias param": ("type H = Handle;\nfn f(h: H) {}\nfn main() {}", "E0607", "behind a pointer"),
+            "alias field": ("type H = Handle;\ntype HH = H;\nc struct S { h: HH; }\nfn main() {}", "E0607",
+                            "behind a pointer"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):
                 data = self.reject(head + body + "\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+        # An alias names the opaque type like `Handle` does: `H*` / `HH*?` / `&raw *h` only.
+        self.accept(head + "type H = Handle;\ntype HH = H;\n"
+                    "extern C fn open(): H*;\nextern C fn close(h: HH*?);\n"
+                    "c struct Box { h: H*?; }\n"
+                    "fn same(h: H*): const Handle* { unsafe { let p = &raw *h; return p; } }\n"
+                    "fn main() {}\n")
 
     def test_c_distinct_value(self):
         # R6a.9b (bind-c handles): a `distinct D: T` over an integer <= 64 bits crosses a C

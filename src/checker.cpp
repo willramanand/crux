@@ -1795,6 +1795,9 @@ void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_
                 program.type_parameters = outer;
             }
         } restore{program, outer};
+        // HX1.5 (L622): `type H = Op;` only names a c opaque type, like `Op` does in `Op*`: a
+        // value use of H is refused where it resolves (E0607), `H*` is a pointer like `Op*`.
+        program.opaque_pointee = alias.target.form == Type::Named && !alias.target.args;
         return resolve_type(program, owner, alias.target, alias.span);
     }();
     alias.level = program.alias_level + 1;
@@ -12995,6 +12998,16 @@ class Checker {
                            e->span);
                 }
                 e->type = *e->args[0]->type.element;
+                if (const auto opaque = program.structures->find(e->type.name);
+                    e->type.form == Type::Named && opaque != program.structures->end() &&
+                    opaque->second->c_opaque && !raw_operands.contains(e.get())) {
+                    // HX1.5 (L622): a c opaque pointee (`Op*`, `H*` with `type H = Op;`) has no
+                    // size or value, so `*p` forms no place, as read / write refuse it.
+                    s.fail("E0607",
+                           "dereferencing needs a sized pointee; c opaque type '" +
+                               opaque->second->name + "' has no size or value",
+                           e->span);
+                }
                 e->is_place = true;
                 e->mutable_place = e->args[0]->type.form == Type::Pointer;
                 raw_value_check(*e);
@@ -15043,6 +15056,14 @@ class Checker {
         }
         return std::any_of(e.args.begin(), e.args.end(),
                            [&](const E& arg) { return arg && holds_layout_query(*arg); });
+    }
+    // HX1.5 (L621): every constant fits the representation at the declaration (E0501), used
+    // or not (an unused `big = 300` on u8 passed before; uses check the same literal).
+    void c_enum_ranges(const Structure& d) {
+        for (const auto& member : d.c_enum_members) {
+            auto literal = c_enum_literal(member, member.span);
+            expression(literal, d.fields[0].type);
+        }
     }
     void layout_constants() {
         for (Constant* c : late_constants) {
@@ -19612,6 +19633,9 @@ class Phases {
                                     "E0101", "duplicate c enum constant '" + member.name + "'",
                                     member.span);
                             }
+                        }
+                        if (checkers[index]) {
+                            checkers[index]->c_enum_ranges(structure);
                         }
                     }
                     if (structure.destructor) {
