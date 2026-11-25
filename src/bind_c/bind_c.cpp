@@ -9,10 +9,10 @@
 #include "target.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <array>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -1381,10 +1381,10 @@ class Generator {
         // Registered first so a self-referential field (`struct Node* next`) resolves.
         records_[where] = crux;
         // H9.3b: `XVtbl` in COM mode: its function-pointer fields are X's method slots.
-        const std::string vtbl_of = com_ && kind == "struct" && crux.size() > 4 &&
-                                            crux.ends_with("Vtbl")
-                                        ? crux.substr(0, crux.size() - 4)
-                                        : std::string();
+        const std::string vtbl_of =
+            com_ && kind == "struct" && crux.size() > 4 && crux.ends_with("Vtbl")
+                ? crux.substr(0, crux.size() - 4)
+                : std::string();
         struct Fields {
             Generator* self;
             std::ostringstream body;
@@ -1595,8 +1595,9 @@ class Generator {
         }
         // H9.3b: `X { lpVtbl: XVtbl* }` is a COM interface: the vtable pointer is never null,
         // and with an IID (DEFINE_GUID IID_X) X conforms to com::Interface.
-        if (com_ && kind == "struct" && (body == "    pub lpVtbl: (const " + crux + "Vtbl*)?;\n" ||
-                                         body == "    pub lpVtbl: " + crux + "Vtbl*?;\n")) {
+        if (com_ && kind == "struct" &&
+            (body == "    pub lpVtbl: (const " + crux + "Vtbl*)?;\n" ||
+             body == "    pub lpVtbl: " + crux + "Vtbl*?;\n")) {
             body = "    pub lpVtbl: const " + crux + "Vtbl*;\n";
             com_interfaces_.push_back(crux);
             if (guids_.contains(crux) && !bad_guids_.contains(crux)) {
@@ -1743,8 +1744,8 @@ class Generator {
         std::array<unsigned long long, 11> parts{};
         for (size_t i = 0; i < 11; ++i) {
             std::string_view literal = args[i + 1];
-            while (!literal.empty() && std::string_view("uUlL").find(literal.back()) !=
-                                           std::string_view::npos) {
+            while (!literal.empty() &&
+                   std::string_view("uUlL").find(literal.back()) != std::string_view::npos) {
                 literal.remove_suffix(1);
             }
             int base = 10;
@@ -1755,8 +1756,8 @@ class Generator {
             const unsigned long long limit = i == 0 ? 0xFFFFFFFFull : i < 3 ? 0xFFFFull : 0xFFull;
             const auto [end, error] =
                 std::from_chars(literal.data(), literal.data() + literal.size(), parts[i], base);
-            if (literal.empty() || error != std::errc() ||
-                end != literal.data() + literal.size() || parts[i] > limit) {
+            if (literal.empty() || error != std::errc() || end != literal.data() + literal.size() ||
+                parts[i] > limit) {
                 return;
             }
         }
@@ -1784,8 +1785,8 @@ class Generator {
             }
             const std::string_view uuid = text.substr(i, 36);
             i += 38;
-            while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' ||
-                                       text[i] == '\n')) {
+            while (i < text.size() &&
+                   (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) {
                 ++i;
             }
             size_t end = i;
@@ -1849,13 +1850,15 @@ class Generator {
                 for (size_t i = 3; i < 11; ++i) {
                     bytes += (i > 3 ? ", " : "") + hex(g[i]);
                 }
-                items_.push_back("pub fn " + iface + ".iid(): com::Guid {\n    return com::Guid { " +
+                items_.push_back("pub fn " + iface +
+                                 ".iid(): com::Guid {\n    return com::Guid { " +
                                  "data1: " + hex(g[0]) + ", data2: " + hex(g[1]) +
                                  ", data3: " + hex(g[2]) + ", data4: [" + bytes + "] };\n}\n");
             } else {
                 skip("interface", iface,
                      bad_guids_.contains(iface)
-                         ? "IID_" + iface + " is defined twice with different values: no com::Interface"
+                         ? "IID_" + iface +
+                               " is defined twice with different values: no com::Interface"
                          : "no DEFINE_GUID IID_" + iface + " or MIDL_INTERFACE(..) " + iface +
                                " in the bound headers: no com::Interface");
             }
@@ -1972,8 +1975,7 @@ class Generator {
         } else if (count == 2 && slot.params.size() == 2 && slot.params[1] == "RetVal" &&
                    canonical_result.kind == CXType_Pointer) {
             shape = Shape::RetVal;
-            const auto mapped =
-                map_type(clang_.clang_getPointeeType(result), Use::Pointee, reason);
+            const auto mapped = map_type(clang_.clang_getPointeeType(result), Use::Pointee, reason);
             if (!mapped) {
                 return std::nullopt;
             }
@@ -1987,8 +1989,8 @@ class Generator {
             shape = Shape::Generic;
             last = count - 2;
         } else if (hresult && count >= 2 &&
-                   !(out_iface = com_out_interface(
-                         clang_.clang_getArgType(function, unsigned(count - 1))))
+                   !(out_iface =
+                         com_out_interface(clang_.clang_getArgType(function, unsigned(count - 1))))
                         .empty()) {
             shape = Shape::Typed;
             last = count - 1;
@@ -2052,31 +2054,34 @@ class Generator {
                     "        return com::Com<U>.adopt_out(com_hr as i32, com_out);\n";
             break;
         case Shape::Typed:
-            signature +=
-                "(" + params + "): com::Com<" + out_iface + "> fails com::HResult";
-            body += "        var com_out: " + out_iface + "*? = null;\n        let com_hr = " + call +
-                    args + ", com::out_slot(&mut com_out));\n        return com::Com<" +
-                    out_iface + ">.adopt_ptr(com_hr as i32, com_out);\n";
+            signature += "(" + params + "): com::Com<" + out_iface + "> fails com::HResult";
+            body += "        var com_out: " + out_iface +
+                    "*? = null;\n        let com_hr = " + call + args +
+                    ", com::out_slot(&mut com_out));\n        return com::Com<" + out_iface +
+                    ">.adopt_ptr(com_hr as i32, com_out);\n";
             break;
         case Shape::Member:
         case Shape::RetVal:
             com_memory_ = true;
             signature += "(" + params + "): " + record;
             body = "        let com_this = com::this_ptr(self);\n"
-                   "        var com_ret = memory::Uninit<" + record + ">.new();\n" +
-                   "        discard " + call + "com_this, com_ret.as_mut_ptr()" +
-                   args.substr(std::string("com_this").size()) + ");\n" +
-                   "        return com_ret.assume_init();\n";
+                   "        var com_ret = memory::Uninit<" +
+                   record + ">.new();\n" + "        discard " + call +
+                   "com_this, com_ret.as_mut_ptr()" + args.substr(std::string("com_this").size()) +
+                   ");\n" + "        return com_ret.assume_init();\n";
             break;
         }
-        return signature + " {\n    // SAFETY: generated (bind-c --com): `self` is the interface of a live object\n" +
-               "    // (reached through com::Com.get()), the call is its vtable slot.\n    unsafe {\n" +
+        return signature +
+               " {\n    // SAFETY: generated (bind-c --com): `self` is the interface of a live "
+               "object\n" +
+               "    // (reached through com::Com.get()), the call is its vtable slot.\n    unsafe "
+               "{\n" +
                body + "    }\n" + after + "}\n";
     }
 
     const LibClang& clang_;
     bool windows_;
-    std::map<std::string, std::string> typedef_texts_; // Crux typedef name -> its mapped type
+    std::map<std::string, std::string> typedef_texts_;     // Crux typedef name -> its mapped type
     std::map<std::string, std::string> typedef_canonical_; // -> its canonical C type spelling
     CXTranslationUnit unit_ = nullptr;
     std::vector<fs::path> bound_;
@@ -2114,12 +2119,12 @@ class Generator {
     // non-null vtable with `this: X*`, member-form aggregate returns, `X impl com::Interface`
     // with the DEFINE_GUID IID, typed wrapper methods on `X`.
     bool com_ = false;
-    bool com_memory_ = false;   // a wrapper uses memory::Uninit (member-form return)
-    bool com_slot_ = false;     // mapping a COM slot / wrapper: unbound record pointee -> void
-    std::string com_this_;      // while mapping a vtable: its interface's Crux name
+    bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
+    bool com_slot_ = false;   // mapping a COM slot / wrapper: unbound record pointee -> void
+    std::string com_this_;    // while mapping a vtable: its interface's Crux name
     std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots
-    std::vector<std::string> com_interfaces_;                // in binding order
-    std::set<std::string> com_with_iid_;                     // interfaces given `impl Interface`
+    std::vector<std::string> com_interfaces_;               // in binding order
+    std::set<std::string> com_with_iid_;                    // interfaces given `impl Interface`
     std::map<std::string, std::array<unsigned long long, 11>> guids_; // interface -> IID parts
     std::set<std::string> bad_guids_;                                 // conflicting definitions
 };
