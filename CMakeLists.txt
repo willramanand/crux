@@ -765,6 +765,12 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-foreign-twins")
   set_tests_properties(c-foreign-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # H9.1b (D-C67): C variadic calls (printf / snprintf, va_list callees, N7 / N8) vs clang C,
+  # O0 + O2, stdout byte-compared.
+  add_test(NAME c-variadic-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_variadics.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-variadic-twins")
+  set_tests_properties(c-variadic-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # R6a.2b: std::io::write_all over an always-short write (+ EINTR on Linux) via a C fault shim.
   add_test(NAME std-os-fault COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/std_os/test_fault_shim.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-os-fault")
@@ -814,6 +820,11 @@ if(BUILD_TESTING)
   add_test(NAME c-abi-ir COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_scalars.py"
     --ir-only "$<TARGET_FILE:crux-c-abi-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-abi-ir")
   set_tests_properties(c-abi-ir PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # H9.1b (D-C67): variadic call shapes of all six targets vs clang IR (N9).
+  add_test(NAME c-variadic-ir COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_variadics.py"
+    --ir-only "$<TARGET_FILE:crux-c-abi-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-variadic-ir")
+  set_tests_properties(c-variadic-ir PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # Step 6c slice 1 (D-C39): hello world links only `main` from Crux, size <= its C twin on the
   # same link line, unused vendored functions dropped (with and without debug info).

@@ -9,12 +9,18 @@
 #include "target.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <sstream>
 #include <string>
 
 static int probe(int argc, char** argv) {
+    const bool calls = std::strcmp(argv[1], "--calls") == 0;
+    if (calls) {
+        --argc;
+        ++argv;
+    }
     try {
         const std::filesystem::path path = std::filesystem::absolute(argv[1]);
         for (const auto& target : crux::target_descriptions()) {
@@ -47,7 +53,9 @@ static int probe(int argc, char** argv) {
                 for (size_t i = 0; i < cgus.cgus.size(); ++i) {
                     std::istringstream text(crux::llvm_ir(program, cgus, i));
                     for (std::string line; std::getline(text, line);) {
-                        if (line.starts_with("define ") || line.starts_with("declare ")) {
+                        // H9.1b: `--calls` keeps call instructions too (variadic call shapes).
+                        if (line.starts_with("define ") || line.starts_with("declare ") ||
+                            (calls && line.find(" call ") != std::string::npos)) {
                             std::printf("%s\n", line.c_str());
                         }
                     }
@@ -71,8 +79,8 @@ static int probe(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fputs("usage: crux-c-abi-probe <source.cx> [target..]\n", stderr);
+    if (argc < 2 || (argc < 3 && std::strcmp(argv[1], "--calls") == 0)) {
+        std::fputs("usage: crux-c-abi-probe [--calls] <source.cx> [target..]\n", stderr);
         return 2;
     }
     // The frontend's depth guards derive from this thread's stack (src/stack.hpp): the twin
