@@ -1784,6 +1784,16 @@ step at a quiet point (no lanes mid-step), before any public release / package r
   dSYM, lldb remote, ndk-stack, HWASan / sim ASan, emulator + simulator runners, device smoke.
   Rough order: Android cross + std -> NativeActivity Vulkan triangle -> JNI -> ObjC interop -> Rhift Metal ->
   iOS sim -> iOS device + signing -> mobile game-loop sample.
+- **IDE parity with Visual Studio (C# / C++ class)** (user 2026-11-24). No own IDE shell: plug into VS Code, Zed
+  and Visual Studio via LSP + DAP + PDB. Pieces: (1) R3 LSP at Roslyn class (refactors: rename, extract fn,
+  change signature, move to module, quick fixes per diagnostic; inlay hints; semantic search). (2) debugger:
+  `.natvis` visualizers (Windows) + lldb / gdb pretty-printers for Optional, slices, enums, String, collections;
+  Crux-syntax watch / conditional breakpoints; DAP adapter. (3) Visual Studio extension (language service on the
+  LSP + native debug engine on PDB). (4) test explorer (`crux test` discovery + run / debug per test). (5)
+  profiling: PDB / DWARF symbols for VS profiler, Tracy, Superluminal, perf; std allocation tracking view.
+  (6) hot reload / edit-and-continue on the build cache (hardest; compiler patch-in-place support). (7) GPU:
+  PIX / RenderDoc captures map back to Crux source (Rhift). Check: feature matrix vs VS (row per feature,
+  Crux equivalent, test).
 - **`std::mem::DropGuard<T, F>`** (Rust-style: value + cleanup closure, runs on drop, `dismiss()` disarms + returns
   value; movable / storable unlike `defer`). Low need: `defer` / `errdefer` / `drop` cover most uses. Trigger:
   friction-log shows >= 3 hand-rolled one-off guard structs (likely Rhift / Vortex), or panics ever unwind.
