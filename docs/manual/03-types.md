@@ -52,7 +52,8 @@ fn main(): i32 {
 
 Widening that keeps every value is implicit: `i32` to `i64`, `u8` to `u32`, and unsigned to a wider signed
 type (`u8` to `i16`, `u32` to `i64`). That also applies to mixed operands: `a + b` with `a: i32` and
-`b: i64` is an `i64`, and so is `a: u32` plus `b: i64`.
+`b: i64` is an `i64`, and so is `a: u32` plus `b: i64`. `cruxc check --lint` flags an `as` that only
+widens an argument or a returned value (`W0921`, `f(n as u64)` for a `u64` parameter and `n: u32`).
 
 ```crux run expect-exit=9
 module types::widen;

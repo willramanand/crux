@@ -498,7 +498,7 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
             }
         }
         if ((it.info & is_comment) != 0) {
-            if (i > 0 && newlines(src, f.items[i - 1].end as usize, start, 1) == false) {
+            if (i > 0 && newlines(src, f.items[i - 1].end, start, 1) == false) {
                 attach_comment(f);
             } else {
                 line(f, 1);
@@ -507,7 +507,7 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
             var breaks = (it.info & (is_line_comment | has_newline)) != 0;
             if (breaks == false && i + 1 < f.item_count) {
                 let after = f.items[i + 1].start as usize;
-                breaks = newlines(src, it.end as usize, after, 1);
+                breaks = newlines(src, it.end, after, 1);
             }
             if (breaks) {
                 line(f, 1);

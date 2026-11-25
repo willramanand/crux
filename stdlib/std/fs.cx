@@ -324,7 +324,7 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
         tries += 1;
         var temp: Path = Path.from("");
         if let name = path.file_name() {
-            temp = temp_beside(path, name, tries as u64);
+            temp = temp_beside(path, name, tries);
         }
         match open_with_view(temp.view(), &options) {
             ok(file) => {

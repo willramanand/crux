@@ -224,12 +224,35 @@ struct Linter {
         }
         stmt(st->body.get());
         stmt(st->otherwise.get());
+        stmt(st->init.get());
+        stmt(st->increment.get());
         lambda(st->expr.get());
+        lambda(st->condition.get());
+        lambda(st->place.get());
+    }
+    // SO.2 slice 2: W0921, `x as T` where the argument / returned value already converts to T
+    // (same type or lossless widening, D935); the fix is the operand alone.
+    void redundant_cast(const Expr& e) {
+        const auto operand = text_of(source, e.args[0]->span);
+        const auto whole = text_of(source, e.span);
+        if (operand.empty() || whole.empty()) {
+            return;
+        }
+        Diagnostic d;
+        d.code = "W0921";
+        d.message = "redundant `as " + display_type(e.type) + "`: the value already converts here";
+        d.span = e.span;
+        d.location = source.locate(d.span);
+        d.fix = std::string(operand);
+        out.push_back(std::move(d));
     }
     // Match arms hold statement bodies.
     void lambda(const Expr* e) {
         if (!e) {
             return;
+        }
+        if (e->redundant_cast) {
+            redundant_cast(*e);
         }
         for (const auto& arm : e->arms) {
             stmt(arm->body.get());

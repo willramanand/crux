@@ -1175,6 +1175,9 @@ struct Expr {
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
 
     bool is_place = false, mutable_place = false;
+    // SO.2 slice 2: a written `x as T` at a call argument / `return` that expects T where x
+    // already is T or widens to it (D935); `cruxc check --lint` reports it (W0921).
+    bool redundant_cast = false;
     bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
     // H3.2a: a place inside a packed record whose guaranteed alignment is below its type's
     // natural one (0 = naturally aligned); a reference to it is E0833.

@@ -81,7 +81,7 @@ fn clear_errno() {
 
 /// File descriptor 0 / 1 / 2.
 pub fn std_handle(which: u32): usize {
-    return which as usize;
+    return which;
 }
 
 /// Whether `handle` (a file descriptor) is a terminal: std's stdout is line-buffered then
@@ -105,7 +105,7 @@ pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32 {
         var got: c_ptrdiff = 0;
         // SAFETY: `buf` is live and writable for `count` bytes.
         unsafe {
-            got = read(handle as c_int, buf.as_mut_ptr(), count as c_size);
+            got = read(handle as c_int, buf.as_mut_ptr(), count);
         }
         if (got >= 0) {
             return ok(got as usize);
@@ -128,7 +128,7 @@ pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
         var put: c_ptrdiff = 0;
         // SAFETY: `bytes` is live and readable for `count` bytes.
         unsafe {
-            put = write(handle as c_int, bytes.as_ptr(), count as c_size);
+            put = write(handle as c_int, bytes.as_ptr(), count);
         }
         if (put >= 0) {
             return ok(put as usize);
@@ -250,7 +250,7 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
         let into: SliceMut<u8> = buf.as_mut_slice();
         // SAFETY: `buf` holds `size` writable bytes.
         unsafe {
-            got = getcwd(into.as_mut_ptr(), size as c_size);
+            got = getcwd(into.as_mut_ptr(), size);
         }
         if let p = got {
             if (!copy_c_string(p.cast_const(), out)) {
@@ -724,7 +724,7 @@ pub fn set_permissions(handle: usize, mode: u32) fails i32 {
         var status: c_int = 0;
         // SAFETY: plain syscall on a descriptor the caller owns.
         unsafe {
-            status = fchmod(handle as c_int, (mode & 511) as c_uint);
+            status = fchmod(handle as c_int, mode & 511);
         }
         if (status == 0) {
             return ok();
@@ -1316,7 +1316,7 @@ pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>)
     // the first dlerror call clears a stale message.
     unsafe {
         discard dlerror();
-        found = dlsym(handle as c_size, name.as_ptr());
+        found = dlsym(handle, name.as_ptr());
     }
     if (found == null) {
         dl_message(message);
@@ -1328,7 +1328,7 @@ pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>)
 pub fn dylib_close(handle: usize) {
     // SAFETY: `handle` came from dlopen and is closed once (Library drop).
     unsafe {
-        discard dlclose(handle as c_size);
+        discard dlclose(handle);
     }
 }
 

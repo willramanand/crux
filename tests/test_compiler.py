@@ -4855,6 +4855,37 @@ fn main():i32{
         self.assertIn("--lint is a check option",
                       self.invoke("build", source, "--lint").stderr)
 
+    def test_redundant_cast_lint(self):
+        # SO.2 slice 2: W0921 flags `x as T` passed to a non-generic `T` parameter or returned
+        # as `T` when x already is T or widens to it (D935), the fix the operand alone. Left
+        # alone: narrowing / sign changes, a generic parameter (it infers T from the cast), an
+        # arithmetic operand (it computes in the cast's type) and an unannotated `let`.
+        source = self.fixture(
+            "module main;\n"
+            "fn wide(v: u64): u64 { return v; }\n"
+            "fn same<T>(v: T): T { return move v; }\n"
+            "fn back(x: u32): u64 { return x as u64; }\n"
+            "fn main(): i32 { let x: u32 = 7; let y: u64 = 1;\n"
+            "let a = wide(x as u64) + wide(y as u64) + wide((x + 1) as u64);\n"
+            "let b = same(x as u64) + (x as u64) * 3 + back(x);\n"
+            "let c = x as u64; let d = wide(y) as u32; let e = (a + b + c) as i32;\n"
+            "if (wide(d as u64) != 7) { return 1; } return e - e; }\n")
+        result = self.invoke("check", source, "--lint", "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual((result.returncode, data["status"]), (0, "success"), data)
+        text = source.read_text()
+        got = [(d["code"], d["primary_span"]["start_line"],
+                text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]], d.get("fix"))
+               for d in data["diagnostics"]]
+        self.assertEqual([g[:3] for g in got], [
+            ("W0921", 4, "x as u64"),
+            ("W0921", 6, "x as u64"),
+            ("W0921", 6, "y as u64"),
+            ("W0921", 6, "(x + 1) as u64"),
+            ("W0921", 9, "d as u64")], data)
+        self.assertEqual(data["diagnostics"][0]["message"],
+                         "redundant `as u64`: the value already converts here")
+
     def test_l1_string_view_slicing(self):
         # L1 slice 4 (D632, D-C267): `s[a..b]` on a StringView is a StringView of bytes a..b
         # (all four range forms, `&s[..]`, through `&StringView`); an end inside a UTF-8

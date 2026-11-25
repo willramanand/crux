@@ -118,7 +118,7 @@ pub fn SipHash13.write(self: &mut Self, bytes: Slice<u8>) {
     let n = bytes.len();
     var i: usize = 0;
     while (self.ntail != 0 && i < n) {
-        self.short_write(bytes[i] as u64, 1);
+        self.short_write(bytes[i], 1);
         i += 1;
     }
     self.length += n - i;
@@ -157,17 +157,17 @@ pub fn SipHash13.finish(self: &Self): u64 {
 
 /// Feeds one byte (Rust `Hasher::write_u8`).
 pub fn SipHash13.write_u8(self: &mut Self, x: u8) {
-    self.short_write(x as u64, 1);
+    self.short_write(x, 1);
 }
 
 /// Feeds 2 little-endian bytes.
 pub fn SipHash13.write_u16(self: &mut Self, x: u16) {
-    self.short_write(x as u64, 2);
+    self.short_write(x, 2);
 }
 
 /// Feeds 4 little-endian bytes.
 pub fn SipHash13.write_u32(self: &mut Self, x: u32) {
-    self.short_write(x as u64, 4);
+    self.short_write(x, 4);
 }
 
 /// Feeds 8 little-endian bytes.

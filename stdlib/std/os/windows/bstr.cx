@@ -101,7 +101,7 @@ pub fn Bstr.len(self: &Self): usize {
         // SAFETY: a live BSTR: the u32 byte count sits in the 4 bytes before the first unit.
         unsafe {
             let prefix: const u32* = p.cast_const().sub(2).cast<u32>();
-            return (*prefix / 2) as usize;
+            return *prefix / 2;
         }
     }
     return 0;

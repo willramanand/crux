@@ -85,7 +85,7 @@ pub fn std_handle(which: u32): usize {
     unsafe {
         handle = GetStdHandle(id);
     }
-    return handle as usize;
+    return handle;
 }
 
 /// Reads up to `buf.len()` bytes; 0 = end of input. The error is the Win32 error code. A pipe
@@ -101,7 +101,7 @@ pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32 {
     // SAFETY: `buf` is live and writable for `count` bytes; `done` outlives the call.
     unsafe {
         status = ReadFile(
-            handle as c_size,
+            handle,
             buf.as_mut_ptr(),
             count as u32,
             &raw mut done,
@@ -133,7 +133,7 @@ pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
     // SAFETY: `bytes` is live and readable for `count` bytes; `done` outlives the call.
     unsafe {
         status = WriteFile(
-            handle as c_size,
+            handle,
             bytes.as_ptr(),
             count as u32,
             &raw mut done,
@@ -156,7 +156,7 @@ pub fn is_console(handle: usize): bool {
     // SAFETY: GetConsoleMode writes only `mode`, which outlives the call; any handle value
     // (also 0 / INVALID_HANDLE_VALUE) just fails.
     unsafe {
-        status = GetConsoleMode(handle as c_size, &raw mut mode);
+        status = GetConsoleMode(handle, &raw mut mode);
     }
     return status != 0;
 }
@@ -174,7 +174,7 @@ pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32 {
     // SAFETY: `units` is live and readable for `count` units; `done` outlives the call.
     unsafe {
         status = WriteConsoleW(
-            handle as c_size,
+            handle,
             units.as_ptr(),
             count as u32,
             &raw mut done,
@@ -303,7 +303,7 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
     var size: u32 = 256;
     var tries: u32 = 0;
     while (true) {
-        if (!zeroed(&mut buf, size as usize)) {
+        if (!zeroed(&mut buf, size)) {
             return err(NO_MEMORY);
         }
         var got: u32 = 0;
@@ -348,7 +348,7 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
     var size: u32 = 260;
     var tries: u32 = 0;
     while (true) {
-        if (!zeroed(&mut buf, size as usize)) {
+        if (!zeroed(&mut buf, size)) {
             return err(NO_MEMORY);
         }
         var got: u32 = 0;
@@ -497,7 +497,7 @@ pub fn open_file(
 pub fn close_handle(handle: usize) {
     // SAFETY: the caller owns `handle` and never uses it again.
     unsafe {
-        CloseHandle(handle as c_size);
+        CloseHandle(handle);
     }
 }
 
@@ -674,7 +674,7 @@ pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
         let into: SliceMut<u8> = &mut info.bytes;
         // SAFETY: `info` holds the 52-byte BY_HANDLE_FILE_INFORMATION; the handle is open.
         unsafe {
-            status = GetFileInformationByHandle(handle as c_size, into.as_mut_ptr());
+            status = GetFileInformationByHandle(handle, into.as_mut_ptr());
             if (status == 0) {
                 code = GetLastError();
             }
@@ -695,7 +695,7 @@ pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
             // SAFETY: FileAttributeTagInfo (class 9) is 8 bytes: attributes, reparse tag.
             unsafe {
                 got = GetFileInformationByHandleEx(
-                    handle as c_size,
+                    handle,
                     9,
                     into.as_mut_ptr(),
                     8
@@ -742,7 +742,7 @@ fn full_units(path: Slice<u8>, buf: &mut ArrayList<u16>): usize fails i32 {
     var size: u32 = 260;
     var tries: u32 = 0;
     while (true) {
-        if (!zeroed(buf, size as usize)) {
+        if (!zeroed(buf, size)) {
             return err(NO_MEMORY);
         }
         var got: u32 = 0;
@@ -824,7 +824,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     var n: usize = 0;
     var tries: u32 = 0;
     while (true) {
-        if (!zeroed(&mut buf, size as usize)) {
+        if (!zeroed(&mut buf, size)) {
             failed = true;
             code = NO_MEMORY;
             break;
@@ -835,7 +835,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
         // SAFETY: `buf` holds `size` writable units; the handle is open. Flags 0 = normalized
         // name, DOS volume (`C:`).
         unsafe {
-            got = GetFinalPathNameByHandleW(handle as c_size, into.as_mut_ptr(), size, 0);
+            got = GetFinalPathNameByHandleW(handle, into.as_mut_ptr(), size, 0);
             if (got == 0) {
                 last = GetLastError();
             }
@@ -1036,7 +1036,7 @@ pub fn set_permissions(handle: usize, mode: u32) fails i32 {
         let into: SliceMut<u8> = &mut info.bytes;
         // SAFETY: class 0 = FileBasicInfo, `info` is its 40 bytes; the handle is open for write.
         unsafe {
-            status = SetFileInformationByHandle(handle as c_size, 0, into.as_mut_ptr(), 40);
+            status = SetFileInformationByHandle(handle, 0, into.as_mut_ptr(), 40);
             if (status == 0) {
                 code = GetLastError();
             }
@@ -1404,7 +1404,7 @@ pub fn current_thread_id(): u64 {
     unsafe {
         id = GetCurrentThreadId();
     }
-    return id as u64;
+    return id;
 }
 
 /// The processors this process may run on (every group), at least 1.
@@ -1417,7 +1417,7 @@ pub fn processor_count(): usize {
     if (count == 0) {
         return 1;
     }
-    return count as usize;
+    return count;
 }
 
 // Futex words (R8.4, concurrency.md section 6, D-R8.4): WaitOnAddress / WakeByAddress* from
@@ -1590,7 +1590,7 @@ pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>)
     // SAFETY: `handle` is a live module handle (the Library owns it) and `name` is
     // NUL-terminated.
     unsafe {
-        found = GetProcAddress(handle as c_size, name.as_ptr());
+        found = GetProcAddress(handle, name.as_ptr());
         if (found == null) {
             code = GetLastError();
         }
@@ -1605,7 +1605,7 @@ pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>)
 pub fn dylib_close(handle: usize) {
     // SAFETY: `handle` came from LoadLibraryExW and is closed once (Library drop).
     unsafe {
-        discard FreeLibrary(handle as c_size);
+        discard FreeLibrary(handle);
     }
 }
 
@@ -1615,7 +1615,7 @@ pub fn exe_path(out: &mut ArrayList<u8>) fails i32 {
     var size: u32 = 260;
     var buf = ArrayList<u16>.new();
     while (true) {
-        if (!zeroed(&mut buf, size as usize)) {
+        if (!zeroed(&mut buf, size)) {
             return err(NO_MEMORY);
         }
         var n: u32 = 0;

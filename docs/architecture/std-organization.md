@@ -168,6 +168,16 @@ SO.2 calls (lane B):
   and `&path` is `PathLike`; `Eq`-like (`other: &Self`) stays E0414. Alt: `&String` -> `StringView`
   coercion (L, D938 alt; a hidden conversion, rule 11) or `impl Text for &String` (needs compound
   conformance, D937 gap).
+- D-B9 (slice 2, redundant `as`): the checker marks a written `x as T` checked against a fixed `T` (a
+  non-generic call argument, a `return`) when x already is T or widens to it (D935); `cruxc check --lint`
+  reports W0921 with the operand as fix. Generic parameters (infer T from the cast), arithmetic operands
+  (compute in the cast's type) and unannotated `let` stay quiet. Applied to std / tools / examples by
+  script: 37 casts (std 26, fmt-cx 5 + 3 sites). Alt: a type-blind text script (unsound: `let y = x as u64`).
+- Slice 2 scan (49,679 lines; before = 49,552 at `rf1-h` base): `as` 984 -> 973 (std 188 -> 172, tools 59
+  -> 54; tests +10 from the new tests), `.view()` 58 -> 47 (tools 15 -> 7, tests 35 -> 20; std 5 -> 17 =
+  the private shims' own `text.view()`), `x.bytes()` 124 -> 120. Left for slice 3: W0921 on the Crux
+  embedded in tests / manual fences (spans in Python strings), exit-code `as i32` (main result type
+  rewrite), D939 `pub(std)`, renames / dedupe.
 
 ## Call-site friction audit
 

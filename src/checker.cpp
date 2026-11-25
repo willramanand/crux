@@ -9113,6 +9113,11 @@ class Checker {
                (from.signed_int() == to.signed_int() || to.signed_int());
     }
     void coerce(E& e, const Type& target) {
+        if (e.get() == cast_site && e->kind == Expr::Cast && e->type == target &&
+            e->args.size() == 1 && e->args[0]->span.end < e->span.end &&
+            (e->args[0]->type == target || widens(e->args[0]->type, target))) {
+            e->redundant_cast = true;
+        }
         if (e->type == target) {
             return;
         }
@@ -11864,6 +11869,16 @@ class Checker {
     // with the std::ops conformance method the operand types chose.
     std::unordered_map<const Expr*, Function*> operator_methods;
     bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
+    // SO.2 slice 2 (W0921): the argument / returned value being checked against a fixed type
+    // (non-generic parameter, function result). Only there is a written widening `as` redundant:
+    // a generic parameter infers from the cast, an arithmetic operand computes in its type.
+    const Expr* cast_site = nullptr;
+    void site_expression(E& e, const Type& type) {
+        const auto* outer = cast_site;
+        cast_site = e.get();
+        expression(e, type);
+        cast_site = outer;
+    }
     const Interface* ops_interface(std::string_view name) const {
         for (const auto& u : program.units) {
             if (u->module.name != "std.ops") {
@@ -14021,7 +14036,7 @@ class Checker {
             if (f.c_variadic && e->args.size() > f.parameters.size()) {
                 // H9.1a (spec 14): the fixed arguments as usual, the rest by E0870.
                 for (size_t i = 0; i < f.parameters.size(); ++i) {
-                    expression(e->args[i], f.parameters[i].type);
+                    site_expression(e->args[i], f.parameters[i].type);
                 }
                 for (size_t i = f.parameters.size(); i < e->args.size(); ++i) {
                     variadic_argument(e->args[i]);
@@ -14075,7 +14090,7 @@ class Checker {
                         }
                         receiver(e->args[i], f.parameters[i].type);
                     } else {
-                        expression(e->args[i], f.parameters[i].type);
+                        site_expression(e->args[i], f.parameters[i].type);
                     }
                 }
             }
@@ -14961,7 +14976,7 @@ class Checker {
                 return statement(st);
             }
             if (st.expr) {
-                expression(st.expr, result);
+                site_expression(st.expr, result);
             } else if (result.name != "void") {
                 s.fail("E0102", "return requires a " + result.name + " value", st.span);
             }
