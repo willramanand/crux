@@ -155,6 +155,49 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     }
     const auto target = ir(to);
     auto bits = [&](IrType type, double x) { return fn.floating_constant(type, floating_bits(x)); };
+    // A finite value past +-max of a narrower float traps (P0004), +-inf and NaN pass.
+    auto guard_finite_range = [&](double max) {
+        auto lower = fn.fcmp(FPred::Olt, v, bits(v.type, -max));
+        auto upper = fn.fcmp(FPred::Ogt, v, bits(v.type, max));
+        auto beyond = fn.binary(BinOp::Or, lower, upper);
+        auto pos_inf =
+            fn.fcmp(FPred::Oeq, v, bits(v.type, std::numeric_limits<double>::infinity()));
+        auto neg_inf =
+            fn.fcmp(FPred::Oeq, v, bits(v.type, -std::numeric_limits<double>::infinity()));
+        auto infinite = fn.binary(BinOp::Or, pos_inf, neg_inf);
+        auto finite = fn.binary(BinOp::Xor, infinite, fn.boolean(true));
+        guard(fn.binary(BinOp::And, beyond, finite), "P0004", span);
+    };
+    if (from.half()) {
+        // H7.2: f16 / bf16 widen exactly; every other target converts from that f32.
+        if (to.name == "f64") {
+            return fn.cast(CastOp::FPExt, v, target);
+        }
+        auto wide = fn.cast(CastOp::FPExt, v, types.f32());
+        return to.name == "f32" ? wide : cast(wide, Type{"f32"}, to, span);
+    }
+    if (to.half()) {
+        // H7.2 (D900): one rounding. Integers go through f64 (exact up to 2^53; past that f16
+        // is inf anyway, bf16 may round twice: hardening-debt.md), floats fptrunc directly.
+        if (from.integer()) {
+            const Wide overflow =
+                to.name == "f16" ? Wide{65520} : (Wide{1} << 128) - (Wide{1} << 119);
+            if (maximum(from) >= overflow) {
+                auto high = fn.icmp(from.signed_int() ? Pred::Sge : Pred::Uge, v,
+                                    fn.integer(v.type, number(overflow)));
+                if (from.signed_int() && minimum(from) <= -overflow) {
+                    auto low = fn.icmp(Pred::Sle, v, fn.integer(v.type, number(-overflow)));
+                    high = fn.binary(BinOp::Or, high, low);
+                }
+                guard(high, "P0004", span);
+            }
+            auto wide =
+                fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, types.f64());
+            return fn.cast(CastOp::FPTrunc, wide, target);
+        }
+        guard_finite_range(*half_max(to));
+        return fn.cast(CastOp::FPTrunc, v, target);
+    }
     if (from.integer() && to.floating()) {
         // D51: values that round to +inf as f32 (only u128 reaches 2^128 - 2^103) trap.
         if (to.name == "f32" && maximum(from) >= f32_overflow_integer()) {
@@ -191,17 +234,7 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     }
     if (from.floating() && to.floating()) {
         if (to.name == "f32") {
-            auto lower = fn.fcmp(FPred::Olt, v, bits(v.type, -std::numeric_limits<float>::max()));
-            auto upper = fn.fcmp(FPred::Ogt, v, bits(v.type, std::numeric_limits<float>::max()));
-            auto beyond = fn.binary(BinOp::Or, lower, upper);
-            auto pos_inf =
-                fn.fcmp(FPred::Oeq, v, bits(v.type, std::numeric_limits<double>::infinity()));
-            auto neg_inf =
-                fn.fcmp(FPred::Oeq, v, bits(v.type, -std::numeric_limits<double>::infinity()));
-            auto infinite = fn.binary(BinOp::Or, pos_inf, neg_inf);
-            auto finite = fn.binary(BinOp::Xor, infinite, fn.boolean(true));
-            auto invalid = fn.binary(BinOp::And, beyond, finite);
-            guard(invalid, "P0004", span);
+            guard_finite_range(static_cast<double>(std::numeric_limits<float>::max()));
         }
         return fn.cast(from.bits() > to.bits() ? CastOp::FPTrunc : CastOp::FPExt, v, target);
     }
@@ -236,12 +269,18 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
     const auto& t = e.args[0]->type;
     const auto& op = e.text;
     if (t.floating()) {
+        // H7.2: each f16 / bf16 operation runs in f32 and rounds back once (exact for
+        // + - * /: 24 >= 2 * 11 + 2); compares are exact in f32.
+        const bool half = t.half();
+        const auto left = half ? fn.cast(CastOp::FPExt, x, types.f32()) : x;
+        const auto right = half ? fn.cast(CastOp::FPExt, y, types.f32()) : y;
         if (op == "+" || op == "-" || op == "*" || op == "/") {
-            return fn.binary(op == "+"   ? BinOp::FAdd
-                             : op == "-" ? BinOp::FSub
-                             : op == "*" ? BinOp::FMul
-                                         : BinOp::FDiv,
-                             x, y);
+            auto out = fn.binary(op == "+"   ? BinOp::FAdd
+                                 : op == "-" ? BinOp::FSub
+                                 : op == "*" ? BinOp::FMul
+                                             : BinOp::FDiv,
+                                 left, right);
+            return half ? fn.cast(CastOp::FPTrunc, out, x.type) : out;
         }
         auto predicate = op == "=="   ? FPred::Oeq
                          : op == "!=" ? FPred::Une
@@ -249,7 +288,7 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
                          : op == "<=" ? FPred::Ole
                          : op == ">"  ? FPred::Ogt
                                       : FPred::Oge;
-        return fn.fcmp(predicate, x, y);
+        return fn.fcmp(predicate, left, right);
     }
     const bool is_signed = t.signed_int();
     if (op == "+%" || op == "-%" || op == "*%") {

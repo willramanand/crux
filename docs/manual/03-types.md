@@ -193,6 +193,26 @@ fn main(): i32 {
 }
 ```
 
+`f16` (IEEE binary16, max 65504) and `bf16` (bfloat16: f32 range, 8-bit significand) are 2-byte storage
+floats for GPU data, ML weights and compact tables. Each operation widens to `f32`, computes and rounds back
+once, so `+ - * /` give the correctly rounded result. Literals and casts round once too (no double rounding
+through `f64`); a finite value too large for the target traps (P0004) or is refused when constant (E0501).
+On C boundaries they are `_Float16` / `__bf16`.
+
+```crux run expect-exit=0
+module types::halves;
+
+fn main(): i32 {
+    let a: f16 = 1.5;
+    let b: bf16 = 0.25;
+    let sum = a + (b as f16);
+    if (sum as f32 != 1.75) {
+        return 1;
+    }
+    return 0;
+}
+```
+
 ## `bool` and comparisons
 
 `==`, `!=`, `<`, `<=`, `>`, `>=` give a `bool`. `&&` and `||` short-circuit; `!` negates. Conditions must be

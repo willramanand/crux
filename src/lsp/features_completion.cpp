@@ -50,9 +50,9 @@ constexpr std::array<std::string_view, 20> body_keywords = {
 // `unsafe` starts an `unsafe fn` item (D556) as well as a body block.
 constexpr std::array<std::string_view, 8> item_keywords = {"fn",     "pub",  "const",  "type",
                                                            "struct", "enum", "import", "unsafe"};
-constexpr std::array<std::string_view, 17> builtin_types = {
-    "void", "bool", "i8",   "i16", "i32", "i64",   "i128",  "u8",  "u16",
-    "u32",  "u64",  "u128", "f32", "f64", "isize", "usize", "char"};
+constexpr std::array<std::string_view, 19> builtin_types = {
+    "void", "bool", "i8",  "i16",  "i32", "i64", "i128",  "u8",    "u16", "u32",
+    "u64",  "u128", "f16", "bf16", "f32", "f64", "isize", "usize", "char"};
 
 bool identifier_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';

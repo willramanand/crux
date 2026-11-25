@@ -80,7 +80,8 @@ class IrType {
 
 struct IrTypeNode {
     // Vector: only `<N x i8>` as the element of an H3.1b alignment marker `[0 x <N x i8>]`.
-    enum Kind { Void, Int, Float, Double, Ptr, Struct, Array, Vector } kind = Void;
+    // Half / BFloat: H7.2 `f16` / `bf16` (LLVM half / bfloat).
+    enum Kind { Void, Int, Float, Double, Ptr, Struct, Array, Vector, Half, BFloat } kind = Void;
     unsigned bits = 0;   // Int
     uint64_t length = 0; // Array, Vector
     IrType element;      // Array, Vector
@@ -149,6 +150,12 @@ class IrTypes {
     IrType f64() const {
         return double_;
     }
+    IrType f16() const {
+        return half_;
+    }
+    IrType bf16() const {
+        return bfloat_;
+    }
     IrType integer(unsigned bits);
     // `{ a, b }` when spaced, else `{a, b}` (`{}` when empty).
     IrType literal(const std::vector<IrType>& fields, bool spaced);
@@ -194,7 +201,7 @@ class IrTypes {
   private:
     IrType intern(IrTypeNode node);
     std::unordered_map<std::string, std::unique_ptr<IrTypeNode>> nodes;
-    IrType void_, i1_, i8_, i32_, i64_, ptr_, float_, double_;
+    IrType void_, i1_, i8_, i32_, i64_, ptr_, float_, double_, half_, bfloat_;
     // integer(bits) for bits <= 128, filled on first use.
     std::array<IrType, 129> small_integers{};
 };

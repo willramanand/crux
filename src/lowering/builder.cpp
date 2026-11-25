@@ -67,10 +67,12 @@ bool integer(IrType type) {
     return type->kind == IrTypeNode::Int;
 }
 bool floating(IrType type) {
-    return type->kind == IrTypeNode::Float || type->kind == IrTypeNode::Double;
+    return type->kind == IrTypeNode::Float || type->kind == IrTypeNode::Double ||
+           type->kind == IrTypeNode::Half || type->kind == IrTypeNode::BFloat;
 }
+// Half and BFloat share rank 0: no fpext / fptrunc between them (lowering goes through float).
 unsigned float_rank(IrType type) {
-    return type->kind == IrTypeNode::Double ? 2 : 1;
+    return type->kind == IrTypeNode::Double ? 2 : type->kind == IrTypeNode::Float ? 1 : 0;
 }
 } // namespace
 const char* text(AtomicOrder order) {
@@ -266,6 +268,8 @@ IrTypes::IrTypes() {
     ptr_ = intern({IrTypeNode::Ptr, 0, 0, {}, {}, false, false, "ptr"});
     float_ = intern({IrTypeNode::Float, 0, 0, {}, {}, false, false, "float"});
     double_ = intern({IrTypeNode::Double, 0, 0, {}, {}, false, false, "double"});
+    half_ = intern({IrTypeNode::Half, 0, 0, {}, {}, false, false, "half"});
+    bfloat_ = intern({IrTypeNode::BFloat, 0, 0, {}, {}, false, false, "bfloat"});
 }
 IrType IrTypes::intern(IrTypeNode node) {
     auto& slot = nodes[node.spelling];
@@ -465,6 +469,9 @@ uint64_t IrTypes::alignment(IrType type) const {
             return type->bits / 8;
         }
         break;
+    case IrTypeNode::Half:
+    case IrTypeNode::BFloat:
+        return 2;
     case IrTypeNode::Float:
         return 4;
     case IrTypeNode::Double:

@@ -98,6 +98,9 @@ BUILTIN_ROOTS = [
     "udivmodti4.c", "clzti2.c", "divti3.c", "modti3.c", "udivti3.c", "umodti3.c",
     "fixdfti.c", "fixsfti.c", "fixunsdfti.c", "fixunssfti.c",
     "floattidf.c", "floattisf.c", "floatuntidf.c", "floatuntisf.c",
+    # H7.2 (simd.md f16 / bf16): the half / bfloat conversions LLVM calls on targets without
+    # native f16 (x86-64 baseline; measured clang 23 -O2 probe: no other half libcall).
+    "extendhfsf2.c", "truncsfhf2.c", "truncdfhf2.c", "truncsfbf2.c", "truncdfbf2.c",
 ]
 QUOTED = re.compile(rb'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.MULTILINE)
 

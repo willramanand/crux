@@ -536,6 +536,28 @@ const Structure* c_record(const Program& program, const Type& t) {
                ? found->second
                : nullptr;
 }
+// H7.2: an `f16` / `bf16` anywhere inside a c struct / c union / fixed array (lowering/c_abi.cpp
+// classifies no 16-bit float part yet, so such a record cannot pass by value).
+static bool c_record_holds_half(const Program& program, const Type& root) {
+    std::vector<const Type*> pending{&root};
+    std::set<std::string> seen;
+    while (!pending.empty()) {
+        const Type& t = *pending.back();
+        pending.pop_back();
+        if (t.form == Type::Named && t.half()) {
+            return true;
+        }
+        if (t.form == Type::Array && t.element) {
+            pending.push_back(t.element.get());
+        } else if (const auto* record = c_record(program, t);
+                   record && seen.insert(t.name.str()).second) {
+            for (const auto& field : record->fields) {
+                pending.push_back(&field.type);
+            }
+        }
+    }
+    return false;
+}
 // H3.1c: the `distinct D: T` declaration `t` names, else null.
 const Structure* distinct_structure(const Program& program, const Type& t) {
     if (t.form != Type::Named || !program.structures) {
@@ -8576,6 +8598,63 @@ class Checker {
     bool floating_literal(const E& e) {
         return e->kind == Expr::Float || (e->kind == Expr::Unary && floating_literal(e->args[0]));
     }
+    // D-H7.5: the sign of (decimal literal `digits` - v), v >= 0 finite, compared exactly: both
+    // become significant digits + a decimal exponent (a double's decimal expansion is finite;
+    // 800 digits hold every one).
+    static int compare_decimal(std::string_view digits, double v) {
+        const auto normal = [](std::string_view text) {
+            const auto exponent_at = text.find_first_of("eE");
+            int64_t exponent = 0;
+            if (exponent_at != std::string_view::npos) {
+                const auto tail = text.substr(exponent_at + 1);
+                const bool negative = !tail.empty() && tail[0] == '-';
+                for (char c : tail) {
+                    if (c >= '0' && c <= '9') {
+                        exponent = std::min<int64_t>(int64_t{1} << 40, exponent * 10 + (c - '0'));
+                    }
+                }
+                exponent = negative ? -exponent : exponent;
+                text = text.substr(0, exponent_at);
+            }
+            // value = 0.S * 10^(integer digits - leading zeros + exponent), S without the
+            // leading / trailing zeros.
+            std::string significant;
+            int64_t integer_digits = 0, leading = 0;
+            bool fraction = false;
+            for (char c : text) {
+                if (c == '.') {
+                    fraction = true;
+                    continue;
+                }
+                integer_digits += fraction ? 0 : 1;
+                if (significant.empty() && c == '0') {
+                    ++leading;
+                } else {
+                    significant += c;
+                }
+            }
+            while (!significant.empty() && significant.back() == '0') {
+                significant.pop_back();
+            }
+            return std::pair{significant.empty() ? int64_t{0} : integer_digits - leading + exponent,
+                             significant};
+        };
+        std::array<char, 1100> buffer{};
+        const auto written = std::to_chars(buffer.data(), buffer.data() + buffer.size(), v,
+                                           std::chars_format::scientific, 800);
+        std::string_view exact(buffer.data(), static_cast<size_t>(written.ptr - buffer.data()));
+        // "d.ddd..e+XX": the point sits after the first digit.
+        const auto [left_exp, left] = normal(digits);
+        auto [right_exp, right] = normal(exact);
+        if (left.empty() || right.empty()) {
+            return left.empty() == right.empty() ? 0 : left.empty() ? -1 : 1;
+        }
+        if (left_exp != right_exp) {
+            return left_exp > right_exp ? 1 : -1;
+        }
+        const int order = left.compare(right);
+        return order == 0 ? 0 : order > 0 ? 1 : -1;
+    }
     double floating(const Expr& e, const Type& target) {
         if (e.text.starts_with("0x") || e.text.starts_with("0b")) {
             bool binary = e.text.starts_with("0b");
@@ -8632,6 +8711,13 @@ class Checker {
                 if (parsed.ec != std::errc{}) {
                     s.fail("E0501", "integer literal is outside the floating destination range",
                            e.span);
+                }
+                if (target.half()) {
+                    value = round_floating(value, target);
+                    if (std::isinf(value)) {
+                        s.fail("E0501", "integer literal is outside the floating destination range",
+                               e.span);
+                    }
                 }
             }
             return value;
@@ -8701,6 +8787,26 @@ class Checker {
             } else {
                 value = rounded;
             }
+        }
+        if (target.half()) {
+            // D-H7.5: one rounding of the decimal. The double only misleads when it lands on a
+            // midpoint of the format the decimal is not exactly on: step past it toward it.
+            double nearest = value;
+            if (half_midpoint(nearest, target)) {
+                const int side = compare_decimal(digits, std::abs(nearest));
+                if (side != 0) {
+                    nearest =
+                        std::nextafter(nearest, (side > 0) == (nearest > 0)
+                                                    ? std::numeric_limits<double>::infinity()
+                                                    : -std::numeric_limits<double>::infinity());
+                }
+            }
+            const double rounded = round_floating(nearest, target);
+            if (std::isinf(rounded) && std::isfinite(value)) {
+                s.fail("E0501", "floating literal is out of range for " + display_type(target),
+                       e.span);
+            }
+            value = rounded;
         }
         return value;
     }
@@ -12811,6 +12917,9 @@ class Checker {
                         s.fail("E0501", "constant integer-to-float cast is out of range", e->span);
                     }
                     e->floating_constant = integer_to_floating(value, e->type);
+                    if (e->type.half() && std::isinf(*e->floating_constant)) {
+                        s.fail("E0501", "constant integer-to-float cast is out of range", e->span);
+                    }
                 } else {
                     if (value < minimum(e->type) || value > maximum(e->type)) {
                         s.fail("E0501", "constant checked cast is out of range", e->span);
@@ -12827,8 +12936,10 @@ class Checker {
                     }
                     e->constant = static_cast<Wide>(value);
                 } else {
-                    if (e->type.name == "f32" && std::isfinite(value) &&
-                        std::abs(value) > std::numeric_limits<float>::max()) {
+                    const auto half = half_max(e->type);
+                    if ((e->type.name == "f32" || half) && std::isfinite(value) &&
+                        std::abs(value) >
+                            half.value_or(static_cast<double>(std::numeric_limits<float>::max()))) {
                         s.fail("E0501", "constant floating cast is out of range", e->span);
                     }
                     e->floating_constant = round_floating(value, e->type);
@@ -14778,6 +14889,15 @@ class Phases {
                                           display_name(resolved.name.str()) +
                                           "' has size zero and cannot pass by value in a C "
                                           "signature; pass a pointer",
+                                      span);
+                    return;
+                }
+                if (c_record_holds_half(program, resolved)) {
+                    unit.source->fail("E0609",
+                                      std::string(record->c_union ? "c union" : "c struct") + " '" +
+                                          display_name(resolved.name.str()) +
+                                          "' holds an f16 / bf16 field and cannot pass by value "
+                                          "in a C signature yet; pass a pointer",
                                       span);
                     return;
                 }

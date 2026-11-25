@@ -247,6 +247,12 @@ LLVMTypeRef LlvmSink::type(IrType ir) {
     case IrTypeNode::Double:
         built = api.LLVMDoubleTypeInContext(context);
         break;
+    case IrTypeNode::Half:
+        built = api.LLVMHalfTypeInContext(context);
+        break;
+    case IrTypeNode::BFloat:
+        built = api.LLVMBFloatTypeInContext(context);
+        break;
     case IrTypeNode::Ptr:
         built = api.LLVMPointerTypeInContext(context, 0);
         break;

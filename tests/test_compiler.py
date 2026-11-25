@@ -4275,7 +4275,7 @@ fn main():i32{
             print("SKIP test_int128_security (c): `nm` not on PATH; helper-once check not run",
                   file=sys.stderr)
         if sys.platform.startswith("linux") and shutil.which("nm"):
-            archive = COMPILER.parent / "generated/runtime/int128.a"
+            archive = COMPILER.parent / "generated/runtime/builtins.a"
             self.assertTrue(archive.is_file(), archive)
             source = self.fixture("module wide_once; fn sd(a:i128,b:i128):i128{return a/b;}"
                                   "fn um(a:u128,b:u128):u128{return a%b;} fn d(a:i128):f64{return a as f64;}"
@@ -14145,6 +14145,174 @@ fn main():i32{
                     " fn main(): i32 { return 0; }", "E0501")
         self.reject("module main; fn main(): i32 { let x: u32 = 1; return x.rotate_left() as i32; }",
                     "E0102")
+
+    HALF_EXAMPLE = """module main;
+fn add(a: f16, b: f16): f16 { return a + b; }
+fn mul(a: bf16, b: bf16): bf16 { return a * b; }
+fn main(): i32 {
+    let a: f16 = 1.5;
+    let b: f16 = 0.25;
+    let c = add(a, b);
+    if (c != 1.75) { return 1; }
+    let d: bf16 = 3.0;
+    if (mul(d, 2.0) != 6.0) { return 2; }
+    if (c as f32 != 1.75) { return 3; }
+    var big: f16 = 1000.0;
+    big = big * big;
+    if (big as f64 != 1.0 / 0.0) { return 4; }
+    let third: f16 = 1.0 / 3.0;
+    if (third as f64 != 0.333251953125) { return 5; }
+    var n: i32 = 7;
+    if ((n as bf16) as i32 != 7) { return 6; }
+    let top: f16 = 65504.0;
+    if (top as f64 != 65504.0) { return 7; }
+    if ((c as bf16) as f16 != c) { return 8; }
+    if (!(b < a) || a <= b || a == b) { return 9; }
+    if ((-a) as f32 != -1.5) { return 10; }
+    // D-H7.5: 1 + 2^-11 is the f16 midpoint between 1 and its successor: the exact tie goes
+    // to even, a decimal past it (no double rounding through f64) goes up.
+    let tie: f16 = 1.00048828125;
+    let past: f16 = 1.000488281250000000001;
+    let under: f16 = 1.000488281249999999999;
+    if (tie != 1.0 || past as f64 != 1.0009765625 || under != 1.0) { return 11; }
+    let tiny: f16 = 0.0000000596046447753906250;
+    let tiny_bits: u16 = memory::bitcast<u16>(tiny);
+    if (tiny_bits != 1) { return 12; }
+    let b16: bf16 = 1.00390625;
+    let b16_bits: u16 = memory::bitcast<u16>(b16);
+    let next_bits: u16 = memory::bitcast<u16>(b16 + 0.0078125);
+    if (b16_bits != 0x3f80) { return 13; }
+    if (next_bits != 0x3f81) { return 14; }
+    let wide: u128 = 0xffffffffffffffffffffffffffffffff;
+    let x = (wide >> 70) as bf16;
+    let x_bits: u16 = memory::bitcast<u16>(x);
+    if (x_bits != 0x5c80) { return 15; }
+    return 0;
+}
+"""
+
+    def test_half_floats(self):
+        # H7.2: f16 / bf16 literals (exact, D-H7.5), ops via f32, casts (one rounding, D900),
+        # compares, overflow, P0004 narrowing traps and the E0501 / E0609 refusals.
+        source = self.HALF_EXAMPLE.replace("module main;", "module main; import std::memory;")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 0, mode=mode)
+        self.reject("module main; fn main(): i32 { let x: f16 = 65520.0; return 0; }", "E0501")
+        self.reject("module main; fn main(): i32 { let x = 70000 as f16; return 0; }", "E0501")
+        self.native("module main; fn f(x: f32): f16 { return x as f16; }"
+                    " fn main(): i32 { let h = f(70000.0); return 0; }", panic="P0004")
+        self.native("module main; fn f(x: u32): f16 { return x as f16; }"
+                    " fn main(): i32 { let h = f(65520); return 0; }", panic="P0004")
+        self.reject("module main; c struct H { a: f16; b: f16; } extern C fn take(h: H): c_int;"
+                    " fn main(): i32 { return 0; }", "E0609")
+
+    def test_half_floats_exhaustive(self):
+        # H7.2: every f16 / bf16 bit pattern widens to the f32 Python reads (struct 'e' / the
+        # high half of an f32), and 4000 xorshift pairs per type through + - * / plus f32 -> f16 /
+        # bf16 narrowing round like the double-then-RNE reference. One FNV hash, O0 + O2.
+        import math
+        import struct as st
+
+        def to_f16(v):
+            try:
+                return st.unpack("<H", st.pack("<e", v))[0]
+            except OverflowError:
+                return 0xfc00 if v < 0 else 0x7c00
+
+        def to_bf16(v):
+            if v == 0 or math.isinf(v):
+                return st.unpack("<I", st.pack("<f", v))[0] >> 16
+            mag = abs(v)
+            quantum = 2.0 ** (max(math.frexp(mag)[1] - 1, -126) - 7)
+            r = round(mag / quantum) * quantum  # Python round = ties to even
+            if r > 255 * 2.0 ** 120:
+                r = math.inf
+            return st.unpack("<I", st.pack("<f", math.copysign(r, v)))[0] >> 16
+
+        def f16v(b):
+            return st.unpack("<e", st.pack("<H", b))[0]
+
+        def bf16v(b):
+            return st.unpack("<f", st.pack("<I", b << 16))[0]
+
+        def f32bits(v):
+            return st.unpack("<I", st.pack("<f", v))[0]
+
+        def mix(h, v):
+            return ((h ^ v) * 1099511628211) & (2**64 - 1)
+
+        def result(bits, nan):
+            return 0xffff if nan else bits
+
+        h = 14695981039346656037
+        for b in range(65536):
+            v = f16v(b)
+            h = mix(h, 0xffffffff if v != v else f32bits(v))
+            w = bf16v(b)
+            h = mix(h, 0xffffffff if w != w else f32bits(w))
+        s = 88172645463325252
+        for i in range(4000):
+            s ^= (s << 13) & (2**64 - 1); s ^= s >> 7; s ^= (s << 17) & (2**64 - 1)
+            # finite operands (exponent bit 3 clear: up to 2^8 / 2^96, products overflow)
+            a16, b16 = (s & 0xdfff), ((s >> 16) & 0xdfff)
+            a, b = f16v(a16), f16v(b16)
+            for op in ("+", "-", "*", "/"):
+                if op == "/" and b == 0:
+                    h = mix(h, 0x1234)
+                    continue
+                r = a + b if op == "+" else a - b if op == "-" else a * b if op == "*" else a / b
+                h = mix(h, result(to_f16(r), r != r))
+            ab, bb = ((s >> 32) & 0xdfff), ((s >> 48) & 0xdfff)
+            a, b = bf16v(ab), bf16v(bb)
+            for op in ("+", "-", "*", "/"):
+                if op == "/" and b == 0:
+                    h = mix(h, 0x1234)
+                    continue
+                r = a + b if op == "+" else a - b if op == "-" else a * b if op == "*" else a / b
+                h = mix(h, result(to_bf16(r), r != r))
+            # f32 narrowing: 2^-15..2^1 for f16, below 2^64 for bf16 (no P0004)
+            f = st.unpack("<f", st.pack("<I", (s & 0x87ffffff) | 0x38000000))[0]
+            h = mix(h, to_f16(f))
+            g = st.unpack("<f", st.pack("<I", (s >> 7) & 0xdf7fffff))[0]
+            h = mix(h, to_bf16(g))
+        expected = h
+        source = """module main;
+import std::memory;
+fn mix(h: u64, v: u64): u64 { return (h ^ v) *% 1099511628211; }
+fn f32_bits(v: f32): u64 { if (v != v) { return 0xffffffff; } return memory::bitcast<u32>(v) as u64; }
+fn h16(v: f16): u64 { if (v != v) { return 0xffff; } return memory::bitcast<u16>(v) as u64; }
+fn hb16(v: bf16): u64 { if (v != v) { return 0xffff; } return memory::bitcast<u16>(v) as u64; }
+fn ops16(h0: u64, a: f16, b: f16): u64 {
+    var h = mix(h0, h16(a + b)); h = mix(h, h16(a - b)); h = mix(h, h16(a * b));
+    if (b == 0.0) { return mix(h, 0x1234); } return mix(h, h16(a / b)); }
+fn opsb16(h0: u64, a: bf16, b: bf16): u64 {
+    var h = mix(h0, hb16(a + b)); h = mix(h, hb16(a - b)); h = mix(h, hb16(a * b));
+    if (b == 0.0) { return mix(h, 0x1234); } return mix(h, hb16(a / b)); }
+fn main(): i32 {
+    var h: u64 = 14695981039346656037;
+    for (var b: u32 = 0; b < 65536; b += 1) {
+        h = mix(h, f32_bits(memory::bitcast<f16>(b as u16) as f32));
+        h = mix(h, f32_bits(memory::bitcast<bf16>(b as u16) as f32));
+    }
+    var s: u64 = 88172645463325252;
+    for (var i: u32 = 0; i < 4000; i += 1) {
+        s = s ^ (s << 13); s = s ^ (s >> 7); s = s ^ (s << 17);
+        h = ops16(h, memory::bitcast<f16>((s & 0xdfff) as u16),
+                  memory::bitcast<f16>(((s >> 16) & 0xdfff) as u16));
+        h = opsb16(h, memory::bitcast<bf16>(((s >> 32) & 0xdfff) as u16),
+                   memory::bitcast<bf16>(((s >> 48) & 0xdfff) as u16));
+        let f = memory::bitcast<f32>((((s & 0x87ffffff) | 0x38000000) & 0xffffffff) as u32);
+        h = mix(h, h16(f as f16));
+        let g = memory::bitcast<f32>(((s >> 7) & 0xdf7fffff) as u32);
+        h = mix(h, hb16(g as bf16));
+    }
+    if (h == EXPECTED) { return 0; } return 1;
+}
+""".replace("EXPECTED", str(expected))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 0, mode=mode)
 
     def test_integer_bit_methods_exhaustive(self):
         # Exhaustive u8 / u16 plus xorshift u32 / u64 / u128 inputs (shifted for zero runs): one

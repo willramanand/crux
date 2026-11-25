@@ -1062,10 +1062,10 @@ template <class Build> Type interned(const TypeKey& key, Build build) {
 }
 } // namespace
 const std::shared_ptr<const std::string>* TypeName::builtin_text(std::string_view name) {
-    static const std::array<std::shared_ptr<const std::string>, 17> names = [] {
-        std::array<std::shared_ptr<const std::string>, 17> made;
-        const char* spellings[] = {"void", "bool", "i8",   "i16",   "i32",  "i64",
-                                   "i128", "u8",   "u16",  "u32",   "u64",  "u128",
+    static const std::array<std::shared_ptr<const std::string>, 19> names = [] {
+        std::array<std::shared_ptr<const std::string>, 19> made;
+        const char* spellings[] = {"void", "bool", "i8",   "i16",   "i32",  "i64", "i128",
+                                   "u8",   "u16",  "u32",  "u64",   "u128", "f16", "bf16",
                                    "f32",  "f64",  "char", "isize", "usize"};
         for (size_t i = 0; i < made.size(); ++i) {
             made[i] = std::make_shared<const std::string>(spellings[i]);
@@ -1199,7 +1199,7 @@ int Type::bits() const {
     case 2:
         return n == "i8"sv || n == "u8"sv ? 8 : 0;
     case 3:
-        if (n == "i16"sv || n == "u16"sv) {
+        if (n == "i16"sv || n == "u16"sv || n == "f16"sv) {
             return 16;
         }
         if (n == "i32"sv || n == "u32"sv || n == "f32"sv) {
@@ -1212,6 +1212,9 @@ int Type::bits() const {
         }
         if (n == "char"sv) {
             return 32;
+        }
+        if (n == "bf16"sv) {
+            return 16;
         }
         return n == "bool"sv ? 1 : 0;
     case 5:
@@ -1240,7 +1243,57 @@ const Wide& f32_overflow_integer() {
     static const Wide threshold = (Wide{1} << 128) - (Wide{1} << 103);
     return threshold;
 }
+namespace {
+// H7.2: binary16 (precision 11, min normal exponent -14) and bfloat16 (8, -126) with their
+// largest finite value (f16 65504, bf16 0x7F7F = 255 * 2^120).
+struct HalfFormat {
+    int precision;
+    int min_exponent;
+    double max;
+};
+std::optional<HalfFormat> half_format(const Type& type) {
+    if (type.name == "f16") {
+        return HalfFormat{11, -14, 65504.0};
+    }
+    if (type.name == "bf16") {
+        return HalfFormat{8, -126, std::ldexp(255.0, 120)};
+    }
+    return std::nullopt;
+}
+// The spacing of the format's values around finite nonzero |v| (subnormals share the
+// smallest one); every quantum is an exact double.
+double half_quantum(double magnitude, const HalfFormat& format) {
+    const int exponent = std::max(std::ilogb(magnitude), format.min_exponent);
+    return std::ldexp(1.0, exponent - format.precision + 1);
+}
+} // namespace
+std::optional<double> half_max(const Type& type) {
+    if (const auto format = half_format(type)) {
+        return format->max;
+    }
+    return std::nullopt;
+}
+bool half_midpoint(double value, const Type& type) {
+    const auto format = half_format(type);
+    if (!format || !std::isfinite(value) || value == 0) {
+        return false;
+    }
+    const double scaled = std::abs(value) / half_quantum(std::abs(value), *format);
+    return scaled - std::floor(scaled) == 0.5;
+}
 double round_floating(double value, const Type& type) {
+    if (const auto format = half_format(type)) {
+        // One RNE rounding of the double (D-H7.5 / D900): the quotient by a power of two is
+        // exact, nearbyint rounds ties to even, past max (incl. the tie at max) is +-inf.
+        if (!std::isfinite(value) || value == 0) {
+            return value;
+        }
+        const double quantum = half_quantum(std::abs(value), *format);
+        const double rounded = std::nearbyint(value / quantum) * quantum;
+        return std::abs(rounded) > format->max
+                   ? std::copysign(std::numeric_limits<double>::infinity(), value)
+                   : rounded;
+    }
     if (type.name != "f32") {
         return value;
     }
@@ -1253,6 +1306,20 @@ double round_floating(double value, const Type& type) {
     return static_cast<double>(static_cast<float>(value));
 }
 double integer_to_floating(Wide value, const Type& type) {
+    if (half_format(type)) {
+        // D900: round to odd at 53 bits (sticky bit), exact as a double, then one RNE
+        // rounding: 53 >= 8 + 2, so no double rounding even for 128-bit values.
+        Wide magnitude = value < 0 ? -value : value;
+        int shift = 0;
+        while ((magnitude >> 53) != 0) {
+            const bool sticky = (magnitude & 1) != 0;
+            magnitude >>= 1;
+            magnitude |= sticky ? 1 : 0;
+            ++shift;
+        }
+        const double exact = std::ldexp(static_cast<double>(magnitude), shift);
+        return round_floating(value < 0 ? -exact : exact, type);
+    }
     return type.name == "f32" ? static_cast<double>(static_cast<float>(value))
                               : static_cast<double>(value);
 }

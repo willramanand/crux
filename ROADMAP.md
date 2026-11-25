@@ -945,7 +945,7 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       generator inputs (Intel intrinsics data, Arm ACLE data), conformance + perf plan (`h7-0`, D896-D903)
 - [x] H7.1 [O] Bit intrinsics + endian / byte methods on integers (`h7-0`, D904). Check: exhaustive u8 / u16, random u32-u128 vs
       C builtins; constant-fold tests
-- [ ] H7.2 [O] `f16` / `bf16`: literals, arithmetic, casts, C ABI, runtime helpers. Check: all 2^16 values
+- [x] H7.2 [O] `f16` / `bf16`: literals, arithmetic, casts, C ABI, runtime helpers. Check: all 2^16 values
       convert = reference vectors; ops = f32-rounded oracle; C twin ABI; Plain (raw-memory.md D691)
 - [ ] H7.3 [O] `Simd<T, N>` + aliases: ops (checked / wrapping), lane masks, select, shuffle (E0852), reductions,
       conversions, slice load / store; Plain iff T Plain and no tail padding (raw-memory.md D691; decide padded non-power-of-two N here, update spec section 15 rule 7). Check: per-op vs scalar reference, N incl. non-power-of-two, O0 + O2

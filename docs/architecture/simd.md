@@ -171,6 +171,12 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D904 (H7.1) `from_be` / `from_le` / `from_*_bytes` are type-associated (`u32.from_be(v)`, like
   `char.from_u32`), not value methods; `is_power_of_two` / `next_power_of_two` unsigned only (E0102 on signed,
   Rust parity: no sign question). Count results (`count_ones` ..) are `u32`. Alt: methods on values, signed too.
+- D905 (H7.2) A `c struct` / `c union` holding `f16` / `bf16` (any depth) by value in a C signature = E0609
+  (pass a pointer) until `c_abi.cpp` classifies 16-bit FP parts (clang: SSE class, `<N x half>` coercions).
+  Scalars `f16` / `bf16` cross as `_Float16` / `__bf16` (IR half / bfloat). Alt: guess the coercion now.
+- D906 (H7.2) Narrowing to `f16` / `bf16` traps like `f64 -> f32` (P0004 run time, E0501 constant): a finite
+  f32 / f64 past +-max, an integer that rounds to inf (f16: |v| >= 65520; bf16: u128 >= 2^128 - 2^119);
+  +-inf / NaN pass; arithmetic overflow gives inf (IEEE). Alt: narrowing saturates to inf silently.
 
 ## File map
 - Backend: `src/codegen/emit.cpp`, `src/codegen/emit.hpp`, `src/codegen/llvm_api.def`, `src/codegen/llvm_sink.cpp`
@@ -276,3 +282,17 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   + P0001 guard. Tests: test_integer_bit_methods (examples, P0001, E0102, E0501), _exhaustive (all u8 / u16,
   3000 xorshift u32 / u64 / u128 shifted for zero runs, O0 + O2, hash vs Python reference). Little-endian
   only (`ne` = `le`). Not done: C-builtin twin, asm rows, signed exhaustive, LSP completion (hardening-debt.md).
+  h7-2 nit: `T.from_le_bytes([..])` with constant bytes folds in const items (`fold_int_bytes`; the byte
+  array no longer counts as a composite constant).
+- H7.2 (`h7-2`): `f16` / `bf16` = builtin names (Type::bits 16, `half()`), layout 2 / 2 + Plain via bits, IR
+  kinds Half / BFloat (`IrTypes::f16 / bf16`, LLVMHalf / BFloatTypeInContext). Literals: f64 parse, then
+  `round_floating` (RNE by power-of-two quantum, past max = inf); a double on a format midpoint compares
+  the decimal exactly (`compare_decimal`, to_chars 800 digits) and steps toward it. Integer constants: round
+  to odd at 53 bits, then RNE (D900, exact for i128). Lowering: ops fpext f32 / op / fptrunc; compares in f32;
+  casts from half widen to f32 first; int -> half via f64; float -> half fptrunc + D906 guard. Runtime:
+  compiler-rt `__extendhfsf2 __truncsfhf2 __truncdfhf2 __truncsfbf2 __truncdfbf2` (probe: the only half
+  libcalls clang 23 -O2 emits on x86-64 Win / Linux; aarch64 none) built with `_Float16` / `__bf16` (XMM,
+  the ABI LLVM calls them with) into `builtins.a` (was int128.a), runtime fingerprint crux-runtime-7.
+  Tests: test_half_floats (examples O0 + O2, midpoints, P0004, E0501, E0609), _exhaustive (all 2^16 f16 /
+  bf16 widen, 4000 xorshift pairs x + - * / per type + f32 narrowing vs Python RNE, hash), c-scalar-twins f16 /
+  bf16 rows (both directions, Win + Linux), manual 03-types. Debt: hardening-debt.md `H7.2` rows.

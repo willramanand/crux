@@ -54,6 +54,9 @@ def scalars(windows):
         ("u32", "u32", "unsigned int", ["4294967295", "2"], True),
         ("f32", "f32", "float", ["1.5", "-2.25"], False),
         ("f64", "f64", "double", ["3.125", "-0.5"], False),
+        # H7.2: clang passes both in XMM / an H register, IR half / bfloat.
+        ("f16", "f16", "_Float16", ["1.5", "-65504.0"], False),
+        ("bf16", "bf16", "__bf16", ["2.5", "-0.125"], False),
     ]
 
 

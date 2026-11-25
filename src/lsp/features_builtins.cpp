@@ -14,7 +14,7 @@ struct BuiltinDoc {
 };
 constexpr std::string_view scalars = "03-types.md#scalar-types";
 constexpr std::string_view unsafe_chapter = "14-unsafe-raw-memory.md#unsafe-blocks-and-functions";
-constexpr std::array<BuiltinDoc, 21> builtin_docs = {{
+constexpr std::array<BuiltinDoc, 23> builtin_docs = {{
     {"i8", "i8", "Signed 8-bit integer: 1 byte, align 1; -128 to 127.", scalars},
     {"i16", "i16", "Signed 16-bit integer: 2 bytes, align 2; -32768 to 32767.", scalars},
     {"i32", "i32", "Signed 32-bit integer: 4 bytes, align 4; -2147483648 to 2147483647.", scalars},
@@ -39,6 +39,14 @@ constexpr std::array<BuiltinDoc, 21> builtin_docs = {{
     {"f32", "f32", "IEEE 754 binary32 float: 4 bytes, align 4; about 7 decimal digits.",
      "03-types.md#floating-point"},
     {"f64", "f64", "IEEE 754 binary64 float: 8 bytes, align 8; about 15-17 decimal digits.",
+     "03-types.md#floating-point"},
+    {"f16", "f16",
+     "IEEE 754 binary16 float: 2 bytes, align 2; about 3 decimal digits, max 65504. Each "
+     "operation runs in f32 and rounds back once.",
+     "03-types.md#floating-point"},
+    {"bf16", "bf16",
+     "bfloat16 (f32 range, 8-bit significand): 2 bytes, align 2; about 2 decimal digits. Each "
+     "operation runs in f32 and rounds back once.",
      "03-types.md#floating-point"},
     {"bool", "bool", "`true` / `false`: 1 byte, align 1; not an integer.",
      "03-types.md#bool-and-comparisons"},

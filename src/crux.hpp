@@ -748,7 +748,11 @@ struct Type {
     }
     int bits() const;
     bool floating() const {
-        return name == "f32" || name == "f64";
+        return name == "f32" || name == "f64" || name == "f16" || name == "bf16";
+    }
+    // H7.2: `f16` / `bf16`, stored as IR half / bfloat, computed in f32 per operation.
+    bool half() const {
+        return name == "f16" || name == "bf16";
     }
     // `char`: a Unicode scalar value held as u32 (R2 step 1); compares only, no arithmetic (D534).
     bool character() const {
@@ -881,6 +885,10 @@ Wide minimum(const Type& type);
 Wide maximum(const Type& type);
 const Wide& f32_overflow_integer();
 double round_floating(double value, const Type& type);
+// H7.2: the largest finite f16 / bf16 (nothing for other types); whether `value` lies exactly
+// halfway between two neighbouring values of that format (a literal needs its decimal there).
+std::optional<double> half_max(const Type& type);
+bool half_midpoint(double value, const Type& type);
 double integer_to_floating(Wide value, const Type& type);
 bool floating_in_integer_range(double value, const Type& integer_type);
 std::string floating_bits(double value);

@@ -112,6 +112,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] tests | H7.1 fast mode: bit methods checked vs a Python reference hash, not C builtin twins; no signed exhaustive (i8 / i16), no asm rows (`popcnt` / `lzcnt` / `rol`), fold == run time only by examples | tests/test_compiler.py test_integer_bit_methods_exhaustive | HX
 - [ ] lsp | H7.1: integer bit methods not offered in completion / hover; `crux doc` has no page for them | src/lsp, src/checker.cpp int_method_info | HX
+- [ ] tests | H7.2 fast mode: 4000 random pairs per op (plan 10^6), no committed tests/vectors/f16.json (the 2^16 widen check is an in-test hash), cast oracle = Python RNE not mpmath, no IR / asm rows (`vcvtph2ps` with f16c) | tests/test_compiler.py test_half_floats_exhaustive | HX
+- [ ] lowering | H7.2: run-time 64 / 128-bit integer -> bf16 goes through f64 (double rounding possible above 2^53; D900 wants round to odd at 53 bits like the constant path) | src/lowering/expressions.cpp Backend::cast | HX
+- [ ] debug | H7.2: no debugger script / natvis rows for f16 / bf16; CodeView has one 16-bit float kind, so cdb / VS show a bf16 as IEEE half | runtime/debug, src/lowering/debug_types.cpp | HX
+- [ ] c-abi | H7.2 (D905): c struct / c union holding f16 / bf16 by value = E0609; a C fn pointer type taking such a record is not checked (c_part) and would classify the field as f32 | src/checker.cpp c_signature / c_part, src/lowering/c_abi.cpp walk | HX
+- [ ] std | H7.2: no fmt / print support for f16 / bf16 (cast to f32), no `sqrt` / `mul_add` / `abs` methods (H7.7 math) | stdlib/std/fmt | H7.7
 - [ ] spec | h7-0 review: spec rule 1 Simd layout wording "target data layout" -> "target C ABI layout of the vector type" (D903) waits for H7.3 | docs/Crux_Language_Spec.md Simd rule 1 | H7.3
 
 ## Review carries

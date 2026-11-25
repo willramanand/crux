@@ -898,8 +898,9 @@ static int run_compiler(int argc, char** argv) {
             // are keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are
             // ignored). crux-runtime-5 (H1.7): the H1.5 variant set (ASan runtimes) + the H1.6
             // trace printer. crux-runtime-6 (R1d step 2, D531): + the int128 helper archive.
+            // crux-runtime-7 (H7.2): that archive (builtins.a) gains the f16 / bf16 helpers.
             runtime_context =
-                "crux-runtime-6\n" + fingerprint(runtime_bytes) + "\n" + fingerprint(int128_bytes);
+                "crux-runtime-7\n" + fingerprint(runtime_bytes) + "\n" + fingerprint(int128_bytes);
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
@@ -1310,7 +1311,7 @@ static int run_compiler(int argc, char** argv) {
             // to staging/ir/<i>.ll, the objects to staging/cgu-<i>.o.
             const auto staged_ir = staging.path / "module.ll", staged_irs = staging.path / "ir",
                        staged_runtime = staging.path / "panic.o",
-                       staged_int128 = staging.path / "int128.a";
+                       staged_int128 = staging.path / "builtins.a";
             if (emit_llvm) {
                 fs::create_directories(staged_irs);
             }

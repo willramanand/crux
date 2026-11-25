@@ -221,11 +221,13 @@ if(CRUX_RUNTIME_TRIPLE)
   # One -O2 object per source (their static impl names collide, so no unity build), archived:
   # the linker pulls only the members a program references, so programs without 128-bit
   # division or float conversion link nothing extra. Built from the in-tree copy only; nothing
-  # is fetched at build time.
+  # is fetched at build time. H7.2 adds the f16 / bf16 conversions (built with _Float16 / __bf16,
+  # passed in XMM: the ABI LLVM calls them with) and names the archive builtins.a.
   find_program(CRUX_LLVM_AR NAMES llvm-ar-23 llvm-ar HINTS "${CRUX_LLVM_CLANG_DIR}" REQUIRED)
   set(CRUX_BUILTINS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt/builtins")
   set(CRUX_INT128_SOURCES udivmodti4 clzti2 divti3 modti3 udivti3 umodti3 fixdfti fixsfti fixunsdfti
-                          fixunssfti floattidf floattisf floatuntidf floatuntisf)
+                          fixunssfti floattidf floattisf floatuntidf floatuntisf
+                          extendhfsf2 truncsfhf2 truncdfhf2 truncsfbf2 truncdfbf2)
   set(CRUX_INT128_MEMBERS "")
   foreach(helper IN LISTS CRUX_INT128_SOURCES)
     set(member "${CRUX_RUNTIME_DIR}/int128/${helper}.o")
@@ -233,6 +235,7 @@ if(CRUX_RUNTIME_TRIPLE)
       OUTPUT "${member}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRUX_RUNTIME_DIR}/int128"
       COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" -O2 -ffreestanding -fno-builtin
+              -DCOMPILER_RT_HAS_FLOAT16 -DCOMPILER_RT_HAS_BFLOAT16
               -ffunction-sections -fdata-sections -c "${CRUX_BUILTINS_DIR}/${helper}.c"
               ${CRUX_RUNTIME_INCLUDES} -MD -MF "${member}.d" -o "${member}"
       DEPENDS "${CRUX_BUILTINS_DIR}/${helper}.c"
@@ -241,7 +244,7 @@ if(CRUX_RUNTIME_TRIPLE)
       VERBATIM)
     list(APPEND CRUX_INT128_MEMBERS "${member}")
   endforeach()
-  set(CRUX_INT128_ARCHIVE "${CRUX_RUNTIME_DIR}/int128.a")
+  set(CRUX_INT128_ARCHIVE "${CRUX_RUNTIME_DIR}/builtins.a")
   add_custom_command(
     OUTPUT "${CRUX_INT128_ARCHIVE}"
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${CRUX_INT128_ARCHIVE}"

@@ -54,6 +54,12 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
     if (t.name == "f64") {
         return types.f64();
     }
+    if (t.name == "f16") {
+        return types.f16();
+    }
+    if (t.name == "bf16") {
+        return types.bf16();
+    }
     if (const int bits = t.bits()) {
         return types.integer(static_cast<unsigned>(bits));
     }
