@@ -1462,7 +1462,8 @@ not after thousands of call sites. Nothing frozen (no compat shims). Today: 40 f
 few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-specific code split across `os`,
 `sys/*`, `win/*`, `dylib`, `process`, `env`.
 
-- [ ] SO.0 [O] **doc ready for user review** (so-0, D934-D941 open calls). Design doc
+- [x] SO.0 [O] **user reviewed 2026-11-25: D934-D941 accepted + time split, `std::os::windows`, gaps table,
+      `main` exit-code rule** (so-0). Design doc
       `docs/architecture/std-organization.md` (planner): audit every std module + public item
       (what, who uses it, dupes, misplaced items); target tree (layers core -> alloc -> collections / text -> io / fs /
       os -> platform `sys::{windows, posix}`, `win::*`); naming rules (modules, types, methods: Guava + modern C#
@@ -1482,6 +1483,10 @@ few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-
 - [ ] SO.2 [O] API naming + dedupe + call-site friction fixes per SO.0 rules (renames, merge duplicates, hide internals); spec / manual /
       diagnostics hints (`import std::...` suggestions) updated.
 - [ ] SO.3 [O] Module docs + std-index sections per layer; checker for the module doc header rule (ctest).
+- [ ] SO.2b [O] Iterator adapters per std-organization.md `## Gaps` (map filter zip enumerate take skip chain
+      fold collect rev; lazy, no alloc unless collect).
+- [ ] SO.4 [O] Gaps pass per std-organization.md `## Gaps` (B-tree map / set, deque, heap, bitset, small-vector,
+      math fns, `Instant` / clocks, fmt specs): design section first, then steps.
 - [ ] SO sign-off: user reads std-index tree + one sample module.
 
 ## PK Packages + C dependencies (user 2026-11-23; after R6a.9 bind-c, before G1 Rhift) — design: `docs/architecture/packages.md` (stub)

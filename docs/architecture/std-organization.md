@@ -1,6 +1,7 @@
 # Std organization (SO.0)
 
-Status: doc ready for user review (ROADMAP SO.0). Nothing moved yet; SO.1-SO.3 follow review.
+Status: user reviewed 2026-11-25: D934-D941 accepted + additions below (time split, `std::os::windows`,
+gaps table, exit-code fix). Nothing moved yet; SO.1-SO.3 next.
 
 ## Problem
 
@@ -49,12 +50,13 @@ Dupes / misplaced: `ArrayList` in a facade file; `arena` beside `memory`; `ascii
 ## Target tree (layers = allowed imports, lower never imports higher)
 
 ```
-core      ops iter cell atomic hash slice math time(Duration) fmt(Writer, Describe)
+core      ops iter cell atomic hash slice math time::duration fmt(Writer, Describe)
           string::{view, utf8, utf16(views), ascii}           no allocator, no OS
 alloc     memory::{core, alloc_ref, arena, testing} shared    allocator only
 coll/text collection::{array_list, hash_map, hash_set} string(String, Split) fmt(Buffer)
-os        io::{error, stdio, buffered} fs path env process os::wait ffi(+cstr) dylib thread sync::{..}
-platform  sys::{posix, windows(+cmdline), rt}  win::{com, ole}  (sys: std-internal)
+os        io::{error, stdio, buffered} fs path env process ffi(+cstr) dylib thread sync::{..}
+          time::{instant, clock}  os::{wait, windows::{com, ole}, posix (later)}
+platform  sys::{posix, windows(+cmdline), rt}  (std-internal)
 ```
 
 SO.3 adds a ctest: each module's imports respect the layer table (a `core` module importing `collection` fails).
@@ -97,7 +99,7 @@ today); until then they stay `pub` and doc says "std-internal".
 | .NET BCL | assemblies, `System.*` namespaces | `global using` per project | `RuntimeInformation`, P/Invoke | `System.Collections.Generic` |
 | Go std | flat packages, internal/ | none (builtins only) | `syscall`, `golang.org/x/sys` | slices / maps builtin + `container/*` |
 | Zig std | one root, lazy | none | `std.os`, `std.posix` | `std.ArrayList`, `std.HashMap` |
-| Crux (target) | one root, layer rule + ctest | 7 names, lazy | `sys` internal, `win` public | `std::collection` facade + leaves |
+| Crux (target) | one root, layer rule + ctest | 7 names, lazy | `sys` internal, `os::windows` public | `std::collection` facade + leaves |
 
 ## Old -> new move map (SO.1, by script)
 
@@ -108,11 +110,14 @@ today); until then they stay `pub` and doc says "std-internal".
 | `ArrayList` in `collection.cx` | leaf `std::collection::array_list` (facade path unchanged) |
 | `std::io` one file | leaves `io::error`, `io::stdio`, `io::buffered` (facade paths unchanged) |
 | `std::sync` one file | leaves `sync::{mutex, condvar, once, barrier, arc, channel}` (facade paths unchanged) |
-| `std::os::WaitHandle` | leaf `std::os::wait` (facade unchanged) |
+| `std::os::WaitHandle` | leaf `std::os::wait` (facade `std::os` = public platform APIs) |
+| `std::win::{com, ole}` | `std::os::windows::{com, ole}` (Rust `std::os::windows` shape; user 2026-11-25) |
+| `std::time` one file | `time::duration` (core) + `time::{instant, clock}` (os layer); facade unchanged |
 | `std::sys::cmdline` | `std::sys::windows::cmdline` |
 | `slice::eq(a, b)` / `slice::starts_with` | methods `a.equals(b)` / `a.starts_with(b)` (SO.2, D937) |
 
-Facade-preserving moves change file layout only; user import paths change for `arena`, `ascii`, `cmdline`.
+Facade-preserving moves change file layout only; user import paths change for `arena`, `ascii`, `cmdline`,
+`win::*`.
 
 ## Call-site friction audit
 
@@ -154,10 +159,29 @@ Fixes, before -> after:
 4. Text params (D938, API, same pattern as D933 `PathLike`): `Text` interface on `StringView` / `String`; params
    that only read text take `<ref T: Text>`. `env::var_os(name.view())` -> `env::var_os(&name)`.
 5. Literal chars: `'-' as u8` -> `b'-'` (no API change; SO.2 script).
+6. Exit codes (user 2026-11-25; 422 `as i32`, mostly test `main` returns narrowing i64 / bool, which D935 does
+   not cover): `main` may return any integer type (exit code = value truncated per OS; `bool` not allowed,
+   `true` = 1 = failure reads wrong) + `process::exit` takes any integer.
+   Spec rule + checker, then scripted call-site cleanup. `fn main(): i32 { return n as i32; }` ->
+   `fn main(): i64 { return n; }`.
+7. Generic sink cost (compile speed): every `Bytes` / `Text` / `PathLike` entry point = one-line generic shim
+   over a private non-generic `*_view` fn (pattern from D933 review); checked in SO.2 review.
 
 Re-run the scan after SO.2: rows 1, 3, 4, 5, 7, 8, 9, 11 must drop; numbers go here.
 
-## Open calls (user review)
+## Gaps (user 2026-11-25: route every missing piece to a roadmap slot)
+
+| gap | today | slot |
+|---|---|---|
+| iterator adapters (`map filter zip enumerate take skip chain fold collect rev`) | `Iterator` only, 14 lines | SO.2b (after SO.2; Rhift G1 needs) |
+| sorted map / set (B-tree) | none | SO.4 collections pass |
+| deque, binary heap, bitset, small-vector | none | SO.4 collections pass |
+| `math` free fns beyond built-in methods (gcd, integer pow / sqrt, checked ops index) | constants only | SO.4 |
+| `time::Instant` / monotonic + wall clock | `Duration` only | SO.1 split + SO.4 impl |
+| `process` spawn / pipes | `exit` only | R6a.5 (exists) |
+| `fmt` format-spec (width, precision, hex) | basic `Describe` | SO.4 or L route if it needs macros |
+
+## Decisions (user 2026-11-25: all accepted)
 
 - D934 prelude = 7 names (lazy). Alt: none (Go / Zig), or Rust-size.
 - D935 implicit lossless integer widening (L / GE route). Alt: keep every `as` (Rust).
@@ -167,13 +191,18 @@ Re-run the scan after SO.2: rows 1, 3, 4, 5, 7, 8, 9, 11 must drop; numbers go h
 - D939 `pub(std)` visibility for `sys::*`. Alt: doc-only "std-internal".
 - D940 facade + leaf rule (files may split, import paths stay). Alt: user-visible leaf paths everywhere.
 - D941 layer ctest blocks upward imports. Alt: doc-only layers.
+- Added: `time` split (core / os), `win::*` -> `std::os::windows::*`, gaps table, `main` exit-code rule,
+  generic-shim rule. (D-numbers assigned by the SO.1 / SO.2 builder from its lane range.)
 
 ## Steps
 
 - SO.1 moves by script per the move map (files, imports, std-index, manual, tests, LSP / fmt fixtures); no
   behavior change; G1-G3 green.
-- SO.2 API per accepted calls (D935-D940), naming rules, dedupe, friction fixes; spec / manual / import hints;
-  re-run `scripts/std_friction_scan.py`, record counts above.
+- SO.2 API per accepted calls (D935-D940), naming rules, dedupe, friction fixes (1-7); spec / manual / import
+  hints; re-run `scripts/std_friction_scan.py`, record counts above. D935 widening + exit-code rule are
+  language changes: spec + checker + diagnostics first.
+- SO.2b iterator adapters.
+- SO.4 collections + math + time + fmt gaps (own design section, then steps).
 - SO.3 module doc headers + layer line, std-index sections per layer, header + layer ctest (D941).
 - Sign-off: user reads std-index tree + one sample module.
 
