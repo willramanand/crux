@@ -9004,6 +9004,41 @@ fn main():i32{
                 self.reject(head + body, "E0202")
                 self.reject(head + body, "E0202", env=recheck)
 
+    def test_ref_struct_field_overwrite_drop(self):
+        # HX1.3 (HX1.2 review, D1000): overwriting a field holding a ref struct with a drop fn
+        # (`h.g = G{..}`) drops the old value there, the same exclusive use of its carried loans
+        # as a whole-local overwrite. Old binary accepted "field" / "nested field" (the destructor
+        # wrote x while p was live). A referent overwrite (`*pg = ..`) is refused first by the
+        # same-loan store rule (DF.2), which is why only Name / Member places reach the drop.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module tests::fieldov; ref struct G{r:&mut u32;} "
+                "drop fn G(self:&mut G){*self.r=*self.r+10;} ref struct H{g:G;n:u32;} "
+                "ref struct H2{h:H;} ")
+        # Accept: reborrow dead before the overwrite (drop x: 4 -> 14), a hole refill drops
+        # nothing (y, z: their own drops), nested field write beside a live reborrow; O0 + O2.
+        runs = head + ("fn main():i32{var x:u32=1;var y:u32=1;var z:u32=1;{var h=H{g:G{r:&mut x},n:0};"
+                       "let p=&mut *h.g.r;*p=4;h.g=G{r:&mut y};let old=move h.g;h.g=G{r:&mut z};h.n=2;}"
+                       "var w:u32=1;{var h2=H2{h:H{g:G{r:&mut w},n:0}};let q=&mut *h2.h.g.r;*q=5;"
+                       "h2.h.n=1;} return (x+y+z+w) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(runs, exit_code=51, mode=mode)
+        self.accept(runs, env=recheck)
+        cases = {
+            "field": ("fn main(){var x:u32=1;var y:u32=1;var h=H{g:G{r:&mut x},n:0};let p=&mut *h.g.r;"
+                      "h.g=G{r:&mut y};*p=*p+100;}", "E0202"),
+            "nested field": ("fn main(){var x:u32=1;var y:u32=1;var h2=H2{h:H{g:G{r:&mut x},n:0}};"
+                             "let p=&mut *h2.h.g.r;h2.h.g=G{r:&mut y};*p=3;}", "E0202"),
+            "nested holder": ("fn main(){var x:u32=1;var y:u32=1;var h2=H2{h:H{g:G{r:&mut x},n:0}};"
+                              "let p=&mut *h2.h.g.r;h2.h=H{g:G{r:&mut y},n:1};*p=3;}", "E0202"),
+            "referent": ("fn main(){var x:u32=1;var g=G{r:&mut x};let pg=&mut g;let p=&mut *pg.r;"
+                         "*pg=G{r:&mut *p};*p=3;}", "E0204"),
+        }
+        for label, (body, code) in cases.items():
+            with self.subTest(rule=label):
+                self.reject(head + body, code)
+                self.reject(head + body, code, env=recheck)
+
     def test_refs_to_borrow_carrying_values(self):
         # DF.3b slice 3 (D765, spec 6): a reference may point at a borrow-carrying value
         # (`& &T`, `&Slice<T>`, `&mut &T`); the reference carries the referent's loans and a

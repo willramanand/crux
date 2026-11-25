@@ -5061,6 +5061,22 @@ class BorrowChecker {
     }
     // K16a: a store of a hole (or an aggregate above it) through the parameter fills it.
     // DF.4a: `target` is exactly a field this body certainly moved out of a `&mut` parameter.
+    // HX1.3: the place holds no value to drop: a local's field or a `&mut` parameter's hole
+    // that is certainly moved out (a maybe-moved place may still hold one: it counts as full).
+    static bool moved_out(const State& state, const Path& target) {
+        const Local* owner = local_find(state, target);
+        if (!owner && target.root.is_parameter()) {
+            owner = moved_owner(state, target);
+            if (owner) {
+                owner = state.local(target.root.symbol());
+            }
+        }
+        if (!owner) {
+            return false;
+        }
+        const auto found = moved_at(owner->moved_fields, target.fields);
+        return found != owner->moved_fields.end() && found->path == target.fields && found->certain;
+    }
     bool refills_hole(const State& state, const Path& target) const {
         if (!target.root.is_parameter() || !moved_owner(state, target)) {
             return false;
@@ -6128,6 +6144,23 @@ class BorrowChecker {
                 if (old && old->status != Local::Moved && old->type.drop_reads_loans()) {
                     overwritten = old->value.references.def();
                 }
+            } else if (st.op == "=" && st.place->type.drop_reads_loans()) {
+                // HX1.3: a field / referent overwrite (`h.g = G{..}`, `*pg = ..`) drops the old
+                // value too. Its carried loans are among those of the place's root local (the
+                // holder, or the reference reaching it: a reference carries its referent's loans,
+                // D765), so the drop uses all of them (a superset, sound; imprecise: a sibling
+                // field's reborrow live across the overwrite is E0202, debt row, seed FO1).
+                const Expr* root = st.place.get();
+                while ((root->kind == Expr::Member || root->kind == Expr::Dereference) &&
+                       !root->args.empty()) {
+                    root = root->args[0].get();
+                }
+                if (root->kind == Expr::Name && root->link_name.empty()) {
+                    const auto* holder = state.local(root->symbol);
+                    if (holder && holder->status != Local::Moved) {
+                        overwritten = holder->value.references.def();
+                    }
+                }
             }
             std::optional<Value> early;
             if (st.value_first) {
@@ -6169,6 +6202,13 @@ class BorrowChecker {
                 return;
             }
             same_loan_store(*st.place, targets, value, state, st.span);
+            if (st.place->kind != Expr::Name && !overwritten.empty() &&
+                !std::ranges::all_of(
+                    targets, [&](const Access& target) { return moved_out(state, target.path); })) {
+                // HX1.3: the old field / referent value is dropped here (D1000's exclusive use),
+                // unless the right side or an earlier move took it out (a hole refill).
+                drop_carried(overwritten, state, st.span);
+            }
             for (const auto& place : targets) {
                 for (int id : value.moves) {
                     if (place.path.root == local_root(id)) {
