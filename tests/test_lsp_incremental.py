@@ -83,6 +83,14 @@ pub struct Held {
 pub fn total(h: Held): u64 {
     return h.p.a + h.p.b as u64;
 }
+
+pub interface Measure {
+    fn measure(self: &Self): u64;
+}
+
+pub fn measured<T: Measure>(x: &T): u64 {
+    return x.measure();
+}
 """
 
 MAIN = """module main;
@@ -486,6 +494,24 @@ def run_shapes(crux, work, sequences, rng, checker):
             if ("E0412" in json.dumps(session.dump(main))) != code:
                 checker.failures += 1
                 print(f"FAIL shapes root {label}: E0412 expected={code}")
+        # HX1.7 (IS1 A2 prune RED): a root struct meets lib's interface through lib's generic
+        # bound, so lib's `measured<Mq>` instance records conformance / method entries naming
+        # the root target. Dropping the root's method or its `impl` must bring the error back
+        # on the root recheck, and a stale entry naming the old root must not survive it.
+        measure = ("fn use_measure(q: Mq): u64 { return lib::measured(&q); }\n")
+        method = "fn Mq.measure(self: &Mq): u64 { return self.m; }\n"
+        conforming, plain = "struct Mq impl lib::Measure { m: u64; }\n", "struct Mq { m: u64; }\n"
+        for label, text, code in (("lib bound", conforming + method + measure, None),
+                                  ("lib bound method removed", conforming + measure, "E0412"),
+                                  ("lib bound back", conforming + method + measure, None),
+                                  ("lib bound impl removed", plain + method + measure, "E0414"),
+                                  ("lib bound impl back", conforming + method + measure, None)):
+            session.change(main, MAIN + "\n" + text)
+            checker.check(session, main, f"shapes root {label}", root_only=True, allowed=("shape",))
+            found = json.dumps(session.dump(main))
+            if (code is None and ("E0412" in found or "E0414" in found)) or (code and code not in found):
+                checker.failures += 1
+                print(f"FAIL shapes root {label}: expected {code or 'no E0412 / E0414'}")
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)
