@@ -45,6 +45,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -138,6 +139,21 @@ def run_side(cruxc, env_extra, logs, item):
         process.communicate()
         return label, process.pid, "timeout"
     return label, process.pid, process.returncode
+
+
+def remove_stale(path, tries=20):
+    """Unlink a previous run's log. On Windows a just-exited compiler (or a scanner) can still hold the file
+    (WinError 32), so retry briefly; stale records must not reach `read_logs`, so give up loudly."""
+    for attempt in range(tries):
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt + 1 == tries:
+                raise
+            time.sleep(0.25)
 
 
 def read_logs(folder):
@@ -320,7 +336,7 @@ def main(argv=None):
     logs = {"reference": work / "log-reference", "candidate": work / "log-candidate"}
     for folder in logs.values():
         for stale in folder.glob("*.jsonl") if folder.exists() else []:
-            stale.unlink()
+            remove_stale(stale)
         folder.mkdir(parents=True, exist_ok=True)
     corpus = build_corpus(names, work, args.tier, args.seeds)
     print(f"corpus: {len(corpus)} programs ({', '.join(names)}; tier {args.tier})", flush=True)
