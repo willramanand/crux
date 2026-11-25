@@ -7463,6 +7463,29 @@ fn main():i32{
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
 
+    def test_closure_parameter_flow_rules(self):
+        # HX1.4 (L1499, D911): a Fn-bounded F holds its closure's loans, so in a generic body it
+        # cannot flow into another generic's (or struct's) unbounded T (E0204, `<ref T>` rule)
+        # and cannot be read out of raw memory (E0102, D665, at the instance). A raw write of F
+        # is unsafe code like a raw write of any borrow (the read side is what is refused).
+        for body, code in (
+                ("fn id<T>(x: T): T { return move x; }"
+                 " fn run<F: Fn(): i32>(f: F): i32 { let g = id(move f); return g(); }"
+                 " fn main(): i32 { let x = 5; return run(fn(): i32 { return x; }); }", "E0204"),
+                ("struct Keep<T> { v: T; }"
+                 " fn run<F: Fn(): i32>(f: F): i32 { let k = Keep<F> { v: move f }; return 0; }"
+                 " fn main(): i32 { let x = 5; return run(fn(): i32 { return x; }); }", "E0204"),
+                ("fn back<F: Fn(): i32>(p: &F, buf: &mut u64[8]): i32 { unsafe {"
+                 " let q = memory::transmute<F*>(&raw mut *buf); let g = q.read(); return g(); } }"
+                 " fn main(): i32 { var buf: u64[8] = [0; 8]; let x = 5;"
+                 " let k = fn(): i32 { return x; }; return back(&k, &mut buf); }", "E0102")):
+            with self.subTest(body=body):
+                source = self.fixture("module main; import std::memory;\n" + body + "\n")
+                result = self.invoke("build", source, "-o", source.parent / "f.exe",
+                                     "--format", "json")
+                data = self.envelope(result)
+                self.assertEqual([d["code"] for d in data["diagnostics"]][:1], [code], data)
+
     def test_fn_once_bound_runs(self):
         # R4d d4 slice 2 (D752): `F: FnOnce(A): R` takes any closure (Fn implies FnMut implies
         # FnOnce) and any fn pointer; `f(a)` passes `move f`, so an FnOnce closure's captures
