@@ -276,6 +276,14 @@ Rules:
     table's rules (no `fails`, may trap). `+% -% *%` stay non-overloadable (arithmetic rules above).
 11. A function compiled with features is not inlined into a caller without them (LLVM rule). This is documented
     and measured in the H7 kernels. [T8, T13]
+12. Scalar math methods on `f32` / `f64` (`sqrt cbrt hypot exp exp2 exp_m1 ln log2 log10 ln_1p powf powi sin cos
+    tan sin_cos asin acos atan atan2 sinh cosh tanh asinh acosh atanh floor ceil round round_ties_even trunc fract
+    abs copysign signum clamp mul_add to_radians to_degrees`) are compiler-known, need no import and are
+    correctly rounded: the same bits on every target and optimization level, never a platform libm. Exception:
+    f64 `sinh cosh tanh asinh acosh atanh` are within 1 ulp (still the same bits everywhere). They do not set errno
+    or trap; domain errors give NaN, poles give infinity. `sin_cos` returns `[sin, cos]` (`T[2]`); `clamp` passes
+    NaN through and does not check `lo <= hi`; `powi(n: i32)` is `powf(n as T)`. A program that calls none of them
+    links no math code. `std::math` holds the f64 constants (`PI`, `TAU`, `E`, `SQRT_2`, `LN_2`, ...). [T8, T13]
 
 ```c
 import std::arch;

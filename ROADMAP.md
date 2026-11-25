@@ -959,6 +959,8 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       `immintrin.h` / `arm_neon.h` twins on random inputs (aarch64 analysis-only until an ARM host)
 - [ ] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
       (`docs/PERFORMANCE.md` "H7"); gates
+- [x] H7.7 [O] (H7m) CR scalar math f32 / f64: vendored LLVM libc in builtins.a, compiler-known methods,
+      `std::math` constants, 0 ulp vectors (`h7-0b`, D920-D926; debt rows `H7.7`)
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 

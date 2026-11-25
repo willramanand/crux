@@ -199,6 +199,26 @@ once, so `+ - * /` give the correctly rounded result. Literals and casts round o
 through `f64`); a finite value too large for the target traps (P0004) or is refused when constant (E0501).
 On C boundaries they are `_Float16` / `__bf16`.
 
+`f32` and `f64` have math methods built in: `sqrt`, `exp`, `ln`, `powf`, `powi`, `sin`, `cos`, `sin_cos`,
+`atan2`, `hypot`, `floor`, `round_ties_even`, `clamp`, `mul_add` and the rest of the list in the spec. They need
+no import and are correctly rounded, so a result has the same bits on Windows, Linux and macOS, in debug and
+release builds. Bad inputs give NaN or infinity, never an error. Only programs that call them link the math
+code. Constants such as `PI` and `TAU` live in `std::math` (they are `f64`; `as f32` rounds them once).
+
+```crux run expect-exit=5
+module types::math;
+
+import std::math;
+
+fn main(): i32 {
+    let quarter = math::TAU / 4.0;
+    let x: f64 = 3.0;
+    let length = x.hypot(4.0);
+    let one = quarter.sin();
+    return (length * one).round() as i32;
+}
+```
+
 ```crux run expect-exit=0
 module types::halves;
 

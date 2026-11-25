@@ -189,6 +189,24 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   refused with `run` / `check` / `--emit-llvm` / `--sanitize` / `--test` (E0005). capabilities
   `code_generation` = `host_only` (host) / `codegen_only` (every other profile). Alt: one merged object
   (needs LLVMLinkModules2 + loses per-CGU parallel later) or `-o FILE` for single-CGU programs.
+- D920 (H7.7) Math members live in the runtime `builtins.a` next to the int128 helpers (one -O2 object per
+  function, `crux_math_<name>[f]`), not a separate `math.a`: one archive, members still lazy, no extra link arg.
+  Runtime fingerprint `crux-runtime-8`. Vendored freestanding (`LIBC_FULL_BUILD`, errno mode undefined, OS
+  macros undefined, `-fno-math-errno`): `llvm-nm -u` shows only `_fltused` (Windows). Alt: separate math.a.
+- D921 (H7.7) `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
+- D922 (H7.7) `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
+  checked (no panic, unlike Rust). Alt: P-code trap on lo > hi or NaN bounds.
+- D923 (H7.7) f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
+  with fdlibm formulas over the CR exp / expm1 / log / log1p: <= 1 ulp measured, same bits everywhere, not CR.
+  Alt: vendor CORE-MATH now (CR; later, debt row).
+- D924 (H7.7) Reference vectors = `tests/vectors/math.json` from scripts/gen_math_vectors.py (decimal oracle at
+  80 digits, seed 7707, 160 cases per function incl. specials + hard-ish ranges; f32 RNE via Fraction). Test
+  runs O0 + O2, 0 ulp (D923 rows 1). Exhaustive f32 / 10^7 f64 deferred (slow label, debt). Alt: mpmath dep.
+- D925 (H7.7) `powi(n: i32)` = CR `pow(x, n as T)` (not `llvm.powi`, which is repeated multiply): exact
+  for f64, f32 for |n| <= 2^24 (i32 -> f32 rounds beyond). Alt: int-exponent CR routine.
+- D926 (H7.7) `std::math` constants are `f64` only (19: PI, TAU, E, SQRT_2, FRAC_1_SQRT_2, LN_2, LN_10, LOG2_E,
+  LOG10_E, LOG2_10, LOG10_2, FRAC_PI_2/3/4/6/8, FRAC_1_PI, FRAC_2_PI, FRAC_2_SQRT_PI); `as f32` rounds once to
+  the nearest f32. Alt: `f32::PI` associated consts (needs builtin assoc consts) or `_F32` twins.
 - D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
@@ -297,6 +315,20 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   arm64 / ELF aarch64 / Mach-O arm64 / ELF riscv64 modules; test_cross_object_emission (6 profiles x O0 / O2:
   objdump format, symbols, aarch64 `adds` + undefined `crux_panic`; host object == linking build's stored
   object). Debt: hardening-debt.md `H7.0b` rows.
+- H7.7 (`h7-0b`): third_party/llvm-libc = 245 LLVM libc files at 6dfe1677 (MANIFEST, `-text`), copied by
+  `vendor_llvm_headers.py copy-libc-math` (compiles each wrapper for all 7 triples first). runtime/math.cpp =
+  one wrapper per object by KIND (1-6 libc shapes, 7-12 D923 derived); CMake CRUX_MATH_FUNCTIONS -> builtins.a
+  (D920); ctest `math-archive` (llvm-nm, no undefined but `_fltused`) + `llvm-libc-vendor`. Checker
+  `float_method` (src/checker.cpp) rewrites to Expr::PointerMethod `float.<op>` (cast_type T; E0102 on operand
+  type); `Backend::float_method` / `float_sin_cos` (src/lowering/expressions.cpp): sqrt / floor / ceil / round
+  / trunc / abs / copysign / mul_add = intrinsics; round_ties_even inline `(|x| + 2^p) - 2^p` + copysign (x86-64
+  v1 `llvm.roundeven` = `roundeven` libcall, absent in UCRT); fract = x - trunc; signum = select(uno, x,
+  copysign(1, x)); to_radians / to_degrees = one multiply; rest = `crux_math_*` declared on first use
+  (src/lowering/module.cpp resolve). Measured 0 ulp on every CR function f32 + f64 at O0 / O2, incl. f64 pow /
+  atan / atan2 (LLVM's table says 1 ulp; the 160-case set found none). Hello world --release 158720 B = main.
+  Perf vs UCRT (clang -O2 C loop, 10^7 calls, x86-64 v1 objects, ns/call crux / ucrt): sinf 5.4 / 4.2, expf
+  3.7 / 2.3, logf 2.8 / 2.4, sin 11.7 / 4.0, exp 5.9 / 3.1, log 4.3 / 3.5, pow 13.0 / 7.2 -> CR costs 1.2-2.9x,
+  mostly no FMA at v1 (fast tier H7.8 + FMA multiversion = debt). Debt: hardening-debt.md `H7.7` rows.
 - H7.1 (`h7-0`): checker `int_method` / `int_static` / `int_constant_call` (src/checker.cpp) rewrite to
   Expr::PointerMethod `int.<op>` (cast_type T) and fold constant operands (`fold_int_method`, 256-bit host
   bits; const items too). Lowering `Backend::int_method` (src/lowering/expressions.cpp): ctpop / ctlz / cttz
