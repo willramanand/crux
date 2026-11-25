@@ -121,6 +121,7 @@ def measure(crux, work):
     benchmark_builds.write_files(project, base, "crux")
     app = project / "crux" / "app"
     benchmark_builds.remove(app / ".crux")
+    benchmark_builds.remove(app / "crux.lock")  # a reused work dir may hold a lock from an older lock format
     timings = work / "timings.json"
     results = {}
     results["cold"] = build(crux, app, timings)
