@@ -14153,6 +14153,57 @@ fn main():i32{
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         self.assertEqual(caps["unsafe_checks"]["default"], {"O0": "on", "O2": "off"})
 
+    def test_unsafe_checks_zst_pointee(self):
+        # HX1.5 (A20, D685-D686): a zero-sized pointee has align 1 and no bytes, so an odd
+        # address, any add / sub / offset count, any slice length and any copy / fill count are
+        # fine: no P0008 at run time and no alignment / overflow check in the IR; a null view
+        # still panics (A24).
+        def build(body, *flags):
+            source = self.fixture("module main; import std::memory; struct Z{} "
+                                  "fn main():i32{var a:u32[4]=[0,0,0,0];let base=&raw mut a[0];"
+                                  "unsafe{let z=base.cast<u8>().add(1).cast<Z>();"
+                                  + body + "}return 7;}")
+            executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+            result = self.invoke("build", source, "-o", executable, "--format", "json", *flags)
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            return source, executable
+        fine = ("let v=z.read();z.write(Z{});*z=Z{};let w=*z;",
+                "let q=z.add(9223372036854775807).add(9223372036854775807);"
+                "let r=z.sub(9223372036854775807);let m:isize=-9223372036854775807-1;"
+                "let o=z.offset(m);if(q!=z||r!=z||o!=z){return 1;}",
+                "let c=z.cast_const();let s=Slice.from_raw_parts(c,9223372036854775807);"
+                "let t=SliceMut.from_raw_parts_mut(z,18446744073709551615);"
+                "if(s.len()!=9223372036854775807){return 2;}",
+                "memory::copy_nonoverlapping(z.cast_const(),z,5);"
+                "memory::copy(z.cast_const(),z,4611686018427387905);"
+                "memory::set_bytes(z,0,4611686018427387905);")
+        for body in fine:
+            for flags in ((), ("--release", "--unsafe-checks=on")):
+                with self.subTest(body=body, flags=flags):
+                    _, executable = build(body, *flags)
+                    out = subprocess.run([str(executable)], capture_output=True, text=True,
+                                         timeout=10 * SCALE)
+                    self.assertEqual(out.returncode, 7, out.stderr)
+                    self.assertNotIn("P0008", out.stderr)
+        source, executable = build("".join(fine))
+        result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        ir = "".join(slot_ir(path.parent) for path in
+                     (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                     if json.loads(path.read_text())["output"] == str(executable))
+        body = re.search(r"define internal i32 @crux_fn_main\$main\(.*?\n}\n", ir, re.S)
+        self.assertIsNotNone(body, ir[:2000])
+        # No alignment check at all; the one overflow check is the `u8` add making `z`. (The
+        # zero-address checks guard the views; the overlap check runs on 0-byte spans.)
+        self.assertNotIn("P0008.alignment", body[0])
+        self.assertEqual(body[0].count("P0008.overflow"), 1, body[0])
+        _, executable = build("var n0:usize=0;let n=(&raw mut n0).cast<const Z*>().read();"
+                              "let s=Slice.from_raw_parts(n,1);")
+        out = subprocess.run([str(executable)], capture_output=True, text=True,
+                             timeout=10 * SCALE)
+        self.assertNotEqual(out.returncode, 0, out.stderr)
+        self.assertIn("P0008: unsafe precondition violated: zero address", out.stderr)
+
     def test_unsafe_boundary_review(self):
         # H2.6 security review (raw-memory.md `### H2.6`): raw ops reached through every body kind
         # and call shape still need `unsafe { }`; an `unsafe fn` body is not an unsafe context.
