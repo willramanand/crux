@@ -1,6 +1,6 @@
 # H7 SIMD + numeric hardware (+ math lib phase H7m)
 
-Status: design (H7.0, 2026-11-23). Spec: `docs/Crux_Language_Spec.md` "SIMD and numeric hardware" (:221-299;
+Status: design done (H7.0, 2026-11-23; lanes / layout / ABI / f16 / GPU / arch inputs 2026-11-24). Spec: `docs/Crux_Language_Spec.md` "SIMD and numeric hardware" (:221-299;
 amendment §5; calls SH20-SH22). Rhift inputs (rhift-design.md §7, rhift branch g0-crux-layout): H7-1 `f16`, H7-2 math
 lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62). Hard rule: H7 + H7m before G2.
 
@@ -35,6 +35,88 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
    intrinsic -> compiler table (generated `.inc`), no per-build parse.
 6. Math (phase H7m): scalar CR functions vendored from LLVM libc (pinned checkout `C:\repos\llvm-cairn-23` @6dfe1677,
    same license + pipeline as `third_party/compiler-rt`) -> lazy archive; fast tier + linear algebra in Crux.
+
+## Lane semantics (H7.0 2026-11-24; H7.3 builds)
+- Lane `i` = array element `i` = byte offset `i * size(T)` (little-endian targets only; big-endian = H8 concern).
+  `to_array` / `from_array` / `load` / `store` keep lane order; `v[i]` checked (P0006 run time, E0501 constant).
+- Every lane is computed, then one check: integer `+ - *` -> `llvm.{s,u}*.with.overflow` i1 lanes,
+  `/ %` -> `icmp eq 0` (P0002) + signed `MIN / -1` (P0001), shifts `icmp uge width` (P0003). Masks OR-reduced
+  (`llvm.vector.reduce.or`) -> one cold branch; cold block names the first bad lane (D896). No partial result is
+  observable (trap before the value is used); wrapping `+% -% *%` = plain `add` / `sub` / `mul`.
+- Float lanes: IEEE per lane, no `fast` / `contract` flags (only `reduce_add_unordered` = `reassoc`). `mul_add` =
+  `llvm.fma` (libcall-free on targets without FMA via compiler-rt `fmaf` member, H7.7 archive).
+- Masks (D897, D898): `lanes_eq/ne/lt/le/gt/ge` on `Simd<T, N>` return `Simd<iK, N>` (K = bits of T: f32 -> i32,
+  f16 / bf16 -> i16, u64 -> i64): all-ones = true, zero = false. Truth of a lane = its sign bit, also for masks
+  built by hand -> `select(m, a, b)` = `select (icmp slt m, 0)`, `m.any()` / `m.all()` = reduce of the same i1
+  vector. Lowers to `blendvps` (SSE4.1) / `movmskps` + test (SSE2); NEON: `cmlt #0` folds away after a compare.
+  Mask bit ops (`& | ^ ~`) = integer lane ops, no new type (spec T7).
+- `shuffle(a, b, [i0, ..])`: index array length M (1..64) = result lanes, each index < 2N, constant (else E0852)
+  -> `shufflevector`. Single-input form `a.shuffle([..])` passes `a` as both inputs (no undef / poison lanes).
+- Conversions: `v as Simd<U, N>` lane-wise with scalar `as` rules (int narrowing / float -> int checked per lane,
+  P0004 + lane); different N = type mismatch (plain `as` error). Bit reinterpretation = `memory::bitcast<U>(v)` (spec §15,
+  equal size, Plain only, E0831 / E0832) -> vendor types (rule 9) reuse it, no new op.
+- Reductions: int `reduce_add` checked = wrapping reduce in 2x-width lanes (exact for N <= 64) + one range check
+  (i128 lanes: sequential checked adds); float ordered `reduce_add` = `llvm.vector.reduce.fadd` start `-0.0`, no
+  `reassoc` -> sequential (asm row: no `haddps`).
+  `reduce_min/max` floats follow D-H7.4.
+
+## Layout (CPU side)
+| type | size | align | Plain |
+|---|---|---|---|
+| `f16` / `bf16` | 2 | 2 | yes (D691) |
+| `Simd<T, N>`, N * size(T) a power of two | N * size(T) | x86-64 / riscv64: size; aarch64: min(size, 16) (D903) | iff T Plain |
+| `Simd<T, N>`, other N (`f32x3`, `<5 x f32>`) | next_pow2(N * size(T)) (`f32x3` 16, `<5 x f32>` 32) | as above | no (tail padding, D-H7.2) |
+- Probe 2026-11-24 (clang 23 `_Alignof(vector_size)` vs LLVM datalayout global align): x86-64 Win / Linux and
+  riscv64 = size (16 / 32 / 64 / 512); aarch64 clang caps at 16 while LLVM's default vector align is the size ->
+  Crux layout (`src/layout.cpp`) uses the clang value and lowering stores > 16 B vectors on aarch64 with
+  explicit `align 16` (no LLVM-struct-implied padding). Spec rule 1 "target data layout" -> "target C ABI layout
+  of the vector type" (edit in H7.3).
+- `Simd<f64, 64>` = 512 B, align 512 on x86 (huge, legal; D-H7.1 cap keeps it bounded). Stack slots over 16-byte
+  alignment use LLVM dynamic realign (already the case for `@layout::align`).
+
+## Vector ABI per target (C ABI = clang shape; probed clang 23 -O1, IR + asm)
+| target | 16 B vector arg | 16 B return | 32 B vector | `f16` / `bf16` | `f32x3` |
+|---|---|---|---|---|---|
+| win64 | pointer to caller copy (`movaps (%rcx)`) | XMM0 | arg by pointer; return YMM0 needs AVX (D-H7.3 E0851 on extern) | XMM0 (half / bfloat) | as 16 B |
+| win64 `vectorcall` | XMM0-5 by position, HVA <= 4 (codegen-control.md H6.3 owns cc) | XMM0 | YMM0-5 with AVX | XMM | as 16 B |
+| sysv x86-64 | XMM (SSE class) | XMM0 | AVX: YMM; no AVX: memory `byval` align 32 -> extern needs AVX (E0851) | XMM | `<3 x float>` in XMM |
+| aapcs64 (Linux / Win arm64) | V reg (`q`) | V0 | by reference + sret (no 256-bit regs) | H reg | coerced `<4 x i32>` (clang) |
+- Crux ABI (D-H7.3): Simd <= 16 B in vector regs by value, larger by hidden pointer (args) / sret (returns) on
+  every target -> callee and caller features never change the ABI; `f16` / `bf16` by value in FP regs.
+- C ABI lowering: `src/lowering/c_abi.cpp` gains a vector class per row above; win64 by-pointer and aarch64 `f32x3`
+  coercion are emitted explicitly (LLVM win64 CC does the pointer pass for `<4 x float>` IR, but Crux mirrors clang IR
+  so G5 snapshots match the twin). Twins per row in `tests/interop_twins` (aarch64 = IR equality only, D-H7.7).
+
+## f16 / bf16 (H7.2)
+- IR `half` / `bfloat`; ops = `fpext` to f32, op, `fptrunc` per operation (no excess precision kept across ops);
+  `sqrt`, `+ - * /` exact this way; `mul_add` via f64 (D-H7.5). Equality / ordering like f32 (NaN != NaN).
+- Casts: f16 <-> f32 / f64 widening exact; narrowing RNE single rounding (`__truncdfhf2`, `__truncsfbf2`; f64 ->
+  bf16 via round-to-odd f32, D900). Int -> f16 / bf16 single rounding (D900; probe: clang i64 -> `_Float16` =
+  `cvtsi2ss` + `__truncsfhf2` on x86 and `scvtf s` + `fcvt h` on aarch64 = double rounding, so Crux does not copy
+  clang here). f16 / bf16 -> int checked like f32 -> int.
+- Targets: x86-64 baseline has no f16 ops -> compiler-rt helpers; `f16c` / `avx512fp16` features (H7.4) let LLVM
+  use `vcvtph2ps` / native ops; aarch64 armv8.2 `fullfp16` native.
+
+## GPU layout of `Simd` / `f16` / `bf16` (Rhift H3-2, G1 gate; step H7.3g)
+- Rules = D-C60 table (layout-control.md); H7.3g turns them on in `src/layout.cpp` `gpu_check` /
+  `gpu_field_check` (rows land as data in H3.4b if that step runs first; else H7.3g adds them).
+- Accepted (CPU offset / size / align == GPU): `Simd<T, 2>` / `Simd<T, 4>` for T in {i32, u32, f32, f64, i64,
+  u64, f16, i16, u16, bf16} -> vecN (`f16x4` 8 / 8 == f16vec4; `f64x4` 32 / 32 == dvec4); `f16` / `bf16` scalars 2 / 2.
+- Rejected, E0841 naming field, CPU vs GPU numbers and the fix:
+  - `Simd<T, 3>`: CPU 16 B vs vec3 12 B (next field packs at +12 on GPU) -> fix `@layout::vec T[3]`.
+  - `Simd<T, 1>` or N > 4: no GPU vecN (D901) -> fix `T` or `T[N]`; T = i8 / u8 / i128 / u128 / bool -> no GPU scalar.
+  - `bf16` (scalar or lanes) under `hlsl_cbuffer`: HLSL has no bfloat16 (D902) -> fix `u16` + manual unpack.
+  - aarch64 vs x86 differ only for > 16 B vectors (D903), never GPU-legal (max dvec4 = 32 B: x86 align 32 ==
+    GPU 32; aarch64 align 16 != 32 -> E0841 on aarch64 hosts for `f64x4`, fix `@layout::vec f64[4]`).
+- Mismatch rejection = the measured layout check H3.4a already runs (offset, size, stride, straddle); H7.3g only
+  adds the type rows + messages, no new checker pass.
+
+## `std::arch` generator inputs (H7.5)
+- Surface + feature tags: pinned clang `immintrin.h` / `arm_neon.h` AST JSON (approach 5) -> names, params,
+  `__target__` features, constant-immediate params (`__builtin_constant_p` / `_Static_assert` ranges -> E0852).
+- Cross-checks (dev time, D899): clang `arm_neon.td` from the pinned LLVM checkout (same Apache-2.0-LLVM license);
+  Intel Intrinsics Guide `data-*.xml` and Arm ACLE intrinsics JSON only as optional local inputs (no redistribution
+  terms checked -> never vendored, skip with reason when absent). Generator output + its input hashes committed.
 
 ## Decisions (default taken; user may overrule)
 - D-H7.1 Lanes `1 <= N <= 64`, E0850 above (Rust parity; LLVM legalization of huge vectors = representation limit,
@@ -72,6 +154,20 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   `UVec2-4`. Answers Rhift H7-2: GPU-safe = Vec2, Vec4, Quat, Mat4, IVec / UVec 2 + 4; Vec3 via `@layout::vec`.
 - D-H7.13 O0 game perf: measure math lib O0 vs C++ glm -O0 twin (H7.9); over band -> std math leaves `alwaysinline`
   at O0 (A/B compile time). Measure first.
+- D896 Lane trap message names the first failing lane (`cttz` of the i1 mask bitcast to iN, cold block only -> no
+  hot cost). Alt: no lane index.
+- D897 Mask lane truth = sign bit (`select` / `any` / `all` on hand-built masks are defined, match `blendv` /
+  `movmsk`). Alt: bitwise select (`(m & a) | (~m & b)`, differs on non-canonical masks).
+- D898 Mask type = `Simd<iK, N>` signed, K = bits of T (f16 / bf16 -> i16). No `Mask` type (spec T7).
+- D899 `std::arch` inputs: pinned clang headers + `arm_neon.td` only committed / hashed; Intel XML + ACLE JSON
+  optional dev-time cross-checks, never vendored (redistribution terms unchecked).
+- D900 Narrowing to `f16` / `bf16` = one rounding: ints <= 32 bits via exact f64 then `fptrunc`; 64 / 128-bit ints
+  and f64 -> bf16 via round-to-odd to f32 then RNE (24 >= 11 + 2 bits, correct). Differs from clang 23 (double
+  rounding, probe above); C twins for these casts compare to an mpmath oracle, not clang.
+- D901 `@layout::gpu` `Simd<T, N>` with N = 1 or N > 4 -> E0841 (no GPU vecN). Alt: N = 1 as scalar.
+- D902 `bf16` under `hlsl_cbuffer` -> E0841 (no HLSL type); GLSL rules accept it (SPV_KHR_bfloat16), f16 = `half`.
+- D903 Simd align follows the target C ABI (clang): aarch64 caps at 16, x86-64 / riscv64 = size. Spec rule 1
+  wording changes in H7.3. Alt: LLVM datalayout align (C struct mismatch on aarch64 for > 16 B vectors).
 
 ## File map
 - Backend: `src/codegen/emit.cpp`, `src/codegen/emit.hpp`, `src/codegen/llvm_api.def`, `src/codegen/llvm_sink.cpp`
@@ -90,7 +186,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   src/codegen/arch_intrinsics.inc (generated), tests/vectors/f16.json, tests/interop_twins/test_c_simd.py,
   docs/manual/21-simd-numerics.md, docs/manual/22-math.md.
 
-## Steps phase H7 (7)
+## Steps phase H7 (8)
 - H7.0b [O] Cross object emission: bind AArch64 (+ RISCV for H8) `LLVMInitialize*` (verify `LLVM-C.dll` +
   `libLLVM-23.so` export them), TM CPU per arch ("generic" until H5.2), `--emit-obj` for non-host profiles, no link.
   Check: linux-arm64 / windows-arm64 objects disassemble as aarch64 (`llvm-objdump`); x86 IR + objects byte-identical
@@ -105,7 +201,13 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - H7.3 [O] `Simd<T, N>` (rules 1-4, 10; D-H7.1-D-H7.4): build, lanes, checked / wrapping ops, `lanes_*` masks,
   `select`, `any` / `all`, `shuffle` (E0852), reductions, checked `as`, `load` / `store`, math methods; debug info
   (vector DWARF, natvis); manual chapter 21. Check: each op x T x N in {1,2,3,4,8,16,64} vs scalar loop, O0 + O2;
-  trap per lane position; E0850 / E0852 / E0832 (`Simd<f32, 3>` bytes); asm rows SSE2 + NEON; D-C62 Simd rows on.
+  trap per lane position; E0850 / E0852 / E0832 (`Simd<f32, 3>` bytes); asm rows SSE2 + NEON; C ABI twins per
+  "Vector ABI per target" row (win64 by pointer, sysv XMM, aarch64 IR only); D896-D898, D903 layout.
+- H7.3g [O] GPU layout rows (Rhift H3-2, G1 gate): `Simd` / `f16` / `bf16` rows of D-C60 in `src/layout.cpp`
+  (section "GPU layout of `Simd` / `f16` / `bf16`", D901-D903); needs H7.2 + H7.3 (+ H3.4b `hlsl_cbuffer`, else
+  its bf16 row waits). Check: std140 / std430 / scalar / hlsl fixtures accept `f32x2` / `f32x4` / `f16x4` / `f64x4`
+  / `f16` / `bf16` at GPU offsets; E0841 + fix text for `f32x3`, `f32x8`, `Simd<f32, 1>`, `u8x4`, hlsl `bf16`;
+  ROADMAP H3-2 row ticked.
 - H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), detection (D-H7.6, D-H7.8). Needs H4.2,
   H4.3, H5.2, H6.3 (if H6.3 is late: cpuid via a runtime C archive member, swapped later). Check: dispatch fast on host,
   fallback under override; each safe context accepted, rest E0851; E0802; one atomic load per check (IR scan); no
@@ -138,6 +240,9 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   f32x4 add `addps` / `vaddps` / `fadd v.4s`; `mul_add` `vfmadd231ps` / `fmla`; shuffle `shufps` / `zip1`;
   ordered `reduce_add` = sequential `addss` (no `haddps`); checked i32x4 add = `paddd` + mask + one branch;
   `count_ones` popcount bit trick on SSE2, `popcnt` with feature, `cnt` NEON; f16 convert `vcvtph2ps` (f16c) / `fcvt`.
+- ABI: one C twin per "Vector ABI per target" row (args + returns, 16 / 32 B, `f32x3`, f16 / bf16), Win + Linux
+  run, aarch64 IR equality vs clang; casts to f16 / bf16 vs mpmath oracle (D900), not clang.
+- GPU (H7.3g): committed slangc / spirv-reflect / dxc fixtures (D-C61) gain Simd / f16 / bf16 structs.
 - Ulp: f32 exhaustive vs f64-CR reference, mpmath re-check within 1 f64 ulp of an f32 midpoint; f64 random + CORE-MATH
   worst-case lists vs mpmath (test-only, skip with reason if missing); special-value tables per function.
 - Determinism: fixed-input output hash Win == Linux; aarch64 rerun after H8.3 (none-arm64 under QEMU).
