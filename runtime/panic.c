@@ -239,8 +239,10 @@ uint64_t crux_rt_claim_main_thread(uint64_t id) {
 // leaves through _exit(3) instead (no atexit handlers, no stdio flush beyond the caller's).
 // A libFuzzer binary keeps abort(): its SIGABRT handler writes the crash-* reproducer, and _exit
 // reaches neither that handler nor libFuzzer's atexit callback. libFuzzer defines
-// __libfuzzer_is_present, so a non-null address means the fuzzer is linked in.
-#ifndef _WIN32
+// __libfuzzer_is_present, so a non-null address means the fuzzer is linked in. The weak probe is
+// ELF only: Mach-O ld64 refuses an undefined weak data reference without -U, so Darwin exits 3
+// unconditionally until a macOS host runs the fuzzer (H9).
+#if defined(__linux__)
 extern int __libfuzzer_is_present __attribute__((weak));
 #endif
 static _Noreturn void crux_panic_exit(void) {
@@ -248,9 +250,11 @@ static _Noreturn void crux_panic_exit(void) {
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     abort();
 #else
+#if defined(__linux__)
     if (&__libfuzzer_is_present != NULL) {
         abort();
     }
+#endif
     _exit(3);
 #endif
 }
