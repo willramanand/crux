@@ -18169,6 +18169,22 @@ fn main(): i32 {
         (source.parent/'left.cx').write_text('module left; pub fn read():i32{return 26;} pub fn more(){}')
         self.assertEqual(build(26),(3,1))  # the defining module's interface: app rebuilds too
 
+    def test_pub_import_layout_change_rebuilds_importer(self):
+        # HX1.7 (D833 RED): the importer reads a field of a struct it names only through a
+        # facade's `pub import`; a layout change in the defining module must rekey the importer's
+        # CGU, or its stale field offset reads the wrong field (exit 1 instead of 2).
+        source=self.module_fixture({'main.cx':'module app; import facade::Pair; import facade::make; fn main():i32{let p:Pair=make(); return p.b;}',
+            'facade.cx':'module facade; pub import left::Pair; pub import left::make;',
+            'left.cx':'module left; pub struct Pair{pub a:i32; pub b:i32;} pub fn make():Pair{return Pair{a:1,b:2};}'})
+        output=source.parent/('layout.exe' if os.name=='nt' else 'layout')
+        def run():
+            report=self.envelope(self.invoke('build',source,'-o',output,'--format','json'))
+            self.assertEqual(report['status'],'success',report)
+            return subprocess.run([str(output)],timeout=10 * SCALE).returncode
+        self.assertEqual(run(),2)
+        (source.parent/'left.cx').write_text('module left; pub struct Pair{pub b:i32; pub a:i32;} pub fn make():Pair{return Pair{a:1,b:2};}')
+        self.assertEqual(run(),2)
+
     def test_pub_import_rebinding_rekeys_importers(self):
         # R5.3d fix: rebinding a facade's alias to another item rebuilds the importers, whether
         # they name it by symbol import (`import facade::pick;`) or by qualification.
@@ -18576,6 +18592,46 @@ fn main(): i32 {
                 source=self.fixture('module invalid;'+annotation+' fn missing(){}')
                 data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
+
+    def test_target_nested_condition_trees_fuzz(self):
+        # HX1.7 (debt build-config H5 FAST): seeded random any / all / not trees up to depth 7
+        # over every predicate kind, evaluated here and by cruxc per target. Each tree gates two
+        # `g<i>` overloads (bool when true, i32 when false) and `check` passes the literal this
+        # evaluator picks, so one wrong verdict is an argument-type error naming that `g<i>`.
+        targets=json.loads(self.invoke('capabilities').stdout)['targets']
+        values={'os':['windows','linux','macos','uefi','none'],'arch':['x86_64','aarch64','riscv64'],
+                'family':['windows','posix','freestanding'],'abi':['msvc','sysv','darwin','aapcs64','efiapi'],
+                'env':['msvc','gnu','darwin','none'],'endian':['little','big'],'pointer_width':['16','32','64']}
+        def truth(target,kind,value):
+            if kind=='family':
+                return value in target['families']
+            if kind=='endian':
+                return value=='little'
+            if kind=='pointer_width':
+                return int(value)==target['pointer_bits']
+            return target[{'env':'environment'}.get(kind,kind)]==value
+        rng=random.Random(0x4a17)
+        def tree(depth):
+            if depth==0 or rng.random()<0.3:
+                kind=rng.choice(sorted(values))
+                value=rng.choice(values[kind])
+                return f'{kind}("{value}")',lambda target:truth(target,kind,value)
+            shape=rng.choice(('all','any','not'))
+            parts=[tree(depth-1) for _ in range(1 if shape=='not' else rng.randint(1,3))]
+            text=shape+'('+', '.join(part[0] for part in parts)+')'
+            if shape=='not':
+                return text,lambda target:not parts[0][1](target)
+            combine=all if shape=='all' else any
+            return text,lambda target:combine(part[1](target) for part in parts)
+        trees=[tree(7) for _ in range(300)]
+        declarations=''.join(f'@target::{text} fn g{i}(x:bool){{}}\n@target::not({text}) fn g{i}(x:i32){{}}\n'
+                             for i,(text,_) in enumerate(trees))
+        for target in targets:
+            with self.subTest(target=target['name']):
+                calls=''.join(f'g{i}({"true" if verdict(target) else "1"});' for i,(_,verdict) in enumerate(trees))
+                source=self.fixture('module nested;\n'+declarations+'fn check(){'+calls+'}')
+                data=self.envelope(self.invoke('check',source,'--target',target['name'],'--format','json'))
+                self.assertEqual(data['status'],'success',data['diagnostics'][:3])
 
     def test_build_profile_and_feature_conditions(self):
         # H5.3b: `@build::profile` follows --release / --profile (custom names inherit the
