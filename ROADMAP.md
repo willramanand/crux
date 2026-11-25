@@ -966,6 +966,10 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       traps on `lo > hi` or NaN bound (P-code, like Rust's panic), D923 -> vendor CORE-MATH (MIT) CR f64
       `sinh cosh tanh asinh acosh atanh` (one object per fn, lazy; replaces fdlibm-derived versions; 0 ulp
       vectors). Spec + tests + manual rows.
+- [x] H7.7g [O] so-0 carries (lane B, D931-D933): Linux libm-free float rounding / fma (inline below
+      SSE4.1, `crux_math_fma{f}` below FMA); H7.7f nits (constant clamp bounds E0501, Simd shift target,
+      core-math `--check` ties MANIFEST); PathView text API (`PathView.posix("a/b")`, `*_bytes` forms,
+      `PathLike` params on `join` / `push` / `std::fs` / `Library.open`)
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 
@@ -1458,7 +1462,8 @@ not after thousands of call sites. Nothing frozen (no compat shims). Today: 40 f
 few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-specific code split across `os`,
 `sys/*`, `win/*`, `dylib`, `process`, `env`.
 
-- [ ] SO.0 [O] Design doc `docs/architecture/std-organization.md` (planner): audit every std module + public item
+- [ ] SO.0 [O] **doc ready for user review** (so-0, D934-D941 open calls). Design doc
+      `docs/architecture/std-organization.md` (planner): audit every std module + public item
       (what, who uses it, dupes, misplaced items); target tree (layers core -> alloc -> collections / text -> io / fs /
       os -> platform `sys::{windows, posix}`, `win::*`); naming rules (modules, types, methods: Guava + modern C#
       collection style, memory collections-api-style; std-standards.md quality bar); prelude / auto-import set;

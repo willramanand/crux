@@ -1,0 +1,183 @@
+# Std organization (SO.0)
+
+Status: doc ready for user review (ROADMAP SO.0). Nothing moved yet; SO.1-SO.3 follow review.
+
+## Problem
+
+User 2026-11-25: std is "just functions and files thrown about". 40 files, 14,164 lines: a flat `std/*.cx`
+plus six sub-trees (`collection/`, `memory/`, `string/`, `ffi/`, `sys/`, `win/`). OS code is split over `os`,
+`env`, `process`, `dylib`, `sys/*`, `win/*`; `sync.cx` holds seven concepts; `io.cx` is 1,249 lines. Rhift
+(G1), Ptah, the self-hosted compiler and Vortex are the first big std consumers: reorganize once now, before
+thousands of call sites exist. Nothing is frozen (no compat shims, memory autonomy-refactors).
+
+Spec 16 stays: one public root `std` (no separate `core` / `alloc` roots); layers are a dependency rule
+inside it; using one facility pulls in nothing else (memory pay-for-what-you-use).
+
+## Audit (2026-11-25, `find stdlib -name '*.cx'` + `pub` counts + module headers)
+
+| module (file) | lines / pub | holds | finding |
+|---|---|---|---|
+| `std::ops` | 162 / 25 | operator interfaces, `Ordering`, `Range` | ok (core) |
+| `std::iter` | 14 / 1 | `Iterator` | ok; adapters missing (SO.2 scope note) |
+| `std::cell`, `std::atomic` | 65 / 7, 61 / 7 | `Cell`; `Atomic`, `MemoryOrder` | ok; both core |
+| `std::hash` | 316 / 26 | `Hash`, `Hasher`, `SipHash13`, primitive impls | ok |
+| `std::slice` | 384 / 26 | split borrows + free fns (`eq`, `starts_with`) | free fns -> methods on `Slice<T>` (D937) |
+| `std::math` | 44 / 19 | f64 constants only | name ok; methods are built-in |
+| `std::ascii` | 84 / 14 | sealed `u8` class / case methods | text concept -> `std::string::ascii` |
+| `std::string` (+ `view`, `utf8`, `utf16`) | 302 + 25 + 310 + 439 | `String`, `Split`, `StringView`, codecs | ok tree; `utf16` is Windows text, stays (WTF-8) |
+| `std::fmt` | 296 / 19 | `Writer`, `Describe`, `Buffer` | ok |
+| `std::memory` (+ `core`, `alloc_ref`, `testing`) | 38 + 309 + 183 + 155 | facade, `Allocator`, `Heap`, `AllocRef`, test allocators | ok; `InteriorMut` beside `Cell`? keep (raw) |
+| `std::arena` | 278 / 6 | `Arena` | allocator -> `std::memory::arena` |
+| `std::shared` | 177 / 12 | `Shared` / `Weak` (Rc) | ok name; Arc twin lives in `sync` (dupe concept, split names) |
+| `std::collection` (+ `hash_map`, `hash_set`) | 410 + 934 + 271 | `ArrayList` in the facade file, `Map`, `Set` | `ArrayList` -> own leaf `array_list` |
+| `std::io` | 1,249 / 50 | `Error`, `Read` / `Write`, stdio, `Printer`, `BufWriter` | split: `io::{error, stdio, buffered}` leaves, facade keeps names |
+| `std::fs`, `std::path` | 789 / 27, 856 / 48 | files, dirs, metadata; lexical paths, `PathLike` | ok (D933 text API done) |
+| `std::ffi` (+ `cstr`) | 260 + 66 | `OsString` / `OsStr`, `CString`, `WString`; `CStr`, `WStr` | ok (Rust `std::ffi` shape) |
+| `std::env`, `std::process` | 92 / 3, 20 / 1 | args / vars / cwd; `exit` | ok; `process` grows with R6a.5 spawn |
+| `std::os` | 146 / 10 | `WaitHandle` only | name too broad -> `std::os::wait` leaf, `os` = facade |
+| `std::dylib` | 355 / 12 | `Library`, `Symbol` | ok |
+| `std::thread`, `std::time` | 579 / 22, 65 / 9 | threads, scope; `Duration` | ok |
+| `std::sync` | 841 / 48 | `Mutex`, `Condvar`, `Once`, `Barrier`, `AtomicShared`, `AtomicWeak`, channel | split leaves; facade keeps names |
+| `std::sys::{posix, windows}` | 1,422 / 61, 1,648 / 51 | OS backends | `pub` only for std (visibility, D939) |
+| `std::sys::cmdline`, `std::sys::rt` | 117 / 1, 7 / 1 | Windows argv split; runtime hooks | `cmdline` -> `sys::windows::cmdline` |
+| `std::win::{com, ole}` | 315 / 31, 80 / 3 | COM, apartments | ok (user-facing Windows API) |
+
+Dupes / misplaced: `ArrayList` in a facade file; `arena` beside `memory`; `ascii` beside `string`; `Shared` vs
+`AtomicShared` in two layers (fine: Rust `rc` / `sync::Arc`, names say it); slice free fns vs methods;
+`sys/cmdline` (Windows only) at `sys` root. Docs: every file has a header (40/40), none states its layer.
+
+## Target tree (layers = allowed imports, lower never imports higher)
+
+```
+core      ops iter cell atomic hash slice math time(Duration) fmt(Writer, Describe)
+          string::{view, utf8, utf16(views), ascii}           no allocator, no OS
+alloc     memory::{core, alloc_ref, arena, testing} shared    allocator only
+coll/text collection::{array_list, hash_map, hash_set} string(String, Split) fmt(Buffer)
+os        io::{error, stdio, buffered} fs path env process os::wait ffi(+cstr) dylib thread sync::{..}
+platform  sys::{posix, windows(+cmdline), rt}  win::{com, ole}  (sys: std-internal)
+```
+
+SO.3 adds a ctest: each module's imports respect the layer table (a `core` module importing `collection` fails).
+
+## Naming rules
+
+- Modules: singular snake_case concept (`collection`, `string`, `path`); one module = one concept; a facade
+  file (`collection.cx`) only re-exports and documents its leaves; leaves are named for the type they hold.
+- Types PascalCase nouns; interfaces name a capability (`Hash`, `Read`, `PathLike`); no `I` prefix.
+- Constructors (Guava + modern C#, memory collections-api-style): `new()` empty, `with_capacity(n)`,
+  `using(alloc)`, `from(x)` copy-convert, `from_bytes` / `from_utf8` checked, `of(a, b, ..)` small literal lists,
+  collection literals where the language has them; builders for >3 options (`OpenOptions`, `thread::Builder`).
+- Conversions (Rust): `as_*` free borrow, `to_*` copies / allocates, `into_*` consumes; `view()` = borrowed twin.
+- Queries: `len`, `is_empty`, `contains`, `get(k): V?` (C# `TryGetValue` folded into an optional), `entry`.
+- Failure: `fails E` result; `try_*` only beside an infallible twin that panics or allocates; `*_or` defaults.
+- Quality bar: docs/architecture/std-standards.md (RFC conformance, vectors, fuzz, perf parity).
+
+## Prelude / auto-import
+
+Today: only `StringView` is implicit (literals). Proposal D934: prelude = names, not loading: `StringView`,
+`String`, `ArrayList`, `Map`, `Set`, `Ordering`, `Iterator`; a name resolves (and its unit loads) only on use,
+so hello world stays at 156,672 B (size gate). Everything else needs `import`.
+
+## Module doc header rule (SO.3 ctest)
+
+First doc line: `/// <Concept> (<design doc>, <step>): <one sentence>.` Second paragraph line `/// Layer: core|alloc|
+coll|os|platform.` Leaves name their facade. Checker: every std source file has both; layer matches the table.
+
+## Visibility
+
+`pub` = user API. Std-internal items (all of `sys::*`, `sys::rt`, `memory::core` raw helpers, test hooks) need a
+std-only visibility: D939 proposes `pub(std)` (visible to shipped std units only, as sealed StringView methods are
+today); until then they stay `pub` and doc says "std-internal".
+
+## Comparison
+
+| | layering | prelude | OS split | collections |
+|---|---|---|---|---|
+| Rust std | `core` / `alloc` / `std` roots | large (Vec, String, Option..) | `std::os::{unix, windows}`, `sys` private | `std::collections` + Vec in prelude |
+| .NET BCL | assemblies, `System.*` namespaces | `global using` per project | `RuntimeInformation`, P/Invoke | `System.Collections.Generic` |
+| Go std | flat packages, internal/ | none (builtins only) | `syscall`, `golang.org/x/sys` | slices / maps builtin + `container/*` |
+| Zig std | one root, lazy | none | `std.os`, `std.posix` | `std.ArrayList`, `std.HashMap` |
+| Crux (target) | one root, layer rule + ctest | 7 names, lazy | `sys` internal, `win` public | `std::collection` facade + leaves |
+
+## Old -> new move map (SO.1, by script)
+
+| old | new |
+|---|---|
+| `std::arena::Arena` | `std::memory::arena::Arena` (facade `std::memory::Arena`) |
+| `std::ascii` | `std::string::ascii` |
+| `ArrayList` in `collection.cx` | leaf `std::collection::array_list` (facade path unchanged) |
+| `std::io` one file | leaves `io::error`, `io::stdio`, `io::buffered` (facade paths unchanged) |
+| `std::sync` one file | leaves `sync::{mutex, condvar, once, barrier, arc, channel}` (facade paths unchanged) |
+| `std::os::WaitHandle` | leaf `std::os::wait` (facade unchanged) |
+| `std::sys::cmdline` | `std::sys::windows::cmdline` |
+| `slice::eq(a, b)` / `slice::starts_with` | methods `a.equals(b)` / `a.starts_with(b)` (SO.2, D937) |
+
+Facade-preserving moves change file layout only; user import paths change for `arena`, `ascii`, `cmdline`.
+
+## Call-site friction audit
+
+`python scripts/std_friction_scan.py` over 48,519 Crux lines (std, fmt-cx, examples, manual / agent fences,
+Crux programs embedded in tests). Ranked (2026-11-25, after D933):
+
+| # | pattern | total | std | tools | manual | tests | fix |
+|---|---|---|---|---|---|---|---|
+| 1 | `as` cast | 970 | 185 | 59 | 96 | 624 | L: lossless widening implicit (D935) |
+| 2 | `.get()` | 364 | 61 | 0 | 28 | 273 | keep: `Cell` / atomic / guard reads are the visible cost |
+| 3 | `x.bytes()` | 266 | 42 | 179 | 1 | 44 | API: `StringView.byte(i)` (D936) |
+| 4 | `"lit".bytes()` | 148 | 24 | 3 | 14 | 107 | API: `Bytes` interface on byte-sink params (D937) |
+| 5 | `.as_slice()` | 122 | 67 | 28 | 2 | 25 | API: slice methods + `Bytes` (D937) |
+| 6 | `&*` re-borrow | 107 | 18 | 0 | 0 | 89 | keep: borrow-checker tests |
+| 7 | `.as_bytes()` | 92 | 21 | 25 | 0 | 46 | API: `Bytes` (D937) |
+| 8 | wrapper ctor around literal | 60 | 1 | 0 | 16 | 43 | API: text params (D938) |
+| 9 | `.view()` | 58 | 5 | 15 | 3 | 35 | API: text params (D938) |
+| 10 | `.len() as ..` | 38 | 0 | 0 | 3 | 35 | keep: narrowing must stay visible |
+| 11 | `'c' as u8` | 32 | 0 | 0 | 4 | 28 | none: use `b'c'` (scripted in SO.2) |
+| 12 | `.to_path()` | 12 | 6 | 5 | 0 | 1 | keep: allocates |
+| 13 | `Some(..)` | 1 | 0 | 0 | 1 | 0 | none: `T` -> `T?` is implicit |
+
+D933 (this step) already cut wrapper ctors 75 -> 60 and `"lit".bytes()` 185 -> 148 (scan at main 7396e4a1).
+Top receiving APIs: `"lit".bytes()` -> `io::write_all` 21, `fs::write_atomic` 14, `fs::write_file` 6,
+`collection::extend_from_slice` 7; `x.bytes()` -> fmt-cx `src.bytes()[i]` (179 in tools); `as` -> `as i32` 422
+(test exit codes), `as usize` 121, `as u64` 106, `as u32` 104, `as u8` 91.
+
+Fixes, before -> after:
+
+1. Widening (D935, L route; visible-cost rule holds: free + lossless; spec rule 11 filter: removes noise, adds no
+   concept). Only same-sign-or-unsigned-to-wider-signed, never narrowing / sign change / int<->float.
+   `self.fmt_unsigned(value as u64);` -> `self.fmt_unsigned(value);`
+2. Byte of text (D936, API): `if (src.bytes()[i] == b'_')` -> `if (src.byte(i) == b'_')` (bounds-checked, u8).
+3. Byte sinks (D937, API): `pub interface Bytes { fn as_bytes(self: &Self): Slice<u8> from self; }` on
+   `Slice<u8>`, `StringView`, `String`, `ArrayList<u8>`, `OsString`; `io::write_all`, `fs::write_*`,
+   `extend_from_slice` take `<ref B: Bytes>`.
+   `try fs::write_file("a.txt", "hi".bytes());` -> `try fs::write_file("a.txt", "hi");`
+   `io::write_all(&mut o, out.as_slice())` -> `io::write_all(&mut o, &out)`
+4. Text params (D938, API, same pattern as D933 `PathLike`): `Text` interface on `StringView` / `String`; params
+   that only read text take `<ref T: Text>`. `env::var_os(name.view())` -> `env::var_os(&name)`.
+5. Literal chars: `'-' as u8` -> `b'-'` (no API change; SO.2 script).
+
+Re-run the scan after SO.2: rows 1, 3, 4, 5, 7, 8, 9, 11 must drop; numbers go here.
+
+## Open calls (user review)
+
+- D934 prelude = 7 names (lazy). Alt: none (Go / Zig), or Rust-size.
+- D935 implicit lossless integer widening (L / GE route). Alt: keep every `as` (Rust).
+- D936 `StringView.byte(i)`. Alt: `Index<usize>` on StringView (Rust refuses: bytes vs chars).
+- D937 `Bytes` interface + slice free fns -> methods. Alt: `Slice<T>` coercion from `&ArrayList<T>` (L, hidden).
+- D938 `Text` interface for text params. Alt: `&String` -> `StringView` coercion (L).
+- D939 `pub(std)` visibility for `sys::*`. Alt: doc-only "std-internal".
+- D940 facade + leaf rule (files may split, import paths stay). Alt: user-visible leaf paths everywhere.
+- D941 layer ctest blocks upward imports. Alt: doc-only layers.
+
+## Steps
+
+- SO.1 moves by script per the move map (files, imports, std-index, manual, tests, LSP / fmt fixtures); no
+  behavior change; G1-G3 green.
+- SO.2 API per accepted calls (D935-D940), naming rules, dedupe, friction fixes; spec / manual / import hints;
+  re-run `scripts/std_friction_scan.py`, record counts above.
+- SO.3 module doc headers + layer line, std-index sections per layer, header + layer ctest (D941).
+- Sign-off: user reads std-index tree + one sample module.
+
+## Verification
+
+Scan script committed (`scripts/std_friction_scan.py`, numbers above reproducible); SO.1 = no-diff behavior (G1-G3,
+size gate 156,672 B); SO.2 = scan counts drop; SO.3 = header + layer ctest fails on a planted violation.
