@@ -13510,16 +13510,19 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
-        # Out of bounds: the checked index inside slice::swap panics (P0006).
+        # Out of bounds: the checked index inside slice::swap panics (P0006), O0 and O2.
         source = self.fixture("module main; import std::slice; fn main(): i32 {"
                               " var arr: i32[2] = [1, 2]; slice::swap<i32>(&mut arr, 0, 2);"
                               " return 0; }")
         executable = source.parent / ("program.exe" if os.name == "nt" else "program")
-        result = self.invoke("build", source, "-o", executable, "--format", "json")
-        self.assertEqual(result.returncode, 0, self.envelope(result))
-        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn("P0006: index out of bounds", run.stderr)
+        for mode in ([], ["--release"]):
+            with self.subTest(oob=mode):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("P0006: index out of bounds", run.stderr)
         # Aliasing stays rejected: one place twice, two indexes of one array (use slice::swap).
         for body in ("var a: i32 = 1; memory::swap(&mut a, &mut a);",
                      "var arr: i32[2] = [1, 2]; memory::swap(&mut arr[0], &mut arr[1]);",
@@ -13677,7 +13680,7 @@ fn main():i32{
                 self.reject(head + body, code, env=recheck)
 
     def test_std_slice_split_mut_matrix(self):
-        # HX1.6 (DF.3c slice 2 FAST debt): split_first_mut / split_at_mut beyond u32: a
+        # HX1.6 (DF.3c slice 1 + 2 FAST debt): split_first(_mut) / split_at(_mut) beyond u32: a
         # noncopyable element with a drop (values moved between the parts via replace, an
         # assignment drops the old element once, scope end drops each once), a zero-size T
         # (lengths only), zero-length arrays (data pointer of an empty view); O0 + O2 + ASan.
@@ -13727,12 +13730,34 @@ fn main():i32{
                 if (z.left.len() != 0 || z.right.len() != 0) { return 9; }
                 return 0;
             }
+            // The shared twins (DF.3c slice 1): split_first / split_at on the same matrix.
+            fn shared(): i32 {
+                let xs: Item[3] = [Item { v: 1 }, Item { v: 2 }, Item { v: 3 }];
+                let f = slice::split_first<Item>(&xs);
+                if (f.first.v != 1 || f.rest.len() != 2 || f.rest[1].v != 3) { return 40; }
+                let a = slice::split_at<Item>(&xs, 2);
+                if (a.left.len() != 2 || a.right[0].v != 3) { return 41; }
+                let b = slice::split_at<Item>(a.left, 0);
+                if (b.left.len() != 0 || b.right[1].v != 2) { return 42; }
+                let zs: Zst[2] = [Zst {}, Zst {}];
+                let z = slice::split_at<Zst>(&zs, 1);
+                if (z.left.len() != 1 || z.right.len() != 1) { return 43; }
+                let zf = slice::split_first<Zst>(&zs);
+                if (zf.rest.len() != 1) { return 44; }
+                let none: Item[0] = [];
+                let e = slice::split_at<Item>(&none, 0);
+                if (e.left.len() != 0 || e.right.len() != 0) { return 45; }
+                return 0;
+            }
             fn main(): i32 {
                 let r = items();
                 if (r != 0) { return r; }
                 if (DROPS.load() != 7) { return 20 + DROPS.load() as i32; }
                 let z = zero_size();
                 if (z != 0) { return z; }
+                let s = shared();
+                if (s != 0) { return s; }
+                if (DROPS.load() != 10) { return 50; }
                 return 42;
             }
             """)
