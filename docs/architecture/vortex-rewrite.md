@@ -457,6 +457,11 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
   the playable baseline and the parity target), but pause its world-representation phases (68.54 mesher emitters,
   68.57 slope coverage, 68.6 faceted world, the world-streaming rewrite) so that work is not done twice.
   Alternatives: freeze C++ entirely (stable baseline, no playable progress), or continue everything (moving target).
+- **D-V22 [L] Roadmap scope (lead call 2026-11-25, user asked; overrule anytime).** One merged Crux Vortex roadmap,
+  not "parity then continue": V1 planning step (before V2) triages every C++ roadmap item (built, future, planned
+  rework) -> keep / rethink / merge-into-rework / drop. Design sees the future set (e.g. admin console 76.89,
+  construction rework); build order hits a **parity milestone** early (playable, compared vs C++, then C++ retired);
+  a future item goes before parity only when doing it first is cheaper than twice (faceted world).
 - **D-V6 [L] Start point.** **User 2026-11-22: after G4 as before** (all of V2+ waits for G4 full Rhift; design doc now). Default was: design now (this doc); headless world prototype (V2-V6) as soon as R5
   collections land, before G1 / G4; engine slice (V7+) after R6a + H9 + G2. This moves V ahead of the old "after G4"
   slot (proposal in ROADMAP Order, pending your call).
