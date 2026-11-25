@@ -2170,6 +2170,8 @@ class BorrowChecker {
     // R4b b7 (D745): per `&R` parameter symbol, the references its referent carries (`at` = the
     // borrowed field path inside R); each loan is a child of the parameter's own loan.
     std::unordered_map<int, std::vector<Reference>> carried_parameters;
+    // R4-5 (D1025): each by-value parameter loan (made at entry) -> its parameter index.
+    std::unordered_map<int, size_t> value_loan_parameter;
     // DF.3b slice 5 (D767): the second carried level. Per `&R` parameter symbol, for each
     // reference field of R whose referent carries loans (`f: &F`, F a `ref` parameter), the
     // referent's loans at {parameter, [carried_loans, field.., carried_loans, at..]}, each a child
@@ -2604,11 +2606,20 @@ class BorrowChecker {
                 }
                 break;
             }
+            // R4-5 (D1025): a container store's own by-value sources may go anywhere in `*self`.
+            const auto parameter = direct_parameter(target.path);
+            const auto relaxed = [&](const Reference& reference) {
+                return parameter && relaxed_store(*parameter, reference.loan);
+            };
+            if (!carried && std::all_of(stored.begin(), stored.end(), relaxed)) {
+                continue;
+            }
             if (!carried) {
                 source.fail("E0204", rule, span);
             }
             for (const auto& reference : stored) {
                 const bool held =
+                    relaxed(reference) ||
                     std::any_of(carried->begin(), carried->end(), [&](const Reference& inner) {
                         return inner.at == reference.at &&
                                (inner.loan == reference.loan ||
@@ -2706,6 +2717,125 @@ class BorrowChecker {
         }
         return result;
     }
+    // R4-5 (D1025): the index of the parameter whose referent `path` names directly (no reference
+    // field, owner or call-origin step on the way), if any.
+    std::optional<size_t> direct_parameter(const Path& path) const {
+        if (!path.root.is_parameter()) {
+            return std::nullopt;
+        }
+        for (const size_t field : path.fields) {
+            if (field == carried_loans || field == owner_deref || returned_origin(field) ||
+                fresh_field(field)) {
+                return std::nullopt;
+            }
+        }
+        const auto found = parameter_roots.find(path.root);
+        if (found == parameter_roots.end()) {
+            return std::nullopt;
+        }
+        return found->second;
+    }
+    // R4-5 (D1025, the D-C316 callee relaxation for container stores): this function's own
+    // signature makes `dest` a `whole` store target of by-value `T` sources, so its callers
+    // account for every loan such a source carries (D1023 placement). Storing one of those
+    // anywhere into `*dest` needs no check here. Only the parameter's own entry loans count:
+    // a reborrow or split of one leaves the source usable here, an alias of what is stored.
+    bool relaxed_store(size_t dest, int loan) const {
+        if (!function.store_into) {
+            return false;
+        }
+        for (const auto& entry : *function.store_into) {
+            if (!entry.whole || entry.dest != dest) {
+                continue;
+            }
+            for (const auto& from : entry.sources) {
+                if (from.kind != StoreInto::Value) {
+                    continue;
+                }
+                for (const auto& [id, index] : value_loan_parameter) {
+                    if (index == from.index && id == loan) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    // R4-5 (D1018, D1023-D1025): a `whole` store plan entry (`ArenaList.push`, a container store).
+    // A local dest takes the loans at its root (opaque list) or at each of its referent's
+    // borrow positions (any field may hold them). A dest that is this function's own parameter
+    // takes the loans its signature covers (relaxed_store) and, for the opaque list, loans the
+    // list already holds at any position; other loans follow the same-loan store (E0204).
+    void whole_store_call(const Expr& e, const StoreInto& entry, const Type& referent,
+                          const LoanSet& loans_in, const LoanSet& targets, State& state) {
+        const Span span = e.args[entry.sources[0].index]->span;
+        LoanSet placed;
+        if (entry.opaque) {
+            for (auto reference : loans_in) {
+                reference.at.clear();
+                placed.insert(reference);
+            }
+        } else {
+            std::vector<std::pair<Projection, Type::Form>> leaves;
+            borrow_paths(referent, {}, leaves);
+            for (const auto& [at, kind] : leaves) {
+                for (auto reference : loans_in) {
+                    reference.at = at;
+                    placed.insert(reference);
+                }
+            }
+        }
+        for (const auto& target : targets) {
+            const auto& loan = loans.at(static_cast<size_t>(target.loan));
+            if (loan.path.root.is_local() && loan.path.fields.empty() &&
+                borrowed_carried.contains(target.loan) && local_find(state, loan.path)) {
+                const Path path = loan.path;
+                store_into_local(path, placed, state);
+                continue;
+            }
+            if (!region_checks) {
+                continue;
+            }
+            const auto parameter = direct_parameter(loan.path);
+            LoanSet rest;
+            for (const auto& reference : loans_in) {
+                if (!parameter || !relaxed_store(*parameter, reference.loan)) {
+                    rest.insert(reference);
+                }
+            }
+            if (rest.empty()) {
+                continue;
+            }
+            if (parameter && !entry.opaque) {
+                same_loan_call_store(e, target, referent, rest, span, state);
+                continue;
+            }
+            if (parameter) {
+                const auto carried = carried_references(state, loan.path, {}, referent);
+                const bool held =
+                    carried && std::all_of(rest.begin(), rest.end(), [&](const Reference& r) {
+                        return std::any_of(
+                            carried->begin(), carried->end(), [&](const Reference& inner) {
+                                return inner.loan == r.loan || returned_below(r.loan, inner.loan);
+                            });
+                    });
+                if (held) {
+                    continue;
+                }
+            }
+            source.fail("E0204",
+                        entry.opaque
+                            ? "`ArenaList.push` of a borrowed value needs the list itself as a "
+                              "local (`list.push(v)` on a `var list`), or `self` of a function "
+                              "whose signature may store a by-value `<ref T>` parameter into it "
+                              "(`fn G.pass<ref F>(self: &mut G, f: F)`); a list behind another "
+                              "reference or inside another value cannot take new loans"
+                            : "this call may store a borrowed value anywhere into a `&mut` "
+                              "argument; pass a whole local's `&mut`, or `self` of a function "
+                              "whose signature may store the same by-value `<ref T>` parameter",
+                        span);
+        }
+    }
     // SA.12 (D-C314 rules 2-3, D-C315): run a call's store plan once its arguments are
     // evaluated. `stored[i]` / `dests[i]` = argument i's source loans / references. Returns the
     // loans stored into the `T from d` result's dest (what `*d` may hold after the call).
@@ -2733,28 +2863,7 @@ class BorrowChecker {
                 continue;
             }
             if (entry.whole) {
-                // R4-5 (D1018): the value's loans join the list at its root; a list reached
-                // through a parameter or a field of something else cannot take new loans.
-                LoanSet rooted;
-                for (auto reference : loans_in) {
-                    reference.at.clear();
-                    rooted.insert(reference);
-                }
-                for (const auto& target : dests[entry.dest]) {
-                    const auto& loan = loans.at(static_cast<size_t>(target.loan));
-                    if (loan.path.root.is_local() && loan.path.fields.empty() &&
-                        borrowed_carried.contains(target.loan) && local_find(state, loan.path)) {
-                        const Path path = loan.path;
-                        store_into_local(path, rooted, state);
-                    } else if (region_checks) {
-                        source.fail("E0204",
-                                    "`ArenaList.push` of a borrowed value needs the list itself "
-                                    "as a local (`list.push(v)` on a `var list`); a list behind "
-                                    "a parameter or inside another value cannot take new loans "
-                                    "yet",
-                                    e.args[entry.sources[0].index]->span);
-                    }
-                }
+                whole_store_call(e, entry, referent, loans_in, dests[entry.dest], state);
                 continue;
             }
             if (e.store_result && e.borrow_source && entry.exact &&
@@ -7215,6 +7324,7 @@ class BorrowChecker {
         State state;
         carried_parameters.clear();
         carried_nested.clear();
+        value_loan_parameter.clear();
         borrowed_carried.clear();
         returned_input_of.clear();
         for (size_t index = 0; index < function.parameters.size(); ++index) {
@@ -7232,6 +7342,7 @@ class BorrowChecker {
                     int id = next_loan(parameter.span);
                     add_loan({std::move(path), kind == Type::MutableReference, parameter.span},
                              true);
+                    value_loan_parameter[id] = index;
                     value.references.add({id, {id}, std::move(at)});
                 }
             }

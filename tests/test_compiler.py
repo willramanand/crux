@@ -9660,6 +9660,91 @@ fn main():i32{
             with self.subTest(name):
                 self.reject(head + text + "\n", code)
 
+    def test_container_store(self):
+        # R4-5 slice 2 (r4-rhift-spec-notes.md `### 8. Slice 2`, D1023-D1025): `fn
+        # G.pass<ref F>(self: &mut G, f: &mut F)` may store `f` anywhere into `*self`; the caller's
+        # local takes f's loans at every borrow position, the callee may store only the source's
+        # own entry loans. Old compiler: `self.passes.push(..)` E0204 (list behind a parameter),
+        # `Bag.put` callers E0204 (only `T`, `&T`, `&mut T` tracked).
+        sparse = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        head = ("module main;\nimport std::memory::arena::Arena;\nimport std::memory::arena::ArenaList;\n"
+                "import std::memory::AllocRef;\n")
+        arena = "let arena=Arena.new(AllocRef.heap());"
+        graph = head + (
+            "struct Pass{log:i32;} type PassFn=&mut FnMut(&mut Pass);\n"
+            "ref struct Graph{passes:ArenaList<PassFn>;names:i32;}\n"
+            "fn Graph.begin(arena:&Arena):Graph from arena{"
+            "return Graph{passes:ArenaList<PassFn>.new(arena),names:0};}\n"
+            "fn Graph.pass<ref F:FnMut(&mut Pass)>(self:&mut Graph,name:i32,f:&mut F){"
+            "self.names=self.names*10+name;self.passes.push(move f);}\n"
+            "fn Graph.execute(self:&mut Graph,p:&mut Pass){"
+            "while(true){if let f=self.passes.pop_front(){f(p);}else{break;}}}\n")
+        bag = head + ("ref struct Bag<ref T>{l:ArenaList<T>;n:u32;}\n"
+                      "fn Bag.new(arena:&Arena):Self from arena{return Bag<T>{l:ArenaList<T>.new(arena),n:0};}\n"
+                      "fn Bag.put(self:&mut Self,v:T){self.l.push(move v);self.n+=1;}\n")
+        box = head + "ref struct Box<ref T>{v:T?;} fn Box.set(self:&mut Self,v:T){self.v=move v;}\n"
+        # Two passes borrow `scene`, run in push order: 3 * 10 + 4 = 34, names 12 -> 34 + 12 - 4.
+        frame = graph + (
+            "fn main():i32{" + arena + "let s:i32=3;var g=Graph.begin(&arena);"
+            "var geometry=fn(p:&mut Pass){p.log=p.log*10+s;};g.pass(1,&mut geometry);"
+            "var tonemap=fn(p:&mut Pass){p.log=p.log*10+s+1;};g.pass(2,&mut tonemap);"
+            "var p=Pass{log:0};g.execute(&mut p);return p.log+g.names-4;}\n")
+        # A field read after the store keeps the stored loan (it lives at every position).
+        bag_ok = bag + ("fn main():i32{" + arena + "let a:u32=30;var g=Bag<&u32>.new(&arena);g.put(&a);"
+                        "g.put(&a);var l=move g.l;var s:u32=12;"
+                        "while(true){if let r=l.pop_front(){s+=*r;}else{break;}}return (s-30) as i32;}\n")
+        box_ok = box + ("fn main():i32{let a:u32=40;var b=Box<&u32>{v:null};b.set(&a);"
+                        "if let r=b.v{return (*r+2) as i32;}return 0;}\n")
+        # A borrow-carrying `&mut self` that cannot hold the generic closure is no store: the
+        # closure's `&mut n` does not land on `t`'s `&i32`, so `n` stays readable between calls.
+        tokens_ok = ("module main;\nref struct Tokens{text:&i32;pos:i32;}\n"
+                     "fn Tokens.each<F:FnMut(i32)>(self:&mut Tokens,f:F){var g=move f;g(*self.text);}\n"
+                     "fn main():i32{let x:i32=20;var t=Tokens{text:&x,pos:0};var n:i32=0;"
+                     "t.each(fn(k:i32){n+=k;});let seen=n;t.each(fn(k:i32){n+=k;});return n+seen/10;}\n")
+        for text in (frame, bag_ok, box_ok, tokens_ok):
+            self.accept(text, env=sparse)
+            self.native(text, exit_code=42)
+        self.native(frame, exit_code=42, mode="release")
+        refused = {
+            "captured write while stored": (graph, "fn main():i32{" + arena + "var s:i32=3;"
+                                            "var g=Graph.begin(&arena);var c=fn(p:&mut Pass){p.log=s;};"
+                                            "g.pass(1,&mut c);s=4;var p=Pass{log:0};g.execute(&mut p);"
+                                            "return p.log;}", "E0202"),
+            "callee keeps an alias": (graph, "fn Graph.twice<ref F:FnMut(&mut Pass)>(self:&mut Graph,"
+                                      "f:&mut F){self.passes.push(f);var p=Pass{log:0};f(&mut p);}"
+                                      "fn main():i32{return 0;}", "E0204"),
+            "stored loan dangles": (bag, "fn main():i32{" + arena + "var g=Bag<&u32>.new(&arena);"
+                                    "{let b:u32=1;g.put(&b);}return g.n as i32;}", "E0204"),
+            "field moved out dangles": (bag, "fn main():i32{" + arena + "var l:ArenaList<&u32>?=null;"
+                                        "{let b:u32=2;var g=Bag<&u32>.new(&arena);g.put(&b);l=move g.l;}"
+                                        "return 0;}", "E0204"),
+            "escape via return": (bag, "fn mk(arena:&Arena):Bag<&u32> from arena{let b:u32=1;"
+                                  "var g=Bag<&u32>.new(arena);g.put(&b);return move g;}"
+                                  "fn main():i32{return 0;}", "E0204"),
+            "reset with live loans": (bag, "fn main():i32{var arena=Arena.new(AllocRef.heap());"
+                                      "let b:u32=1;var g=Bag<&u32>.new(&arena);g.put(&b);arena.reset();"
+                                      "return g.n as i32;}", "E0202"),
+            "store through a plain param": (bag, "fn add(g:&mut Bag<&u32>,r:&u32){g.put(r);}"
+                                            "fn main():i32{return 0;}", "E0204"),
+            "store through shared": (bag, "fn Bag.peek(self:&Self,v:T){self.l.push(move v);}"
+                                     "fn main():i32{return 0;}", "E0104"),
+            "local of the callee": (graph, "fn Graph.leak<ref F:FnMut(&mut Pass)>(self:&mut Graph,"
+                                    "f:F){var c=move f;self.passes.push(&mut c);}"
+                                    "fn main():i32{return 0;}", "E0204"),
+            # A fn value carries no store plan, so the stored loan would go untracked (D1025).
+            "fn ref of a field store": (box, "fn main():i32{var b=Box<&u32>{v:null};"
+                                        "let s=Box<&u32>.set;{let a:u32=40;s(&mut b,&a);}"
+                                        "if let r=b.v{return (*r) as i32;}return 0;}", "E0902"),
+            "fn ref of a graph pass": (graph, "fn main():i32{let h=Graph.pass<fn(&mut Pass)>;return 0;}",
+                                       "E0902"),
+            "field store dangles": (box,"fn main():i32{var b=Box<&u32>{v:null};{let a:u32=40;"
+                                    "b.set(&a);}if let r=b.v{return (*r) as i32;}return 0;}", "E0204"),
+        }
+        for name, (decls, body, code) in refused.items():
+            with self.subTest(name):
+                self.reject(decls + body + "\n", code,
+                            status="unsupported" if code == "E0902" else "error")
+
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
         # dropped at its scope end, so its loans do not end early. Old compiler accepted every

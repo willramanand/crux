@@ -415,7 +415,7 @@ Calls:
 
 ## R4-5 Containers of `ref` values in an arena: `ArenaList<ref T>` (G2 gate, frame graph)
 
-Status: slice 1 done (branch `r4-5`); slices 2-3 open (Left below).
+Status: slice 1 done (branch `r4-5`), slice 2 done (branch `r4-5b`, `### 8`); slice 3 open (Left below).
 
 ### 1. Problem
 Rhift frame graph (rhift-design.md L755-780): `Graph.pass(.., fn(p, r) { draw_scene(p, scene); })` keeps N
@@ -472,8 +472,8 @@ a field (E0204).
   slice 3.
 
 ### 6. Left (slices)
-- Slice 2: push through `&mut self` of a user `ref struct` (`Graph.pass(self: &mut Graph, f: PassFn)` storing
-  into `self.passes`): needs SA.12 callee relaxation (D-C316) or a `stores` signature clause; E0204 today.
+- Slice 2 (done, `### 8`): push through `&mut self` of a user `ref struct` (`Graph.pass<ref F>(self:
+  &mut Graph, name, f: &mut F)` storing into `self.passes`), D1023-D1025.
 - Slice 3: `Arena.create<ref T>` (closure envs that borrow, created in the arena: fresh place + carried loans),
   so `g.pass(.., fn ..)` needs no named local; `&T` / `&mut T` element access (lift E0902) + iteration.
 
@@ -485,3 +485,43 @@ a field (E0204).
   needs two popped elements at once. Tests: `two popped live` E0202; a place stored exclusively
   (`push(&mut c)`) cannot be called (`c(1)`) or have its captured `&mut n` written while the list
   is live (E0202).
+
+### 8. Slice 2: container store through `&mut self` (D1023-D1025)
+Problem: `Graph.pass(self: &mut Graph, ..)` storing into `self.passes` = E0204 (list behind a
+parameter, D1018), and `fn Bag.put(self: &mut Bag<T>, v: T)` callers = E0204 (SA.12 non-exact shape,
+D-C315). Rule = SA.12 signature rule widened, plus the D-C316 callee relaxation scoped to it:
+- **Container store (D1023).** A function with a `ref` type parameter `T` (an `Fn`-family bound
+  implies `ref`) and a parameter `d: &mut R`, `R` borrow-carrying and not `T` itself: every other
+  by-value parameter that mentions `T` (`v: T`, `f: &mut F`, `T?`) is a `whole` source of `d` (no
+  position map; `StoreInto::whole`). Signature only, any body (safe or unsafe). `R` must be able
+  to hold a value built from `T`: it mentions `T` (`Bag<T>`, `Box<T>`) or has a reference position
+  `T`'s sources coerce into (an `&mut FnMut` / `&Fn` view for an `Fn` bound, an interface view for
+  another bound; `holds_view` walks fields + instance args, `Graph.passes`). A borrow-carrying `R`
+  that cannot (`Tokens{text: &i32}.each<F: FnMut(i32)>`) is no store (fix round 1).
+- **Caller (D1024).** `*d` a whole caller local: the source's loans are added at every borrow
+  position of `R` (`borrow_paths`), so a later field read / move of a field keeps them (root
+  placement would be dropped by `projection`); weak update. The sealed `ArenaList.push` (`opaque`,
+  fields private) keeps root placement. Any other dest (field of a local, a reborrow): E0204; a
+  plain parameter's referent: same-loan store (D758).
+- **Callee relaxation (D1025).** Inside a function whose own plan makes parameter `p` a `whole`
+  dest, a `whole` call or a field assignment storing into `*p` directly (no reference field, owner
+  or call-origin step in the path) accepts the parameter's own entry loans of a source (moved
+  values, `value_loan_parameter`). A reborrow / split of a source (`push(f)` that keeps `f` usable,
+  `&mut c` of a callee local) is not covered -> same-loan / E0204. For the opaque list, a loan the
+  list already holds at any position is also accepted.
+- Why sound: the callee can put into `*p` only what its plan names (checked bodies) or the caller
+  assumes it did anyway (unsafe bodies, every position); the caller places those loans everywhere
+  in its local, which then must not outlive them.
+- Seams: `checker.cpp` `store_plan` (`container`), sealed push sets `opaque`; `borrowing.cpp`
+  `whole_store_call`, `direct_parameter`, `relaxed_store`, `same_loan_store` relaxed branch.
+- Tests `test_container_store`: accept (O0 + frame O2 = 42, sparse crosscheck) frame graph `Graph`
+  (`pass(name, &mut c)` x2 + `execute`), `Bag.put` then move out a field, `Box.set` field assign.
+  Refused: captured write while stored (E0202), callee keeps an alias (`push(f)` then `f(..)`,
+  E0204), callee local stored (E0204), stored loan dangles, field moved out dangles, escape via
+  return, field store dangles (E0204), reset with live loans (E0202), plain param (E0204), through
+  shared `&Self` (E0104). Old compiler: all three accepts E0204.
+- **Calls:** D1023 [L] implicit by signature (no `stores` clause), as SA.12; alt: an explicit
+  `stores v into self` clause = new syntax. D1024 every-position placement (imprecise: a later
+  read of any field holds every stored loan). D1025 only entry loans (no splits / reborrows);
+  a fn ref of a container-store fn carries no plan -> refused E0902 (`function_pointer_of`, fix
+  round 1: D-C369 fn refs with type args landed on main); interface dispatch stays a debt row.

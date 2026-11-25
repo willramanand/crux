@@ -1979,10 +1979,60 @@ bool may_deliver(const Type& t, const Function& f, std::string_view name, bool s
     return (t.element && may_deliver(*t.element, f, name, strict)) ||
            (t.error && may_deliver(*t.error, f, name, strict));
 }
+// R4-5 (D1023): whether a value of `t` has a reference position a source of the type parameter
+// `generic` coerces into: an `&mut FnMut` / `&Fn` view for an `Fn`-family bound, an interface
+// view for another bound. Walks fields, payloads and type arguments (`ArenaList<&mut FnMut>`).
+bool holds_view(const Program& program, const Type& t, const GenericParam& generic,
+                std::set<std::string>& seen) {
+    if (!t.contains_borrow()) {
+        return false;
+    }
+    if (t.reference() && t.element) {
+        const Type& view = *t.element;
+        if (view.fn_interface()
+                ? generic.fn_bound.has_value()
+                : view.form == Type::Interface && !generic.fn_bound && !generic.bounds.empty()) {
+            return true;
+        }
+    }
+    if (t.params) {
+        for (const auto& param : *t.params) {
+            if (holds_view(program, param, generic, seen)) {
+                return true;
+            }
+        }
+    }
+    if ((t.element && holds_view(program, *t.element, generic, seen)) ||
+        (t.error && holds_view(program, *t.error, generic, seen))) {
+        return true;
+    }
+    if (t.form != Type::Named || !seen.insert(t.name.str()).second) {
+        return false;
+    }
+    // An instance keeps its arguments beside the fields (`ArenaList<T>` holds raw `T?*`).
+    const auto any_type = [&](const std::vector<Type>& types) {
+        return std::ranges::any_of(
+            types, [&](const Type& x) { return holds_view(program, x, generic, seen); });
+    };
+    const auto any_field = [&](const std::vector<Field>& fields) {
+        return std::ranges::any_of(fields, [&](const Field& field) {
+            return holds_view(program, field.type, generic, seen);
+        });
+    };
+    if (auto s = program.structures->find(t.name); s != program.structures->end()) {
+        return any_type(s->second->instance_args) || any_field(s->second->fields);
+    }
+    if (auto e = program.enumerations->find(t.name); e != program.enumerations->end()) {
+        return any_type(e->second->instance_args) ||
+               std::ranges::any_of(e->second->variants,
+                                   [&](const auto& v) { return any_field(v.fields); });
+    }
+    return false;
+}
 // SA.12 (D-C314): the store plan of `f`, from its declared signature only (no names): per
 // `&mut` parameter whose referent is (exact) or mentions a ref type parameter `T`, the other
 // parameters that may deliver a `T`.
-StorePlan store_plan(const Function& f) {
+StorePlan store_plan(const Program& program, const Function& f) {
     std::vector<StoreInto> plan;
     for (size_t d = 0; d < f.parameters.size(); ++d) {
         const auto& type = f.parameters[d].type;
@@ -1999,17 +2049,29 @@ StorePlan store_plan(const Function& f) {
                 return t.form == Type::Parameter && t.name.str() == generic.name;
             };
             const bool exact = named(referent);
-            if (!exact && !may_deliver(referent, f, generic.name, true)) {
+            const bool mentions = exact || may_deliver(referent, f, generic.name, true);
+            // R4-5 (D1023): a container store: `d: &mut R`, `R` borrow-carrying and not `T`
+            // itself, that can hold a value built from `T`: it mentions `T` (`Bag<T>`) or has a
+            // reference position `T`'s sources coerce into (`Graph` holding `&mut FnMut` views).
+            // Takes the loans of every source that mentions `T` anywhere (`whole`). A borrow-
+            // carrying `R` that cannot hold one (`Tokens{text: &i32}`) is no store.
+            std::set<std::string> seen;
+            const bool container = !exact && referent.contains_borrow() &&
+                                   (mentions || holds_view(program, referent, generic, seen));
+            if (!mentions && !container) {
                 continue;
             }
             StoreInto entry{{}, d, exact};
+            entry.whole = container;
             for (size_t s = 0; s < f.parameters.size(); ++s) {
                 const auto& source = f.parameters[s].type;
                 if (s == d || !may_deliver(source, f, generic.name)) {
                     continue;
                 }
+                // A container store has no position map either way: every loan a source
+                // carries (by value: `T`, `&mut F`, `T?`) may land anywhere in `*d`.
                 auto kind = StoreInto::Other;
-                if (exact && named(source)) {
+                if (container || (exact && named(source))) {
                     kind = StoreInto::Value;
                 } else if (exact && source.reference() && named(*source.element)) {
                     kind = StoreInto::Referent;
@@ -7765,6 +7827,18 @@ class Checker {
         if (std::ranges::find(f.replaces_parameters, true) != f.replaces_parameters.end()) {
             s.fail("E0901",
                    "a function with replaced parameters cannot become a function pointer yet",
+                   span);
+        }
+        // R4-5 (D1025): a container store's callee keeps loans only because every caller places
+        // them (store_call); a call through a pointer carries no store plan, so the pointer
+        // would store a loan nobody tracks.
+        if (f.store_into && std::ranges::any_of(*f.store_into, [](const StoreInto& entry) {
+                return entry.whole;
+            })) {
+            s.fail("E0902",
+                   "function '" + f.name +
+                       "' may store a borrowed argument into a parameter, which a function "
+                       "pointer cannot track yet; call it directly",
                    span);
         }
         const Type returned = bound ? substitute(f, f.result, *bound) : f.result;
@@ -17510,7 +17584,7 @@ class Phases {
                     f.scope_entry = unit->shipped_std && unit->module.name == "std.thread" &&
                                     !f.receiver && f.name == "scope";
                     // SA.12 (D-C314): stores into `&mut T` parameters, by signature.
-                    f.store_into = store_plan(f);
+                    f.store_into = store_plan(program, f);
                     // R4-5 (D1018): the sealed audited arena store (spec 6, as D958's
                     // `Arena.create`): `ArenaList.push(self: &mut Self, value: T)` stores
                     // `value` whole; its loans join the list's (store_call).
@@ -17520,6 +17594,7 @@ class Phases {
                         f.parameters[1].type.form == Type::Parameter) {
                         auto plan = *f.store_into;
                         plan[0].whole = true;
+                        plan[0].opaque = true;
                         plan[0].sources = {{1, StoreInto::Value}};
                         f.store_into =
                             std::make_shared<const std::vector<StoreInto>>(std::move(plan));

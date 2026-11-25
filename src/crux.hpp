@@ -1047,10 +1047,14 @@ struct StoreInto {
     std::vector<Source> sources;
     size_t dest;
     bool exact;
-    // R4-5 (D1018): the sealed audited `ArenaList.push`: the dest's referent is an opaque
-    // container of `T` (no fields the caller can name), so the `Value` source's loans join
-    // the referent's own at its root (a local dest), whatever their position inside `T`.
+    // R4-5 (D1018, D1023): the `Value` sources' loans may land anywhere in `*d` (position
+    // unknown): `ArenaList.push` (sealed, `opaque`) or a container store (`d: &mut R`, `R` a
+    // borrow-carrying type other than `T`, by-value sources mentioning `T`). A local dest takes
+    // them at its root (`opaque`) or at every borrow position of its referent (D1024).
     bool whole = false;
+    // R4-5 (D1018): the sealed `ArenaList.push`: the referent's fields are private to its
+    // module, so the caller reaches stored values only through `pop_front` (all list loans).
+    bool opaque = false;
 };
 using StorePlan = std::shared_ptr<const std::vector<StoreInto>>;
 struct Expr {
