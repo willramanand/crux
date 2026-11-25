@@ -719,8 +719,8 @@ steps before G1), hardening debt (-> HX1), sign-offs (user).
 - [ ] `unsafe` boundary + raw pointers -> H2 (amendment §3), right after R4
 - [x] Rhift need R4-1: receiver-less interface functions, called through a type param (`B.create_buffer(..)`) (rhift-design.md §7) **G1 gate** — user-approved D946 / D947 (`r4-rhift-spec-notes.md`), done in 3 slices (notes `### R4-1 slice 1`, `### R4-1 slices 2-3`)
 - [ ] Rhift need R4-2: bounds on associated types (`type Device: RawDevice;`) (rhift-design.md §7)
-- [ ] Rhift need R4-3: phantom / unused type parameters (zero size, variance-free; `Pipeline<Bind, Push, Vert>`) (rhift-design.md §7) **G1 gate**
-- [ ] Rhift need R4-4: destructure-consume of a linear value in its defining module (`let CommandList { raw, .. } = move cl;`) (rhift-design.md §7) **G1 gate**
+- [x] Rhift need R4-3: phantom / unused type parameters (zero size, variance-free; `Pipeline<Bind, Push, Vert>`) (rhift-design.md §7) **G1 gate** — `r4-34`: already worked, pinned by tests + spec 11 / manual ch4, D-C318 (`r4-rhift-spec-notes.md` `## R4-3`)
+- [ ] Rhift need R4-4: destructure-consume of a linear value in its defining module (`let CommandList { raw, .. } = move cl;`) (rhift-design.md §7) **G1 gate** — blocked: needs DF.4a `linear struct` + a new `let` struct pattern (`r4-rhift-spec-notes.md` `## R4-4`)
 - [ ] Rhift need R4-5: containers of `ref` values in an arena (`ArenaList<ref T>`: borrowing closures stored until `execute`) (rhift-design.md §7) G2 gate (frame graph)
 - [ ] Rhift need R4-10: `Plain` / `Copy` as generic bounds (`fn Mapping.write<T: Plain>`) (rhift-design.md §7)
 - [ ] Rhift need R4-11: associated constants in interfaces (`const LAYOUT: LayoutDesc;`) (rhift-design.md §7)
