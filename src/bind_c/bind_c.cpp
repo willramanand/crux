@@ -46,6 +46,9 @@ struct Options {
     // last system root, found beside the configured libclang without loading it.
     bool clang_builtins = false;
     fs::path out;
+    // HX1.7 (L1604): `crux build` passes the package root (+ env-rooted include dirs): the
+    // manifest checked its paths at parse; a link swapped in since then resolves outside here.
+    std::vector<fs::path> confine;
     // R6a.9e slice 3 (D794): wall-clock budget for the libclang work (parse + collect).
     unsigned timeout_seconds = 600;
 };
@@ -145,6 +148,11 @@ Options parse_options(int argc, char** argv) {
             options.sysroot = fs::path(take());
         } else if (arg == "--system-include") {
             options.system_includes.emplace_back(take());
+        } else if (arg == "--confine") {
+            if (options.confine.size() >= 256) {
+                throw Failure("--confine is given at most 256 times");
+            }
+            options.confine.emplace_back(take());
         } else if (arg == "--clang-builtins" && !has_value) {
             options.clang_builtins = true;
         } else if (arg == "--out") {
@@ -1504,12 +1512,15 @@ void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
            "                   [--system-include DIR].. [--clang-builtins] [--timeout SECONDS]\n"
+           "                   [--confine DIR]..\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
            "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
            "  --clang-builtins adds libclang's lib/clang/<version>/include as a system root.\n"
            "  --timeout bounds the libclang work (default 600 s); past it bind-c exits 1 and\n"
-           "  writes nothing.\n";
+           "  writes nothing.\n"
+           "  --confine: the header and every --include / --system-include must resolve (links\n"
+           "  followed, at bind-c time) under one of these directories.\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -1681,6 +1692,7 @@ int generate(const Options& options) {
     const fs::path header = canonical_or_empty(options.header);
     std::vector<fs::path> roots{header.parent_path()};
     std::vector<fs::path> bound{header.parent_path()};
+    std::vector<fs::path> system_roots;
     std::vector<std::string> arguments{"-x",       "c", "-std=c11", "-target", target->llvm_triple,
                                        "-nostdinc"};
     for (const fs::path& include : options.includes) {
@@ -1708,6 +1720,7 @@ int generate(const Options& options) {
         }
         const fs::path root = canonical_or_empty(include);
         roots.push_back(root);
+        system_roots.push_back(root);
         arguments.push_back("-isystem");
         arguments.push_back(root.string());
     }
@@ -1721,6 +1734,35 @@ int generate(const Options& options) {
         roots.push_back(root);
         arguments.push_back("-isystem");
         arguments.push_back(root.string());
+    }
+    if (!options.confine.empty()) {
+        std::vector<fs::path> confine;
+        confine.reserve(options.confine.size());
+        for (const fs::path& directory : options.confine) {
+            confine.push_back(canonical_or_empty(directory));
+        }
+        const auto confined = [&](const fs::path& path) {
+            return !path.empty() &&
+                   std::any_of(confine.begin(), confine.end(), [&](const fs::path& dir) {
+                       return !dir.empty() && (path == dir || under(path, dir));
+                   });
+        };
+        // The resolved roots clang gets (`bound` = header dir + includes): the inclusion check
+        // after the parse holds every opened file to them. Sysroot / builtins: toolchain.
+        if (!confined(header)) {
+            throw Failure("--header resolves outside the --confine directories (a link "
+                          "swapped in after the manifest check?)");
+        }
+        for (const fs::path& root : bound) {
+            if (!confined(root)) {
+                throw Failure("an --include resolves outside the --confine directories");
+            }
+        }
+        for (const fs::path& root : system_roots) {
+            if (!confined(root)) {
+                throw Failure("a --system-include resolves outside the --confine directories");
+            }
+        }
     }
     for (const std::string& define : options.defines) {
         arguments.push_back("-D" + define);

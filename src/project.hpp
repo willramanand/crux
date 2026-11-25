@@ -30,6 +30,9 @@ struct CImport {
     // libclang's builtin headers (stddef.h, D795). `includes` / `system_includes` entries are
     // package-relative or env-rooted (`${NAME}/sub`, canonical, never above $NAME).
     std::vector<fs::path> system_includes;
+    // The canonical `${NAME}` value of each env-rooted entry (no duplicates): what bind-c is
+    // confined to for those entries (HX1.7), since an entry itself re-canonicalizes to itself.
+    std::vector<fs::path> env_bases;
     bool clang_builtins = false;
     std::vector<std::string> defines;
 };

@@ -145,6 +145,15 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
         for (const auto& define : import.defines) {
             arguments.insert(arguments.end(), {"--define", define});
         }
+        // HX1.7 (L1604): the paths were checked at manifest parse; bind-c re-resolves them and
+        // refuses one that a link swapped in since then takes outside the package root or, for
+        // an env-rooted entry (D793), outside the canonical ${NAME} value the manifest check
+        // resolved (the base, not the entry: bind-c would canonicalize the entry to itself).
+        arguments.insert(arguments.end(), {"--confine", package.root.string()});
+        for (const auto& base : import.env_bases) {
+            arguments.insert(arguments.end(), {"--confine", base.string()});
+        }
+        crux::internal_race_hook("CRUX_INTERNAL_C_IMPORT_RACE");
         std::vector<char*> argv;
         argv.reserve(arguments.size());
         for (auto& argument : arguments) {

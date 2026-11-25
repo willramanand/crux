@@ -158,7 +158,7 @@ fs::path c_import_path(const fs::path& root, const std::string& relative, const 
 // (an SDK variable such as VULKAN_SDK), never a literal absolute path; NAME is a C identifier,
 // its value an absolute path, `rel` has no `..` / root, and the canonical result (links
 // resolved) stays under the canonical value. Values are never echoed.
-fs::path c_import_env_root(const std::string& text, const std::string& where) {
+fs::path c_import_env_root(const std::string& text, const std::string& where, fs::path& base_out) {
     const auto close = text.find('}');
     const auto name = close == std::string::npos ? std::string{} : text.substr(2, close - 2);
     const bool identifier = !name.empty() && name.size() <= 64 &&
@@ -197,11 +197,22 @@ fs::path c_import_env_root(const std::string& text, const std::string& where) {
     if (!fs::is_directory(path, error)) {
         fail("PKG0002", where + " ${" + name + "} include is not a directory");
     }
+    base_out = base;
     return path;
 }
-fs::path c_import_root(const fs::path& root, const std::string& text, const std::string& where) {
-    return text.starts_with("${") ? c_import_env_root(text, where)
-                                  : c_import_path(root, text, where, true);
+// `env_bases` collects the canonical `${NAME}` value of each env-rooted entry: bind-c confines
+// the generation to it (not to the entry, which it would canonicalize to the same place).
+fs::path c_import_root(const fs::path& root, const std::string& text, const std::string& where,
+                       std::vector<fs::path>& env_bases) {
+    if (!text.starts_with("${")) {
+        return c_import_path(root, text, where, true);
+    }
+    fs::path base;
+    auto path = c_import_env_root(text, where, base);
+    if (std::find(env_bases.begin(), env_bases.end(), base) == env_bases.end()) {
+        env_bases.push_back(std::move(base));
+    }
+    return path;
 }
 std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path& root) {
     const auto* tables = node.as_table();
@@ -259,14 +270,14 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
             } else if (field.str() == "include") {
                 const auto* list = list_of(entry, where + " include", max_c_import_includes);
                 for (const auto& item : *list) {
-                    import.includes.push_back(
-                        c_import_root(root, text_of(item, where + " include"), where));
+                    import.includes.push_back(c_import_root(root, text_of(item, where + " include"),
+                                                            where, import.env_bases));
                 }
             } else if (field.str() == "system_include") {
                 const auto* list = list_of(entry, where + " system_include", max_c_import_includes);
                 for (const auto& item : *list) {
-                    import.system_includes.push_back(
-                        c_import_root(root, text_of(item, where + " system_include"), where));
+                    import.system_includes.push_back(c_import_root(
+                        root, text_of(item, where + " system_include"), where, import.env_bases));
                 }
             } else if (field.str() == "clang_builtins") {
                 const auto* flag = entry.as_boolean();

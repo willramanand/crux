@@ -317,6 +317,20 @@ def reject_cases(crux, work):
                result.returncode != 0 and "resolves outside the package root" in output, output)
     else:
         print("skip link leaving the root (no junction / symlink support)")
+    # HX1.7 (L1604): `c/inc` passes the manifest check, then (CRUX_INTERNAL_C_IMPORT_RACE seam,
+    # just before bind-c) a link to a directory outside takes its name: bind-c's --confine
+    # re-check refuses it and nothing is generated.
+    root = project(work, "race")
+    if link_dir(root / "c" / "swap", outside):
+        env = dict(os.environ)
+        env["CRUX_INTERNAL_C_IMPORT_RACE"] = str(root / "c" / "inc") + "|" + str(root / "c" / "swap")
+        result = crux_run(crux, "build", root, env)
+        output = result.stdout + result.stderr
+        expect("include swapped for a link after the manifest check: bind-c --confine refusal",
+               result.returncode != 0 and "resolves outside the --confine directories" in output
+               and not (root / ".crux" / "c-import" / "c" / "demo.cx").exists(), output)
+    else:
+        print("skip include swap race (no junction / symlink support)")
     # bind-c's own inclusion-root check: the header includes a file outside every root.
     root = project(work, "escape", manifest=base + '[c-import.demo]\nheader = "c/demo.h"\n',
                    header='#include "../../outside-inc/extra.h"\n#define DEMO_ANSWER 42\n')
@@ -482,7 +496,26 @@ def env_root_cases(crux, work):
         expect("link under the env root leaving it -> PKG0001 'resolves outside CIMP_SDK'",
                result.returncode != 0 and "resolves outside CIMP_SDK" in result.stdout
                + result.stderr, result.stdout + result.stderr)
-    builtins = MANIFEST + "clang_builtins = true\n"
+    # HX1.7 (L1604): `${CIMP_RACE_SDK}/inc` passes the manifest check, then (race seam, just
+    # before bind-c) a link to a directory outside the SDK takes its name: the --confine
+    # re-check against the canonical ${NAME} value refuses it, nothing is generated.
+    race_sdk = work / "race-sdk"
+    (race_sdk / "inc").mkdir(parents=True, exist_ok=True)
+    (race_sdk / "inc" / "extra.h").write_text(EXTRA, encoding="utf-8")
+    if link_dir(race_sdk / "swap", outside):
+        manifest = MANIFEST.replace('include = ["c/inc"]', 'include = ["${CIMP_RACE_SDK}/inc"]')
+        root = project(work, "envrace", manifest=manifest)
+        (root / "c" / "inc" / "extra.h").unlink()
+        racing = dict(os.environ, CIMP_RACE_SDK=str(race_sdk),
+                      CRUX_INTERNAL_C_IMPORT_RACE=str(race_sdk / "inc") + "|" + str(race_sdk / "swap"))
+        result = crux_run(crux, "build", root, racing)
+        output = result.stdout + result.stderr
+        expect("env-rooted include swapped for a link after the manifest check: --confine refusal",
+               result.returncode != 0 and "resolves outside the --confine directories" in output
+               and not (root / ".crux" / "c-import" / "c" / "demo.cx").exists(), output)
+    else:
+        print("skip env-rooted include swap race (no junction / symlink support)")
+    builtins =MANIFEST + "clang_builtins = true\n"
     header = HEADER + "#include <stddef.h>\ntypedef struct demo_span { size_t len; } demo_span;\n"
     main = MAIN.replace("    return 0;\n}", "    let s = demo::demo_span { len: 3 };\n"
                         "    if (s.len != 3) {\n        return 4;\n    }\n    return 0;\n}")
