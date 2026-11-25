@@ -298,16 +298,16 @@ Line numbers = the debt doc on the hx1-1 tip (plan numbers +8 below L218, +16 ab
   shapes part -> HX1.3.
 - Found by G3 under CROSSCHECK (main + hx1-1 binaries too, 22 / 143 ctests failed, 811 E9000 lines, all "static
   defs miss symbol"): a write through a reborrow of a `&mut` parameter's referent (`let n = &mut *e; *n = 1;`,
-  `&mut e.n`, `match e` bindings) writes the parameter's root, absent from the Steensgaard slot class. Fixed
-  f609d5df (parameter listed on its pointee chain); RED `test_static_defs` param_reborrow / param_field /
+  `&mut e.n`, `match e` bindings) writes the parameter's root, absent from the Steensgaard slot class. Main fixed the
+  class meanwhile (e2b7cdd9); c498073d keeps the shapes; RED `test_static_defs` param_reborrow / param_field /
   param_match: old binary 6 / 6 subtests E9000, tip green. G3 rerun: 811 -> 10 E9000 lines, two more classes
   (`for (x in &mut b)` view = Subslice took the pointee class; raw-pointer reborrow roots at the pointer) fixed
-  9a2954e2, RED view_for / raw_reborrow old 4 / 4 E9000; the failing conformance tests pass under CROSSCHECK.
+  20c26182, RED view_for / raw_reborrow old 4 / 4 E9000; the failing conformance tests pass under CROSSCHECK.
   Rest of that run = timing / timeouts under CROSSCHECK (oracle doubles work; debt sp6j slice 2 row), the 60 min
   gate cap hit.
 - L162 fixed (sizing before `compute_liveness`, index guard): no user shape throws there, so no RED test.
 - Re-checks (no bug found, guard test `test_sparse_ref_struct_seams`, old binary passes too): L165, L168, L187, L190
   ticked; L186 field site now shown firing (`test_sparse_holder_index_fault` field), reinstate / join_deferred
   still unreachable -> HX2. L1602 comment added.
-- Triage (debt_check `--area borrow`): 138 -> 126 open of 182; 12 ticked, 26 meter / perf rows -> P2,
+- Triage (debt_check `--area borrow`): 138 -> 126 open of 182 (128 of 186 after the rebase on main); 12 ticked, 26 meter / perf rows -> P2,
   17 slow-tier / model / corpus rows -> HX1.3, 16 precision / leftover sp* rows -> HX2.
