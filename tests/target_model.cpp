@@ -1,6 +1,8 @@
 #include "crux.hpp"
+#include "noop.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 
 namespace {
@@ -67,6 +69,21 @@ void run() {
     select_target(source, module, *find_target("windows-x64"), inactive);
     require(module.functions.size() == 1 && inactive.size() == 1,
             "inactive declarations must leave a reusable source range");
+    // HX1.7 (L312): only the key's own sanitizer set asks for the ASan DLL copy. A library or a
+    // fuzz target named *address* made every Windows no-op check miss (the DLL never exists).
+    const auto& windows = *find_target("windows-x64");
+    const auto output = std::filesystem::temp_directory_path() / "crux-target-tests-none" / "a.exe";
+    for (const char* key : {"libs=address", "libs=x,address", "test libs=address",
+                            "fuzzer target=m::address", "thread libs=myaddress", ""}) {
+        require(!sanitizer_runtime_missing(windows, key, output),
+                "a key part other than the sanitizer set must not need the ASan runtime");
+    }
+    for (const char* key : {"address", "address,fuzzer", "address test", "address libs=x"}) {
+        require(sanitizer_runtime_missing(windows, key, output),
+                "an address set without the DLL copy beside the output must relink");
+    }
+    require(!sanitizer_runtime_missing(*find_target("linux-x64"), "address", output),
+            "only Windows copies the ASan runtime");
 }
 } // namespace
 int main() {

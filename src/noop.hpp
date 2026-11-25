@@ -125,6 +125,9 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
 // that copy gone or of another size than the configured one, the executable is not current.
 bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,
                                const std::filesystem::path& output);
+// HX1.7 (L312): whether the sanitize key's own set (its first part) holds `address`; library
+// names, fuzz targets and other key parts never count.
+bool sanitize_key_has_address(std::string_view sanitize);
 // H1.5 (D508): a `--sanitize=` set spelling as cruxc takes it, normalized (`fuzzer,address` ->
 // `address,fuzzer`); nullopt = not a set name. Which sets build is per target (below).
 std::optional<std::string> sanitizer_set(std::string_view spelling);

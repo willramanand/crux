@@ -541,7 +541,7 @@ if(BUILD_TESTING)
   add_test(NAME embed COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_embed.py" "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-embed-work")
   set_tests_properties(embed PROPERTIES LABELS fast)
   add_executable(crux-target-tests tests/target_model.cpp)
-  target_link_libraries(crux-target-tests PRIVATE crux_frontend)
+  target_link_libraries(crux-target-tests PRIVATE crux_noop)
   target_compile_options(crux-target-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME target-model COMMAND crux-target-tests)
   # Cancellation polls in recover() and the loader (editor-tooling-r3.md D212, R3c.1 carry).

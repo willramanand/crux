@@ -252,9 +252,28 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
     return !fs::is_regular_file(pdb, ignored);
 }
 
+bool sanitize_key_has_address(std::string_view sanitize) {
+    // The key starts with the raw set (`address,fuzzer`), then ` `-separated parts (`target=`,
+    // `test`, `libs=a,b`, ...) whose names are user text: only the set's own members count.
+    // With no set the first part is one of those (`libs=x,address`), never a set: a set
+    // spelling is lowercase letters and commas only.
+    auto set = sanitize.substr(0, sanitize.find(' '));
+    if (set.find_first_not_of("abcdefghijklmnopqrstuvwxyz,") != std::string_view::npos) {
+        return false;
+    }
+    while (!set.empty()) {
+        const auto comma = set.find(',');
+        if (set.substr(0, comma) == "address") {
+            return true;
+        }
+        set = comma == std::string_view::npos ? std::string_view() : set.substr(comma + 1);
+    }
+    return false;
+}
+
 bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,
                                const fs::path& output) {
-    if (sanitize.find("address") == std::string::npos || std::string_view(target.os) != "windows") {
+    if (!sanitize_key_has_address(sanitize) || std::string_view(target.os) != "windows") {
         return false;
     }
     const fs::path configured(CRUX_ASAN_DLL);
