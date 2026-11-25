@@ -1340,6 +1340,9 @@ struct Function {
     // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped std::arena
     // only (sealed by path, no user annotation): `&self -> &mut T`, each result a fresh place.
     bool fresh_loan = false;
+    // H9.2 (spec 14): the shipped std::dylib `Library.symbol<F>` (sealed by path): F must be an
+    // `extern C fn` pointer type or a raw pointer at each call (E0872).
+    bool foreign_symbol = false;
     // SA.12 (D-C314, replaces D775's sealed `replace`): from the signature, every `d: &mut T`
     // parameter (`T` ref) with parameters that can deliver a `T`; each call stores their loans
     // into `*d` (a caller local takes them, else the same-loan store, D758). `store_result`: a

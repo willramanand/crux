@@ -16,10 +16,9 @@ extern C fn crux_rt_args_count(): c_int;
 extern C fn crux_rt_arg(index: c_int): (const u8*)?;
 extern C fn write(fd: c_int, buffer: const u8*, count: c_size): c_ptrdiff;
 extern C fn exit(code: c_int);
-// `open` is variadic in C (mode is the variadic argument); declared with a fixed mode, which
-// matches the SysV x86-64 / AAPCS64 Linux register convention. Apple arm64 passes variadic
-// arguments on the stack, so macOS needs variadic calls (H9.1a, debt row R6a.4b).
-extern C fn open(path: const u8*, flags: c_int, mode: c_uint): c_int;
+// `open` is variadic in C: the mode goes in the variadic slot (Apple arm64 passes it on the
+// stack, H9.1a).
+extern C fn open(path: const u8*, flags: c_int, ...): c_int;
 extern C fn close(fd: c_int): c_int;
 extern C fn isatty(fd: c_int): c_int;
 extern C fn unlink(path: const u8*): c_int;
@@ -340,7 +339,7 @@ pub fn open_file(
         var fd: c_int = 0;
         // SAFETY: `name` is NUL-terminated and outlives the call.
         unsafe {
-            fd = open(c_name.as_ptr(), flags, 438);
+            fd = open(c_name.as_ptr(), flags, 438 as c_uint);
         }
         if (fd >= 0) {
             return ok(fd as usize);
@@ -1181,3 +1180,243 @@ pub fn futex_wake_all(word: const u32*) {
 /// Windows stub of `futex_wake_all` (never called).
 @target::os("windows")
 pub fn futex_wake_all(word: const u32*) {}
+
+// ---- Dynamic libraries (H9.2, std::dylib; native-interop.md D-C68) ----
+
+extern C fn dlopen(path: const u8*, flags: c_int): c_size;
+extern C fn dlsym(handle: c_size, name: const u8*): u8*?;
+extern C fn dlclose(handle: c_size): c_int;
+extern C fn dlerror(): (const u8*)?;
+extern C fn readlink(path: const u8*, buffer: u8*, size: c_size): c_ptrdiff;
+@target::os("macos")
+extern C fn _NSGetExecutablePath(buffer: u8*, size: u32*): c_int;
+
+// The OS message of a failed load / lookup is cut at this many bytes (dlerror text is read
+// with a bounded walk, never strlen).
+const MESSAGE_BYTES: usize = 1024;
+// The executable path read grows its buffer up to this many bytes, then fails (ENAMETOOLONG).
+const EXE_PATH_BYTES: usize = 65536;
+
+// RTLD_NOW | RTLD_LOCAL per OS.
+@target::os("linux")
+fn rtld_flags(): c_int {
+    return 2;
+}
+
+@target::os("macos")
+fn rtld_flags(): c_int {
+    return 6;
+}
+
+@target::os("windows")
+fn rtld_flags(): c_int {
+    return 0;
+}
+
+// Appends this thread's dlerror text to `message` (at most MESSAGE_BYTES bytes). dlerror is
+// per thread and reset by the read, so callers read it right after the failing call.
+fn dl_message(message: &mut ArrayList<u8>) {
+    var text: (const u8*)? = null;
+    // SAFETY: dlerror returns null or a NUL-terminated per-thread string.
+    unsafe {
+        text = dlerror();
+    }
+    if let p = text {
+        for (var i: usize = 0; i < MESSAGE_BYTES; i += 1) {
+            var byte: u8 = 0;
+            // SAFETY: the walk stops at the NUL (or the bound) inside the dlerror string.
+            unsafe {
+                byte = p.add(i).read();
+            }
+            if (byte == 0) {
+                return;
+            }
+            match message.try_push(byte) {
+                ok() => {},
+                err(e) => {
+                    return;
+                },
+            }
+        }
+    }
+}
+
+/// True when `LD_LIBRARY_PATH` is unset, empty, or every element is an absolute path. glibc
+/// reads an empty element (`:/opt`, `/opt:`, `a::b`) or a relative one (`lib`, `$ORIGIN/x`
+/// unexpanded here) against the current directory, so a bare-name `dlopen` would search it
+/// (D-C68). Separators are `:` and `;`, as glibc splits them.
+pub fn dylib_search_path_safe(): bool {
+    var value: (const u8*)? = null;
+    // SAFETY: the name is a NUL-terminated literal; getenv returns null or a C string.
+    unsafe {
+        value = getenv("LD_LIBRARY_PATH\0".bytes().as_ptr());
+    }
+    if let p = value {
+        var at_start = true;
+        var i: usize = 0;
+        while (true) {
+            var byte: u8 = 0;
+            // SAFETY: the walk stops at the NUL of the environment string.
+            unsafe {
+                byte = p.add(i).read();
+            }
+            if (byte == 0) {
+                // An empty value is ignored by glibc; a trailing separator is an empty element.
+                return i == 0 || !at_start;
+            }
+            if (byte == 58 || byte == 59) {
+                if (at_start) {
+                    return false;
+                }
+                at_start = true;
+            } else {
+                if (at_start && byte != 47) {
+                    return false;
+                }
+                at_start = false;
+            }
+            i += 1;
+        }
+    }
+    return true;
+}
+
+/// Loads the shared library `name` (NUL-free bytes, checked by std::dylib) with RTLD_NOW |
+/// RTLD_LOCAL: a path (`absolute`) as written, a bare name by the dynamic loader's own search.
+/// On failure the dlerror text is appended to `message` (the code is always 0: dlopen sets no
+/// errno contract).
+pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32 {
+    var cname = ArrayList<u8>.new();
+    var named = match collection::try_extend_from_slice(&mut cname, name) {
+        ok() => true,
+        err(e) => false,
+    };
+    named = named && match cname.try_push(0) { ok() => true, err(e) => false, };
+    if (!named) {
+        return err(NO_MEMORY);
+    }
+    var handle: c_size = 0;
+    let c_name: Slice<u8> = cname.as_slice();
+    // SAFETY: `cname` is NUL-terminated and outlives the call.
+    unsafe {
+        handle = dlopen(c_name.as_ptr(), rtld_flags());
+    }
+    if (handle == 0) {
+        dl_message(message);
+        return err(0);
+    }
+    return ok(handle as usize);
+}
+
+/// The address of symbol `name` (NUL-terminated bytes) in library `handle`, or null with the
+/// dlerror text appended to `message`. A symbol whose value is null reads as missing.
+pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*? {
+    var found: u8*? = null;
+    // SAFETY: `handle` is a live dlopen handle (the Library owns it), `name` NUL-terminated;
+    // the first dlerror call clears a stale message.
+    unsafe {
+        discard dlerror();
+        found = dlsym(handle as c_size, name.as_ptr());
+    }
+    if (found == null) {
+        dl_message(message);
+    }
+    return found;
+}
+
+/// Unloads library `handle` (one dlclose per successful dlopen).
+pub fn dylib_close(handle: usize) {
+    // SAFETY: `handle` came from dlopen and is closed once (Library drop).
+    unsafe {
+        discard dlclose(handle as c_size);
+    }
+}
+
+/// Appends the path of the running executable to `out` (Linux: `/proc/self/exe`; macOS:
+/// `_NSGetExecutablePath`).
+@target::os("linux")
+pub fn exe_path(out: &mut ArrayList<u8>) fails i32 {
+    var size: usize = 256;
+    while (size <= EXE_PATH_BYTES) {
+        var buf = ArrayList<u8>.new();
+        match buf.try_reserve(size) {
+            ok() => {},
+            err(e) => {
+                return err(NO_MEMORY);
+            },
+        }
+        for (var i: usize = 0; i < size; i += 1) {
+            buf.push_within_capacity(0);
+        }
+        var n: c_ptrdiff = 0;
+        let into: SliceMut<u8> = buf.as_mut_slice();
+        // SAFETY: the literal is NUL-terminated; `buf` is writable for `size` bytes.
+        unsafe {
+            n = readlink("/proc/self/exe\0".bytes().as_ptr(), into.as_mut_ptr(), size as c_size);
+        }
+        if (n < 0) {
+            return err(errno());
+        }
+        if ((n as usize) < size) {
+            match collection::try_extend_from_slice(out, buf.as_slice()[0..n as usize]) {
+                ok() => {
+                    return ok();
+                },
+                err(e) => {
+                    return err(NO_MEMORY);
+                },
+            }
+        }
+        size = size * 2;
+    }
+    return err(36); // ENAMETOOLONG
+}
+
+@target::os("macos")
+pub fn exe_path(out: &mut ArrayList<u8>) fails i32 {
+    var size: u32 = 1024;
+    while ((size as usize) <= EXE_PATH_BYTES) {
+        var buf = ArrayList<u8>.new();
+        match buf.try_reserve(size as usize) {
+            ok() => {},
+            err(e) => {
+                return err(NO_MEMORY);
+            },
+        }
+        for (var i: usize = 0; i < size as usize; i += 1) {
+            buf.push_within_capacity(0);
+        }
+        var status: c_int = 0;
+        var want: u32 = size;
+        let into: SliceMut<u8> = buf.as_mut_slice();
+        // SAFETY: `buf` is writable for `size` bytes; `want` takes the needed size.
+        unsafe {
+            status = _NSGetExecutablePath(into.as_mut_ptr(), &raw mut want);
+        }
+        if (status == 0) {
+            var n: usize = 0;
+            while (n < size as usize && buf[n] != 0) {
+                n += 1;
+            }
+            match collection::try_extend_from_slice(out, buf.as_slice()[0..n]) {
+                ok() => {
+                    return ok();
+                },
+                err(e) => {
+                    return err(NO_MEMORY);
+                },
+            }
+        }
+        if (want <= size) {
+            return err(63); // ENAMETOOLONG
+        }
+        size = want;
+    }
+    return err(63);
+}
+
+/// Windows stub of `exe_path` (never called).
+@target::os("windows")
+pub fn exe_path(out: &mut ArrayList<u8>) fails i32 {
+    return err(0);
+}

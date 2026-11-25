@@ -1481,3 +1481,168 @@ pub fn futex_wake_all(word: const u32*) {
         WakeByAddressAll(word);
     }
 }
+
+// ---- Dynamic libraries (H9.2, std::dylib; native-interop.md D-C68) ----
+
+extern C fn LoadLibraryExW(name: const u16*, file: c_size, flags: u32): c_size;
+extern C fn GetProcAddress(library: c_size, name: const u8*): u8*?;
+extern C fn FreeLibrary(library: c_size): c_int;
+extern C fn GetModuleFileNameW(library: c_size, buffer: u16*, size: u32): u32;
+extern C fn FormatMessageW(
+    flags: u32,
+    source: c_size,
+    id: u32,
+    language: u32,
+    buffer: u16*,
+    size: u32,
+    arguments: c_size
+): u32;
+
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 256;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 2048;
+const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 512;
+const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 4096;
+// The OS message of a failed load / lookup is cut at this many UTF-16 units (one stack buffer,
+// no allocation sized by the OS).
+const MESSAGE_UNITS: usize = 512;
+// GetModuleFileNameW: the longest path Windows has (UNICODE_STRING bound, 32767 units + NUL).
+const MODULE_PATH_UNITS: u32 = 32768;
+
+// Appends the system text for Win32 error `code` to `out` (WTF-8, the trailing line break
+// dropped, at most MESSAGE_UNITS units). Nothing when the OS has no text.
+fn error_text(code: u32, out: &mut ArrayList<u8>) {
+    var units: u16[512] = [0; 512];
+    var n: u32 = 0;
+    let into: SliceMut<u16> = &mut units;
+    // SAFETY: `units` is writable for MESSAGE_UNITS units; no inserts are read.
+    unsafe {
+        n = FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            0,
+            code,
+            0,
+            into.as_mut_ptr(),
+            MESSAGE_UNITS as u32,
+            0
+        );
+    }
+    var end = n as usize;
+    if (end > MESSAGE_UNITS) {
+        end = MESSAGE_UNITS;
+    }
+    while (end > 0 && (units[end - 1] == 10 || units[end - 1] == 13)) {
+        end -= 1;
+    }
+    discard put_wtf8(units[0..end], out);
+}
+
+/// Loads the DLL `name` (WTF-8, NUL-free, checked by std::dylib): a bare name from System32
+/// only; an absolute path (`absolute`) with its dependencies from its own directory and
+/// System32. Never the current directory or PATH (LoadLibraryExW search flags, D-C68). On
+/// failure the Win32 error code, its text appended to `message`.
+pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32 {
+    // LoadLibraryExW wants `\` separators in a path.
+    var fixed = ArrayList<u8>.new();
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        var b = name[i];
+        if (b == 47) {
+            b = 92;
+        }
+        match fixed.try_push(b) {
+            ok() => {},
+            err(e) => {
+                return err(NO_MEMORY);
+            },
+        }
+    }
+    var wide = ArrayList<u16>.new();
+    if (!put_wide(fixed.as_slice(), &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    match wide.try_push(0) {
+        ok() => {},
+        err(e) => {
+            return err(NO_MEMORY);
+        },
+    }
+    var flags = LOAD_LIBRARY_SEARCH_SYSTEM32;
+    if (absolute) {
+        flags = flags | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+    }
+    var handle: c_size = 0;
+    var code: u32 = 0;
+    let c_name: Slice<u16> = wide.as_slice();
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        handle = LoadLibraryExW(c_name.as_ptr(), 0, flags);
+        if (handle == 0) {
+            code = GetLastError();
+        }
+    }
+    if (handle == 0) {
+        error_text(code, message);
+        return err(win32_code(code));
+    }
+    return ok(handle as usize);
+}
+
+/// The address of export `name` (NUL-terminated bytes) in the DLL `handle`, or null with the
+/// OS text appended to `message`.
+pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*? {
+    var found: u8*? = null;
+    var code: u32 = 0;
+    // SAFETY: `handle` is a live module handle (the Library owns it) and `name` is
+    // NUL-terminated.
+    unsafe {
+        found = GetProcAddress(handle as c_size, name.as_ptr());
+        if (found == null) {
+            code = GetLastError();
+        }
+    }
+    if (found == null) {
+        error_text(code, message);
+    }
+    return found;
+}
+
+/// Unloads the DLL `handle` (one FreeLibrary per successful load).
+pub fn dylib_close(handle: usize) {
+    // SAFETY: `handle` came from LoadLibraryExW and is closed once (Library drop).
+    unsafe {
+        discard FreeLibrary(handle as c_size);
+    }
+}
+
+/// Appends the path of the running executable (WTF-8) to `out` (GetModuleFileNameW, buffer
+/// doubled while it truncates, up to the longest Windows path).
+pub fn exe_path(out: &mut ArrayList<u8>) fails i32 {
+    var size: u32 = 260;
+    var buf = ArrayList<u16>.new();
+    while (true) {
+        if (!zeroed(&mut buf, size as usize)) {
+            return err(NO_MEMORY);
+        }
+        var n: u32 = 0;
+        var code: u32 = 0;
+        let into: SliceMut<u16> = buf.as_mut_slice();
+        // SAFETY: `buf` is writable for `size` units.
+        unsafe {
+            n = GetModuleFileNameW(0, into.as_mut_ptr(), size);
+            code = GetLastError();
+        }
+        if (n == 0) {
+            return err(win32_code(code));
+        }
+        if (n < size) {
+            if (!put_wtf8(buf.as_slice()[0..n as usize], out)) {
+                return err(NO_MEMORY);
+            }
+            return ok();
+        }
+        if (size >= MODULE_PATH_UNITS) {
+            return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
+        }
+        size = size * 2;
+    }
+    return ok();
+}

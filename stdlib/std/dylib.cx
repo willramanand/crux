@@ -1,0 +1,262 @@
+/// Dynamic libraries (spec §14, native-interop.md `std::dylib`, H9.2): load a shared library at
+/// run time and look up its symbols.
+///
+/// ```crux
+/// // SAFETY: the library's initializers run here; `cl_add` has this C signature.
+/// unsafe {
+///     let lib = try Library.open(PathView.new("/opt/plugin/libcl.so".bytes()));
+///     let add = try lib.symbol<extern C fn(c_int, c_int): c_int>("cl_add");
+///     let three = add.get()(1, 2);
+/// }
+/// ```
+///
+/// Search (D-C68): a path with a separator must be absolute (`./x.so` is `relative_path`, so
+/// the current directory is never searched by accident). A bare name loads from the system
+/// directories only: Windows System32 (`LoadLibraryExW` search flags, never the current
+/// directory or PATH; an absolute path's dependencies come from its own directory and
+/// System32); Linux the dynamic loader's search (rpath, `LD_LIBRARY_PATH`, cache, system
+/// directories), refused with `unsafe_search_path` while `LD_LIBRARY_PATH` holds an empty or
+/// relative element (glibc reads those as the current directory); macOS `/usr/lib/<name>`, then
+/// `/System/Library/Frameworks/<name>.framework/<name>`. Libraries shipped with the program
+/// load with `open_beside_exe`.
+///
+/// A `Symbol<F>` borrows its `Library`, so it cannot outlive it; `get` copies the address out
+/// and from then on keeping the library loaded is the caller's obligation. Dropping a `Library`
+/// unloads it (`FreeLibrary` / `dlclose`, D-C70).
+module std::dylib;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::path::PathView;
+import std::string::String;
+import std::string::StringView;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+
+/// Why a load or a lookup failed.
+pub enum DylibErrorKind {
+    /// A path with a separator that is not absolute (`./x.so`, `lib/x.dll`, `C:x.dll`).
+    relative_path,
+    /// Linux: a bare name while `LD_LIBRARY_PATH` holds an empty or relative element.
+    unsafe_search_path,
+    /// An empty name, a NUL byte inside it, or (`open_beside_exe`) a name that is a path.
+    invalid_name,
+    /// The OS could not load the library or has no such symbol (`os_message` says why).
+    missing,
+    /// The allocator failed.
+    out_of_memory,
+}
+
+/// A failed `Library.open` / `open_beside_exe` / `symbol`: the kind, the name asked for and the
+/// OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing`.
+pub struct DylibError {
+    /// What failed.
+    pub kind: DylibErrorKind;
+    /// The library or symbol name asked for (invalid UTF-8 shown as U+FFFD).
+    pub name: String;
+    /// The OS text for `missing`, empty otherwise.
+    pub os_message: String;
+}
+
+/// A loaded shared library; unloaded when dropped.
+pub struct Library {
+    handle: usize;
+}
+
+/// A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872).
+/// It borrows the library, so the library stays loaded while the symbol is in use.
+pub ref struct Symbol<F> {
+    library: &Library;
+    address: u8*;
+}
+
+drop fn Library(self: &mut Library) {
+    sys::dylib_close(self.handle);
+}
+
+fn fail(kind: DylibErrorKind, name: Slice<u8>, os: Slice<u8>): DylibError {
+    return DylibError {
+        kind: kind,
+        name: String.from_utf8_lossy(name),
+        os_message: String.from_utf8_lossy(os),
+    };
+}
+
+// A name the OS can take: not empty, no NUL inside (a NUL would cut the lookup short).
+fn name_ok(bytes: Slice<u8>): bool {
+    if (bytes.len() == 0) {
+        return false;
+    }
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// `.` or `..`: a directory, never a library file.
+fn dots(bytes: Slice<u8>): bool {
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] != 46) {
+            return false;
+        }
+    }
+    return bytes.len() <= 2;
+}
+
+// True when `bytes` names a path, not a bare library name: a `/` anywhere; on Windows also `\`
+// and `:` (a drive-relative `C:x.dll` resolves against that drive's current directory).
+@target::os("windows")
+fn is_path(bytes: Slice<u8>): bool {
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == 47 || bytes[i] == 92 || bytes[i] == 58) {
+            return true;
+        }
+    }
+    return false;
+}
+
+@target::family("posix")
+fn is_path(bytes: Slice<u8>): bool {
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == 47) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn load(bytes: Slice<u8>, absolute: bool): Library fails DylibError {
+    var message = ArrayList<u8>.new();
+    match sys::dylib_open(bytes, absolute, &mut message) {
+        ok(handle) => {
+            return ok(Library { handle: handle });
+        },
+        err(code) => {
+            if (code == sys::NO_MEMORY) {
+                return err(
+                    fail(DylibErrorKind.out_of_memory, bytes, message.as_slice())
+                );
+            }
+            return err(fail(DylibErrorKind.missing, bytes, message.as_slice()));
+        },
+    }
+}
+
+@target::os("windows")
+fn load_bare(bytes: Slice<u8>): Library fails DylibError {
+    return load(bytes, false);
+}
+
+@target::os("linux")
+fn load_bare(bytes: Slice<u8>): Library fails DylibError {
+    if (!sys::dylib_search_path_safe()) {
+        return err(fail(DylibErrorKind.unsafe_search_path, bytes, "".bytes()));
+    }
+    return load(bytes, false);
+}
+
+// macOS: system libraries live only in the dyld shared cache (no file to `stat`), so each
+// absolute candidate goes straight to dlopen; never the executable's directory.
+@target::os("macos")
+fn load_bare(bytes: Slice<u8>): Library fails DylibError {
+    var lib = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut lib, "/usr/lib/".bytes());
+    collection::extend_from_slice(&mut lib, bytes);
+    var message = ArrayList<u8>.new();
+    match sys::dylib_open(lib.as_slice(), true, &mut message) {
+        ok(handle) => {
+            return ok(Library { handle: handle });
+        },
+        err(code) => {},
+    }
+    var framework = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut framework, "/System/Library/Frameworks/".bytes());
+    collection::extend_from_slice(&mut framework, bytes);
+    collection::extend_from_slice(&mut framework, ".framework/".bytes());
+    collection::extend_from_slice(&mut framework, bytes);
+    return load(framework.as_slice(), true);
+}
+
+/// Loads the shared library at `path`: an absolute path, or a bare name searched in the system
+/// directories only (module doc, D-C68). Unsafe: the library's initializers run now, with no
+/// check of what they do.
+pub unsafe fn Library.open(path: PathView): Library fails DylibError {
+    let bytes = path.as_bytes();
+    if (!name_ok(bytes)) {
+        return err(fail(DylibErrorKind.invalid_name, bytes, "".bytes()));
+    }
+    if (!is_path(bytes)) {
+        return load_bare(bytes);
+    }
+    if (!path.is_absolute()) {
+        return err(fail(DylibErrorKind.relative_path, bytes, "".bytes()));
+    }
+    return load(bytes, true);
+}
+
+/// Loads `name` (a file name, not a path) from the directory of the running executable: for
+/// libraries shipped with the program and plugins. Unsafe like `open` (initializers run).
+pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError {
+    let bytes = name.bytes();
+    if (!name_ok(bytes) || is_path(bytes) || dots(bytes)) {
+        return err(fail(DylibErrorKind.invalid_name, bytes, "".bytes()));
+    }
+    var exe = ArrayList<u8>.new();
+    match sys::exe_path(&mut exe) {
+        ok() => {},
+        err(code) => {
+            return err(
+                fail(DylibErrorKind.missing, bytes, "executable path unavailable".bytes())
+            );
+        },
+    }
+    // The directory part: everything up to the last separator (an executable path is absolute).
+    var cut = exe.len();
+    while (cut > 0 && !is_path(exe.as_slice()[cut - 1..cut])) {
+        cut -= 1;
+    }
+    var full = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut full, exe.as_slice()[0..cut]);
+    collection::extend_from_slice(&mut full, bytes);
+    return load(full.as_slice(), true);
+}
+
+/// The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw
+/// pointer (E0872 otherwise). Unsafe: nothing checks that the symbol has type `F`.
+pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self {
+    let bytes = name.bytes();
+    if (!name_ok(bytes)) {
+        return err(fail(DylibErrorKind.invalid_name, bytes, "".bytes()));
+    }
+    var cname = ArrayList<u8>.new();
+    var copied = match collection::try_extend_from_slice(&mut cname, bytes) {
+        ok() => true,
+        err(e) => false,
+    };
+    copied = copied && match cname.try_push(0) {
+        ok() => true,
+        err(e) => false,
+    };
+    if (!copied) {
+        return err(fail(DylibErrorKind.out_of_memory, bytes, "".bytes()));
+    }
+    var message = ArrayList<u8>.new();
+    if let address = sys::dylib_symbol(self.handle, cname.as_slice(), &mut message) {
+        return ok(Symbol<F> { library: self, address: address });
+    }
+    return err(fail(DylibErrorKind.missing, bytes, message.as_slice()));
+}
+
+/// The symbol's value: the function pointer (or data pointer) itself. The copy no longer
+/// borrows the library; using it after the library is dropped is the caller's obligation.
+pub fn Symbol.get(self: &Self): F {
+    let at: const (u8*)* = &raw self.address;
+    // SAFETY: E0872 limits `F` to pointer types (one address word); `symbol` made the address.
+    unsafe {
+        return at.cast<F>().read();
+    }
+}

@@ -401,6 +401,51 @@ selected target's list is used, every package in the graph contributes, and an e
 Only a package that names libraries changes its `crux.lock` digest. `cruxc build` takes the same
 names as `--link-lib=NAME` (`E0005` otherwise).
 
+## Loading libraries at run time: `std::dylib`
+
+`std::dylib` loads a shared library while the program runs (plugins, optional system libraries,
+loaders such as Vulkan's) and looks up its symbols. Both steps are `unsafe`: loading runs the
+library's initializers, and nothing checks that a symbol has the type you name.
+
+```crux
+module interop::plugin;
+
+import std::dylib::DylibError;
+import std::dylib::Library;
+import std::path::PathView;
+
+fn add_with(path: PathView): i32 fails DylibError {
+    var sum: c_int = 0;
+    // SAFETY: the plugin exports `int plugin_add(int, int)`.
+    unsafe {
+        let lib = try Library.open(path);
+        let add = try lib.symbol<extern C fn(c_int, c_int): c_int>("plugin_add");
+        sum = add.get()(40, 2);
+    }
+    return ok(sum);
+}
+```
+
+`symbol<F>` takes an `extern C fn(..)` pointer type (variadic too) or a raw pointer for a data
+symbol (`c_int*`); any other `F` is `E0872`. The `Symbol` borrows its `Library`, so using it after
+the library is moved or dropped is a borrow error; `get()` copies the pointer out, and keeping the
+library loaded from then on is your obligation. Dropping the `Library` unloads it.
+
+Where a library is found is fixed, so a planted file cannot be picked up by accident:
+
+- A name with a separator must be an absolute path (`./x.so`, `lib/x.dll`, `C:x.dll` fail with
+  `DylibErrorKind.relative_path`). On Windows its dependencies load from its own directory and
+  System32 only.
+- A bare name (`"vulkan-1.dll"`, `"libvulkan.so.1"`) loads from the system directories: Windows
+  System32 only (never the current directory or `PATH`); Linux the dynamic loader's search, refused
+  with `unsafe_search_path` while `LD_LIBRARY_PATH` holds an empty or relative element (glibc reads
+  those as the current directory); macOS `/usr/lib` and the system frameworks.
+- `Library.open_beside_exe("plugin.dll")` loads a library shipped next to the executable.
+
+A failure is a `DylibError`: its `kind` (`relative_path`, `unsafe_search_path`, `invalid_name` for an
+empty name or one holding a NUL, `missing`, `out_of_memory`), the `name` asked for and, for
+`missing`, the OS text in `os_message`.
+
 ## Binding a C header: `crux bind-c`
 
 `crux bind-c` reads a C header through libclang and writes a Crux module of bindings:

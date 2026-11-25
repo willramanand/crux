@@ -9729,6 +9729,36 @@ fn main():i32{
             with self.subTest(decl=decl):
                 self.reject("module main;\n" + decl + "\nfn main() {}\n", "E0871")
 
+    def test_std_dylib(self):
+        # H9.2a (spec 14, native-interop.md `### std::dylib`): `Library.symbol<F>` takes an
+        # `extern C fn` pointer type or a raw pointer (E0872, N17); a `Symbol` borrows its
+        # `Library` (N16). Load / call / close + search mitigations: ctest std-dylib.
+        head = ("module main;\nimport std::dylib::Library;\nimport std::dylib::DylibError;\n"
+                "import std::path::PathView;\nimport std::string::String;\n")
+        ok = ("fn f(lib: &Library): i32 fails DylibError {\n    var n: i32 = 0;\n    unsafe {\n"
+              "        let add = try lib.symbol<extern C fn(c_int, c_int): c_int>(\"add\");\n"
+              "        let tick = try lib.symbol<extern C fn(): c_int>(\"tick\");\n"
+              "        let log = try lib.symbol<extern C fn(const c_char*, ...): c_int>(\"printf\");\n"
+              "        let data = try lib.symbol<const u8*>(\"data\");\n"
+              "        n = add.get()(1, 2) + tick.get()();\n"
+              "    }\n    return ok(n);\n}\nfn main() {}\n")
+        self.accept(head + ok)
+        # Two fn-pointer type arguments of one generic make two instances (the mangled name
+        # once dropped the parameters: `fn(): i32` and `fn(i32, i32): i32` collided, E9000).
+        self.native(head + ok, exit_code=0)
+        for arg in ("u32", "String", "fn(c_int): c_int", "&u8", "c_int*?"):  # N17
+            with self.subTest(arg=arg):
+                data = self.reject(head + "fn f(lib: &Library) fails DylibError {\n    unsafe {\n"
+                                   "        let s = try lib.symbol<" + arg + ">(\"x\");\n"
+                                   "    }\n    return ok();\n}\nfn main() {}\n", "E0872")
+                self.assertIn("raw pointer", data["diagnostics"][0]["message"])
+        # N16: the symbol cannot outlive its library.
+        self.reject(head + "fn f(p: PathView) fails DylibError {\n    unsafe {\n"
+                    "        let lib = try Library.open(p);\n"
+                    "        let s = try lib.symbol<extern C fn(): c_int>(\"x\");\n"
+                    "        let gone = move lib;\n        let g = s.get();\n"
+                    "    }\n    return ok();\n}\nfn main() {}\n", "E0202")
+
     def test_c_foreign_storage(self):
         # R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var` C globals, accessed only
         # in unsafe code, `let` read-only, C-compatible types, no initializer, no safe

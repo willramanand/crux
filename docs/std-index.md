@@ -14,6 +14,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::collection` (38 items, `stdlib/std/collection.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
+- `std::dylib` (8 items, `stdlib/std/dylib.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (32 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (10 items, `stdlib/std/ffi/cstr.cx`)
@@ -38,8 +39,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
 - `std::sync` (48 items, `stdlib/std/sync.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (54 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (46 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (61 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (50 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
 
@@ -238,6 +239,19 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Intersection.next` | fn | `pub fn Intersection.next(self: &mut Self): &T? from self.inner` | The next value also in the other set, or `null` at the end. |
 | `Difference` | ref struct | `pub ref struct Difference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are not in another (`Set.difference`). |
 | `Difference.next` | fn | `pub fn Difference.next(self: &mut Self): &T? from self.inner` | The next value not in the other set, or `null` at the end. |
+
+## `std::dylib`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DylibErrorKind` | enum | `pub enum DylibErrorKind` | Why a load or a lookup failed. |
+| `DylibError` | struct | `pub struct DylibError` | A failed `Library.open` / `open_beside_exe` / `symbol`: the kind, the name asked for and the OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing`. |
+| `Library` | struct | `pub struct Library` | A loaded shared library; unloaded when dropped. |
+| `Symbol` | ref struct | `pub ref struct Symbol<F>` | A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872). |
+| `Library.open` | fn | `pub unsafe fn Library.open(path: PathView): Library fails DylibError` | Loads the shared library at `path`: an absolute path, or a bare name searched in the system directories only (module doc, D-C68). |
+| `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
+| `Library.symbol` | fn | `pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self` | The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw pointer (E0872 otherwise). |
+| `Symbol.get` | fn | `pub fn Symbol.get(self: &Self): F` | The symbol's value: the function pointer (or data pointer) itself. |
 
 ## `std::env`
 
@@ -911,6 +925,13 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
 | `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` |  |
 | `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Windows stub of `futex_wake_all` (never called). |
+| `dylib_search_path_safe` | fn | `pub fn dylib_search_path_safe(): bool` | True when `LD_LIBRARY_PATH` is unset, empty, or every element is an absolute path. |
+| `dylib_open` | fn | `pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32` | Loads the shared library `name` (NUL-free bytes, checked by std::dylib) with RTLD_NOW \| RTLD_LOCAL: a path (`absolute`) as written, a bare name by the dynamic loader's own search. |
+| `dylib_symbol` | fn | `pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*?` | The address of symbol `name` (NUL-terminated bytes) in library `handle`, or null with the dlerror text appended to `message`. |
+| `dylib_close` | fn | `pub fn dylib_close(handle: usize)` | Unloads library `handle` (one dlclose per successful dlopen). |
+| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Appends the path of the running executable to `out` (Linux: `/proc/self/exe`; macOS: `_NSGetExecutablePath`). |
+| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` |  |
+| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Windows stub of `exe_path` (never called). |
 
 ## `std::sys::windows`
 
@@ -962,6 +983,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit). |
 | `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). |
 | `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
+| `dylib_open` | fn | `pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32` | Loads the DLL `name` (WTF-8, NUL-free, checked by std::dylib): a bare name from System32 only; an absolute path (`absolute`) with its dependencies from its own directory and System32. |
+| `dylib_symbol` | fn | `pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*?` | The address of export `name` (NUL-terminated bytes) in the DLL `handle`, or null with the OS text appended to `message`. |
+| `dylib_close` | fn | `pub fn dylib_close(handle: usize)` | Unloads the DLL `handle` (one FreeLibrary per successful load). |
+| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Appends the path of the running executable (WTF-8) to `out` (GetModuleFileNameW, buffer doubled while it truncates, up to the longest Windows path). |
 
 ## `std::thread`
 

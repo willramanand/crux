@@ -1542,6 +1542,12 @@ void canonical_type_text(const Type& t, std::string& out) {
         out.append(t.name);
         return;
     }
+    // H9.2: a function pointer's name is its whole signature (ABI, parameters, `...`); its
+    // element is only the result, so `fn(): i32` and `fn(i32): i32` would share an instance.
+    if (t.form == Type::FnPointer) {
+        out += 'F' + std::to_string(t.name.size()) + ':';
+        out.append(t.name);
+    }
     if (t.form == Type::Array) {
         out += 'A' + std::to_string(t.length) + ':';
     }
@@ -6743,6 +6749,17 @@ class Checker {
             }
             if (p.transfer_bound && !marker_type(program, argument, false)) {
                 unmet("Transfer", "E0863");
+            }
+            // H9.2 (spec 14): a dylib symbol is a C code pointer or a raw data pointer; any other
+            // F would read the address as a value of the wrong shape. A parameter argument (a
+            // generic body) is checked where its instance is made.
+            if (f.foreign_symbol && argument.form != Type::Parameter && !argument.c_fn_pointer() &&
+                !argument.pointer()) {
+                s.fail("E0872",
+                       "type " + display_type(argument) + " cannot be a dylib symbol: '" + e->text +
+                           "' takes an `extern C fn(..)` pointer type or a raw pointer "
+                           "(`T*` / `const T*`)",
+                       e->span);
             }
             // R5.6b (D959): the arena runs no destructors, so the sealed `Arena.create` /
             // `try_create` take only a T without one (a non-Copy parameter may have one).
@@ -16967,6 +16984,9 @@ class Phases {
                                    f.receiver && f.borrow_from.empty() &&
                                    (f.name == "Arena.create" || f.name == "Arena.try_create") &&
                                    f.parameters[0].type.form == Type::SharedReference;
+                    f.foreign_symbol = unit->shipped_std && unit->module.name == "std.dylib" &&
+                                       f.receiver && f.name == "Library.symbol" &&
+                                       f.generics.size() == 1;
                     // SA.12 (D-C314 rule 4): `fn r<ref T>(d: &mut T, ..): T from d` returns a
                     // `T` the callee held: the loans `*d` held plus those the call stores.
                     if (f.store_into && f.borrow_field.empty() && !f.borrow_sources_more &&
