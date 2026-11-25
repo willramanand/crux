@@ -29,7 +29,9 @@ import subprocess
 import sys
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+from git_files import tracked_names  # tests/ is sys.path[0] when run as a script
+
+ROOT =pathlib.Path(__file__).resolve().parents[1]
 LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
 LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
 WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
@@ -43,10 +45,8 @@ def corpus(goldens=False):
     # Git-tracked files only: untracked / ignored .cx (scratch, user work in progress) never count.
     # `goldens` (render mode, S1.8b slice 2): the bind-c `*.cx.golden` outputs join the corpus.
     patterns = ["*.cx", "*.cx.golden"] if goldens else ["*.cx"]
-    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *patterns],
-                            capture_output=True, check=True).stdout.decode("utf-8")
     files = []
-    for name in filter(None, listed.split("\0")):
+    for name in tracked_names(ROOT, patterns):
         parts = pathlib.PurePosixPath(name).parts
         if SKIP_DIRS & set(parts) or parts[0].startswith("build"):
             continue
@@ -935,10 +935,7 @@ def fuzz_inputs():
     # `.coval/` cache in the main tree) reshuffled every mutant after it, so the run differed
     # between a clean worktree and the main tree.
     def tracked(dirs):
-        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *dirs],
-                                capture_output=True, check=True).stdout.decode("utf-8")
-        return sorted(ROOT / name for name in filter(None, listed.split("\0"))
-                      if (ROOT / name).is_file())
+        return sorted(ROOT / name for name in tracked_names(ROOT, dirs) if (ROOT / name).is_file())
     seeds = tracked(FUZZ_DIRS)
     # Formatter-only seeds go after the shared set, so they do not reshuffle its mutants.
     seeds += tracked([FUZZ_FMT_DIR])
