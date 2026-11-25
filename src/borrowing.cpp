@@ -2024,7 +2024,21 @@ Engine borrow_engine() {
 // E9000 on an indirect write can be shown.
 // permit_fold (sp7g): a permits_of fold miss adds a bogus permit id, so CROSSCHECK's fold ==
 // per-reference scan compare is shown firing (E9000); without CROSSCHECK the forced E9000 above.
-enum class Fault { off, on, replay, replay_stop, addressed, close, edges, static_m, permit_fold };
+// oracle (HX1.2, D1002): oracle_verify treats the first live local it compares as differing from
+// the dense oracle (a seeded mismatch), so a test shows the D410 compare raises E9000; no forced
+// E9000 otherwise (CROSSCHECK only: without it no oracle pass runs).
+enum class Fault {
+    off,
+    on,
+    replay,
+    replay_stop,
+    addressed,
+    close,
+    edges,
+    static_m,
+    permit_fold,
+    oracle
+};
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
@@ -2036,6 +2050,7 @@ Fault sparse_fault() {
                : value == "edges"       ? Fault::edges
                : value == "static_m"    ? Fault::static_m
                : value == "permit_fold" ? Fault::permit_fold
+               : value == "oracle"      ? Fault::oracle
                                         : Fault::off;
     }();
     return fault;
@@ -2061,6 +2076,8 @@ const char* fault_name(Fault fault) {
         return "static_m";
     case Fault::permit_fold:
         return "permit_fold";
+    case Fault::oracle:
+        return "oracle";
     }
     return "?";
 }
@@ -6878,7 +6895,7 @@ class BorrowChecker {
                         return;
                     }
                     const Local* other = b.local(id);
-                    if (!other || !same(local, *other)) {
+                    if (!other || !same(local, *other) || sparse_fault() == Fault::oracle) {
                         fail(at, id);
                     }
                 });
@@ -7007,7 +7024,8 @@ class BorrowChecker {
         // own error. Raising it before analyse() would leave replaces_parameters unsized, and
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (engine == Engine::sparse && sparse_fault() != Fault::off &&
-            sparse_fault() != Fault::addressed && sparse_fault() != Fault::close) {
+            sparse_fault() != Fault::addressed && sparse_fault() != Fault::close &&
+            sparse_fault() != Fault::oracle) {
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
                             "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" + fault_name(sparse_fault()) +

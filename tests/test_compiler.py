@@ -3530,6 +3530,18 @@ class CompilerTests(unittest.TestCase):
         data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"permit_fold"})
         self.assertIn("permit fold differs",data["diagnostics"][0]["message"])
 
+    def test_sparse_oracle_verify_fault(self):
+        # HX1.2 (D1002, hardening-debt D410 row): FAULT=oracle seeds a mismatch in oracle_verify
+        # (the first live local compared differs), so CROSSCHECK's sparse == dense oracle compare
+        # is shown raising E9000; the same program checks clean without the fault. Old binary:
+        # the fault value is unknown (= off), no E9000.
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        text=("module oracle_fault; fn main():i32{var x:i32=1;let r=&x;var k=0;"
+              "while(k<5){k=k+*r;}return k;}")
+        self.accept(text,env)
+        data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"oracle"})
+        self.assertIn("differs from the dense oracle",data["diagnostics"][0]["message"])
+
     def sparse_work_line(self,text,name):
         """The `forward-work` fields of body `g` (sparse default + CROSSCHECK), as ints."""
         source=self.fixture(text,name)
