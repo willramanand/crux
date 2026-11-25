@@ -8923,6 +8923,42 @@ fn main():i32{
             with self.subTest(accept=label):
                 self.accept(head + extra + body, env=recheck)
 
+    def test_ref_struct_carried_loan_uses(self):
+        # HX1.2 (D1000, hardening-debt DF.3b slice 8 row): a use of a ref struct that may reach
+        # through the loans it carries (`&t`, `&mut t`, its destructor at scope end) conflicts
+        # with a live reborrow taken through its field (`p = &mut *t.r`): two `&mut x` live.
+        # Old binary accepted every reject below ("drop" ran and exited 3: the destructor wrote
+        # through `t.r` while `p` was live).
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module tests::carried; ref struct T{r:&mut u32;} ref struct G{r:&mut u32;} "
+                "drop fn G(self:&mut G){*self.r=*self.r+10;} fn peek(t:&T):u32{return *t.r;} "
+                "fn poke(t:&mut T){*t.r=5;} fn T.poke(self:&mut T){*self.r=5;} ")
+        # Accept: no destructor (the reborrow outlives t), the reborrow dead before the use / the
+        # drop, split items (std split_first_mut parts outlive nothing here) ; O0 + O2.
+        runs = head + ("fn main():i32{var x:u32=1;var p:&mut u32?=null;{var t=T{r:&mut x};p=&mut *t.r;}"
+                       "if let q = move p {*q=3;} var y:u32=1;{var g=G{r:&mut y};let s=&mut *g.r;*s=4;"
+                       "let k=*g.r;*g.r=k+1;} var z:u32=1;var t2=T{r:&mut z};let u=&mut *t2.r;*u=2;"
+                       "poke(&mut t2);return (x+y+z) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(runs, exit_code=23, mode=mode)
+        self.accept(runs, env=recheck)
+        cases = {
+            "drop": "fn main(){var x:u32=1;var p:&mut u32?=null;{var g=G{r:&mut x};p=&mut *g.r;}"
+                    "if let q = move p {*q=3;}}",
+            "drop break": "fn main(){var x:u32=1;var p:&mut u32?=null;while(true){var g=G{r:&mut x};"
+                          "p=&mut *g.r;break;} if let q = move p {*q=3;}}",
+            "drop reassign": "fn main():i32{var x:u32=1;var y:u32=1;var g=G{r:&mut x};let p=&mut *g.r;"
+                             "g=G{r:&mut y};*p=*p+100;return x as i32;}",
+            "shared ref": "fn main(){var x:u32=1;var t=T{r:&mut x};let p=&mut *t.r;let k=peek(&t);*p=3;}",
+            "mut ref": "fn main(){var x:u32=1;var t=T{r:&mut x};let p=&mut *t.r;poke(&mut t);*p=3;}",
+            "method": "fn main(){var x:u32=1;var t=T{r:&mut x};let p=&mut *t.r;t.poke();*p=3;}",
+        }
+        for label, body in cases.items():
+            with self.subTest(rule=label):
+                self.reject(head + body, "E0202")
+                self.reject(head + body, "E0202", env=recheck)
+
     def test_refs_to_borrow_carrying_values(self):
         # DF.3b slice 3 (D765, spec 6): a reference may point at a borrow-carrying value
         # (`& &T`, `&Slice<T>`, `&mut &T`); the reference carries the referent's loans and a

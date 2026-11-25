@@ -372,6 +372,13 @@ constexpr size_t split_projection = returned_projection - split_origin_span;
 bool split_origin(size_t field) {
     return returned_origin(field) && field <= split_projection;
 }
+// HX1.2 (D1000): the lowest split origin, never allocated to a call (the allocation cap stops one
+// short). A use of a borrow-carrying value that may reach through its loans (`&t` / `&mut t`,
+// `move t`, its destructor at scope end) accesses each carried loan's place below this origin:
+// it overlaps the loan's place and a reborrow taken through a field (`&mut *t.f`, a child at
+// the loan's place), but not the split items given out of the value (K16c, disjoint by
+// construction, never reached through the value again).
+constexpr size_t carried_use_origin = split_projection - (split_origin_span - 1);
 // R4b b7 (D745): a `&R` parameter's carried loans (the loans its ref struct referent holds) root
 // at {parameter, [carried_loans, field..]}: below 2^62 origins, above every real field index.
 constexpr size_t carried_loans = size_t{1} << 40;
@@ -3288,6 +3295,9 @@ class BorrowChecker {
     // Loan ids are `int` (a representation bound: one function cannot hold 2^31 borrow sites).
     // L1 slice 2: spans of `for` loop view / iterator bindings, for the E0202 note.
     std::vector<Span> for_heads;
+    // HX1.2 (D1000): set while close() checks a destructor's use of the loans a value carries,
+    // for the E0202 note.
+    bool drop_use_note = false;
     int next_loan(Span span) const {
         if (loans.size() >= static_cast<size_t>(INT32_MAX)) {
             source.fail("E0002", "a function exceeds 2^31 - 1 loans (32-bit loan ids)", span);
@@ -3892,6 +3902,49 @@ class BorrowChecker {
         }
         access_explicit(place, write, state, span, site);
     }
+    // HX1.2 (D1000): a use of a borrow-carrying value that may reach through the loans it carries
+    // accesses each loan's place (below carried_use_origin): `write` for an exclusive loan when
+    // the use may write through it. The value's own loans (several at one place: a shared and an
+    // exclusive result loan of one call) and their ancestors are permitted.
+    template <class References>
+    void carried_access(const References& carried, bool write, const State& state, Span span) {
+        const bool certain = carried.size() == 1;
+        IdSet own;
+        for (const auto& reference : carried) {
+            own.merge(reference.permits);
+        }
+        for (const auto& reference : carried) {
+            const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+            Access place{loan.path, own, loan.mut, certain};
+            place.path.fields.push_back(carried_use_origin);
+            add_parent(place, reference.loan);
+            access(place, write && loan.mut, state, span);
+        }
+    }
+    // HX1.2 (D1000): the destructor gets the value by `&mut`, so dropping it is an exclusive use
+    // of the loans it carries: a reborrow through a field that is still live (`p = &mut *t.f`
+    // used after the drop) conflicts. The drop happens where a scope ends (close) and where a
+    // whole local holding the value is overwritten (`g = G{..}`). `span` is the access site;
+    // none = the first carried loan's span (a scope end has no statement span).
+    void drop_access(const Local& local, const State& state, std::optional<Span> span) {
+        if (local.status == Local::Moved || !local.type.drop_reads_loans()) {
+            return;
+        }
+        drop_carried(local.value.references.def(), state, span);
+    }
+    void drop_carried(const LoanSet& carried, const State& state, std::optional<Span> span) {
+        if (carried.empty()) {
+            return;
+        }
+        struct Note {
+            bool& on;
+            ~Note() {
+                on = false;
+            }
+        } note{drop_use_note = true};
+        const Span at = span ? *span : loans.at(static_cast<size_t>((*carried.begin()).loan)).span;
+        carried_access(carried, true, state, at);
+    }
     void access_explicit(const Access& place, bool write, const State& state, Span span,
                          const Expr* site) {
         // Ascending loan ids, as the ordered map this replaced: the first conflict reported is
@@ -3930,6 +3983,13 @@ class BorrowChecker {
                                             " loan live on a path through " + at,
                               span, source.locate(span)};
         diagnostic.related.push_back({source.locate(loan.span), kind + " loan taken here"});
+        if (drop_use_note) {
+            diagnostic.related.push_back(
+                {source.locate(span),
+                 "the value holding this loan runs a destructor where its scope ends or it is "
+                 "overwritten, which may "
+                 "use the loan; end the other borrow first, or move the value out before"});
+        }
         for (const auto& head : for_heads) {
             if (loan.span.start >= head.start && loan.span.start < head.end) {
                 // L1 slice 2: name the live borrow the loop holds and the way out.
@@ -4239,6 +4299,7 @@ class BorrowChecker {
                 fail_linear(*local, "a linear value leaves its scope without being consumed",
                             function.span);
             }
+            drop_access(*local, state, std::nullopt);
             loaned = loaned || place_index.loaned(local_root(id));
             if (h_side()) {
                 closing.push_back(local_root(id));
@@ -5256,6 +5317,10 @@ class BorrowChecker {
                             slot.push_back(inner);
                         }
                     }
+                    // HX1.2 (D1000): the reference reaches through those loans (reads, and
+                    // writes for `&mut t`), so a reborrow through a field (`&mut *t.f`) that is
+                    // still live conflicts.
+                    carried_access(*carried, mut, state, e.span);
                 }
                 value.references.add(reference);
             }
@@ -5645,7 +5710,7 @@ class BorrowChecker {
             // A plain T keeps the old result: no loans, no origin (`from dest` is for ref T).
             if (e.borrow_source && !capture && (!e.store_result || store_borrows)) {
                 if (!returned_origins.contains(&e) &&
-                    returned_origins.size() >= split_origin_span) {
+                    returned_origins.size() >= split_origin_span - 1) { // carried_use_origin
                     source.fail("E0002", "a function exceeds 2^61 returned-borrow origins", e.span);
                 }
                 auto [origin, inserted] = returned_origins.try_emplace(&e, returned_origins.size());
@@ -5978,6 +6043,16 @@ class BorrowChecker {
                 }
             } restore_scope{*this, restore_place, restore_value, restore_targets, restore_moved};
             restore_place = nullptr;
+            // HX1.2 (D1000): overwriting a whole local drops its old value after the right side
+            // is evaluated, which already released the loans the old value held; keep them for
+            // the drop's exclusive use (below), unless the right side moved the old value out.
+            LoanSet overwritten;
+            if (st.op == "=" && st.place->kind == Expr::Name && st.place->link_name.empty()) {
+                const auto* old = state.local(st.place->symbol);
+                if (old && old->status != Local::Moved && old->type.drop_reads_loans()) {
+                    overwritten = old->value.references.def();
+                }
+            }
             std::optional<Value> early;
             if (st.value_first) {
                 early = expression(right, state);
@@ -6065,6 +6140,10 @@ class BorrowChecker {
                     source.fail("E0205",
                                 "self-move and overlapping move/reassignment are forbidden",
                                 st.span);
+                }
+                // HX1.2 (D1000): the old value is dropped here, before the new one is stored.
+                if (state.local_at(id).status != Local::Moved) {
+                    drop_carried(overwritten, state, st.span);
                 }
                 const int level = state.local_at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
