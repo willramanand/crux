@@ -9642,6 +9642,20 @@ fn main():i32{
             "store into a field": ("ref struct G{l:ArenaList<&u32>;} fn main():i32{" + arena +
                                    "let a:u32=1;var g=G{l:ArenaList<&u32>.new(&arena)};g.l.push(&a);"
                                    "return 0;}", "E0204"),
+            # D1022: `pop_front` results hold the list's exclusive loan: one popped element
+            # live at a time.
+            "two popped live": ("fn main():i32{" + arena + "let a:u32=1;let b:u32=2;"
+                                "var l=ArenaList<&u32>.new(&arena);l.push(&a);l.push(&b);"
+                                "let x=l.pop_front();let y=l.pop_front();"
+                                "if let p=x{return (*p) as i32;}return 0;}", "E0202"),
+            # A place stored exclusively (`&mut c`) cannot be used while the list is live: not
+            # the closure itself, nor the `&mut n` it captured.
+            "call stored closure": ("type F=&mut FnMut(i32); fn main():i32{" + arena +
+                                    "var n:i32=0;var c=fn(k:i32){n+=k;};var l=ArenaList<F>.new(&arena);"
+                                    "l.push(&mut c);c(1);return l.len() as i32;}", "E0202"),
+            "write stored capture": ("type F=&mut FnMut(i32); fn main():i32{" + arena +
+                                     "var n:i32=0;var c=fn(k:i32){n+=k;};var l=ArenaList<F>.new(&arena);"
+                                     "l.push(&mut c);n=5;return l.len() as i32;}", "E0202"),
         }.items():
             with self.subTest(name):
                 self.reject(head + text + "\n", code)

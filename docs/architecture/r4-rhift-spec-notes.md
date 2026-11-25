@@ -476,3 +476,12 @@ a field (E0204).
   into `self.passes`): needs SA.12 callee relaxation (D-C316) or a `stores` signature clause; E0204 today.
 - Slice 3: `Arena.create<ref T>` (closure envs that borrow, created in the arena: fresh place + carried loans),
   so `g.pass(.., fn ..)` needs no named local; `&T` / `&mut T` element access (lift E0902) + iteration.
+
+### 7. Slice-1 review calls
+- **D1022** `pop_front(self: &mut Self): T? from self` kept: the result holds the list's exclusive
+  reborrow, so one popped element is live at a time (second `pop_front` while the first result is
+  live = E0202). Enough for a frame graph (`execute` runs one pass, then takes the next). Alt: a
+  `T? from self` on a shared `&Self` take (interior state) or a by-value `drain` = later, if a user
+  needs two popped elements at once. Tests: `two popped live` E0202; a place stored exclusively
+  (`push(&mut c)`) cannot be called (`c(1)`) or have its captured `&mut n` written while the list
+  is live (E0202).
