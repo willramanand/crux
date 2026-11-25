@@ -202,7 +202,8 @@ On C boundaries they are `_Float16` / `__bf16`.
 `f32` and `f64` have math methods built in: `sqrt`, `exp`, `ln`, `powf`, `powi`, `sin`, `cos`, `sin_cos`,
 `atan2`, `hypot`, `floor`, `round_ties_even`, `clamp`, `mul_add` and the rest of the list in the spec. They need
 no import and are correctly rounded, so a result has the same bits on Windows, Linux and macOS, in debug and
-release builds. Bad inputs give NaN or infinity, never an error. Only programs that call them link the math
+release builds. Bad inputs give NaN or infinity, never an error, except `x.clamp(lo, hi)`, which panics
+P0011 when `lo > hi` or a bound is NaN (a NaN `x` stays NaN). Only programs that call them link the math
 code. Constants such as `PI` and `TAU` live in `std::math` (they are `f64`; `as f32` rounds them once).
 
 ```crux run expect-exit=5

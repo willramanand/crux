@@ -194,7 +194,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   Runtime fingerprint `crux-runtime-8`. Vendored freestanding (`LIBC_FULL_BUILD`, errno mode undefined, OS
   macros undefined, `-fno-math-errno`): `llvm-nm -u` shows only `_fltused` (Windows). Alt: separate math.a.
 - D921 (H7.7) **User 2026-11-25: switch to a tuple once L2 tuples land (ROADMAP L2 row).** `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
-- D922 (H7.7) **Overruled (user 2026-11-25) -> trap on lo > hi / NaN bound, ROADMAP H7.7f.** `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
+- D922 (H7.7) **Overruled (user 2026-11-25) -> trap on lo > hi / NaN bound; implemented H7.7f (D929).** `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
   checked (no panic, unlike Rust). Alt: P-code trap on lo > hi or NaN bounds.
 - D923 (H7.7) **Overruled (user 2026-11-25) -> vendor CORE-MATH CR versions, ROADMAP H7.7f.** f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
   with fdlibm formulas over the CR exp / expm1 / log / log1p: <= 1 ulp measured, same bits everywhere, not CR.
@@ -218,6 +218,10 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   Scalar = the lane type exactly, stricter than `let x: u32 = c` (no lossless widening either: `v << c`
   with `c: u8` on u32x4 = E0102); untyped literals take the lane type. Shift: scalar count only on the
   right. `==` / `<` with a scalar stay E0102 (no Simd == Simd). Alt: allow the scalar widening rules.
+- D929 (H7.7f) clamp bound check (D922 overrule) = new panic code P0011 "invalid argument" (message
+  `P0011: invalid argument: clamp needs lo <= hi, neither NaN`), one guard `!(lo <= hi)` before the
+  select chain; constant bounds fold it away at O2. Simd has no clamp (nothing to extend). Alt: reuse
+  P0009 assertion failed (Rust's clamp is an assert) or one code per method.
 - D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 

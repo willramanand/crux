@@ -533,6 +533,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [14](14-unsafe-raw-memory.md) |
 | `P0009` | runtime: assertion failed (`assert`; also a failed `ArrayList` / `String` allocation, a full `push_within_capacity`, an index past the end of `insert` / `remove`) | [2](02-toolchain.md), [19](19-collections.md), [3](03-types.md) |
 | `P0010` | runtime: allocation alignment is not a power of two (`memory::alloc` / `free` / `realloc` with a runtime align) | [14](14-unsafe-raw-memory.md) |
+| `P0011` | runtime: invalid argument (`clamp(lo, hi)` with `lo > hi` or a NaN bound) | [3](03-types.md) |
 
 An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to
 attach to a report. `crux` project commands add their own `PKG` codes (for example `PKG0901` for an

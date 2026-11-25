@@ -59,6 +59,7 @@ static const char* panic_text(const std::string& category) {
         {"P0008.overlap", "unsafe precondition violated: overlap"},
         {"P0008.slice", "unsafe precondition violated: slice length"},
         {"P0010", "allocation alignment is not a power of two"},
+        {"P0011.clamp", "invalid argument: clamp needs lo <= hi, neither NaN"},
     };
     auto found = texts.find(category);
     if (found == texts.end()) {

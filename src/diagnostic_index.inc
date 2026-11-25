@@ -148,6 +148,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"19-collections.md", "Collections: `ArrayList`", "Growing, indexing, popping", "growing-indexing-popping"},
     {"03-types.md", "Types and numeric checks", "Owned text: `String`", "owned-text-string"},
     {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Raw allocation", "raw-allocation"},
+    {"03-types.md", "Types and numeric checks", "Floating point", "floating-point"},
     {nullptr, nullptr, nullptr, nullptr}};
 static const DiagnosticCode diagnostic_codes[] = {
     {"E0001", "source is not valid UTF-8", 0, 0},
@@ -278,6 +279,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"P0008", "runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length)", 142, 1},
     {"P0009", "runtime: assertion failed (`assert`; also a failed `ArrayList` / `String` allocation, a full `push_within_capacity`, an index past the end of `insert` / `remove`)", 143, 3},
     {"P0010", "runtime: allocation alignment is not a power of two (`memory::alloc` / `free` / `realloc` with a runtime align)", 146, 1},
+    {"P0011", "runtime: invalid argument (`clamp(lo, hi)` with `lo > hi` or a NaN bound)", 147, 1},
     {"W0700", "doc check: `pub` item without a `///` doc comment", 122, 1},
     {"W0701", "doc check: `///` block not directly above an item (blank line, `import`, after code)", 124, 1},
     {"W0703", "doc check: `@returns` on a function that returns nothing", 126, 1},

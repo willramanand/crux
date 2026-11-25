@@ -285,8 +285,8 @@ Rules:
     abs copysign signum clamp mul_add to_radians to_degrees`) are compiler-known, need no import and are
     correctly rounded: the same bits on every target and optimization level, never a platform libm. Exception:
     f64 `sinh cosh tanh asinh acosh atanh` are within 1 ulp (still the same bits everywhere). They do not set errno
-    or trap; domain errors give NaN, poles give infinity. `sin_cos` returns `[sin, cos]` (`T[2]`); `clamp` passes
-    NaN through and does not check `lo <= hi`; `powi(n: i32)` is `powf(n as T)`. A program that calls none of them
+    or trap; domain errors give NaN, poles give infinity. `sin_cos` returns `[sin, cos]` (`T[2]`); `clamp` passes a
+    NaN `x` through and panics P0011 when `lo > hi` or a bound is NaN (as Rust's `clamp`); `powi(n: i32)` is `powf(n as T)`. A program that calls none of them
     links no math code. `std::math` holds the f64 constants (`PI`, `TAU`, `E`, `SQRT_2`, `LN_2`, ...). [T8, T13]
 
 ```c
@@ -1942,6 +1942,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | E0872 | Dynamic symbol type is not a foreign function or raw pointer type |
 | P0008 | Unsafe precondition violated (unsafe checks) |
 | P0010 | Raw allocation alignment not a power of two (runtime) |
+| P0011 | Invalid argument: float `clamp(lo, hi)` with `lo > hi` or a NaN bound (runtime) |
 | PKG0011 | Linker script or link arguments declared outside the root package |
 
 Reused: E0608 (calling conventions), E0607, E0609, E0611, E0120-E0123, E0005, E0901 (user annotations),

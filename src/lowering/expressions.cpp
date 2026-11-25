@@ -1103,9 +1103,12 @@ Value Backend::float_method(const Expr& e) {
         return fn.select(fn.fcmp(FPred::Uno, x, x), x, intrinsic("copysign", {constant(1.0), x}));
     }
     if (op == "clamp") {
-        // D922: `x < lo ? lo : x > hi ? hi : x`; NaN x stays NaN; no panic on lo > hi.
+        // D922 overruled (H7.7f, Rust f64::clamp): `!(lo <= hi)` (lo > hi or a NaN bound)
+        // panics P0011; then `x < lo ? lo : x > hi ? hi : x`, NaN x stays NaN.
         const auto lo = operand(1);
         const auto hi = operand(2);
+        guard(fn.binary(BinOp::Xor, fn.fcmp(FPred::Ole, lo, hi), fn.boolean(true)), "P0011.clamp",
+              e.span);
         const auto upper = fn.select(fn.fcmp(FPred::Ogt, x, hi), hi, x);
         return fn.select(fn.fcmp(FPred::Olt, x, lo), lo, upper);
     }

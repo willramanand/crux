@@ -16377,6 +16377,28 @@ fn main(): i32 {
                     else:
                         self.assertEqual(value, want, expr)
 
+    def test_float_clamp_bounds(self):
+        # H7.7f (D922 overruled): clamp panics P0011 when lo > hi or a bound is NaN (Rust
+        # f64::clamp); lo == hi and a NaN x are fine. O0 and O2, f32 and f64.
+        message = "P0011: invalid argument: clamp needs lo <= hi, neither NaN"
+        for body in ("let x: f64 = 0.5; let y = x.clamp(2.0, k);",
+                     "let x: f64 = 0.5; let n = (k - k) / (k - k); let y = x.clamp(n, 1.0);",
+                     "let x: f32 = 0.5; let n = ((k - k) / (k - k)) as f32; let y = x.clamp(0.0, n);"):
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module main; fn one(): f64 { return 1.0; }"
+                                " fn main(): i32 { let k = one(); " + body +
+                                " if (y > 9.0) { return 1; } return 0; }",
+                                panic=message, mode=mode)
+        ok = ("module main; fn one(): f64 { return 1.0; } fn main(): i32 { let k = one();"
+              " let a = (5.0 as f64).clamp(k, k); if (a != 1.0) { return 1; }"
+              " let n = ((k - k) / (k - k)).clamp(0.0, k); if (n == n) { return 2; }"
+              " let f = (-3.0 as f32).clamp(-1.0, 1.0); if (f != -1.0) { return 3; }"
+              " return 0; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(ok, 0, mode=mode)
+
     def test_float_math_lowering(self):
         # H7.7: transcendentals call crux_math_* (declared on use; no libm name), exact methods
         # are intrinsics, and a program without math links no math member (lazy archive).
