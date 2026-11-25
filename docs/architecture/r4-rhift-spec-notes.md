@@ -412,3 +412,67 @@ Calls:
   Drop types entirely, E0509). Same rule as linear structs.
 - **D-C325** Destructuring is a `let` / `var` statement form only (no nested patterns, no `if let T {..}`, no
   for-init); a field binds a name, never a sub-pattern.
+
+## R4-5 Containers of `ref` values in an arena: `ArenaList<ref T>` (G2 gate, frame graph)
+
+Status: slice 1 done (branch `r4-5`); slices 2-3 open (Left below).
+
+### 1. Problem
+Rhift frame graph (rhift-design.md L755-780): `Graph.pass(.., fn(p, r) { draw_scene(p, scene); })` keeps N
+borrowing closures (each its own anonymous `ref struct` type) until `execute`. Today: D120 = plain `T` holds no
+loans (`ArrayList<&mut FnMut(..)>` = E0204 at the instance); D122 `<ref T>` storage only in ref-struct sites;
+SA.12 store plans track only exact `d: &mut T` dests, so `push(self: &mut L<T>, v: T)` on a borrowed `v` =
+E0204 "only `T`, `&T` and `&mut T` arguments are tracked" (verified on main 399086bc). Only `own Fn` heap-stores.
+
+### 2. Rule (D1018)
+- `std::memory::arena::ArenaList<ref T>` = `ref struct { arena: &Arena; ptr; start; count; room }`. `new(arena: &Arena):
+  Self from arena` -> the list holds a shared loan on the arena: reset / move / drop of the arena while the list
+  is live = E0202 (existing loan rules), and the list cannot leave the arena's scope (returned-borrow rules).
+- `push(self: &mut Self, value: T)` = second entry of the sealed audited list (spec 6, same mechanism as D958
+  `Arena.create`: std-only, by path, no user annotation). Call on a list that is a whole caller local (loan path
+  = local root, no fields): every loan `value` carries joins the list's value at its root (weak update, SA.12
+  rule 2 `store_into_local`). So each stored borrow must outlive every later use of the list; a write to a
+  borrowed place while the list is live = E0202.
+- Anything else (list behind a parameter's `&mut`, a field of another value, a reborrow `m.push(..)`) = E0204
+  with an `ArenaList.push` message (no same-loan store attempt): conservative.
+- `pop_front(self: &mut Self): T? from self` moves the oldest element out (push order); the result holds the
+  list's loans (existing `from self` rule), so it cannot outlive what the list borrowed.
+- Why root, not positions: the list is opaque (fields private to `std.memory.arena`), the caller can reach a stored
+  value only through `pop_front`, whose result takes all list loans. Root placement is never projected away by
+  a caller field read. A user struct with fields would leak loans through `projection` -> rule stays sealed.
+- "Loans join the arena's scope" (ROADMAP wording) = they join the list's, and the list is bounded by the arena;
+  a stored loan may be shorter than the arena as long as it outlives the list (sound: the list is the only way
+  to reach it). Slots are `T?`, written / read with `copy_nonoverlapping` (no raw read of a borrowed pointee,
+  D665); growth takes a 2x block from the arena, the old block stays to the arena.
+
+### 3. Checker / std changes (file map)
+- `src/crux.hpp` `StoreInto::whole`; `src/checker.cpp` (after `store_plan`): sealed override for
+  `std.memory.arena` `ArenaList.push` (one `Value` source, `whole`); `src/borrowing.cpp` `store_call`: `whole` branch
+  (loans re-rooted, local -> `store_into_local`, else E0204).
+- `stdlib/std/arena.cx` `ArenaList` (new / len / push / pop_front); `docs/std-index.md` regenerated.
+- Spec 6 audited-APIs paragraph; manual ch6 `borrowing::arena_list` (runs, exit 34).
+
+### 4. Tests (`tests/test_compiler.py` `test_arena_list_ref`)
+Accept (sparse crosscheck, O0 + frame graph O2 = 42): frame-graph shape (2 passes, closures borrow `scene`,
+stored as `&mut FnMut(&mut Pass)`, `pop_front` loop runs them in push order, 34); 12 `&u32` pushes over growth;
+plain `u32` list. Refused: stored loan dangles (E0204), popped value outlives its source (E0204), write while
+stored (E0202), push through a reborrow (E0204), arena reset with live list (E0202), arena moved under list
+(E0202), escape via return of a list holding a local's loan (E0204), push through a parameter (E0204), push into
+a field (E0204).
+
+### 5. Calls (lane A, user may overrule)
+- **D1018** [L] Sealed by path (second audited entry), not a signature rule. Alt: general rule for opaque generic
+  `ref struct` dests (fields not nameable by the caller) = more surface, later if a user container needs it.
+- **D1019** Elements left in the list are never dropped (as D959 `Arena.create`); no check that `T` has no
+  destructor (leak, safe). Alt: E0102 on a `T` with a destructor, as `create`.
+- **D1020** API = `new` / `len` / `push` / `pop_front` (FIFO take, frame-graph execute order); no `&T` indexing:
+  `&T from self` with a `ref T` element = E0902 ("returning a reference to a ref struct is not supported yet").
+- **D1021** Closures live as caller locals (`var c = fn..; list.push(&mut c)`), not in the arena:
+  `Arena.create<T>` is plain `T` (a borrowing closure env = E0204). Rhift's inline `g.pass(.., fn ..)` needs
+  slice 3.
+
+### 6. Left (slices)
+- Slice 2: push through `&mut self` of a user `ref struct` (`Graph.pass(self: &mut Graph, f: PassFn)` storing
+  into `self.passes`): needs SA.12 callee relaxation (D-C316) or a `stores` signature clause; E0204 today.
+- Slice 3: `Arena.create<ref T>` (closure envs that borrow, created in the arena: fresh place + carried loans),
+  so `g.pass(.., fn ..)` needs no named local; `&T` / `&mut T` element access (lift E0902) + iteration.

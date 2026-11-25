@@ -252,6 +252,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] H1 (lane B, first commit of H1.4): G11 `debug-info-cdb` red on main 79e8d1f: `bp lines.cx:4` -> cdb "Ambiguous symbol" (line 4 = lines_cdb!twice+0x8 and +0x3c; likely epilogue tagged line 4). Fix line table (one stmt address per line, or epilogue on the closing line). gdb case passes (Linux). (done 5c93951: no CodeView columns, D503)
 
 ## Borrow engine (lane A)
+- [ ] borrow | R4-5 FAST: `ArenaList` has no borrow-model seeds / oracle cases, no RECHECK-instances run, no fuzz (example tests only) | tests/borrow_model/seeds.py, r4-rhift-spec-notes.md `## R4-5` | R4-5 -> HX2
+- [ ] borrow | R4-5 D1018: push onto a list behind `&mut` param / field / reborrow is E0204 (conservative); Rhift `Graph.pass` needs it (slice 2) | src/borrowing.cpp store_call `whole` | R4-5 slice 2
+- [ ] std | R4-5 D1019: `ArenaList` element with a destructor is leaked silently (no E0102 as `Arena.create`); no ZST / overflow-at-growth test | stdlib/std/arena.cx ArenaList.push | R4-5 -> HX2
 - [x] (HX1.3: SV1-SV3 + SP seeds, shapes views matrix, gen OView / OMView streams) borrow | D776 StringView loans: no borrow-model seeds / oracle cases for views yet (fast mode: example tests only) | tests/borrow_model/seeds.py | HX1.3 (model seeds)
 - [ ] borrow | D776: `let t = *out; *out = t[0..1];` through `&mut StringView` is E0202 (same as `&mut Slice<u8>`); same-loan sub-view store through a `&mut` param needs the DF.2 `self.v = self.v.slice(..)` form | src/borrowing.cpp | precision, conservative -> HX2
 - [ ] borrow | D776: a no-input StringView result accepts only static-text loans; a view of a `static` byte array is E0204 (conservative) | src/borrowing.cpp verify_return | precision, conservative -> HX2

@@ -232,6 +232,42 @@ fn main(): i32 {
 }
 ```
 
+`ArenaList<ref T>` keeps borrowed values (references, closures behind `&mut FnMut(..)`) in a list whose
+block lives in an arena. The list holds a shared loan on the arena, and each `push` adds the pushed
+value's loans to the list's own, so every borrow stays valid while the list lives. `pop_front` takes
+the values back in push order. Push onto the list as a local (`E0204` through a parameter or a field):
+
+```crux run expect-exit=34
+module borrowing::arena_list;
+
+import std::memory::arena::Arena;
+import std::memory::arena::ArenaList;
+import std::memory::AllocRef;
+
+struct Scene { base: i32; }
+struct Pass { log: i32; }
+type PassFn = &mut FnMut(&mut Pass);
+
+fn main(): i32 {
+    let arena = Arena.new(AllocRef.heap());
+    let scene = Scene { base: 3 };
+    var p = Pass { log: 0 };
+    var passes = ArenaList<PassFn>.new(&arena);
+    var geometry = fn(p: &mut Pass) { p.log = p.log * 10 + scene.base; };
+    passes.push(&mut geometry);
+    var tonemap = fn(p: &mut Pass) { p.log = p.log * 10 + scene.base + 1; };
+    passes.push(&mut tonemap);
+    while (true) {
+        if let f = passes.pop_front() {
+            f(&mut p);
+        } else {
+            break;
+        }
+    }
+    return p.log;
+}
+```
+
 References cannot be stored in struct fields or globals. A parameter may be a reference to a value that itself
 borrows (`& &u32`, `&Slice<u8>`, `&mut &u32`): the reference carries the inner loans, and a borrow stored
 through `&mut` must carry only the loans the referent already holds (`E0204`):
