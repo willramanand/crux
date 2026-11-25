@@ -1451,6 +1451,34 @@ user review.
       language); any overlap -> simplicity-review.md; concept ledger check (D-C222): GE concepts added / retired,
       net count vs simplicity-review.md §4
 
+## SO Std organization pass (user 2026-11-25: "just functions and files thrown about"; before G1 Rhift)
+
+Why before G1: Rhift (then Ptah, self-hosted compiler, Vortex) is the first big std consumer; reorganize once now,
+not after thousands of call sites. Nothing frozen (no compat shims). Today: 40 files, flat `std/*.cx` mixed with a
+few sub-trees (`collection/`, `memory/`, `string/`, `sys/`, `win/`, `ffi/`), OS-specific code split across `os`,
+`sys/*`, `win/*`, `dylib`, `process`, `env`.
+
+- [ ] SO.0 [O] Design doc `docs/architecture/std-organization.md` (planner): audit every std module + public item
+      (what, who uses it, dupes, misplaced items); target tree (layers core -> alloc -> collections / text -> io / fs /
+      os -> platform `sys::{windows, posix}`, `win::*`); naming rules (modules, types, methods: Guava + modern C#
+      collection style, memory collections-api-style; std-standards.md quality bar); prelude / auto-import set;
+      one-module-one-concept rule + module doc header rule; visibility (internal helpers not `pub`); compare
+      Rust std / .NET BCL / Go std / Zig std; move map old -> new; user review list. Check: user review.
+      **Call-site friction audit (user 2026-11-25):** scan every Crux call site (std, tests, examples, fmt-cx,
+      manual snippets) by script for repeated conversions the callee could absorb: `.bytes()` / `.view()` /
+      `.as_bytes()` / `.to_path()` / `.get()` / wrapper constructors (`PathView.posix(..)` around a literal) / `as`
+      casts / `&` re-borrows / `Some(..)` wraps / `.len() as ..`; rank by count + per-API; for each: fix in the API
+      (param takes `StringView` not `Slice<u8>`, small `PathLike`-style interfaces like Rust `AsRef`, literal-friendly
+      overload-free constructors, return types that need no unwrap), or route a language rule to L / GE (only when
+      cost stays visible: no hidden allocation, no lossy conversion; spec rule 11 filter). Before/after snippet per
+      fix in the doc. Check: re-run scan after SO.2 -> counts drop, numbers in doc.
+- [ ] SO.1 [O] Mechanical moves by script (old -> new paths, imports, std-index, manual, tests, LSP / fmt fixtures);
+      no behavior change; G1-G3 green, std-index regenerated.
+- [ ] SO.2 [O] API naming + dedupe + call-site friction fixes per SO.0 rules (renames, merge duplicates, hide internals); spec / manual /
+      diagnostics hints (`import std::...` suggestions) updated.
+- [ ] SO.3 [O] Module docs + std-index sections per layer; checker for the module doc header rule (ctest).
+- [ ] SO sign-off: user reads std-index tree + one sample module.
+
 ## PK Packages + C dependencies (user 2026-11-23; after R6a.9 bind-c, before G1 Rhift) — design: `docs/architecture/packages.md` (stub)
 
 Goal: no CMake. `crux.toml` declares Crux deps, C deps (SDK / source / recipe tiers) and build steps; cruxc builds,
