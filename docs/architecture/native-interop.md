@@ -129,6 +129,8 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
     MIDL spellings `__RPC__in` / `__RPC__in_opt` / `__RPC__out` / `__RPC__inout(_opt)`, D-C357):
     `_In_ const T*` -> `&T`, `_In_opt_ const T*` -> `(&T)?` (`com::opt_ptr`), `_Out_` / `_Inout_ T*` -> `&mut T`;
     a bound interface `_In_ X*` -> `&X` (`com::this_ptr`), `_In_opt_ X*` -> `(&X)?` (`com::opt_this`).
+  - never a const character / 1- or 2-byte integer pointee (`_In_ LPCWSTR`, `LPCSTR`): SAL `_In_` on a string
+    typedef means NUL-terminated, so the callee reads past a one-element borrow (D-C354).
   - anything else (sized buffers `_In_reads_`, `void*`, unannotated pointers, records holding pointers, `X**`
     arrays) keeps the raw parameter and the whole wrapper stays `unsafe`. Overlay `[[unsafe]]` (`interface`,
     `method`) keeps a proved method `unsafe` when its contract is more than argument validity (a pointer the
@@ -403,7 +405,9 @@ Each row: case — expected — test (step).
 - D-C354 (H9.3e) Safe wrapper = every parameter safe-typed; SAL `_In_` / `_In_opt_` / `_Out_` / `_Inout_` on a
   pointer to a pointer-free `T` (or a bound interface) is the proof; everything else keeps the wrapper `unsafe`
   (no per-method guessing). A pointer-free `T` holding a `c enum` or `bool` trusts the callee to write a valid
-  value (C API contract, as for return values).
+  value (C API contract, as for return values). Exception: a const character / 1- or 2-byte integer pointee is
+  never proved (NUL-terminated string, e.g. `__RPC__in LPCWSTR`): the wrapper stays `unsafe` until a later step
+  maps such parameters to a string borrow type.
 - D-C355 (H9.3e) Overlay `[[unsafe]]` entries (`interface`, `method`) keep a proved wrapper `unsafe`: the binding
   config is the reviewed contract (spec section 14) and names the exceptions; unknown names are reported like
   `[[status]]`.
@@ -412,7 +416,8 @@ Each row: case — expected — test (step).
 - D-C357 (H9.3e) MIDL-generated headers (wincodec.h, objidlbase.h) annotate slots with `__RPC__in` / `__RPC__in_opt`
   / `__RPC__out` / `__RPC__inout(_opt)` (rpcsal.h), not SAL: bind-c reads those five unsized names as their SAL
   meaning, for COM wrapper proofs only (free-function contracts unchanged: no SDK golden churn). Sized
-  `__RPC__*_ecount*` forms are not read, so they keep the raw parameter.
+  `__RPC__*_ecount*` forms are not read, so they keep the raw parameter. `__RPC__deref_inout[_opt][_string]` (MIDL
+  `[in, out] BSTR*`) is read only as the Text guard (the caller string goes in), never as a proof.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
