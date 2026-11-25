@@ -1,0 +1,5 @@
+module lib;
+
+import geometry;
+
+pub fn area(): i32 { return geometry::side() * geometry::side(); }

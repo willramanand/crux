@@ -1,0 +1,3 @@
+module geometry;
+
+pub fn side(): i32 { return 7; }

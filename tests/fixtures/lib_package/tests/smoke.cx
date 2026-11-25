@@ -1,0 +1,11 @@
+// RF1.h (F-001): a test imports its own package by package name, like a consumer.
+module smoke;
+
+import shapes;
+
+fn main(): i32 {
+    if (shapes::area() == 49) {
+        return 0;
+    }
+    return 1;
+}

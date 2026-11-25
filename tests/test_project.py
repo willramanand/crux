@@ -856,6 +856,45 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(report['diagnostics'][0]['code'],'PKG0010')
         self.assertEqual((app/'crux.lock').read_bytes(),locked)
 
+    def library_fixture(self):
+        # tests/fixtures/lib_package: library `shapes` (entry src/lib.cx, no main) + tests/smoke.cx.
+        package=self.root/'shapes'
+        shutil.copytree(Path(__file__).resolve().parent/'fixtures'/'lib_package',package)
+        return package
+
+    def test_library_tests_import_the_package_by_name(self):
+        # RF1.h F-001: tests/*.cx import the root library by package name (old: E0110 under src).
+        package=self.library_fixture()
+        report=self.invoke('test','--manifest-path',package/'crux.toml','--offline')
+        self.assertEqual([(t['path'],t['exit_code']) for t in report['tests']],[('tests/smoke.cx',0)])
+        # A wrong answer through the package import still fails the test.
+        (package/'src/geometry.cx').write_text('module geometry; pub fn side(): i32 { return 6; }')
+        failed=self.invoke('test','--manifest-path',package/'crux.toml','--offline',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0010')
+
+    def test_library_tests_import_a_hyphenated_package_by_alias(self):
+        # RF1.h fix round: package `my-shapes` is imported as `my_shapes` (old: no alias, E0110).
+        package=self.library_fixture()
+        manifest=package/'crux.toml'
+        manifest.write_text(manifest.read_text().replace('name = "shapes"','name = "my-shapes"'))
+        (package/'tests/smoke.cx').write_text(
+            'module smoke; import my_shapes; fn main(): i32 { if (my_shapes::area() == 49) { return 0; } return 1; }')
+        report=self.invoke('test','--manifest-path',manifest,'--offline')
+        self.assertEqual([(t['path'],t['exit_code']) for t in report['tests']],[('tests/smoke.cx',0)])
+
+    def test_build_checks_a_library_package(self):
+        # RF1.h F-002: `crux build` on a library (no main) checks it (old: E0107), links nothing.
+        package=self.library_fixture()
+        report=self.invoke('build','--manifest-path',package/'crux.toml','--offline')
+        self.assertIn('compiler_check',[p['name'] for p in report['phases']])
+        self.assertFalse((package/'.crux'/'build').exists())
+        # A type error in the library still fails the build.
+        (package/'src/geometry.cx').write_text('module geometry; pub fn side(): i32 { return true; }')
+        self.invoke('build','--manifest-path',package/'crux.toml','--offline',expected=1)
+        failed=self.invoke('build','--manifest-path',package/'crux.toml','--offline',
+                           '-o',package/'out.exe',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001')
+
     def test_explicit_paths_and_inapplicable_options_do_not_mutate(self):
         app=self.new('app')
         before=self.snapshot(app)

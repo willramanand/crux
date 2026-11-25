@@ -1077,9 +1077,19 @@ int run_project(int argc, char** argv) {
                 "PKG0002",
                 "cruxc is missing; install both executables from the same Crux toolchain");
         }
+        // RF1.h (F-002, D-B6): a library package (entry `lib.cx`, the `crux new --lib` layout)
+        // has no `main`, so `crux build` checks it (no executable) instead of failing E0107.
+        const bool library_build =
+            report.command == "build" &&
+            report.graph->packages.at(report.graph->entry).entry.stem() == "lib";
+        if (library_build && (!output.empty() || !timings.empty())) {
+            throw cp::Error("PKG0001", "a library package builds no executable (crux build "
+                                       "checks it): -o / --timings do not apply");
+        }
         // L3 (D639): set while compile() builds the `cruxc --test` runner binary.
         bool unit_tests = false;
         auto compile = [&](const cp::Graph& graph, fs::path destination) {
+            const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
             // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
             crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
@@ -1102,7 +1112,7 @@ int run_project(int argc, char** argv) {
                 report_path = fs::absolute(timings);
                 guard_metadata(report_path, "timings report");
             }
-            if (report.command != "check") {
+            if (!checking) {
                 if (destination.empty() && fuzz) {
                     destination = root / ".crux/build" / (release ? "fuzz-release" : "fuzz-dev") /
                                   (fuzz_directory + executable_suffix);
@@ -1135,7 +1145,7 @@ int run_project(int argc, char** argv) {
             const auto& manifest_sanitize =
                 release ? profiles.sanitize_release : profiles.sanitize_dev;
             std::string sanitize_set = !sanitize.empty() ? sanitize : manifest_sanitize;
-            if (sanitize_set == "none" || report.command == "check") {
+            if (sanitize_set == "none" || checking) {
                 sanitize_set.clear();
             }
             // Slice 5e (D518): `crux fuzz` = flag, else a fuzzer profile set, else
@@ -1167,7 +1177,7 @@ int run_project(int argc, char** argv) {
             // to cruxc as `--link-lib=`; the list keys objects, no-op manifest and link (as cruxc
             // keys it), so editing it rebuilds. `check` links nothing.
             std::vector<std::string> link_libraries;
-            if (report.command != "check") {
+            if (!checking) {
                 for (const auto& [id, package] : report.graph->packages) {
                     (void)id;
                     const auto found = package.libraries.find(selected->name);
@@ -1218,7 +1228,7 @@ int run_project(int argc, char** argv) {
             }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
-            if (report.command != "check") {
+            if (!checking) {
                 if (auto hit =
                         noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
                                         report_path, release, debug_level, sanitize_key, jobs,
@@ -1231,12 +1241,11 @@ int run_project(int argc, char** argv) {
             if (!report.compiler) {
                 PlanFile plan(plan_text);
                 std::optional<PlanFile> module_list;
-                std::vector<std::string> command{
-                    compiler.string(),    report.command == "check" ? "check" : "build",
-                    entry.entry.string(), "--source-plan",
-                    plan.path.string(),   "--cache-root",
-                    cache_root.string(),  "--target",
-                    selected->name};
+                std::vector<std::string> command{compiler.string(),    checking ? "check" : "build",
+                                                 entry.entry.string(), "--source-plan",
+                                                 plan.path.string(),   "--cache-root",
+                                                 cache_root.string(),  "--target",
+                                                 selected->name};
                 if (report.json) {
                     command.insert(command.end(), {"--format", "json"});
                 }
@@ -1252,7 +1261,7 @@ int run_project(int argc, char** argv) {
                 // Debug off forwards nothing: the cruxc command line stays as before H1.3.
                 // The option gate rejects `check --debug`, but a manifest `[profile.dev] debug`
                 // still reaches here on `crux check`: cruxc check takes no --debug (E0005).
-                if (debug_level != "none" && report.command != "check") {
+                if (debug_level != "none" && !checking) {
                     command.push_back("--debug=" + debug_level);
                 }
                 // Sanitize off forwards nothing (the cruxc command line stays as before 5c).
@@ -1286,17 +1295,16 @@ int run_project(int argc, char** argv) {
                 if (!borrow_scale.empty()) {
                     command.insert(command.end(), {"--borrow-work-scale", borrow_scale});
                 }
-                if (!jobs.empty() && report.command != "check") {
+                if (!jobs.empty() && !checking) {
                     command.insert(command.end(), {"-j", jobs});
                 }
-                if (report.command != "check") {
+                if (!checking) {
                     command.insert(command.end(), {"-o", destination.string()});
                 }
                 start = std::chrono::steady_clock::now();
                 report.compiler = crux::capture_process(command);
-                report.phases.push_back(
-                    {report.command == "check" ? "compiler_check" : "compiler_build_and_link",
-                     elapsed(start), std::nullopt});
+                report.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
+                                         elapsed(start), std::nullopt});
             }
             if (report.compiler->exit_code) {
                 return report.compiler->exit_code;
@@ -1421,9 +1429,36 @@ int run_project(int argc, char** argv) {
                 }
             }
             std::sort(files.begin(), files.end());
+            // The import alias of the package is its name with '-' read as '_' (`my-lib` ->
+            // `my_lib`); a name that is no identifier even then (`2d`, a keyword) gets no alias.
+            const std::string& package_name = report.graph->packages.at(report.graph->entry).name;
+            std::string import_alias = package_name;
+            std::replace(import_alias.begin(), import_alias.end(), '-', '_');
+            const bool valid_import_alias = cp::valid_alias(import_alias);
+            if (!valid_import_alias && !files.empty()) {
+                std::cerr << "crux: warning: package name '" << package_name
+                          << "' is not an import alias, so tests/*.cx cannot import the package "
+                             "by name\n";
+            }
             for (const auto& file : files) {
+                // RF1.h (F-001, D-B6): each tests/*.cx program is the entry of its own package,
+                // a copy of the root package (source root, profiles, libraries, features kept)
+                // that also depends on the root package under its package name, so a test
+                // imports the library by name (`import rhift;`) like a downstream consumer.
                 auto graph = *report.graph;
-                graph.packages.at(graph.entry).entry = file;
+                const auto& own = graph.packages.at(graph.entry);
+                cp::Package program = own;
+                program.id = own.id + "_tests";
+                program.name = own.name + "-tests";
+                program.entry = file;
+                if (valid_import_alias && !own.dependencies.contains(import_alias)) {
+                    program.dependencies.emplace(import_alias, own.id);
+                }
+                if (const auto found = feature_sets.find(own.id); found != feature_sets.end()) {
+                    feature_sets[program.id] = found->second;
+                }
+                graph.entry = program.id;
+                graph.packages.emplace(program.id, std::move(program));
                 report.compiler.reset();
                 report.program.reset();
                 const auto destination = root / ".crux/build" / (release ? "release" : "dev") /

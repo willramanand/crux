@@ -104,9 +104,9 @@ Inside the package directory:
 | Command | What it does |
 |---|---|
 | `crux check` | check the package and its dependencies |
-| `crux build [--release]` | build to `.crux/build/dev/` (or `.crux/build/release/`) |
+| `crux build [--release]` | build to `.crux/build/dev/` (or `.crux/build/release/`); a library (`src/lib.cx`) is checked, no executable |
 | `crux run [--release]` | build, then run the entry program |
-| `crux test [FILTER] [--release]` | run the package's `test` declarations, then every `tests/*.cx` program |
+| `crux test [FILTER] [--release]` | run the package's `test` declarations, then every `tests/*.cx` program (it imports the package by its name, like a dependent; `-` reads as `_`: `my-lib` is `import my_lib;`) |
 | `crux add ALIAS --path DIR` | add a local path dependency, imported as `ALIAS` |
 | `crux fetch`, `--locked`, `--offline` | prepare / freeze the lock; never fetch silently |
 
