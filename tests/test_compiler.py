@@ -9758,6 +9758,54 @@ fn main():i32{
                     "        let s = try lib.symbol<extern C fn(): c_int>(\"x\");\n"
                     "        let gone = move lib;\n        let g = s.get();\n"
                     "    }\n    return ok();\n}\nfn main() {}\n", "E0202")
+        # H9.2b (D-C69): `load_table<T>` / `resolve_table<T>` take a c struct of C code / raw
+        # pointers (or their optionals); E0872 names the bad field (N19). `@link::name` renames a
+        # c struct field's symbol, nowhere else on a field. The table borrows its Loaded (N20).
+        head += "import std::dylib::Loaded;\nimport std::dylib;\n"
+        table = ("c struct Table {\n    add: extern C fn(c_int, c_int): c_int;\n"
+                 "    @link::name(\"dl_counter\")\n    counter: c_int*;\n"
+                 "    opt: (extern C fn(): void)?;\n    data: (const u8*)?;\n}\n")
+        load = ("fn f(p: PathView): i32 fails DylibError {\n    unsafe {\n"
+                "        let lib = try Library.open(p);\n"
+                "        let loaded = try (move lib).load_table<T>();\n"
+                "        let add = loaded.fns().add;\n        return ok(add(1, 2));\n"
+                "    }\n}\n")
+        resolve = ("fn g(look: &mut FnMut(const c_char*): void*?): i32 fails DylibError {\n"
+                   "    unsafe {\n        let t = try dylib::resolve_table<T>(look);\n"
+                   "        let add = t.add;\n        return ok(add(1, 2));\n    }\n}\n")
+        self.accept(head + table + load.replace("<T>", "<Table>") +
+                    resolve.replace("<T>", "<Table>") + "fn main() {}\n")
+        for bad, words in (
+                ("c struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n    n: u32;\n}\n",
+                 "field 'n' of symbol table main::Bad has type u32"),
+                ("c struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n"
+                 "    buf: u8[8];\n}\n", "field 'buf' of symbol table main::Bad"),
+                ("struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n}\n",
+                 "must be a `c struct`"),
+                ("c struct Bad {\n}\nc struct Pad {\n    add: extern C fn(c_int, c_int): c_int;\n}\n",
+                 "has no fields"),
+                ("c struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n"
+                 "    @layout::align(16)\n    p: void*;\n}\n",
+                 "field 'p' of symbol table main::Bad carries `@layout::align`"),
+                ("@layout::packed(1)\nc struct Bad {\n"
+                 "    add: extern C fn(c_int, c_int): c_int;\n    p: void*;\n}\n",
+                 "packed below one pointer word")):
+            for call in (load, resolve):
+                with self.subTest(bad=bad, call=call[:5]):
+                    data = self.reject(head + bad + call.replace("<T>", "<Bad>").replace(
+                        "t.add", "t" if "no fields" in words else "t.add").replace(
+                        "loaded.fns().add", "loaded.fns()" if "no fields" in words
+                        else "loaded.fns().add") + "fn main() {}\n", "E0872")
+                    self.assertIn(words, data["diagnostics"][0]["message"])
+        self.reject(head + "struct S {\n    @link::name(\"x\")\n    a: i32;\n}\nfn main() {}\n",
+                    "E0801")
+        # N20: the table reference cannot outlive its Loaded.
+        self.reject(head + table + "fn f(p: PathView): i32 fails DylibError {\n    unsafe {\n"
+                    "        let lib = try Library.open(p);\n"
+                    "        let loaded = try (move lib).load_table<Table>();\n"
+                    "        let t = loaded.fns();\n        let gone = move loaded;\n"
+                    "        let add = t.add;\n        return ok(add(1, 2));\n"
+                    "    }\n}\nfn main() {}\n", "E0202")
 
     def test_c_foreign_storage(self):
         # R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var` C globals, accessed only

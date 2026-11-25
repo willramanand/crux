@@ -252,7 +252,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0863", "`Share` / `Transfer` bound not met (the text names the failing field path), `impl unsafe Share` / `impl unsafe Transfer` without a `///` invariant comment directly above the declaration, or the safe spelling `impl Share`", 102, 1},
     {"E0870", "argument to a C variadic (`...`) not of a C default-promoted type: `f32` (`as f64`), `bool` / 8 / 16-bit integers (`as c_int`), aggregates, `c enum` / `distinct` (`.repr()`), slices / `StringView` / references, untyped `null`, an integer literal over `c_int`", 103, 1},
     {"E0871", "`...` outside an `extern C fn` import or an `extern C fn(..)` pointer type (a Crux definition or `export C fn`), or not the last parameter", 104, 1},
-    {"E0872", "`std::dylib` `Library.symbol<F>` with an `F` that is not an `extern C fn(..)` pointer type or a raw pointer", 105, 1},
+    {"E0872", "`std::dylib` `Library.symbol<F>` with an `F` that is not an `extern C fn(..)` pointer type or a raw pointer; `load_table<T>` / `resolve_table<T>` with a `T` that is not a `c struct` of such fields (or their optionals), naming the field", 105, 1},
     {"E0880", "bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code", 106, 1},
     {"E0890", "`@build::embed` path refused: absolute, `\\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction)", 107, 1},
     {"E0891", "`@build::embed` file missing, not a regular file (directory, device) or unreadable", 108, 1},

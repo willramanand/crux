@@ -1138,14 +1138,16 @@ class Parser {
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
-    std::vector<BuiltinAnnotation> field_builtins(bool gpu_record = false) {
+    // H9.2b: a `c struct` field also takes `@link::name` (CField).
+    std::vector<BuiltinAnnotation> field_builtins(bool gpu_record = false, bool c_record = false) {
         auto conditions = target_annotations();
         if (!conditions.empty()) {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
                    conditions.front().span);
         }
         std::vector<BuiltinAnnotation> result;
-        attach_builtins(result, annotations::Field | (gpu_record ? annotations::GpuField : 0U));
+        attach_builtins(result, annotations::Field | (gpu_record ? annotations::GpuField : 0U) |
+                                    (c_record ? annotations::CField : 0U));
         return result;
     }
     std::vector<TargetPredicate> target_annotations() {
@@ -3264,7 +3266,7 @@ class Parser {
                                         return a.space == "layout" && a.name == "gpu";
                                     });
                     while (!at("}") && peek().kind != Token::End) {
-                        auto field_annotations = field_builtins(gpu_record);
+                        auto field_annotations = field_builtins(gpu_record, c_struct && !c_union);
                         bool visible = visibility();
                         auto name = identifier();
                         need(":");

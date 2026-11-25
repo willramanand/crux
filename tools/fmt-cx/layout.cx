@@ -780,6 +780,8 @@ const to_c_function: u32 = 256;
 const to_plain_static: u32 = 512;
 // SA.6 slice 3 (D-C296): a plain `fn` (`@runtime::builtin`).
 const to_function: u32 = 1024;
+// H9.2b (D-C69): a `c struct` field (`@link::name` = its `load_table` symbol).
+const to_c_field: u32 = 2048;
 // Argument kinds (C++ `annotations::Argument`; `TargetValue` keeps its own path).
 const arg_none: u32 = 0;
 const arg_power_of_two: u32 = 1;
@@ -824,24 +826,25 @@ fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
     return 0;
 }
 
-// Row columns, packed: attach targets | effective targets << 11 | argument << 22. A target the
+// Row columns, packed: attach targets | effective targets << 12 | argument << 24. A target the
 // row attaches to but has no effect on yet is refused (C++ `pending`, D695: E0901).
 fn directive_row(row: u32): u32 {
     let record = to_struct | to_c_struct | to_c_union;
     return match row {
-        1 => (record | to_field | to_static) | (record | to_field) << 11 | arg_power_of_two << 22,
-        2 => (to_struct | to_c_struct) | (to_struct | to_c_struct) << 11 |
-                 arg_optional_power_of_two << 22,
-        3 => to_field | to_field << 11 | arg_bit_width << 22,
-        4 => to_c_struct | to_c_struct << 11 | arg_choice << 22,
-        5 => to_gpu_field | to_gpu_field << 11 | arg_none << 22,
-        6 => to_c_struct | arg_none << 22,
-        7 => to_static | to_static << 11 | arg_none << 22,
-        8 => (to_c_function | to_static) | (to_c_function | to_static) << 11 | arg_symbol << 22,
-        11 => to_struct | to_struct << 11 | arg_lang_item << 22,
-        12 => to_function | to_function << 11 | arg_none << 22,
-        13 => to_function | to_function << 11 | arg_stream << 22,
-        _ => to_expression | to_expression << 11 | arg_embed_path << 22,
+        1 => (record | to_field | to_static) | (record | to_field) << 12 | arg_power_of_two << 24,
+        2 => (to_struct | to_c_struct) | (to_struct | to_c_struct) << 12 |
+                 arg_optional_power_of_two << 24,
+        3 => to_field | to_field << 12 | arg_bit_width << 24,
+        4 => to_c_struct | to_c_struct << 12 | arg_choice << 24,
+        5 => to_gpu_field | to_gpu_field << 12 | arg_none << 24,
+        6 => to_c_struct | arg_none << 24,
+        7 => to_static | to_static << 12 | arg_none << 24,
+        8 => (to_c_function | to_static | to_c_field) |
+                 (to_c_function | to_static | to_c_field) << 12 | arg_symbol << 24,
+        11 => to_struct | to_struct << 12 | arg_lang_item << 24,
+        12 => to_function | to_function << 12 | arg_none << 24,
+        13 => to_function | to_function << 12 | arg_stream << 24,
+        _ => to_expression | to_expression << 12 | arg_embed_path << 24,
     };
 }
 
@@ -930,7 +933,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
         return;
     }
     p.directives |= row_bit(row);
-    let argument = directive_row(row) >> 22;
+    let argument = directive_row(row) >> 24;
     let numeric = argument == arg_power_of_two || argument == arg_optional_power_of_two ||
                   argument == arg_bit_width;
     var parenthesized = false;
@@ -1025,7 +1028,7 @@ fn attach(p: &mut Layout, target: u32) {
     while (row <= 13) {
         if ((p.directives & row_bit(row)) != 0) {
             let columns = directive_row(row);
-            if ((columns & target & 2047) == 0 || ((columns >> 11) & target & 2047) == 0) {
+            if ((columns & target & 4095) == 0 || ((columns >> 12) & target & 4095) == 0) {
                 fail(p);
             }
             if (row == 8 && (target & to_plain_static) != 0) {
@@ -1571,7 +1574,7 @@ fn c_enum_declaration(src: StringView, p: &mut Layout) {
     need(src, p, "}");
 }
 
-fn struct_declaration(src: StringView, p: &mut Layout) {
+fn struct_declaration(src: StringView, p: &mut Layout, c_record: bool) {
     identifier(src, p);
     generic_params(src, p);
     if (eat(src, p, "impl")) {
@@ -1590,6 +1593,9 @@ fn struct_declaration(src: StringView, p: &mut Layout) {
         var target = to_field;
         if (gpu) {
             target |= to_gpu_field;
+        }
+        if (c_record) {
+            target |= to_c_field;
         }
         attach(p, target);
         eat(src, p, "pub");
@@ -1691,6 +1697,7 @@ fn declaration(src: StringView, p: &mut Layout) {
         need(src, p, ";");
         return;
     }
+    var c_record = false;
     if (spells(src, p.tok, "c")) {
         // C++ module loop (H3.1b2, R6a.7): `c struct`, `c union`, `c enum E[: T] {..}`,
         // `c opaque N;`; `c` is a plain word elsewhere.
@@ -1711,11 +1718,12 @@ fn declaration(src: StringView, p: &mut Layout) {
         if (spells(src, next, "union")) {
             take(src, p);
             take(src, p);
-            struct_declaration(src, p);
+            struct_declaration(src, p, false);
             return;
         }
         if (spells(src, next, "struct")) {
             take(src, p);
+            c_record = true;
         }
     }
     // R4b b6 (C++ parser `ref_struct`): `ref struct`; `ref` is a plain word elsewhere.
@@ -1724,7 +1732,7 @@ fn declaration(src: StringView, p: &mut Layout) {
         eat(src, p, "ref");
     }
     if (eat(src, p, "struct")) {
-        struct_declaration(src, p);
+        struct_declaration(src, p, c_record);
         return;
     }
     // R5.7b (C++ parser `unsafe_interface`, D840): `unsafe interface I { .. }`.

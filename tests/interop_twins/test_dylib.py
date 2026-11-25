@@ -43,6 +43,19 @@ int _fltused = 0; /* no CRT: the marker MSVC float code references */
 EXPORT int dl_add(int a, int b) { return a + b; }
 EXPORT int dl_counter = 41;
 EXPORT double dl_scale(double x, int n) { return x * n; }
+/* H9.2b: a Vulkan-loader-shaped resolver (names -> addresses, null when unknown). */
+static int vk_create(int x) { return x * 2; }
+static int vk_destroy(int x) { return x + 1; }
+static int same(const char* a, const char* b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+EXPORT void* vkGetInstanceProcAddr(void* instance, const char* name) {
+    if (instance) return 0;
+    if (same(name, "vkCreateThing")) return (void*)vk_create;
+    if (same(name, "vkDestroyThing")) return (void*)vk_destroy;
+    return 0;
+}
 """
 
 CRUX_SOURCE = r"""module app;
@@ -51,6 +64,7 @@ import std::collection::ArrayList;
 import std::dylib::DylibError;
 import std::dylib::DylibErrorKind;
 import std::dylib::Library;
+import std::dylib;
 import std::env;
 import std::fs;
 import std::io;
@@ -188,10 +202,123 @@ fn main_mode(path: Slice<u8>, copy: Slice<u8>) {
     try_open("empty-name", "".bytes());
 }
 
+// H9.2b: symbol tables. A field resolves by its name or `@link::name`.
+c struct Table {
+    dl_add: extern C fn(c_int, c_int): c_int;
+    @link::name("dl_counter")
+    counter: c_int*;
+    dl_absent: (extern C fn(): c_int)?;
+}
+
+c struct Broken {
+    dl_add: extern C fn(c_int, c_int): c_int;
+    dl_absent: extern C fn(): c_int;
+}
+
+c struct VkLoader {
+    vkGetInstanceProcAddr: extern C fn(void*?, const c_char*): void*?;
+}
+
+c struct VkTable {
+    @link::name("vkCreateThing")
+    create: extern C fn(c_int): c_int;
+    vkDestroyThing: extern C fn(c_int): c_int;
+    vkOptional: (extern C fn(): void)?;
+}
+
+c struct VkBroken {
+    vkCreateThing: extern C fn(c_int): c_int;
+    vkNope: extern C fn(): void;
+}
+
+fn table_mode(path: Slice<u8>) {
+    // SAFETY: the test library exports these with exactly these C types, no initializers.
+    unsafe {
+        match Library.open(PathView.new(path)) {
+            ok(lib) => {
+                match (move lib).load_table<Table>() {
+                    ok(loaded) => {
+                        let t = loaded.fns();
+                        let f = t.dl_add;
+                        let v = f(40, 2) + *t.counter;
+                        let absent = t.dl_absent == null;
+                        discard io::println($"table {v} optional-null={absent}");
+                    },
+                    err(e) => {
+                        discard io::println($"table {kind(&e)} {e.name}");
+                    },
+                }
+            },
+            err(e) => {
+                discard io::println($"open {kind(&e)}");
+            },
+        }
+        match Library.open(PathView.new(path)) {
+            ok(lib) => {
+                match (move lib).load_table<Broken>() {
+                    ok(loaded) => {
+                        discard io::println("broken loaded");
+                    },
+                    err(e) => {
+                        let told = e.os_message.view().bytes().len() > 0;
+                        discard io::println($"broken {kind(&e)} {e.name} told={told}");
+                    },
+                }
+            },
+            err(e) => {
+                discard io::println($"open {kind(&e)}");
+            },
+        }
+        match Library.open(PathView.new(path)) {
+            ok(lib) => {
+                match (move lib).load_table<VkLoader>() {
+                    ok(loaded) => {
+                        let gipa = loaded.fns().vkGetInstanceProcAddr;
+                        var lookup = fn(name: const c_char*): void*? {
+                            // SAFETY: the loader takes any NUL-terminated name.
+                            unsafe {
+                                return gipa(null, name);
+                            }
+                        };
+                        match dylib::resolve_table<VkTable>(&mut lookup) {
+                            ok(vk) => {
+                                let create = vk.create;
+                                let destroy = vk.vkDestroyThing;
+                                let v = create(20) + destroy(1);
+                                let absent = vk.vkOptional == null;
+                                discard io::println($"vk {v} optional-null={absent}");
+                            },
+                            err(e) => {
+                                discard io::println($"vk {kind(&e)} {e.name}");
+                            },
+                        }
+                        match dylib::resolve_table<VkBroken>(&mut lookup) {
+                            ok(vk) => {
+                                discard io::println("vk-broken resolved");
+                            },
+                            err(e) => {
+                                discard io::println($"vk-broken {kind(&e)} {e.name}");
+                            },
+                        }
+                    },
+                    err(e) => {
+                        discard io::println($"loader {kind(&e)} {e.name}");
+                    },
+                }
+            },
+            err(e) => {
+                discard io::println($"open {kind(&e)}");
+            },
+        }
+    }
+}
+
 fn main() {
     let argv = env::args();
     let mode = argv[1].as_bytes();
-    if (mode[0] == 109) { // m
+    if (mode[0] == 116) { // t
+        table_mode(argv[2].as_bytes());
+    } else if (mode[0] == 109) { // m
         main_mode(argv[2].as_bytes(), argv[3].as_bytes());
     } else if (mode[0] == 100) { // d: a drive-relative Windows name
         try_open("drive-relative", "C:PLANTED".bytes());
@@ -280,6 +407,16 @@ def main():
         ]
         expect(f"{level} load / call / close / N13 / N18", code == 0 and out.split("\n")[:-1] == want,
                f"exit {code}\n{out}")
+        # H9.2b (N19): load_table / resolve_table fill required, optional and @link::name fields.
+        code, out = run(["t", str(library)], work)
+        want = [
+            "table 83 optional-null=true",
+            "broken missing dl_absent told=true",
+            "vk 42 optional-null=true",
+            "vk-broken missing vkNope",
+        ]
+        expect(f"{level} load_table / resolve_table (N19)",
+               code == 0 and out.split("\n")[:-1] == want, f"exit {code}\n{out}")
         # N14: planted in the cwd (Windows: PATH too) under a bare name -> not loaded.
         env = dict(clean)
         env["PATH"] = str(plant) + os.pathsep + env.get("PATH", "")

@@ -28,6 +28,8 @@ enum Target : unsigned {
     CFunction = 1U << 8,
     // SA.6 slice 3 (D-C296): a plain `fn` declaration (`@runtime::builtin`, shipped std only).
     Function = 1U << 9,
+    // H9.2b (D-C69): a field of a `c struct` (`@link::name` = the `load_table` symbol).
+    CField = 1U << 10,
 };
 
 enum class Argument {

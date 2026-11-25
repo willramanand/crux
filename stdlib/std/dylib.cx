@@ -27,6 +27,7 @@ module std::dylib;
 
 import std::collection::ArrayList;
 import std::collection;
+import std::memory;
 import std::path::PathView;
 import std::string::String;
 import std::string::StringView;
@@ -258,5 +259,95 @@ pub fn Symbol.get(self: &Self): F {
     // SAFETY: E0872 limits `F` to pointer types (one address word); `symbol` made the address.
     unsafe {
         return at.cast<F>().read();
+    }
+}
+
+/// A library and the symbol table `T` resolved from it (`Library.load_table`). `fns` borrows
+/// the owner, so the table cannot outlive the library; dropping it unloads the library.
+pub struct Loaded<T> {
+    table: T;
+    library: Library;
+}
+
+// The compiler-built descriptor of table type `T`: per field `r` (required) or `o` (optional),
+// its C symbol (the field name or `@link::name`), NUL. E0872 holds every field of `T` to one
+// pointer word, so field i is word i.
+@runtime::builtin fn link_table<T>(): StringView;
+
+// The index of the NUL that ends the symbol starting at `at` in a descriptor.
+fn symbol_end(spec: Slice<u8>, at: usize): usize {
+    var end = at;
+    while (spec[end] != 0) {
+        end += 1;
+    }
+    return end;
+}
+
+/// Resolves every field of the `c struct` table `T` (each an `extern C fn(..)` pointer, a raw
+/// pointer or an optional of either; E0872 names any other field) from this library and keeps
+/// both together. A field's symbol is its name or its `@link::name("sym")`. A missing optional
+/// field is null; a missing required one fails with `missing` naming the symbol. Unsafe: nothing
+/// checks that a symbol has its field's type.
+pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError {
+    let spec = link_table<T>().bytes();
+    var slot = memory::Uninit<T>.new();
+    let words = slot.as_mut_ptr().cast<u8*?>();
+    var at: usize = 0;
+    var index: usize = 0;
+    while (at < spec.len()) {
+        let end = symbol_end(spec, at);
+        var message = ArrayList<u8>.new();
+        let found = sys::dylib_symbol(self.handle, spec[at + 1..end + 1], &mut message);
+        if (found == null && spec[at] == 114) {
+            return err(
+                fail(DylibErrorKind.missing, spec[at + 1..end], message.as_slice())
+            );
+        }
+        // SAFETY: word `index` lies inside `slot` (one pointer word per field of T).
+        unsafe {
+            words.add(index).write(found);
+        }
+        index += 1;
+        at = end + 1;
+    }
+    // SAFETY: the loop wrote every word: each field of T.
+    unsafe {
+        return ok(Loaded<T> { table: slot.assume_init(), library: move self });
+    }
+}
+
+/// The resolved table; it borrows this `Loaded`, so the library stays loaded while it is used.
+pub fn Loaded.fns(self: &Self): &T from self {
+    return &self.table;
+}
+
+/// Fills the table `T` (same shape and rules as `Library.load_table`) from any resolver, such
+/// as Vulkan's `vkGetInstanceProcAddr` or GL's `wglGetProcAddress`: `lookup` gets each symbol
+/// as a NUL-terminated C string and returns its address or null. Unsafe: nothing checks the
+/// types, and keeping whatever owns the addresses (instance, device, context) alive while the
+/// table is used is the caller's obligation.
+pub unsafe fn resolve_table<T>(lookup: &mut FnMut(const c_char*): void*?): T fails DylibError {
+    let spec = link_table<T>().bytes();
+    var slot = memory::Uninit<T>.new();
+    let words = slot.as_mut_ptr().cast<void*?>();
+    var at: usize = 0;
+    var index: usize = 0;
+    while (at < spec.len()) {
+        let end = symbol_end(spec, at);
+        let name = spec[at + 1..end + 1].as_ptr().cast<c_char>();
+        let found = lookup(name);
+        if (found == null && spec[at] == 114) {
+            return err(fail(DylibErrorKind.missing, spec[at + 1..end], "".bytes()));
+        }
+        // SAFETY: word `index` lies inside `slot` (one pointer word per field of T).
+        unsafe {
+            words.add(index).write(found);
+        }
+        index += 1;
+        at = end + 1;
+    }
+    // SAFETY: the loop wrote every word: each field of T.
+    unsafe {
+        return ok(slot.assume_init());
     }
 }

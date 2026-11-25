@@ -79,14 +79,15 @@ constexpr std::array<Entry, 16> table = {{
     // through the import table (`__imp_name`), other targets ignore it.
     {"link", "dllimport", Static, Argument::None, {}, "extern C let / var", Static, {}},
     // R6a.8 (spec 15, D-C242): the C symbol of an `extern` / `export C fn` or an
-    // `extern C let / var` when it differs from the Crux name; an ASCII C identifier.
+    // `extern C let / var` when it differs from the Crux name; an ASCII C identifier. H9.2b
+    // (D-C69): on a `c struct` field, the symbol `Library.load_table` resolves for it.
     {"link",
      "name",
-     CFunction | Static,
+     CFunction | Static | CField,
      Argument::Symbol,
      {},
-     "extern / export C fn, extern C let / var",
-     CFunction | Static,
+     "extern / export C fn, extern C let / var, c struct fields",
+     CFunction | Static | CField,
      {}},
     // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},

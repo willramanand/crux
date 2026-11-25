@@ -446,6 +446,43 @@ A failure is a `DylibError`: its `kind` (`relative_path`, `unsafe_search_path`, 
 empty name or one holding a NUL, `missing`, `out_of_memory`), the `name` asked for and, for
 `missing`, the OS text in `os_message`.
 
+### Symbol tables
+
+A library with many entry points fills a whole table at once. The table is a `c struct` whose
+fields are `extern C fn(..)` pointers, raw pointers, or optionals of either; each field resolves
+the symbol of its name, or the one `@link::name("sym")` names. `(move lib).load_table<T>()` keeps
+the library and the table together in a `Loaded<T>`; `fns()` borrows it, so the table cannot
+outlive the library. A missing optional field is null; a missing required one fails with
+`missing` naming the symbol. Any other field type is `E0872`, naming the field.
+
+```crux
+module interop::table;
+
+import std::dylib::DylibError;
+import std::dylib::Library;
+import std::path::PathView;
+
+c struct Plugin {
+    @link::name("plugin_add")
+    add: extern C fn(c_int, c_int): c_int;
+    plugin_trace: (extern C fn(const c_char*): void)?;
+}
+
+fn add_with(path: PathView): i32 fails DylibError {
+    // SAFETY: the plugin exports these with exactly these C types.
+    unsafe {
+        let lib = try Library.open(path);
+        let loaded = try (move lib).load_table<Plugin>();
+        let add = loaded.fns().add;
+        return ok(add(40, 2));
+    }
+}
+```
+
+`dylib::resolve_table<T>(&mut lookup)` fills the same kind of table from any resolver closure
+(`fn(name: const c_char*): void*?`), such as Vulkan's `vkGetInstanceProcAddr`; keeping whatever
+owns those addresses alive is the caller's obligation.
+
 ## Binding a C header: `crux bind-c`
 
 `crux bind-c` reads a C header through libclang and writes a Crux module of bindings:

@@ -1343,6 +1343,9 @@ struct Function {
     // H9.2 (spec 14): the shipped std::dylib `Library.symbol<F>` (sealed by path): F must be an
     // `extern C fn` pointer type or a raw pointer at each call (E0872).
     bool foreign_symbol = false;
+    // H9.2b (D-C69): `Library.load_table<T>` / `dylib::resolve_table<T>` (sealed by path): T
+    // must be a `c struct` of C code / raw pointers at each call (E0872 names the bad field).
+    bool foreign_table = false;
     // SA.12 (D-C314, replaces D775's sealed `replace`): from the signature, every `d: &mut T`
     // parameter (`T` ref) with parameters that can deliver a `T`; each call stores their loans
     // into `*d` (a caller local takes them, else the same-loan store, D758). `store_result`: a
@@ -2373,6 +2376,10 @@ struct ResolutionIndex {
     size_t probe_bodies_skipped = 0;
 };
 std::string display_type(const Type& type);
+// H9.2b (D-C69, checker.cpp): the `std::dylib` symbol-table descriptor of `t`, else nullopt with
+// the E0872 reason in `why`.
+std::optional<std::string> link_table_descriptor(const Program& program, const Type& t,
+                                                 std::string& why);
 // DF.4a (E0208): how to end a value of `type`, which holds a linear value: names the first
 // linear type inside it and its consumers (`; consume it by moving it, or with L.finish`).
 std::string linear_consume_hint(const Program& program, const Type& type);

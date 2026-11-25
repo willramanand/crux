@@ -14,7 +14,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::collection` (38 items, `stdlib/std/collection.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
-- `std::dylib` (8 items, `stdlib/std/dylib.cx`)
+- `std::dylib` (12 items, `stdlib/std/dylib.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (32 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (10 items, `stdlib/std/ffi/cstr.cx`)
@@ -252,6 +252,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
 | `Library.symbol` | fn | `pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self` | The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw pointer (E0872 otherwise). |
 | `Symbol.get` | fn | `pub fn Symbol.get(self: &Self): F` | The symbol's value: the function pointer (or data pointer) itself. |
+| `Loaded` | struct | `pub struct Loaded<T>` | A library and the symbol table `T` resolved from it (`Library.load_table`). |
+| `Library.load_table` | fn | `pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError` | Resolves every field of the `c struct` table `T` (each an `extern C fn(..)` pointer, a raw pointer or an optional of either; E0872 names any other field) from this library and keeps both together. |
+| `Loaded.fns` | fn | `pub fn Loaded.fns(self: &Self): &T from self` | The resolved table; it borrows this `Loaded`, so the library stays loaded while it is used. |
+| `resolve_table` | fn | `pub unsafe fn resolve_table<T>(lookup: &mut FnMut(const c_char*): void*?): T fails DylibError` | Fills the table `T` (same shape and rules as `Library.load_table`) from any resolver, such as Vulkan's `vkGetInstanceProcAddr` or GL's `wglGetProcAddress`: `lookup` gets each symbol as a NUL-termin... |
 
 ## `std::env`
 

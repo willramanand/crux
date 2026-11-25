@@ -1568,6 +1568,66 @@ std::string crux::instance_link_name(const std::string& base, const std::vector<
     }
     return base + "$g" + to_hex(hash_bytes(text)).substr(0, 32);
 }
+// H9.2b (D-C69): the fields of a `load_table` / `resolve_table` table type `t` as a static
+// descriptor: per field 'r' (required) or 'o' (optional), its C symbol (the field name or
+// `@link::name`), NUL. Every field is one pointer word (an `extern C fn` pointer, a raw pointer
+// or the null-niche optional of either), so field i sits at i * pointer size. Else nullopt and
+// `why` says which field (E0872 text).
+std::optional<std::string> crux::link_table_descriptor(const Program& program, const Type& t,
+                                                       std::string& why) {
+    const auto found =
+        t.form == Type::Named ? program.structures->find(t.name) : program.structures->end();
+    if (found == program.structures->end() || !found->second->c_layout || found->second->c_union) {
+        why = "type " + display_type(t) +
+              " cannot be a symbol table: it must be a `c struct` of `extern C fn(..)` pointers "
+              "and raw pointers";
+        return std::nullopt;
+    }
+    const auto& structure = *found->second;
+    if (structure.fields.empty()) {
+        why = "symbol table " + display_type(t) + " has no fields to resolve";
+        return std::nullopt;
+    }
+    // Word i must sit at i * pointer size: a `@layout::packed` cap below one word or a field's
+    // `@layout::align` / `@layout::bits` would move it.
+    const std::uint64_t word = program.target ? program.target->pointer_bits / 8 : sizeof(void*);
+    if (const auto cap = layout::packed_cap(structure.annotations); cap != 0 && cap < word) {
+        why = "symbol table " + display_type(t) +
+              " is packed below one pointer word: its fields would not sit at one pointer each";
+        return std::nullopt;
+    }
+    std::string text;
+    for (const auto& field : structure.fields) {
+        const Type& type = field.type;
+        for (const auto& a : field.annotations) {
+            if (a.space == "layout" && (a.name == "align" || a.name == "bits")) {
+                why = "field '" + field.name + "' of symbol table " + display_type(t) +
+                      " carries `@layout::" + a.name +
+                      "`: a table field is exactly one pointer word at its natural place";
+                return std::nullopt;
+            }
+        }
+        const bool optional = type.form == Type::Optional && type.element &&
+                              (type.element->c_fn_pointer() || type.element->pointer());
+        if (!optional && !type.c_fn_pointer() && !type.pointer()) {
+            why = "field '" + field.name + "' of symbol table " + display_type(t) + " has type " +
+                  display_type(type) +
+                  ": a table holds only `extern C fn(..)` pointers, raw pointers (`T*` / "
+                  "`const T*`) and their optionals";
+            return std::nullopt;
+        }
+        text += optional ? 'o' : 'r';
+        std::string symbol = field.name;
+        for (const auto& a : field.annotations) {
+            if (a.space == "link" && a.name == "name" && a.text) {
+                symbol = *a.text;
+            }
+        }
+        text += symbol;
+        text += '\0';
+    }
+    return text;
+}
 namespace crux {
 namespace {
 // L4: the type of `@build::embed(...)`: a shared view of static bytes.
@@ -6761,6 +6821,9 @@ class Checker {
                            "(`T*` / `const T*`)",
                        e->span);
             }
+            if (f.foreign_table && argument.form != Type::Parameter) {
+                link_table_check(argument, e->span, e->text);
+            }
             // R5.6b (D959): the arena runs no destructors, so the sealed `Arena.create` /
             // `try_create` take only a T without one (a non-Copy parameter may have one).
             if (f.fresh_loan && (argument.needs_cleanup() ||
@@ -10469,6 +10532,33 @@ class Checker {
     std::optional<lowering::IrType> layout_type(const Type& t, std::set<std::string>& open) {
         return laid_out(layout_types, program, t, open);
     }
+    // H9.2b (D-C69): E0872 unless `t` is a table type (link_table_descriptor); `call` names
+    // the call in the message.
+    void link_table_check(const Type& t, Span span, const std::string& call) {
+        std::string why;
+        if (!link_table_descriptor(program, t, why)) {
+            s.fail("E0872", why + " ('" + call + "')", span);
+        }
+    }
+    // `dylib::link_table<T>()` (std::dylib's builtin): T's descriptor as static ASCII text. The
+    // PointerMethod lowering builds it per instance (cast_type = T, a parameter in a generic
+    // body); a concrete T is checked here.
+    void link_table_query(E& e) {
+        if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
+            (*e->type_args)[0].value) {
+            s.fail("E0102", "link_table<T>() takes one type argument", e->span);
+        }
+        const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        if (t.form != Type::Parameter) {
+            link_table_check(t, e->span, "link_table");
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = "link_table";
+        e->type = string_view_type(program);
+        e->cast_type = t;
+        e->type_args.reset();
+        e->is_place = false;
+    }
     // `memory::size_of<T>()` / `memory::align_of<T>()` (spec section 13 Static assertions and
     // layout queries): a usize constant when `T` is laid out here, else (a generic `T`) the
     // PointerMethod lowering answers per instance (cast_type = T). No unsafe needed.
@@ -10810,6 +10900,10 @@ class Checker {
         }
         if (byte_operation_name(name)) {
             byte_operation(e, name);
+            return true;
+        }
+        if (name == "link_table") {
+            link_table_query(e);
             return true;
         }
         if (name == "uninit_value") {
@@ -16869,6 +16963,12 @@ class Phases {
                                     !f.receiver && f.name == "scope";
                     // SA.12 (D-C314): stores into `&mut T` parameters, by signature.
                     f.store_into = store_plan(f);
+                    // H9.2b: the sealed table loaders (E0872 per call); set before the
+                    // borrow-free early return below.
+                    f.foreign_table = unit->shipped_std && unit->module.name == "std.dylib" &&
+                                      f.generics.size() == 1 &&
+                                      ((f.receiver && f.name == "Library.load_table") ||
+                                       (!f.receiver && f.name == "resolve_table"));
                     if (!f.result.contains_borrow()) {
                         if (!f.borrow_from.empty()) {
                             unit->source->fail("E0204", "'from' requires a borrowed result",

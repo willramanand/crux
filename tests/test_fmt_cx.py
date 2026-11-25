@@ -579,6 +579,10 @@ RENDER_SNIPPETS = {
                           b"fn f(p: extern C fn(c_int,  ...): c_int) {\n"
                           b"    let s = lib.symbol<extern C fn(c_int, c_int): c_int>(\"add\");\n"
                           b"    let v = lib.symbol<extern C fn(const c_char*, ...): c_int>(\"printf\");\n}\n"),
+    # H9.2b: `@link::name` on a c struct field (the load_table symbol).
+    "render-link-name-field": (b"module m;\nc struct Vk {\n    @link::name(\"vkCreateThing\")\n"
+                               b"    create: extern C fn(c_int): c_int;\n"
+                               b"    opt: (extern C fn(): void)?;\n}\n"),
     "render-pointer-type-args": (b"module m;\nfn f() {\n    let a = memory::transmute<void*>(x);\n"
                                  b"    let b = size_of<u8*>() + size_of<const u8*>() + size_of<u8**>();\n"
                                  b"    let c = g<i32*?, u8*[2]>(1); let d = h<(u8*)>(2);\n"
