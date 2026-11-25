@@ -184,6 +184,18 @@ gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (
 R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn). Each mitigation = named test above.
 
 ## Calls (default taken; user may overrule)
+- D891 (R6a-3) `std::os::WaitHandle` = one owned waitable object per target: Win32 `HANDLE` (stored and
+  lent as `usize`, like `std::sys::windows`) or POSIX fd (`i32`); `unsafe from_raw` / safe `as_raw` are
+  per-target fns (`@target`), so one portable type, raw type follows the OS (Rust splits `OwnedHandle` /
+  `OwnedFd`). `wait(timeout: Duration): WaitResult fails io::Error` + `wait_forever()`; no `into_raw` yet
+  (needs drop-free consume, debt row). Alt: `Duration?` timeout (null = forever), or two OS types.
+- D892 (R6a-3) wait semantics: timeout rounds up to whole ms; a timeout past the OS cap (Win 2^32-2 ms,
+  poll i32::MAX ms) waits forever. POSIX "signalled" = `poll(POLLIN)` reports any event (readable, hang-up,
+  error: a read then does not block); `POLLNVAL` -> `io::Error` EBADF; EINTR waits again for the full timeout
+  (no monotonic clock, D877). Win `WAIT_ABANDONED` (owner died holding a mutex) = signalled; `WAIT_FAILED` ->
+  `io::Error` from `GetLastError`. Alt: abandoned = error kind; EINTR = shortened remaining wait.
+- D893 (R6a-3) `WaitResult` = enum `signalled` / `timeout` impl `Eq` + `is_signalled()`; module `std::os`
+  (new, OS objects shared by both families; `std::sys::*` stays private). Alt: `bool` (true = signalled).
 - D980 backends = Win32 W-APIs / libc syscall wrappers, never CRT stdio (UTF-8 paths, no hidden buffers, no-libc
   swap). Alt: CRT `fopen` / stdio.
 - D981 OS strings lossless (`OsString`: Win WTF-8, POSIX bytes), `.to_str()` fails. Alt: strict UTF-8, refuse rest.
@@ -1210,3 +1222,13 @@ Estimate: 11 steps / 27 slices
   fast-builds-p1b-capi-audit.md W1b). New `test_params_noncopy_elements` (drops once, O0 + O2).
 - Review nits: D855 `var_os` WTF-8 check + `env` row in test_os_boundary_security; its symlink row
   prints why it did not run instead of passing silently.
+
+### R6a-3 os::WaitHandle (branch `g1-rows-b`, implementation notes)
+- `stdlib/std/os.cx` (new module `std::os`): `WaitHandle` { raw: usize } + per-target `from_raw` / `as_raw`,
+  `wait` / `wait_forever`, drop = `sys::close_handle` (CloseHandle / close). `WaitResult` (D893).
+- Backends: `sys::windows::handle_wait` (WaitForSingleObject, D892 cap + abandoned), `sys::posix::fd_wait`
+  (`c struct PollFd`, `poll` with POLLIN, EINTR loop, POLLNVAL -> EBADF).
+- Test `test_std_os_wait_handle`: Windows event (timeout, SetEvent -> signalled, wait_forever, process handle
+  count +1 then back after drop), Linux eventfd (timeout, eventfd_write -> signalled, fd number reused after
+  drop), O0 + O2 on the host, other target type-checks; `from_raw` outside unsafe = E0830. Linux leg run by
+  hand in WSL (mirror build): both modes exit 42. Manual ch21 "Waiting on OS objects" (doctested).

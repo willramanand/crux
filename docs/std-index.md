@@ -27,6 +27,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::memory::core` (42 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
+- `std::os` (10 items, `stdlib/std/os.cx`)
 - `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
@@ -37,8 +38,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::view` (3 items, `stdlib/std/string/view.cx`)
 - `std::sync` (48 items, `stdlib/std/sync.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (53 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (45 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (54 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (46 items, `stdlib/std/sys/windows.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (9 items, `stdlib/std/time.cx`)
 
@@ -589,6 +590,21 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Range` | struct | `pub struct Range<T: Copy>` | `a..b` as a value (L1, D628): the integers from `start` up to, not including, `end`. |
 | `RangeInclusive` | struct | `pub struct RangeInclusive<T: Copy>` | `a..=b` as a value: the integers from `start` through `end` (see `Range`). |
 
+## `std::os`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WaitResult` | enum | `pub enum WaitResult impl Eq` | How a `wait` ended. |
+| `WaitResult.eq` | fn | `pub fn WaitResult.eq(self: &WaitResult, other: &WaitResult): bool` | Both are the same outcome. |
+| `WaitResult.is_signalled` | fn | `pub fn WaitResult.is_signalled(self: &WaitResult): bool` | The wait ended because the object is signalled. |
+| `WaitHandle` | struct | `pub struct WaitHandle` | An owned waitable OS object; dropping it closes the handle / descriptor. |
+| `WaitHandle.from_raw` | fn | `pub unsafe fn WaitHandle.from_raw(raw: usize): WaitHandle` | Takes ownership of Win32 handle `raw` (as `usize`, the pointer-width `HANDLE`). |
+| `WaitHandle.from_raw` | fn | `pub unsafe fn WaitHandle.from_raw(raw: i32): WaitHandle` | Takes ownership of file descriptor `raw`. |
+| `WaitHandle.as_raw` | fn | `pub fn WaitHandle.as_raw(self: &Self): usize` | The Win32 handle, still owned by this `WaitHandle` (do not close it). |
+| `WaitHandle.as_raw` | fn | `pub fn WaitHandle.as_raw(self: &Self): i32` | The file descriptor, still owned by this `WaitHandle` (do not close it). |
+| `WaitHandle.wait` | fn | `pub fn WaitHandle.wait(self: &Self, timeout: Duration): WaitResult fails io::Error` | Blocks until the object is signalled or `timeout` runs out (rounded up to whole milliseconds; a zero timeout polls). |
+| `WaitHandle.wait_forever` | fn | `pub fn WaitHandle.wait_forever(self: &Self) fails io::Error` | Blocks until the object is signalled (no timeout). |
+
 ## `std::path`
 
 | Item | Kind | Signature | Doc |
@@ -871,6 +887,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `ThreadStart` | type | `pub type ThreadStart = extern C fn(void*): void*?` | The C entry a new thread runs (`start(parameter)`). |
 | `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack (std::thread passes at least 64 KiB, a 16 KiB multiple); the handle, or the errno when the OS refuses. |
 | `thread_join` | fn | `pub fn thread_join(thread: usize)` | Waits until the thread ends (the thread's writes happen before this returns). |
+| `fd_wait` | fn | `pub fn fd_wait(fd: usize, millis: u64): bool fails i32` | Waits for descriptor `fd` (eventfd, pipe, timerfd, socket, ...) to be ready to read: true when it is (also on hang-up or error: a read then does not block), false when `millis` ran out first. |
 | `thread_detach` | fn | `pub fn thread_detach(thread: usize)` | Lets the thread run on unobserved (its resources go when it ends). |
 | `thread_yield` | fn | `pub fn thread_yield()` | Gives the processor to another ready thread. |
 | `thread_sleep` | fn | `pub fn thread_sleep(secs: u64, nanos: u32)` | Blocks this thread for at least `secs` seconds plus `nanos` (below one second) nanoseconds (EINTR resumes the rest). |
@@ -932,6 +949,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack (reserved); the handle, or the Win32 error when the OS refuses (no memory, too many threads). |
 | `thread_join` | fn | `pub fn thread_join(handle: usize)` | Waits until the thread ends, then closes its handle (the thread's writes happen before this returns). |
 | `thread_detach` | fn | `pub fn thread_detach(handle: usize)` | Lets the thread run on unobserved (its handle closes; the thread keeps running). |
+| `handle_wait` | fn | `pub fn handle_wait(handle: usize, millis: u64): bool fails i32` | Waits for `handle` (any waitable kernel object: event, timer, process, thread, swapchain latency object) to be signalled: true when it is (an abandoned mutex counts: its owner died holding it), fal... |
 | `thread_yield` | fn | `pub fn thread_yield()` | Gives the rest of this time slice to another ready thread. |
 | `thread_sleep` | fn | `pub fn thread_sleep(secs: u64, nanos: u32)` | Blocks this thread for at least `secs` seconds plus `nanos` nanoseconds: a high-resolution waitable timer (100 ns units), or whole milliseconds rounded up where the OS has none. |
 | `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Names the calling thread (`SetThreadDescription`: debuggers and `thread_name` read it). |

@@ -1097,6 +1097,38 @@ pub fn thread_detach(handle: usize) {
     }
 }
 
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_ABANDONED: u32 = 128;
+const WAIT_TIMEOUT: u32 = 258;
+
+/// Waits for `handle` (any waitable kernel object: event, timer, process, thread, swapchain
+/// latency object) to be signalled: true when it is (an abandoned mutex counts: its owner
+/// died holding it), false when `millis` ran out first. `millis` at or past `INFINITE` waits
+/// with no limit (49.7 days is the longest finite wait). The Win32 error when the call fails
+/// (closed or wrong handle).
+pub fn handle_wait(handle: usize, millis: u64): bool fails i32 {
+    var limit = INFINITE;
+    if (millis < INFINITE as u64) {
+        limit = millis as u32;
+    }
+    var status: u32 = 0;
+    var code: u32 = 0;
+    // SAFETY: a wait reads no caller memory; a bad handle is a failed call (WAIT_FAILED).
+    unsafe {
+        status = WaitForSingleObject(handle, limit);
+        if (status != WAIT_OBJECT_0 && status != WAIT_ABANDONED && status != WAIT_TIMEOUT) {
+            code = GetLastError();
+        }
+    }
+    if (status == WAIT_OBJECT_0 || status == WAIT_ABANDONED) {
+        return ok(true);
+    }
+    if (status == WAIT_TIMEOUT) {
+        return ok(false);
+    }
+    return err(win32_code(code));
+}
+
 /// Gives the rest of this time slice to another ready thread.
 pub fn thread_yield() {
     // SAFETY: no arguments.

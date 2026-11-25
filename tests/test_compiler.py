@@ -14556,6 +14556,71 @@ fn main(): i32 {
         self.reject("module main;\nfn run<F: FnOnce(): i32 + Copy>(f: F): i32 { return f(); }\n"
                     "fn main() {}\n", "E0901", status="unsupported")
 
+    def test_std_os_wait_handle(self):
+        # R6a-3 (D891-D893): os::WaitHandle owns a Win32 HANDLE / POSIX fd; wait(timeout) ->
+        # timeout, then signalled after SetEvent / eventfd_write; drop closes (Windows: process
+        # handle count back to the start; Linux: the next fd reuses the number). O0 + O2 on the
+        # host; the other target type-checks (Linux leg run by hand in WSL, G4 runs it).
+        common = (
+            "module main; import std::os::WaitHandle; import std::os::WaitResult;"
+            " import std::time::Duration;\n"
+            "fn expect(h: &WaitHandle, millis: u64, want: WaitResult): bool {\n"
+            "    match h.wait(Duration.from_millis(millis)) {"
+            " ok(r) => { return r == want; }, err(e) => { return false; }, } }\n")
+        windows = common + (
+            "extern C fn CreateEventW(a: c_size, manual: c_int, initial: c_int, name: c_size): c_size;\n"
+            "extern C fn SetEvent(event: c_size): c_int;\n"
+            "extern C fn GetCurrentProcess(): c_size;\n"
+            "extern C fn GetProcessHandleCount(process: c_size, count: u32*): c_int;\n"
+            "fn handles(): u32 { var n: u32 = 0;"
+            " unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut n); } return n; }\n"
+            "fn adopt(raw: c_size): WaitHandle { unsafe { return WaitHandle.from_raw(raw); } }\n"
+            "fn main(): i32 {\n"
+            "    let before = handles(); var raw: c_size = 0;\n"
+            "    unsafe { raw = CreateEventW(0, 1, 0, 0); }\n"
+            "    if (raw == 0) { return 1; }\n"
+            "    { let event = adopt(raw);\n"
+            "      if (event.as_raw() != raw) { return 2; }\n"
+            "      if (!expect(&event, 20, WaitResult.timeout)) { return 3; }\n"
+            "      unsafe { SetEvent(raw); }\n"
+            "      if (!expect(&event, 5000, WaitResult.signalled)) { return 4; }\n"
+            "      match event.wait_forever() { ok() => {}, err(e) => { return 5; }, }\n"
+            "      if (!expect(&event, 18446744073709551615, WaitResult.signalled)) { return 8; }\n"
+            "      if (handles() != before + 1) { return 6; } }\n"
+            "    if (handles() != before) { return 7; }\n"
+            "    return 42; }\n")
+        linux = common + (
+            "extern C fn eventfd(initial: c_uint, flags: c_int): c_int;\n"
+            "extern C fn eventfd_write(fd: c_int, value: u64): c_int;\n"
+            "fn adopt(raw: c_int): WaitHandle { unsafe { return WaitHandle.from_raw(raw); } }\n"
+            "fn main(): i32 {\n"
+            "    var first: c_int = 0; unsafe { first = eventfd(0, 0); }\n"
+            "    if (first < 0) { return 1; }\n"
+            "    { let event = adopt(first);\n"
+            "      if (event.as_raw() != first) { return 2; }\n"
+            "      if (!expect(&event, 20, WaitResult.timeout)) { return 3; }\n"
+            "      unsafe { eventfd_write(first, 1); }\n"
+            "      if (!expect(&event, 5000, WaitResult.signalled)) { return 4; }\n"
+            "      match event.wait_forever() { ok() => {}, err(e) => { return 5; }, }\n"
+            "      if (!expect(&event, 18446744073709551615, WaitResult.signalled)) { return 8; } }\n"
+            "    var again: c_int = 0; unsafe { again = eventfd(1, 0); }\n"
+            "    if (again != first) { return 6; }\n"
+            "    let ready = adopt(again);\n"
+            "    if (!expect(&ready, 0, WaitResult.signalled)) { return 7; }\n"
+            "    return 42; }\n")
+        host, other, other_target = ((windows, linux, "linux-x64") if os.name == "nt"
+                                     else (linux, windows, "windows-x64"))
+        if os.name == "nt" or sys.platform.startswith("linux"):
+            for mode in ("debug", "release"):
+                with self.subTest(mode=mode):
+                    self.native(host, 42, mode=mode)
+        checked = self.invoke("check", self.fixture(other), "--target", other_target,
+                              "--format", "json")
+        self.assertEqual(checked.returncode, 0, self.envelope(checked))
+        # from_raw is unsafe (E0830); the raw type follows the target (HANDLE usize / fd i32).
+        self.reject("module main; import std::os::WaitHandle;\n"
+                    "fn main() { let h = WaitHandle.from_raw(5); }\n", "E0830")
+
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
         # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed

@@ -1,0 +1,146 @@
+/// OS objects a program waits on (r6a-os-interop.md `### R6a-3 os::WaitHandle`, D891-D893).
+/// `WaitHandle` owns one waitable OS object: a Win32 `HANDLE` (event, waitable timer, process,
+/// thread, DXGI frame-latency object) or a POSIX file descriptor (eventfd, pipe, timerfd,
+/// socket). `wait` blocks until it is signalled (ready to read) or the timeout runs out;
+/// dropping the handle closes it.
+///
+/// ```crux
+/// import std::os::WaitHandle;
+/// import std::os::WaitResult;
+/// import std::time::Duration;
+///
+/// fn frame_ready(latency: &WaitHandle): bool {
+///     match latency.wait(Duration.from_millis(16)) {
+///         ok(result) => {
+///             return result == WaitResult.signalled;
+///         },
+///         err(e) => {
+///             return false;
+///         },
+///     }
+/// }
+/// ```
+module std::os;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::io;
+import std::ops::Eq;
+import std::time::Duration;
+
+/// How a `wait` ended.
+pub enum WaitResult impl Eq {
+    /// The object is signalled (a POSIX descriptor: ready to read, hung up or failed).
+    signalled,
+    /// The timeout ran out first.
+    timeout,
+}
+
+/// Both are the same outcome.
+pub fn WaitResult.eq(self: &WaitResult, other: &WaitResult): bool {
+    return self.is_signalled() == other.is_signalled();
+}
+
+/// The wait ended because the object is signalled.
+pub fn WaitResult.is_signalled(self: &WaitResult): bool {
+    match (*self) {
+        .signalled => {
+            return true;
+        }
+        .timeout => {
+            return false;
+        }
+    }
+}
+
+/// An owned waitable OS object; dropping it closes the handle / descriptor.
+pub struct WaitHandle {
+    raw: usize;
+}
+
+/// Takes ownership of Win32 handle `raw` (as `usize`, the pointer-width `HANDLE`).
+///
+/// SAFETY: `raw` is an open, waitable handle that nothing else closes; the `WaitHandle` closes
+/// it when dropped.
+@target::os("windows")
+pub unsafe fn WaitHandle.from_raw(raw: usize): WaitHandle {
+    return WaitHandle { raw: raw };
+}
+
+/// Takes ownership of file descriptor `raw`.
+///
+/// SAFETY: `raw` is an open descriptor that nothing else closes; the `WaitHandle` closes it
+/// when dropped.
+@target::family("posix")
+pub unsafe fn WaitHandle.from_raw(raw: i32): WaitHandle {
+    return WaitHandle { raw: raw as usize };
+}
+
+/// The Win32 handle, still owned by this `WaitHandle` (do not close it).
+@target::os("windows")
+pub fn WaitHandle.as_raw(self: &Self): usize {
+    return self.raw;
+}
+
+/// The file descriptor, still owned by this `WaitHandle` (do not close it).
+@target::family("posix")
+pub fn WaitHandle.as_raw(self: &Self): i32 {
+    return self.raw as i32;
+}
+
+/// Blocks until the object is signalled or `timeout` runs out (rounded up to whole
+/// milliseconds; a zero timeout polls). The OS error when the wait itself fails.
+pub fn WaitHandle.wait(self: &Self, timeout: Duration): WaitResult fails io::Error {
+    var millis = timeout.as_millis();
+    // as_millis saturates at the cap (= FOREVER): rounding up past it would wrap to a zero poll.
+    if (timeout.subsec_nanos() % 1000000 != 0 && millis < FOREVER) {
+        millis = millis + 1;
+    }
+    return wait_millis(self.raw, millis);
+}
+
+/// Blocks until the object is signalled (no timeout).
+pub fn WaitHandle.wait_forever(self: &Self) fails io::Error {
+    try wait_millis(self.raw, FOREVER);
+    return ok();
+}
+
+// Past every OS cap: the sys layer waits with no limit.
+const FOREVER: u64 = 18446744073709551615;
+
+@target::os("windows")
+fn wait_millis(raw: usize, millis: u64): WaitResult fails io::Error {
+    match sys::handle_wait(raw, millis) {
+        ok(signalled) => {
+            return ok(result_of(signalled));
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+@target::family("posix")
+fn wait_millis(raw: usize, millis: u64): WaitResult fails io::Error {
+    match sys::fd_wait(raw, millis) {
+        ok(signalled) => {
+            return ok(result_of(signalled));
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+fn result_of(signalled: bool): WaitResult {
+    if (signalled) {
+        return WaitResult.signalled;
+    }
+    return WaitResult.timeout;
+}
+
+drop fn WaitHandle(self: &mut WaitHandle) {
+    sys::close_handle(self.raw);
+}

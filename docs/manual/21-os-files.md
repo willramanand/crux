@@ -255,6 +255,59 @@ answer describes the moment of the call; it is no access check, since a symlink 
 
 Not yet: child processes.
 
+## Waiting on OS objects: `std::os`
+
+`os::WaitHandle` owns one waitable OS object: a Win32 `HANDLE` (event, waitable timer, process,
+thread, a swapchain's frame-latency object) or a POSIX file descriptor (eventfd, pipe, timerfd,
+socket). `unsafe WaitHandle.from_raw(raw)` takes ownership of a handle C code made (`usize` on
+Windows, the `i32` descriptor on POSIX); `as_raw()` lends it back. `wait(timeout)` blocks until the
+object is signalled (a descriptor: ready to read) or the timeout runs out, and says which as a
+`WaitResult`; `wait_forever()` has no timeout. Timeouts round up to whole milliseconds. Dropping the
+handle closes it.
+
+```crux run expect-exit=0
+module os::wait;
+
+import std::os::WaitHandle;
+import std::os::WaitResult;
+import std::time::Duration;
+
+@target::os("windows")
+extern C fn CreateEventW(attributes: c_size, manual: c_int, initial: c_int, name: c_size): c_size;
+@target::os("linux")
+extern C fn eventfd(initial: c_uint, flags: c_int): c_int;
+
+// A fresh, unsignalled event; the handle owns it.
+@target::os("windows")
+fn new_event(): WaitHandle {
+    unsafe {
+        return WaitHandle.from_raw(CreateEventW(0, 1, 0, 0));
+    }
+}
+
+@target::os("linux")
+fn new_event(): WaitHandle {
+    unsafe {
+        return WaitHandle.from_raw(eventfd(0, 0));
+    }
+}
+
+fn main(): i32 {
+    let event = new_event();
+    match event.wait(Duration.from_millis(10)) {
+        ok(result) => {
+            if (result == WaitResult.timeout) {
+                return 0;
+            }
+            return 1;
+        },
+        err(e) => {
+            return 2;
+        },
+    }
+}
+```
+
 ## Standard output next to C code
 
 `print` / `println` collect output in one 8 KiB buffer when standard output is a file or a pipe

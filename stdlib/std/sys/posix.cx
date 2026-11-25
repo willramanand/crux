@@ -837,6 +837,53 @@ pub fn thread_join(thread: usize) {
     }
 }
 
+// `struct pollfd` (POSIX.1-2024 poll.h): same layout on Linux and macOS.
+c struct PollFd {
+    fd: c_int;
+    events: i16;
+    revents: i16;
+}
+// `nfds_t` is unsigned long on Linux, unsigned int on macOS (the low half of the register).
+extern C fn poll(fds: PollFd*, count: c_ulong, millis: c_int): c_int;
+const POLLIN: i16 = 1;
+const POLLNVAL: i16 = 32;
+const EBADF: i32 = 9;
+const MAX_POLL_MILLIS: u64 = 2147483647;
+
+/// Waits for descriptor `fd` (eventfd, pipe, timerfd, socket, ...) to be ready to read: true
+/// when it is (also on hang-up or error: a read then does not block), false when `millis`
+/// ran out first. `millis` at or past i32::MAX waits with no limit (24.8 days is the longest
+/// finite wait). An interrupted wait (EINTR) waits again for the whole `millis` (no monotonic
+/// clock yet). The errno when the call fails.
+pub fn fd_wait(fd: usize, millis: u64): bool fails i32 {
+    var limit: c_int = -1;
+    if (millis < MAX_POLL_MILLIS) {
+        limit = millis as c_int;
+    }
+    var entry = PollFd { fd: fd as c_int, events: POLLIN, revents: 0 };
+    while (true) {
+        var ready: c_int = 0;
+        // SAFETY: `entry` is one live pollfd for the whole call.
+        unsafe {
+            ready = poll(&raw mut entry, 1, limit);
+        }
+        if (ready > 0) {
+            if ((entry.revents & POLLNVAL) != 0) {
+                return err(EBADF); // not an open descriptor
+            }
+            return ok(true);
+        }
+        if (ready == 0) {
+            return ok(false);
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+    return ok(false);
+}
+
 /// Lets the thread run on unobserved (its resources go when it ends).
 pub fn thread_detach(thread: usize) {
     // SAFETY: `thread` is a joinable thread from `thread_create`, joined or detached once.
