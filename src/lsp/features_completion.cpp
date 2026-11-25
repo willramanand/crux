@@ -14,6 +14,14 @@
 
 namespace crux::lsp {
 namespace {
+// Detail of a module-level binding: a static is never assignable (spec 12 rule 8), so it reads
+// `static NAME` (`thread_local static NAME`), never `var` / `let`.
+std::string global_detail(const GlobalDeclaration& item) {
+    if (item.is_static) {
+        return (item.per_thread ? "thread_local static " : "static ") + item.name;
+    }
+    return (item.mutable_binding ? "var " : "let ") + item.name;
+}
 // LSP CompletionItemKind values used here.
 enum ItemKind : int {
     MethodItem = 2,
@@ -542,9 +550,8 @@ class Collector {
             }
             for (const auto& item : module.globals) {
                 if (visible(owner, item.public_symbol)) {
-                    add(entry(item.name, VariableItem, Items,
-                              std::string(item.mutable_binding ? "var " : "let ") + item.name),
-                        &owner, identifier_span(owner.source->text, item.span, item.name));
+                    add(entry(item.name, VariableItem, Items, global_detail(item)), &owner,
+                        identifier_span(owner.source->text, item.span, item.name));
                 }
             }
         }
@@ -633,9 +640,7 @@ class Collector {
                 if (values) {
                     for (const auto& item : module.globals) {
                         if (item.name == symbol.name) {
-                            add(entry(name, VariableItem, Items,
-                                      std::string(item.mutable_binding ? "var " : "let ") +
-                                          item.name));
+                            add(entry(name, VariableItem, Items, global_detail(item)));
                             break;
                         }
                     }

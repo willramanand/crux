@@ -1567,6 +1567,32 @@ class LspTests(unittest.TestCase):
             self.assertEqual([(i['kind'],i['detail']) for i in adds],[(6,'let add: i32')])
         self.assertEqual(client.stop(),0)
 
+    def test_completion_of_statics_says_static(self):
+        # HX1.5 (alias-perf nit): a static is never assignable (spec 12 rule 8), so its detail
+        # says `static`, never `var` / `let`; imported (`import m::LIMIT;`) and local alike.
+        self.write('counts/store.cx','module counts::store;\n\npub static LIMIT: u32 = 7;\n')
+        main=('module main;\nimport counts::store::LIMIT;\n\nstatic OWN: u32 = 3;\n'
+              'thread_local static SLOT: u32 = 1;\n\nfn main(): i32 {\n    //BODY\n    return 0;\n}\n')
+        path=self.write('main.cx',main)
+        client=self.raw_client()
+        client.result('initialize',{'processId':None,'rootUri':None,'capabilities':{},
+                                    'initializationOptions':{'crux':{'testing':True}}})
+        client.notify('initialized',{})
+        client.open(path,main)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        text=main.replace('//BODY','let r = |;'.replace('|',''))
+        offset=main.index('//BODY')+len('let r = ')
+        client.version=2
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                       'position':position(text,offset,False)})['items']
+        details={i['label']:i.get('detail') for i in items}
+        self.assertEqual(details.get('LIMIT'),'static LIMIT',details)
+        self.assertEqual(details.get('OWN'),'static OWN',details)
+        self.assertEqual(details.get('SLOT'),'thread_local static SLOT',details)
+        self.assertEqual(client.stop(),0)
+
     def test_type_completion_in_every_type_slot(self):
         # Every place a type is written completes types (structs, enums, aliases, builtins,
         # modules to qualify), never values or keywords; complete and mid-edit text alike.
