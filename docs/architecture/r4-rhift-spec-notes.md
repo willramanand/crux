@@ -415,7 +415,7 @@ Calls:
 
 ## R4-5 Containers of `ref` values in an arena: `ArenaList<ref T>` (G2 gate, frame graph)
 
-Status: slice 1 done (branch `r4-5`), slice 2 done (branch `r4-5b`, `### 8`); slice 3 open (Left below).
+Status: slice 1 done (branch `r4-5`), slice 2 done (branch `r4-5b`, `### 8`); slice 3 designed (`### 9`), not built.
 
 ### 1. Problem
 Rhift frame graph (rhift-design.md L755-780): `Graph.pass(.., fn(p, r) { draw_scene(p, scene); })` keeps N
@@ -535,6 +535,46 @@ D-C315). Rule = SA.12 signature rule widened, plus the D-C316 callee relaxation 
   read of any field holds every stored loan). D1025 only entry loans (no splits / reborrows);
   a fn ref of a container-store fn carries no plan -> refused E0902 (`function_pointer_of`, fix
   round 1: D-C369 fn refs with type args landed on main); interface dispatch stays a debt row.
+
+### 9. Slice 3 design: arena-created borrowing values (D1031-D1034, lane A)
+Status: design only (RF1 lane A run 2026-11-25); implementation = slices 3a-3d below.
+- **Root cause of findings (1) + (2).** A reference value has one kind of reference: the loans its
+  `*r` reaches. A `&mut T` result whose referent T carries loans (`create(fn .. s ..)`) has no place
+  for T's loans: they ride only as permits / parents of the fresh loan, which keeps nothing live
+  (finding 1: `s` may die while `keep` lives) and `*r` reads an untracked arena path (finding 2: E0902).
+- **D1031 carried position.** A reference value's `Reference.at` gains a reserved first element
+  `carried_loans` (the D745 marker, reused): `at = {}` = the pointer's own loan (what `*r` names),
+  `at = {carried_loans, p..}` = a loan the referent carries at its position `p`. Rules: Dereference
+  place paths take only `at = {}` references; the value read of `*r` (and a `&*r` reborrow) is the
+  carried set with the marker stripped (then the ordinary `projection`); liveness, scope-end, escape
+  (verify_return) and store checks see carried references like any other (they are references of the
+  value), so a dead `s` under a live `keep` = E0204 / E0202 by the existing rules. A `&t` of a ref
+  struct local (D745 `borrowed_carried`) keeps its side table; the marker is only for values whose
+  referent is not a tracked place (fresh arena places, sealed results).
+- **D1032 `Arena.create<ref T>`.** The sealed create (D838) accepts a `ref` T: the fresh loan as
+  today plus every loan of the moved `value` at `{carried_loans, at..}`. `T` must still have no
+  destructor (D959). Generic bodies keep E0102 on a non-Copy parameter (finding 5): callers create.
+- **D1033 fresh places do not conflict.** A fresh arena place is new memory: its exclusive output loan
+  is checked against loans on the fresh path only, not against a shared loan another value holds on
+  the arena (finding 3: `g.pass(arena.create(fn ..))` with `g` holding `&Arena`). Reset / move of the
+  arena still conflicts with every live loan below it.
+- **D1034 element access (D1020 lift).** `ArenaList.get(self: &Self, i: usize): &T? from self` and
+  `iter` (shared): the result's `at = {}` loan is the list's shared reborrow, its carried set is the
+  list's stored loans (root placement, D1018) -> a stored closure runs through `&mut FnMut` views only
+  while the list (and so every captured loan) is live. `&mut T` access stays `pop_front` (D1022).
+- **Calls through `&mut F` (finding 4).** `f(&mut p)` on `f: &mut F` of a closure type auto-derefs
+  like `&mut FnMut` (checker call path), no coercion needed.
+- **Slices.** 3a D1031 + D1032 (RED on old: finding-1 block escape accepted; `**r` E0902 -> accept);
+  3b D1033 + finding 4; 3c D1034 `get` / `iter`; 3d frame-graph test (`Graph.pass(.., arena.create(fn
+  ..))` x2, `execute` via `iter`, O0 + O2, sparse crosscheck) + manual ch6 + tick R4-5.
+- **Seams.** `borrowing.cpp` Dereference (`place_paths`, value read), Call fresh-loan branch
+  (~`fresh_origin`), `borrow()` conflict scan (fresh flag), verify_return / projection untouched;
+  `checker.cpp` sealed create (D959 check), call through `&mut` closure; `stdlib/std/memory/arena.cx`
+  `ArenaList.get` / `iter`.
+- **Tests (`test_arena_create_ref`).** Accept: closure env in the arena called via `&mut FnMut`;
+  `**r` of `create(&a)`; frame graph. Refused: finding-1 block escape (E0204), write to a captured
+  place while the arena value is live (E0202), arena reset while live (E0202), returned create result
+  holding a local's loan (E0204), `get` result outliving the list (E0204).
 
 ## RF1 Rhift G1 friction (lane A)
 
