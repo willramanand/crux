@@ -259,6 +259,23 @@ class ProjectTests(unittest.TestCase):
         self.invoke('fetch','--manifest-path',app/'crux.toml',env=hooked)
         self.assertFalse(marker.exists(),'a git hook ran during crux fetch')
 
+    def test_git_dependency_ignores_user_git_config(self):
+        # D-B18: git runs with a clean config. The user's global file and GIT_CONFIG_COUNT
+        # injection both rewrite the URL to a missing repository (insteadOf); plain git follows
+        # the rewrite and fails, crux fetch never reads either and succeeds.
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        missing=(WORK/'no-such-repo').as_uri()+'/'
+        config=Path(tempfile.mkdtemp(prefix='gitcfg-',dir=WORK))/'gitconfig'
+        config.write_text(f'[url "{missing}"]\n\tinsteadOf = {url}\n[credential]\n\thelper = !false\n')
+        injected={'GIT_CONFIG_COUNT':'1','GIT_CONFIG_KEY_0':f'url.{missing}.insteadOf','GIT_CONFIG_VALUE_0':url}
+        for extra in ({'GIT_CONFIG_GLOBAL':str(config)},injected):
+            hostile=dict(env,**extra)
+            plain=subprocess.run(['git','ls-remote',url],capture_output=True,text=True,env=hostile,timeout=60*SLOW)
+            self.assertNotEqual(plain.returncode,0,'fixture rewrite must break plain git')
+            self.invoke('fetch','--manifest-path',app/'crux.toml',env=hostile)
+            shutil.rmtree(home/'git')
+
     def test_git_dependency_with_nested_path_dependency_stays_portable(self):
         # A multi-package repository: common's own manifest takes `leaf` from `leaf/` in the same
         # checkout. Both are `source = "git"` rows (leaf with `subdir`), no cache path in the lock.

@@ -90,7 +90,14 @@ cache + lock checksums + `--locked` / `--offline`; workspaces, `crux add --git`,
   hash wants), `rev-parse REV^{commit}` must equal REV, `checkout --detach REV`. Every call names
   `--git-dir` + `--work-tree` and the child's environment drops GIT_DIR, GIT_WORK_TREE,
   GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
-  GIT_NAMESPACE, GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM, GIT_PREFIX.
+  GIT_NAMESPACE, GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM, GIT_PREFIX, and the
+  config injectors GIT_CONFIG, GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT, GIT_CONFIG_SYSTEM.
+- D-B18 clean git config: every child runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<never
+  created file>` and `GIT_TERMINAL_PROMPT=0`, so no system / global setting applies (credential
+  helper, `url.<base>.insteadOf`, hooks path, aliases, filters) and git never waits on a prompt.
+  Private repositories: ssh (keys / agent are not git config; GIT_SSH_COMMAND stays the user's
+  environment) or a file:// mirror. Alt: Cargo's `net.git-fetch-with-cli` (user config applies;
+  credentials work, rewrites and helpers run) behind an opt-in variable.
 
 ### Trust boundary + security review
 
@@ -110,7 +117,6 @@ Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree,
 | Size / count | manifest + lock bounded by `metadata_size_limit` (existing); git output captured <= 64 KiB, 10 min deadline per git step; tree size unbounded (no source-tree caps, memory no-arbitrary-limits) | existing metadata bound tests |
 | Untrusted text in diagnostics | lock ids via `shown_key` (H5.5); fetched file names + git stderr via `shown` (<= 256 B printable ASCII) | non-ASCII URL refused |
 | Host-dependent bytes (CRLF) | `core.autocrlf=false`, `core.eol=lf` | checksum equality across fetches |
+| User / system git config (credential helper, `insteadOf` rewrite, hooks) and `GIT_CONFIG_COUNT` / `_PARAMETERS` injection (D-B18) | `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<never created>`, injectors dropped, `GIT_TERMINAL_PROMPT=0` | `test_git_dependency_ignores_user_git_config` (global file + COUNT injection; plain git follows the rewrite) |
 
-Residual (debt rows): the user's system / global git config still applies for anything not
-overridden (credential helpers, `url.<base>.insteadOf`), as Cargo with `net.git-fetch-with-cli`;
-checksum recomputed once per process per checkout (no stat cache yet).
+Residual (debt rows): checksum recomputed once per process per checkout (no stat cache yet).

@@ -88,15 +88,36 @@ std::string git_program() {
 struct Scratch {
     fs::path hooks; // never created: no hook can exist
     fs::path repository, tree;
+    fs::path config; // never created: the child's (empty) global config file
 };
-// Repository-locating variables git exports to its hooks; a child must not inherit them.
+// Repository-locating variables git exports to its hooks, and the variables that inject
+// configuration (`git -c` from a parent git, GIT_CONFIG_COUNT / _KEY_n / _VALUE_n); a child
+// must not inherit them.
 const std::vector<std::string>& git_location_variables() {
-    static const std::vector<std::string> names = {
-        "GIT_DIR",        "GIT_WORK_TREE",           "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",  "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        "GIT_PREFIX"};
+    static const std::vector<std::string> names = {"GIT_DIR",
+                                                   "GIT_WORK_TREE",
+                                                   "GIT_INDEX_FILE",
+                                                   "GIT_COMMON_DIR",
+                                                   "GIT_OBJECT_DIRECTORY",
+                                                   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                                                   "GIT_NAMESPACE",
+                                                   "GIT_CEILING_DIRECTORIES",
+                                                   "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                                                   "GIT_PREFIX",
+                                                   "GIT_CONFIG",
+                                                   "GIT_CONFIG_PARAMETERS",
+                                                   "GIT_CONFIG_COUNT",
+                                                   "GIT_CONFIG_SYSTEM"};
     return names;
+}
+// D-B18: git runs with a clean configuration. The system and the user's global config files are
+// never read (no credential helper, `url.<base>.insteadOf` rewrite, hooks path, alias or filter
+// from them), and git never prompts on the terminal (a private https repository fails instead of
+// hanging; ssh keys / agents still work, they are not git config).
+std::vector<std::pair<std::string, std::string>> git_clean_configuration(const Scratch& where) {
+    return {{"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_CONFIG_GLOBAL", where.config.string()},
+            {"GIT_TERMINAL_PROMPT", "0"}};
 }
 ProcessOutput run_git(const Scratch& where, const std::vector<std::string>& arguments) {
     std::vector<std::string> command = {git_program(),
@@ -135,9 +156,10 @@ ProcessOutput run_git(const Scratch& where, const std::vector<std::string>& argu
                                         "-c",
                                         "init.defaultBranch=main"};
     command.insert(command.end(), arguments.begin(), arguments.end());
+    const auto configuration = git_clean_configuration(where);
     try {
         return capture_process(command, git_output_limit, false, git_timeout_ms, nullptr,
-                               &git_location_variables());
+                               &git_location_variables(), &configuration);
     } catch (const std::exception& error) {
         fail("PKG0002", std::string("git could not run: ") + error.what());
     }
@@ -163,7 +185,8 @@ std::string temporary_suffix() {
 // (shallow first; a server that refuses a hash want gets a full fetch), verify the commit, check
 // it out; the tree holds only the package's files (no `.git` link).
 void fetch_into(const fs::path& scratch, const std::string& url, const std::string& rev) {
-    const Scratch where{scratch / "no-hooks", scratch / "repo.git", scratch / "tree"};
+    const Scratch where{scratch / "no-hooks", scratch / "repo.git", scratch / "tree",
+                        scratch / "no-config"};
     const auto& tree = where.tree;
     const auto failed = [&](const char* step, const ProcessOutput& output) {
         const auto detail = shown(output.err);

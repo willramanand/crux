@@ -184,13 +184,19 @@ class EnvironmentScrub {
     }
 
   public:
-    explicit EnvironmentScrub(const std::vector<std::string>* names) {
-        if (!names) {
-            return;
+    EnvironmentScrub(const std::vector<std::string>* names,
+                     const std::vector<std::pair<std::string, std::string>>* values) {
+        if (names) {
+            for (const auto& name : *names) {
+                saved.emplace_back(name, environment_value(name.c_str()));
+                set(name, std::nullopt);
+            }
         }
-        for (const auto& name : *names) {
-            saved.emplace_back(name, environment_value(name.c_str()));
-            set(name, std::nullopt);
+        if (values) {
+            for (const auto& [name, value] : *values) {
+                saved.emplace_back(name, environment_value(name.c_str()));
+                set(name, value);
+            }
         }
     }
     EnvironmentScrub(const EnvironmentScrub&) = delete;
@@ -204,9 +210,11 @@ class EnvironmentScrub {
     }
 };
 } // namespace
-ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
-                              unsigned timeout_ms, const std::string* input,
-                              const std::vector<std::string>* unset_environment) {
+ProcessOutput
+capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
+                unsigned timeout_ms, const std::string* input,
+                const std::vector<std::string>* unset_environment,
+                const std::vector<std::pair<std::string, std::string>>* set_environment) {
     // The project driver is serial. Parallel scheduling needs child-local redirection,
     // rather than changing this process's descriptors while other threads may write.
     auto output = temporary(), error = temporary();
@@ -225,7 +233,7 @@ ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t 
     {
         Restore restore;
         InputRedirect redirect_input(source.get());
-        EnvironmentScrub scrub(unset_environment);
+        EnvironmentScrub scrub(unset_environment, set_environment);
         if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
             throw std::runtime_error("cannot redirect tool output");
         }
