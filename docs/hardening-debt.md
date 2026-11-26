@@ -2248,3 +2248,5 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] test | L-3: no `--fail-on-skip` / skip-count gate for CI (D1050); LSP test lens shows no skipped state
 - [ ] library-output | RF2.a1: no LoadLibrary / dlopen host and no Crux `std::dylib` host over a --lib shared build (C host links the import lib / -l only); two Crux static libs in one host = duplicate runtime symbols, no named error yet (D-C381) | tests/interop_twins/test_library_output.py
 - [ ] library-output | RF2.a1: `--lib` with vendored C on Linux static: `llvm-ar L` flattening of vendored archives untested | src/main.cpp library link branch
+- [ ] library-output | RF2.b1: bitfield / packed records refused (E0614) instead of spelled (C bitfield order is compiler-defined); headers with `i128` / `f16` / `bf16` assume clang / gcc hosts (MSVC host untested) | src/c_header.cpp
+- [ ] library-output | RF2.b1: header no-op check is existence-only (a hand-edited header survives until the next real build rewrites it) | src/noop.cpp library_products_missing

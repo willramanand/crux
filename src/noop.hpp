@@ -112,8 +112,13 @@ struct NoopRequest {
     // --borrow-work-scale (D53): a cached build must not skip the refusal a smaller scale gives.
     size_t borrow_work_scale = default_borrow_work_scale;
     // RF2.a2: `shared` / `static` for a --lib build (keyed through `sanitize`); empty otherwise.
+    // RF2.b1: its --emit-header path (absolute, lexically normal), empty = none.
     std::string library;
+    std::string header;
 };
+// RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
+// in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.
+std::string library_key(const std::string& kind, const std::string& header);
 // The context fields hashed into InputManifest::context (D66).
 std::vector<std::string> noop_context_fields(const NoopRequest& request);
 // The request's input manifest file (D65).
@@ -125,9 +130,11 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
                        const std::filesystem::path& output);
 // RF2.a2: debug_pdb_missing for an executable (`library` empty) or a DLL, which on Windows is
 // also not current without its import library `<output>.lib`; a static archive has neither
-// (its objects carry the debug info), so never misses one.
+// (its objects carry the debug info), so never misses one. A library's emitted `header` (RF2.b1)
+// must exist too (existence only: an edited header is not rewritten by a no-op, debt).
 bool library_products_missing(const TargetDescription& target, const std::string& library,
-                              const std::string& debug, const std::filesystem::path& output);
+                              const std::string& header, const std::string& debug,
+                              const std::filesystem::path& output);
 // H1.5 (D510): a Windows ASan build's executable loads the ASan DLL from its own directory; with
 // that copy gone or of another size than the configured one, the executable is not current.
 bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,

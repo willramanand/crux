@@ -252,8 +252,19 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
     return !fs::is_regular_file(pdb, ignored);
 }
 
+std::string library_key(const std::string& kind, const std::string& header) {
+    return "library=" + kind + (header.empty() ? "" : " header=" + header);
+}
+
 bool library_products_missing(const TargetDescription& target, const std::string& library,
-                              const std::string& debug, const fs::path& output) {
+                              const std::string& header, const std::string& debug,
+                              const fs::path& output) {
+    if (!header.empty()) {
+        std::error_code ignored;
+        if (!fs::is_regular_file(header, ignored)) {
+            return true;
+        }
+    }
     if (library == "static") {
         return false;
     }
@@ -481,7 +492,7 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
                          ("." + recorded_output.filename().string() + ".crux-lock"));
     const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
     if (!executable || !digest_equal(executable->digest, recorded->executable) ||
-        library_products_missing(*request.target, request.library, request.debug,
+        library_products_missing(*request.target, request.library, request.header, request.debug,
                                  recorded_output) ||
         sanitizer_runtime_missing(*request.target, request.sanitize, recorded_output)) {
         return std::nullopt;

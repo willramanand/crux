@@ -156,3 +156,25 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
 - Tests: tests/test_project.py `test_lib_table_builds_a_library` (shared + static: product, no-op hit,
   implib relink, PDB, run refused, bad kind / name refused); Win + WSL.
 - Manual: docs/manual/17-c-interop.md "Building a C library".
+
+### RF2.b1 (branch rf2-ab)
+
+- `cruxc build --lib <kind> --emit-header <path>` (src/c_header.cpp); `--emit-header` without `--lib` =
+  E0005. `crux build` forwards `[lib] header` (absolute, under the package). Written after either build
+  path (full or no-op) only when the bytes differ; a missing header defeats the input fast path.
+- Macro prefix = header stem upper-cased (`api.h` -> `API_API`, `API_STATIC_ASSERT`, `API_ALIGNOF`,
+  `API_ALIGNAS`: C11 vs C++ spellings). `API_API` = `__declspec(dllimport)` only for Windows shared.
+- Layout: new `record_layout()` (src/checker.cpp, shared with `layout_report`) gives offsets; the header
+  emits no padding members (C's natural layout = Crux `c struct` layout) and instead `_Static_assert`s
+  `sizeof` / `_Alignof` / every `offsetof`; a raised alignment goes on the record (`_ALIGNAS`).
+- Deviations: callbacks spelled inline as `ret (*name)(args)` declarators, not typedefs (no invented
+  names); `Simd` = `ext_vector_type` typedef under `__clang__`, `_Alignas` struct of lanes otherwise;
+  enum constants `<Enum>_<member>` (C has one enum namespace), values outside `int` as `#define`;
+  C / C++ reserved names get a `_` suffix; `distinct` = typedef of its repr.
+- New code E0614 "the C header cannot spell this export": bitfield or packed records, two types with one
+  C name, a type with no C spelling. Other non-C types in signatures stay E0609 (checker, unchanged).
+- Doc comments: `///` lines above records and exports copied as `//`.
+- Tests: ctest `c-header` (tests/interop_twins/test_c_header.py): shared + static, C11 strict host links
+  + runs, C++17 `-fsyntax-only`, LF + no paths, deleted header rewritten by the no-op build, another dir =
+  same bytes, E0614 / E0005 rows; tests/test_project.py lib_table asserts the `[lib] header` prototype +
+  rewrite. Win + WSL.

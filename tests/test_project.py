@@ -330,9 +330,15 @@ class ProjectTests(unittest.TestCase):
         manifest=library/'crux.toml'
         base=manifest.read_text()
         for kind in ('shared','static'):
-            manifest.write_text(base+f'\n[lib]\nkind = "{kind}"\nname = "cmath"\n')
+            manifest.write_text(base+f'\n[lib]\nkind = "{kind}"\nname = "cmath"\nheader = "include/cmath.h"\n')
             built=self.invoke('build','--manifest-path',manifest,'--offline')
             shared=kind=='shared'
+            # RF2.b1: `[lib] header` -> --emit-header; the prototype of the export.
+            header=library/'include/cmath.h'
+            self.assertIn('CMATH_API int32_t clib_add(int32_t a, int32_t b);',header.read_text())
+            header.unlink()
+            self.invoke('build','--manifest-path',manifest,'--offline')
+            self.assertTrue(header.is_file()) # a product: a deleted header is written again
             name=('cmath.dll' if shared else 'cmath.lib') if windows else ('libcmath.so' if shared else 'libcmath.a')
             product=library/'.crux/build/dev'/name
             self.assertTrue(product.is_file(),built)

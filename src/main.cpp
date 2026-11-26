@@ -2,6 +2,7 @@
 #include "borrow_facts.hpp"
 #include "build_cache.hpp"
 #include "build_id.hpp"
+#include "c_header.hpp"
 #include "codegen/cgu.hpp"
 #include "codegen/emit.hpp"
 #include "codegen/link.hpp"
@@ -79,7 +80,8 @@ void help() {
                  "--trace-resources, --emit-llvm (keep the cache slot's "
                  "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
                  "no link; any --target), --lib shared|static (build: a library of the "
-                 "`export C fn`s, no main), --error-limit N (per-file parser "
+                 "`export C fn`s, no main), --emit-header PATH.h (with --lib: their C "
+                 "header), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit
               << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
@@ -448,6 +450,9 @@ static int run_compiler(int argc, char** argv) {
     std::string sanitize, fuzz_target;
     // RF2.a1 (library-output.md): `--lib shared|static`; empty = executable.
     std::string library_kind;
+    // RF2.b1: `--emit-header PATH` (with --lib): the C header of the exports.
+    fs::path header_path;
+    std::string header_text;
     // R6a.8: `--link-lib=NAME` system libraries, in first-use order.
     std::vector<std::string> link_libraries;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
@@ -631,6 +636,8 @@ static int run_compiler(int argc, char** argv) {
                 if (library_kind != "shared" && library_kind != "static") {
                     source.fail("E0005", "--lib takes shared or static", {0, 0});
                 }
+            } else if (arg == "--emit-header") {
+                header_path = fs::absolute(value()).lexically_normal();
             } else if (arg == "--test") {
                 test_build = true;
             } else if (arg == "--test-modules") {
@@ -752,6 +759,9 @@ static int run_compiler(int argc, char** argv) {
                         "--lib is a build option and takes no --emit-obj, --test or --sanitize",
                         {0, 0});
         }
+        if (!header_path.empty() && !library) {
+            source.fail("E0005", "--emit-header needs --lib shared|static", {0, 0});
+        }
         if (emit_obj && (emit_llvm || !sanitize.empty() || test_build)) {
             source.fail("E0005",
                         "--emit-obj takes no --emit-llvm, --sanitize or --test (objects only)",
@@ -868,7 +878,8 @@ static int run_compiler(int argc, char** argv) {
         // RF2.a2: the library kind shapes objects (dllexport) and the link (slot, no-op record,
         // as crux keys it for its in-process check). Executables keep their keys.
         if (library) {
-            sanitize_key += (sanitize_key.empty() ? "" : " ") + ("library=" + library_kind);
+            sanitize_key +=
+                (sanitize_key.empty() ? "" : " ") + library_key(library_kind, header_path.string());
         }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
         // optimization level's default is keyed (CGU keys + no-op manifest); the default keeps
@@ -1021,6 +1032,7 @@ static int run_compiler(int argc, char** argv) {
         // RF2.a2: a library build keys its kind (sanitize_key); its side products are checked
         // by kind (library_products_missing).
         request.library = library_kind;
+        request.header = header_path.string();
         const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj &&
                                      layout_path.empty() && panic_gate.entries.empty() &&
                                      panic_gate.allowlist_path.empty() && fault == IrFault::None &&
@@ -1116,6 +1128,12 @@ static int run_compiler(int argc, char** argv) {
                                 "artifact: drop main or build an executable)",
                                 f.span);
                 }
+            }
+            // RF2.b1 (D-C382): generated from the checked program; written after the link.
+            if (!header_path.empty()) {
+                header_text = c_header(program, {header_path.filename().string(),
+                                                 library_kind == "shared" &&
+                                                     std::string_view(selected->os) == "windows"});
             }
         }
         if (syntax_failed) {
@@ -1459,7 +1477,8 @@ static int run_compiler(int argc, char** argv) {
             // library of a Windows DLL (RF2.a2).
             const auto record = executable_record(secret, link_identity, keys, output);
             return record && digest_equal(*record, manifest->executable) &&
-                   !library_products_missing(*selected, library_kind, debug_name, output) &&
+                   // The header is rewritten after either path (not a link product).
+                   !library_products_missing(*selected, library_kind, "", debug_name, output) &&
                    !sanitizer_runtime_missing(*selected, sanitize, output) &&
                    (vendor_needed.empty() || fs::is_regular_file(third_party_notices_path(output)));
         });
@@ -1835,22 +1854,22 @@ static int run_compiler(int argc, char** argv) {
             }
             // R6a.8 (D988): validated bare names -> `name.lib` / `-lname`, resolved by the
             // linker's own SDK / toolchain search paths only.
-            for (const auto& library : link_libraries) {
-                link_extra.push_back(link_library_argument(*selected, library));
+            for (const auto& named : link_libraries) {
+                link_extra.push_back(link_library_argument(*selected, named));
             }
             // H9.6: shipped std modules' OS import libraries (ole32 for std::os::windows::ole),
             // once each, unless `--link-lib` named them already. A function of the program's module
             // set, which the CGU keys already cover.
             std::vector<std::string> system_links;
             for (const auto& unit : program.units) {
-                for (const auto library :
+                for (const auto system :
                      module_system_links(unit->module.name, unit->shipped_std, selected->os)) {
-                    if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
+                    if (std::find(link_libraries.begin(), link_libraries.end(), system) ==
                             link_libraries.end() &&
-                        std::find(system_links.begin(), system_links.end(), library) ==
+                        std::find(system_links.begin(), system_links.end(), system) ==
                             system_links.end()) {
-                        system_links.emplace_back(library);
-                        link_extra.push_back(link_library_argument(*selected, library));
+                        system_links.emplace_back(system);
+                        link_extra.push_back(link_library_argument(*selected, system));
                     }
                 }
             }
@@ -2091,6 +2110,15 @@ static int run_compiler(int argc, char** argv) {
                              "cruxc: note: %zu code generation units exceed the build cache "
                              "manifest limit (%zu); no objects are reused for this program\n",
                              cgu_count, entry_limit);
+            }
+        }
+        // RF2.b1: the header after the library it describes (CGU-hit builds too); unchanged
+        // bytes are left alone so a host build does not see a newer header.
+        if (!header_path.empty()) {
+            const auto current = read_bounded(header_path, header_text.size() + 1);
+            if (current.status != BoundedRead::Ok || current.text != header_text) {
+                fs::create_directories(header_path.parent_path());
+                replace_file(header_path, header_text);
             }
         }
         // P1c 15 (D42): the input manifest, written last: it vouches for the CGU manifest and

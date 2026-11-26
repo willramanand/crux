@@ -1814,7 +1814,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         RF2.a / RF2.b design: `docs/architecture/library-output.md` (D-C379-D-C382, steps RF2.a1-RF2.b2).
   - [x] RF2.a1 [lane C] link captures + `--lib shared|static` + `dllexport` + no entry shim (library-output.md Steps)
   - [x] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
-  - [ ] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
+  - [x] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
   - [ ] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
   - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)
   - [ ] RF2.d Rhift G2 / G3 friction (Rhift `docs/crux-friction.md` F-029+; none filed yet 2026-11-26): lead

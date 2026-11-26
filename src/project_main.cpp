@@ -683,7 +683,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
                 const fs::path& destination, const fs::path& timings_path, bool release,
                 const std::string& debug, const std::string& sanitize, const std::string& jobs,
                 const std::string& borrow_scale, const crux::TargetDescription& target, bool json,
-                const std::string& library) {
+                const std::string& library, const std::string& header) {
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
             return std::nullopt;
@@ -704,6 +704,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
         request.debug = debug;
         request.sanitize = sanitize;
         request.library = library;
+        request.header = header;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -1156,6 +1157,12 @@ int run_project(int argc, char** argv) {
             const std::string library_kind =
                 report.command == "build" && !unit_tests ? entry.lib_kind : std::string();
             const bool windows_target = std::string_view(selected->os) == "windows";
+            // RF2.b1: `[lib] header` (inside the package, project.cpp) -> `--emit-header`.
+            std::string header;
+            if (!library_kind.empty() && !entry.lib_header.empty()) {
+                header = fs::absolute(entry.lib_header).lexically_normal().string();
+                guard_metadata(header, "C header");
+            }
             if (!checking) {
                 if (destination.empty() && !library_kind.empty()) {
                     const auto& stem = entry.lib_name.empty() ? entry.name : entry.lib_name;
@@ -1281,15 +1288,16 @@ int run_project(int argc, char** argv) {
             }
             // RF2.a2: keyed as cruxc --lib keys it (its side products: library_products_missing).
             if (!library_kind.empty()) {
-                sanitize_key += (sanitize_key.empty() ? "" : " ") + ("library=" + library_kind);
+                sanitize_key +=
+                    (sanitize_key.empty() ? "" : " ") + crux::library_key(library_kind, header);
             }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (!checking) {
-                if (auto hit =
-                        noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
-                                        report_path, release, debug_level, sanitize_key, jobs,
-                                        borrow_scale, *selected, report.json, library_kind)) {
+                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
+                                               destination, report_path, release, debug_level,
+                                               sanitize_key, jobs, borrow_scale, *selected,
+                                               report.json, library_kind, header)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -1333,6 +1341,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (!library_kind.empty()) {
                     command.insert(command.end(), {"--lib", library_kind}); // RF2.a2
+                    if (!header.empty()) {
+                        command.insert(command.end(), {"--emit-header", header}); // RF2.b1
+                    }
                 }
                 if (unit_tests) {
                     command.push_back("--test");

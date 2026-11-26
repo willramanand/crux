@@ -2204,6 +2204,18 @@ StorageLayout storage_layout(const Program& program, const Type& type);
 // every laid-out non-generic struct / c struct / c union of the non-std modules, sorted by
 // name: {"records":[{name, kind, size, align, fields:[{name, offset, size, align}]}]}.
 std::string layout_report(const Program& program);
+// The layout engine's result for one laid-out non-generic record (layout_report's rows; RF2.b1
+// header asserts): whole storage + per field offset, own storage and bitfield place.
+struct RecordLayout {
+    struct FieldLayout {
+        uint64_t offset = 0;
+        StorageLayout storage;
+        uint64_t bit_offset = 0, bit_width = 0;
+    };
+    StorageLayout whole;
+    std::vector<FieldLayout> fields;
+};
+RecordLayout record_layout(const Program& program, const Structure& structure);
 // H7.3: storage of a `Simd<T, N>`: next_pow2(N * size(T)), aligned to that size.
 StorageLayout simd_layout(const Type& simd);
 // Whether `type` holds a sized array by value; valid once traits are final.

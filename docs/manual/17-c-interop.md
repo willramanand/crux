@@ -187,6 +187,26 @@ Things a host must know:
 - A static library carries the Crux runtime: link at most one Crux static library into one host.
 - `crux run` refuses a `[lib]` package; test it with `crux test` or a C host.
 
+### The generated C header
+
+`[lib] header = "include/cmath.h"` (or `cruxc build --lib .. --emit-header include/cmath.h`)
+writes one C11 header for the library, next to each build; never edit it by hand. It holds:
+
+- one prototype per `export C fn`, with its `///` doc comment as `//` lines and its parameter
+  names (a name C reserves gets a trailing `_`: `default_`);
+- every `c struct` / `c union` an exported signature reaches, field for field, followed by
+  `_Static_assert`s on its size, alignment and field offsets: a C compiler that lays a record out
+  differently from Crux fails the host build instead of corrupting memory at run time;
+- a `c enum` as its integer typedef plus `Name_member` constants; a `distinct` as its typedef;
+- `Simd` fields as clang vector types (`crux_f32x4`), with an aligned-array struct elsewhere;
+- `c opaque` types and native structs reached only through a pointer as opaque handles
+  (`typedef struct Counter Counter;`);
+- `CMATH_API`, `__declspec(dllimport)` for a Windows DLL, empty otherwise.
+
+The header compiles as C11 and C++17 (`extern "C"`). It is written for the build's target
+(`c_long`, sizes). An export the header cannot spell is `E0614`: bitfield and packed records
+(for now), a type with no C form, or two types that would share one C name.
+
 ## C function pointers: `extern C fn(T): R`
 
 A C callback is a code pointer with the C calling convention: `extern C fn(T): R`. Naming an

@@ -4171,6 +4171,35 @@ StorageLayout storage_layout(const Program& program, const Type& type) {
     return layout_with(type,
                        [&](const Type& named) { return program.nominal_layouts->at(named.name); });
 }
+RecordLayout record_layout(const Program& program, const Structure& structure) {
+    RecordLayout out;
+    out.whole = program.nominal_layouts->at(structure.type.name.str());
+    StorageLayout running;
+    std::vector<StorageLayout> owns;
+    owns.reserve(structure.fields.size());
+    for (const auto& field : structure.fields) {
+        owns.push_back(layout::field_layout(storage_layout(program, field.type), structure, field,
+                                            *program.target));
+    }
+    // H3.3a: bitfield records place fields by the target's C rule.
+    const bool bitfields = !structure.c_union && layout::has_bitfields(structure);
+    const auto places = bitfields ? layout::c_struct_places(structure, owns, *program.target)
+                                  : layout::RecordPlaces{};
+    out.fields.reserve(owns.size());
+    for (size_t i = 0; i < owns.size(); ++i) {
+        RecordLayout::FieldLayout field{0, owns[i], 0, 0};
+        // A c union member sits at 0; a struct field where the engine's rule puts it.
+        field.offset = structure.c_union ? 0
+                       : bitfields       ? places.fields[i].byte_offset
+                                         : append_field(running, owns[i]);
+        if (bitfields) {
+            field.bit_offset = places.fields[i].bit_offset;
+            field.bit_width = places.fields[i].bit_width;
+        }
+        out.fields.push_back(field);
+    }
+    return out;
+}
 std::string layout_report(const Program& program) {
     std::map<std::string, std::string> records;
     for (const auto& unit : program.units) {
@@ -4185,37 +4214,22 @@ std::string layout_report(const Program& program) {
                 !program.nominal_layouts->contains(key)) {
                 continue;
             }
-            const auto whole = program.nominal_layouts->at(key);
+            const auto laid = record_layout(program, structure);
+            const auto whole = laid.whole;
             std::string fields;
-            StorageLayout running;
-            std::vector<StorageLayout> owns;
-            owns.reserve(structure.fields.size());
-            for (const auto& field : structure.fields) {
-                owns.push_back(layout::field_layout(storage_layout(program, field.type), structure,
-                                                    field, *program.target));
-            }
-            // H3.3a: bitfield records place fields by the target's C rule.
-            const bool bitfields = !structure.c_union && layout::has_bitfields(structure);
-            const auto places = bitfields
-                                    ? layout::c_struct_places(structure, owns, *program.target)
-                                    : layout::RecordPlaces{};
             for (size_t i = 0; i < structure.fields.size(); ++i) {
                 const auto& field = structure.fields[i];
-                const auto own = owns[i];
-                // A c union member sits at 0; a struct field where the engine's rule puts it.
-                const uint64_t offset = structure.c_union ? 0
-                                        : bitfields       ? places.fields[i].byte_offset
-                                                          : append_field(running, own);
+                const auto& place = laid.fields[i];
                 std::string bits;
-                if (bitfields && places.fields[i].bit_width != 0) {
-                    bits = ",\"bit_offset\":" + std::to_string(places.fields[i].bit_offset) +
-                           ",\"bit_width\":" + std::to_string(places.fields[i].bit_width);
+                if (place.bit_width != 0) {
+                    bits = ",\"bit_offset\":" + std::to_string(place.bit_offset) +
+                           ",\"bit_width\":" + std::to_string(place.bit_width);
                 }
                 fields += std::string(fields.empty() ? "" : ",") +
                           "{\"name\":" + json_string(field.name) +
-                          ",\"offset\":" + std::to_string(offset) + bits +
-                          ",\"size\":" + std::to_string(own.size) +
-                          ",\"align\":" + std::to_string(own.align) + "}";
+                          ",\"offset\":" + std::to_string(place.offset) + bits +
+                          ",\"size\":" + std::to_string(place.storage.size) +
+                          ",\"align\":" + std::to_string(place.storage.align) + "}";
             }
             const char* kind = structure.c_union    ? "c union"
                                : structure.c_layout ? "c struct"
