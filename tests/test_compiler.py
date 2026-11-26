@@ -18308,6 +18308,128 @@ fn main(): i32 {
             with self.subTest(escape=text):
                 self.reject(prelude + text + "\n", "E0901", status="unsupported")
 
+    def test_std_jobs_scope(self):
+        # R8.7 (concurrency.md section 7, D-B15): std::jobs pool + jobs::scope. Jobs borrow what
+        # lives outside the scope body under the thread::scope rules (S1-S4); nested scopes on
+        # the shared pool, a 0-worker pool (waiters run every job), unjoined handles, parallel
+        # sum = serial; R8-5: a linear R makes the job handle linear.
+        program = (
+            "module main; import std::jobs; import std::collection::ArrayList;\n"
+            "fn sum(v: Slice<u64>): u64 { var t: u64 = 0; var i: usize = 0;"
+            " while (i < v.len()) { t = t + v[i]; i = i + 1; } return t; }\n"
+            "fn psum(v: Slice<u64>): u64 {\n"
+            "    if (v.len() <= 500) { return sum(v); }\n"
+            "    let half = v.len() / 2;\n"
+            "    let lo: Slice<u64> = v[0..half];\n"
+            "    let hi: Slice<u64> = v[half..v.len()];\n"
+            "    return jobs::scope(fn(s: &jobs::Scope): u64 {\n"
+            "        let a = s.start(fn(): u64 { return psum(lo); });\n"
+            "        let b = s.start(fn(): u64 { return psum(hi); });\n"
+            "        return (move a).join() + (move b).join(); }); }\n"
+            "fn pool_sum(pool: &jobs::Pool, v: Slice<u64>): u64 {\n"
+            "    if (v.len() <= 500) { return sum(v); }\n"
+            "    let half = v.len() / 2;\n"
+            "    let lo: Slice<u64> = v[0..half];\n"
+            "    let hi: Slice<u64> = v[half..v.len()];\n"
+            "    return pool.scope(fn(s: &jobs::Scope): u64 {\n"
+            "        let a = s.start(fn(): u64 { return pool_sum(pool, lo); });\n"
+            "        let b = s.start(fn(): u64 { return pool_sum(pool, hi); });\n"
+            "        return (move a).join() + (move b).join(); }); }\n"
+            "fn main(): i32 {\n"
+            "    let data: u64[6] = [1, 2, 3, 4, 5, 6];\n"
+            "    let left: Slice<u64> = data[0..3];\n"
+            "    let right: Slice<u64> = data[3..6];\n"
+            "    var total: u64 = 0;\n"
+            "    var late: u64 = 0;\n"
+            "    jobs::scope(fn(s: &jobs::Scope) {\n"
+            "        let a = s.start(fn(): u64 { return sum(left); });\n"
+            "        let b = s.start(fn(): u64 { return sum(right); });\n"
+            # Never joined: the scope waits for it, so `late` is written before scope returns.
+            "        let d = s.start(fn(): u64 { late = 7; return 0; });\n"
+            "        let e = s.start(fn(): u64 {\n"
+            "            let inner = s.start(fn(): u64 { return 9; });\n"
+            "            return (move inner).join(); });\n"
+            "        total = (move a).join() + (move b).join() + (move e).join(); });\n"
+            "    if (total != 30 || late != 7) { return 1; }\n"
+            "    var big = ArrayList<u64>.new();\n"
+            "    var i: u64 = 0;\n"
+            "    while (i < 20000) { big.push(i * 3 + 1); i = i + 1; }\n"
+            "    let all: Slice<u64> = big.as_slice();\n"
+            "    let serial = sum(all);\n"
+            "    var round: u32 = 0;\n"
+            "    while (round < 20) { if (psum(all) != serial) { return 2; } round = round + 1; }\n"
+            "    let none = jobs::Pool.new(0);\n"
+            "    if (none.workers() != 0 || pool_sum(&none, all) != serial) { return 3; }\n"
+            "    let four = jobs::Pool.new(4);\n"
+            "    round = 0;\n"
+            "    while (round < 20) {\n"
+            "        if (pool_sum(&four, all) != serial) { return 4; } round = round + 1; }\n"
+            # 1000 unjoined jobs: their results drop with the handles, the scope still waits.
+            "    var hits: u64 = 0;\n"
+            "    four.scope(fn(s: &jobs::Scope) {\n"
+            "        var k: u32 = 0;\n"
+            "        while (k < 1000) { let h = s.start(fn(): u64 { return 1; }); k = k + 1; }\n"
+            "        let last = s.start(fn(): u64 { hits = 5; return 0; }); });\n"
+            "    if (hits != 5) { return 5; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        linux = self.invoke("check", self.fixture(program), "--target", "linux-x64",
+                            "--format", "json")
+        self.assertEqual(linux.returncode, 0, self.envelope(linux))
+        # R8-5: a linear R makes the job handle linear (only `join` ends it).
+        head = ("module main; import std::jobs; import std::memory;\n"
+                "fn sink<U>(u: U) {}\n")
+        self.reject(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
+                    "(s: &jobs::Scope, g: F) { memory::forget(s.start<T, F>(move g)); }\n"
+                    "fn main() {}\n", "E0102")
+        self.reject(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
+                    "(s: &jobs::Scope, g: F) { sink(s.start<T, F>(move g)); }\n"
+                    "fn main() {}\n", "E0102")
+        self.accept(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
+                    "(s: &jobs::Scope, g: F): T { return (s.start<T, F>(move g)).join(); }\n"
+                    "fn main() {}\n")
+        prelude = "module main; import std::jobs; import std::cell::Cell;\n"
+        rejects = [
+            # S1: a body local dies before the scope ends (both entry points).
+            ("fn main() { jobs::scope(fn(s: &jobs::Scope) { let x: u64 = 5;"
+             " let a = s.start(fn(): u64 { return x; }); (move a).join(); }); }",
+             "E0204", "local of the body"),
+            ("fn main() { let p = jobs::Pool.new(1); p.scope(fn(s: &jobs::Scope) { let x: u64 = 5;"
+             " let a = s.start(fn(): u64 { return x; }); (move a).join(); }); }",
+             "E0204", "local of the body"),
+            # S1: a helper's inputs may end before the scope does.
+            ("fn go(s: &jobs::Scope, v: &u64): u64 {"
+             " let a = s.start(fn(): u64 { return *v; }); return (move a).join(); }\n"
+             "fn main() { let x: u64 = 3; jobs::scope(fn(s: &jobs::Scope) {"
+             " let t = go(s, &x); }); }", "E0204", "closure given to `thread::scope`"),
+            # S2: two `&mut` jobs of one place, or a direct use while one runs.
+            ("fn main() { var n: u64 = 0; jobs::scope(fn(s: &jobs::Scope) {"
+             " let a = s.start(fn(): u64 { n = n + 1; return 0; });"
+             " let b = s.start(fn(): u64 { n = n + 1; return 0; });"
+             " (move a).join(); (move b).join(); }); }", "E0202", "exclusive loan"),
+            ("fn main() { var n: u64 = 0; jobs::scope(fn(s: &jobs::Scope) {"
+             " let a = s.start(fn(): u64 { n = n + 1; return 0; }); n = n + 1;"
+             " (move a).join(); }); }", "E0202", "exclusive loan"),
+            # S3: a `&Cell` capture, a non-Transfer result.
+            ("fn main() { let c = Cell.new(1); jobs::scope(fn(s: &jobs::Scope) {"
+             " let a = s.start(fn(): i32 { return c.get(); }); (move a).join(); }); }",
+             "E0863", "InteriorMut"),
+            ("fn main() { jobs::scope(fn(s: &jobs::Scope) {"
+             " let a = s.start(fn(): Cell<i32> { return Cell.new(1); });"
+             " let c = (move a).join(); }); }", "E0863", "bound of 'R' in 'start'"),
+        ]
+        for text, code, needle in rejects:
+            with self.subTest(reject=text):
+                data = self.reject(prelude + text + "\n", code)
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+        # S4: `&jobs::Scope` cannot leave the body.
+        self.reject(prelude + "fn main() { var keep: (&jobs::Scope)? = null;"
+                    " jobs::scope(fn(s: &jobs::Scope) { keep = s; }); }\n", "E0901",
+                    status="unsupported")
+
     def test_std_sync(self):
         # R8.4 (concurrency.md section 3, D-R8.4, D874-D876): futex-word Mutex / Condvar / Once /
         # Barrier. 8 x 10^6 locked increments exact; condvar ping-pong; Once with 64 racers runs

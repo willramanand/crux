@@ -29,6 +29,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stdio` (31 items, `stdlib/std/io/stdio.cx`)
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
+- `std::jobs` (9 items, `stdlib/std/jobs.cx`)
 - `std::math` (43 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (120 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
@@ -512,6 +513,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Iterator` | interface | `pub interface Iterator` | A source of items, one per `next` call until it returns `null`. |
+
+## `std::jobs`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Pool` | struct | `pub struct Pool` | A job pool: worker threads plus a queue. |
+| `Pool.new` | fn | `pub fn Pool.new(workers: usize): Pool` | A pool with `workers` worker threads (0 is allowed: waiting threads then run every job). |
+| `Pool.workers` | fn | `pub fn Pool.workers(self: &Self): usize` | How many worker threads the pool has. |
+| `Pool.scope` | fn | `pub fn Pool.scope<linear R, F: FnOnce(&Scope): R>(self: &Self, f: F): R` | Runs `f` with a fresh scope on this pool, then waits for every job started in it (also those its jobs started; the waiting thread runs queued jobs meanwhile), and returns what `f` returned. |
+| `scope` | fn | `pub fn scope<linear R, F: FnOnce(&Scope): R>(f: F): R` | `Pool.scope` on the shared pool (built by the first call, one worker per processor). |
+| `Scope` | struct | `pub struct Scope` | A job scope: `Scope.start` queues jobs that may borrow what lives outside the scope body. |
+| `Handle` | struct | `pub struct Handle<linear R>` | A started job: `join` waits for it (running queued jobs meanwhile) and returns its result; dropping it lets the job finish on its own (its scope still waits for it, and drops an unclaimed result). |
+| `Scope.start` | fn | `pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F): Handle<R>` | Queues `f` as a job of this scope; it may borrow what lives outside the scope body (see `scope`). |
+| `Handle.join` | fn | `pub fn Handle.join(self: Self): R` | Waits for the job (running queued jobs meanwhile) and returns what its closure returned. |
 
 ## `std::math`
 

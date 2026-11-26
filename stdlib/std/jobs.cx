@@ -1,0 +1,370 @@
+/// A job pool (R8.7, docs/architecture/concurrency.md section 7): a fixed set of worker
+/// threads runs short jobs started inside a scope. `jobs::scope(f)` hands `f` a `&Scope`;
+/// every job `Scope.start` starts there has ended before `scope` returns, so jobs may borrow
+/// what lives outside `f` under the same compiler rules as `thread::scope` (S1-S4).
+///
+/// - The shared pool is built on first use (nothing runs before `main`) with one worker per
+///   processor (`thread::available_parallelism`); `Pool.new(n)` makes a private one.
+/// - A thread waiting for a job (`Handle.join`, the end of a scope) runs queued jobs itself
+///   meanwhile, so nested scopes cannot deadlock, even on a pool with no workers.
+/// - Jobs should not block on I/O or foreign calls for long (spec 12): use an OS thread.
+/// - One shared queue under a `Mutex` (D-B15); per-worker stealing deques come later.
+module std::jobs;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::memory;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::sync::Once;
+import std::thread;
+
+/// The queued jobs (task block addresses, newest last) and the shutdown flag.
+struct Queue {
+    pending: ArrayList<usize>;
+    stop: bool;
+}
+
+/// What the pool's workers and its scopes share (one heap block, freed by the pool's drop).
+struct PoolState {
+    queue: Mutex<Queue>;
+    ready: Condvar;
+}
+
+/// One queued job: a boxed closure (one block, taken and freed by whoever runs it).
+struct Task {
+    run: own FnOnce(): void;
+}
+
+/// What a job and its handle share: the result slot, a done flag (a futex word) and two
+/// references; whoever lets go last drops a result left in the slot and frees the block.
+struct Packet<linear R> {
+    refs: Atomic<u32>;
+    done: Atomic<u32>;
+    result: R?;
+}
+
+type StatePtr = PoolState*;
+type ConstStatePtr = const PoolState*;
+type TaskPtr = Task*;
+type PacketPtr<linear R> = Packet<R>*;
+type BytePtr = u8*;
+type SlotPtr<ref F> = (F?)*;
+type ConstSlotPtr<ref F> = const (F?)*;
+type ScopePtr = const Scope*;
+
+/// A fresh block (`size` bytes, `align`); stops the program when the heap is exhausted.
+fn block_of(size: usize, align: usize): u8* {
+    let found = memory::alloc(size, align);
+    if let block = found {
+        return block;
+    }
+    assert(false, "jobs: allocation failed");
+    while (true) {}
+}
+
+/// `word`'s address as the OS wait / wake key.
+fn key(word: &Atomic<u32>): const u32* {
+    return word.as_ptr().cast_const();
+}
+
+/// Queues the boxed `run` on the pool at `state` and wakes one idle worker.
+fn submit(state: usize, run: own FnOnce(): void) {
+    let spot = block_of(memory::size_of<Task>(), memory::align_of<Task>());
+    // SAFETY: `spot` is a fresh block sized for a Task; `state` is the live pool block (a
+    // scope or handle only exists while its pool does, see `Pool.scope`).
+    unsafe {
+        memory::transmute<TaskPtr>(spot).write(Task { run: move run });
+        let pool = memory::transmute<ConstStatePtr>(state);
+        var guard = (*pool).queue.lock();
+        guard.get_mut().pending.push(memory::transmute<usize>(spot));
+        (*pool).ready.notify_one();
+    }
+}
+
+/// Takes the newest queued job of the pool at `state`, or 0 when none is queued.
+fn try_take(state: usize): usize {
+    // SAFETY: as in `submit`.
+    unsafe {
+        let pool = memory::transmute<ConstStatePtr>(state);
+        var guard = (*pool).queue.lock();
+        if let task = guard.get_mut().pending.pop() {
+            return task;
+        }
+    }
+    return 0;
+}
+
+/// Runs and frees the task block at `task` (taken from a queue: this thread owns it now).
+fn run_task(task: usize) {
+    // SAFETY: `task` is a block `submit` wrote and one `try_take` / worker took off the queue.
+    unsafe {
+        let block = memory::transmute<TaskPtr>(task);
+        let taken = block.read();
+        memory::free(memory::transmute<BytePtr>(block), memory::size_of<Task>(),
+                     memory::align_of<Task>());
+        let run = move taken.run;
+        run();
+    }
+}
+
+/// Blocks until `word` reads `until`, running queued jobs of the pool at `state` meanwhile
+/// (it sleeps only when the queue is empty: the awaited work is then running elsewhere).
+fn help_until(state: usize, word: &Atomic<u32>, until: u32) {
+    while (true) {
+        let seen = word.load_explicit(.acquire);
+        if (seen == until) {
+            return;
+        }
+        let task = try_take(state);
+        if (task != 0) {
+            run_task(task);
+        } else {
+            sys::futex_wait(key(word), seen, sys::FUTEX_FOREVER);
+        }
+    }
+}
+
+/// A worker thread's life: run queued jobs until the pool stops.
+fn work(state: usize) {
+    while (true) {
+        var task: usize = 0;
+        // SAFETY: the pool joins its workers before it frees `state` (`Pool` drop).
+        unsafe {
+            let pool = memory::transmute<ConstStatePtr>(state);
+            var guard = (*pool).queue.lock();
+            while (guard.get().pending.len() == 0 && !guard.get().stop) {
+                (*pool).ready.wait(&mut guard);
+            }
+            if let next = guard.get_mut().pending.pop() {
+                task = next;
+            }
+        }
+        if (task == 0) {
+            return;
+        }
+        run_task(task);
+    }
+}
+
+/// A job pool: worker threads plus a queue. Dropping it stops and joins the workers (no job
+/// is left then: every scope waits for its jobs, and a scope borrows its pool).
+pub struct Pool {
+    state: usize;
+    threads: ArrayList<thread::JoinHandle<u8>>;
+}
+
+/// Invariant: `state` is a heap block only this pool frees (in its drop, after joining the
+/// workers); everything in it is behind its `Mutex` or is a `Condvar`, so any thread may use
+/// it through `&Pool`, and moving the pool moves only the address and the worker handles.
+Pool impl unsafe Share;
+
+/// Invariant: as above; the worker handles carry a plain `u8`.
+Pool impl unsafe Transfer;
+
+/// A pool with `workers` worker threads (0 is allowed: waiting threads then run every job).
+/// Panics when the OS cannot start a thread.
+pub fn Pool.new(workers: usize): Pool {
+    let spot = block_of(memory::size_of<PoolState>(), memory::align_of<PoolState>());
+    // SAFETY: a fresh block sized for a PoolState.
+    unsafe {
+        memory::transmute<StatePtr>(spot).write(PoolState {
+            queue: Mutex<Queue>.new(Queue { pending: ArrayList<usize>.new(), stop: false }),
+            ready: Condvar.new()
+        });
+    }
+    var state: usize = 0;
+    // SAFETY: an address as an integer (the pool keeps it as a plain key).
+    unsafe {
+        state = memory::transmute<usize>(spot);
+    }
+    var handles = ArrayList<thread::JoinHandle<u8>>.new();
+    var i: usize = 0;
+    while (i < workers) {
+        handles.push(thread::start(fn [move state](): u8 {
+            work(state);
+            return 0;
+        }));
+        i += 1;
+    }
+    return Pool { state: state, threads: move handles };
+}
+
+/// How many worker threads the pool has.
+pub fn Pool.workers(self: &Self): usize {
+    return self.threads.len();
+}
+
+/// Runs `f` with a fresh scope on this pool, then waits for every job started in it (also
+/// those its jobs started; the waiting thread runs queued jobs meanwhile), and returns what
+/// `f` returned. Compiler-checked like `thread::scope` (S1-S4).
+pub fn Pool.scope<linear R, F: FnOnce(&Scope): R>(self: &Self, f: F): R {
+    let s = Scope { running: Atomic<u32>.new(0), state: self.state };
+    let result = f(&s);
+    help_until(s.state, &s.running, 0);
+    return move result;
+}
+
+/// Stops the workers (each finishes its job first; the queue is empty: see `Pool`), joins
+/// them and frees the shared block.
+drop fn Pool(self: &mut Pool) {
+    // SAFETY: `state` is this pool's live block; after the joins no thread uses it.
+    unsafe {
+        let pool = memory::transmute<ConstStatePtr>(self.state);
+        var guard = (*pool).queue.lock();
+        guard.get_mut().stop = true;
+        (*pool).ready.notify_all();
+    }
+    while (true) {
+        if let worker = self.threads.pop() {
+            (move worker).join();
+        } else {
+            break;
+        }
+    }
+    unsafe {
+        let block = memory::transmute<StatePtr>(self.state);
+        let left = block.read();
+        memory::free(memory::transmute<BytePtr>(block), memory::size_of<PoolState>(),
+                     memory::align_of<PoolState>());
+    }
+}
+
+/// The shared pool, built by the first call (one worker per processor).
+static SHARED: Once<Pool> = Once.new();
+
+/// `Pool.scope` on the shared pool (built by the first call, one worker per processor).
+pub fn scope<linear R, F: FnOnce(&Scope): R>(f: F): R {
+    let pool = SHARED.get_or_init(fn(): Pool {
+        return Pool.new(thread::available_parallelism());
+    });
+    return pool.scope(move f);
+}
+
+/// A job scope: `Scope.start` queues jobs that may borrow what lives outside the scope body.
+/// Only `scope` / `Pool.scope` make one.
+pub struct Scope {
+    // Jobs started and not ended yet; a 32-bit futex word (the scope's end waits on it).
+    running: Atomic<u32>;
+    state: usize;
+}
+
+/// Invariant: `running` is atomic and `state` is the pool block (shared through its Mutex), so
+/// jobs of the scope may start further jobs through `&Scope` on any thread.
+Scope impl unsafe Share;
+
+/// A started job: `join` waits for it (running queued jobs meanwhile) and returns its result;
+/// dropping it lets the job finish on its own (its scope still waits for it, and drops an
+/// unclaimed result). A linear `R` makes the handle linear: only `join` ends it.
+pub struct Handle<linear R> {
+    packet: Packet<R>*;
+    state: usize;
+}
+
+/// Invariant: one handle, consumed by one `join` (or its drop) per packet; the packet's count
+/// is atomic and the result is read only after an acquire load of `done`.
+Handle<R: Transfer> impl unsafe Transfer;
+
+/// Lets go of one reference; the last one drops an unclaimed result and frees the block.
+fn release<linear R>(packet: Packet<R>*) {
+    unsafe {
+        let refs = &(*packet).refs;
+        if (refs.fetch_sub_wrapping(1) != 1) {
+            return;
+        }
+        let left = (&raw mut (*packet).result).read();
+        memory::free(memory::transmute<BytePtr>(packet), memory::size_of<Packet<R>>(),
+                     memory::align_of<Packet<R>>());
+    }
+}
+
+/// Stores the job's result, marks it done (waking a joiner) and lets go of the job's reference.
+fn finish<linear R>(packet: Packet<R>*, value: R) {
+    unsafe {
+        (&raw mut (*packet).result).write(move value);
+        let done = &(*packet).done;
+        done.store_explicit(1, .release);
+        // The handle still holds its reference, so the word is live for the wake.
+        sys::futex_wake_all(key(done));
+    }
+    release(packet);
+}
+
+/// Queues `f` as a job of this scope; it may borrow what lives outside the scope body (see
+/// `scope`).
+pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F):
+    Handle<R> {
+    let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
+    var packet: Packet<R>* = bytes.cast<Packet<R>>();
+    unsafe {
+        packet.write(Packet<R> { refs: Atomic<u32>.new(2), done: Atomic<u32>.new(0),
+                                 result: null });
+    }
+    // Type erasure (as `thread::Scope.start`, R8.8 reviews it): `f` may borrow, so its bytes
+    // move to a block the job takes back. Invariant: S1-S2 keep every loan `f` holds alive and
+    // exclusive until the scope has waited for this job; S3 (`Transfer`) lets them cross.
+    let cell = block_of(memory::size_of<F?>(), memory::align_of<F?>());
+    var held: F? = move f;
+    unsafe {
+        memory::copy_nonoverlapping(&raw held, memory::transmute<SlotPtr<F>>(cell), 1);
+    }
+    memory::forget(move held);
+    let counter: ScopePtr = &raw *self;
+    let run: own FnOnce(): void = new fn [move cell, move packet, move counter]() {
+        var taken: F? = null;
+        unsafe {
+            memory::copy_nonoverlapping(memory::transmute<ConstSlotPtr<F>>(cell),
+                                        &raw mut taken, 1);
+            memory::free(cell, memory::size_of<F?>(), memory::align_of<F?>());
+        }
+        if let g = move taken {
+            finish(packet, g());
+        }
+        // The job's last touch of the scope: once the count drops, the scope may end, so the
+        // wake uses the word's address only as a key.
+        unsafe {
+            let owner = &*counter;
+            let word = key(&owner.running);
+            if (owner.running.fetch_sub_wrapping(1) == 1) {
+                sys::futex_wake_all(word);
+            }
+        }
+    };
+    self.running.fetch_add_wrapping(1);
+    submit(self.state, move run);
+    return Handle<R> { packet: packet, state: self.state };
+}
+
+/// Waits for the job (running queued jobs meanwhile) and returns what its closure returned.
+pub fn Handle.join(self: Self): R {
+    let packet = self.packet;
+    let state = self.state;
+    // A finished job reads `done` = 1 first, so a handle kept past its scope never touches the
+    // pool (which may be gone then).
+    unsafe {
+        help_until(state, &(*packet).done, 1);
+    }
+    // The handle ends here without its drop (as `thread::JoinHandle.join`, D869).
+    var spent = memory::Uninit<Handle<R>>.new();
+    var taken: R? = null;
+    unsafe {
+        spent.write(move self);
+        taken = (&raw mut (*packet).result).read();
+        (&raw mut (*packet).result).write(null);
+    }
+    release(packet);
+    if let value = move taken {
+        return move value;
+    }
+    assert(false, "jobs::join: the job left no result");
+    while (true) {}
+}
+
+/// Lets the job finish on its own; its result is dropped when it ends.
+drop fn Handle(self: &mut Self) {
+    release(self.packet);
+}

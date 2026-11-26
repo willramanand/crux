@@ -1901,6 +1901,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] R8.6 [O] Channels + AtomicShared (concurrency.md Steps R8.6): `sync::channel` bounded MPSC (Mutex + 2
       Condvar ring; 4 x 10^6 ordered, backpressure, disconnect both ways, D882 surface), `AtomicShared` /
       `AtomicWeak` (differential vs `Shared`, clone / upgrade races, TSan clean); LSP lists statics
+- [x] R8.7 [O] Job pool (concurrency.md Steps R8.7): `std::jobs` `Pool.new(n)` / `Pool.scope` /
+      `jobs::scope` (shared pool on first use), `Scope.start` -> `jobs::Handle<R>` (linear for linear R,
+      R8-5), S1-S4 via the sealed table, waiters run queued jobs (nested scopes, 0-worker pool),
+      D-B15 one Mutex queue (19.5x on 32 threads); TSan clean on WSL Linux
 - [x] R8.1 friction carry (done `r8-c`: arm / `if let` bindings capturable, pointer methods on explicit generic
       call results, std::sys::windows `((const u16*)?)*` out-param): `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure
@@ -1912,7 +1916,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       opt-ins (memory-model.md D860; friction-log 2026-11-24 R8.1)
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
       happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
-- [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
+- [x] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
 - [x] Thread-safe std stdout / stderr (done R8.5 D880; lead 2026-11-23, from R6a.4f D852): the global 8 KiB stdout buffer has no
       lock today (single-thread). Lock per print call + `io::stdout().lock()` guard for batches (Rust model); keep
       the single-thread fast path cost ~0 (uncontended). Check: TSan multi-thread println, no torn lines, perf
@@ -1923,7 +1927,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] Globals (done R8.5; spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`. `MainThread` =
       closure API `with` + re-entry trap (D-C214, D-C128, D-C129; game-ergonomics.md `### GE.1 interior mutability`),
       safety review covers the two open items listed there
-- [ ] Rhift need R8-5: scoped job returns a linear value (linear join handle, `join` moves the result out) (rhift-design.md §7)
+- [x] Rhift need R8-5 (done R8.3 + R8.7: thread + job handles): scoped job returns a linear value (linear join handle, `join` moves the result out) (rhift-design.md §7)
 
 ## R9 Concurrency II: async + networking (own design gate)
 

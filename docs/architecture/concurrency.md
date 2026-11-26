@@ -145,7 +145,7 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
   re-entry traps; E0863 non-Transfer test; per-thread TLS values.
 - R8.6 [x] Channels + AtomicShared / AtomicWeak. Check: 4 producers x 10^6, per-producer order kept; disconnect +
   backpressure; AtomicShared differential vs `Shared`; clone / drop races under TSan.
-- R8.7 [O] `std::jobs` pool + `jobs::scope`. Check: nested scopes no deadlock; parallel sum = serial; TSan;
+- R8.7 [x] `std::jobs` pool + `jobs::scope`. Check: nested scopes no deadlock; parallel sum = serial; TSan;
   speedup >= 0.7 x cores on the 8-core bench.
 - R8.8 [O] Phase end: safety review high + manual chapter + gates + phase_bench record.
 
@@ -275,6 +275,13 @@ Debug at step end; R8.8 = all gates + reviewer high.
   was one futex wake + wait per value. Paired A/B, 4 x 10^6 ordered, release, capacity 64: WSL2
   14.3 -> 3.4 s (sys 17.5 -> 4.0 s), Windows 1.9 -> 0.8 s. Sends still wake a sleeping receiver at
   once (latency). Alt: lock-free ring (debt row), or a spin-then-sleep sender.
+- D-B15 (R8.7) The job pool's first cut is one shared LIFO queue (`ArrayList` of task
+  blocks) under a `sync::Mutex` + `Condvar` per pool, not per-worker Chase-Lev deques + an
+  injector: jobs of a scope are coarse in practice (Rhift frame graph, parallel sums), the
+  waiting thread already runs jobs, and the 32-thread host scales 19.5x on a 40M-step sum
+  (5.86 s serial -> 0.30 s). Deques + stealing = debt row with a contention bench.
+  `jobs::Handle` drop lets the job run on (the scope waits), as `thread::Scope.start`.
+  Alt: Chase-Lev now; or drop-joins handles.
 
 ## R8.1 implementation notes
 - Code: `stdlib/std/thread.cx` (`start`, `JoinHandle` join / drop-detach, `current_id`, `yield_now`, `sleep`,
@@ -469,3 +476,23 @@ Debug at step end; R8.8 = all gates + reviewer high.
   `let` / `var` (Variable; old: missing); formatter test on `thread_local static`.
 - Left: quiet-host 26 ms println re-measure (R8.5 carry; host busy). Debt rows: closure `T` in
   generic methods, lock-free channel (perf A/B vs Rust `sync_channel`), hover / go-to on module globals, `AllocRef.shared` atomic (D860 carry, done R8 carries).
+
+## R8.7 implementation notes
+- Code: `stdlib/std/jobs.cx`: `Pool` (heap `PoolState` = `Mutex<Queue>` + `Condvar`, worker
+  `thread::JoinHandle<u8>`s; drop sets `stop`, wakes all, joins, frees), `Pool.scope`,
+  `jobs::scope` (shared pool in `static SHARED: Once<Pool>`, built on first call,
+  `available_parallelism` workers), `Scope.start` (same type erasure as `thread::Scope.start`:
+  closure bytes moved to a cell, the boxed run closure takes them back) -> `Handle<R>` over a
+  `Packet` (refs 2 + `done` futex word + result). `help_until(word, until)`: waiters (join,
+  scope end) pop and run queued jobs, futex-sleep only on an empty queue.
+- No deadlock: a thread sleeps only when the queue is empty, so the job it waits for is running
+  on another thread; waits follow parent -> child (or creation-order handle) edges, which form
+  a DAG, and a job a waiter runs on top of its stack was queued before it is awaited, so no
+  cycle of sleeping threads exists. Checked on `Pool.new(0)` (waiters run every job).
+- Checker: `Function::scoped_spawn` also for std.jobs `Scope.start`; `scope_entry` for
+  `jobs::scope` and `Pool.scope`; the scope body = the call's last argument (pool first).
+- Tests: `test_std_jobs_scope` (native debug + release, nested scopes on the shared pool,
+  0 / 4-worker pools, 1000 unjoined jobs, RECHECK_INSTANCES, linux-x64 check; rejects S1 x3,
+  S2 x2, S3 x2, S4, R8-5 linear E0102 x2 + join accept; fails on the old checker);
+  `tests/test_tsan.py` clean program gains a private pool + nested shared-pool scopes (WSL
+  Linux: clean, 10 stress runs). Manual `23-threads.md` `## Job pools`.

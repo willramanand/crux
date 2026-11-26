@@ -315,6 +315,60 @@ fn main() {
 }
 ```
 
+## Job pools: `std::jobs`
+
+A scoped thread costs an OS thread start. For many short pieces of work, `jobs::scope(body)` runs
+them on a pool of worker threads instead: `s.start(f)` queues `f` as a job, `join` waits for it,
+and the scope waits for every job before it returns. The rules are the scoped-thread rules above
+(borrow only what lives outside the body, loans held to its end, `Transfer` closure and result,
+`&jobs::Scope` stays inside), checked the same way.
+
+```crux run expect-exit=42
+module manual::threads_jobs;
+
+import std::jobs;
+
+fn sum(values: Slice<u64>): u64 {
+    var total: u64 = 0;
+    var i: usize = 0;
+    while (i < values.len()) {
+        total = total + values[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+// Splits until the pieces are small; each level is its own scope.
+fn parallel_sum(values: Slice<u64>): u64 {
+    if (values.len() <= 2) {
+        return sum(values);
+    }
+    let half = values.len() / 2;
+    let low: Slice<u64> = values[0..half];
+    let high: Slice<u64> = values[half..values.len()];
+    return jobs::scope(fn(s: &jobs::Scope): u64 {
+        let a = s.start(fn(): u64 { return parallel_sum(low); });
+        let b = s.start(fn(): u64 { return parallel_sum(high); });
+        return (move a).join() + (move b).join();
+    });
+}
+
+fn main(): i32 {
+    let data: u64[8] = [1, 2, 3, 4, 5, 6, 7, 14];
+    return parallel_sum(data[0..8]) as i32;
+}
+```
+
+- `jobs::scope` uses the shared pool: built on the first call, one worker per processor
+  (`thread::available_parallelism()`). `jobs::Pool.new(n)` makes a private pool with `n` workers
+  (`pool.scope(body)`); dropping it stops and joins them.
+- A thread waiting in `join` or at the end of a scope runs queued jobs itself meanwhile, so nested
+  scopes (as above) never deadlock, even on `Pool.new(0)`, where the waiting threads run every job.
+- `s.start` returns a `jobs::Handle<R>`: `join` it, or drop it and let the scope wait (the result
+  is dropped). Over a linear `R` the handle is linear: only `join` ends it.
+- Jobs are for computing. A job that blocks for long (file or network I/O, a foreign call that
+  waits) holds a worker: start an OS thread for that.
+
 ## Locks: `std::sync`
 
 `Mutex<T>` owns a `T` and lets one thread at a time reach it. `m.lock()` blocks until the

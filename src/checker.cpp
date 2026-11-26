@@ -14373,10 +14373,12 @@ class Checker {
                 result_type = generic_call(e, f, expected, instance);
                 generic_operator = outer_operator;
                 // R8.3 (S1): the closure literal `thread::scope` runs is a scope body (a closure
-                // value from elsewhere is not: it may run under another scope).
-                if (f.scope_entry && e->args.size() == 1 && e->args[0]->kind == Expr::Initializer &&
-                    e->args[0]->type.form == Type::Named) {
-                    if (const auto env = program.structures->find(e->args[0]->type.name.str());
+                // value from elsewhere is not: it may run under another scope). R8.7: the body is
+                // the last argument (`Pool.scope` has the pool first).
+                if (f.scope_entry && !e->args.empty() &&
+                    e->args.back()->kind == Expr::Initializer &&
+                    e->args.back()->type.form == Type::Named) {
+                    if (const auto env = program.structures->find(e->args.back()->type.name.str());
                         env != program.structures->end() && env->second->closure) {
                         env->second->closure->scope_body = true;
                     }
@@ -18073,11 +18075,14 @@ class Phases {
                             }
                         }
                     }
-                    // R8.3 (sealed by path): the scoped-thread entry points (S1-S2).
-                    f.scoped_spawn = unit->shipped_std && unit->module.name == "std.thread" &&
-                                     f.receiver && f.name == "Scope.start";
-                    f.scope_entry = unit->shipped_std && unit->module.name == "std.thread" &&
-                                    !f.receiver && f.name == "scope";
+                    // R8.3 (sealed by path): the scoped-thread entry points (S1-S2); R8.7: the
+                    // job scopes of std::jobs (`jobs::scope`, `Pool.scope`) follow the same rules.
+                    const bool threads = unit->shipped_std && unit->module.name == "std.thread";
+                    const bool jobs = unit->shipped_std && unit->module.name == "std.jobs";
+                    f.scoped_spawn = (threads || jobs) && f.receiver && f.name == "Scope.start";
+                    f.scope_entry = (threads && !f.receiver && f.name == "scope") ||
+                                    (jobs && ((!f.receiver && f.name == "scope") ||
+                                              (f.receiver && f.name == "Pool.scope")));
                     // SA.12 (D-C314): stores into `&mut T` parameters, by signature.
                     f.store_into = store_plan(program, f);
                     // R4-5 (D1018): the sealed audited arena store (spec 6, as D958's

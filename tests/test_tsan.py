@@ -11,6 +11,7 @@ Where `capabilities` lists `thread` (Linux hosts with the TSan runtime archive, 
   - std::sync (R8.4) Mutex / Condvar / Once / Barrier guarding plain data run clean;
   - R8.5: println from 4 threads, `stdout().lock()`, a static Mutex and a thread_local Cell
     run clean;
+  - R8.7: std::jobs scopes (a private pool, nested scopes on the shared pool) run clean;
   - R8.6: 4 producers send AtomicShared clones through a bounded channel (clone / upgrade /
     drop on every thread) and run clean;
   - `--emit-llvm` keeps IR whose Crux functions carry `sanitize_thread`;
@@ -55,6 +56,7 @@ fn main(): i32 {
 
 CLEAN = """module demo::clean;
 import std::thread;
+import std::jobs;
 import std::atomic::Atomic;
 import std::sync::Barrier;
 import std::sync::Condvar;
@@ -204,6 +206,29 @@ fn main(): i32 {
     }
     if (got != 10000) {
         return 5;
+    }
+    // R8.7: jobs on a 3-worker pool (and the shared pool) borrow main's array and write a
+    // `&mut` capture from an unjoined job; nested scopes; only the queue lock, the done flags
+    // and the scope count order them.
+    let pool = jobs::Pool.new(3);
+    var jlate: u64 = 0;
+    let jsum = pool.scope(fn(s: &jobs::Scope): u64 {
+        let ja = s.start(fn(): u64 { return data[0] + data[1]; });
+        let jb = s.start(fn(): u64 {
+            let ji = s.start(fn(): u64 { return 3; });
+            return (move ji).join() + data[3]; });
+        let jc = s.start(fn(): u64 { jlate = 6; return 0; });
+        return (move ja).join() + (move jb).join();
+    });
+    let nested = jobs::scope(fn(s: &jobs::Scope): u64 {
+        let jx = s.start(fn(): u64 {
+            return jobs::scope(fn(t: &jobs::Scope): u64 {
+                let jy = t.start(fn(): u64 { return data[1]; });
+                return (move jy).join(); }); });
+        return (move jx).join();
+    });
+    if (jsum != 10 || jlate != 6 || nested != 2) {
+        return 6;
     }
     if (total.load() != 2000 || acc != 2450 || ra + rb != 0) {
         return 1;
