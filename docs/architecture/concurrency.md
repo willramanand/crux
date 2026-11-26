@@ -147,7 +147,8 @@ Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S
   backpressure; AtomicShared differential vs `Shared`; clone / drop races under TSan.
 - R8.7 [x] `std::jobs` pool + `jobs::scope`. Check: nested scopes no deadlock; parallel sum = serial; TSan;
   speedup >= 0.7 x cores on the 8-core bench.
-- R8.8 [O] Phase end: safety review high + manual chapter + gates + phase_bench record.
+- R8.8 [O] Phase end: safety review high [x] (`## R8.8 safety review`) + manual chapter [x] + gates +
+  phase_bench record (lead, phase end).
 
 ## Verification
 Per step checks; Linux std thread tests also under TSan each step from R8.2; each commit builds + fast tier; full
@@ -496,3 +497,40 @@ Debug at step end; R8.8 = all gates + reviewer high.
   S2 x2, S3 x2, S4, R8-5 linear E0102 x2 + join accept; fails on the old checker);
   `tests/test_tsan.py` clean program gains a private pool + nested shared-pool scopes (WSL
   Linux: clean, 10 stress runs). Manual `23-threads.md` `## Job pools`.
+
+## R8.8 safety review (lane B, 2026-11-25)
+Scope: S1-S4 for both scope kinds, every `impl unsafe Share` / `Transfer` in std::thread / sync /
+jobs / io, `MainThread`, stdout lock under panic. Verdict: no unsound accept found; two residuals
+below are debt rows.
+- S1-S4 (`src/borrowing.cpp` `scoped_spawn_scan` + the S2 hold, `src/checker.cpp` sealed table):
+  one table now covers `thread::Scope.start` and `jobs::Scope.start`; the scope body is the closure
+  literal passed last to `thread::scope` / `jobs::scope` / `Pool.scope`. A closure value from
+  elsewhere is never a body (its inputs may end first). Rejects pinned per kind
+  (`test_std_thread_scope`, `test_std_jobs_scope`); the jobs rejects fail on the pre-R8.7 checker.
+- Type erasure (`thread::Scope.start`, `jobs::Scope.start`): the closure's bytes move to a heap
+  cell, read back once by the child / job (`F?` slot, `forget` on the original). Holds because
+  S1-S2 keep each loan live and exclusive until the scope's wait returns, and the wait is plain
+  code after the body (no destructor, panics abort, so nothing skips it). The decrement of the
+  scope count is the child's last touch; the wake uses the word's address only as a key.
+- Orderings: results are written before a release (`done` store / count `fetch_sub`, seq_cst) and
+  read after an acquire load; Mutex / Condvar / Once / Barrier are futex words with acquire /
+  release (TSan clean, `tests/test_tsan.py`, now with jobs).
+- `impl unsafe` bounds match Rust's: `Mutex<T: Transfer>` Share + Transfer, `MutexGuard<T: Share>`
+  Share, `Once<T: Share + Transfer>` Share / `Once<T: Transfer>` Transfer, `AtomicShared` /
+  `AtomicWeak<T: Share + Transfer>` both, `Ring<T: Transfer>` Transfer, `JoinHandle` /
+  `jobs::Handle<R: Transfer>` Transfer, `ArrayList` per element. `Pool` (both): its state block is
+  behind a Mutex + Condvar and freed only by its drop after joining the workers; a scope borrows its
+  pool (`Pool.scope(self: &Self)`), the shared pool is never dropped. `jobs::Handle.join` reads
+  `done` before touching the pool, so a handle kept past its scope never reaches a dropped pool.
+  `OutLock` (stdout): one owner at a time by `state`, re-entry by `owner` id.
+- Deadlock: job waiters run queued jobs and sleep only on an empty queue (argument in
+  `## R8.7 implementation notes`); thread scopes never wait on a queue.
+- stdout under panic: the panic path flushes with a try-lock (skips while another thread holds
+  the buffer), then serializes the panic line (first panic prints, later ones park) and aborts.
+- Residual 1 (MainThread): `MainThread<T>` is Share for any `T`, so a `MainThread` built on a
+  worker thread and reached from main would hand main a `T` made elsewhere. No safe path gives a
+  worker-built value a reference main can reach while the worker lives (no safe leak, statics are
+  const, borrows cannot flow child -> parent), so it is not reachable today; debt row to pin it
+  (record the creating thread, or `T: Transfer` for non-static values).
+- Residual 2: S1 refuses a job / scoped thread starting a borrowing sibling on the outer scope
+  (over-strict, not unsound); nested scopes are the way (debt row, R8.7).
