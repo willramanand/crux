@@ -3831,6 +3831,34 @@ Type substitute_instance_type(Program& program, const Type& parametric,
 // H4.2: why `type` is an `Atomic<T>` instance whose T has no lock-free atomic (E0860), or empty.
 // A generic clone's `Atomic<T>` is made by substitution with no use site, so the clone pass
 // checks it.
+// RF1.d (D1027): a generic body's `transmute<U>(v)` / `bitcast<U>(v)` with a type-parameter
+// side, checked per instance once both sides are concrete: why the instance is refused
+// (E0831 sizes differ, E0832 bitcast of a non-Plain type), or empty.
+std::string byte_cast_instance_error(const Program& program, const std::string& name,
+                                     const Type& from, const Type& to) {
+    const std::string spelled = "memory::" + name;
+    if (name == "bitcast") {
+        for (const Type* t : {&from, &to}) {
+            if (!plain_type(program, *t)) {
+                return spelled + " needs a Plain type; this generic instance makes it `" +
+                       display_type(*t) + "`";
+            }
+        }
+    }
+    lowering::IrTypes types;
+    std::set<std::string> open;
+    const auto a = laid_out(types, program, from, open);
+    open.clear();
+    const auto b = laid_out(types, program, to, open);
+    const auto size = [&](const std::optional<lowering::IrType>& t) {
+        return t ? std::to_string(types.alloc_size(*t)) + " bytes" : std::string("not sized");
+    };
+    if (!a || !b || types.alloc_size(*a) != types.alloc_size(*b)) {
+        return spelled + " needs equal sizes; this generic instance makes `" + display_type(from) +
+               "` " + size(a) + " and `" + display_type(to) + "` " + size(b);
+    }
+    return {};
+}
 std::string atomic_instance_lock_free(const Program& program, const Type& type) {
     if (type.form != Type::Named) {
         return {};
@@ -11367,7 +11395,13 @@ class Checker {
                 }
             }
             const auto a = sized(from), b = sized(*target);
-            if (!a || !b || *a != *b) {
+            // RF1.d (D1027): a side naming a type parameter is sized per instance
+            // (byte_cast_instance_error, run by the generic clone pass).
+            const bool generic_side =
+                (!a && type_mentions_parameter(from)) || (!b && type_mentions_parameter(*target));
+            if (generic_side) {
+                produced = *target;
+            } else if (!a || !b || *a != *b) {
                 s.fail("E0831",
                        spelled + " needs equal sizes: `" + display_type(from) + "` is " +
                            (a ? std::to_string(*a) + " bytes" : std::string("not sized here")) +

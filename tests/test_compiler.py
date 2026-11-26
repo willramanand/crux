@@ -9922,6 +9922,23 @@ fn main():i32{
                 " return (c.width + c.hidden() - 7) as i32; }\n")
         self.import_program({"main.cx": user, "cfg.cx": lib}, exit_code=42)
 
+    def test_generic_transmute_per_instance(self):
+        # RF1.d (F-011, D1027): `transmute<F>(p)` in a generic body is sized per instance.
+        text = ("module main;\nimport std::memory;\nextern C fn abs(x: i32): i32;\n"
+                "fn load<F>(p: extern C fn(i32): i32): F { unsafe { return memory::transmute<F>(p); } }\n"
+                "fn main(): i32 { let f: extern C fn(i32): i32 = abs;"
+                " let g = load<extern C fn(i32): i32>(f); let n = load<u64>(f);"
+                " if (n == 0) { return 1; } unsafe { return g(-42); } }\n")
+        self.native(text, exit_code=42)
+        self.native(text, exit_code=42, mode="release")
+        source = self.fixture(text.replace("load<u64>(f)", "load<u32>(f)"))
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "t.exe",
+                                         "--format", "json"))
+        self.assertIn("E0831", [d["code"] for d in data["diagnostics"]], data)
+        # A concrete mismatch is still refused at the definition.
+        self.reject("module main;\nimport std::memory;\nfn main(): i32 { let x: u64 = 1;"
+                    " unsafe { let y = memory::transmute<u32>(x); return y as i32; } }\n", "E0831")
+
     def test_ref_struct_field_overwrite_drop(self):
         # HX1.3 (HX1.2 review, D1000): overwriting a field holding a ref struct with a drop fn
         # (`h.g = G{..}`) drops the old value there, the same exclusive use of its carried loans

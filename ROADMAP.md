@@ -1726,7 +1726,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         §4.2) + `crux test` loads only reachable / target-enabled modules
   - [ ] RF1.c [lane A] F-007 static-lifetime borrows: `@build::embed` (and other static read-only data) usable as
         `pub const X: Slice<u8>` and returned from a fn without a borrowed input
-  - [ ] RF1.d [lane A] F-011 `memory::transmute<F>` on a type param: size check per instantiation, not at definition
+  - [x] RF1.d [lane A] F-011 `memory::transmute<F>` on a type param: size check per instantiation, not at definition
   - [x] RF1.e [lane C] F-008 bind-c anonymous C unions -> synthesized named inner `c union` (D3D12_RESOURCE_BARRIER,
         TEXTURE_COPY_LOCATION, ROOT_PARAMETER, CLEAR_VALUE bound; method params no longer widened to `void*`)
   - [x] RF1.f [lane C] F-009 `c enum` from another module accepted as a `c struct` field (E0609 today)

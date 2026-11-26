@@ -847,6 +847,19 @@ class Instantiator {
                      "pointee holding a borrow (D665)",
                  e.span);
         }
+        // RF1.d (D1027): a generic-side transmute / bitcast, sized now that T is concrete.
+        if (e.kind == Expr::PointerMethod && (e.text == "transmute" || e.text == "bitcast") &&
+            c->args.size() == 1 &&
+            (mentions_parameter(e.args[0]->type) || mentions_parameter(e.type))) {
+            if (const auto why =
+                    byte_cast_instance_error(program, e.text, c->args[0]->type, c->type);
+                !why.empty()) {
+                fail(current_unit,
+                     e.text == "bitcast" && why.find("Plain") != std::string::npos ? "E0832"
+                                                                                   : "E0831",
+                     why, e.span);
+            }
+        }
         // D667: `*p` (or `(*p)[i]`, `(*p).f`) read as a value with T = a borrow copies a loan
         // out of raw memory, like `p.read()` above.
         if (e.raw_value_read && stores_borrow(c->type)) {

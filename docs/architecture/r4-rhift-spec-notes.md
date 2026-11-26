@@ -547,3 +547,10 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
   defaulted field appends a Name of that constant (`field_default`, checker.cpp).
 - **Calls:** D1026 [L] `..` in a literal is optional (marks omitted defaults, `{ width: 1280, .. }`);
   plain omission stays valid (D-C200 example `draw(&s, { scale: 2.0 })`); alt: `..` required to omit.
+
+### RF1.d F-011 generic transmute
+- `transmute<U>(v)` / `bitcast<U>(v)` with a side naming a type parameter: the checker defers the size
+  check; the generic clone pass (`finish_clone`, codegen/instances.cpp) calls `byte_cast_instance_error`
+  per instance (E0831 sizes, E0832 non-Plain bitcast). Supersedes D674 (generic side = E0831).
+- **Calls:** D1027 [S] per-instance error at build only (`crux check` does not instantiate), as D665 /
+  D667 raw-read instance checks; alt: require a `size_of` bound on F.

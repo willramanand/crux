@@ -1476,7 +1476,7 @@ Rules:
      whose fields are all Plain with no padding bytes and no destructor.
    - Not Plain: `bool`, enums, pointers, references, owners, optionals, views.
    - Every bit pattern of a Plain type is a valid value, which is what makes the byte-level operations safe.
-   - Size mismatch in `bitcast`/`transmute` -> E0831; a safe byte operation on a non-Plain type -> E0832. [T1]
+   - Size mismatch in `bitcast`/`transmute` -> E0831; a safe byte operation on a non-Plain type -> E0832. In a generic body a side naming a type parameter (`transmute<F>(p)`) is checked per instance when the program is built (RF1.d, D1027): each instance with unequal sizes is E0831, a `bitcast` instance of a non-Plain type E0832. [T1]
 8. `std::memory::Uninit<T>` has no destructor and the size and alignment of `T`. API: `Uninit<T>.new()`,
    `.as_ptr()`, `.as_mut_ptr()`, `.write(v)` (safe, never drops), and unsafe `.assume_init(): T`.
    `Uninit<T[N]>` gives placement initialization of large arrays without a temporary. [T13]
