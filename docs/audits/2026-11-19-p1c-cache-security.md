@@ -60,3 +60,35 @@ affinity, `executable_path` / `noop_toolchain` canonicalize the running exe's ow
 crash-while-reporting ends the process); `incremental_fuzz.py` is a test script. Differential fuzz (500 sequences,
 1717 ops on 10k, `tests/fuzz/incremental/2026-11-19-windows-10k.log`): every incremental build equal to a clean
 one, 0 failures. Row 27's long run done (above).
+
+## PF1.a addendum: instance type-argument layouts (Ptah P-008, 2026-11-25)
+
+Hole: a CGU's key folded its own unit, its imports' deep interface hashes and its providers' sources (the units
+declaring the generics it clones and the functions those call), never the units declaring the clones' type
+arguments. Every CGU roots every generic destructor instance (`linkonce_odr hidden`, `src/codegen/instances.cpp`
+partition), so a std CGU that does not import `engine` still held `ArrayList<NodeCache>` drop glue; a field added to
+private `engine.NodeCache` left that key unchanged and the linker could pick the stale 2-field-stride copy
+(`0xC0000374`). Not a trust-model change: the key is computed from the checked program (trusted), so the fix adds
+no untrusted input; it is a soundness (stale object) fix.
+
+| # | Area | Threat | Check | Test | RED (old code -> failure) | Verdict |
+|---|---|---|---|---|---|---|
+| 29 | instance layouts | private type-argument layout edit -> stale instance linked (heap corruption) | `Cgu::layout_types` (nominal names the instances' args reach) -> `layout_text`: per struct / enum, transitively through fields, payloads, pointers, optionals, arrays, results, type args: ABI flags (`c`, `u`, `linear`, `distinct`), built-in directives (struct + field), destructor presence, field / payload names + types; domain `crux-cgu-5` | `test_project.py` `test_private_type_argument_layout_edit_rebuilds_its_instances`: field edit rebuilds the glue CGUs, run exits 0; body-only edit rebuilds 1 CGU | main 4f0de51a: run exit `-1073740940` (`0xC0000374`) | ok |
+
+Audit of the other key inputs for the same class (an input another unit's code depends on, absent from the key):
+- Generic / inline bodies of other units: provider sources (owners + every callee unit, D116) -> covered; inline
+  projections (D787) are callees -> covered.
+- Imported layouts in a unit's own code: `interface_text` prints every struct (private too) with fields, directives,
+  defaults -> deep hash -> covered.
+- Consts: public consts + field defaults in `interface_text` -> covered; generic bodies cannot name a type
+  argument's defaults or private consts.
+- Drop glue of non-generic types: called by symbol or emitted under the importer's deep hash -> covered; generic
+  glue -> row 29.
+- Interface impls / dispatch: conformance methods are callees -> covered; `&I` / `own I` arguments carry the
+  interface's vtable order, not folded (debt row, no reaching case found).
+- Target conditions / features: `target_json` + per-unit `condition_inputs` -> covered. O2: one CGU over every
+  unit's source -> covered.
+
+Over-invalidation: body-only edit = 1 CGU (test); no-op 50 -> 52 ms, 1-edit 599 -> 601 ms (18-CGU repro, one run
+each, unloaded host); a layout edit of a type in a generic container rebuilds every CGU holding its glue (correct:
+they contain code for the old layout).

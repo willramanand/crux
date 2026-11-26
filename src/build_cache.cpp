@@ -8,6 +8,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -108,6 +109,94 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
     }
     return streamed;
 }
+// PF1.a (P-008): the transitive layout of the nominal types `roots` names, as the clones of a
+// generic over them see it: per struct / enum (instances included, private ones too) its ABI
+// flags, built-in directives, destructor presence and every field / payload name and type, then
+// the same for each type those fields reach (through references, pointers, optionals, arrays,
+// results and type arguments), each type once, in first-reach order. A private struct's layout
+// edit leaves its module's source the only changed input, which an instance placed in another
+// unit's CGU (drop glue rooted everywhere, `linkonce_odr`) never folded.
+std::string layout_text(const Program& program, const std::vector<std::string>& roots) {
+    std::string out;
+    std::set<std::string_view> seen;
+    std::vector<std::string_view> work(roots.rbegin(), roots.rend());
+    const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
+        for (const auto& a : list) {
+            out += " @" + a.space + "::" + a.name;
+            if (a.number) {
+                out += '(' + std::to_string(*a.number) + ')';
+            } else if (a.text) {
+                out += "(\"" + std::to_string(a.text->size()) + ':' + *a.text + "\")";
+            }
+        }
+    };
+    const auto reach = [&](const auto& self, const Type& t) -> void {
+        if (t.form == Type::Named) {
+            work.emplace_back(t.name.str());
+        }
+        if (t.element) {
+            self(self, *t.element);
+        }
+        if (t.error) {
+            self(self, *t.error);
+        }
+        if (t.params) {
+            for (const auto& p : *t.params) {
+                self(self, p);
+            }
+        }
+    };
+    while (!work.empty()) {
+        const std::string_view name = work.back();
+        work.pop_back();
+        if (!seen.insert(name).second) {
+            continue;
+        }
+        const std::string key(name);
+        if (const auto s = program.structures->find(key); s != program.structures->end()) {
+            const auto& structure = *s->second;
+            out += "struct " + key + " c=" + std::to_string(structure.c_layout) +
+                   " u=" + std::to_string(structure.c_union) +
+                   " linear=" + std::to_string(structure.linear) +
+                   " distinct=" + std::to_string(structure.distinct) +
+                   " drop=" + std::to_string(structure.has_destructor());
+            directives(structure.annotations);
+            out += " {";
+            const size_t mark = work.size();
+            for (const auto& field : structure.fields) {
+                out += field.name + ':' + field.type.name.str();
+                directives(field.annotations);
+                out += ';';
+                reach(reach, field.type);
+            }
+            for (const auto& argument : structure.instance_args) {
+                reach(reach, argument);
+            }
+            std::reverse(work.begin() + static_cast<std::ptrdiff_t>(mark), work.end());
+            out += "}\n";
+        } else if (const auto e = program.enumerations->find(key);
+                   e != program.enumerations->end()) {
+            const auto& enumeration = *e->second;
+            out += "enum " + key + " linear=" + std::to_string(enumeration.linear) +
+                   " drop=" + std::to_string(enumeration.has_destructor()) + " {";
+            const size_t mark = work.size();
+            for (const auto& variant : enumeration.variants) {
+                out += variant.name + (variant.wraps ? " wraps{" : "{");
+                for (const auto& field : variant.fields) {
+                    out += field.name + ':' + field.type.name.str() + ';';
+                    reach(reach, field.type);
+                }
+                out += '}';
+            }
+            for (const auto& argument : enumeration.instance_args) {
+                reach(reach, argument);
+            }
+            std::reverse(work.begin() + static_cast<std::ptrdiff_t>(mark), work.end());
+            out += "}\n";
+        }
+    }
+    return out;
+}
 } // namespace
 
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
@@ -168,7 +257,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         return *slot;
     };
     Hasher base(secret);
-    base.update("crux-cgu-4\n"); // 4: per-unit condition inputs (H5.3a slice 2)
+    base.update("crux-cgu-5\n"); // 5: instance type-argument layouts (PF1.a)
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -202,6 +291,15 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             field(hasher, "providers=" + std::to_string(cgu.providers.size()));
             for (auto index : cgu.providers) {
                 field(hasher, unit_input(index));
+            }
+            // PF1.a (P-008): the transitive layout of the instances' type arguments.
+            if (!cgu.layout_types.empty()) {
+                const auto layouts = layout_text(program, cgu.layout_types);
+                if (source_bytes_hashed) {
+                    *source_bytes_hashed += layouts.size();
+                }
+                field(hasher, "layouts");
+                field(hasher, hash_bytes(layouts));
             }
         }
         field(hasher, cgu.entry ? "entry=1" : "entry=0");

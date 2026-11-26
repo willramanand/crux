@@ -77,6 +77,35 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(list((app/'.crux/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
 
+    def test_private_type_argument_layout_edit_rebuilds_its_instances(self):
+        # PF1.a (Ptah P-008): `ArrayList<NodeCache>` drop glue sits (linkonce_odr) in every CGU;
+        # a field added to the private struct must rebuild them, not link a stale 2-field stride
+        # (old code: 0xC0000374 heap corruption). A body-only edit still rebuilds one CGU.
+        app=self.new('layout-app')
+        (app/'src/main.cx').write_text('module main;\nimport engine;\nimport std::collection::ArrayList;\n'
+            'fn main(): i32 {\n    var xs = ArrayList<i32>.new();\n    xs.push(1);\n'
+            '    if (engine::run() != 64) {\n        return 1;\n    }\n    return 0;\n}\n')
+        engine=app/'src/engine.cx'
+        def write(extra_fields,extra_init,a=7):
+            engine.write_text('module engine;\nimport std::collection::ArrayList;\n'
+                'struct NodeCache {\n    items: ArrayList<i32>;\n    a: u64;\n'+extra_fields+'}\n'
+                'pub fn run(): i32 {\n    var caches = ArrayList<NodeCache>.new();\n    var i: i32 = 0;\n'
+                '    while (i < 64) {\n        var items = ArrayList<i32>.new();\n        items.push(i);\n'
+                f'        caches.push(NodeCache {{ items: move items, a: {a}{extra_init} }});\n'
+                '        i += 1;\n    }\n    return caches.len() as i32;\n}\n')
+        timings=self.root/'layout-timings.json'
+        def run():
+            self.invoke('run','--manifest-path',app/'crux.toml','--offline','--timings',timings)
+            return json.loads(timings.read_text())['counters']
+        write('','')
+        run()
+        write('    b: u64;\n    d: ArrayList<i32>;\n',', b: 1, d: ArrayList<i32>.new()')
+        counters=run()
+        self.assertGreater(counters['cgus_built'],2,counters) # the std CGUs holding the glue too
+        write('    b: u64;\n    d: ArrayList<i32>;\n',', b: 1, d: ArrayList<i32>.new()',a=8)
+        counters=run()
+        self.assertEqual(counters['cgus_built'],1,counters)
+
     def test_doc_writes_the_site_with_the_manifest_version(self):
         # crux-doc.md step 7 (D319): `crux doc` wraps `cruxc doc --format html`; never --open here.
         app=self.new('doc-app')

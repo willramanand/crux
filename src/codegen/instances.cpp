@@ -207,6 +207,7 @@ class Instantiator {
     std::vector<std::vector<size_t>> callees;   // per instance: the instances it calls
     std::vector<std::set<size_t>> callee_units; // per instance: units of every function it calls
     std::vector<size_t> owners;                 // per instance: the unit declaring the generic
+    std::vector<std::vector<Type>> args_of;     // per instance: its concrete type arguments
     size_t unit_declaring(const Function* f) const {
         return unit_of.at(f);
     }
@@ -317,6 +318,7 @@ class Instantiator {
         callees.emplace_back();
         callee_units.emplace_back();
         owners.push_back(unit_of.at(call.generic));
+        args_of.push_back(call.args);
         generic = call.generic;
         arguments = &call.args;
         current = index;
@@ -1171,6 +1173,25 @@ void place_instances_in(const Program& program, Partition& result) {
         std::vector<bool> placed(result.instances.size(), false);
         std::vector<size_t> order;
         std::set<size_t> providers;
+        // PF1.a (P-008): the nominal types the instances' arguments name, so the CGU's key folds
+        // their transitive layout (a private struct in `ArrayList<S>` changes the clone's code).
+        std::set<std::string> layout_types;
+        const auto named = [&](const auto& self, const Type& t) -> void {
+            if (t.form == Type::Named) {
+                layout_types.insert(t.name.str());
+            }
+            if (t.element) {
+                self(self, *t.element);
+            }
+            if (t.error) {
+                self(self, *t.error);
+            }
+            if (t.params) {
+                for (const auto& p : *t.params) {
+                    self(self, p);
+                }
+            }
+        };
         for (size_t at = 0; at < roots.size(); ++at) {
             const size_t index = roots[at];
             if (placed[index]) {
@@ -1179,6 +1200,9 @@ void place_instances_in(const Program& program, Partition& result) {
             placed[index] = true;
             order.push_back(index);
             providers.insert(instantiator.owners[index]);
+            for (const auto& argument : instantiator.args_of[index]) {
+                named(named, argument);
+            }
             providers.insert(instantiator.callee_units[index].begin(),
                              instantiator.callee_units[index].end());
             for (size_t callee : instantiator.callees[index]) {
@@ -1193,6 +1217,7 @@ void place_instances_in(const Program& program, Partition& result) {
                 cgu.providers.push_back(unit);
             }
         }
+        cgu.layout_types.assign(layout_types.begin(), layout_types.end());
     }
     for (const auto& f : result.instances) {
         result.functions.emplace(f->link_name, f.get());

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -43,6 +44,9 @@ struct Cgu {
     // D116: the other units whose generic bodies (or the functions those call) this CGU's
     // instances clone; the CGU's cache key folds each one's source (sorted, unique).
     std::vector<size_t> providers;
+    // PF1.a (P-008): the nominal type names (sorted, unique) the instances' type arguments
+    // mention; the key folds each one's transitive layout (build_cache.cpp layout_text).
+    std::vector<std::string> layout_types;
 };
 // A program's CGUs in build order, plus the program-wide indexes lowering resolves references
 // into other CGUs through (a call declares the callee's signature, an imported constant is
