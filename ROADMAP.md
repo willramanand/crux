@@ -1773,6 +1773,18 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         not platform `c_ulong` / `c_ulonglong`; F-027 (lead pushback: `T**` -> `const T**` is unsound, C refuses it
         too) allow only `T**` -> `T* const*`, and fix bind-c if it emits `const T**` where the header says
         `T* const*` (ExecuteCommandLists); RED for the unsound direction
+- [ ] PF1 Ptah friction (Ptah `docs/crux-friction.md`; P-001..P-006 = existing rows R4-5 / R8 / H7 / R9 / RF2 / H9.3d):
+  - [ ] PF1.a [first free lane, blocker] P-008 incremental build cache soundness: CGU of a generic instantiation
+        (`ArrayList<NodeCache>`) reused after a private type-arg struct changed layout -> stale size -> heap
+        corruption. Key = transitive layout / field hash of every concrete type arg (private too, nested generics,
+        enums, field defaults per f9732de4) in `src/build_cache.cpp` CGU key; RED test on old code (add field to
+        private struct in `ArrayList<T>`, incremental rebuild must miss + run clean); audit other key inputs for the
+        same hole (inline fns, consts, drop glue, layout attrs); Rhift hits it too
+  - [ ] PF1.b [lane A after R4-5] P-009 arrays / slices of borrowed elements (`Slice<StringView>`, `StringView[N]`
+        literal; E0901 at src/checker.cpp:3301): borrow region of the container = join of element regions; pairs
+        with R4-5 containers of `ref` values
+  - [ ] PF1.c [any lane] P-007 composite constants in field defaults (`f32[4] = [0.0; 4]`, const struct literals;
+        E0901 at src/checker.cpp:16255): array repeat / array / struct literals of const elements, also `const` decls
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
