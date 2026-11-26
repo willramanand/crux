@@ -356,6 +356,23 @@ pub fn ArenaList.push(self: &mut Self, value: T) {
     self.count = self.count + 1;
 }
 
+/// The element `i` places after the oldest one not yet taken, or `null` past the end. Sealed
+/// like `push` (D1034): the result carries the list's loans, so it is usable only while every
+/// borrow the stored values hold is live. A frame graph runs its stored `&Fn` passes with
+/// `get(i)` in push order and keeps them for the next frame.
+pub fn ArenaList.get(self: &Self, i: usize): &T? from self {
+    if (i >= self.count - self.start) {
+        return null;
+    }
+    unsafe {
+        let slot = self.ptr.add(self.start + i).cast_const();
+        if let element = &*slot {
+            return element;
+        }
+    }
+    return null;
+}
+
 /// Moves the oldest element out (first pushed, first taken), or `null` when none is left. The
 /// result holds the loans the list holds (a frame graph's `execute` takes its passes in order).
 pub fn ArenaList.pop_front(self: &mut Self): T? from self {

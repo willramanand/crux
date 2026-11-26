@@ -2477,6 +2477,30 @@ class BorrowChecker {
         charge(facts(value) + words(value.results));
         return value;
     }
+    // D1031 / D1034: below a place the current walk reached by dereferencing a pointer that
+    // carries its referent's loans (a fresh arena place, an `ArenaList.get` element), those
+    // loans relative to `fields`; nullopt when no recorded dereference reached it.
+    std::optional<std::vector<Reference>> recorded_carried(const Root& root,
+                                                           const Projection& fields) const {
+        for (const auto& [key, references] : deref_carried) {
+            if (key.root != root || !within(fields, key.fields)) {
+                continue;
+            }
+            const Projection below(fields.begin() + static_cast<std::ptrdiff_t>(key.fields.size()),
+                                   fields.end());
+            std::vector<Reference> result;
+            for (const auto& reference : references) {
+                if (within(reference.at, below)) {
+                    auto inner = reference;
+                    inner.at.erase(inner.at.begin(),
+                                   inner.at.begin() + static_cast<std::ptrdiff_t>(below.size()));
+                    result.push_back(std::move(inner));
+                }
+            }
+            return result;
+        }
+        return std::nullopt;
+    }
     // R4b b7 (D745): the references the ref struct at `path` carries below `extra` (`at`
     // relative to that field): a local's stored value, or a `&R` parameter's carried loans.
     // nullopt = the referent's loans are unknown (a returned origin, a deeper carried level).
@@ -2489,6 +2513,9 @@ class BorrowChecker {
             return field == carried_loans || field == owner_deref || returned_origin(field);
         };
         std::vector<Reference> result;
+        if (auto recorded = recorded_carried(path.root, fields)) {
+            return recorded;
+        }
         if (!fields.empty() && fields[0] == carried_loans && path.root.is_parameter() &&
             std::none_of(fields.begin() + 1, fields.end(), special)) {
             // DF.3b slice 5 (D767): inside a `&R` parameter's referent, below a reference
@@ -2522,26 +2549,7 @@ class BorrowChecker {
             return std::nullopt;
         }
         if (std::any_of(fields.begin(), fields.end(), fresh_field)) {
-            // D1031: below a fresh arena place, the loans the dereferenced pointer carried
-            // (recorded by place_paths for this evaluation); unknown otherwise.
-            for (const auto& [key, references] : deref_carried) {
-                if (key.root != path.root || !within(fields, key.fields)) {
-                    continue;
-                }
-                const Projection below(
-                    fields.begin() + static_cast<std::ptrdiff_t>(key.fields.size()), fields.end());
-                for (const auto& reference : references) {
-                    if (within(reference.at, below)) {
-                        auto inner = reference;
-                        inner.at.erase(inner.at.begin(),
-                                       inner.at.begin() +
-                                           static_cast<std::ptrdiff_t>(below.size()));
-                        result.push_back(std::move(inner));
-                    }
-                }
-                return result;
-            }
-            return std::nullopt;
+            return std::nullopt; // D1031: no recorded dereference reached it
         }
         if (const auto* local = local_find(state, path)) {
             for (const auto& reference : projection(local->value, fields, type).references.def()) {
@@ -3217,7 +3225,8 @@ class BorrowChecker {
     void verify_return(const Value& value, Span span) {
         // R5.6a (D838): a sealed fresh-loan body is audited std code; its result is a new
         // allocation, not a place of its input.
-        if (!region_checks || function.fresh_loan) {
+        // R4-5 slice 3c (D1034): so is `ArenaList.get` (an element of the list's arena block).
+        if (!region_checks || function.fresh_loan || function.carried_view) {
             return;
         }
         if (!function.borrow_source) {
@@ -4895,7 +4904,8 @@ class BorrowChecker {
                 }
             }
             for (const auto& place : result) {
-                if (!place.path.fields.empty() && fresh_field(place.path.fields.back())) {
+                if (!carried.empty() ||
+                    (!place.path.fields.empty() && fresh_field(place.path.fields.back()))) {
                     deref_carried.emplace_back(place.path, carried);
                 }
             }
@@ -5606,7 +5616,8 @@ class BorrowChecker {
                     }
                     // D1031: a reborrow of a fresh arena place (`&mut *r`) carries the
                     // referent's loans itself, as `r` did: they stay live while it is.
-                    if (std::any_of(place.path.fields.begin(), place.path.fields.end(),
+                    if (recorded_carried(place.path.root, place.path.fields) ||
+                        std::any_of(place.path.fields.begin(), place.path.fields.end(),
                                     fresh_field)) {
                         for (auto inner : *carried) {
                             inner.at.insert(inner.at.begin(), carried_loans);
@@ -5704,7 +5715,8 @@ class BorrowChecker {
                         // obligations; the referent's stay with the caller (D148).
                         // R4b b6: a borrowed field of a ref struct local copies its loans.
                         // D1031: a fresh arena place is no local's storage.
-                        const bool fresh = std::any_of(place.path.fields.begin(),
+                        const bool fresh = recorded_carried(place.path.root, place.path.fields) ||
+                                           std::any_of(place.path.fields.begin(),
                                                        place.path.fields.end(), fresh_field);
                         const auto* local = fresh ? nullptr : local_find(state, place.path);
                         // R4b b7: through a `&R` parameter, the field's carried loans (D745).
@@ -5951,6 +5963,30 @@ class BorrowChecker {
                 if (e.fresh_loan && argument_index == 1) {
                     fresh_carried = argument.references.def();
                 }
+                // D1034: `list.get(i)` carries every loan the list holds (root placement).
+                if (e.carried_view && argument_index == 0) {
+                    for (const auto& reference : argument.references.def()) {
+                        const auto loan_path = loans.at(static_cast<size_t>(reference.loan)).path;
+                        // The receiver's borrow remembers what the list held when it was
+                        // taken (D745); the list local itself may be pruned right after.
+                        std::optional<std::vector<Reference>> held;
+                        if (auto found = borrowed_carried.find(reference.loan);
+                            found != borrowed_carried.end()) {
+                            held = found->second;
+                        } else {
+                            held = carried_references(state, loan_path, {}, *arg->type.element);
+                        }
+                        if (!held) {
+                            source.fail("E0902",
+                                        "the loans this list holds could not be identified; "
+                                        "call `get` on a list local",
+                                        arg->span);
+                        }
+                        for (const auto& inner : *held) {
+                            fresh_carried.insert(inner);
+                        }
+                    }
+                }
                 if (e.scoped_spawn && argument_index == 1) {
                     scoped_spawn_scan(argument.references.check(), arg->span);
                     spawned = argument;
@@ -6114,6 +6150,26 @@ class BorrowChecker {
                             position.insert(position.end(), carried.at.begin(), carried.at.end());
                             carried.at = std::move(position);
                             result.references.add(carried);
+                        }
+                    }
+                }
+                // D1034: a `get` result's referent (a list element) carries the list's loans,
+                // each at every borrow position of the element (the list is opaque: which
+                // element holds which loan is unknown).
+                if (e.carried_view) {
+                    for (const auto& [at, kind] : paths) {
+                        const Type& element = *reference_type(e.type, at).element;
+                        std::vector<std::pair<Projection, Type::Form>> inside;
+                        borrow_paths(element, {}, inside);
+                        for (const auto& [below, inner_kind] : inside) {
+                            (void)inner_kind;
+                            for (auto carried : fresh_carried) {
+                                Projection position = at;
+                                position.push_back(carried_loans);
+                                position.insert(position.end(), below.begin(), below.end());
+                                carried.at = std::move(position);
+                                result.references.add(carried);
+                            }
                         }
                     }
                 }

@@ -14330,6 +14330,7 @@ class Checker {
             e->borrow_carried = f.borrow_carried;
             e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
+            e->carried_view = f.carried_view;
             e->store_into = f.store_into;
             e->store_result = f.store_result;
             e->scoped_spawn = f.scoped_spawn;
@@ -17835,12 +17836,14 @@ class Phases {
                     } else {
                         f.result = resolve_type(program, *unit, f.result, f.span);
                     }
-                    // R4-5 slice 3 (D1032): the sealed `Arena.create<ref T>` result carries
-                    // the moved value's loans at its carried position (D1031).
+                    // R4-5 slice 3 (D1032 / D1034): the sealed `Arena.create<ref T>` and
+                    // `ArenaList.get` results carry the referent's loans at the carried
+                    // position (D1031).
                     const bool sealed_carrier =
                         unit->shipped_std && unit->module.name == "std.memory.arena" &&
                         !f.parameters.empty() && f.parameters[0].name == "self" &&
-                        (f.name == "Arena.create" || f.name == "Arena.try_create");
+                        (f.name == "Arena.create" || f.name == "Arena.try_create" ||
+                         f.name == "ArenaList.get");
                     if (references_borrowing(f.result) && !sealed_carrier) {
                         unit->source->fail("E0902",
                                            "returning a reference to a ref struct is not "
@@ -18212,6 +18215,9 @@ class Phases {
                                    f.receiver && f.borrow_from.empty() &&
                                    (f.name == "Arena.create" || f.name == "Arena.try_create") &&
                                    f.parameters[0].type.form == Type::SharedReference;
+                    f.carried_view = unit->shipped_std && unit->module.name == "std.memory.arena" &&
+                                     f.receiver && f.name == "ArenaList.get" &&
+                                     f.parameters[0].type.form == Type::SharedReference;
                     f.foreign_symbol = unit->shipped_std && unit->module.name == "std.dylib" &&
                                        f.receiver && f.name == "Library.symbol" &&
                                        f.generics.size() == 1;
@@ -18235,7 +18241,8 @@ class Phases {
                                 exclusive_source || f.parameters[i].type.contains_mutable_borrow();
                         }
                     }
-                    if (f.result.contains_mutable_borrow() && !f.fresh_loan && !exclusive_source) {
+                    if (f.result.contains_mutable_borrow() && !f.fresh_loan && !f.carried_view &&
+                        !exclusive_source) {
                         unit->source->fail("E0204",
                                            "a mutable returned borrow requires an exclusive input",
                                            f.span);

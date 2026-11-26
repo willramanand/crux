@@ -344,6 +344,7 @@ class Instantiator {
         f->never_result = g.never_result;
         // HX1.4 (L1437 / L1438): the borrow check reads these on the instance too (recheck).
         f->fresh_loan = g.fresh_loan;
+        f->carried_view = g.carried_view;
         f->linear_consumer = g.linear_consumer;
         f->scope_body = g.scope_body;
         f->instance = true;

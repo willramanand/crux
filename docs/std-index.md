@@ -33,7 +33,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::math::linalg` (120 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
-- `std::memory::arena` (11 items, `stdlib/std/memory/arena.cx`)
+- `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
@@ -746,6 +746,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArenaList.new` | fn | `pub fn ArenaList.new(arena: &Arena): Self from arena` | An empty list in `arena`; nothing is allocated until the first push. |
 | `ArenaList.len` | fn | `pub fn ArenaList.len(self: &Self): usize` | The number of elements not yet taken by `pop_front`. |
 | `ArenaList.push` | fn | `pub fn ArenaList.push(self: &mut Self, value: T)` | Appends `value`; the list then carries the loans `value` carries. |
+| `ArenaList.get` | fn | `pub fn ArenaList.get(self: &Self, i: usize): &T? from self` | The element `i` places after the oldest one not yet taken, or `null` past the end. |
 | `ArenaList.pop_front` | fn | `pub fn ArenaList.pop_front(self: &mut Self): T? from self` | Moves the oldest element out (first pushed, first taken), or `null` when none is left. |
 
 ## `std::memory::core`

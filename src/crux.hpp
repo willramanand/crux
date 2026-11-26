@@ -1199,6 +1199,8 @@ struct Expr {
     bool operands_first = false;
     // R5.6a (D838): a call to a sealed fresh-loan fn (Function::fresh_loan).
     bool fresh_loan = false;
+    // R4-5 slice 3c (D1034): a call to the sealed `ArenaList.get` (Function::carried_view).
+    bool carried_view = false;
     // SA.12 (D-C314): the callee's store plan (Function::store_into) and its `T from d` result
     // (Function::store_result).
     StorePlan store_into;
@@ -1388,6 +1390,9 @@ struct Function {
     // std::memory::arena only (sealed by path, no user annotation): `&self -> &mut T`, each result
     // a fresh place.
     bool fresh_loan = false;
+    // R4-5 slice 3c (D1034): the shipped `ArenaList.get` (sealed by path): its `&T? from self`
+    // result also carries every loan the list holds (the elements' borrows).
+    bool carried_view = false;
     // H9.2 (spec 14): the shipped std::dylib `Library.symbol<F>` (sealed by path): F must be an
     // `extern C fn` pointer type or a raw pointer at each call (E0872).
     bool foreign_symbol = false;

@@ -9902,6 +9902,42 @@ fn main():i32{
                     "arena.reset();var p=Pass{log:0};g.execute(&mut p);return p.log;}\n", "E0202")
         self.reject(head + "fn main():i32{" + arena + "var n:i32=0;let r=arena.create(fn(k:i32){n+=k;});"
                     "n=1;r(1);return n;}\n", "E0202")
+        # Slice 3c (D1034): `list.get(i)` is a `&T` view whose referent carries every loan the
+        # list holds, so `*r` reads a stored `&u32` (or `&Fn` pass) back and the list stays
+        # in place for the next frame. Old compiler: no `get`.
+        lists = head.replace("import std::memory::AllocRef;",
+                             "import std::memory::AllocRef;\nimport std::memory::arena::ArenaList;"
+                             ) + "type Run=&Fn(i32):i32;\n"
+        for name, body in {
+            "sum": ("let a:u32=30;let b:u32=12;var l=ArenaList<&u32>.new(&arena);l.push(&a);"
+                    "l.push(&b);var s:u32=0;var i:usize=0;while(i<l.len()){if let r=l.get(i){s+=**r;}"
+                    "i+=1;}return s as i32;"),
+            "load": ("let b:u32=42;var l=ArenaList<&u32>.new(&arena);l.push(&b);"
+                     "if let r=l.get(0){let x=*r;return (*x) as i32;}return 0;"),
+            "outlives list": ("let a:u32=1;let b:u32=42;var keep=&a;{var l=ArenaList<&u32>.new(&arena);"
+                              "l.push(&b);if let r=l.get(0){keep=*r;}}return (*keep) as i32;"),
+            "fn twice": ("let s:i32=20;var l=ArenaList<Run>.new(&arena);"
+                         "let c=arena.create(fn(k:i32):i32{return k+s;});l.push(&*c);var t:i32=0;"
+                         "var i:usize=0;while(i<2){if let r=l.get(0){t+=(*r)(1);}i+=1;}return t;"),
+        }.items():
+            text = lists + "fn main():i32{" + arena + body + "}\n"
+            with self.subTest(name):
+                self.accept(text, env=sparse)
+                self.native(text, exit_code=42)
+        self.accept(lists + "fn first(l:&ArenaList<&u32>):u32{if let r=l.get(0){let x=*r;return *x;}"
+                    "return 0;} fn main():i32{return 0;}\n", env=sparse)
+        for name, (body, code) in {
+            # The `*r` copy holds the stored `&b`; b dies with the block.
+            "get escape": ("let a:u32=1;var keep=&a;{let b:u32=2;var l=ArenaList<&u32>.new(&arena);"
+                           "l.push(&b);if let r=l.get(0){keep=*r;}}return (*keep) as i32;", "E0204"),
+            "write while viewed": ("var b:u32=2;var l=ArenaList<&u32>.new(&arena);l.push(&b);"
+                                   "if let r=l.get(0){b=5;return (**r) as i32;}return 0;", "E0202"),
+            "push while viewed": ("let a:u32=1;let b:u32=2;var l=ArenaList<&u32>.new(&arena);l.push(&b);"
+                                  "if let r=l.get(0){l.push(&a);return (**r) as i32;}return 0;", "E0202"),
+        }.items():
+            for env in (None, sparse):
+                with self.subTest(name, sparse=env is not None):
+                    self.reject(lists + "fn main():i32{" + arena + body + "}\n", code, env=env)
 
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
