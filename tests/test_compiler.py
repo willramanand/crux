@@ -1441,7 +1441,11 @@ class CompilerTests(unittest.TestCase):
         deep="module result_depth; enum E{bad,} fn f(r:"+nested+"){discard r;} fn main(){}"
         self.accept(deep)
         self.reject(deep,"E0002",env={"CRUX_INTERNAL_STACK_SIZE":str(8<<20)})
-        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0204")
+        # RF1.c (82d0b719): a shared-ref result with no borrowed input is legal in the signature
+        # (static loans only); the borrow pass rejects a non-static loan. `&mut` still fails early.
+        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&mut i32,E>>{return ok(1);} fn main(){}","E0204")
+        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{let x=1;return err(ok(&x));} fn main(){}","E0204")
+        self.accept("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{return ok(1);} fn main(){}")
 
     def test_nested_result_partial_arguments(self):
         body="module absent_argument; enum E{bad,} fn read():i32 fails E{return err(.bad);} fn take(r:Result<i32,E>?,n:i32){discard r;} fn work() fails E{take(null,try read());return ok();} fn main():i32{return match work(){ok()=>0,err(_)=>42,};}"
@@ -18007,13 +18011,15 @@ fn main(): i32 {
         data = self.reject(std + "fn main() { let b = S<ArrayList<Cell<i32>>> { p: null }; }\n",
                            "E0863")
         self.assertTrue(any("InteriorMut" in d["message"] for d in data["diagnostics"]), data)
-        # HX1.6 (R5.6b nit): Arena holds its AllocRef and Cell bump state, so `&Arena` never
-        # crosses threads (neither Share nor Transfer).
-        for holder in ["S", "X"]:
+        # HX1.6 / fd721dd1: Arena's Cell bump state mutates through `&Arena`, so it is never
+        # Share; it is Transfer (every loan it hands out pins it, so no loan outlives a move).
+        arena_std = std.replace("module main;", "module main; import std::memory::arena::Arena;")
+        for holder in ["S"]:
             with self.subTest(std="Arena", marker=holder):
-                self.reject(std.replace("module main;", "module main; import std::memory::arena::Arena;")
-                            + "fn main() { let b = " + holder + "<Arena> { p: null }; }\n",
+                self.reject(arena_std + "fn main() { let b = " + holder + "<Arena> { p: null }; }\n",
                             "E0863")
+        with self.subTest(std="Arena", marker="X"):
+            self.accept(arena_std + "fn main() { let b = X<Arena> { p: null }; }\n")
         # The shared-allocator list D859 named: over an AtomicShared count it moves; a
         # non-atomic Shared or a Cell-counting allocator never reaches AllocRef.shared.
         shared = ("module main; import std::collection::ArrayList;"
