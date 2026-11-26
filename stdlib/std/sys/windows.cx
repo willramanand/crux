@@ -527,13 +527,17 @@ const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_SHARING_VIOLATION: u32 = 32;
 /// Extra MoveFileExW attempts after ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION.
 const RENAME_RETRIES: u32 = 7;
+/// First retry wait; each later wait doubles (5, 10, .. 320 ms).
+const RENAME_FIRST_WAIT_MS: u32 = 5;
 
 /// Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one
 /// volume, not flushed: D986). Replacing a file another process holds open without delete
 /// sharing (an on-access scanner or indexer reading a just written file) fails with
 /// ERROR_ACCESS_DENIED for as long as that handle lives; such handles are short-lived, so up to
-/// `RENAME_RETRIES` retries 5 ms apart ride them out (as ObjectStore::put in build_cache.cpp).
-/// A lasting holder still fails `permission_denied`.
+/// `RENAME_RETRIES` retries with doubling waits (5 ms first) ride them out. Sleep rounds up to
+/// the system timer tick (~15.6 ms by default), so the whole retry window is 635 ms at 1 ms
+/// timer resolution and ~700 ms at the default. A lasting holder still fails
+/// `permission_denied`, after that window.
 pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
     var wide_from = ArrayList<u16>.new();
     var wide_to = ArrayList<u16>.new();
@@ -545,6 +549,7 @@ pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
     let a: Slice<u16> = wide_from.as_slice();
     let b: Slice<u16> = wide_to.as_slice();
     var attempt: u32 = 0;
+    var wait_ms: u32 = RENAME_FIRST_WAIT_MS;
     while (true) {
         // SAFETY: both names are NUL-terminated and outlive the call.
         unsafe {
@@ -562,8 +567,9 @@ pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
         attempt += 1;
         // SAFETY: a finite wait.
         unsafe {
-            Sleep(5);
+            Sleep(wait_ms);
         }
+        wait_ms *= 2;
     }
     if (status == 0) {
         return err(win32_code(code));
