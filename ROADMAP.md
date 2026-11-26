@@ -1807,6 +1807,12 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
   - [ ] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
   - [ ] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
+  - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)
+  - [ ] RF2.d Rhift G2 / G3 friction (Rhift `docs/crux-friction.md` F-029+; none filed yet 2026-11-26): lead
+        adds one RF2.d.N row per new F-number at each lane merge, Rhift rows first; closes when Rhift G3 lands
+  - [ ] RF2.e Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
+        L-3 test skip, H9-2 SAL / vk.xml pointer contracts, L-7 `const fn` + `reflect`, R4-12 field iteration,
+        R9-2 / R9-3 leaf futures + cancel on drop (R9 async design first; Ptah P-004 shares it), H7.4-H7.10
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 Next-gen tiers (V0b gap list, `docs/architecture/vortex-rewrite.md` §10.3; after G4, each = own Rhift step 0 + per-feature
