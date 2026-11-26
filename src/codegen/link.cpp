@@ -145,10 +145,73 @@ fs::path asan_runtime_dll() {
     return fs::path(CRUX_ASAN_DLL);
 }
 
+namespace {
+// The joined line, or linker + `@response_file` when it is over link_response_threshold().
+std::vector<std::string> with_response_file(std::vector<std::string> arguments,
+                                            const fs::path& response_file) {
+    // The joined length as the command line holds it: each argument quoted, space-separated
+    // (the response file's newline separators count the same).
+    std::string listed;
+    for (std::size_t i = 1; i < arguments.size(); ++i) {
+        listed += response_file_argument(arguments[i]);
+        listed += '\n';
+    }
+    const std::size_t joined = response_file_argument(arguments[0]).size() + listed.size();
+    if (joined <= link_response_threshold()) {
+        return arguments;
+    }
+    write_file(response_file, response_file_bytes(listed));
+    return {arguments[0], "@" + response_file.string()};
+}
+std::vector<std::string> expand_link_line(const char* const* captured,
+                                          const std::vector<std::string>& objects,
+                                          const fs::path& output, const fs::path& response_file,
+                                          const std::vector<std::string>& extra);
+} // namespace
+
 std::vector<std::string> link_command(const std::vector<std::string>& objects,
                                       const fs::path& output, const fs::path& response_file,
                                       const std::vector<std::string>& extra) {
     static const char* const captured[] = {CRUX_LINK_ARGUMENTS nullptr};
+    return expand_link_line(captured, objects, output, response_file, extra);
+}
+
+bool shared_link_available() {
+    static const char* const captured[] = {CRUX_LINK_SHARED_ARGUMENTS nullptr};
+    return captured[0] != nullptr;
+}
+
+std::vector<std::string> shared_link_command(const std::vector<std::string>& objects,
+                                             const fs::path& output, const fs::path& response_file,
+                                             const std::vector<std::string>& extra) {
+    static const char* const captured[] = {CRUX_LINK_SHARED_ARGUMENTS nullptr};
+    return expand_link_line(captured, objects, output, response_file, extra);
+}
+
+bool archive_available() {
+    return !std::string_view(CRUX_ARCHIVER_PATH).empty();
+}
+
+std::vector<std::string> archive_command(const std::vector<std::string>& members,
+                                         const fs::path& output, const fs::path& response_file) {
+    std::vector<std::string> arguments{fs::path(CRUX_ARCHIVER_PATH).string()};
+#ifdef _WIN32
+    // lld-link's llvm-lib mode (deterministic, no timestamps): archive inputs are flattened
+    // into the output's members.
+    arguments.insert(arguments.end(), {"/lib", "/nologo", "/out:" + output.string()});
+#else
+    // q + L: append the members, an archive input's members flattened; D: no timestamps / ids.
+    arguments.insert(arguments.end(), {"qcsDL", output.string()});
+#endif
+    arguments.insert(arguments.end(), members.begin(), members.end());
+    return with_response_file(std::move(arguments), response_file);
+}
+
+namespace {
+std::vector<std::string> expand_link_line(const char* const* captured,
+                                          const std::vector<std::string>& objects,
+                                          const fs::path& output, const fs::path& response_file,
+                                          const std::vector<std::string>& extra) {
     const std::string_view input = CRUX_LINK_INPUT_PLACEHOLDER,
                            placeholder = CRUX_LINK_OUTPUT_PLACEHOLDER;
     std::vector<std::string> arguments{fs::path(CRUX_LINKER_PATH).string()};
@@ -173,20 +236,9 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
     }
 #endif
     arguments.insert(arguments.end(), extra.begin(), extra.end());
-    // The joined length as the command line holds it: each argument quoted, space-separated
-    // (the response file's newline separators count the same).
-    std::string listed;
-    for (std::size_t i = 1; i < arguments.size(); ++i) {
-        listed += response_file_argument(arguments[i]);
-        listed += '\n';
-    }
-    const std::size_t joined = response_file_argument(arguments[0]).size() + listed.size();
-    if (joined <= link_response_threshold()) {
-        return arguments;
-    }
-    write_file(response_file, response_file_bytes(listed));
-    return {arguments[0], "@" + response_file.string()};
+    return with_response_file(std::move(arguments), response_file);
 }
+} // namespace
 
 namespace {
 // Library names as vendor_c.py lib_dir() accepts them: never a path, never `..`.

@@ -933,6 +933,9 @@ void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee
         api.LLVMSetLinkage(current, LLVMPrivateLinkage);
     } else if (linkage == "external") {
         // R6a.1 `export C fn`: external linkage, default visibility (the LLVM default).
+    } else if (linkage == "dllexport") {
+        // RF2.a1: an `export C fn` of a Windows DLL.
+        api.LLVMSetDLLStorageClass(current, LLVMDLLExportStorageClass);
     } else if (linkage == "hidden") {
         // A function other CGUs call (D34): external linkage (the default), hidden visibility.
         api.LLVMSetVisibility(current, LLVMHiddenVisibility);

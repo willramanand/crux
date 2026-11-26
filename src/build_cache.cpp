@@ -296,6 +296,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     if (!context.unsafe_checks.empty()) {
         field(base, "unsafe-checks=" + context.unsafe_checks);
     }
+    if (!context.library.empty()) {
+        field(base, "library=" + context.library);
+    }
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {

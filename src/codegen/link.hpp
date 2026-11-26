@@ -22,6 +22,21 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
                                       const std::filesystem::path& output,
                                       const std::filesystem::path& response_file,
                                       const std::vector<std::string>& extra = {});
+// RF2.a1 (library-output.md): the captured `clang -### -shared` line, expanded like
+// link_command (Windows: `-dll`, no `-implib:`, the caller adds `/IMPLIB:`; Linux: `-shared`).
+// Unavailable (not captured on this host) when shared_link_available() is false.
+bool shared_link_available();
+std::vector<std::string> shared_link_command(const std::vector<std::string>& objects,
+                                             const std::filesystem::path& output,
+                                             const std::filesystem::path& response_file,
+                                             const std::vector<std::string>& extra = {});
+// RF2.a1: a static library of `members` (objects + archives, archive members flattened):
+// `lld-link /lib` on Windows, `llvm-ar qcsDL` on Linux; deterministic bytes. The output must
+// not exist (llvm-ar appends). Unavailable when archive_available() is false.
+bool archive_available();
+std::vector<std::string> archive_command(const std::vector<std::string>& members,
+                                         const std::filesystem::path& output,
+                                         const std::filesystem::path& response_file);
 // H1.5 (D82): the link arguments `--sanitize=<set>` appends (`address`, `fuzzer`,
 // `address,fuzzer`; empty: that set's runtime was not captured on this host).
 std::vector<std::string> sanitizer_link_arguments(std::string_view set);

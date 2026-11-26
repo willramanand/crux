@@ -853,6 +853,11 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-variadic-twins")
   set_tests_properties(c-variadic-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # RF2.a1 (library-output.md): --lib shared / static vs clang C hosts, exports exact, O0 + O2.
+  add_test(NAME library-output COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_library_output.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-library-output")
+  set_tests_properties(library-output PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG}")
   # H9.2a: std::dylib load / call / close of a ctest-built DLL / .so + search-path mitigations.
   add_test(NAME std-dylib COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_dylib.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-dylib")

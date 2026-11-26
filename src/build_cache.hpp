@@ -60,6 +60,9 @@ struct CguKeyContext {
     // H2.4a (D581): `on` / `off` when --unsafe-checks differs from the level's default; empty =
     // default and keyed exactly as before.
     std::string unsafe_checks = {};
+    // RF2.a1: `shared` / `static` for a library build (shared on Windows = dllexport objects);
+    // empty = executable and keyed exactly as before.
+    std::string library = {};
 };
 // One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-5", the
 // context, and per unit the CGU lowers (one, or every unit for the whole-program CGU) its source

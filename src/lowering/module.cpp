@@ -390,7 +390,8 @@ Backend::~Backend() {
 }
 std::string Backend::linkage(const Function& f) const {
     if (f.c_abi == Function::CAbi::Export) {
-        return "external"; // R6a.1: a C caller links to it by its plain name
+        // R6a.1: a C caller links to it by its plain name; RF2.a1: a DLL exports it.
+        return options.dll_export ? "dllexport" : "external";
     }
     if (f.instance) {
         // D116: every CGU using a generic instance holds its own copy; the linker keeps one.

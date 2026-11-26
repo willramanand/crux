@@ -78,7 +78,8 @@ void help() {
               << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
                  "--trace-resources, --emit-llvm (keep the cache slot's "
                  "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
-                 "no link; any --target), --error-limit N (per-file parser "
+                 "no link; any --target), --lib shared|static (build: a library of the "
+                 "`export C fn`s, no main), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit
               << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
@@ -445,6 +446,8 @@ static int run_compiler(int argc, char** argv) {
     auto debug_level = LoweringOptions::Debug::None;
     // H1.5: `--sanitize=` set (empty = off); slice 5d: `--fuzz-target=` (fuzzer sets only).
     std::string sanitize, fuzz_target;
+    // RF2.a1 (library-output.md): `--lib shared|static`; empty = executable.
+    std::string library_kind;
     // R6a.8: `--link-lib=NAME` system libraries, in first-use order.
     std::vector<std::string> link_libraries;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
@@ -623,6 +626,11 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", "--remap-path-prefix takes FROM=TO", {0, 0});
                 }
                 remap.emplace_back(pair.substr(0, split), pair.substr(split + 1));
+            } else if (arg == "--lib") {
+                library_kind = value();
+                if (library_kind != "shared" && library_kind != "static") {
+                    source.fail("E0005", "--lib takes shared or static", {0, 0});
+                }
             } else if (arg == "--test") {
                 test_build = true;
             } else if (arg == "--test-modules") {
@@ -736,6 +744,13 @@ static int run_compiler(int argc, char** argv) {
         // H7.0b (D919): objects only, so the commands that link or run refuse it.
         if (emit_obj && command != "build") {
             source.fail("E0005", "--emit-obj is a build option (objects, no link or run)", {0, 0});
+        }
+        // RF2.a1 (D-C379): a library is a build mode; nothing to run, no test / fuzz entry.
+        const bool library = !library_kind.empty();
+        if (library && (command != "build" || emit_obj || test_build || !sanitize.empty())) {
+            source.fail("E0005",
+                        "--lib is a build option and takes no --emit-obj, --test or --sanitize",
+                        {0, 0});
         }
         if (emit_obj && (emit_llvm || !sanitize.empty() || test_build)) {
             source.fail("E0005",
@@ -946,6 +961,9 @@ static int run_compiler(int argc, char** argv) {
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
             link_identity = "crux-link-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
+            if (library) {
+                link_identity += "\nlibrary=" + library_kind; // RF2.a1: another link line
+            }
             // D-C37: the test-only vendored metadata / root overrides change what is linked.
             for (const char* name : {"CRUX_INTERNAL_VENDOR_LINKS", "CRUX_INTERNAL_VENDOR_ROOT"}) {
                 if (const auto value = environment_value(name); value && !value->empty()) {
@@ -995,7 +1013,8 @@ static int run_compiler(int argc, char** argv) {
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
         // R6a-5: the panic gate is no part of the request identity, so a gated build never takes
         // the fast path (a hit would skip the gate the previous, ungated build never ran).
-        const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj &&
+        // RF2.a1: library builds always run (the no-op manifest keys on the kind at RF2.a2).
+        const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj && !library &&
                                      layout_path.empty() && panic_gate.entries.empty() &&
                                      panic_gate.allowlist_path.empty() && fault == IrFault::None &&
                                      noop_allowed(request);
@@ -1080,7 +1099,18 @@ static int run_compiler(int argc, char** argv) {
         }
         active = "types";
         timings.measure("resolve_and_typecheck",
-                        [&] { check(program, command != "check" && !test_build); });
+                        [&] { check(program, command != "check" && !test_build && !library); });
+        if (library && !syntax_failed) {
+            // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
+            for (const auto& f : program.units[0]->module.functions) {
+                if (f.name == "main") {
+                    source.fail("E0005",
+                                "a --lib root must not define fn main (one root builds one "
+                                "artifact: drop main or build an executable)",
+                                f.span);
+                }
+            }
+        }
         if (syntax_failed) {
             // Types covered only what parsed: `partial` (a type error there makes it `failed`,
             // above); an incomplete file is never borrow-checked or lowered (D227, D267).
@@ -1205,6 +1235,15 @@ static int run_compiler(int argc, char** argv) {
         if (emit_obj && output.empty()) {
             // D919: a directory of objects, one per CGU, beside the default executables.
             output = fs::path(".crux") / "build" / (entry_module.name + "-" + target + "-obj");
+            require_no_links({}, output.parent_path(), "build output directory");
+        }
+        if (output.empty() && library) {
+            // RF2.a1: `<name>.dll` / `<name>.lib` on Windows, `lib<name>.so` / `lib<name>.a`.
+            const bool windows = std::string_view(selected->os) == "windows";
+            const bool shared = library_kind == "shared";
+            output = fs::path(".crux") / "build" /
+                     ((windows ? "" : "lib") + entry_module.name +
+                      (windows ? (shared ? ".dll" : ".lib") : (shared ? ".so" : ".a")));
             require_no_links({}, output.parent_path(), "build output directory");
         }
         if (output.empty()) {
@@ -1380,7 +1419,7 @@ static int run_compiler(int argc, char** argv) {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),
                              triple, release, trace_resources, emit_llvm, debug_name, remap_text,
-                             sanitize_key, unsafe_checks_key},
+                             sanitize_key, unsafe_checks_key, library_kind},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
@@ -1436,6 +1475,10 @@ static int run_compiler(int argc, char** argv) {
             // are published together, so a failed link leaves no partial PDB and the published
             // executable never names a stale one.
             const RemoveOnExit staged_pdb(staged_link.pdb);
+            // RF2.a1: a Windows DLL's import library, published with it.
+            auto implib_name = staged_link.pdb;
+            implib_name.replace_extension(".implib.lib");
+            const RemoveOnExit staged_implib(implib_name);
             const LoweringOptions lowering_options{
                 trace_resources,
                 fault == IrFault::Type,
@@ -1448,7 +1491,8 @@ static int run_compiler(int argc, char** argv) {
                 thread_sanitizer,
                 fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string(),
                 unsafe_checks,
-                test_build};
+                test_build,
+                library_kind == "shared" && std::string_view(selected->os) == "windows"};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -1802,8 +1846,55 @@ static int run_compiler(int argc, char** argv) {
                     }
                 }
             }
-            const auto link_args = link_command(link_inputs, staged_output.path,
-                                                staging.path / "link.rsp", link_extra);
+            // RF2.a1 (library-output.md): a shared library links the captured -shared line (+ a
+            // Windows import library, a Linux soname and an export list of exactly the
+            // `export C fn`s); a static one archives the same inputs (objects, runtime, helpers).
+            const bool windows_os = std::string_view(selected->os) == "windows";
+            if (library_kind == "shared" && !shared_link_available()) {
+                source.fail("E9002",
+                            "shared libraries are unavailable: the compiler captured "
+                            "no -shared link line; reconfigure the compiler",
+                            {0, 0});
+            }
+            if (library_kind == "static" && !archive_available()) {
+                source.fail("E9002",
+                            "static libraries are unavailable: no archiver (llvm-ar) "
+                            "was found when the compiler was configured",
+                            {0, 0});
+            }
+            if (library_kind == "shared") {
+                if (windows_os) {
+                    // The DLL links under its staged name; a name-only module definition makes
+                    // the export table and import library name the published file (exports
+                    // still come from dllexport, D-C380).
+                    const auto definition = staging.path / "library.def";
+                    write_file(definition, "LIBRARY \"" + output.filename().string() + "\"\n");
+                    link_extra.push_back("/DEF:" + definition.string());
+                    link_extra.push_back("/IMPLIB:" + staged_implib.path.string());
+                } else {
+                    std::string script = "{\n  global:\n";
+                    for (const auto& unit : program.units) {
+                        for (const auto& f : unit->module.functions) {
+                            if (f.c_abi == Function::CAbi::Export) {
+                                script += "    " + f.link_name + ";\n";
+                            }
+                        }
+                    }
+                    script += "  local: *;\n};\n";
+                    const auto exports = staging.path / "exports.map";
+                    write_file(exports, script);
+                    link_extra.push_back("-soname=" + output.filename().string());
+                    link_extra.push_back("--version-script=" + exports.string());
+                }
+            }
+            const auto link_args =
+                library_kind == "static"
+                    ? archive_command(link_inputs, staged_output.path, staging.path / "link.rsp")
+                : library_kind == "shared"
+                    ? shared_link_command(link_inputs, staged_output.path,
+                                          staging.path / "link.rsp", link_extra)
+                    : link_command(link_inputs, staged_output.path, staging.path / "link.rsp",
+                                   link_extra);
             // Test-only (vendor-cruxc-link ctest): CRUX_INTERNAL_LINK_LINE=<file> records the
             // link arguments, one per line.
             if (const auto line_file = environment_value("CRUX_INTERNAL_LINK_LINE")) {
@@ -1887,6 +1978,11 @@ static int run_compiler(int argc, char** argv) {
                     ("." + dll.filename().string() + ".crux-staged-" + unique_suffix()));
                 fs::copy_file(dll, staged_dll.path, fs::copy_options::overwrite_existing);
                 publish_file(staged_dll.path, output.parent_path() / dll.filename());
+            }
+            if (fs::exists(staged_implib.path, ignored)) {
+                auto implib = output;
+                implib.replace_extension(".lib");
+                publish_file(staged_implib.path, implib);
             }
             publish_file(staged_output.path, output);
             // D-C8 / D-C34: `<output>.THIRD_PARTY_NOTICES.txt` when vendored C linked; a build

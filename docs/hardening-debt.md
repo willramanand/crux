@@ -2246,3 +2246,5 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] lang | L-6: literal coercion inside a generic fn (`Flags<T>`), > 32 variants E0102 and `.a | .b` as a call argument of a generic param untested
 - [ ] test | L-3: a skip reason with a line break shows only its first line; a test printing `crux-test-skip ` then calling `process::exit(77)` reads as skipped (src/project_main.cpp run_unit_tests)
 - [ ] test | L-3: no `--fail-on-skip` / skip-count gate for CI (D1050); LSP test lens shows no skipped state
+- [ ] library-output | RF2.a1: no LoadLibrary / dlopen host and no Crux `std::dylib` host over a --lib shared build (C host links the import lib / -l only); two Crux static libs in one host = duplicate runtime symbols, no named error yet (D-C381) | tests/interop_twins/test_library_output.py
+- [ ] library-output | RF2.a1: `--lib` with vendored C on Linux static: `llvm-ar L` flattening of vendored archives untested; `--lib` input fast path off (every build relinks) until RF2.a2 | src/main.cpp library link branch

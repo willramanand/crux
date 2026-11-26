@@ -2334,6 +2334,10 @@ struct LoweringOptions {
     // runs them through the runtime's crux_test_main (the root module's own `main` is not the
     // entry). Off = tests are not lowered, IR byte-identical.
     bool test = false;
+    // RF2.a1 (library-output.md, D-C380): `--lib shared` on Windows: every `export C fn` gets
+    // the `dllexport` storage class (lld-link builds the DLL export table + import library).
+    // Off = IR byte-identical.
+    bool dll_export = false;
 };
 // `path` with the last `remap` prefix that matches on a component boundary replaced (or
 // unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.

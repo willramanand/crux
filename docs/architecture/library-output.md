@@ -115,3 +115,28 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
 - RF2.b2 Round-trip twin (bind-c + clang) + C++17 compile + regression guard + manual.
 
 ## Notes (filled per step)
+
+### RF2.a1 (branch rf2-ab)
+
+- `cruxc build <root.cx> --lib shared|static [-o out]`: build only; refuses `--emit-obj`, `--test`,
+  `--sanitize`, `run`; a root with `fn main` = E0005 (no new code). Default outputs
+  `.crux/build/<module>.dll|.lib` / `lib<module>.so|.a`.
+- Link: scripts/link_command.cmake captures the driver's `-shared` line whole (`CRUX_LINK_SHARED_ARGUMENTS`;
+  the driver's `-implib:` dropped) and the archiver (`CRUX_ARCHIVER_PATH`: lld-link itself on Windows, run
+  as `/lib`; `llvm-ar qcsDL` on Linux, archive inputs flattened). src/codegen/link.cpp
+  `shared_link_command` / `archive_command` share link_command's response-file path.
+- Windows shared: `LoweringOptions::dll_export` -> linkage `dllexport` (llvm_sink + text sink) on every
+  `export C fn`; the DLL links under its staged name, so a name-only `.def` (`LIBRARY "<name>.dll"`, no
+  EXPORTS) makes the export table + import lib name the published file; `/IMPLIB:` staged + published as
+  `<name>.lib`. Linux shared: `-soname=<file>` + a version script listing exactly the `export C fn`s
+  (`local: *`), so runtime / std symbols stay out of `.dynsym`.
+- Static: objects + runtime object + vendored archives + int128 helpers into one archive; no PDB (objects
+  keep their CodeView / DWARF).
+- Keys: CGU key context `library=<kind>` (dllexport changes objects), link identity `library=<kind>`; the
+  input-manifest fast path is off for library builds until RF2.a2 keys the no-op manifest on the kind.
+- Debug: `--debug=full` shared on Windows writes `<name>.pdb` beside the DLL (same H1.1 path as exes).
+- Size (Windows, O2, fixture with 6 exports): DLL 147456 B, static lib 762632 B (runtime + helpers
+  members); hello `--release` exe path unchanged (dll_export off = IR byte-identical).
+- ctest `library-output` (tests/interop_twins/test_library_output.py): shared + static, O0 + O2, export
+  list exact, clang C host (scalar, `c struct` by value in / out, callback, pointer), panic in an export
+  ends the host non-zero with the panic text, two builds byte-identical, `main` + bad kind refused.

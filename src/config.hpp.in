@@ -20,7 +20,11 @@
 #define CRUX_LINK_ASAN_FUZZER_ARGUMENTS @CRUX_LINK_ASAN_FUZZER_ARGUMENTS_CXX@
 // R8.2 (D-R8.11): the -fsanitize=thread line's additions (Linux hosts only; empty elsewhere).
 #define CRUX_LINK_TSAN_ARGUMENTS @CRUX_LINK_TSAN_ARGUMENTS_CXX@
+// RF2.a1: the driver's -shared line, whole (empty: no shared libraries on this host).
+#define CRUX_LINK_SHARED_ARGUMENTS @CRUX_LINK_SHARED_ARGUMENTS_CXX@
 // clang-format on
+// RF2.a1: the static-library archiver (lld-link /lib on Windows, llvm-ar on Linux); "" if none.
+#define CRUX_ARCHIVER_PATH R"(@CRUX_ARCHIVER@)"
 // H1.5 (D510): absolute path of the ASan runtime DLL copied beside a sanitized exe; "" if none.
 #define CRUX_ASAN_DLL R"(@CRUX_ASAN_DLL@)"
 // H1.6 (D85): absolute llvm-symbolizer for `crux symbolize`; "" or *-NOTFOUND if none.
