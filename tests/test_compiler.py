@@ -9939,6 +9939,52 @@ fn main():i32{
                 with self.subTest(name, sparse=env is not None):
                     self.reject(lists + "fn main():i32{" + arena + body + "}\n", code, env=env)
 
+    def test_arena_frame_graph(self):
+        # R4-5 slice 3d (spec notes `### 9`): the frame-graph shape end to end, the graph in a
+        # user module. Passes are closure envs created in the arena (D1032), stored as `&Fn`
+        # views in an ArenaList beside the graph's `from arena` loan (D1033), and run in push
+        # order by `get` (D1034) on two frames: (0 + 20 + 1) then (21 + 20 + 1) = 42. O0 + O2,
+        # sparse crosscheck. Old compiler: every borrowed create E0204, no `get`.
+        graph = ("module render::graph;\nimport std::memory::arena::Arena;\n"
+                 "import std::memory::arena::ArenaList;\npub struct Pass{pub log:i32;}\n"
+                 "pub type PassFn=&Fn(&mut Pass);\npub ref struct Graph{passes:ArenaList<PassFn>;}\n"
+                 "pub fn Graph.begin(arena:&Arena):Graph from arena{"
+                 "return Graph{passes:ArenaList<PassFn>.new(arena)};}\n"
+                 "pub fn Graph.pass<ref F:Fn(&mut Pass)>(self:&mut Graph,f:&F){self.passes.push(f);}\n"
+                 "pub fn Graph.execute(self:&Graph,p:&mut Pass){var i:usize=0;"
+                 "while(i<self.passes.len()){if let f=self.passes.get(i){(*f)(p);}i+=1;}}\n")
+        head = ("module main;\nimport std::memory::arena::Arena;\nimport std::memory::AllocRef;\n"
+                "import render::graph::Graph;\nimport render::graph::Pass;\n"
+                "fn main():i32{")
+        sparse = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1",
+                      CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        frame = ("let arena=Arena.new(AllocRef.heap());let s:i32=20;var g=Graph.begin(&arena);"
+                 "g.pass(&*arena.create(fn(p:&mut Pass){p.log=p.log+s;}));"
+                 "g.pass(&*arena.create(fn(p:&mut Pass){p.log=p.log+1;}));"
+                 "var p=Pass{log:0};g.execute(&mut p);g.execute(&mut p);return p.log;}\n")
+        source = self.import_program({"main.cx": head + frame, "render/graph.cx": graph})
+        data = self.envelope(self.invoke("check", source, "--format", "json", env=sparse))
+        self.assertEqual(data["status"], "success", data)
+        for name, (body, code) in {
+            # The pass captures `s`, dead before the frame runs.
+            "pass dangles": ("let arena=Arena.new(AllocRef.heap());var g=Graph.begin(&arena);"
+                             "{let s:i32=20;g.pass(&*arena.create(fn(p:&mut Pass){p.log=p.log+s;}));}"
+                             "var p=Pass{log:0};g.execute(&mut p);return p.log;}\n", "E0204"),
+            "captured write": ("let arena=Arena.new(AllocRef.heap());var s:i32=20;var g=Graph.begin(&arena);"
+                               "g.pass(&*arena.create(fn(p:&mut Pass){p.log=p.log+s;}));s=3;"
+                               "var p=Pass{log:0};g.execute(&mut p);return p.log;}\n", "E0202"),
+            "reset before execute": ("var arena=Arena.new(AllocRef.heap());let s:i32=20;"
+                                     "var g=Graph.begin(&arena);"
+                                     "g.pass(&*arena.create(fn(p:&mut Pass){p.log=p.log+s;}));arena.reset();"
+                                     "var p=Pass{log:0};g.execute(&mut p);return p.log;}\n", "E0202"),
+        }.items():
+            for env in (None, sparse):
+                with self.subTest(name, sparse=env is not None):
+                    source = self.module_fixture({"main.cx": head + body, "render/graph.cx": graph})
+                    data = self.envelope(self.invoke("check", source, "--format", "json", env=env))
+                    self.assertEqual(data["status"], "error", data)
+                    self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
         # dropped at its scope end, so its loans do not end early. Old compiler accepted every

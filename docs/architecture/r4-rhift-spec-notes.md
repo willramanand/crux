@@ -537,7 +537,7 @@ D-C315). Rule = SA.12 signature rule widened, plus the D-C316 callee relaxation 
   round 1: D-C369 fn refs with type args landed on main); interface dispatch stays a debt row.
 
 ### 9. Slice 3 design: arena-created borrowing values (D1031-D1034, lane A)
-Status: design only (RF1 lane A run 2026-11-25); implementation = slices 3a-3d below.
+Status: built (r4-5c, slices 3a-3d; implementation notes at the end of this section).
 - **Root cause of findings (1) + (2).** A reference value has one kind of reference: the loans its
   `*r` reaches. A `&mut T` result whose referent T carries loans (`create(fn .. s ..)`) has no place
   for T's loans: they ride only as permits / parents of the fresh loan, which keeps nothing live
@@ -575,6 +575,27 @@ Status: design only (RF1 lane A run 2026-11-25); implementation = slices 3a-3d b
   `**r` of `create(&a)`; frame graph. Refused: finding-1 block escape (E0204), write to a captured
   place while the arena value is live (E0202), arena reset while live (E0202), returned create result
   holding a local's loan (E0204), `get` result outliving the list (E0204).
+- **Implementation notes (r4-5c, 3a-3d).** Built as designed, with these changes:
+  - 3a: `fresh_carried` = the moved value's references; placed at `{result at, carried_loans,
+    value at..}`. `place_paths` records `deref_carried` (place, carried set) for the value read and
+    `&*r` / `&mut *r` reborrows (`recorded_carried`); the reborrow keeps the carried set at
+    `{carried_loans, ..}`. The E0902 "reference to a ref struct" result rule is waived for the sealed
+    carriers. New E0901: a closure type as a type argument (`let f: &mut FnMut = arena.create(fn ..)`
+    inferred `T = FnMut`, E9000 in lowering) -> bind the result first, then convert it.
+  - 3b: `overlaps` returns false at the first differing field when either side is a fresh origin
+    (D1033). `r(x)` on `&mut C` / `&C` of a closure struct derefs like an owned closure.
+  - 3c: `get` is sealed (`carried_view`, the D838 audit list): its carried set comes from the
+    receiver borrow's D745 record (the list local may already be pruned), else
+    `carried_references`; every-position placement over the element's borrow positions (the list is
+    opaque, as D1024). The mutable-result rule is waived (the view is shared; inner `&mut` loans
+    are carried). Stored closures are `&Fn` views (a `&mut FnMut` cannot be called through `&`).
+  - 3d: `test_arena_frame_graph`: the graph in `render::graph`, `g.pass(&*arena.create(fn ..))` x2
+    (a generic `&F` parameter takes no `&mut` -> `&` coercion), `execute` loops `get(i)` / `len()`,
+    two frames, O0 + O2, sparse crosscheck; refused: pass dangles (E0204), captured write (E0202),
+    reset before execute (E0202).
+  - **Calls:** D1035 [L] `iter` deferred: an iterator value would hold only the list's shared loan,
+    not its stored loans (needs D1031 carried sets on a by-value ref struct result); `execute` uses
+    `get(i)` + `len()`. Debt rows: `iter`, flattened `get` placement, reborrow-root certainty.
 
 ## RF1 Rhift G1 friction (lane A)
 

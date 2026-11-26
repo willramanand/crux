@@ -215,6 +215,45 @@ fn main(): i32 {
 }
 ```
 
+`create` also takes a value that borrows (a closure env): the result then carries the value's
+loans, so the captured places stay borrowed while the result lives. `ArenaList.get(i)` returns a
+`&T?` view that carries every loan the list holds, so stored `&Fn` passes run in order and stay
+in the list for the next frame (a frame graph):
+
+```crux run expect-exit=42
+module borrowing::frames;
+
+import std::memory::arena::Arena;
+import std::memory::arena::ArenaList;
+import std::memory::AllocRef;
+
+type Step = &Fn(i32): i32;
+
+fn main(): i32 {
+    let arena = Arena.new(AllocRef.heap());
+    let bias: i32 = 20;
+    var steps = ArenaList<Step>.new(&arena);
+    let add = arena.create(fn(x: i32): i32 { return x + bias; });
+    steps.push(&*add);
+    var total: i32 = 2;
+    var frame = 0;
+    while (frame < 2) {
+        var i: usize = 0;
+        while (i < steps.len()) {
+            if let step = steps.get(i) {
+                total = (*step)(total);
+            }
+            i += 1;
+        }
+        frame += 1;
+    }
+    return total;
+}
+```
+
+Changing `bias` while `steps` is still used is `E0202`; keeping a pass past the block that owns a
+captured local is `E0204`. Iterating the list with `iter` is not available yet (use `get` + `len`).
+
 Resetting, moving or dropping the arena while a result is still used later is `E0202`; a result kept past
 the arena's scope is `E0204`. Users cannot add functions to the list (no annotation exists for it).
 
