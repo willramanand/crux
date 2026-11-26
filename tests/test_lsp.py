@@ -1129,6 +1129,29 @@ class LspTests(unittest.TestCase):
         self.assertIn('\r\n',edits[0]['newText'])
         self.assertEqual(client.stop(),0)
 
+    def test_inactive_blocks_variants_arms(self):
+        # H5.5: inactive-target hints cover block statements (H5.4), gated variants and arms
+        # (H5.4b), not only items; the active configuration has no hint.
+        text=('module main;\n'
+              'enum Picked {\n    @target::os("linux") vk { version: i32 },\n    none,\n}\n'
+              'fn main(): i32 {\n'
+              '    @target::os("linux") {\n        return 3;\n    }\n'
+              '    let p: Picked = .none;\n'
+              '    return match p {\n'
+              '        @target::os("linux") .vk { version } => version,\n'
+              '        .none => 0,\n    };\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(path,text)
+        windows=client.diagnostics(path)
+        self.assertEqual(errors(windows),[])
+        lines=sorted(d['range']['start']['line'] for d in windows['diagnostics']
+                     if d.get('code')=='inactive-target')
+        self.assertEqual(lines,[2,6,11])
+        client.notify('workspace/didChangeConfiguration',{'settings':{'crux':{'target':'linux-x64'}}})
+        self.assertEqual(client.diagnostics(path)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
+
     def test_target_configuration_changes_diagnostics(self):
         text=('module main;\n@target::os("linux") fn only_linux(): i32 { return 1; }\n'
               'fn main(): i32 { return only_linux(); }\n')

@@ -1,0 +1,40 @@
+module picked;
+@target::os("windows")
+import std::os::windows;
+@target::any(os("linux"), os("macos"))
+@target::not(arch("riscv64"))
+fn host(): i32 {
+    return 1;
+}
+@target::not(any(os("linux"), os("macos")))
+fn host(): i32 {
+    return 2;
+}
+@build::feature("d3d12")
+struct Device {
+    id: i32;
+}
+enum Picked {
+    @build::feature("d3d12") d3d12 { device: Device },
+    @build::feature("vulkan") vulkan { version: i32 },
+    headless,
+}
+fn pick(): Picked {
+    @build::feature("d3d12") {
+        return .d3d12 { device: Device { id: 1 } };
+    }
+    @build::profile("release") {
+        return .headless;
+    }
+    @target::all(pointer_width("64"), endian("little")) {
+        let n = host();
+    }
+    return .headless;
+}
+fn score(p: Picked): i32 {
+    return match p {
+        @build::feature("d3d12") .d3d12 { device } => device.id,
+        @build::feature("vulkan") .vulkan { version } => version,
+        .headless => 2,
+    };
+}

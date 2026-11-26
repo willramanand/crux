@@ -913,7 +913,9 @@ edits + TARGETS.md table. Needs only H4.3 statics. D-H5.1..12 in doc.
       custom profiles, cruxc flags, E0804); slice 2 done (`h5-3a2`: `dep/feat`, per-package sets, lock 2, plan 2,
       per-unit `condition_inputs`, D-C309..D-C313; build-config.md `### H5.3a slice 2`)
 - [x] H5.4 [O] Conditions on block statements. Check: inactive block's missing SDK import never opened; E0122 tests
-- [ ] H5.5 [O] Phase end: security review (manifest parsing) + formatter / grammars / LSP + gates
+- [x] H5.5 [O] Phase end: security review (manifest parsing) + formatter / grammars / LSP + gates
+      (`g2-c`: hostile-key echo fixed, bound tests, fuzz seeds, formatter / LSP fixtures, manual 12;
+      build-config.md `### H5.5 phase end`)
 - [x] Rhift need H5-2 (H5.4b): gated enum variants (conditions on closed-enum variants, gated arms, exhaustiveness per configuration; U9) (rhift-design.md §7)
 
 ## H6 Codegen control (after H5, before R6 C interop) — design: `docs/architecture/codegen-control.md`, spec: amendment §2

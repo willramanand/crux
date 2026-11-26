@@ -45,10 +45,49 @@ fn main(): i32 {
   - `family`: `"windows"`, `"posix"` (Linux + macOS). `posix` is a family, not a promise of identical APIs:
     Linux-only code should test `os("linux")`.
 - Stacked conditions are AND: `arm_posix` exists only on Linux or macOS on ARM64.
-- Conditions attach to functions, methods, structs, enums, constants and imports. Fields, enum variants,
-  statements and expressions cannot carry them.
+- Conditions attach to functions, methods, structs, enums, constants, imports, block statements, enum
+  variants and match arms (next section). Struct fields and expressions cannot carry them.
 - A target where no alternative is active has no definition at all: calling `platform()` there is an unknown
   name (`E0100`), so cover every target you build for.
+
+## Combining conditions, blocks, variants and arms
+
+`any`, `all` and `not` combine predicates; `abi`, `env`, `endian` and `pointer_width` test the rest of the
+target model. A condition on a block statement keeps or drops that block; on an enum variant it keeps or drops
+the variant, and a `match` arm naming a gated variant repeats the variant's condition:
+
+```crux run expect-exit=0
+module targets::blocks;
+
+enum Backend {
+    @target::os("windows") d3d12 { adapter: i32 },
+    @target::not(os("windows")) vulkan { version: i32 },
+    headless,
+}
+
+fn pick(): Backend {
+    @target::os("windows") {
+        return .d3d12 { adapter: 0 };
+    }
+    @target::all(family("posix"), pointer_width("64")) {
+        return .vulkan { version: 13 };
+    }
+    return .headless;
+}
+
+fn main(): i32 {
+    return match pick() {
+        @target::os("windows") .d3d12 { adapter } => adapter,
+        @target::not(os("windows")) .vulkan { version } => version - 13,
+        .headless => 0,
+    };
+}
+```
+
+- The `match` has no catch-all and is exhaustive on every target: inactive variants are gone before the
+  check. Implicit discriminants still count inactive variants, so a `c enum` keeps one C ABI everywhere.
+- An arm whose condition does not repeat its variant's condition is `E0122`; using an inactive variant is an
+  unknown name with a note naming the condition it needs.
 
 ## Conditional imports
 

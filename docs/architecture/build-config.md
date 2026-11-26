@@ -232,4 +232,22 @@ Roadmap `ROADMAP.md` `## H5`. Consumers: Rhift H5-1 / H5-2 (`C:/repos/rhift-wt/g
   use (64 bytes, one `/` level), bound + shape errors never echo the value (tests: 9 manifest, 4 lock rows,
   format 1), lock values cross-checked against the manifest resolution, resolution terminates on cycles (sets),
   no new path / file access. Plan fields come from crux but are re-checked by cruxc (same bounds).
-- Left: `c enum` gated members; H5.5 (phase end). H5.3a done (slice 2 below).
+- Left: `c enum` gated members. H5.5 done (section below). H5.3a done (slice 2 below).
+
+### H5.5 phase end (branch `g2-c`, 2026-11-25)
+- Security review (manifest `[features]`, `[profile.*]`, `[target.*]`, dependency `features`, lock rows):
+  every count bounded at parse (features / entry lists / profiles 1024, target feature changes 256, lock rows
+  1024), names spelling-checked before use, values never echoed. Finding fixed: four diagnostics echoed a raw
+  untrusted key (unknown manifest section, unknown dependency field, invalid dependency key, unknown lock key):
+  a quoted TOML key can hold terminal escapes / megabytes -> `shown_key` (`src/project.cpp`) shows only <= 64
+  bytes of printable ASCII, else a fixed placeholder. Test `test_h55_manifest_bounds_and_hostile_keys` (each
+  bound one past = PKG0001, at bound = accepted, escape / overlong keys never echoed; old crux echoed `\u001b`).
+- Fuzz corpus: `tests/fuzz/config/seed-manifest-features` (features, custom + built-in profiles, target cpu /
+  features / libraries) + `refuse-hostile-keys` (fuzz-replay-config).
+- Formatter: `tests/formatter/conditions.{input,expected}.cx` (combinators, block statements, gated variants,
+  gated arms); C++ and fmt-cx engines agree byte for byte. Grammars: same file is in the editor-grammars gate
+  corpus (`tests/formatter/*.cx`). LSP: `test_inactive_blocks_variants_arms` (inactive-target hints on block,
+  variant, arm lines; none on the active target).
+- Manual 12-targets: the "cannot carry conditions" bullet was stale (blocks / variants / arms can); new section
+  "Combining conditions, blocks, variants and arms" (doctested).
+

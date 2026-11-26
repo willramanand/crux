@@ -604,6 +604,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] build-config | H5.4b: `c enum` members not gateable; no C-twin discriminant test for gated variants | src/parser.cpp variant loop | HX -> HX3
 - [ ] build-config | LSP + doc sessions use the target-only overload (dev, no features): gated items for non-default profiles / features show as inactive | src/lsp | HX -> HX3
 - [ ] build-config | no target_model.cpp rows for new predicates (abi / env / endian / pointer_width / any-all-not); manual 12-targets chapter not updated | tests/target_model.cpp, docs/manual/12-targets.md | HX -> HX3
+- [ ] build-config | H5.5 FAST: editor-grammars gate skipped locally (no tree-sitter npm deps in the worktree): `tests/formatter/conditions.input.cx` not yet parsed by Tree-sitter / TextMate | scripts/check-editor-grammars.py | phase end -> HX3
+- [ ] build-config | H5.5 FAST: no `phase_bench.py` 1M O0 A/B and no high reviewer pass for the H5 phase end (lead phase-end gates) | scripts/phase_bench.py | phase end -> HX3
 - [ ] build-config | condition parse errors: only the first one per condition reported (no recovery inside nested combinators) | src/parser.cpp condition_term | HX -> HX3
 - [ ] build-config | fmt-cx refuses (fails safe) an escaped `@build::feature("\u{61}")` name C++ decodes and accepts; plain spellings only | tools/fmt-cx/layout.cx build_name | HX -> HX2
 - [x] (HX1.7 57dac2a3 test_target_nested_condition_trees_fuzz (300 seeded depth-7 trees x every target); RED: E0120/E0121/E0122/E0804 guards off -> 13 failures (no diagnostics)) build-config | H5 FAST: no fuzz of nested condition trees (depth Guard only), no RED proofs for E0120/E0121/E0122/E0804 tests | tests/test_compiler.py | HX
