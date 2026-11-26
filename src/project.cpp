@@ -364,7 +364,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
             key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
-            key.str() != "c-import" && key.str() != "features" && key.str() != "lib") {
+            key.str() != "c-import" && key.str() != "features" && key.str() != "lib" &&
+            key.str() != "workspace") { // D-B20: read by workspace_at, ignored in a dependency
             fail("PKG0901", "unsupported manifest section: " + shown_key(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
@@ -884,6 +885,16 @@ toml::table locked_graph(const Graph& graph) {
         }
         nodes.push_back(std::move(row));
     }
+    if (!graph.members.empty()) {
+        // D-B20: a workspace lock names every member instead of one root.
+        toml::array members;
+        for (const auto& id : graph.members) {
+            members.push_back(id);
+        }
+        return toml::table{{"format_version", lock_format_version},
+                           {"members", std::move(members)},
+                           {"packages", std::move(nodes)}};
+    }
     return toml::table{{"format_version", lock_format_version},
                        {"root", graph.entry},
                        {"packages", std::move(nodes)}};
@@ -995,30 +1006,40 @@ void validate_cycle(const Graph& graph) {
         active.insert(id);
         chain.push_back({id, package.dependencies.begin()});
     };
-    enter(graph.entry);
-    while (!chain.empty()) {
-        auto& frame = chain.back();
-        const auto& package = graph.packages.at(frame.id);
-        if (frame.next == package.dependencies.end()) {
-            active.erase(frame.id);
-            complete.insert(frame.id);
-            chain.pop_back();
-            continue;
+    // D-B20: a workspace graph is walked from every member.
+    for (const auto& start :
+         graph.members.empty() ? std::vector<std::string>{graph.entry} : graph.members) {
+        if (!complete.contains(start)) {
+            enter(start);
         }
-        const auto target = (frame.next++)->second;
-        if (!graph.packages.contains(target)) {
-            fail("PKG0001", "lock refers to an unavailable package identity: " + target);
+        while (!chain.empty()) {
+            auto& frame = chain.back();
+            const auto& package = graph.packages.at(frame.id);
+            if (frame.next == package.dependencies.end()) {
+                active.erase(frame.id);
+                complete.insert(frame.id);
+                chain.pop_back();
+                continue;
+            }
+            const auto target = (frame.next++)->second;
+            if (!graph.packages.contains(target)) {
+                fail("PKG0001", "lock refers to an unavailable package identity: " + target);
+            }
+            enter(target); // may invalidate `frame`; the loop re-reads it
         }
-        enter(target); // may invalidate `frame`; the loop re-reads it
     }
     if (complete.size() != graph.packages.size()) {
         fail("PKG0001", "lock contains packages unreachable from its root");
     }
 }
-Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr) {
+// `entries` (D-B20 workspaces): the member roots, walked in order into one graph (default: just
+// `root`); `replaced` is the package whose manifest `replacement` stands for (default `root`).
+Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr,
+                  const std::vector<fs::path>& entries = {}, const fs::path& replaced = {}) {
     Graph graph;
     graph.root = root;
     std::map<fs::path, std::string> loaded;
+    const auto& replaced_root = replaced.empty() ? root : replaced;
     // Loads the package at `path` unless already loaded; returns its identity and whether it is
     // new (its requirements still to be walked).
     auto load = [&](const fs::path& path) -> std::pair<std::string, bool> {
@@ -1026,7 +1047,8 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         if (loaded.contains(canonical)) {
             return {loaded.at(canonical), false};
         }
-        auto package = package_at(canonical, root, canonical == root ? replacement : nullptr);
+        auto package =
+            package_at(canonical, root, canonical == replaced_root ? replacement : nullptr);
         const auto id = package.id;
         loaded[canonical] = id;
         if (!graph.packages.emplace(id, package).second) {
@@ -1055,30 +1077,39 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         const Requirement* pending = nullptr;
         std::string pending_target;
     };
-    graph.entry = load(root).first;
     std::vector<Frame> stack;
-    stack.push_back(
-        {graph.entry, graph.packages.at(graph.entry).requirements.begin(), nullptr, {}});
-    while (!stack.empty()) {
-        auto& frame = stack.back();
-        if (frame.pending) {
-            link(frame.id, *frame.pending, frame.pending_target);
-            frame.pending = nullptr;
+    for (const auto& member : entries.empty() ? std::vector<fs::path>{root} : entries) {
+        const auto [id, member_fresh] = load(member);
+        if (!entries.empty()) {
+            graph.members.push_back(id);
         }
-        if (frame.next == graph.packages.at(frame.id).requirements.end()) {
-            stack.pop_back();
-            continue;
+        if (graph.entry.empty()) {
+            graph.entry = id;
         }
-        const auto& edge = *frame.next++;
-        const auto [target, fresh] = load(edge.second.path);
-        if (!fresh) {
-            link(frame.id, edge, target);
-            continue;
+        if (member_fresh) {
+            stack.push_back({id, graph.packages.at(id).requirements.begin(), nullptr, {}});
         }
-        frame.pending = &edge;
-        frame.pending_target = target;
-        // Invalidates `frame`; the loop re-reads it.
-        stack.push_back({target, graph.packages.at(target).requirements.begin(), nullptr, {}});
+        while (!stack.empty()) {
+            auto& frame = stack.back();
+            if (frame.pending) {
+                link(frame.id, *frame.pending, frame.pending_target);
+                frame.pending = nullptr;
+            }
+            if (frame.next == graph.packages.at(frame.id).requirements.end()) {
+                stack.pop_back();
+                continue;
+            }
+            const auto& edge = *frame.next++;
+            const auto [target, fresh] = load(edge.second.path);
+            if (!fresh) {
+                link(frame.id, edge, target);
+                continue;
+            }
+            frame.pending = &edge;
+            frame.pending_target = target;
+            // Invalidates `frame`; the loop re-reads it.
+            stack.push_back({target, graph.packages.at(target).requirements.begin(), nullptr, {}});
+        }
     }
     validate_cycle(graph);
     return graph;
@@ -1170,7 +1201,11 @@ fs::path locked_path(const fs::path& root, const std::string& path) {
 // over the lock's own edges before any package is loaded. Loading then walks from the root and
 // opens a package only when a loaded manifest declares its path, so a lock can never make the
 // tool read a directory the manifests do not name; any mismatch is a stale lock.
-std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data) {
+// `members` (D-B20): the canonical member roots of the workspace at `root`, in manifest order
+// (empty: a single package at `root`). A lock of the other shape, or naming other members, is
+// stale.
+std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
+                                      const std::vector<fs::path>& members = {}) {
     const auto* nodes = data["packages"].as_array();
     // No count cap for current locks: the lock is bounded by metadata_size_limit() bytes (on
     // read and write), and the package graph it records has no size limit.
@@ -1179,12 +1214,37 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     }
     for (const auto& [key, unused] : data) {
         (void)unused;
-        if (key.str() != "format_version" && key.str() != "root" && key.str() != "packages" &&
-            key.str() != "c_import") {
+        if (key.str() != "format_version" && key.str() != "root" && key.str() != "members" &&
+            key.str() != "packages" && key.str() != "c_import") {
             fail("PKG0007", "unsupported lock metadata: " + shown_key(key.str()));
         }
     }
-    const auto entry = required(data, "root");
+    std::vector<std::string> roots;
+    if (members.empty()) {
+        if (data.contains("members")) {
+            return {};
+        }
+        roots.push_back(required(data, "root"));
+    } else {
+        if (data.contains("root")) {
+            return {};
+        }
+        const auto* listed = data["members"].as_array();
+        if (!listed) {
+            fail("PKG0007", "lock members must be an array of package identities");
+        }
+        for (const auto& node : *listed) {
+            const auto id = node.value<std::string>();
+            if (!id) {
+                fail("PKG0007", "lock members must be an array of package identities");
+            }
+            roots.push_back(*id);
+        }
+        if (roots.size() != members.size()) {
+            return {};
+        }
+    }
+    const auto& entry = roots.front();
     std::map<std::string, LockedEntry> entries;
     std::set<fs::path> paths;
     std::set<std::tuple<std::string, std::string, std::string>> git_sources;
@@ -1285,13 +1345,19 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             row.edges.emplace(alias.str(), *selected);
         }
     }
-    if (!entries.contains(entry) || !entries.at(entry).git.empty() ||
-        entries.at(entry).selected != root) {
-        fail("PKG0007", "lock root does not select the current project");
+    for (size_t k = 0; k < roots.size(); ++k) {
+        const auto& selects = members.empty() ? root : members[k];
+        if (!entries.contains(roots[k]) || !entries.at(roots[k]).git.empty() ||
+            entries.at(roots[k]).selected != selects) {
+            if (!members.empty()) {
+                return {}; // the workspace's member list changed since the lock was written
+            }
+            fail("PKG0007", "lock root does not select the current project");
+        }
     }
     // Reachability over the lock alone (no package loaded yet).
-    std::set<std::string> reached{entry};
-    for (std::vector<std::string> work{entry}; !work.empty();) {
+    std::set<std::string> reached(roots.begin(), roots.end());
+    for (std::vector<std::string> work = roots; !work.empty();) {
         const auto id = work.back();
         work.pop_back();
         for (const auto& [alias, target] : entries.at(id).edges) {
@@ -1315,8 +1381,11 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     Graph graph;
     graph.root = root;
     graph.entry = entry;
-    std::set<std::string> queued{entry};
-    for (std::vector<std::string> work{entry}; !work.empty();) {
+    if (!members.empty()) {
+        graph.members = roots;
+    }
+    std::set<std::string> queued(roots.begin(), roots.end());
+    for (std::vector<std::string> work = roots; !work.empty();) {
         const auto id = work.back();
         work.pop_back();
         auto& row = entries.at(id);
@@ -1566,33 +1635,172 @@ std::vector<fs::path> directory_sources(const fs::path& directory) {
     collect_sources(directory, nullptr, sources);
     return {sources.begin(), sources.end()};
 }
+namespace {
+// D-B20 workspaces: `[workspace] members = ["dir", ..]` in a root manifest (with or without its
+// own `[package]`) shares one crux.lock at the workspace root across the members.
+struct Workspace {
+    fs::path root;                 // canonical; holds crux.lock
+    std::vector<fs::path> members; // canonical member roots, the root package (if any) first
+    bool virtual_root = false;     // no `[package]` at the root
+};
+// The `[workspace]` of the manifest in `directory`, checked: only `members`, each a relative
+// directory inside the root (`contained`: no absolute path, no escape through `..` or links)
+// holding a crux.toml without its own `[workspace]`, no repeats. Values are never echoed.
+std::optional<Workspace> workspace_at(const fs::path& directory) {
+    std::error_code error;
+    if (!fs::is_regular_file(directory / "crux.toml", error)) {
+        return std::nullopt;
+    }
+    const auto data = document(directory / "crux.toml");
+    if (!data.contains("workspace")) {
+        return std::nullopt;
+    }
+    const auto* table = data["workspace"].as_table();
+    if (!table) {
+        fail("PKG0001", "[workspace] must be a table");
+    }
+    for (const auto& [key, unused] : *table) {
+        (void)unused;
+        if (key.str() != "members") {
+            fail("PKG0001", "unsupported [workspace] key: " + shown_key(key.str()));
+        }
+    }
+    const auto* listed = (*table)["members"].as_array();
+    if (!listed) {
+        fail("PKG0001", "[workspace] members must be an array of relative package directories");
+    }
+    Workspace workspace;
+    workspace.root = fs::canonical(directory);
+    workspace.virtual_root = !data.contains("package");
+    if (!workspace.virtual_root) {
+        workspace.members.push_back(workspace.root);
+    }
+    std::set<fs::path> seen(workspace.members.begin(), workspace.members.end());
+    for (size_t k = 0; k < listed->size(); ++k) {
+        const auto relative = (*listed)[k].value<std::string>();
+        const auto where = "[workspace] member " + std::to_string(k + 1);
+        if (!relative || relative->empty()) {
+            fail("PKG0001", where + " must be a relative package directory");
+        }
+        auto member = contained(workspace.root, *relative);
+        if (!fs::is_regular_file(member / "crux.toml", error)) {
+            fail("PKG0002", where + " has no crux.toml");
+        }
+        member = fs::canonical(member);
+        if (!seen.insert(member).second) {
+            fail("PKG0001", where + " repeats a member or names the workspace root");
+        }
+        if (document(member / "crux.toml").contains("workspace")) {
+            fail("PKG0001", where + " declares its own [workspace]; workspaces do not nest");
+        }
+        workspace.members.push_back(member);
+    }
+    if (workspace.members.empty()) {
+        fail("PKG0001", "a [workspace] without its own [package] needs at least one member");
+    }
+    return workspace;
+}
+// The workspace the package at `root` belongs to: its own `[workspace]`, else the nearest
+// ancestor manifest with a `[workspace]`, when that one lists it (an unlisted package stays
+// standalone, with its own lock).
+std::optional<Workspace> workspace_of(const fs::path& root) {
+    if (auto own = workspace_at(root)) {
+        return own;
+    }
+    for (auto at = root.parent_path();; at = at.parent_path()) {
+        if (auto found = workspace_at(at)) {
+            const auto& members = found->members;
+            if (std::find(members.begin(), members.end(), root) != members.end()) {
+                return found;
+            }
+            return std::nullopt;
+        }
+        if (!at.has_relative_path() || at == at.parent_path()) {
+            return std::nullopt;
+        }
+    }
+}
+// Where the lock lives and which member roots it covers (none outside a workspace).
+struct LockScope {
+    std::optional<Workspace> workspace;
+    fs::path root;
+    std::vector<fs::path> members;
+};
+LockScope lock_scope(const fs::path& root) {
+    LockScope scope{workspace_of(root), root, {}};
+    if (scope.workspace) {
+        scope.root = scope.workspace->root;
+        scope.members = scope.workspace->members;
+    }
+    return scope;
+}
+// The graph one command sees: in a workspace, the member at `root` as entry and only what it
+// reaches (other members are not built); at a virtual root, the whole workspace (fetch only).
+// Narrows `graph` in place (Graph is copy-only: see project.hpp).
+void member_view(Graph& graph, const fs::path& root, const LockScope& scope) {
+    if (!scope.workspace) {
+        return;
+    }
+    const auto& members = scope.members;
+    const auto at = std::find(members.begin(), members.end(), root);
+    if (at == members.end()) {
+        graph.virtual_root = true;
+        return;
+    }
+    graph.entry = graph.members.at(static_cast<size_t>(at - members.begin()));
+    std::set<std::string> reached{graph.entry};
+    for (std::vector<std::string> work{graph.entry}; !work.empty();) {
+        const auto id = work.back();
+        work.pop_back();
+        for (const auto& [alias, target] : graph.packages.at(id).dependencies) {
+            (void)alias;
+            if (reached.insert(target).second) {
+                work.push_back(target);
+            }
+        }
+    }
+    std::erase_if(graph.packages, [&](const auto& item) { return !reached.contains(item.first); });
+}
+void refuse_virtual_root(const LockScope& scope, const fs::path& root, const char* command) {
+    if (scope.workspace && scope.workspace->virtual_root && root == scope.workspace->root) {
+        fail("PKG0001", std::string(command) +
+                            " needs a package; run it in a workspace member (--manifest-path "
+                            "MEMBER/crux.toml)");
+    }
+}
+} // namespace
+
 Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
     git_fetch = !prepare ? GitFetch::unprepared : offline ? GitFetch::offline : GitFetch::allowed;
-    const auto lock = root / "crux.lock";
+    const auto scope = lock_scope(root);
+    const auto lock = scope.root / "crux.lock";
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);
         check_lock_format(data);
-        if (auto graph = locked_selection(root, data)) {
+        if (auto graph = locked_selection(scope.root, data, scope.members)) {
+            member_view(*graph, root, scope);
             return *graph;
         }
         if (locked || !prepare) {
             fail("PKG0007", "lockfile is stale; run crux fetch without --locked to resolve the "
                             "declaration change");
         }
-        auto graph = fresh_graph(root);
+        auto graph = fresh_graph(scope.root, nullptr, scope.members);
         write_metadata(lock, text(with_c_import_rows(locked_graph(graph), data)));
+        member_view(graph, root, scope);
         return graph;
     }
     if (locked) {
         fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
     }
-    auto graph = fresh_graph(root);
+    auto graph = fresh_graph(scope.root, nullptr, scope.members);
     if (!prepare && graph.packages.size() > 1) {
         fail("PKG0007", "dependencies are not prepared; run crux fetch explicitly before checking");
     }
     if (prepare) {
         write_metadata(lock, text(locked_graph(graph)));
     }
+    member_view(graph, root, scope);
     return graph;
 }
 fs::path c_import_output(const fs::path& root, const CImport& import) {
@@ -1694,7 +1902,7 @@ std::vector<CImportLock> c_import_rows(const toml::table& data) {
 }
 } // namespace
 std::vector<CImportLock> read_c_import_lock(const fs::path& root) {
-    const auto lock = root / "crux.lock";
+    const auto lock = lock_scope(root).root / "crux.lock"; // D-B20: the workspace lock
     if (!fs::is_regular_file(lock)) {
         return {};
     }
@@ -1702,7 +1910,7 @@ std::vector<CImportLock> read_c_import_lock(const fs::path& root) {
 }
 void record_c_import_lock(const fs::path& root, const Package& package, const std::string& target,
                           const std::vector<CImportLock>& current, bool locked) {
-    const auto lock = root / "crux.lock";
+    const auto lock = lock_scope(root).root / "crux.lock"; // D-B20: the workspace lock
     if (!fs::is_regular_file(lock)) {
         if (locked) {
             fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
@@ -1803,6 +2011,9 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
     if (!valid_alias(alias)) {
         fail("PKG0004", "dependency alias must be an explicit source identifier: " + alias);
     }
+    const auto scope = lock_scope(root);
+    refuse_virtual_root(scope, root, "add");
+    const auto lock = scope.root / "crux.lock";
     const bool from_git = !source.git.empty();
     if (from_git == !source.path.empty() || from_git == source.rev.empty()) {
         fail("PKG0001",
@@ -1846,36 +2057,38 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
         fail("PKG0007",
              "add would change dependency resolution under --locked; no files were modified");
     }
-    if (fs::is_regular_file(root / "crux.lock")) {
-        check_lock_format(document(root / "crux.lock"));
+    if (fs::is_regular_file(lock)) {
+        check_lock_format(document(lock));
     }
     dependencies->insert_or_assign(alias, std::move(entry));
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
-    auto candidate = fresh_graph(root, &manifest);
+    auto candidate = fresh_graph(scope.root, &manifest, scope.members, root);
     writable_metadata(root / "crux.toml");
-    writable_metadata(root / "crux.lock");
+    writable_metadata(lock);
     // Check both sizes before writing either, so a refusal leaves the pair consistent.
     const auto manifest_text = text(manifest);
     auto fresh_lock = locked_graph(candidate);
-    if (fs::is_regular_file(root / "crux.lock")) {
-        fresh_lock = with_c_import_rows(std::move(fresh_lock), document(root / "crux.lock"));
+    if (fs::is_regular_file(lock)) {
+        fresh_lock = with_c_import_rows(std::move(fresh_lock), document(lock));
     }
     const auto lock_text = text(fresh_lock);
     check_metadata_size(root / "crux.toml", manifest_text);
-    check_metadata_size(root / "crux.lock", lock_text);
+    check_metadata_size(lock, lock_text);
     // Both are staged before either is published; lock first, so a failed second rename leaves
     // the user-authored manifest exactly as it was.
-    write_changed({{root / "crux.lock", lock_text}, {root / "crux.toml", manifest_text}});
+    write_changed({{lock, lock_text}, {root / "crux.toml", manifest_text}});
 }
 Graph update(const fs::path& root, const std::string& alias, bool offline) {
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
-    const auto lock = root / "crux.lock";
+    const auto scope = lock_scope(root);
+    const auto lock = scope.root / "crux.lock";
     std::optional<toml::table> old;
     if (fs::is_regular_file(lock)) {
         old = document(lock);
         check_lock_format(*old);
     }
     if (!alias.empty()) {
+        refuse_virtual_root(scope, root, "update ALIAS");
         const auto manifest = document(root / "crux.toml");
         const auto* entry = manifest["dependencies"][alias].as_table();
         if (!valid_alias(alias) || !entry) {
@@ -1886,7 +2099,7 @@ Graph update(const fs::path& root, const std::string& alias, bool offline) {
             discard_git_checkout(*url, (*entry)["rev"].value<std::string>().value_or(""));
         }
     }
-    auto graph = fresh_graph(root);
+    auto graph = fresh_graph(scope.root, nullptr, scope.members);
     if (old) {
         // The old lock is untrusted: only its string fields are compared, nothing is opened or
         // fetched because of it (the fetches above come from the manifests).
@@ -1918,6 +2131,7 @@ Graph update(const fs::path& root, const std::string& alias, bool offline) {
         fresh = with_c_import_rows(std::move(fresh), *old);
     }
     write_metadata(lock, text(fresh));
+    member_view(graph, root, scope);
     return graph;
 }
 std::string source_plan(const Graph& graph) {

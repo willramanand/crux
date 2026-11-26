@@ -1,6 +1,6 @@
 # PK Packages + C dependencies (design stub)
 
-Status: PK.1 git deps done (`## PK.1 Git dependencies`, D-B16 / D-B17); PK.2+ still draft (user ask
+Status: PK.1 done (`## PK.1 Git dependencies`: git deps D-B16 / D-B17, clean git config D-B18, `crux update` D-B19, workspaces D-B20); PK.2+ still draft (user ask
 2026-11-23; planner expands with checks before each). Lane C D range for later steps.
 
 ## Problem
@@ -45,7 +45,7 @@ commands (shaders, assets) pile up. Vortex CMake = the cautionary example. Crux 
 ## Steps (draft; planner sizes + adds checks)
 
 - PK.1 Git deps + content cache + lock hashes + `--locked`/offline [x] (`## PK.1 Git dependencies`);
-  workspaces [ ].
+  workspaces, `crux add --git`, `crux update` [x] (slice 2, `r8-end`).
 - PK.2 `[c-source]` tier: cruxc C compile (triple + profile), object cache, header -> `[c-import]` hookup.
 - PK.3 `[[build.step]]` declarative steps + cache.
 - PK.4 Recipe packages on the vendored C pipeline (prebuilt per triple, rename, notices).
@@ -61,8 +61,8 @@ rebuild after first fetch.
 ## PK.1 Git dependencies (lane B, RF2.c, 2026-11-25)
 
 Need: Ptah + Rhift take Crux packages by git (ROADMAP G4 go, RF2.c). Slice 1 = git deps + content
-cache + lock checksums + `--locked` / `--offline`; workspaces, `crux add --git`, `crux update` later
-(debt rows).
+cache + lock checksums + `--locked` / `--offline`; slice 2 (`r8-end`) = clean git config, `crux add --git`, `crux update`,
+workspaces.
 
 - Manifest: `name = { git = "https://host/repo.git", rev = "<40|64 hex>" }` (+ optional `version`,
   `features`, `default_features`). `path` + `git` together, or `rev` without `git` = PKG0001.
@@ -112,6 +112,17 @@ cache + lock checksums + `--locked` / `--offline`; workspaces, `crux add --git`,
   update never moves a dependency: it re-pins what the manifests name. Alt: Cargo's update that
   re-resolves branch / tag names (needs named revs, D-B16 alt).
 
+- D-B20 workspaces: a root manifest's `[workspace] members = ["app", "libs/core"]` (with or without
+  its own `[package]`; with one, the root package is the first member) shares one `crux.lock` at
+  the workspace root. The lock names `members = [ids]` (root package first, then manifest order)
+  instead of `root`; paths and ids are relative to the workspace root. A command in a member finds
+  the workspace by walking up to the nearest manifest with `[workspace]` that lists it (an
+  unlisted package stays standalone with its own lock), reads / writes that lock (`crux add`,
+  `crux update`, c-import rows too) and sees only what the member reaches. At a virtual root (no
+  `[package]`) only `crux fetch` / `crux update` apply (the whole workspace), others PKG0001. A
+  changed member list = stale lock. Only `members` (no globs, no `exclude`); each member's build
+  dir stays its own `.crux`. Alt: Cargo's shared target dir + `default-members` + globs (later).
+
 ### Trust boundary + security review
 
 Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree, the cache dir.
@@ -131,6 +142,7 @@ Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree,
 | Untrusted text in diagnostics | lock ids via `shown_key` (H5.5); fetched file names + git stderr via `shown` (<= 256 B printable ASCII) | non-ASCII URL refused |
 | Host-dependent bytes (CRLF) | `core.autocrlf=false`, `core.eol=lf` | checksum equality across fetches |
 | Hostile `crux add` input / old lock rows in `crux update` | add: `valid_git_url` / `valid_git_rev` before any write; update: old rows only compared (string fields), never opened or fetched | `test_add_git_dependency` (branch, missing rev, both sources, `ext::`), `test_update_rewrites_lock_and_verifies_checksums` (tampered cache refused, foreign URL row never fetched) |
+| Workspace members escaping the root / hostile workspace lock (D-B20) | members: only key `members`, strings through `contained` (no absolute path, `..` or link escape), must hold a crux.toml without `[workspace]`, no repeats; lock `members` = string ids that must select the listed member dirs in order (else stale), non-strings PKG0007 | `test_workspace_members_are_checked` |
 | User / system git config (credential helper, `insteadOf` rewrite, hooks) and `GIT_CONFIG_COUNT` / `_PARAMETERS` injection (D-B18) | `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<never created>`, injectors dropped, `GIT_TERMINAL_PROMPT=0` | `test_git_dependency_ignores_user_git_config` (global file + COUNT injection; plain git follows the rewrite) |
 
 Residual (debt rows): checksum recomputed once per process per checkout (no stat cache yet).

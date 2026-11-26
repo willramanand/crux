@@ -318,6 +318,96 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(lock.read_text(),pinned)
         self.assertFalse((WORK/'never-fetched').exists())
 
+    def workspace(self,members='["app", "common"]',package=False):
+        app=self.new('app')
+        self.new('common',True)
+        (app/'src/main.cx').write_text('module main; import common; fn main():i32{if(common::value()==42){return 0;}return 1;}')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ncommon = { path = "../common" }\n')
+        for made in ('app','common'):
+            (self.root/made/'crux.lock').unlink(missing_ok=True) # crux new writes one
+        head='[package]\nname = "top"\nversion = "0.1.0"\n\n' if package else ''
+        (self.root/'crux.toml').write_text(head+f'[workspace]\nmembers = {members}\n')
+        if package:
+            (self.root/'src').mkdir(exist_ok=True)
+            (self.root/'src/main.cx').write_text('module main; fn main():i32{return 0;}')
+        return app
+
+    def test_workspace_shares_one_lock(self):
+        # D-B20: one crux.lock at the workspace root covers every member; a member command
+        # reads it (no member lock) and builds only what that member reaches.
+        app=self.workspace()
+        fetched=self.invoke('fetch','--manifest-path',self.root/'crux.toml')
+        lock=tomllib.loads((self.root/'crux.lock').read_text())
+        self.assertEqual(len(lock['members']),2)
+        self.assertNotIn('root',lock)
+        self.assertEqual(sorted(r['path'] for r in lock['packages']),['app','common'])
+        self.assertEqual(len(fetched['packages']),2)
+        pinned=(self.root/'crux.lock').read_bytes()
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline')
+        common=self.invoke('check','--manifest-path',self.root/'common/crux.toml','--locked')
+        self.assertEqual(len(common['packages']),1)
+        self.assertFalse((app/'crux.lock').exists())
+        self.assertFalse((self.root/'common/crux.lock').exists())
+        self.assertEqual((self.root/'crux.lock').read_bytes(),pinned)
+        # A virtual root only fetches; add in a member writes the workspace lock.
+        failed=self.invoke('build','--manifest-path',self.root/'crux.toml',expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        self.new('extra',True)
+        self.invoke('add','extra','--path',self.root/'extra','--manifest-path',app/'crux.toml')
+        self.assertFalse((app/'crux.lock').exists())
+        self.assertIn('extra',(self.root/'crux.lock').read_text())
+        # A changed member list makes the lock stale: --locked refuses, fetch rewrites it.
+        (self.root/'crux.toml').write_text('[workspace]\nmembers = ["app", "common", "extra"]\n')
+        failed=self.invoke('fetch','--manifest-path',self.root/'crux.toml','--locked',expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.invoke('fetch','--manifest-path',self.root/'crux.toml')
+        self.assertEqual(len(tomllib.loads((self.root/'crux.lock').read_text())['members']),3)
+        self.invoke('update','--manifest-path',app/'crux.toml')
+        self.assertFalse((app/'crux.lock').exists())
+
+    def test_workspace_root_package_and_unlisted_package(self):
+        app=self.workspace(members='["app", "common"]',package=True)
+        self.invoke('run','--manifest-path',self.root/'crux.toml')
+        lock=tomllib.loads((self.root/'crux.lock').read_text())
+        self.assertEqual(len(lock['members']),3)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked')
+        # A package under the root the workspace does not list keeps its own lock.
+        alone=self.new('alone')
+        self.invoke('run','--manifest-path',alone/'crux.toml')
+        self.assertTrue((alone/'crux.lock').exists())
+
+    def test_workspace_members_are_checked(self):
+        # Trust boundary (D-B20): members stay inside the root, exist, do not repeat or nest;
+        # hostile workspace lock rows are refused or stale, never followed.
+        app=self.workspace()
+        outside=Path(tempfile.mkdtemp(prefix='outside-',dir=WORK))
+        (outside/'crux.toml').write_text('[package]\nname = "o"\nversion = "0.1.0"\n')
+        for members,code in ((f'["app", "{outside.as_posix()}"]','PKG0001'),
+                             (f'["app", "../{outside.name}"]','PKG0001'),
+                             ('["app", "nothing"]','PKG0002'),('["app", "app"]','PKG0001'),
+                             ('["app", 7]','PKG0001'),('"app"','PKG0001')):
+            (self.root/'crux.toml').write_text(f'[workspace]\nmembers = {members}\n')
+            failed=self.invoke('fetch','--manifest-path',app/'crux.toml',expected=1)
+            self.assertEqual(self.code(failed),code,(members,failed))
+        (self.root/'crux.toml').write_text('[workspace]\nmembers = ["app"]\nexclude = ["x"]\n')
+        self.assertEqual(self.code(self.invoke('fetch','--manifest-path',app/'crux.toml',expected=1)),'PKG0001')
+        (self.root/'crux.toml').write_text('[workspace]\nmembers = ["app", "common"]\n')
+        nested=(self.root/'common/crux.toml')
+        original=nested.read_text()
+        nested.write_text(original+'\n[workspace]\nmembers = []\n')
+        self.assertEqual(self.code(self.invoke('fetch','--manifest-path',app/'crux.toml',expected=1)),'PKG0001')
+        nested.write_text(original)
+        self.invoke('fetch','--manifest-path',app/'crux.toml')
+        text=(self.root/'crux.lock').read_text()
+        data=tomllib.loads(text)
+        for hostile,code in (('members = [1, 2]','PKG0007'),(f'members = ["{data["members"][1]}", "{data["members"][0]}"]',None)):
+            (self.root/'crux.lock').write_text(text.replace('members = '+text.split('members = ')[1].split('\n')[0],hostile))
+            failed=self.invoke('check','--manifest-path',app/'crux.toml','--locked',expected=1)
+            self.assertEqual(self.code(failed),'PKG0007',(hostile,failed))
+            if code is None:
+                self.invoke('fetch','--manifest-path',app/'crux.toml')
+                self.assertEqual((self.root/'crux.lock').read_text(),text)
+
     def test_git_dependency_ignores_user_git_config(self):
         # D-B18: git runs with a clean config. The user's global file and GIT_CONFIG_COUNT
         # injection both rewrite the URL to a missing repository (insteadOf); plain git follows

@@ -219,6 +219,17 @@ repository over `ssh://`.
 from the manifests; it refuses (`PKG0007`) when a cached checkout no longer matches the checksum the
 lock pinned for the same commit, and `crux update rhift` fetches that dependency again.
 
+Several packages in one repository share one lock through a workspace: the root `crux.toml` lists
+them (it may also hold a `[package]` of its own).
+
+```toml
+[workspace]
+members = ["engine", "tools/packer"]
+```
+
+`crux fetch` at the root writes one `crux.lock` there for every member; `crux build` inside a member
+uses that lock and builds only that member and what it depends on.
+
 Not yet: module re-exports (`pub import a::b;`), grouped imports (`import a::{X, Y};`), glob imports, import
 cycles (`E0901`: two modules cannot import each other). `std::...` paths always resolve to the shipped
 standard library; a local `std/` tree is `E0116` (`examples/imports/` uses a local `kit/` tree).

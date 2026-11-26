@@ -1521,9 +1521,10 @@ Goal: no CMake. `crux.toml` declares Crux deps, C deps (SDK / source / recipe ti
 caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) and V Vortex rewrite.
 
 - [ ] PK.0 [O] Planner expands stub -> full doc (steps + checks, trust boundary, perf gate)
-- [ ] PK.1 [O] Git deps + content-addressed cache + lock hashes + `--locked` / offline; workspaces
-      (git deps + cache + lock checksum + `--locked` / `--offline` done RF2.c `r8-rest`, packages.md
-      `## PK.1 Git dependencies`; left: workspaces, `crux add --git`, `crux update`)
+- [x] PK.1 [O] Git deps + content-addressed cache + lock hashes + `--locked` / offline; workspaces
+      (git deps + cache + lock checksum + `--locked` / `--offline` done RF2.c `r8-rest`; clean git
+      config D-B18, `crux add --git`, `crux update` D-B19, workspaces D-B20 done `r8-end`; packages.md
+      `## PK.1 Git dependencies`; checksum stat cache unmeasured -> debt row)
 - [ ] PK.2 [O] `[c-source]` tier: cruxc C compile (triple + profile flags), object cache, headers -> `[c-import]`
 - [ ] PK.3 [O] `[[build.step]]` declarative tool steps (inputs / outputs, cached)
 - [ ] PK.4 [O] Recipe packages on the vendored C pipeline (prebuilt per triple, rename, notices)

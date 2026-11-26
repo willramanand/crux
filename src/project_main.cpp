@@ -1089,6 +1089,12 @@ int run_project(int argc, char** argv) {
                              report.command == "run" || report.command == "test" || fuzz || vendor;
         auto start = std::chrono::steady_clock::now();
         report.graph = cp::resolve(root, report.locked, prepare, report.offline);
+        // D-B20: a workspace root without [package] only fetches (the lock of every member).
+        if (report.graph->virtual_root && report.command != "fetch") {
+            throw cp::Error("PKG0001", report.command +
+                                           " needs a package; run it in a workspace member "
+                                           "(--manifest-path MEMBER/crux.toml)");
+        }
         // H5.3a: the root package's profile chain (custom profiles inherit dev / release,
         // D-H5.7) and every package's feature set (slice 2: dependents' requests + the CLI's
         // root choice, closed over [features] entries); both reach cruxc in plan v2.

@@ -98,6 +98,12 @@ struct Graph {
     std::string entry;
     std::map<std::string, Package> packages;
     bool reused_lock = false;
+    // PK.1 workspaces (D-B20): `root` is the workspace root (where crux.lock lives) and `members`
+    // the ids of its member packages, root package first; empty outside a workspace. A graph
+    // resolve returns for a member holds only what that member reaches. `virtual_root`: the
+    // command ran at a workspace root without a `[package]` (only fetch / update apply there).
+    std::vector<std::string> members = {};
+    bool virtual_root = false;
     Graph() = default;
     Graph(const Graph&) = default;
     Graph& operator=(const Graph&) = default;
