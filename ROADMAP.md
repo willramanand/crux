@@ -1790,6 +1790,11 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] PF1.b [lane A after R4-5] P-009 arrays / slices of borrowed elements (`Slice<StringView>`, `StringView[N]`
         literal; E0901 at src/checker.cpp:3301): borrow region of the container = join of element regions; pairs
         with R4-5 containers of `ref` values
+  - [ ] PF1.d [first free lane] P-010 module lookup on case-insensitive filesystems (WSL DrvFs `/mnt/c`, macOS
+        APFS default, Windows if the Linux-path code runs there): `import std::time::Duration` probes
+        `std/time/Duration.cx`, hits `duration.cx` -> E0112. Resolve with exact-case match (compare the directory
+        entry name, never trust open() success) and try the facade module (`std/time.cx` re-export) first; test on
+        WSL `/mnt/c` + a case-folding temp dir; Rhift on `/mnt/c` hits it too
   - [ ] PF1.c [any lane] P-007 composite constants in field defaults (`f32[4] = [0.0; 4]`, const struct literals;
         E0901 at src/checker.cpp:16255): array repeat / array / struct literals of const elements, also `const` decls
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
