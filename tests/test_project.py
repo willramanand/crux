@@ -992,6 +992,30 @@ class ProjectTests(unittest.TestCase):
             self.assertFalse(hit); self.assertEqual(built,0) # objects reused, relinked
             self.assertTrue(pdb.is_file())
 
+    def test_field_default_edit_rebuilds_importers(self):
+        """RF1.a: an importer copies a field default's folded value, so editing the default (or a
+        private constant it uses) in the library rekeys the importer; removing it makes the
+        `..` literal fail with E0103. Old: the importer's cached object kept the stale value."""
+        app=self.new('field-defaults')
+        exe=app/'.crux/build/dev'/('field-defaults'+('.exe' if os.name=='nt' else ''))
+        (app/'src/main.cx').write_text('module main;\nimport cfg::Config;\n'
+                                       'fn main(): i32 { let c = Config { id: 0, .. };'
+                                       ' return c.width as i32; }\n')
+        def library(base,default):
+            (app/'src/cfg.cx').write_text('module cfg;\nconst BASE: u32 = '+base+';\n'
+                                          'pub struct Config { pub width: u32'+default+'; pub id: u32; }\n')
+        def build_and_run(expected=0):
+            self.invoke('build','--manifest-path',app/'crux.toml','--offline',expected=expected)
+            return subprocess.run([str(exe)]).returncode if expected==0 else None
+        library('40',' = BASE + 2')
+        self.assertEqual(build_and_run(),42)
+        library('40',' = BASE + 3')
+        self.assertEqual(build_and_run(),43)
+        library('50',' = BASE + 3')
+        self.assertEqual(build_and_run(),53)
+        library('50','')
+        build_and_run(expected=1)
+
     def test_package_build_keeps_std_names(self):
         """D782: a package build names shipped std modules as written (`std.collection`), not
         `std.std.collection`, so the std paths the compiler names match. Old: `String` (an

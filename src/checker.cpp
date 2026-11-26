@@ -21374,6 +21374,41 @@ std::string generic_names(const std::vector<GenericParam>& generics) {
     }
     return text.empty() ? text : text + ">";
 }
+// The folded value of constant `c` as interface text, `type=value`. A static view literal hashes
+// its bytes (RF1.c), a float prints its bits, an integer prints decimal.
+static std::string constant_value_text(const Constant& c) {
+    std::ostringstream out;
+    if (static_view_literal(c)) { // RF1.c: the bytes enter the hash, not the text
+        const auto [low, high] = fnv_pair(c.expr->text);
+        out << display_type(c.type) << "=view" << static_cast<int>(c.expr->literal) << ':'
+            << c.expr->text.size() << ':' << low << ':' << high;
+        return out.str();
+    }
+    if (c.expr->floating_constant) {
+        out << c.type.name << '=' << floating_bits(*c.expr->floating_constant);
+        return out.str();
+    }
+    if (!c.expr->constant) {
+        out << c.type.name << "=unfolded";
+        return out.str();
+    }
+    Wide value = *c.expr->constant;
+    bool negative = value < 0;
+    if (negative) {
+        value = -value;
+    }
+    std::string digits;
+    do {
+        digits += static_cast<char>('0' + value % 10);
+        value /= 10;
+    } while (value);
+    if (negative) {
+        digits += '-';
+    }
+    std::reverse(digits.begin(), digits.end());
+    out << c.type.name << '=' << digits;
+    return out.str();
+}
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
@@ -21421,6 +21456,17 @@ std::string interface_text(const Module& module) {
         out << " {";
         for (const auto& field : structure.fields) {
             out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
+            if (field.has_default) {
+                // RF1.a: the hidden `$default$` constant is private, but an importer copies its
+                // folded value, so a changed or removed default must rekey the importers.
+                const auto hidden = default_constant_name(structure.name, field.name);
+                for (const auto& c : module.constants) {
+                    if (c.name == hidden) {
+                        out << " default " << constant_value_text(c);
+                        break;
+                    }
+                }
+            }
             directives(field.annotations);
             out << ';';
         }
@@ -21428,33 +21474,7 @@ std::string interface_text(const Module& module) {
     }
     for (const auto& c : module.constants) {
         if (c.public_symbol) {
-            if (static_view_literal(c)) { // RF1.c: the bytes enter the hash, not the text
-                const auto [low, high] = fnv_pair(c.expr->text);
-                out << "const " << c.name << ':' << display_type(c.type) << "=view"
-                    << static_cast<int>(c.expr->literal) << ':' << c.expr->text.size() << ':' << low
-                    << ':' << high << '\n';
-                continue;
-            }
-            if (c.expr->floating_constant) {
-                out << "const " << c.name << ':' << c.type.name << '='
-                    << floating_bits(*c.expr->floating_constant) << '\n';
-                continue;
-            }
-            Wide value = *c.expr->constant;
-            bool negative = value < 0;
-            if (negative) {
-                value = -value;
-            }
-            std::string digits;
-            do {
-                digits += static_cast<char>('0' + value % 10);
-                value /= 10;
-            } while (value);
-            if (negative) {
-                digits += '-';
-            }
-            std::reverse(digits.begin(), digits.end());
-            out << "const " << c.name << ':' << c.type.name << '=' << digits << '\n';
+            out << "const " << c.name << ':' << constant_value_text(c) << '\n';
         }
     }
     for (const auto& alias : module.aliases) {
