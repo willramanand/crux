@@ -141,16 +141,17 @@ typedef int(__attribute__((ms_abi)) * shapes_foreign_cb)(int a);
 #endif
 int shapes_take_foreign_cb(shapes_foreign_cb cb);
 
-/* skipped, listed in the report */
-static int shapes_private(void) {
-    return 1;
-}
-int shapes_printf(const char* format, ...);
+/* RF1.e: a field of an unnamed record type binds it as `Big_inner` */
 struct Big {
     struct {
         int a;
     } inner;
 };
+/* skipped, listed in the report */
+static int shapes_private(void) {
+    return 1;
+}
+int shapes_printf(const char* format, ...);
 struct Padded {
     unsigned a : 3;
     unsigned : 5;

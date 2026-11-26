@@ -19,6 +19,7 @@ Usage: python -I tests/bind_c/test_c_import.py <crux> <work_dir>
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -412,7 +413,7 @@ def lock_cases(crux, work):
         ("extra key", rows + "script = 'x'\n", "must be a table of"),
         ("bad name", rows.replace("name = 'demo'", "name = 'fn'"), "table name"),
         ("bad target", rows.replace("target = '", "target = '\\u001b[2J", 1), "target name"),
-        ("negative generator", rows.replace("generator = 3", "generator = -1"),
+        ("negative generator", re.sub(r"generator = \d+", "generator = -1", rows),
          "positive integer"),
         ("repeated row", rows + rows, "repeats a name and target"),
         ("too many rows", "".join(rows.replace("name = 'demo'", f"name = 'd{i}'")

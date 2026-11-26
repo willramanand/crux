@@ -1727,7 +1727,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF1.c [lane A] F-007 static-lifetime borrows: `@build::embed` (and other static read-only data) usable as
         `pub const X: Slice<u8>` and returned from a fn without a borrowed input
   - [ ] RF1.d [lane A] F-011 `memory::transmute<F>` on a type param: size check per instantiation, not at definition
-  - [ ] RF1.e [lane C] F-008 bind-c anonymous C unions -> synthesized named inner `c union` (D3D12_RESOURCE_BARRIER,
+  - [x] RF1.e [lane C] F-008 bind-c anonymous C unions -> synthesized named inner `c union` (D3D12_RESOURCE_BARRIER,
         TEXTURE_COPY_LOCATION, ROOT_PARAMETER, CLEAR_VALUE bound; method params no longer widened to `void*`)
   - [x] RF1.f [lane C] F-009 `c enum` from another module accepted as a `c struct` field (E0609 today)
   - [x] RF1.g [lane C] F-010 zeroed C out-structs with padding (`memory::c_zeroed<T>` or `Uninit<T>` out-params;

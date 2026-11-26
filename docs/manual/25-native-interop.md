@@ -169,7 +169,7 @@ SAL does not count elements, so two more rules keep a wrapper unsafe:
 A sized out-array (`_Out_writes_(n) Y**`) keeps its raw parameters, and the `Com<Y>` / `Com<U>` /
 `Bstr` result forms are safe only when the slot says it is one out value (`_COM_Outptr_`, `_Out_`,
 `__RPC__deref_out_opt`). A slot that
-cannot be typed (an anonymous union by value) stays a layout-only `void*?` field so later slots keep
+cannot be typed (an unbound record by value) stays a layout-only `void*?` field so later slots keep
 their offsets.
 
 ## Binding overlays

@@ -63,6 +63,29 @@ pub struct IOrphan {
     com_seal: com::Sealed;
 }
 
+pub c struct TransitionB {
+    pub pResource: void*?;
+    pub Subresource: UINT;
+    pub StateBefore: c_int;
+    pub StateAfter: c_int;
+}
+
+pub c struct AliasingB {
+    pub pBefore: void*?;
+    pub pAfter: void*?;
+}
+
+pub c union Barrier_0 {
+    pub Transition: TransitionB;
+    pub Aliasing: AliasingB;
+}
+
+pub c struct Barrier {
+    pub Type: c_int;
+    pub Flags: c_int;
+    pub anonymous: Barrier_0;
+}
+
 pub c struct IMidlVtbl {
     pub QueryInterface: extern C fn(IMidl*, REFIID?, void**?): HRESULT;
     pub AddRef: extern C fn(IMidl*): ULONG;
@@ -71,6 +94,7 @@ pub c struct IMidlVtbl {
     pub Take: void*?;
     pub After: extern C fn(IMidl*): UINT;
     pub Peek: extern C fn(IMidl*, (const void*)?): HRESULT;
+    pub ResourceBarrier: extern C fn(IMidl*, UINT, (const Barrier*)?);
 }
 
 /// Invariant: generated (bind-c --com): sealed, so only COM objects hold one; the IID is
@@ -263,6 +287,16 @@ pub unsafe fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult
     return ok();
 }
 
+pub unsafe fn IMidl.ResourceBarrier(self: &IMidl, n: UINT, barriers: (const Barrier*)?) {
+    // SAFETY: generated (bind-c --com): `self` is the interface of a live object (sealed);
+    // the caller of this `unsafe fn` keeps every pointer argument valid for the method's
+    // contract; the call is its vtable slot.
+    unsafe {
+        let com_this = com::this_ptr(self);
+        ((*self.lpVtbl).ResourceBarrier)(com_this, n, barriers);
+    }
+}
+
 pub fn ISized.iid(): com::Guid {
     return com::Guid { data1: 0x55667788, data2: 0x99aa, data3: 0xbbcc, data4: [0xf, 0xe, 0xd, 0xc, 0xb, 0xa, 0x9, 0x8] };
 }
@@ -338,7 +372,7 @@ pub fn IText.Name(self: &IText): bstr::Bstr fails com::HResult {
 // variable IID_ICounter: C globals are not bound yet
 // variable IID_IOrphan: C globals are not bound yet
 // variable IID_IOrphan: C globals are not bound yet
-// struct Split: an anonymous struct / union member is not bound yet
+// struct Split: an unnamed (padding) bit-field is not bound yet
 // typedef Split: uses struct Split, which is not bound
 // method Take: of IMidl: uses typedef Split, which is not bound
 // variable IID_ISized: C globals are not bound yet

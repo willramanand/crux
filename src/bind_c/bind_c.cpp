@@ -1610,6 +1610,29 @@ class Generator {
     // `c struct` / `c union` for a record definition; `crux` is its Crux name (the typedef name
     // for an anonymous `typedef struct { .. } T;`). A bit-field binds as `@layout::bits(N)`
     // (H3 storage layout = the C layout, D-C253).
+    // RF1.e: the first named field of a record, looking through leading anonymous members; it
+    // sits at the record's offset 0, so the enclosing record's offset of it is the member's.
+    std::string first_leaf_field(CXCursor record_cursor) {
+        std::pair<Generator*, std::string> state{this, {}};
+        clang_.clang_visitChildren(
+            record_cursor,
+            [](CXCursor child, CXCursor, CXClientData data) {
+                auto& s = *static_cast<std::pair<Generator*, std::string>*>(data);
+                if (child.kind == CXCursor_FieldDecl) {
+                    s.second = s.first->spelling(child);
+                    return CXChildVisit_Break;
+                }
+                if ((child.kind == CXCursor_StructDecl || child.kind == CXCursor_UnionDecl) &&
+                    s.first->clang_.clang_Cursor_isAnonymousRecordDecl(child)) {
+                    s.second = s.first->first_leaf_field(child);
+                    return CXChildVisit_Break;
+                }
+                return CXChildVisit_Continue;
+            },
+            &state);
+        return state.second;
+    }
+
     void record(CXCursor cursor, const std::string& c_name, const std::string& crux_source) {
         const Location where = location(cursor);
         if (records_.contains(where)) {
@@ -1653,19 +1676,52 @@ class Generator {
             std::vector<Placed> offsets;
             std::string vtbl_of;        // H9.3b: the interface whose vtable this is
             std::vector<ComSlot> slots; // its method slots
-        } fields{this, {}, {}, {}, {}, cursor.kind == CXCursor_UnionDecl, true, 1, {}, vtbl_of, {}};
+            std::string crux;           // this record's Crux name (anonymous members' prefix)
+            int anonymous = 0;          // anonymous members so far
+        } fields{this, {}, {}, {},      {}, cursor.kind == CXCursor_UnionDecl,
+                 true, 1,  {}, vtbl_of, {}, crux};
         clang_.clang_visitChildren(
             cursor,
-            [](CXCursor child, CXCursor, CXClientData data) {
+            [](CXCursor child, CXCursor parent, CXClientData data) {
                 auto& state = *static_cast<Fields*>(data);
                 Generator& g = *state.self;
                 if ((child.kind == CXCursor_StructDecl || child.kind == CXCursor_UnionDecl) &&
                     g.clang_.clang_Cursor_isAnonymousRecordDecl(child)) {
-                    // R6a.9d: a C11 anonymous member (`union { WORD AllFlags; struct {..}; };`)
-                    // has no FieldDecl here; dropping it would shift every later field.
-                    state.reason = "an anonymous struct / union member is not bound yet";
-                    state.ok = false;
-                    return CXChildVisit_Break;
+                    // RF1.e (D-C375): a C11 anonymous member (`union { WORD AllFlags; struct
+                    // {..}; };`) has no FieldDecl here (dropping it would shift every later
+                    // field). It binds as a synthesized named record `Outer_N` in a field
+                    // `anonymous` / `anonymousN`, at its first leaf field's offset.
+                    const int index = state.anonymous++;
+                    const std::string inner_source = state.crux + "_" + std::to_string(index);
+                    g.record(child, "", inner_source);
+                    const std::string inner = g.records_[g.location(child)];
+                    if (inner.empty()) {
+                        state.reason =
+                            "anonymous member " + inner_source + " is not bound (see its line)";
+                        state.ok = false;
+                        return CXChildVisit_Break;
+                    }
+                    const std::string leaf = g.first_leaf_field(child);
+                    const long long offset =
+                        leaf.empty() ? -1
+                                     : g.clang_.clang_Type_getOffsetOf(
+                                           g.clang_.clang_getCursorType(parent), leaf.c_str());
+                    const std::string name =
+                        index == 0 ? "anonymous" : "anonymous" + std::to_string(index);
+                    if (offset < 0 || !state.names.insert(name).second) {
+                        state.reason = "anonymous member " + inner_source + " has no field slot";
+                        state.ok = false;
+                        return CXChildVisit_Break;
+                    }
+                    const CXType inner_type = g.clang_.clang_getCursorType(child);
+                    state.natural_align =
+                        std::max(state.natural_align, g.clang_.clang_Type_getAlignOf(inner_type));
+                    state.offsets.push_back({inner_type, offset, -1});
+                    state.body << "    pub " << name << ": " << inner << ";\n";
+                    state.layout += (state.layout.empty() ? "" : ", ") + std::string("{ name = ") +
+                                    toml_quote(name) + ", offset_bits = " + std::to_string(offset) +
+                                    " }";
+                    return CXChildVisit_Continue;
                 }
                 if (child.kind != CXCursor_FieldDecl) {
                     return CXChildVisit_Continue;
@@ -1751,6 +1807,23 @@ class Generator {
                         state.slots.push_back(std::move(slot));
                     }
                 } else {
+                    // RF1.e (D-C375): a named field of an unnamed record type (`struct { UINT
+                    // Slot; } VertexBuffer;`, also an array of one) binds that record as
+                    // `Outer_field` first, so map_type finds it.
+                    CXType element = canonical;
+                    while (element.kind == CXType_ConstantArray) {
+                        element = g.clang_.clang_getCanonicalType(
+                            g.clang_.clang_getArrayElementType(element));
+                    }
+                    if (element.kind == CXType_Record) {
+                        const CXCursor definition = g.clang_.clang_getCursorDefinition(
+                            g.clang_.clang_getTypeDeclaration(element));
+                        if (!g.invalid(definition) &&
+                            g.clang_.clang_Cursor_isAnonymous(definition) &&
+                            !g.clang_.clang_Cursor_isAnonymousRecordDecl(definition)) {
+                            g.record(definition, "", state.crux + "_" + field);
+                        }
+                    }
                     mapped = g.map_type(field_type, Use::Field, state.reason);
                 }
                 if (!mapped) {
@@ -1800,6 +1873,13 @@ class Generator {
         } else if (fields.ok && align < fields.natural_align) {
             directive = "@layout::packed(" + std::to_string(align) + ")\n";
             cap = align;
+            if (kind == "union") {
+                // E0801: `@layout::packed` is for struct / c struct only, and an unpacked union
+                // would claim a larger alignment than C's (RF1.e: `#pragma pack` anonymous
+                // unions in winnt.h).
+                fields.reason = "a packed union is not bound yet";
+                fields.ok = false;
+            }
         }
         if (fields.ok) {
             // In bits. An ordinary field sits exactly at the next aligned offset; a bit-field

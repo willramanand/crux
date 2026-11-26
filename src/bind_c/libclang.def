@@ -68,6 +68,8 @@ CRUX_CLANG_FN(void, clang_EvalResult_dispose, (CXEvalResult))
 // R6a.9c: manifest layout, nullability, toolchain version.
 CRUX_CLANG_FN(long long, clang_Type_getAlignOf, (CXType))
 CRUX_CLANG_FN(long long, clang_Cursor_getOffsetOfField, (CXCursor))
+// RF1.e: an anonymous member's offset (= its first leaf field's, looked up through it).
+CRUX_CLANG_FN(long long, clang_Type_getOffsetOf, (CXType, const char*))
 CRUX_CLANG_FN(int, clang_Type_getNullability, (CXType))
 CRUX_CLANG_FN(CXType, clang_Type_getModifiedType, (CXType))
 CRUX_CLANG_FN(CXString, clang_getClangVersion, ())

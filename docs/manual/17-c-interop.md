@@ -628,7 +628,7 @@ A `distinct` over an integer crosses a C signature as that integer: build a hand
 an integer or a finite floating constant, with the C type of that value; function-like macros and
 macros that expand to strings, types or anything else are listed with `E0606`; empty macros (include
 guards, flags) are ignored. What cannot be bound (variadic functions, `long double`, globals,
-anonymous nested records, unnamed padding bit-fields) is listed in a `// Not bound:` comment at the
+unnamed padding bit-fields, packed unions) is listed in a `// Not bound:` comment at the
 end of the file.
 
 The header is untrusted input. No default include path is searched: every file it opens must lie
@@ -677,12 +677,14 @@ crux bind-c --header "<Windows Kits>/Include/<ver>/um/Windows.h" --module win ^
 ```
 
 `vulkan_core.h` gives about 5,000 items in 1 s; lean `Windows.h` about 24,000 in 7 s, with ~4,000
-skips (function-like and string macros, non-const globals, anonymous members). A `static const`
+skips (function-like and string macros, non-const globals). A `static const`
 global with a constant initializer (Vulkan's 64-bit flag bits) becomes a `pub const`. An array
 parameter (`const float blendConstants[4]`) is a nullable pointer to its element, as in C. A
 record whose clang layout needs `__declspec(align)` / `#pragma pack` gets `@layout::align(N)` /
-`@layout::packed(N)`; a record bind-c cannot reproduce byte for byte (an anonymous member, a hidden
-aligned member) is skipped, never bound with a wrong layout. Each binding module owns its copy of a
+`@layout::packed(N)`; a C11 anonymous member (`union { .. };`) becomes a field
+`anonymous` (`anonymous1`, ..) of a generated record `Outer_0` (`Outer_1`, ..), and a field of an
+unnamed record type (`struct { .. } inner;`) a record `Outer_inner`; a record bind-c cannot reproduce byte for
+byte (a hidden aligned member, a packed union) is skipped, never bound with a wrong layout. Each binding module owns its copy of a
 shared C type: `vk::HWND__` and `win::HWND__` are different Crux types.
 
 ### From `crux.toml`: `[c-import.<name>]`

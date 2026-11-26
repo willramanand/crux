@@ -402,7 +402,7 @@ Each row: case — expected — test (step).
 - D-C339 (H9.3c) Apartment / object creation (`CoInitializeEx`, `CoCreateInstance`) in `std::os::windows::ole`, linked by
   an explicit `--link-lib=ole32`; `std::os::windows::com` itself links nothing (pay for what you use; ole32 is not a default
   library).
-- D-C340 (H9.3b) A slot bind-c cannot type (a record with an anonymous member by value) stays `void*?` with a skip
+- D-C340 (H9.3b) A slot bind-c cannot type (an unbound record by value; anonymous members bind since D-C375) stays `void*?` with a skip
   line, never dropping the interface (every slot is one pointer); a pointer to such a record inside a COM slot /
   wrapper becomes an untyped pointer.
 - D-C341 (H9.3b) IIDs come from `DEFINE_GUID(IID_X, ..)` expansions and a raw-text `MIDL_INTERFACE("uuid") X` scan
@@ -526,6 +526,15 @@ Each row: case — expected — test (step).
   reaches by the one-level `T*` -> `const T*` rule; before, the parens were missing (`const T**` = C `const T**`)
   or the const dropped. `T**` -> `const T**` stays E0102 (C refuses it too: it would store a `const T*` through
   `T**`). Array params keep element const (`const float a[4]` -> `(const f32*)?`).
+- D-C375 (RF1.e, Rhift F-008) bind-c C11 anonymous members: `union { .. };` / `struct { .. };` inside record `R`
+  binds as a generated `c union` / `c struct` `R_N` (N = 0, 1, .. in member order; nested: `R_0_0`) in a field
+  `anonymous` / `anonymousN`, at clang's offset of its first leaf field; a named field of an unnamed record type
+  (`struct { .. } VertexBuffer;`, arrays too) binds that record as `R_field`. Every record still replays
+  clang's size / align / offsets. Access is `b.anonymous.Transition` (no C-style member flattening: one
+  explicit path, no name lookup through members). D3D12_RESOURCE_BARRIER / TEXTURE_COPY_LOCATION /
+  ROOT_PARAMETER / CLEAR_VALUE bind; `ResourceBarrier(pBarriers)` is typed `(const D3D12_RESOURCE_BARRIER*)?`.
+  A `#pragma pack` union stays skipped (`@layout::packed` is struct-only, E0801; debt row). bind-c
+  `generator_version` 4 (RF1.m + RF1.e output changes invalidate cached bindings).
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)

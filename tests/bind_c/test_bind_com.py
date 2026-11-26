@@ -610,6 +610,12 @@ def windows_legs(crux, cruxc, work):
     expect("a pointer to an unbound record degrades to an untyped pointer in a slot",
            "pub unsafe fn IMidl.Peek(self: &IMidl, value: (const void*)?) fails com::HResult"
            in text, text)
+    expect("RF1.e: an anonymous union member binds as a named inner c union; slot typed",
+           "pub c union Barrier_0 {\n    pub Transition: TransitionB;\n"
+           "    pub Aliasing: AliasingB;\n}" in text and
+           "    pub Flags: c_int;\n    pub anonymous: Barrier_0;\n}" in text and
+           "pub unsafe fn IMidl.ResourceBarrier(self: &IMidl, n: UINT, barriers: "
+           "(const Barrier*)?)" in text, text)
     expect("H9.3e: interface structs are sealed and an unsafe com::Interface impl",
            "pub struct ICounter impl unsafe com::Interface {\n"
            "    lpVtbl: const ICounterVtbl*;\n    com_seal: com::Sealed;\n}" in text and

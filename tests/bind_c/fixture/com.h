@@ -89,14 +89,33 @@ MIDL_INTERFACE("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f9")
 IShort : public IUnknown{};
 #endif
 
-/* An anonymous member is not bound, so a slot taking Split by value cannot be typed: it stays a
+/* An unnamed bit-field is not bound, so a slot taking Split by value cannot be typed: it stays a
    layout-only `void*?` and the interface (with its later slots) is still bound. */
 typedef struct Split {
-    union {
-        unsigned int whole;
-        unsigned short half;
-    };
+    unsigned int whole : 4;
+    unsigned int : 4;
 } Split;
+
+/* RF1.e: D3D12_RESOURCE_BARRIER shape: an anonymous union member binds as `Barrier_0`, so a
+   slot taking `const Barrier*` is typed (it was widened to an untyped pointer). */
+typedef struct TransitionB {
+    void* pResource;
+    UINT Subresource;
+    int StateBefore;
+    int StateAfter;
+} TransitionB;
+typedef struct AliasingB {
+    void* pBefore;
+    void* pAfter;
+} AliasingB;
+typedef struct Barrier {
+    int Type;
+    int Flags;
+    union {
+        TransitionB Transition;
+        AliasingB Aliasing;
+    };
+} Barrier;
 
 typedef struct IMidl IMidl;
 typedef struct IMidlVtbl {
@@ -107,6 +126,7 @@ typedef struct IMidlVtbl {
     UINT(STDMETHODCALLTYPE* After)(IMidl* This);
     /* By pointer it stays callable: the slot and wrapper take an untyped pointer. */
     HRESULT(STDMETHODCALLTYPE* Peek)(IMidl* This, const Split* value);
+    void(STDMETHODCALLTYPE* ResourceBarrier)(IMidl* This, UINT n, const Barrier* barriers);
 } IMidlVtbl;
 struct IMidl {
     const struct IMidlVtbl* lpVtbl;

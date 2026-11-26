@@ -164,6 +164,14 @@ pub type shapes_foreign_cb = extern sysv64 fn(c_int): c_int;
 
 pub extern C fn shapes_take_foreign_cb(cb: shapes_foreign_cb?): c_int;
 
+pub c struct Big_inner {
+    pub a: c_int;
+}
+
+pub c struct Big {
+    pub inner: Big_inner;
+}
+
 pub const SHAPES_ANON_ONE: c_int = 1;
 pub const SHAPES_ANON_TWO: c_int = 2;
 pub const SHAPES_MAX: c_int = 64;
@@ -183,7 +191,6 @@ pub const SHAPES_MIX: c_int = 65;
 // function shapes_other_convention: calling convention has no Crux ABI name
 // function shapes_private: no external linkage (static / inline)
 // function shapes_printf: variadic functions wait for H9.1a (D987)
-// struct Big: uses an anonymous struct or union, which is not bound
 // struct Padded: an unnamed (padding) bit-field is not bound yet
 // function shapes_wide: C type long double has no Crux binding yet
 // variable shapes_global: C globals are not bound yet

@@ -88,7 +88,8 @@ int shapes_take_foreign_cb(shapes_foreign_cb cb) { return cb(5) + 1; }
 # checked against clang (R6a.9b layout parity). The golden's record set must equal these keys.
 C_RECORDS = {"Point": "struct Point", "Size": "Size", "Rect": "Rect", "Node": "struct Node",
              "Number": "union Number", "Flags": "struct Flags", "Polygon": "struct Polygon",
-             "Visitor": "struct Visitor", "Slot": "struct Slot"}
+             "Visitor": "struct Visitor", "Slot": "struct Slot", "Big": "struct Big",
+             "Big_inner": "__typeof__(((struct Big*)0)->inner)"}
 
 
 def golden_records(golden):
@@ -494,6 +495,12 @@ typedef int T;
 typedef int T;
 void h(T t);
 struct An { int a; union { int u; float v; }; };
+struct Nest { char c; union { struct { short lo; short hi; }; double d; }; char t; struct { char p; char q; }; };
+struct Pad { unsigned x : 3; unsigned : 5; };
+struct Ind { int type; union { struct { int slot; } vb; struct { int a; short b; } k[2]; }; };
+#pragma pack(push, 2)
+struct PkU { char c; union { int a; short b; }; };
+#pragma pack(pop)
 #pragma pack(push, 2)
 struct Pk { char c; int i; };
 #pragma pack(pop)
@@ -531,9 +538,22 @@ def sdk_idiom_cases(crux, cruxc, work):
         expect(f"sdk idioms {target}: restated typedef bound once, no E0611",
                text.count("pub type T = c_int;") == 1 and "E0611" not in result.stderr
                and "pub extern C fn h(t: T);" in text, result.stderr + text)
-        expect(f"sdk idioms {target}: anonymous-member record skipped, not bound wrong",
-               "pub c struct An" not in text
-               and "struct An: an anonymous struct / union member is not bound yet" in text, text)
+        expect(f"sdk idioms {target}: RF1.e anonymous members -> named inner records",
+               "pub c struct An {\n    pub a: c_int;\n    pub anonymous: An_0;\n}" in text
+               and "pub c union An_0 {\n    pub u: c_int;\n    pub v: f32;\n}" in text
+               and "pub c union Nest_0 {\n    pub anonymous: Nest_0_0;\n    pub d: f64;\n}"
+               in text and "pub c struct Nest_0_0 {\n    pub lo: c_short;" in text
+               and "    pub t: c_char;\n    pub anonymous1: Nest_1;\n}" in text
+               and "pub c struct Ind_0_vb {\n    pub slot: c_int;\n}" in text
+               and "pub c union Ind_0 {\n    pub vb: Ind_0_vb;\n    pub k: Ind_0_k[2];\n}"
+               in text, text)
+        expect(f"sdk idioms {target}: unnamed bit-field record still skipped, not bound wrong",
+               "pub c struct Pad" not in text
+               and "struct Pad: an unnamed (padding) bit-field is not bound yet" in text, text)
+        expect(f"sdk idioms {target}: packed anonymous union (no packed c union) -> skipped",
+               "pub c struct PkU" not in text and "pub c union PkU_0" not in text
+               and "union PkU_0: a packed union is not bound yet" in text
+               and "struct PkU: anonymous member PkU_0 is not bound" in text, text)
         expect(f"sdk idioms {target}: #pragma pack -> @layout::packed, aligned -> @layout::align",
                "@layout::packed(2)\npub c struct Pk {" in text
                and "@layout::align(16)\npub c struct Al {" in text, text)
