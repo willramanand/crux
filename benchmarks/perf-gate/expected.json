@@ -65,7 +65,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1084690,
-     "borrow_work": 384409,
+     "borrow_work": 384429,
      "instances": 0
     },
     "noop": {
@@ -85,12 +85,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1084702,
-     "borrow_work": 384421,
+     "borrow_work": 384441,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-26T02:51:22+00:00",
-   "reason": "R4-5 3a: Arena.create<ref T> carried-loan scan adds borrow work (+80 units, std arena create)",
+   "recorded_utc": "2026-11-26T07:05:04+00:00",
+   "reason": "PF1.b borrowed-element arrays (41112a6e) add borrow places per indexed element; L-6 flag literal coercion",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -289,6 +289,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-26T02:51:22+00:00",
    "reason": "R4-5 3a: Arena.create<ref T> carried-loan scan adds borrow work (+80 units, std arena create)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-26T07:05:04+00:00",
+   "reason": "PF1.b borrowed-element arrays (41112a6e) add borrow places per indexed element; L-6 flag literal coercion"
   }
  ]
 }
