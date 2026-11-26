@@ -188,6 +188,11 @@ reachable through LLVM-C 23.1.1, D-C347-D-C351); H6.1 done (h6-1, D-C364-D-C367;
 - D-C368 (H6.1b) A vectorcall fn's symbol is spelled by Crux as clang does, `\01name@@N` with N = the
   source parameter sizes each rounded up to 8 (`Callee::symbol`): LLVM's own decoration (D-C350) counts IR
   parameters, so a record passed by reference would decorate as 8 bytes and miss the MSVC / clang symbol.
+- D-C376 (RF1.i, Rhift F-005 / F-012) The whole-program (O2) CGU lowers on demand: roots = `export C fn`s
+  (+ tests under `--test`); main, every call, vtable slot, fn pointer, drop glue and thunk reach the rest
+  through `ModuleBuilder::callee` (a miss on a pending fn declares + queues it; `Backend::run` drains to a
+  fixed point). Same program after LLVM's own O2 DCE (those fns were internal), less IR to build / verify /
+  optimize. O0 per-unit CGUs unchanged (other CGUs may call anything `hidden`).
 
 ## Implementation notes
 ### H6.0 feasibility audit (h9-6; LLVM 23.1.1 LLVM-C.dll, C API only, spike in a scratch dir, deleted)
@@ -247,3 +252,19 @@ the asm parsers are the missing part).
 - Tests: ctest `c-abi-twins` vectorcall leg runs every record shape plus an HFA block (4 x f32, 3 x f64 in / out,
   second HFA by reference, HFA after five doubles by reference with a later one-member HFA in XMM, HFA past the
   sixth parameter, `i128` in / out), O0 + sink check and O2; `test_abi_names` checks records / i128 accepted.
+
+### RF1.i reached-only O2 lowering (rf1-c)
+- Measured first: Rhift triangle (`d3d12.cx` 48.5k lines, 3328 COM wrappers + Vulkan `win32.cx`), scratch copy,
+  `crux build --release --timings`, Windows, host CPU idle (<= 8 %), fresh `.crux` per run, 5 interleaved pairs.
+  The 60-90 s of the Rhift note did not reproduce on this compiler: ~14.5 s wall.
+- Baseline (rf1-c before the change): functions_lowered 4227, ir_instructions 203064; ms (min-run):
+  llvm_ir 1938, cgu_codegen 3396, object_generation 1396, resolve_and_typecheck 4089, reference_loans 2556,
+  load_modules 2720; wall median 14.55 s, min 14.19 s.
+- D-C376: functions_lowered 836, ir_instructions 60365; llvm_ir ~550 (-72 %), cgu_codegen ~1950 (-43 %),
+  object_generation ~1400 (LLVM already dropped them); wall median 13.07 s, min 12.72 s (-10 %). D3D12 and
+  Vulkan offscreen goldens PASS with the new binary.
+- Left: the front end dominates now (typecheck ~4.1 s + reference loans ~2.6 s + module load ~2.7 s, all for
+  every binding body whether used or not) -> next lever = cached per-module check results for unchanged
+  binding modules (debt row), not more lowering work.
+- Test: `test_release_lowers_reached_functions_only` (40 unused fns not lowered at O2; vtable / fn pointer /
+  drop / transitive reach run; fails on old code: debug 49 == release 49).

@@ -10453,6 +10453,34 @@ fn main():i32{
                     "    let l: L* = (&raw mut cell).cast<L>();\n    var lists: L*[1] = [l];\n"
                     "    exec(&raw mut lists[0]);\n}\n", "E0102")
 
+    def test_release_lowers_reached_functions_only(self):
+        # RF1.i (D-C376): the whole-program (O2) CGU lowers a function only once main, a call,
+        # a vtable slot (Sq.area), a fn pointer (twice) or drop glue (D) reaches it; 40 unused
+        # fns (a C binding's unused wrappers) are never lowered. Old code lowered all at O2.
+        unused = "".join(f"fn unused_{i}(x: i32): i32 {{ return x + {i}; }}\n" for i in range(40))
+        source = self.fixture(
+            "module main;\ninterface Shape { fn area(self: &Self): i32; }\n"
+            "struct Sq impl Shape { s: i32; }\nfn Sq.area(self: &Sq): i32 { return self.s * self.s; }\n"
+            "struct D { v: i32; }\ndrop fn D(self: &mut D) { self.v = 0; }\n"
+            "fn twice(x: i32): i32 { return x * 2; }\nfn helper(): i32 { return 1; }\n"
+            "fn called(): i32 { return helper() + 1; }\nfn measure(s: &Shape): i32 { return s.area(); }\n"
+            + unused +
+            "fn main(): i32 {\n    let sq = Sq { s: 3 };\n    let p: fn(i32): i32 = twice;\n"
+            "    let d = D { v: 1 };\n    return measure(&sq) + p(5) + called() + d.v - 1;\n}\n")
+        counts = {}
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                exe = source.parent / f"{mode}{'.exe' if os.name == 'nt' else ''}"
+                timing = source.parent / f"{mode}.json"
+                args = ["build", source, "-o", exe, "--format", "json", "--timings", timing]
+                result = self.invoke(*(args + (["--release"] if mode == "release" else [])))
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 21, run.stderr)
+                counts[mode] = json.loads(timing.read_text())["counters"]["functions_lowered"]
+        self.assertGreaterEqual(counts["debug"] - counts["release"], 40, counts)
+        self.assertLess(counts["release"], 20, counts)
+
     def test_c_variadic_imports(self):
         # H9.1a (spec 14, native-interop.md D-C66 / D-C78): `...` on `extern C fn` imports and
         # `extern C fn(.., ...)` pointer types; variadic arguments already C-promoted (E0870),

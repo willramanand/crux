@@ -1735,7 +1735,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [x] RF1.h [lane B] F-001 `tests/*.cx` import the root package by name; F-002 `crux build` on a library package
         checks / builds without `main`; F-003 CMake finds versioned `libclang-23.so.23` (done `rf1-h`: D-B6, D-B7
         in std-organization.md `SO.2 calls`; ctest project-tool + find-libclang)
-  - [ ] RF1.i [lane C, measure first] large-binding compile time: release O2 of Rhift triangle (48k-line `d3d12.cx`
+  - [x] RF1.i [lane C, measure first] large-binding compile time: release O2 of Rhift triangle (48k-line `d3d12.cx`
         + 23k-line `win32.cx`) takes ~60-90 s (rhift-design.md §7 F-005 note): profile `--timings`, then lower only
         reachable decls of binding modules (unused C decls / COM vtables never lowered); A/B vs baseline (= F-012)
   - [ ] RF1.j [lane A] syntax / checker nits: F-013 method chain on a qualified variant

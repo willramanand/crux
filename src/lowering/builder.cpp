@@ -796,6 +796,11 @@ const Callee& ModuleBuilder::callee(const std::string& name) {
     if (found == callees.end()) {
         auto external = resolve ? resolve(name) : std::nullopt;
         if (!external) {
+            // RF1.i (D-C376): resolve may instead register a definition of this module itself
+            // (a whole-program function lowered on first reference).
+            if (const auto local = callees.find(name); local != callees.end()) {
+                return local->second;
+            }
             throw std::logic_error("internal error: IR type mismatch: call to undeclared @" + name);
         }
         // resolve() may register further signatures (none under this name): emplace after it.

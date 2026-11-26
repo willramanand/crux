@@ -327,6 +327,14 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
     types.on_named = [this](IrType named) { define_named(named); };
     // A call into another CGU declares the callee from its signature (fast-builds-p1c 12a).
     module.resolve = [this](const std::string& name) -> std::optional<Callee> {
+        if (const auto lazy = lazy_pending.find(name); lazy != lazy_pending.end()) {
+            // RF1.i (D-C376): first reference to a function of this CGU: define it after all.
+            const size_t index = lazy->second;
+            lazy_pending.erase(lazy);
+            module.declare(signature(*this->cgu.fns[index].function));
+            lower_queue.push_back(index);
+            return std::nullopt; // registered here, so ModuleBuilder::callee finds it
+        }
         const auto found = this->partition.functions.find(name);
         if (found == this->partition.functions.end()) {
             // R5.1b: the raw `std::memory` trio, declared on first use only (no IR in
@@ -396,13 +404,25 @@ std::string Backend::linkage(const Function& f) const {
 void Backend::run() {
     // The CGU's own signatures first, so calls and drop helpers find their callee before its
     // definition; any other callee is declared on first call (ModuleBuilder::resolve).
-    for (const auto& entry : cgu.fns) {
+    // RF1.i (D-C376): in the whole-program CGU only the roots (exports, tests under --test) are
+    // queued up front; main, the vtables, drop glue and every call reach the rest through
+    // ModuleBuilder::callee, so a function nothing reaches (most of a C binding's wrappers) is
+    // never lowered. LLVM would drop those internal definitions at O2 anyway; skipping them
+    // saves their lowering, verification and optimization time.
+    const bool lazy = cgu.whole_program;
+    for (size_t i = 0; i < cgu.fns.size(); ++i) {
+        const Function& f = *cgu.fns[i].function;
         // R6a.1: an `extern C fn` is declared on first call (ModuleBuilder::callee), so the
         // sink prints its foreign declaration only when the CGU uses it.
-        if ((!entry.function->test || options.test) &&
-            entry.function->c_abi != Function::CAbi::Extern && !entry.function->builtin) {
-            module.declare(signature(*entry.function));
+        if ((f.test && !options.test) || f.c_abi == Function::CAbi::Extern || f.builtin) {
+            continue;
         }
+        if (lazy && f.c_abi != Function::CAbi::Export && !f.test) {
+            lazy_pending.emplace(f.link_name, i);
+            continue;
+        }
+        module.declare(signature(f));
+        lower_queue.push_back(i);
     }
     // The constants of the CGU's units (internal); imported ones are copied on first use.
     // (Instances, R4c c4, may return to a unit already seen: each unit's globals come once.)
@@ -415,15 +435,11 @@ void Backend::run() {
         }
     }
     size_t lowered_unit = SIZE_MAX;
-    for (size_t i = 0; i < cgu.fns.size(); ++i) {
+    // L3 (D637): a test is lowered only by `--test`; R6a.1: an extern / builtin is defined by
+    // the C side (or the compiler, SA.6): neither is ever queued above.
+    const auto lower_one = [&](size_t i) {
         const auto& [index, function] = cgu.fns[i];
         const auto& f = *function;
-        if (f.test && !options.test) {
-            continue; // L3 (D637): a test is lowered only by `--test`
-        }
-        if (f.c_abi == Function::CAbi::Extern || f.builtin) {
-            continue; // R6a.1: declared above, defined by the C side (or the compiler, SA.6)
-        }
         if (index != lowered_unit) {
             lowered_unit = index;
             current_unit = index;
@@ -475,23 +491,40 @@ void Backend::run() {
             }
         }
         close_function();
-    }
+    };
     const bool entry = cgu.entry;
-    if (entry) {
-        emit_entry_point();
-    }
-    for (size_t i = 0; i < drop_types.size(); ++i) {
-        // Emitting a child helper can grow the queue.
-        auto type = drop_types[i];
-        emit_drop(type);
-    }
-    for (size_t i = 0; i < fn_thunk_queue.size(); ++i) {
-        const auto thunk = fn_thunk_queue[i];
-        emit_fn_pointer_thunk(thunk.first, thunk.second);
-    }
-    for (size_t i = 0; i < once_thunk_queue.size(); ++i) {
-        const auto thunk = once_thunk_queue[i];
-        emit_once_thunk(thunk);
+    // Functions, then the entry point, drop glue and thunks; each of those may reach a function
+    // still pending (RF1.i), so repeat until nothing new is queued. Every queue only grows.
+    size_t lowered = 0, drops = 0, fn_thunks_done = 0, once_thunks_done = 0;
+    bool entry_done = !entry;
+    while (true) {
+        while (lowered < lower_queue.size()) {
+            lower_one(lower_queue[lowered++]);
+        }
+        if (!entry_done) {
+            entry_done = true;
+            emit_entry_point();
+            continue;
+        }
+        if (drops < drop_types.size()) {
+            // Emitting a child helper can grow the queue.
+            auto type = drop_types[drops++];
+            emit_drop(type);
+            continue;
+        }
+        if (fn_thunks_done < fn_thunk_queue.size()) {
+            const auto thunk = fn_thunk_queue[fn_thunks_done++];
+            emit_fn_pointer_thunk(thunk.first, thunk.second);
+            continue;
+        }
+        if (once_thunks_done < once_thunk_queue.size()) {
+            const auto thunk = once_thunk_queue[once_thunks_done++];
+            emit_once_thunk(thunk);
+            continue;
+        }
+        if (lowered == lower_queue.size()) {
+            break;
+        }
     }
     // ir-verify goes to the entry CGU only; llvm-fatal to whichever CGU the driver set it for
     // (the entry CGU unless CRUX_INTERNAL_IR_FAULT_CGU names another, P1c 13).

@@ -99,6 +99,11 @@ class Backend {
     };
     std::set<std::string> once_thunks;
     std::vector<OnceThunk> once_thunk_queue;
+    // RF1.i (D-C376): the whole-program (O2) CGU lowers a function only once something reaches
+    // it. Not yet reached: link name -> cgu.fns index; the first reference (a ModuleBuilder::callee
+    // miss) declares it and appends it to lower_queue, which run() drains to a fixed point.
+    std::unordered_map<std::string_view, size_t> lazy_pending;
+    std::vector<size_t> lower_queue;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<IrType, std::vector<Addr>> spare_scratch;
