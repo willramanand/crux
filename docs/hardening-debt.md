@@ -2197,3 +2197,8 @@ Verdict `[only A1,A2,A3,B0,B1,B,B2]`: A1 PASS; G3 Win Debug 141/142; G3 Win Rele
 - [ ] generics | H6.1c (D-C369): a written fn pointer type over a type parameter (`let f: fn(T): T = id<T>;` in a generic body) stays E0901 | src/checker.cpp function_pointer_of | HX2
 - [ ] generics | H6.1c (D-C369): `f<..>` args are never inferred from an expected `fn(..)` type, and a bare `id` naming a generic fn stays E0901 | src/checker.cpp generic_function_value | HX2
 - [ ] generics | H6.1c (D-C369): an array literal of generic fn refs needs a written element type (no join over instance pointer types) | src/checker.cpp | HX2
+- [ ] std | RF1.l D-B11: `StringView.parse<T>` decimal only (no `from_str_radix`, no u128 / i128); vectors vs a Python oracle, no fuzz | stdlib/std/string.cx parse_magnitude
+- [ ] std | RF1.l D-B11: endian methods on u16-u64 / i16-i64 only (no u128 / usize / f32 / f64 `to_bits` pairs) | stdlib/std/math.cx
+- [ ] std | RF1.l D-B10: `Once.set` racing `get_or_init` / another `set` has no thread stress test (single-thread example + static only) | stdlib/std/sync/once.cx Once.set
+- [ ] std | RF1.l D-B12: `try_resize_zeroed` needs `T: Plain`, so padded C out-structs (`VkPhysicalDeviceProperties`) wait for lane C `memory::c_zeroed` / RF1.g | stdlib/std/collection/array_list.cx
+- [ ] std | RF1.l fix 0: rename_replace retry tested with one ~20 ms holder; a holder held 5-40 ms under load and ERROR_SHARING_VIOLATION are untested | stdlib/std/sys/windows.cx rename_replace

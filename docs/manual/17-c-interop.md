@@ -200,6 +200,61 @@ fn main(): i32 {
 A `c struct` or `c union` field may be an `extern C fn(T): R` (an ops table, a window class's
 procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never native `bool`.
 
+## C callbacks with user data
+
+C APIs that call back (a window procedure's `GWLP_USERDATA`, Vulkan's `pUserData`) carry one
+`void*` of your state. `new` is the box: the `own T` it returns never moves its allocation, so
+`&raw mut *owner` is a stable address for as long as the owner lives. The callback casts the
+pointer back in `unsafe`. Keep the owner alive (and unmoved-from) until C stops calling.
+
+Other pieces for the same code:
+
+- A C out-array (`VkExtensionProperties[count]`): `list.try_resize_zeroed(count)` on an
+  `ArrayList<T>` of a Plain `T`, then pass `list.as_mut_slice().as_mut_ptr()`.
+- A C string coming back (`char name[256]`, a `const char*` in callback data):
+  `CStr.from_ptr_bounded(&owner, ptr, max)` (unsafe, reads at most `max` bytes, null when no NUL),
+  then `.eq(c"..")` or `.to_ascii_lossy(&mut buf)` for logs.
+- A function table loaded at run time that a callback must reach: a `static` of
+  `Atomic<(extern C fn(..): R)?>` per entry, or `static TABLE: Once<Table>` (`TABLE.set(t)` once,
+  `TABLE.get()` in the callback; `std::sync::Once` is Rust's `OnceLock`).
+
+```crux run expect-exit=0
+module c_interop::user_data;
+
+import std::atomic::Atomic;
+
+struct Counter {
+    hits: i32;
+}
+
+static HOOK: Atomic<(extern C fn(void*))?> = Atomic.new(null);
+
+export C fn on_event(user: void*) {
+    unsafe {
+        let counter: Counter* = user.cast<Counter>();
+        (*counter).hits += 1;
+    }
+}
+
+// Stands in for the C library that stores `user` and calls back later.
+fn fire(user: void*) {
+    if let f = HOOK.load() {
+        unsafe {
+            f(user);
+        }
+    }
+}
+
+fn main(): i32 {
+    HOOK.store(on_event);
+    var counter = new Counter { hits: 0 };
+    let user: Counter* = &raw mut *counter;
+    fire(user.cast<void>());
+    fire(user.cast<void>());
+    return counter.hits - 2;
+}
+```
+
 ## Other calling conventions: `extern <abi> fn`
 
 `C` is the target's own C convention. The other names pick a fixed x86-64 convention on any

@@ -1757,6 +1757,12 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         §runtime print, Rhift missed it -> manual / std-index discoverability);
         F-025 `from_le_bytes` / `to_le_bytes` / BE on fixed ints; F-028 `Atomic<T*>` / `Atomic<extern C fn?>` +
         `sync::OnceCell<T>` (std-standards.md quality bar; follow SO.0 naming)
+        Slice 1 done (`rf1-l`, D-B10..D-B12 std-organization.md): F-021 CStr bounded / eq / lossy, F-023 method
+        forms + `try_resize_zeroed` (Plain), F-024 `StringView.parse<T>` (vectors), F-025 endian (vectors), F-028
+        `Once.get` / `set` (Atomic fn ptr already worked), F-020 `&raw mut *owner` pUserData + manual 17 callback
+        section, F-022 manual 09 FFI `wraps` example. Left slice 2 (compiler): fallible `try new` (spec §6 `new`
+        paragraph, checker + lowering alloc-fail path -> `AllocError`), `Option.ok_or` (methods on `T?`: checker
+        `sealed_owner` has no optional owner today)
   - [ ] RF1.m [lane C] F-026 bind-c emits `u64` (fixed width) for 64-bit macro constants (`VkFlags64`, `VK_WHOLE_SIZE`),
         not platform `c_ulong` / `c_ulonglong`; F-027 (lead pushback: `T**` -> `const T**` is unsound, C refuses it
         too) allow only `T**` -> `T* const*`, and fix bind-c if it emits `const T**` where the header says

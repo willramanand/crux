@@ -64,7 +64,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1083822,
+     "bytes_hashed": 1084690,
      "borrow_work": 384329,
      "instances": 0
     },
@@ -84,13 +84,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1083834,
+     "bytes_hashed": 1084702,
      "borrow_work": 384341,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-25T05:35:23+00:00",
-   "reason": "H7.2 f16/bf16: compiler-rt half-float helpers grow hashed inputs (+180 B)",
+   "recorded_utc": "2026-11-26T00:47:06+00:00",
+   "reason": "RF1.l slice 1 std growth (CStr / once / parse helpers in loaded std modules): bytes_hashed +868",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -279,6 +279,11 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-25T14:33:35+00:00",
    "reason": "HX1.8 carried to Linux: L1 gen_project FORMAT_VERSION 3 (fewer source bytes hashed) + H7.2 half-float helpers (+180 B), same as the Windows records; other counters unchanged (G4 had not re-recorded since D452)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-26T00:47:06+00:00",
+   "reason": "RF1.l slice 1 std growth (CStr / once / parse helpers in loaded std modules): bytes_hashed +868"
   }
  ]
 }

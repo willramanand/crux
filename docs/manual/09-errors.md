@@ -224,6 +224,51 @@ enum LoadError {
 fn main() {}
 ```
 
+### C handles and std errors
+
+`wraps` is the one way an error changes type (there is no `map_err`): a C wrapper declares its
+own enum, wraps the std errors it can meet (`alloc wraps AllocError`) and `try`s them; a null C
+handle becomes its own variant at the `if let`:
+
+```crux run expect-exit=0
+module errors::ffi;
+
+import std::collection::ArrayList;
+import std::memory::AllocError;
+
+enum DeviceError {
+    no_device,
+    alloc wraps AllocError,
+}
+
+fn find_device(slot: u32*, present: bool): u32*? {
+    if (present) {
+        return slot;
+    }
+    return null;
+}
+
+fn open(present: bool): usize fails DeviceError {
+    var names = ArrayList<u8>.new();
+    try names.try_reserve(64); // AllocError -> DeviceError.alloc
+    var slot: u32 = 0;
+    if let device = find_device(&raw mut slot, present) {
+        return ok(names.capacity());
+    }
+    return err(.no_device);
+}
+
+fn main(): i32 {
+    return match open(false) {
+        ok(n) => 1,
+        err(e) => match e {
+            .no_device => 0,
+            .alloc { cause } => 2,
+        },
+    };
+}
+```
+
 Deferred calls and destructors cannot fail: deferring a fallible call is `E0303`. `T fails E` is the same type as
 `Result<T, E>`, the spelling to use inside other types: `Result<i32, ReadError>?` is an optional result, and
 `fn read(): Result<i32, ReadError>? fails ReadError` nests one result in another. Each layer carries its own

@@ -361,6 +361,17 @@ pub fn SliceMut.swap(self: Self, i: usize, j: usize) {
     swap<T>(self, i, j);
 }
 
+/// Copies every element of `source` into `self` (one `memcpy`, Rust `[T]::copy_from_slice`);
+/// panics unless both have the same length. Same as the free `slice::copy_from`.
+pub fn SliceMut<T: Copy>.copy_from(self: Self, source: Slice<T>) {
+    copy_from<T>(self, source);
+}
+
+/// Stores `value` in every element (Rust `[T]::fill`). Same as the free `slice::fill`.
+pub fn SliceMut<T: Copy>.fill(self: Self, value: T) {
+    fill<T>(self, value);
+}
+
 /// Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise.
 /// @example run expect-exit=0
 /// module ex::slice_reverse;

@@ -315,6 +315,56 @@ pub fn extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) {
     list.count = list.count + n;
 }
 
+/// Appends a copy of every element of `items` (one `memcpy`), growing once; on failure the
+/// list is unchanged. Method form of the free `try_extend_from_slice` (Rust
+/// `Vec::extend_from_slice`, fallible).
+pub fn ArrayList<T: Copy>.try_extend_from_slice(self: &mut Self, items: Slice<T>) fails AllocError {
+    return try_extend_from_slice<T>(self, items);
+}
+
+/// `try_extend_from_slice`; stops the program when the allocator fails (D830).
+pub fn ArrayList<T: Copy>.extend_from_slice(self: &mut Self, items: Slice<T>) {
+    extend_from_slice<T>(self, items);
+}
+
+/// Sets the length to `n`: drops the tail when shorter, else appends all-zero elements (a
+/// buffer a C call fills: `VkExtensionProperties[count]`). `T` is Plain, so all-zero bytes are
+/// a valid value. On failure the list is unchanged.
+/// @example run expect-exit=0
+/// module ex::resize_zeroed;
+/// import std::collection::ArrayList;
+/// import std::memory::AllocError;
+/// fn main(): i32 fails AllocError {
+///     var xs = ArrayList<u32>.new();
+///     xs.push(7);
+///     try xs.try_resize_zeroed(4);
+///     if (xs.len() != 4 || xs[0] != 7 || xs[3] != 0) {
+///         return ok(1);
+///     }
+///     return ok(0);
+/// }
+pub fn ArrayList<T: Plain>.try_resize_zeroed(self: &mut Self, n: usize) fails AllocError {
+    if (n <= self.count) {
+        self.truncate(n);
+        return ok();
+    }
+    let extra = n - self.count;
+    try self.try_reserve(extra);
+    unsafe {
+        // Sound: `try_reserve` made room for `extra` more elements, and an all-zero Plain `T`
+        // is a valid value.
+        memory::set_bytes(self.ptr.add(self.count), 0, extra);
+    }
+    self.count = n;
+    return ok();
+}
+
+/// `try_resize_zeroed`; stops the program when the allocator fails (D830).
+pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize) {
+    let grown = match self.try_resize_zeroed(n) { ok() => true, err(e) => false, };
+    assert(grown, "ArrayList: allocation failed");
+}
+
 // `a == b` on lists of an `ops::Eq` element (conditional conformance, D-C294).
 ArrayList<T: ops::Eq> impl ops::Eq;
 

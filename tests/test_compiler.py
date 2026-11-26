@@ -25158,6 +25158,194 @@ fn main(): i32 {
         }
         """
 
+    RF1L_INT_TYPES = {"u8": (0, 255), "u16": (0, 65535), "u32": (0, 2**32 - 1),
+                      "u64": (0, 2**64 - 1), "usize": (0, 2**64 - 1), "i8": (-128, 127),
+                      "i16": (-2**15, 2**15 - 1), "i32": (-2**31, 2**31 - 1),
+                      "i64": (-2**63, 2**63 - 1), "isize": (-2**63, 2**63 - 1)}
+
+    @staticmethod
+    def rf1l_parse_oracle(text, low, high):
+        # Rust `str::parse::<int>()`: optional `+` (and `-` when signed), then 1+ ASCII digits;
+        # the first bad byte or the first overflow (left to right) decides the error.
+        if text == "":
+            return "err empty"
+        negative = text[0] == "-"
+        digits = text[1:] if text[0] in "+-" else text
+        if negative and low == 0:
+            return "err invalid_digit"
+        if digits == "":
+            return "err invalid_digit"
+        value = 0
+        for c in digits:
+            if not "0" <= c <= "9":
+                return "err invalid_digit"
+            value = value * 10 + int(c)
+            if negative and -value < low:
+                return "err neg_overflow"
+            if not negative and value > high:
+                return "err pos_overflow"
+        return f"ok {-value if negative else value}"
+
+    def test_rf1l_parse_int_vectors(self):
+        # RF1.l F-024: `StringView.parse<T>()` on every integer type against the Rust-rule
+        # oracle: bounds +-1, signs, empty, sign alone, bad bytes, leading zeros, long digit runs.
+        rng = random.Random(1024)
+        cases = []
+        for name, (low, high) in self.RF1L_INT_TYPES.items():
+            texts = ["", "+", "-", "0", "-0", "+0", "007", str(high), str(high + 1), str(low),
+                     str(low - 1), "+" + str(high), "12a", " 1", "1 ", "1_0", "0x10", "--1",
+                     "+-1", "9" * 40, "-" + "9" * 40, "0" * 30 + "1", "é"]
+            texts += [str(rng.randint(low, high)) for _ in range(6)]
+            cases += [(name, text) for text in texts]
+        lines = ["module main;", "import std::io;", "import std::string;",
+                 "import std::string::ParseIntError;", "import std::string::StringView;", "",
+                 "fn kind(e: ParseIntError): StringView {",
+                 "    return match e { .empty => \"empty\", .invalid_digit => \"invalid_digit\","
+                 " .pos_overflow => \"pos_overflow\", .neg_overflow => \"neg_overflow\", };",
+                 "}", "", "fn main(): i32 fails io::Error {"]
+        for name, text in cases:
+            lines.append(f'    match "{text}".parse<{name}>() {{ ok(v) => {{ try io::println($"ok {{v}}"); }},'
+                         ' err(e) => { try io::println($"err {kind(e)}"); }, }')
+        lines += ["    return ok(0);", "}", ""]
+        executable = self.build_io_program("\n".join(lines), "parse-int")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=30 * SCALE)
+        self.assertEqual(run.returncode, 0, run)
+        got = run.stdout.decode().splitlines()
+        self.assertEqual(len(got), len(cases))
+        for (name, text), line in zip(cases, got):
+            low, high = self.RF1L_INT_TYPES[name]
+            self.assertEqual(line, self.rf1l_parse_oracle(text, low, high), (name, text))
+
+    def test_rf1l_endian_vectors(self):
+        # RF1.l F-025: `T.from_le_bytes` / `to_le_bytes` / BE twins against Python `struct`
+        # (bounds, sign bit, random values) on every fixed-width type but 8-bit.
+        rng = random.Random(25)
+        formats = {"u16": "H", "u32": "I", "u64": "Q", "i16": "h", "i32": "i", "i64": "q"}
+        lines = ["module main;", "import std::io;", "import std::math;", "",
+                 "fn main(): i32 fails io::Error {"]
+        expected = []
+        for name, code in formats.items():
+            bits = struct.calcsize(code) * 8
+            low, high = (-2**(bits - 1), 2**(bits - 1) - 1) if code.islower() else (0, 2**bits - 1)
+            for value in [low, high, 0, 1, -1 if low else 0x80, low + 1 if low else 2**(bits - 1)] + \
+                    [rng.randint(low, high) for _ in range(4)]:
+                for order, mark in (("le", "<"), ("be", ">")):
+                    raw = struct.pack(mark + code, value)
+                    array = ", ".join(str(b) for b in raw)
+                    lines.append(f"    {{ let v: {name} = {value}; let b = v.to_{order}_bytes();"
+                                 f" let back = {name}.from_{order}_bytes([{array}]);")
+                    lines.append("        try io::println($\"" +
+                                 " ".join("{b[%d]}" % i for i in range(len(raw))) + " {back}\"); }")
+                    expected.append(" ".join(str(b) for b in raw) + f" {value}")
+        lines += ["    return ok(0);", "}", ""]
+        executable = self.build_io_program("\n".join(lines), "endian")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=30 * SCALE)
+        self.assertEqual(run.returncode, 0, run)
+        self.assertEqual(run.stdout.decode().splitlines(), expected)
+
+    def test_rf1l_ffi_helpers(self):
+        # RF1.l F-020 / F-021 / F-023 / F-028: bounded CStr from a C field (terminated,
+        # unterminated, lossy ASCII), slice / list method forms, zeroed list growth for C
+        # out-arrays, `Once.get` / `set` from a static, Atomic C function pointer, and the
+        # stable `&raw mut *owner` address a C callback gets back.
+        executable = self.build_io_program("""\
+            module main;
+            import std::atomic::Atomic;
+            import std::collection::ArrayList;
+            import std::ffi::CStr;
+            import std::io;
+            import std::sync::Once;
+
+            c struct Layer {
+                name: c_char[8];
+                version: u32;
+            }
+
+            struct State {
+                hits: i32;
+            }
+
+            static TABLE: Once<u32> = Once.new();
+            static HOOK: Atomic<(extern C fn(i32): i32)?> = Atomic.new(null);
+
+            export C fn plus_one(x: i32): i32 {
+                return x + 1;
+            }
+
+            export C fn on_event(user: void*) {
+                unsafe {
+                    let state: State* = user.cast<State>();
+                    (*state).hits += 1;
+                }
+            }
+
+            fn main(): i32 fails io::Error {
+                var buf: u8[4] = [0; 4];
+                let view: SliceMut<u8> = &mut buf;
+                view.fill(9);
+                let src: u8[2] = [1, 2];
+                var dst: u8[2] = [0; 2];
+                let d: SliceMut<u8> = &mut dst;
+                d.copy_from(&src);
+                var xs = ArrayList<u32>.new();
+                let three: u32[3] = [1, 2, 3];
+                let four: u32[1] = [4];
+                xs.extend_from_slice(&three);
+                match xs.try_extend_from_slice(&four) { ok() => {}, err(e) => { return ok(9); }, }
+                xs.resize_zeroed(6);
+                match xs.try_resize_zeroed(5) { ok() => {}, err(e) => { return ok(8); }, }
+                var layers = ArrayList<Layer>.new();
+                layers.resize_zeroed(2);
+                try io::println($"{buf[3]} {dst[1]} {xs.len()} {xs[3]} {xs[4]} {layers.len()} {layers[1].version}");
+
+                var layer = Layer { name: [0; 8], version: 1 };
+                layer.name[0] = 86;
+                layer.name[1] = -56;
+                var full = Layer { name: [65; 8], version: 1 };
+                var out: u8[16] = [0; 16];
+                unsafe {
+                    let p: const c_char* = (&raw layer.name).cast<c_char>();
+                    if let name = CStr.from_ptr_bounded(&layer, p, 8) {
+                        let text = name.to_ascii_lossy(&mut out);
+                        try io::println($"{text} {name.len()} {name.eq(c"V")}");
+                    }
+                    let q: const c_char* = (&raw full.name).cast<c_char>();
+                    if (CStr.from_ptr_bounded(&full, q, 8) == null) {
+                        try io::println("unterminated");
+                    }
+                }
+
+                let first = TABLE.get() == null;
+                let a = TABLE.set(5) == null;
+                let b = TABLE.set(6) ?? 0;
+                var got: u32 = 0;
+                if let v = TABLE.get() {
+                    got = *v;
+                }
+                try io::println($"{first} {a} {b} {got}");
+
+                HOOK.store(plus_one);
+                var called = 0;
+                if let f = HOOK.load() {
+                    unsafe {
+                        called = f(41);
+                    }
+                }
+                var state = new State { hits: 0 };
+                let user: State* = &raw mut *state;
+                unsafe {
+                    on_event(user.cast<void>());
+                    on_event(user.cast<void>());
+                }
+                try io::println($"{called} {state.hits}");
+                return ok(0);
+            }
+            """, "ffi-helpers")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=30 * SCALE)
+        self.assertEqual(run.returncode, 0, run)
+        self.assertEqual(run.stdout.decode().splitlines(),
+                         ["9 2 5 4 0 2 0", "V? 2 false", "unterminated", "true true 6 5", "42 2"])
+
     def test_fs_faults(self):
         # R6a.4d fault pass over real OS failures (the std-os-fault shim covers short / failing
         # reads and writes): sharing violation (Windows: a handle opened with no sharing) on

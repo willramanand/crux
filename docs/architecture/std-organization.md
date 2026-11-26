@@ -178,6 +178,20 @@ SO.2 calls (lane B):
   the private shims' own `text.view()`), `x.bytes()` 124 -> 120. Left for slice 3: W0921 on the Crux
   embedded in tests / manual fences (spans in Python strings), exit-code `as i32` (main result type
   rewrite), D939 `pub(std)`, renames / dedupe.
+- D-B10 (RF1.l F-028) no second once type: `sync::Once<T>` already is Rust's `OnceLock` (lazy, Share), so
+  it gains `get(): (&T)?` (never blocks) and `set(v): T?` (null = stored, else `v` back; waits for a
+  racing maker) instead of a `OnceCell` twin; `Atomic<T*>` / `Atomic<(extern C fn(..))?>` already worked
+  (manual 17 example now). Alt: `OnceCell` (unsync) + `OnceLock` names as Rust (two types, one concept).
+- D-B11 (RF1.l F-024 / F-025) placement: `StringView.parse<T: ParseInt>()` + `ParseIntError {empty,
+  invalid_digit, pos_overflow, neg_overflow}` in `std::string` (Rust `str::parse` / `IntErrorKind`; one
+  interface with a static `parse_int` per integer type, decimal only); `T.from_le_bytes` / `to_le_bytes`
+  / BE on u16-u64 / i16-i64 in `std::math` (numeric concept, core layer; no new module). Alt: a
+  `std::num` module (Rust `core::num`), or `parse_u32`-style names (10 methods, no generic).
+- D-B12 (RF1.l F-020 / F-021) `ArrayList<T: Plain>.try_resize_zeroed` / `resize_zeroed` (Plain = all-zero
+  valid; a padded C struct needs lane C's `memory::c_zeroed` rule to join); `CStr.from_ptr_bounded(anchor,
+  ptr, max)` borrows an anchor like `Slice.from_raw_parts(anchor, ..)` (no unbounded borrow), plus
+  `CStr.eq` and `to_ascii_lossy(out)` (no allocation). Stable `pUserData` = `&raw mut *owner` (`new`
+  never moves its block; manual 17 "C callbacks with user data"). Alt: Rust-style unbounded `from_ptr`.
 
 ## Call-site friction audit
 

@@ -64,6 +64,75 @@ pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self {
     }
 }
 
+/// The value when one is made, else null; never blocks or runs anything (Rust
+/// `OnceLock::get`). What a C callback reads from a `static` cell another thread filled.
+/// @example run expect-exit=0
+/// module ex::once_get_set;
+/// import std::sync::Once;
+/// static TABLE: Once<u32> = Once.new();
+/// fn main(): i32 {
+///     if (TABLE.get() != null) {
+///         return 1;
+///     }
+///     if (TABLE.set(7) != null || TABLE.set(8) != 8) {
+///         return 2;
+///     }
+///     if let v = TABLE.get() {
+///         return (*v - 7) as i32;
+///     }
+///     return 3;
+/// }
+pub fn Once.get(self: &Self): (&T)? from self {
+    if (self.state.load_explicit(.acquire) != COMPLETE) {
+        return null;
+    }
+    unsafe {
+        return &*(*self.value.get_ptr()).as_ptr();
+    }
+}
+
+/// Stores `value` when the cell is empty and returns null; else gives `value` back. A value
+/// another thread is making meanwhile is waited for, so `get()` is never null afterwards
+/// (Rust `OnceLock::set`).
+pub fn Once.set(self: &Self, value: T): T? {
+    if (self.state.load_explicit(.acquire) == INCOMPLETE) {
+        match self.state.compare_exchange_explicit(INCOMPLETE, RUNNING, .acquire, .acquire) {
+            ok(old) => {
+                unsafe {
+                    (*self.value.get_ptr()).write(move value);
+                }
+                let word = key(&self.state);
+                if (self.state.swap_explicit(COMPLETE, .release) == QUEUED) {
+                    sys::futex_wake_all(word);
+                }
+                return null;
+            },
+            err(current) => {},
+        }
+    }
+    self.wait_complete();
+    return move value;
+}
+
+/// Blocks until the claimer's value is made (the state left INCOMPLETE already).
+fn Once.wait_complete(self: &Self) {
+    while (true) {
+        let state = self.state.load_explicit(.acquire);
+        if (state == COMPLETE) {
+            return;
+        }
+        if (state == RUNNING) {
+            match self.state.compare_exchange_explicit(RUNNING, QUEUED, .relaxed, .relaxed) {
+                ok(old) => {},
+                err(current) => {
+                    continue;
+                },
+            }
+        }
+        sys::futex_wait(key(&self.state), QUEUED, sys::FUTEX_FOREVER);
+    }
+}
+
 /// The slow path: claim the cell and run `f`, or wait for the claimer.
 fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
     var held: F? = move f;

@@ -318,3 +318,178 @@ pub fn Split.next(self: &mut Self): StringView? from self.rest {
     self.done = true;
     return self.rest;
 }
+
+/// Why `StringView.parse` refused its text (Rust `IntErrorKind`).
+pub enum ParseIntError {
+    /// The text is empty.
+    empty,
+    /// A byte that is not an ASCII digit, a sign with no digits after it, or `-` on an
+    /// unsigned type.
+    invalid_digit,
+    /// The number is above the type's maximum.
+    pos_overflow,
+    /// The number is below the type's minimum.
+    neg_overflow,
+}
+
+/// An integer type `StringView.parse` reads (every fixed-width integer and `usize` /
+/// `isize`).
+pub interface ParseInt {
+    fn parse_int(text: StringView): Self fails ParseIntError;
+}
+
+/// `self` as decimal digits of a `T` (Rust `str::parse::<T>()` on integers): an optional
+/// leading `+` (and `-` for a signed `T`), then one or more ASCII digits; no whitespace, no
+/// `_`, no radix prefix. Overflow is an error, never a wrap.
+/// @example run expect-exit=0
+/// module ex::string_parse;
+/// import std::string;
+/// import std::string::ParseIntError;
+/// fn main(): i32 {
+///     let n = match "4096".parse<u32>() { ok(v) => v, err(e) => 0, };
+///     let m = match "-128".parse<i8>() { ok(v) => v, err(e) => 0, };
+///     let big = match "256".parse<u8>() { ok(v) => false, err(e) => e == .pos_overflow, };
+///     if (n != 4096 || m != -128 || !big) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn StringView.parse<T: ParseInt>(self: Self): T fails ParseIntError {
+    return T.parse_int(self);
+}
+
+// The magnitude of decimal `digits`, at most `limit` (overflow reported by `negative`).
+fn parse_magnitude(digits: Slice<u8>, limit: u64, negative: bool): u64 fails ParseIntError {
+    if (digits.len() == 0) {
+        return err(.invalid_digit);
+    }
+    var value: u64 = 0;
+    for (c in digits) {
+        if (*c < b'0' || *c > b'9') {
+            return err(.invalid_digit);
+        }
+        let digit: u64 = *c - b'0';
+        if (value > (limit - digit) / 10) {
+            if (negative) {
+                return err(.neg_overflow);
+            }
+            return err(.pos_overflow);
+        }
+        value = value * 10 + digit;
+    }
+    return ok(value);
+}
+
+// Decimal text of an unsigned type whose maximum is `max`.
+fn parse_unsigned(text: StringView, max: u64): u64 fails ParseIntError {
+    let bytes = text.bytes();
+    if (bytes.len() == 0) {
+        return err(.empty);
+    }
+    if (bytes[0] == b'+') {
+        return parse_magnitude(bytes[1..], max, false);
+    }
+    return parse_magnitude(bytes, max, false);
+}
+
+// Decimal text of a signed type whose maximum is `max` (minimum `-max - 1`).
+fn parse_signed(text: StringView, max: u64): i64 fails ParseIntError {
+    let bytes = text.bytes();
+    if (bytes.len() == 0) {
+        return err(.empty);
+    }
+    if (bytes[0] == b'-') {
+        let magnitude = try parse_magnitude(bytes[1..], max + 1, true);
+        if (magnitude == 0) {
+            return ok(0);
+        }
+        // -(magnitude - 1) - 1 stays in range for magnitude = max + 1 (the minimum).
+        return ok(0 - (magnitude - 1) as i64 - 1);
+    }
+    if (bytes[0] == b'+') {
+        let positive = try parse_magnitude(bytes[1..], max, false);
+        return ok(positive as i64);
+    }
+    let value = try parse_magnitude(bytes, max, false);
+    return ok(value as i64);
+}
+
+u8 impl ParseInt;
+
+/// Decimal text as a `u8` (`StringView.parse<u8>()`).
+pub fn u8.parse_int(text: StringView): u8 fails ParseIntError {
+    let value = try parse_unsigned(text, 255);
+    return ok(value as u8);
+}
+
+u16 impl ParseInt;
+
+/// Decimal text as a `u16` (`StringView.parse<u16>()`).
+pub fn u16.parse_int(text: StringView): u16 fails ParseIntError {
+    let value = try parse_unsigned(text, 65535);
+    return ok(value as u16);
+}
+
+u32 impl ParseInt;
+
+/// Decimal text as a `u32` (`StringView.parse<u32>()`).
+pub fn u32.parse_int(text: StringView): u32 fails ParseIntError {
+    let value = try parse_unsigned(text, 4294967295);
+    return ok(value as u32);
+}
+
+u64 impl ParseInt;
+
+/// Decimal text as a `u64` (`StringView.parse<u64>()`).
+pub fn u64.parse_int(text: StringView): u64 fails ParseIntError {
+    let value = try parse_unsigned(text, 18446744073709551615);
+    return ok(value as u64);
+}
+
+usize impl ParseInt;
+
+/// Decimal text as a `usize` (`StringView.parse<usize>()`).
+pub fn usize.parse_int(text: StringView): usize fails ParseIntError {
+    let value = try parse_unsigned(text, ~(0 as usize) as u64);
+    return ok(value as usize);
+}
+
+i8 impl ParseInt;
+
+/// Decimal text as an `i8` (`StringView.parse<i8>()`).
+pub fn i8.parse_int(text: StringView): i8 fails ParseIntError {
+    let value = try parse_signed(text, 127);
+    return ok(value as i8);
+}
+
+i16 impl ParseInt;
+
+/// Decimal text as an `i16` (`StringView.parse<i16>()`).
+pub fn i16.parse_int(text: StringView): i16 fails ParseIntError {
+    let value = try parse_signed(text, 32767);
+    return ok(value as i16);
+}
+
+i32 impl ParseInt;
+
+/// Decimal text as an `i32` (`StringView.parse<i32>()`).
+pub fn i32.parse_int(text: StringView): i32 fails ParseIntError {
+    let value = try parse_signed(text, 2147483647);
+    return ok(value as i32);
+}
+
+i64 impl ParseInt;
+
+/// Decimal text as an `i64` (`StringView.parse<i64>()`).
+pub fn i64.parse_int(text: StringView): i64 fails ParseIntError {
+    let value = try parse_signed(text, 9223372036854775807);
+    return ok(value as i64);
+}
+
+isize impl ParseInt;
+
+/// Decimal text as an `isize` (`StringView.parse<isize>()`).
+pub fn isize.parse_int(text: StringView): isize fails ParseIntError {
+    let value = try parse_signed(text, (~(0 as usize) >> 1) as u64);
+    return ok(value as isize);
+}

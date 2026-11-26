@@ -7,6 +7,8 @@
 /// `CString` / `WString` live there.
 module std::ffi::cstr;
 
+import std::string::StringView;
+
 /// Borrowed NUL-terminated bytes for a C `const char*`: pointer + length, 16 bytes, Copy.
 /// It borrows the bytes it views (a ref struct): a literal's `CStr` borrows static data.
 /// Invariant: `data` excludes the NUL, and the byte right after it is the NUL.
@@ -34,6 +36,86 @@ pub fn CStr.len(self: Self): usize {
 /// The bytes without the NUL, borrowing what the `CStr` borrows.
 pub fn CStr.bytes(self: Self): Slice<u8> {
     return self.data;
+}
+
+/// The C string at `ptr` if a NUL lies within its first `max_len` bytes, else null (a C
+/// `char name[256]` field, a callback's `const char*`). Reads at most `max_len` bytes, never
+/// past them (Rust `CStr::from_ptr` reads until a NUL, unbounded). The view borrows `anchor`
+/// (the struct or callback data that owns the bytes), like `Slice.from_raw_parts(anchor, ..)`.
+/// The caller ensures the first `max_len` bytes (or those up to the NUL) are readable and stay
+/// unchanged while the view lives.
+/// @example run expect-exit=0
+/// module ex::cstr_bounded;
+/// import std::ffi::CStr;
+/// c struct Layer {
+///     name: c_char[8];
+/// }
+/// fn main(): i32 {
+///     var layer = Layer { name: [0; 8] };
+///     layer.name[0] = 86;
+///     layer.name[1] = 75;
+///     let p: const c_char* = (&raw layer.name).cast<c_char>();
+///     unsafe {
+///         if let name = CStr.from_ptr_bounded(&layer, p, 8) {
+///             if (name.eq(c"VK")) {
+///                 return 0;
+///             }
+///         }
+///     }
+///     return 1;
+/// }
+pub unsafe fn CStr.from_ptr_bounded<ref A>(anchor: &A, ptr: const c_char*, max_len: usize): CStr? from anchor {
+    let bytes: const u8* = ptr.cast<u8>();
+    var n: usize = 0;
+    // SAFETY: the caller vouches for the first `max_len` bytes; the walk stops at the NUL.
+    unsafe {
+        while (n < max_len) {
+            if (*bytes.add(n) == 0) {
+                return CStr { data: Slice.from_raw_parts(anchor, bytes, n) };
+            }
+            n += 1;
+        }
+    }
+    return null;
+}
+
+/// True when both strings hold the same bytes (the NULs aside).
+pub fn CStr.eq(self: Self, other: CStr): bool {
+    if (self.data.len() != other.data.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < self.data.len()) {
+        if (self.data[i] != other.data[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// The string as printable ASCII text in `out`, for logs: each byte outside 0x20..=0x7E
+/// becomes `?`, and the text stops at `out.len()` bytes (no allocation). The C bytes may be in
+/// any encoding; this never fails.
+pub fn CStr.to_ascii_lossy(self: Self, out: SliceMut<u8>): StringView from out {
+    var n = self.data.len();
+    if (n > out.len()) {
+        n = out.len();
+    }
+    var i: usize = 0;
+    while (i < n) {
+        let b = self.data[i];
+        if (b >= 0x20 && b <= 0x7E) {
+            out[i] = b;
+        } else {
+            out[i] = b'?';
+        }
+        i += 1;
+    }
+    unsafe {
+        // Sound: bytes 0..n are all ASCII, so well-formed UTF-8.
+        return StringView.from_utf8_unchecked(out[0..n]);
+    }
 }
 
 /// Borrowed NUL-terminated UTF-16 units for a Windows `const u16*` (`*W` calls): pointer +
