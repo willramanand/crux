@@ -36,7 +36,8 @@ struct ChunkHeader {
     align: usize;
 }
 
-/// A region allocator over an owned `AllocRef`.
+/// A region allocator over an owned `AllocRef`. Transfer, never Share (its `Cell` bump state
+/// mutates through `&Arena`): a frame arena may move to the thread that records the frame.
 pub struct Arena {
     alloc: AllocRef;
     /// Newest chunk of the list of every chunk (linked through `ChunkHeader.prev`).
@@ -50,6 +51,11 @@ pub struct Arena {
     /// Size of the next bump chunk.
     next_size: Cell<usize>;
 }
+
+/// Transfer invariant: the arena owns every chunk on its list alone (allocations are loans of
+/// `&Arena`, so none is live when the arena moves) and `alloc` is Transfer (D860 carry); the
+/// `Cell` words are plain chunk pointers / counts read and written by one thread at a time.
+Arena impl unsafe Transfer;
 
 /// An empty arena that allocates from `alloc` (no chunk until the first `create`).
 pub fn Arena.new(alloc: AllocRef): Arena {

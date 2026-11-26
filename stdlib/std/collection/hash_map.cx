@@ -125,6 +125,15 @@ pub struct Map<K: hash::Hash + ops::Eq, V> {
     alloc: AllocRef;
 }
 
+/// Share invariant (Rhift G2 `DeviceCore` tables): through `&Map<K, V>` the map only reads its
+/// words, control bytes and full slots (as `&K` / `&V`; hashing reads `k0` / `k1` and `&K`);
+/// every write goes through `&mut Map<K, V>`.
+Map<K: Share, V: Share> impl unsafe Share;
+
+/// Transfer invariant: the map owns its `ctrl` / `slots` blocks alone (no other alias) and
+/// `alloc` is Transfer (D860 carry), so moving the map moves its entries with it.
+Map<K: Transfer, V: Transfer> impl unsafe Transfer;
+
 /// The most entries `room` slots hold before a rebuild (7/8 load factor).
 fn limit(room: usize): usize {
     return room - room / 8;

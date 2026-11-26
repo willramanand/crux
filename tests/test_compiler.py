@@ -17408,6 +17408,34 @@ fn main(): i32 {
         self.reject("module main; interface Share { } fn f<T: Share>(x: &T) {}\n"
                     "fn main() { let v = 1; f(&v); }\n", "E0414")
 
+    def test_std_share_transfer_rhift_types(self):
+        # G2 input (rhift-design.md 4.12): `Map` / `Set` are Share / Transfer when their
+        # entries are (DeviceCore tables); `Arena` is Transfer, never Share (Cell bump state).
+        prelude = self.MARKER_PRELUDE.replace(
+            "module main; ", "module main; import std::collection::Map; import std::collection::Set; "
+            "import std::memory::arena::Arena; import std::memory::AllocRef; "
+            "import std::shared::Shared; ", 1)
+        accepts = [
+            "let m = Map<i32, i32>.new(); need_share(&m); need_transfer(&m);",
+            "let s = Set<u64>.new(); need_share(&s); need_transfer(&s);",
+            "let m = Map<i32, Map<u32, f32>>.new(); need_share(&m); need_transfer(&m);",
+            "let a = Arena.new(AllocRef.heap()); need_transfer(&a);",
+        ]
+        for body in accepts:
+            with self.subTest(accept=body):
+                self.accept(prelude + "fn main() {" + body + "}")
+        rejects = [
+            "let m = Map<i32, Cell<i32>>.new(); need_share(&m);",
+            "let m = Map<i32, Cell<i32>>.new(); need_transfer(&m);",
+            "let m = Map<i32, Shared<i32>>.new(); need_transfer(&m);",
+            "let m = Map<i32, Shared<i32>>.new(); need_share(&m);",
+            "let m = Map<i32, Raw>.new(); need_share(&m);",
+            "let a = Arena.new(AllocRef.heap()); need_share(&a);",
+        ]
+        for body in rejects:
+            with self.subTest(reject=body):
+                self.reject(prelude + "fn main() {" + body + "}", "E0863")
+
     def test_impl_unsafe_marker_rules(self):
         # H4.1 E0863: `impl unsafe Share` needs a `///` invariant above the declaration; the
         # safe spelling is refused (inferred property); the statement form is E0901 (D-H4.2).
