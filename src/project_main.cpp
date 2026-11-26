@@ -377,11 +377,12 @@ struct Report {
         std::cout << ']';
         if (unit_ran) {
             // L3 (D639): `test_cases` (one per selected declaration) + `test_summary`.
-            size_t passed = 0;
+            size_t passed = 0, skipped = 0;
             std::cout << ",\"test_cases\":[";
             first = true;
             for (const auto& test : unit_tests) {
                 passed += test.status == "pass" ? 1 : 0;
+                skipped += test.status == "skipped" ? 1 : 0; // L-3 (D1049)
                 std::cout << (first ? "" : ",") << "{\"module\":" << crux::json_string(test.module)
                           << ",\"name\":" << crux::json_string(test.name) << ",\"expected_panic\":"
                           << (test.expected_panic.empty() ? "null"
@@ -393,8 +394,8 @@ struct Report {
                 first = false;
             }
             std::cout << "],\"test_summary\":{\"passed\":" << passed
-                      << ",\"failed\":" << unit_tests.size() - passed
-                      << ",\"filtered\":" << unit_filtered << '}';
+                      << ",\"failed\":" << unit_tests.size() - passed - skipped
+                      << ",\"skipped\":" << skipped << ",\"filtered\":" << unit_filtered << '}';
         }
         std::cout << ",\"diagnostics\":[";
         if (!diagnostic.empty()) {
@@ -508,6 +509,19 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             }
         }
     };
+    // L-3 (D1049): `std::test::skip(reason)` printed `crux-test-skip <reason>` and exited 77.
+    const auto skipped = [&](size_t index, const std::string& reason) {
+        auto& test = all[index];
+        test.status = "skipped";
+        test.message = reason;
+        done[index] = true;
+        report.unit_tests.push_back(test);
+        if (!report.json) {
+            std::cout << "test " << test.module << "::" << test.name << " ... skipped"
+                      << (reason.empty() ? std::string() : ": " + reason) << '\n';
+        }
+    };
+    constexpr int skip_status = 77;
     size_t next = 0;
     while (next < pending.size()) {
         std::vector<std::string> run{binary.string(), "--crux-test-run"};
@@ -516,6 +530,7 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         }
         auto result = crux::capture_process(run, program_output_limit);
         std::optional<size_t> current;
+        std::optional<std::string> skip_reason; // of `current`
         std::string output;
         std::istringstream stream(result.out);
         for (std::string line; std::getline(stream, line);) {
@@ -527,6 +542,7 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                 const auto index = std::stoull(line.substr(begin ? 16 : 14));
                 if (begin) {
                     current = index;
+                    skip_reason.reset();
                     output.clear();
                 } else if (current == index && index < all.size()) {
                     while (!output.empty() && output.back() == '\n') {
@@ -539,9 +555,22 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                 }
                 continue;
             }
+            if (current && line.starts_with("crux-test-skip ")) {
+                skip_reason = line.substr(15);
+                continue;
+            }
             if (current) {
                 output += line + '\n';
             }
+        }
+        if (current && skip_reason && result.exit_code == skip_status) {
+            while (!output.empty() && output.back() == '\n') {
+                output.pop_back();
+            }
+            all[*current].out = output.empty() ? output : output + '\n';
+            skipped(*current, *skip_reason);
+            ++next;
+            continue;
         }
         if (!current) {
             if (next < pending.size()) {
@@ -582,14 +611,16 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         ++next;
     }
     report.phases.push_back({"unit_tests", elapsed(start), std::nullopt});
-    size_t failed = 0;
+    size_t failed = 0, skips = 0;
     for (const auto& test : report.unit_tests) {
-        failed += test.status == "pass" ? 0 : 1;
+        failed += test.status == "fail" ? 1 : 0;
+        skips += test.status == "skipped" ? 1 : 0;
     }
     if (!report.json) {
         std::cout << "test result: " << (failed ? "FAILED" : "ok") << ". "
-                  << report.unit_tests.size() - failed << " passed; " << failed << " failed; "
-                  << report.unit_filtered << " filtered out\n";
+                  << report.unit_tests.size() - failed - skips << " passed; " << failed
+                  << " failed; " << skips << " skipped; " << report.unit_filtered
+                  << " filtered out\n";
     }
     if (failed) {
         report.emit(1, "PKG0010", std::to_string(failed) + " test(s) failed");

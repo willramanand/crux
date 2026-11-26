@@ -162,7 +162,7 @@ a test build loads them all.
 ```text
 test main::adds two numbers ... ok
 test main::overflow is caught ... ok
-test result: ok. 2 passed; 0 failed; 0 filtered out
+test result: ok. 2 passed; 0 failed; 0 skipped; 0 filtered out
 ```
 
 A panic stops the test program (there is no unwinding), so after a failed test `crux test` starts the
@@ -170,6 +170,10 @@ program again at the next test; one failure never hides the rest. `crux test NAM
 whose `module::name` contains `NAME`. `--format json` adds `test_cases` (module, name, expected panic,
 status, message, the test's own stdout / stderr) and `test_summary` to the JSON report. Any failure exits
 1 (`PKG0010`).
+
+A test that cannot run here (no GPU, no network) calls `std::test::skip("reason")`: the test ends at once and
+is reported as `skipped: reason`, counted apart from passes and failures (`"status": "skipped"`, summary
+`skipped`). A skip never fails the run. Outside `crux test` the call prints the reason line and exits 77.
 
 ### Test programs
 

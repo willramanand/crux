@@ -436,19 +436,42 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(cases[('main','wrong panic')]['message'],
                          'expected panic P0001, got P0009')
         self.assertEqual(cases[('main','divides by zero')]['expected_panic'],'P0002')
-        self.assertEqual(report['test_summary'],{'passed':4,'failed':2,'filtered':0})
+        self.assertEqual(report['test_summary'],{'passed':4,'failed':2,'skipped':0,'filtered':0})
         self.assertEqual(report['diagnostics'][0]['code'],'PKG0010')
         filtered=self.invoke('test','after','--manifest-path',app/'crux.toml','--offline')
         self.assertEqual([c['name'] for c in filtered['test_cases']],['after the panics'])
-        self.assertEqual(filtered['test_summary'],{'passed':1,'failed':0,'filtered':5})
+        self.assertEqual(filtered['test_summary'],{'passed':1,'failed':0,'skipped':0,'filtered':5})
         human=subprocess.run([str(TOOL),'test','util::','--manifest-path',app/'crux.toml',
                               '--offline'],cwd=self.root,capture_output=True,text=True,
                              timeout=45*SLOW)
         self.assertEqual(human.returncode,0,human.stdout+human.stderr)
         self.assertIn('test util::half of four ... ok',human.stdout)
-        self.assertIn('test result: ok. 1 passed; 0 failed; 5 filtered out',human.stdout)
+        self.assertIn('test result: ok. 1 passed; 0 failed; 0 skipped; 5 filtered out',human.stdout)
         # The normal build still links `main` and runs no test.
         self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=2)
+
+    def test_unit_test_skip(self):
+        # L-3 (D1049-D1051): `std::test::skip(reason)` ends a test as skipped (not pass, not
+        # fail): own status, reason as message, own summary count; the next test still runs.
+        app=self.new('unit-tests-skip')
+        (app/'src/main.cx').write_text(
+            'module main; import std::test::skip; fn main():i32{ return 0; }'
+            'fn gpu_present(): bool { return false; }'
+            'test "needs a gpu" { if (!gpu_present()) { skip("no adapter"); } assert(false); }'
+            'test "skips an expected panic" panics P0009 { skip("later"); }'
+            'test "runs after" { assert(true); }')
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline')
+        cases={c['name']:c for c in report['test_cases']}
+        self.assertEqual({n:c['status'] for n,c in cases.items()},
+                         {'needs a gpu':'skipped','skips an expected panic':'skipped','runs after':'pass'})
+        self.assertEqual(cases['needs a gpu']['message'],'no adapter')
+        self.assertEqual(report['test_summary'],{'passed':1,'failed':0,'skipped':2,'filtered':0})
+        human=subprocess.run([str(TOOL),'test','--manifest-path',app/'crux.toml','--offline'],
+                             cwd=self.root,capture_output=True,text=True,timeout=45*SLOW)
+        self.assertEqual(human.returncode,0,human.stdout+human.stderr)
+        self.assertIn('test main::needs a gpu ... skipped: no adapter',human.stdout)
+        self.assertIn('test result: ok. 1 passed; 0 failed; 2 skipped; 0 filtered out',human.stdout)
+        self.assertNotIn('crux-test-skip',human.stdout)
 
     def test_unit_tests_of_modules_nothing_imports(self):
         # A module under src/ that no import reaches still has its tests run (old: skipped
@@ -463,7 +486,7 @@ class ProjectTests(unittest.TestCase):
         status={(c['module'],c['name']):c['status'] for c in report['test_cases']}
         self.assertEqual(status,{('main','entry'):'pass',('lonely','never imported'):'fail',
                                  ('sub::deep','deep one'):'pass'})
-        self.assertEqual(report['test_summary'],{'passed':2,'failed':1,'filtered':0})
+        self.assertEqual(report['test_summary'],{'passed':2,'failed':1,'skipped':0,'filtered':0})
         # A module added after a build is not a stale no-op hit: the new test is seen.
         (app/'src/lonely.cx').write_text('module lonely; test "never imported" { assert(true); }')
         (app/'src/later.cx').write_text('module later; test "added later" { assert(true); }')

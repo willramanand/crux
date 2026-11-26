@@ -23,7 +23,20 @@ problem, approach, files, verify. Calls at the end (lane A D-numbers).
 **Verify.** `test_native_flag_sets` (test_compiler.py): debug + release run of literals, operators, methods,
 struct field, argument; E0102 for a payload enum and for a runtime `E` value where a set is expected.
 
-**Gotcha.** `|` binds tighter than `==` / `!=` only as in C (lower): write `a != (b | c)` or bind the set first.
+**Gotcha.** `|` binds looser than `==` / `!=` (as in C): write `a != (b | c)` or bind the set first.
+
+## L-3 Test skip with reason
+
+**Problem.** GPU tests must not pass on a machine without an adapter (C3 gate rule: skip != pass); the runner had
+pass / fail / expected panic only (D637-D640).
+
+**Approach.** `std::test::skip(reason): never` (`stdlib/std/test.cx`) prints `crux-test-skip <reason>` and exits 77.
+The runner (`run_unit_tests`, `src/project_main.cpp`) treats a test whose process printed that line and exited 77
+as `skipped`: message = reason, human line `test m::x ... skipped: reason`, summary `N passed; F failed; S skipped;
+X filtered out`, JSON `"status": "skipped"` + `test_summary.skipped`. The binary restarts at the next test, as after
+a panic. A skip never fails the run; an expected-panic test that skips is skipped.
+
+**Verify.** `test_unit_test_skip` (test_project.py): two skips + one pass, reasons, counts, exit 0, marker hidden.
 
 ## Calls
 
@@ -35,3 +48,9 @@ struct field, argument; E0102 for a payload enum and for a runtime `E` value whe
   64-bit set (`VkFlags64`) is a later `Flags64<E>`.
 - D1048 (L-6): `bits` is public so C values map in and out and unknown bits survive a round trip (as an open
   `c enum`); the set has no invariant to protect.
+- D1049 (L-3): skip = print a marker line + exit 77 (no unwinding exists, spec section 8), not a runtime hook in
+  the test harness; the runner needs both the marker and status 77, so a test printing the marker text and then
+  panicking still fails.
+- D1050 (L-3): skipped is its own status and count; skips never fail `crux test` (CI reads `test_summary.skipped`;
+  a `--fail-on-skip` flag can come later).
+- D1051 (L-3): `skip` outside `crux test` exits 77 (the automake skip status) after printing the same line.

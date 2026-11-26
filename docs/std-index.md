@@ -63,6 +63,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::posix` (61 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
 - `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
+- `std::test` (1 items, `stdlib/std/test.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (1 items, `stdlib/std/time.cx`)
 - `std::time::duration` (9 items, `stdlib/std/time/duration.cx`)
@@ -1433,6 +1434,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
+
+## `std::test`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `skip` | fn | `pub fn skip(reason: StringView): never` | Ends the running test as skipped (not passed, not failed): `crux test` reports it with `reason` and counts it apart (`N skipped`, JSON `"status": "skipped"`). |
 
 ## `std::thread`
 

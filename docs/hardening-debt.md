@@ -2244,3 +2244,5 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] lang | L-6 D1046: a runtime `E` value does not coerce to `Flags<E>` (literals only); needs an enum-index query (`flag_literal`, src/checker.cpp)
 - [ ] lang | L-6: `Flags<E>` in an `extern` C signature untested (plain struct, not `c struct`); bind-c C flag enum -> Flags is manual (`from_bits(c.raw() as u32)`)
 - [ ] lang | L-6: literal coercion inside a generic fn (`Flags<T>`), > 32 variants E0102 and `.a | .b` as a call argument of a generic param untested
+- [ ] test | L-3: a skip reason with a line break shows only its first line; a test printing `crux-test-skip ` then calling `process::exit(77)` reads as skipped (src/project_main.cpp run_unit_tests)
+- [ ] test | L-3: no `--fail-on-skip` / skip-count gate for CI (D1050); LSP test lens shows no skipped state
