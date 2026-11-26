@@ -1,10 +1,12 @@
 #include "project.hpp"
 
+#include "git_source.hpp"
 #include "noop.hpp"
 #include "toml_include.hpp"
 
 #include <algorithm>
 #include <fstream>
+#include <tuple>
 
 namespace crux::project {
 namespace {
@@ -23,6 +25,8 @@ std::string shown_key(std::string_view key) {
     }
     return std::string(key);
 }
+// RF2.c PK.1: whether resolve may fetch a git dependency missing from the cache (set per resolve).
+GitFetch git_fetch = GitFetch::unprepared;
 // H5.3a slice 2: crux.lock format 2 adds per-package `features`. Very early project: no reader
 // for format 1 (memory autonomy-refactors) -> PKG0007 telling the user to regenerate it.
 constexpr int64_t lock_format_version = 2;
@@ -646,22 +650,62 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             for (const auto& [field, unused] : *requirement) {
                 (void)unused;
                 if (field.str() != "path" && field.str() != "version" &&
-                    field.str() != "features" && field.str() != "default_features") {
-                    fail("PKG0901", "only local/path sources with optional exact versions are "
+                    field.str() != "features" && field.str() != "default_features" &&
+                    field.str() != "git" && field.str() != "rev") {
+                    fail("PKG0901", "only path and git sources with optional exact versions are "
                                     "supported; unsupported field: " +
                                         shown_key(field.str()));
                 }
             }
-            auto path = required(*requirement, "path");
             auto version = (*requirement)["version"].value_or(std::string{});
-            std::error_code selected_error;
-            const auto selected = fs::weakly_canonical(root / path, selected_error);
-            if (selected_error || !fs::is_directory(selected, selected_error)) {
-                fail("PKG0002", "local dependency is unavailable: " +
-                                    (selected_error ? path : selected.string()));
+            Dependency dependency;
+            toml::table locked;
+            if (requirement->contains("git")) {
+                // RF2.c PK.1: untrusted URL / rev, checked by git_checkout (scheme allow-list,
+                // full commit hash); the checkout is content-addressed and its checksum locked.
+                if (requirement->contains("path")) {
+                    fail("PKG0001",
+                         "[dependencies] " + alias + " names both a path and a git source");
+                }
+                auto url = required(*requirement, "git");
+                auto rev = required(*requirement, "rev");
+                dependency = Dependency{git_checkout(url, rev, git_fetch), version, url, rev};
+                locked = toml::table{{"git", url}, {"rev", rev}, {"version", version}};
+            } else {
+                if (requirement->contains("rev")) {
+                    fail("PKG0001", "[dependencies] " + alias + " rev needs a git source");
+                }
+                auto path = required(*requirement, "path");
+                fs::path selected;
+                if (const auto here = git_location(root)) {
+                    // A fetched package's path dependencies stay inside its checkout, at any
+                    // depth: a package nested in the checkout (checkout/sub) is held to the
+                    // checkout root, not to its own directory (which would break sibling
+                    // packages) and not to nothing (which would let it climb out).
+                    if (fs::path(path).is_absolute()) {
+                        fail("PKG0001", "package source paths must be relative: " + path);
+                    }
+                    selected =
+                        contained(here->checkout, (fs::path(here->subdir) / path).generic_string());
+                }
+                std::error_code selected_error;
+                if (selected.empty()) {
+                    selected = fs::weakly_canonical(root / path, selected_error);
+                }
+                if (selected_error || !fs::is_directory(selected, selected_error)) {
+                    fail("PKG0002", "local dependency is unavailable: " +
+                                        (selected_error ? path : selected.string()));
+                }
+                dependency = Dependency{selected, version};
+                // A target inside a fetched checkout is identified by the checkout, never by
+                // where the cache happens to sit on this machine.
+                if (const auto target = git_location(selected)) {
+                    dependency.git = target->source->url;
+                    dependency.rev = target->source->rev;
+                    dependency.subdir = target->subdir;
+                }
+                locked = toml::table{{"path", portable(selected, root)}, {"version", version}};
             }
-            Dependency dependency{selected, version};
-            toml::table locked{{"path", portable(selected, root)}, {"version", version}};
             // H5.3a slice 2: `features = [..]` / `default_features = false` request features of
             // the dependency (untrusted: bounded count, names by spelling, never echoed; whether
             // the dependency declares them is checked at resolution). Only a requirement that
@@ -744,6 +788,18 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     }
     // Persisted in crux.lock: keep the legacy spelling so existing locks stay valid.
     package.declaration = lock_fingerprint(text(resolution));
+    // RF2.c PK.1: a git package's identity is its (url, rev) plus, for a package nested in the
+    // checkout, its path inside it; never the cache location.
+    if (const auto at = git_location(root)) {
+        package.git = at->source->url;
+        package.rev = at->source->rev;
+        package.checksum = at->source->checksum;
+        package.subdir = at->subdir;
+        package.id = "p_" + lock_fingerprint(package.name + '\n' + package.version + '\n' + "git+" +
+                                             package.git + '#' + package.rev +
+                                             (package.subdir.empty() ? "" : "/" + package.subdir));
+        return package;
+    }
     package.id = "p_" + lock_fingerprint(package.name + '\n' + package.version + '\n' +
                                          portable(package.root, workspace));
     return package;
@@ -761,10 +817,21 @@ toml::table locked_graph(const Graph& graph) {
         toml::table row{{"id", id},
                         {"name", package.name},
                         {"version", package.version},
-                        {"source", "path"},
-                        {"path", portable(package.root, graph.root)},
                         {"declaration", package.declaration},
                         {"dependencies", std::move(dependencies)}};
+        if (package.git.empty()) {
+            row.insert("source", "path");
+            row.insert("path", portable(package.root, graph.root));
+        } else {
+            // RF2.c PK.1: the checksum pins the checkout's content (git_source.hpp).
+            row.insert("source", "git");
+            row.insert("git", package.git);
+            row.insert("rev", package.rev);
+            row.insert("checksum", package.checksum);
+            if (!package.subdir.empty()) {
+                row.insert("subdir", package.subdir);
+            }
+        }
         if (const auto found = features.find(id); found != features.end()) {
             toml::array names;
             for (const auto& name : found->second) {
@@ -976,9 +1043,34 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
 // One `[[packages]]` row of crux.lock, checked without touching the package it names.
 struct LockedEntry {
     std::string id, name, version, declaration, path;
-    fs::path selected; // weakly canonical root / path
+    std::string git, rev, checksum, subdir; // RF2.c PK.1 `source = "git"` rows
+    fs::path selected; // weakly canonical root / path (git rows: empty until loaded)
     std::map<std::string, std::string> edges;
 };
+// RF2.c PK.1: a locked `subdir` (the package's directory inside its git checkout) is a plain
+// relative path of printable-ASCII segments: no `..`, `.`, empty segment, separator other than
+// '/', or drive colon, so it cannot name anything outside the checkout.
+bool locked_subdir(std::string_view text) {
+    if (text.empty() || text.size() > 1024) {
+        return false;
+    }
+    for (size_t start = 0; start <= text.size();) {
+        auto end = text.find('/', start);
+        if (end == std::string_view::npos) {
+            end = text.size();
+        }
+        const auto part = text.substr(start, end - start);
+        if (part.empty() || part == "." || part == ".." ||
+            std::any_of(part.begin(), part.end(), [](char c) {
+                const auto byte = static_cast<unsigned char>(c);
+                return byte <= 0x20 || byte >= 0x7f || c == '\\' || c == ':';
+            })) {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
 // `lock_fingerprint` spelling: two unpadded lowercase hex FNV-64 values (2..32 digits).
 bool lock_digest(std::string_view value) {
     return value.size() >= 2 && value.size() <= 32 &&
@@ -1052,16 +1144,23 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     const auto entry = required(data, "root");
     std::map<std::string, LockedEntry> entries;
     std::set<fs::path> paths;
+    std::set<std::tuple<std::string, std::string, std::string>> git_sources;
     for (const auto& node : *nodes) {
         const auto* selection = node.as_table();
-        if (!selection || (*selection)["source"].value_or(std::string{}) != "path") {
-            fail("PKG0901", "only locked local/path sources are implemented");
+        const auto source =
+            selection ? (*selection)["source"].value_or(std::string{}) : std::string{};
+        if (source != "path" && source != "git") {
+            fail("PKG0901", "only locked path and git sources are implemented");
         }
-        static const std::set<std::string_view> fields = {
+        const bool from_git = source == "git";
+        static const std::set<std::string_view> path_fields = {
             "id", "name", "version", "source", "path", "declaration", "dependencies", "features"};
+        static const std::set<std::string_view> git_fields = {
+            "id",       "name",        "version",      "source",   "git",   "rev",
+            "checksum", "declaration", "dependencies", "features", "subdir"};
         for (const auto& [key, unused] : *selection) {
             (void)unused;
-            if (!fields.contains(key.str())) {
+            if (!(from_git ? git_fields : path_fields).contains(key.str())) {
                 fail("PKG0007", "unsupported locked package metadata");
             }
         }
@@ -1091,16 +1190,45 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         row.name = required(*selection, "name");
         row.version = required(*selection, "version");
         row.declaration = required(*selection, "declaration");
-        row.path = required(*selection, "path");
+        if (from_git) {
+            // RF2.c PK.1 trust boundary: a checked-in lock may be hostile. The URL / rev pass
+            // the manifest's checks and the checksum is a BLAKE3 hex digest; nothing is fetched
+            // until a loaded manifest declares this (url, rev) (the load walk below).
+            row.git = required(*selection, "git");
+            row.rev = required(*selection, "rev");
+            row.checksum = required(*selection, "checksum");
+            const auto hex = [](const std::string& text) {
+                return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) {
+                           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                       });
+            };
+            if (!valid_git_url(row.git) || !valid_git_rev(row.rev) || !hex(row.checksum)) {
+                fail("PKG0007", "invalid locked git source: " + shown_key(row.id));
+            }
+            // `subdir`: a package nested in a multi-package repository (absent at its root).
+            if (selection->contains("subdir")) {
+                row.subdir = required(*selection, "subdir");
+                if (!locked_subdir(row.subdir)) {
+                    fail("PKG0007", "invalid locked git subdirectory: " + shown_key(row.id));
+                }
+            }
+            if (!git_sources.insert({row.git, row.rev, row.subdir}).second) {
+                fail("PKG0007", "the lock duplicates one git package source");
+            }
+        } else {
+            row.path = required(*selection, "path");
+        }
         if (!row.id.starts_with("p_") || !lock_digest(std::string_view(row.id).substr(2))) {
             fail("PKG0007", "invalid locked package identity: " + shown_key(row.id));
         }
         if (!lock_digest(row.declaration)) {
             fail("PKG0007", "invalid locked declaration digest: " + shown_key(row.id));
         }
-        row.selected = locked_path(root, row.path);
-        if (!paths.insert(row.selected).second) {
-            fail("PKG0007", "the lock duplicates one local package source");
+        if (!from_git) {
+            row.selected = locked_path(root, row.path);
+            if (!paths.insert(row.selected).second) {
+                fail("PKG0007", "the lock duplicates one local package source");
+            }
         }
         const auto* dependencies = (*selection)["dependencies"].as_table();
         if (!dependencies) {
@@ -1114,7 +1242,8 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             row.edges.emplace(alias.str(), *selected);
         }
     }
-    if (!entries.contains(entry) || entries.at(entry).selected != root) {
+    if (!entries.contains(entry) || !entries.at(entry).git.empty() ||
+        entries.at(entry).selected != root) {
         fail("PKG0007", "lock root does not select the current project");
     }
     // Reachability over the lock alone (no package loaded yet).
@@ -1147,7 +1276,22 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     for (std::vector<std::string> work{entry}; !work.empty();) {
         const auto id = work.back();
         work.pop_back();
-        const auto& row = entries.at(id);
+        auto& row = entries.at(id);
+        if (!row.git.empty()) {
+            // RF2.c PK.1: the checkout's content must be what the lock pins, checked before any
+            // file of it (its manifest included) is read.
+            const auto checkout = git_checkout(row.git, row.rev, git_fetch);
+            if (git_origin(checkout)->checksum != row.checksum) {
+                fail("PKG0007", "git dependency content does not match its crux.lock checksum: " +
+                                    row.git + " " + row.rev);
+            }
+            row.selected = row.subdir.empty() ? checkout : contained(checkout, row.subdir);
+            std::error_code missing;
+            if (!fs::is_directory(row.selected, missing)) {
+                fail("PKG0007",
+                     "locked git subdirectory is not in the checkout: " + shown_key(row.id));
+            }
+        }
         auto package = package_at(row.selected, root);
         if (package.id != id || package.name != row.name || package.version != row.version ||
             package.declaration != row.declaration ||
@@ -1161,7 +1305,12 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             }
             const auto& target = entries.at(edge->second);
             // Checked before the target loads: only declared paths are ever opened.
-            if (target.selected != requirement.path ||
+            const bool same_source = requirement.git.empty()
+                                         ? target.git.empty() && target.selected == requirement.path
+                                         : target.git == requirement.git &&
+                                               target.rev == requirement.rev &&
+                                               target.subdir == requirement.subdir;
+            if (!same_source ||
                 (!requirement.version.empty() && target.version != requirement.version)) {
                 return {};
             }
@@ -1374,7 +1523,8 @@ std::vector<fs::path> directory_sources(const fs::path& directory) {
     collect_sources(directory, nullptr, sources);
     return {sources.begin(), sources.end()};
 }
-Graph resolve(const fs::path& root, bool locked, bool prepare) {
+Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
+    git_fetch = !prepare ? GitFetch::unprepared : offline ? GitFetch::offline : GitFetch::allowed;
     const auto lock = root / "crux.lock";
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);

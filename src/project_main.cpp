@@ -1032,7 +1032,7 @@ int run_project(int argc, char** argv) {
         const bool prepare = report.command == "fetch" || report.command == "build" ||
                              report.command == "run" || report.command == "test" || fuzz || vendor;
         auto start = std::chrono::steady_clock::now();
-        report.graph = cp::resolve(root, report.locked, prepare);
+        report.graph = cp::resolve(root, report.locked, prepare, report.offline);
         // H5.3a: the root package's profile chain (custom profiles inherit dev / release,
         // D-H5.7) and every package's feature set (slice 2: dependents' requests + the CLI's
         // root choice, closed over [features] entries); both reach cruxc in plan v2.

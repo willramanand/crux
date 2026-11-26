@@ -13,8 +13,11 @@ struct Error : std::runtime_error {
         : std::runtime_error(message), code(std::move(code)) {}
 };
 struct Dependency {
-    fs::path path;
+    fs::path path; // the selected directory (a git checkout's cache directory for git sources)
     std::string version;
+    // RF2.c PK.1: `{ git = URL, rev = HASH }` sources, and the path sources that land inside a
+    // fetched checkout (`subdir` = the directory in it). All empty for any other path source.
+    std::string git = {}, rev = {}, subdir = {};
     // H5.3a slice 2: `features = [..]` / `default_features = false` of the requirement.
     std::vector<std::string> features = {};
     bool default_features = true;
@@ -57,6 +60,9 @@ struct Package {
     // R6a.9e: `[c-import.<name>]` tables of this package, by name (root package only builds them).
     std::map<std::string, CImport> c_imports;
     fs::path root, source_root, entry;
+    // RF2.c PK.1: set when the package lies in a git checkout (crux.lock `source = "git"` row);
+    // `subdir` is its directory inside the checkout (empty at the checkout root).
+    std::string git, rev, checksum, subdir;
     std::map<std::string, Dependency> requirements;
     std::map<std::string, std::string> dependencies;
     // H1.3a: `[profile.dev]` / `[profile.release]` `debug` (none|lines|full; empty = unset).
@@ -100,7 +106,8 @@ std::vector<fs::path> package_sources(const fs::path& root);
 // not tests/ or examples/ when the source root is the package root.
 std::vector<fs::path> module_sources(const Package& package);
 std::vector<fs::path> directory_sources(const fs::path& directory);
-Graph resolve(const fs::path& root, bool locked, bool prepare);
+// `offline` (RF2.c PK.1): a git dependency missing from the cache is an error, never fetched.
+Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline = false);
 // R6a.9e: where the build cache keeps the generated module of `import` of the package at `root`
 // (`<root>/.crux/c-import/<first segment>/<rest>.cx`), and its bind-c `--module` text.
 fs::path c_import_output(const fs::path& root, const CImport& import);

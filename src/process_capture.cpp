@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
+#include <optional>
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -164,9 +166,47 @@ class InputRedirect {
         }
     }
 };
+// Removes the named variables from this process's environment (the child inherits what is left)
+// and puts the old values back on scope exit.
+class EnvironmentScrub {
+    std::vector<std::pair<std::string, std::optional<std::string>>> saved;
+
+    static void set(const std::string& name, const std::optional<std::string>& value) {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), value ? value->c_str() : ""); // an empty value removes it
+#else
+        if (value) {
+            ::setenv(name.c_str(), value->c_str(), 1);
+        } else {
+            ::unsetenv(name.c_str());
+        }
+#endif
+    }
+
+  public:
+    explicit EnvironmentScrub(const std::vector<std::string>* names) {
+        if (!names) {
+            return;
+        }
+        for (const auto& name : *names) {
+            saved.emplace_back(name, environment_value(name.c_str()));
+            set(name, std::nullopt);
+        }
+    }
+    EnvironmentScrub(const EnvironmentScrub&) = delete;
+    EnvironmentScrub& operator=(const EnvironmentScrub&) = delete;
+    EnvironmentScrub(EnvironmentScrub&&) = delete;
+    EnvironmentScrub& operator=(EnvironmentScrub&&) = delete;
+    ~EnvironmentScrub() {
+        for (const auto& [name, value] : saved) {
+            set(name, value);
+        }
+    }
+};
 } // namespace
 ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
-                              unsigned timeout_ms, const std::string* input) {
+                              unsigned timeout_ms, const std::string* input,
+                              const std::vector<std::string>* unset_environment) {
     // The project driver is serial. Parallel scheduling needs child-local redirection,
     // rather than changing this process's descriptors while other threads may write.
     auto output = temporary(), error = temporary();
@@ -185,6 +225,7 @@ ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t 
     {
         Restore restore;
         InputRedirect redirect_input(source.get());
+        EnvironmentScrub scrub(unset_environment);
         if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
             throw std::runtime_error("cannot redirect tool output");
         }

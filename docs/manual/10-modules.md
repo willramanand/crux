@@ -197,8 +197,21 @@ fn main(): i32 {
 ```
 
 The block above is not run here because it needs the second package: the full example is
-`examples/packages/` (`crux run --manifest-path examples/packages/vortex-packer/crux.toml --offline`). Only
-local `path` dependencies exist today; `crux fetch` writes `crux.lock` and `--locked` refuses to change it.
+`examples/packages/` (`crux run --manifest-path examples/packages/vortex-packer/crux.toml --offline`).
+`crux fetch` writes `crux.lock` and `--locked` refuses to change it.
+
+A dependency can also come from git, pinned to a full commit hash (branch and tag names are refused):
+
+```toml
+[dependencies]
+rhift = { git = "https://example.com/rhift.git", rev = "0123456789abcdef0123456789abcdef01234567" }
+```
+
+`crux fetch` (or the first build) checks the commit out into a shared cache (`CRUX_HOME`, else your
+user cache directory) and records a checksum of its files in `crux.lock`; later builds refuse a
+checkout whose files no longer match. After the first fetch, `--offline` builds need no network;
+`--offline` with an empty cache is `PKG0002`. Only `https://`, `ssh://` and `file://` URLs are
+accepted, and no git hooks or filters run during the fetch.
 
 Not yet: module re-exports (`pub import a::b;`), grouped imports (`import a::{X, Y};`), glob imports, import
 cycles (`E0901`: two modules cannot import each other). `std::...` paths always resolve to the shipped

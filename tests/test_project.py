@@ -106,6 +106,221 @@ class ProjectTests(unittest.TestCase):
         counters=run()
         self.assertEqual(counters['cgus_built'],1,counters)
 
+    # RF2.c PK.1 (packages.md `## PK.1 Git dependencies`): git deps from a local file:// repository.
+    def git(self,cwd,*args,env=None):
+        run=subprocess.run(['git','-c','user.name=crux','-c','user.email=crux@example.invalid',
+                            '-c','commit.gpgsign=false',*args],cwd=cwd,capture_output=True,text=True,env=env,timeout=60*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        return run.stdout.strip()
+
+    def git_fixture(self,body='module lib; pub fn value():i32{return 42;}'):
+        # No spaces in the repository path: a git URL is one token (valid_git_url).
+        repo=Path(tempfile.mkdtemp(prefix='gitdep-',dir=WORK))
+        (repo/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'src').mkdir()
+        (repo/'src/lib.cx').write_text(body)
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','lib')
+        rev=self.git(repo,'rev-parse','HEAD')
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        app=self.new('app')
+        (app/'src/main.cx').write_text('module main; import common; fn main():i32{if(common::value()==42){return 0;}return 1;}')
+        return repo,repo.as_uri(),rev,home,env,app
+
+    def set_dependency(self,app,table):
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ncommon = '+table+'\n')
+
+    def code(self,data):
+        return data['diagnostics'][0]['code']
+
+    def test_git_dependency_fetch_lock_offline(self):
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        built=self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        self.assertEqual(len(built['packages']),2)
+        lock=tomllib.loads((app/'crux.lock').read_text())
+        row=[r for r in lock['packages'] if r['name']=='common'][0]
+        self.assertEqual((row['source'],row['git'],row['rev']),('git',url,rev))
+        self.assertRegex(row['checksum'],'^[0-9a-f]{64}$')
+        self.assertNotIn('path',row)
+        self.assertNotIn(str(home).replace('\\','/'),(app/'crux.lock').read_text())
+        checkouts=[d for d in (home/'git').iterdir()]
+        self.assertEqual(len(checkouts),1,checkouts) # scratch removed, one tree
+        self.assertFalse((checkouts[0]/'.git').exists())
+        # Offline + locked after the first fetch: no network, same lock; the source repo can go.
+        locked=(app/'crux.lock').read_bytes()
+        shutil.move(str(repo),str(repo)+'-gone')
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=env)
+        self.invoke('check','--manifest-path',app/'crux.toml',env=env)
+        self.assertEqual((app/'crux.lock').read_bytes(),locked)
+        # A cold cache: --offline refuses to fetch (PKG0002); check never fetches (PKG0007).
+        cold=dict(env,CRUX_HOME=str(Path(tempfile.mkdtemp(prefix='cold-',dir=WORK))))
+        self.assertEqual(self.code(self.invoke('build','--manifest-path',app/'crux.toml','--offline',env=cold,expected=1)),'PKG0002')
+        self.assertEqual(self.code(self.invoke('check','--manifest-path',app/'crux.toml',env=cold,expected=1)),'PKG0007')
+        self.assertEqual(list(Path(cold['CRUX_HOME']).iterdir()),[])
+
+    def test_git_dependency_rejects_unpinned_and_foreign_sources(self):
+        repo,url,rev,home,env,app=self.git_fixture()
+        bad={'branch rev':f'{{ git = "{url}", rev = "main" }}',
+             'short rev':f'{{ git = "{url}", rev = "{rev[:12]}" }}',
+             'upper rev':f'{{ git = "{url}", rev = "{rev.upper()}" }}',
+             'ext transport':f'{{ git = "ext::sh -c touch% pwned", rev = "{rev}" }}',
+             'option url':f'{{ git = "-uhttps://x", rev = "{rev}" }}',
+             'non-ascii url':f'{{ git = "https://h\u00e9.example/x", rev = "{rev}" }}',
+             'plain path url':f'{{ git = "{repo.as_posix()}", rev = "{rev}" }}',
+             'path and git':f'{{ git = "{url}", rev = "{rev}", path = "." }}',
+             'rev without git':f'{{ path = ".", rev = "{rev}" }}'}
+        for name,table in bad.items():
+            with self.subTest(name):
+                self.set_dependency(app,table)
+                self.assertEqual(self.code(self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)),'PKG0001')
+        self.assertFalse((home/'git').exists(),'nothing fetched for a refused source')
+        # A full hash that names no commit of the repository: fetch fails cleanly, no tree.
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{"0"*40}" }}')
+        self.assertEqual(self.code(self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)),'PKG0002')
+        self.assertEqual(list((home/'git').iterdir()),[])
+
+    def test_git_dependency_content_and_lock_tampering(self):
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        lock=(app/'crux.lock').read_text()
+        checkout=next((home/'git').iterdir())
+        # Cached content edited after the fetch: the locked checksum refuses it.
+        source=checkout/'src/lib.cx'
+        original=source.read_bytes()
+        source.write_text('module lib; pub fn value():i32{return 7;}')
+        failed=self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.assertIn('checksum',failed['diagnostics'][0]['message'])
+        source.write_bytes(original)
+        # A link planted in the cache is refused (never followed out of the checkout).
+        try:
+            os.symlink(str(app),str(checkout/'escape'),target_is_directory=True)
+        except OSError:
+            subprocess.run(['cmd','/c','mklink','/J',str(checkout/'escape'),str(app)],capture_output=True,check=True)
+        failed=self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=dict(env),expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.assertIn('link',failed['diagnostics'][0]['message'])
+        os.rmdir(checkout/'escape') if os.path.isdir(checkout/'escape') and not os.path.islink(checkout/'escape') else os.unlink(checkout/'escape')
+        # Hostile lock rows: a wrong checksum, a foreign transport, a non-hex checksum.
+        checksum=re.search(r"checksum = '([0-9a-f]{64})'",lock).group(1)
+        for name,text in {'checksum':lock.replace(checksum,'0'*64),
+                          'transport':lock.replace(f"git = '{url}'","git = 'ext::sh -c id'"),
+                          'digest':lock.replace(checksum,'z'*64),
+                          'path field':lock.replace("source = 'git'","source = 'git'\npath = '.'")}.items():
+            with self.subTest(name):
+                self.assertNotEqual(text,lock)
+                (app/'crux.lock').write_text(text)
+                self.assertEqual(self.code(self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env,expected=1)),'PKG0007')
+        (app/'crux.lock').write_text(lock)
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
+
+    def test_git_dependency_path_escape_and_no_hooks(self):
+        repo,url,rev,home,env,app=self.git_fixture()
+        # A fetched package's path dependency must stay inside its checkout.
+        (repo/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                      '[dependencies]\nsibling = { path = "../.." }\n')
+        self.git(repo,'commit','-q','-am','escape')
+        escape=self.git(repo,'rev-parse','HEAD')
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{escape}" }}')
+        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        self.assertIn('escapes',failed['diagnostics'][0]['message'])
+        # One level of nesting must not lift the limit: checkout/sub is held to the checkout root.
+        (repo/'sub/src').mkdir(parents=True)
+        (repo/'sub/src/lib.cx').write_text('module lib;')
+        (repo/'sub/crux.toml').write_text('[package]\nname = "sub"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                          '[dependencies]\nout = { path = "../../../.." }\n')
+        (repo/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                      '[dependencies]\nsub = { path = "sub" }\n')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','nested escape')
+        nested=self.git(repo,'rev-parse','HEAD')
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{nested}" }}')
+        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        self.assertIn('escapes',failed['diagnostics'][0]['message'])
+        # No code runs at fetch: a user-level hooks directory (GIT_CONFIG_GLOBAL) is overridden.
+        hooks=Path(tempfile.mkdtemp(prefix='hooks-',dir=WORK))
+        marker=hooks/'ran'
+        for hook in ('post-checkout','reference-transaction','post-index-change'):
+            (hooks/hook).write_text(f'#!/bin/sh\necho ran > "{marker.as_posix()}"\n')
+            (hooks/hook).chmod(0o755)
+        config=hooks/'gitconfig'
+        config.write_text(f'[core]\n\thooksPath = {hooks.as_posix()}\n')
+        hooked=dict(env,GIT_CONFIG_GLOBAL=str(config))
+        self.git(repo,'checkout','-q','--detach',rev,env=hooked)
+        self.assertTrue(marker.exists(),'fixture hook must run under plain git')
+        marker.unlink()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=hooked)
+        self.assertFalse(marker.exists(),'a git hook ran during crux fetch')
+
+    def test_git_dependency_with_nested_path_dependency_stays_portable(self):
+        # A multi-package repository: common's own manifest takes `leaf` from `leaf/` in the same
+        # checkout. Both are `source = "git"` rows (leaf with `subdir`), no cache path in the lock.
+        repo,url,rev,home,env,app=self.git_fixture()
+        (repo/'leaf/src').mkdir(parents=True)
+        (repo/'leaf/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        (repo/'leaf/crux.toml').write_text('[package]\nname = "leaf"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'src/lib.cx').write_text('module lib; import leaf; pub fn value():i32{return leaf::value();}')
+        (repo/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                      '[dependencies]\nleaf = { path = "leaf" }\n')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','leaf')
+        rev=self.git(repo,'rev-parse','HEAD')
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        built=self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        self.assertEqual(len(built['packages']),3)
+        text=(app/'crux.lock').read_text()
+        rows={r['name']:r for r in tomllib.loads(text)['packages']}
+        self.assertEqual((rows['leaf']['source'],rows['leaf']['subdir']),('git','leaf'))
+        self.assertEqual((rows['leaf']['git'],rows['leaf']['rev']),(url,rev))
+        self.assertNotIn('subdir',rows['common'])
+        self.assertEqual(rows['leaf']['checksum'],rows['common']['checksum'])
+        self.assertNotIn('path',rows['common'])
+        self.assertNotIn('path',rows['leaf'])
+        self.assertNotIn(str(home).replace('\\','/'),text)
+        self.assertNotIn('AppData',text)
+        # A second machine (another CRUX_HOME): fetch fills its cache, then offline + locked works
+        # against the same, unchanged lock.
+        other=dict(env,CRUX_HOME=str(Path(tempfile.mkdtemp(prefix='home2-',dir=WORK))))
+        self.invoke('fetch','--manifest-path',app/'crux.toml','--locked',env=other)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=other)
+        self.assertEqual((app/'crux.lock').read_text(),text)
+        # A locked subdir may not leave the checkout.
+        for bad in ('../leaf','/leaf','leaf/../../x','a\\\\b','C:x','leaf/'):
+            tampered=text.replace("subdir = 'leaf'",f"subdir = '{bad}'")
+            self.assertNotEqual(tampered,text)
+            (app/'crux.lock').write_text(tampered)
+            self.assertEqual(self.code(self.invoke('build','--manifest-path',app/'crux.toml','--offline','--locked',env=other,expected=1)),'PKG0007',bad)
+        (app/'crux.lock').write_text(text)
+
+    def test_git_dependency_ignores_inherited_git_environment(self):
+        # `crux fetch` runs from git hooks (pre-push builds), which export GIT_DIR and friends.
+        # They must neither redirect the fetch into the user's repository nor let cleanup delete it.
+        repo,url,rev,home,env,app=self.git_fixture()
+        sentinel=Path(tempfile.mkdtemp(prefix='sentinel-',dir=WORK))
+        self.git(sentinel,'init','-q')
+        (sentinel/'precious.txt').write_text('history')
+        self.git(sentinel,'add','-A')
+        self.git(sentinel,'commit','-q','-m','precious')
+        head=self.git(sentinel,'rev-parse','HEAD')
+        hooked=dict(env,GIT_DIR=str(sentinel/'.git'),GIT_WORK_TREE=str(sentinel),
+                    GIT_INDEX_FILE=str(sentinel/'.git/index'),GIT_COMMON_DIR=str(sentinel/'.git'),
+                    GIT_OBJECT_DIRECTORY=str(sentinel/'.git/objects'),GIT_PREFIX='')
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=hooked)
+        self.assertTrue((sentinel/'.git').is_dir(),'the sentinel repository was moved')
+        self.assertEqual(self.git(sentinel,'rev-parse','HEAD'),head)
+        self.assertEqual((sentinel/'precious.txt').read_text(),'history')
+        self.assertEqual(self.git(sentinel,'status','--porcelain'),'')
+        self.assertEqual(len(list((home/'git').iterdir())),1)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=hooked)
+
     def test_doc_writes_the_site_with_the_manifest_version(self):
         # crux-doc.md step 7 (D319): `crux doc` wraps `cruxc doc --format html`; never --open here.
         app=self.new('doc-app')

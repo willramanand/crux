@@ -1,6 +1,7 @@
 # PK Packages + C dependencies (design stub)
 
-Status: stub (user ask 2026-11-23). Planner expands to full doc (steps + checks) before PK.1. Lane C D range.
+Status: PK.1 git deps done (`## PK.1 Git dependencies`, D-B16 / D-B17); PK.2+ still draft (user ask
+2026-11-23; planner expands with checks before each). Lane C D range for later steps.
 
 ## Problem
 
@@ -43,7 +44,8 @@ commands (shaders, assets) pile up. Vortex CMake = the cautionary example. Crux 
 
 ## Steps (draft; planner sizes + adds checks)
 
-- PK.1 Git deps + content cache + lock hashes + `--locked`/offline; workspaces.
+- PK.1 Git deps + content cache + lock hashes + `--locked`/offline [x] (`## PK.1 Git dependencies`);
+  workspaces [ ].
 - PK.2 `[c-source]` tier: cruxc C compile (triple + profile), object cache, header -> `[c-import]` hookup.
 - PK.3 `[[build.step]]` declarative steps + cache.
 - PK.4 Recipe packages on the vendored C pipeline (prebuilt per triple, rename, notices).
@@ -55,3 +57,60 @@ commands (shaders, assets) pile up. Vortex CMake = the cautionary example. Crux 
 Rhift deps (volk, Vulkan SDK, an SDL-class lib, dxc shaders) build from clean clone with zero CMake on Win + Linux;
 cross build Win -> Linux; no-op rebuild time gate; tampered lock / archive / path-escape fixtures rejected; offline
 rebuild after first fetch.
+
+## PK.1 Git dependencies (lane B, RF2.c, 2026-11-25)
+
+Need: Ptah + Rhift take Crux packages by git (ROADMAP G4 go, RF2.c). Slice 1 = git deps + content
+cache + lock checksums + `--locked` / `--offline`; workspaces, `crux add --git`, `crux update` later
+(debt rows).
+
+- Manifest: `name = { git = "https://host/repo.git", rev = "<40|64 hex>" }` (+ optional `version`,
+  `features`, `default_features`). `path` + `git` together, or `rev` without `git` = PKG0001.
+- D-B16 `rev` = full lower-case commit hash only (SHA-1 40 / SHA-256 64). Branch / tag / short
+  hash = PKG0001: a name can move, the lock must pin content. Alt: resolve names at fetch, lock the
+  hash (Cargo) -> later with `crux update`.
+- D-B17 Lock pins a BLAKE3 tree checksum, not the git object hash: digest over sorted (relative
+  path, size, bytes) of every regular file of the checkout without `.git` (`tree_checksum`,
+  `src/git_source.cpp`). Independent of git's SHA-1, of git itself and of the transport; a
+  tampered cache or a server that rewrites history under the same hash fails. Lock row:
+  `source = "git"`, `git`, `rev`, `checksum` (no `path`: the lock stays portable). Package id =
+  fingerprint(name, version, `git+url#rev`), never the cache location. A package nested in the
+  checkout (a multi-package repository: `sub = { path = "sub" }` in the repo's own manifest) is
+  `source = "git"` too, with `subdir = "sub"` (path inside the checkout; id adds `/sub`), and
+  is found again through `git_location`, which walks up to the registered checkout root.
+- Cache: `$CRUX_HOME/git/<key>` (else `%LOCALAPPDATA%\crux\git`, `$XDG_CACHE_HOME/crux/git`,
+  `~/.cache/crux/git`), key = BLAKE3(url, rev) prefix. Fetch into `<key>.tmp-<random>`, rename the
+  finished tree in (a crash leaves only a scratch dir; a lost race reuses the winner's tree).
+- When fetch runs: `crux fetch` / build / run / test without `--offline`. `--offline` + cold cache =
+  PKG0002; `check` never fetches (PKG0007 "not prepared", as path deps). `--locked` still fetches
+  (Cargo): it forbids lock rewrites, not the network. After the first fetch every command works
+  offline and the source repository may vanish.
+- Fetch steps (`fetch_into`): `git init` (git directory `repo.git` beside the tree `tree`, no
+  `.git` link), `fetch --depth 1 --no-tags -- URL REV` (full fetch fallback for servers refusing
+  hash wants), `rev-parse REV^{commit}` must equal REV, `checkout --detach REV`. Every call names
+  `--git-dir` + `--work-tree` and the child's environment drops GIT_DIR, GIT_WORK_TREE,
+  GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
+  GIT_NAMESPACE, GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM, GIT_PREFIX.
+
+### Trust boundary + security review
+
+Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree, the cache dir.
+
+| Threat | Mitigation | Test (`tests/test_project.py`) |
+|---|---|---|
+| Option / transport injection (`-u...`, `ext::sh -c`) | `valid_git_url`: https / ssh / file only, no leading `-`, printable ASCII without spaces, <= 2048 B; `--` before URL; `protocol.allow=never` + allow-list | `test_git_dependency_rejects_unpinned_and_foreign_sources` |
+| Moving / ambiguous refs | full-hash `rev` only; commit verified after fetch | same test (branch, short, upper-case, unknown hash) |
+| Code exec at fetch | `core.hooksPath=<never created dir>`, `core.fsmonitor=false`, LFS filters off, `submodule.recurse=false`; no build script exists | `test_git_dependency_path_escape_and_no_hooks` (user `GIT_CONFIG_GLOBAL` hooks; RED without the override) |
+| Malformed objects | `transfer.fsckObjects=true` | (git's own) |
+| Link / junction escaping the checkout | `core.symlinks=false`; `tree_checksum` refuses any link or special file (PKG0007) | `test_git_dependency_content_and_lock_tampering` |
+| Tampered cache content | locked checksum verified before the package's manifest is read | same test |
+| Hostile lock rows | git rows: field allow-list, URL / rev checks, 64-hex checksum, no duplicate (url, rev); nothing fetched unless a loaded manifest declares that (url, rev) | same test (checksum, transport, digest, extra `path`) |
+| Path escape from a fetched package | its path deps go through `contained` against the enclosing checkout root, at any depth (`git_location`), PKG0001 | `..._path_escape_and_no_hooks` (root + nested) |
+| Inherited repository variables (`crux fetch` from a git hook exports GIT_DIR etc.: `init --separate-git-dir` would move the user's repo, cleanup would delete it) | explicit `--git-dir` / `--work-tree` on every call + the child's environment drops every repository-locating GIT_* variable | `test_git_dependency_ignores_inherited_git_environment` |
+| Size / count | manifest + lock bounded by `metadata_size_limit` (existing); git output captured <= 64 KiB, 10 min deadline per git step; tree size unbounded (no source-tree caps, memory no-arbitrary-limits) | existing metadata bound tests |
+| Untrusted text in diagnostics | lock ids via `shown_key` (H5.5); fetched file names + git stderr via `shown` (<= 256 B printable ASCII) | non-ASCII URL refused |
+| Host-dependent bytes (CRLF) | `core.autocrlf=false`, `core.eol=lf` | checksum equality across fetches |
+
+Residual (debt rows): the user's system / global git config still applies for anything not
+overridden (credential helpers, `url.<base>.insteadOf`), as Cargo with `net.git-fetch-with-cli`;
+checksum recomputed once per process per checkout (no stat cache yet).
