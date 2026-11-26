@@ -1,0 +1,866 @@
+/// Linear algebra for graphics and games (H7.9, D-H7.12, glam model): `Vec2`, `Vec3`, `Vec4`,
+/// `Quat`, `Mat4` over `f32`. Column-major, column vectors (`m * v`), right-handed; projections
+/// map depth to 0..1 (D3D12 / Vulkan / Metal). `Vec2` / `Vec4` / `Quat` wrap `f32x2` / `f32x4`
+/// (SIMD registers, GPU `vec2` / `vec4`); `Vec3` is three plain `f32` (12 bytes, a C `float[3]`);
+/// `Mat4` is four `Vec4` columns (64 bytes, a GLSL `mat4` / HLSL `column_major float4x4`).
+/// Every operation is plain IEEE `f32` arithmetic in a fixed order (no fused multiply-add,
+/// no fast-math), so results are the same bits on every target.
+module std::math::linalg;
+
+import std::ops;
+
+/// A 2D vector (`f32x2`; GPU `vec2`).
+pub c struct Vec2 impl ops::Add, ops::Sub, ops::Mul<Vec2>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq {
+    v: f32x2;
+}
+
+type Vec2.ops::Add.Output = Vec2;
+type Vec2.ops::Sub.Output = Vec2;
+type Vec2.ops::Mul<Vec2>.Output = Vec2;
+type Vec2.ops::Mul<f32>.Output = Vec2;
+type Vec2.ops::Div<f32>.Output = Vec2;
+type Vec2.ops::Neg.Output = Vec2;
+
+/// `(x, y)`.
+pub fn Vec2.new(x: f32, y: f32): Vec2 {
+    return { v: [x, y] };
+}
+
+/// Every lane `s`.
+pub fn Vec2.splat(s: f32): Vec2 {
+    return { v: f32x2.splat(s) };
+}
+
+/// `(0, 0)`.
+pub fn Vec2.zero(): Vec2 {
+    return Vec2.splat(0.0);
+}
+
+/// From the SIMD vector `v`.
+pub fn Vec2.from_simd(v: f32x2): Vec2 {
+    return { v: v };
+}
+
+/// The SIMD vector.
+pub fn Vec2.to_simd(self: Vec2): f32x2 {
+    return self.v;
+}
+
+/// `[x, y]`.
+pub fn Vec2.to_array(self: Vec2): f32[2] {
+    return self.v.to_array();
+}
+
+/// The x component.
+pub fn Vec2.x(self: Vec2): f32 {
+    return self.v[0];
+}
+
+/// The y component.
+pub fn Vec2.y(self: Vec2): f32 {
+    return self.v[1];
+}
+
+/// Component-wise sum.
+pub fn Vec2.add(self: Vec2, rhs: Vec2): Vec2 {
+    return { v: self.v + rhs.v };
+}
+
+/// Component-wise difference.
+pub fn Vec2.sub(self: Vec2, rhs: Vec2): Vec2 {
+    return { v: self.v - rhs.v };
+}
+
+/// Component-wise product.
+pub fn Vec2.ops::Mul<Vec2>.mul(self: Vec2, rhs: Vec2): Vec2 {
+    return { v: self.v * rhs.v };
+}
+
+/// Scaled by `rhs`.
+pub fn Vec2.ops::Mul<f32>.mul(self: Vec2, rhs: f32): Vec2 {
+    return { v: self.v * rhs };
+}
+
+/// Divided by `rhs`.
+pub fn Vec2.div(self: Vec2, rhs: f32): Vec2 {
+    return { v: self.v / rhs };
+}
+
+/// Negated.
+pub fn Vec2.neg(self: Vec2): Vec2 {
+    return { v: -self.v };
+}
+
+/// Exact component equality (`-0 == +0`, NaN never equal).
+pub fn Vec2.eq(self: &Vec2, other: &Vec2): bool {
+    return self.v.lanes_eq(other.v).all();
+}
+
+/// `x * x' + y * y'`.
+pub fn Vec2.dot(self: Vec2, rhs: Vec2): f32 {
+    return (self.v * rhs.v).reduce_add();
+}
+
+/// The squared length.
+pub fn Vec2.length_squared(self: Vec2): f32 {
+    return self.dot(self);
+}
+
+/// The length.
+pub fn Vec2.length(self: Vec2): f32 {
+    return self.dot(self).sqrt();
+}
+
+/// This vector scaled to length 1 (NaN lanes for a zero vector, like glam).
+pub fn Vec2.normalize(self: Vec2): Vec2 {
+    return { v: self.v / self.length() };
+}
+
+/// `self + (rhs - self) * t`.
+pub fn Vec2.lerp(self: Vec2, rhs: Vec2, t: f32): Vec2 {
+    return { v: self.v + (rhs.v - self.v) * t };
+}
+
+/// Component-wise minimum (NaN ignored).
+pub fn Vec2.min(self: Vec2, rhs: Vec2): Vec2 {
+    return { v: self.v.min(rhs.v) };
+}
+
+/// Component-wise maximum (NaN ignored).
+pub fn Vec2.max(self: Vec2, rhs: Vec2): Vec2 {
+    return { v: self.v.max(rhs.v) };
+}
+
+/// Whether every component differs from `other`'s by at most `eps`.
+pub fn Vec2.abs_diff_eq(self: Vec2, other: Vec2, eps: f32): bool {
+    return (self.v - other.v).abs().lanes_le(f32x2.splat(eps)).all();
+}
+
+/// A 3D vector of three plain `f32` (12 bytes, Plain; a C `float[3]` / packed GPU `vec3`).
+pub c struct Vec3 impl ops::Add, ops::Sub, ops::Mul<Vec3>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq {
+    /// The x component.
+    pub x: f32;
+    /// The y component.
+    pub y: f32;
+    /// The z component.
+    pub z: f32;
+}
+
+type Vec3.ops::Add.Output = Vec3;
+type Vec3.ops::Sub.Output = Vec3;
+type Vec3.ops::Mul<Vec3>.Output = Vec3;
+type Vec3.ops::Mul<f32>.Output = Vec3;
+type Vec3.ops::Div<f32>.Output = Vec3;
+type Vec3.ops::Neg.Output = Vec3;
+
+/// `(x, y, z)`.
+pub fn Vec3.new(x: f32, y: f32, z: f32): Vec3 {
+    return { x: x, y: y, z: z };
+}
+
+/// Every component `s`.
+pub fn Vec3.splat(s: f32): Vec3 {
+    return { x: s, y: s, z: s };
+}
+
+/// `(0, 0, 0)`.
+pub fn Vec3.zero(): Vec3 {
+    return Vec3.splat(0.0);
+}
+
+/// `(1, 0, 0)`.
+pub fn Vec3.unit_x(): Vec3 {
+    return Vec3.new(1.0, 0.0, 0.0);
+}
+
+/// `(0, 1, 0)`.
+pub fn Vec3.unit_y(): Vec3 {
+    return Vec3.new(0.0, 1.0, 0.0);
+}
+
+/// `(0, 0, 1)`.
+pub fn Vec3.unit_z(): Vec3 {
+    return Vec3.new(0.0, 0.0, 1.0);
+}
+
+/// `[x, y, z]`.
+pub fn Vec3.to_array(self: Vec3): f32[3] {
+    return [self.x, self.y, self.z];
+}
+
+/// `(x, y, z, w)`.
+pub fn Vec3.extend(self: Vec3, w: f32): Vec4 {
+    return Vec4.new(self.x, self.y, self.z, w);
+}
+
+/// Component-wise sum.
+pub fn Vec3.add(self: Vec3, rhs: Vec3): Vec3 {
+    return { x: self.x + rhs.x, y: self.y + rhs.y, z: self.z + rhs.z };
+}
+
+/// Component-wise difference.
+pub fn Vec3.sub(self: Vec3, rhs: Vec3): Vec3 {
+    return { x: self.x - rhs.x, y: self.y - rhs.y, z: self.z - rhs.z };
+}
+
+/// Component-wise product.
+pub fn Vec3.ops::Mul<Vec3>.mul(self: Vec3, rhs: Vec3): Vec3 {
+    return { x: self.x * rhs.x, y: self.y * rhs.y, z: self.z * rhs.z };
+}
+
+/// Scaled by `rhs`.
+pub fn Vec3.ops::Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 {
+    return { x: self.x * rhs, y: self.y * rhs, z: self.z * rhs };
+}
+
+/// Divided by `rhs`.
+pub fn Vec3.div(self: Vec3, rhs: f32): Vec3 {
+    return { x: self.x / rhs, y: self.y / rhs, z: self.z / rhs };
+}
+
+/// Negated.
+pub fn Vec3.neg(self: Vec3): Vec3 {
+    return { x: -self.x, y: -self.y, z: -self.z };
+}
+
+/// Exact component equality.
+pub fn Vec3.eq(self: &Vec3, other: &Vec3): bool {
+    return self.x == other.x && self.y == other.y && self.z == other.z;
+}
+
+/// `x * x' + y * y' + z * z'` (left to right).
+pub fn Vec3.dot(self: Vec3, rhs: Vec3): f32 {
+    return self.x * rhs.x + self.y * rhs.y + self.z * rhs.z;
+}
+
+/// The right-handed cross product.
+pub fn Vec3.cross(self: Vec3, rhs: Vec3): Vec3 {
+    return {
+        x: self.y * rhs.z - self.z * rhs.y,
+        y: self.z * rhs.x - self.x * rhs.z,
+        z: self.x * rhs.y - self.y * rhs.x,
+    };
+}
+
+/// The squared length.
+pub fn Vec3.length_squared(self: Vec3): f32 {
+    return self.dot(self);
+}
+
+/// The length.
+pub fn Vec3.length(self: Vec3): f32 {
+    return self.dot(self).sqrt();
+}
+
+/// This vector scaled to length 1 (NaN components for a zero vector, like glam).
+pub fn Vec3.normalize(self: Vec3): Vec3 {
+    let len = self.length();
+    return { x: self.x / len, y: self.y / len, z: self.z / len };
+}
+
+/// `self + (rhs - self) * t`.
+pub fn Vec3.lerp(self: Vec3, rhs: Vec3, t: f32): Vec3 {
+    return self + (rhs - self) * t;
+}
+
+/// Whether every component differs from `other`'s by at most `eps`.
+pub fn Vec3.abs_diff_eq(self: Vec3, other: Vec3, eps: f32): bool {
+    return (self.x - other.x).abs() <= eps && (self.y - other.y).abs() <= eps && (self.z - other.z).abs() <= eps;
+}
+
+/// A 4D vector (`f32x4`; GPU `vec4`, C `__m128`).
+pub c struct Vec4 impl ops::Add, ops::Sub, ops::Mul<Vec4>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq {
+    v: f32x4;
+}
+
+type Vec4.ops::Add.Output = Vec4;
+type Vec4.ops::Sub.Output = Vec4;
+type Vec4.ops::Mul<Vec4>.Output = Vec4;
+type Vec4.ops::Mul<f32>.Output = Vec4;
+type Vec4.ops::Div<f32>.Output = Vec4;
+type Vec4.ops::Neg.Output = Vec4;
+
+/// `(x, y, z, w)`.
+pub fn Vec4.new(x: f32, y: f32, z: f32, w: f32): Vec4 {
+    return { v: [x, y, z, w] };
+}
+
+/// Every lane `s`.
+pub fn Vec4.splat(s: f32): Vec4 {
+    return { v: f32x4.splat(s) };
+}
+
+/// `(0, 0, 0, 0)`.
+pub fn Vec4.zero(): Vec4 {
+    return Vec4.splat(0.0);
+}
+
+/// From the SIMD vector `v`.
+pub fn Vec4.from_simd(v: f32x4): Vec4 {
+    return { v: v };
+}
+
+/// The SIMD vector.
+pub fn Vec4.to_simd(self: Vec4): f32x4 {
+    return self.v;
+}
+
+/// From `[x, y, z, w]`.
+pub fn Vec4.from_array(a: f32[4]): Vec4 {
+    return { v: f32x4.from_array(a) };
+}
+
+/// `[x, y, z, w]`.
+pub fn Vec4.to_array(self: Vec4): f32[4] {
+    return self.v.to_array();
+}
+
+/// The x component.
+pub fn Vec4.x(self: Vec4): f32 {
+    return self.v[0];
+}
+
+/// The y component.
+pub fn Vec4.y(self: Vec4): f32 {
+    return self.v[1];
+}
+
+/// The z component.
+pub fn Vec4.z(self: Vec4): f32 {
+    return self.v[2];
+}
+
+/// The w component.
+pub fn Vec4.w(self: Vec4): f32 {
+    return self.v[3];
+}
+
+/// `(x, y, z)`, dropping w.
+pub fn Vec4.truncate(self: Vec4): Vec3 {
+    return Vec3.new(self.v[0], self.v[1], self.v[2]);
+}
+
+/// Component-wise sum.
+pub fn Vec4.add(self: Vec4, rhs: Vec4): Vec4 {
+    return { v: self.v + rhs.v };
+}
+
+/// Component-wise difference.
+pub fn Vec4.sub(self: Vec4, rhs: Vec4): Vec4 {
+    return { v: self.v - rhs.v };
+}
+
+/// Component-wise product.
+pub fn Vec4.ops::Mul<Vec4>.mul(self: Vec4, rhs: Vec4): Vec4 {
+    return { v: self.v * rhs.v };
+}
+
+/// Scaled by `rhs`.
+pub fn Vec4.ops::Mul<f32>.mul(self: Vec4, rhs: f32): Vec4 {
+    return { v: self.v * rhs };
+}
+
+/// Divided by `rhs`.
+pub fn Vec4.div(self: Vec4, rhs: f32): Vec4 {
+    return { v: self.v / rhs };
+}
+
+/// Negated.
+pub fn Vec4.neg(self: Vec4): Vec4 {
+    return { v: -self.v };
+}
+
+/// Exact component equality.
+pub fn Vec4.eq(self: &Vec4, other: &Vec4): bool {
+    return self.v.lanes_eq(other.v).all();
+}
+
+/// The dot product (lanes summed in order x, y, z, w).
+pub fn Vec4.dot(self: Vec4, rhs: Vec4): f32 {
+    return (self.v * rhs.v).reduce_add();
+}
+
+/// The squared length.
+pub fn Vec4.length_squared(self: Vec4): f32 {
+    return self.dot(self);
+}
+
+/// The length.
+pub fn Vec4.length(self: Vec4): f32 {
+    return self.dot(self).sqrt();
+}
+
+/// This vector scaled to length 1 (NaN lanes for a zero vector, like glam).
+pub fn Vec4.normalize(self: Vec4): Vec4 {
+    return { v: self.v / self.length() };
+}
+
+/// `self + (rhs - self) * t`.
+pub fn Vec4.lerp(self: Vec4, rhs: Vec4, t: f32): Vec4 {
+    return { v: self.v + (rhs.v - self.v) * t };
+}
+
+/// Component-wise minimum (NaN ignored).
+pub fn Vec4.min(self: Vec4, rhs: Vec4): Vec4 {
+    return { v: self.v.min(rhs.v) };
+}
+
+/// Component-wise maximum (NaN ignored).
+pub fn Vec4.max(self: Vec4, rhs: Vec4): Vec4 {
+    return { v: self.v.max(rhs.v) };
+}
+
+/// Whether every component differs from `other`'s by at most `eps`.
+pub fn Vec4.abs_diff_eq(self: Vec4, other: Vec4, eps: f32): bool {
+    return (self.v - other.v).abs().lanes_le(f32x4.splat(eps)).all();
+}
+
+/// A rotation quaternion `x i + y j + z k + w` (`f32x4`, w last like glam / GLSL).
+pub c struct Quat impl ops::Mul<Quat>, ops::Mul<Vec3>, ops::Eq {
+    v: f32x4;
+}
+
+type Quat.ops::Mul<Quat>.Output = Quat;
+type Quat.ops::Mul<Vec3>.Output = Vec3;
+
+/// The no-rotation quaternion `(0, 0, 0, 1)`.
+pub fn Quat.identity(): Quat {
+    return { v: [0.0, 0.0, 0.0, 1.0] };
+}
+
+/// `(x, y, z, w)` as given (not normalized).
+pub fn Quat.from_xyzw(x: f32, y: f32, z: f32, w: f32): Quat {
+    return { v: [x, y, z, w] };
+}
+
+/// A rotation of `angle` radians around the unit vector `axis` (right-handed).
+pub fn Quat.from_axis_angle(axis: Vec3, angle: f32): Quat {
+    let half = angle * 0.5;
+    let s = half.sin();
+    return { v: [axis.x * s, axis.y * s, axis.z * s, half.cos()] };
+}
+
+/// A rotation of `angle` radians around x.
+pub fn Quat.from_rotation_x(angle: f32): Quat {
+    return Quat.from_axis_angle(Vec3.unit_x(), angle);
+}
+
+/// A rotation of `angle` radians around y.
+pub fn Quat.from_rotation_y(angle: f32): Quat {
+    return Quat.from_axis_angle(Vec3.unit_y(), angle);
+}
+
+/// A rotation of `angle` radians around z.
+pub fn Quat.from_rotation_z(angle: f32): Quat {
+    return Quat.from_axis_angle(Vec3.unit_z(), angle);
+}
+
+/// The x component.
+pub fn Quat.x(self: Quat): f32 {
+    return self.v[0];
+}
+
+/// The y component.
+pub fn Quat.y(self: Quat): f32 {
+    return self.v[1];
+}
+
+/// The z component.
+pub fn Quat.z(self: Quat): f32 {
+    return self.v[2];
+}
+
+/// The w (scalar) component.
+pub fn Quat.w(self: Quat): f32 {
+    return self.v[3];
+}
+
+/// `(x, y, z, w)` as a `Vec4`.
+pub fn Quat.to_vec4(self: Quat): Vec4 {
+    return Vec4.from_simd(self.v);
+}
+
+/// Exact component equality.
+pub fn Quat.eq(self: &Quat, other: &Quat): bool {
+    return self.v.lanes_eq(other.v).all();
+}
+
+/// The length (1 for a rotation).
+pub fn Quat.length(self: Quat): f32 {
+    return (self.v * self.v).reduce_add().sqrt();
+}
+
+/// Scaled to length 1.
+pub fn Quat.normalize(self: Quat): Quat {
+    return { v: self.v / self.length() };
+}
+
+/// The conjugate `(-x, -y, -z, w)`: the inverse of a unit quaternion.
+pub fn Quat.conjugate(self: Quat): Quat {
+    return { v: self.v * f32x4.from_array([-1.0, -1.0, -1.0, 1.0]) };
+}
+
+/// The dot product.
+pub fn Quat.dot(self: Quat, rhs: Quat): f32 {
+    return (self.v * rhs.v).reduce_add();
+}
+
+/// The Hamilton product: rotating by `self * rhs` applies `rhs` first, then `self`.
+pub fn Quat.ops::Mul<Quat>.mul(self: Quat, rhs: Quat): Quat {
+    let ax = self.v[0];
+    let ay = self.v[1];
+    let az = self.v[2];
+    let aw = self.v[3];
+    let bx = rhs.v[0];
+    let by = rhs.v[1];
+    let bz = rhs.v[2];
+    let bw = rhs.v[3];
+    return {
+        v: [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ],
+    };
+}
+
+/// `rhs` rotated by this (unit) quaternion: `v + 2w (q x v) + 2 q x (q x v)`.
+pub fn Quat.ops::Mul<Vec3>.mul(self: Quat, rhs: Vec3): Vec3 {
+    let q = Vec3.new(self.v[0], self.v[1], self.v[2]);
+    let t = q.cross(rhs) * 2.0;
+    return rhs + t * self.v[3] + q.cross(t);
+}
+
+/// Spherical linear interpolation from `self` (t = 0) to `end` (t = 1) along the shorter arc;
+/// nearly parallel inputs fall back to normalized linear interpolation.
+pub fn Quat.slerp(self: Quat, end: Quat, t: f32): Quat {
+    var b = end.v;
+    var d = self.dot(end);
+    if (d < 0.0) {
+        b = -b;
+        d = -d;
+    }
+    if (d > 0.9995) {
+        let q: Quat = { v: self.v + (b - self.v) * t };
+        return q.normalize();
+    }
+    let theta = d.acos();
+    let s = theta.sin();
+    let wa = ((1.0 - t) * theta).sin() / s;
+    let wb = (t * theta).sin() / s;
+    return { v: self.v * wa + b * wb };
+}
+
+/// Whether every component differs from `other`'s by at most `eps`.
+pub fn Quat.abs_diff_eq(self: Quat, other: Quat, eps: f32): bool {
+    return (self.v - other.v).abs().lanes_le(f32x4.splat(eps)).all();
+}
+
+/// A 4x4 matrix of four `Vec4` columns (column-major; `m * v` transforms column vector `v`).
+pub c struct Mat4 impl ops::Mul<Mat4>, ops::Mul<Vec4>, ops::Eq {
+    /// Column 0 (the image of +x).
+    pub x_axis: Vec4;
+    /// Column 1 (the image of +y).
+    pub y_axis: Vec4;
+    /// Column 2 (the image of +z).
+    pub z_axis: Vec4;
+    /// Column 3 (the translation, w = 1 for an affine matrix).
+    pub w_axis: Vec4;
+}
+
+type Mat4.ops::Mul<Mat4>.Output = Mat4;
+type Mat4.ops::Mul<Vec4>.Output = Vec4;
+
+/// From four columns.
+pub fn Mat4.from_cols(x_axis: Vec4, y_axis: Vec4, z_axis: Vec4, w_axis: Vec4): Mat4 {
+    return { x_axis: x_axis, y_axis: y_axis, z_axis: z_axis, w_axis: w_axis };
+}
+
+/// The identity matrix.
+pub fn Mat4.identity(): Mat4 {
+    return Mat4.from_cols(
+        Vec4.new(1.0, 0.0, 0.0, 0.0),
+        Vec4.new(0.0, 1.0, 0.0, 0.0),
+        Vec4.new(0.0, 0.0, 1.0, 0.0),
+        Vec4.new(0.0, 0.0, 0.0, 1.0)
+    );
+}
+
+/// From 16 values in column-major order (`a[4 * col + row]`).
+pub fn Mat4.from_cols_array(a: f32[16]): Mat4 {
+    return Mat4.from_cols(
+        Vec4.new(a[0], a[1], a[2], a[3]),
+        Vec4.new(a[4], a[5], a[6], a[7]),
+        Vec4.new(a[8], a[9], a[10], a[11]),
+        Vec4.new(a[12], a[13], a[14], a[15])
+    );
+}
+
+/// The 16 values in column-major order (`[4 * col + row]`).
+pub fn Mat4.to_cols_array(self: Mat4): f32[16] {
+    let x = self.x_axis.v;
+    let y = self.y_axis.v;
+    let z = self.z_axis.v;
+    let w = self.w_axis.v;
+    return [
+        x[0],
+        x[1],
+        x[2],
+        x[3],
+        y[0],
+        y[1],
+        y[2],
+        y[3],
+        z[0],
+        z[1],
+        z[2],
+        z[3],
+        w[0],
+        w[1],
+        w[2],
+        w[3],
+    ];
+}
+
+/// The element at `row`, `col` (each 0..3; out of range traps).
+pub fn Mat4.at(self: Mat4, row: usize, col: usize): f32 {
+    let a = self.to_cols_array();
+    return a[4 * col + row];
+}
+
+/// A translation by `t`.
+pub fn Mat4.from_translation(t: Vec3): Mat4 {
+    var m = Mat4.identity();
+    m.w_axis = Vec4.new(t.x, t.y, t.z, 1.0);
+    return m;
+}
+
+/// A non-uniform scale by `s`.
+pub fn Mat4.from_scale(s: Vec3): Mat4 {
+    return Mat4.from_cols(
+        Vec4.new(s.x, 0.0, 0.0, 0.0),
+        Vec4.new(0.0, s.y, 0.0, 0.0),
+        Vec4.new(0.0, 0.0, s.z, 0.0),
+        Vec4.new(0.0, 0.0, 0.0, 1.0)
+    );
+}
+
+/// The rotation of the unit quaternion `q`.
+pub fn Mat4.from_quat(q: Quat): Mat4 {
+    let x = q.v[0];
+    let y = q.v[1];
+    let z = q.v[2];
+    let w = q.v[3];
+    let x2 = x + x;
+    let y2 = y + y;
+    let z2 = z + z;
+    let xx = x * x2;
+    let xy = x * y2;
+    let xz = x * z2;
+    let yy = y * y2;
+    let yz = y * z2;
+    let zz = z * z2;
+    let wx = w * x2;
+    let wy = w * y2;
+    let wz = w * z2;
+    return Mat4.from_cols(
+        Vec4.new(1.0 - (yy + zz), xy + wz, xz - wy, 0.0),
+        Vec4.new(xy - wz, 1.0 - (xx + zz), yz + wx, 0.0),
+        Vec4.new(xz + wy, yz - wx, 1.0 - (xx + yy), 0.0),
+        Vec4.new(0.0, 0.0, 0.0, 1.0)
+    );
+}
+
+/// Scale, then rotate, then translate (glam `from_scale_rotation_translation`).
+pub fn Mat4.from_scale_rotation_translation(scale: Vec3, rotation: Quat, translation: Vec3): Mat4 {
+    let r = Mat4.from_quat(rotation);
+    return Mat4.from_cols(
+        r.x_axis * scale.x,
+        r.y_axis * scale.y,
+        r.z_axis * scale.z,
+        Vec4.new(translation.x, translation.y, translation.z, 1.0)
+    );
+}
+
+/// A right-handed view matrix looking from `eye` along `dir` with `up` (glam `look_to_rh`).
+pub fn Mat4.look_to_rh(eye: Vec3, dir: Vec3, up: Vec3): Mat4 {
+    let f = dir.normalize();
+    let s = f.cross(up).normalize();
+    let u = s.cross(f);
+    return Mat4.from_cols(
+        Vec4.new(s.x, u.x, -f.x, 0.0),
+        Vec4.new(s.y, u.y, -f.y, 0.0),
+        Vec4.new(s.z, u.z, -f.z, 0.0),
+        Vec4.new(-eye.dot(s), -eye.dot(u), eye.dot(f), 1.0)
+    );
+}
+
+/// A right-handed view matrix looking from `eye` at `center` with `up` (glam `look_at_rh`).
+pub fn Mat4.look_at_rh(eye: Vec3, center: Vec3, up: Vec3): Mat4 {
+    return Mat4.look_to_rh(eye, center - eye, up);
+}
+
+/// A right-handed perspective projection, depth 0..1 (glam `perspective_rh`): vertical field of
+/// view `fov_y` radians, `aspect` = width / height, near / far planes `z_near` / `z_far` > 0.
+pub fn Mat4.perspective_rh(fov_y: f32, aspect: f32, z_near: f32, z_far: f32): Mat4 {
+    let h = 1.0 / (0.5 * fov_y).tan();
+    let w = h / aspect;
+    let r = z_far / (z_near - z_far);
+    return Mat4.from_cols(
+        Vec4.new(w, 0.0, 0.0, 0.0),
+        Vec4.new(0.0, h, 0.0, 0.0),
+        Vec4.new(0.0, 0.0, r, -1.0),
+        Vec4.new(0.0, 0.0, r * z_near, 0.0)
+    );
+}
+
+/// A right-handed perspective projection with reverse Z (near -> 1, infinitely far -> 0;
+/// glam `perspective_infinite_reverse_rh`), the best depth precision for a float buffer.
+pub fn Mat4.perspective_infinite_reverse_rh(fov_y: f32, aspect: f32, z_near: f32): Mat4 {
+    let h = 1.0 / (0.5 * fov_y).tan();
+    let w = h / aspect;
+    return Mat4.from_cols(
+        Vec4.new(w, 0.0, 0.0, 0.0),
+        Vec4.new(0.0, h, 0.0, 0.0),
+        Vec4.new(0.0, 0.0, 0.0, -1.0),
+        Vec4.new(0.0, 0.0, z_near, 0.0)
+    );
+}
+
+/// A right-handed orthographic projection, depth 0..1 (glam `orthographic_rh`).
+pub fn Mat4.orthographic_rh(
+    left: f32,
+    right: f32,
+    bottom: f32,
+    top: f32,
+    near: f32,
+    far: f32
+): Mat4 {
+    let rcp_width = 1.0 / (right - left);
+    let rcp_height = 1.0 / (top - bottom);
+    let r = 1.0 / (near - far);
+    return Mat4.from_cols(
+        Vec4.new(rcp_width + rcp_width, 0.0, 0.0, 0.0),
+        Vec4.new(0.0, rcp_height + rcp_height, 0.0, 0.0),
+        Vec4.new(0.0, 0.0, r, 0.0),
+        Vec4.new(-(left + right) * rcp_width, -(top + bottom) * rcp_height, r * near, 1.0)
+    );
+}
+
+/// Exact element equality.
+pub fn Mat4.eq(self: &Mat4, other: &Mat4): bool {
+    return self.x_axis == other.x_axis && self.y_axis == other.y_axis && self.z_axis == other.z_axis && self.w_axis == other.w_axis;
+}
+
+/// `self * rhs`: columns `x * c0 + y * c1 + z * c2 + w * c3` (summed in that order).
+pub fn Mat4.ops::Mul<Vec4>.mul(self: Mat4, rhs: Vec4): Vec4 {
+    let r = rhs.v;
+    return {
+        v: self.x_axis.v * r[0] + self.y_axis.v * r[1] + self.z_axis.v * r[2] + self.w_axis.v * r[3],
+    };
+}
+
+/// The matrix product `self * rhs` (applies `rhs` first).
+pub fn Mat4.ops::Mul<Mat4>.mul(self: Mat4, rhs: Mat4): Mat4 {
+    return Mat4.from_cols(
+        self * rhs.x_axis,
+        self * rhs.y_axis,
+        self * rhs.z_axis,
+        self * rhs.w_axis
+    );
+}
+
+/// `p` transformed as a point (w = 1, no perspective divide).
+pub fn Mat4.transform_point3(self: Mat4, p: Vec3): Vec3 {
+    return (self * p.extend(1.0)).truncate();
+}
+
+/// `v` transformed as a direction (w = 0: translation ignored).
+pub fn Mat4.transform_vector3(self: Mat4, v: Vec3): Vec3 {
+    return (self * v.extend(0.0)).truncate();
+}
+
+/// Rows and columns swapped.
+pub fn Mat4.transpose(self: Mat4): Mat4 {
+    let a = self.to_cols_array();
+    return Mat4.from_cols_array(
+        [
+            a[0],
+            a[4],
+            a[8],
+            a[12],
+            a[1],
+            a[5],
+            a[9],
+            a[13],
+            a[2],
+            a[6],
+            a[10],
+            a[14],
+            a[3],
+            a[7],
+            a[11],
+            a[15],
+        ]
+    );
+}
+
+/// The determinant (cofactor expansion, fixed order).
+pub fn Mat4.determinant(self: Mat4): f32 {
+    let m = self.to_cols_array();
+    let c = cofactors(m);
+    return m[0] * c[0] + m[1] * c[4] + m[2] * c[8] + m[3] * c[12];
+}
+
+/// The inverse, or null when the determinant is zero (or not finite).
+pub fn Mat4.inverse(self: Mat4): Mat4? {
+    let m = self.to_cols_array();
+    let c = cofactors(m);
+    let det = m[0] * c[0] + m[1] * c[4] + m[2] * c[8] + m[3] * c[12];
+    let mag = det.abs();
+    // `mag - mag` is 0 only for a finite `mag` (NaN for infinity and NaN).
+    if (!(mag > 0.0) || !(mag - mag == 0.0)) {
+        return null;
+    }
+    let r = 1.0 / det;
+    var out: f32[16] = [0.0; 16];
+    for (var i: usize = 0; i < 16; i += 1) {
+        out[i] = c[i] * r;
+    }
+    return Mat4.from_cols_array(out);
+}
+
+/// Whether every element differs from `other`'s by at most `eps`.
+pub fn Mat4.abs_diff_eq(self: Mat4, other: Mat4, eps: f32): bool {
+    return self.x_axis.abs_diff_eq(other.x_axis, eps) && self.y_axis.abs_diff_eq(
+        other.y_axis,
+        eps
+    ) && self.z_axis.abs_diff_eq(other.z_axis, eps) && self.w_axis.abs_diff_eq(
+        other.w_axis,
+        eps
+    );
+}
+
+// The adjugate of column-major `m` (MESA gluInvertMatrix order): `inverse = adj / det`, and
+// `det = m[0] c[0] + m[1] c[4] + m[2] c[8] + m[3] c[12]`.
+fn cofactors(m: f32[16]): f32[16] {
+    var c: f32[16] = [0.0; 16];
+    c[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    c[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    c[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    c[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    c[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    c[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    c[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    c[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    c[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    c[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    c[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    c[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    c[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    c[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    c[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    c[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    return c;
+}

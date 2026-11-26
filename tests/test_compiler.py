@@ -17436,6 +17436,282 @@ fn main(): i32 {
             with self.subTest(reject=body):
                 self.reject(prelude + "fn main() {" + body + "}", "E0863")
 
+    def test_h7m_linalg_vectors(self):
+        # H7.9 (simd.md D-C377 / D-C378): std::math::linalg against an independent float64
+        # Python reference (Rodrigues rotation, Hamilton product, Gauss-Jordan inverse) plus
+        # projection properties (near -> depth 0, far -> 1; ortho box -> NDC cube). Every f32 is
+        # printed as its bits, so the comparison sees the exact value the program computed.
+        source = """\
+            module main;
+            import std::io;
+            import std::memory;
+            import std::math::linalg::Vec2;
+            import std::math::linalg::Vec3;
+            import std::math::linalg::Vec4;
+            import std::math::linalg::Quat;
+            import std::math::linalg::Mat4;
+
+            fn bits(x: f32): u32 {
+                return memory::bitcast<u32>(x);
+            }
+
+            fn put1(x: f32) fails io::Error {
+                try io::println($"f {bits(x)}");
+                return ok();
+            }
+
+            fn put3(v: Vec3) fails io::Error {
+                try io::println($"f {bits(v.x)} {bits(v.y)} {bits(v.z)}");
+                return ok();
+            }
+
+            fn put4(v: Vec4) fails io::Error {
+                try io::println($"f {bits(v.x())} {bits(v.y())} {bits(v.z())} {bits(v.w())}");
+                return ok();
+            }
+
+            fn putm(m: Mat4) fails io::Error {
+                try put4(m.x_axis);
+                try put4(m.y_axis);
+                try put4(m.z_axis);
+                try put4(m.w_axis);
+                return ok();
+            }
+
+            fn flag(b: bool) fails io::Error {
+                if (b) {
+                    try io::println("b 1");
+                } else {
+                    try io::println("b 0");
+                }
+                return ok();
+            }
+
+            fn main(): i32 fails io::Error {
+                let a = Vec3.new(1.0, 2.0, 3.0);
+                let b = Vec3.new(4.0, 5.0, 6.0);
+                try put3(a.cross(b));
+                try put1(a.dot(b));
+                try put3(Vec3.new(3.0, 4.0, 12.0).normalize());
+                try put1(Vec3.new(3.0, 4.0, 12.0).length());
+                try put3(a.lerp(b, 0.25));
+                try put3(a * 2.0 - b / 4.0 + -a * b);
+                let c = Vec4.new(1.0, -2.0, 3.0, 0.5);
+                let d = Vec4.new(-4.0, 5.0, 0.25, 2.0);
+                try put4(c.normalize());
+                try put1(c.dot(d));
+                try put4(c.min(d));
+                try put4(c.max(d));
+                try put4(c.lerp(d, 0.75));
+                try put1(Vec2.new(3.0, 4.0).length());
+                try put1(Vec2.new(0.5, -1.5).dot(Vec2.new(2.0, 3.0)));
+                let axis = Vec3.new(1.0, 1.0, 1.0).normalize();
+                let q = Quat.from_axis_angle(axis, 0.7);
+                let p = Vec3.new(0.3, -1.2, 2.5);
+                try put4(q.to_vec4());
+                try put3(q * p);
+                let r = Quat.from_axis_angle(Vec3.new(0.0, 0.6, 0.8), -1.1);
+                try put4((q * r).to_vec4());
+                try put3((q * r) * p);
+                try put3(q * (r * p));
+                try put4(Mat4.from_quat(q) * p.extend(1.0));
+                try put3(q.conjugate() * (q * p));
+                try put4(Quat.identity().slerp(Quat.from_rotation_z(1.2), 0.5).to_vec4());
+                let trs = Mat4.from_scale_rotation_translation(Vec3.new(2.0, 0.5, 3.0), q,
+                                                               Vec3.new(1.0, -2.0, 4.0));
+                try putm(trs);
+                try put1(trs.determinant());
+                if let inv = trs.inverse() {
+                    try putm(inv);
+                    try flag((trs * inv).abs_diff_eq(Mat4.identity(), 0.00001));
+                } else {
+                    try flag(false);
+                }
+                try flag(Mat4.from_scale(Vec3.new(1.0, 0.0, 1.0)).inverse() == null);
+                try putm(trs.transpose());
+                try put3(trs.transform_point3(p));
+                try put3(trs.transform_vector3(p));
+                let proj = Mat4.perspective_rh(1.0, 1.5, 0.1, 100.0);
+                try putm(proj);
+                try put4(proj * Vec4.new(0.0, 0.0, -0.1, 1.0));
+                try put4(proj * Vec4.new(0.0, 0.0, -100.0, 1.0));
+                let rev = Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1);
+                try put4(rev * Vec4.new(0.0, 0.0, -0.1, 1.0));
+                let ortho = Mat4.orthographic_rh(-2.0, 3.0, -1.0, 4.0, 0.5, 50.0);
+                try put4(ortho * Vec4.new(-2.0, -1.0, -0.5, 1.0));
+                try put4(ortho * Vec4.new(3.0, 4.0, -50.0, 1.0));
+                let eye = Vec3.new(1.0, 2.0, 3.0);
+                let view = Mat4.look_at_rh(eye, Vec3.zero(), Vec3.unit_y());
+                try putm(view);
+                try put3(view.transform_point3(eye));
+                try put3(view.transform_point3(Vec3.zero()));
+                try flag(Mat4.identity() * c == c && trs * Mat4.identity() == trs);
+                try flag(a == Vec3.new(1.0, 2.0, 3.0) && !(a == b));
+                let n = Vec3.zero().normalize();
+                try flag(!(n.x == n.x));
+                try flag(Vec4.from_array(c.to_array()) == c && Mat4.from_cols_array(
+                    trs.to_cols_array()) == trs && trs.at(1, 3) == trs.w_axis.y());
+                return ok(0);
+            }
+            """
+        executable = self.build_io_program(source, "linalg")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=30 * SCALE)
+        self.assertEqual(run.returncode, 0, run)
+
+        def norm(v):
+            n = math.sqrt(sum(x * x for x in v))
+            return [x / n for x in v]
+
+        def dot(u, v):
+            return sum(x * y for x, y in zip(u, v))
+
+        def cross(u, v):
+            return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0]]
+
+        def axis_angle(k, angle):
+            s = math.sin(angle / 2)
+            return [k[0] * s, k[1] * s, k[2] * s, math.cos(angle / 2)]
+
+        def hamilton(p, q):
+            # (v1, w1)(v2, w2) = (w1 v2 + w2 v1 + v1 x v2, w1 w2 - v1 . v2)
+            c = cross(p[:3], q[:3])
+            return [p[3] * q[i] + q[3] * p[i] + c[i] for i in range(3)] + \
+                   [p[3] * q[3] - dot(p[:3], q[:3])]
+
+        def rotate(q, v):
+            # Rodrigues: v cos t + (k x v) sin t + k (k . v)(1 - cos t)
+            s = math.sqrt(dot(q[:3], q[:3]))
+            angle = 2 * math.atan2(s, q[3])
+            k = [x / s for x in q[:3]]
+            kv = cross(k, v)
+            return [v[i] * math.cos(angle) + kv[i] * math.sin(angle) +
+                    k[i] * dot(k, v) * (1 - math.cos(angle)) for i in range(3)]
+
+        def rot_cols(q):
+            cols = [rotate(q, e) for e in ([1, 0, 0], [0, 1, 0], [0, 0, 1])]
+            return [c + [0.0] for c in cols]
+
+        def mat_vec(m, v):
+            return [sum(m[c][r] * v[c] for c in range(4)) for r in range(4)]
+
+        def mat_mul(a, b):
+            return [mat_vec(a, col) for col in b]
+
+        def inverse(m):
+            rows = [[m[c][r] for c in range(4)] + [1.0 if r == i else 0.0 for i in range(4)]
+                    for r in range(4)]
+            for col in range(4):
+                pivot = max(range(col, 4), key=lambda r: abs(rows[r][col]))
+                rows[col], rows[pivot] = rows[pivot], rows[col]
+                rows[col] = [x / rows[col][col] for x in rows[col]]
+                for r in range(4):
+                    if r != col:
+                        f = rows[r][col]
+                        rows[r] = [x - f * y for x, y in zip(rows[r], rows[col])]
+            return [[rows[r][4 + c] for r in range(4)] for c in range(4)]
+
+        def det(m):
+            a = [[m[c][r] for c in range(4)] for r in range(4)]
+            total, sign = 1.0, 1.0
+            for col in range(4):
+                pivot = max(range(col, 4), key=lambda r: abs(a[r][col]))
+                if pivot != col:
+                    a[col], a[pivot] = a[pivot], a[col]
+                    sign = -sign
+                total *= a[col][col]
+                for r in range(col + 1, 4):
+                    f = a[r][col] / a[col][col]
+                    a[r] = [x - f * y for x, y in zip(a[r], a[col])]
+            return sign * total
+
+        a, b, p = [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [0.3, -1.2, 2.5]
+        c, d = [1.0, -2.0, 3.0, 0.5], [-4.0, 5.0, 0.25, 2.0]
+        q = axis_angle(norm([1.0, 1.0, 1.0]), 0.7)
+        r = axis_angle([0.0, 0.6, 0.8], -1.1)
+        qr = hamilton(q, r)
+        cols = rot_cols(q)
+        trs = [[x * 2.0 for x in cols[0]], [x * 0.5 for x in cols[1]],
+               [x * 3.0 for x in cols[2]], [1.0, -2.0, 4.0, 1.0]]
+        inv = inverse(trs)
+        h = 1 / math.tan(0.5)
+        proj = [[h / 1.5, 0, 0, 0], [0, h, 0, 0], [0, 0, 100 / (0.1 - 100), -1],
+                [0, 0, 100 * 0.1 / (0.1 - 100), 0]]
+        eye = [1.0, 2.0, 3.0]
+        f = norm([-x for x in eye])
+        s = norm(cross(f, [0.0, 1.0, 0.0]))
+        u = cross(s, f)
+        view = [[s[0], u[0], -f[0], 0], [s[1], u[1], -f[1], 0], [s[2], u[2], -f[2], 0],
+                [-dot(eye, s), -dot(eye, u), dot(eye, f), 1]]
+        lerp = lambda x, y, t: [i + (j - i) * t for i, j in zip(x, y)]  # noqa: E731
+        expected = [
+            cross(a, b), [dot(a, b)], [3 / 13, 4 / 13, 12 / 13], [13.0], lerp(a, b, 0.25),
+            [x * 2 - y / 4 - x * y for x, y in zip(a, b)],
+            norm(c), [dot(c, d)], [min(x, y) for x, y in zip(c, d)],
+            [max(x, y) for x, y in zip(c, d)], lerp(c, d, 0.75), [5.0], [dot([0.5, -1.5], [2, 3])],
+            q, rotate(q, p), qr, rotate(qr, p), rotate(q, rotate(r, p)),
+            mat_vec(cols + [[0, 0, 0, 1]], p + [1.0]), p,
+            axis_angle([0, 0, 1], 0.6),
+            *trs, [det(trs)], *inv, "b 1", "b 1",
+            *[[m[r] for m in trs] for r in range(4)],
+            mat_vec(trs, p + [1.0])[:3], mat_vec(trs, p + [0.0])[:3],
+            *proj, [0, 0, 0, 0.1], [0, 0, 100, 100], [0, 0, 0.1, 0.1],
+            [-1, -1, 0, 1], [1, 1, 1, 1],
+            *view, [0, 0, 0], [0, 0, -math.sqrt(14)],
+            "b 1", "b 1", "b 1", "b 1",
+        ]
+        self.assertEqual(mat_mul(trs, inv)[0][0].__round__(9), 1.0)  # reference self-check
+        lines = run.stdout.decode().splitlines()
+        self.assertEqual(len(lines), len(expected), lines)
+        for index, (line, want) in enumerate(zip(lines, expected)):
+            with self.subTest(line=index, text=line):
+                if isinstance(want, str):
+                    self.assertEqual(line, want)
+                    continue
+                words = line.split()
+                self.assertEqual(words[0], "f")
+                got = [struct.unpack("<f", struct.pack("<I", int(w)))[0] for w in words[1:]]
+                self.assertEqual(len(got), len(want))
+                for g, w in zip(got, want):
+                    self.assertLessEqual(abs(g - w), 2e-5 * max(1.0, abs(w)), (got, want))
+
+    def test_h7m_linalg_gpu_layout(self):
+        # The linalg types are `c struct`s over f32x2 / f32x4, so a std430 @layout::gpu block
+        # takes them (CPU size = GPU size: vec2 8, vec4 16, four-vec4 Mat4 64); Vec3 (three
+        # plain f32) is 12 bytes, a packed float[3].
+        self.native(textwrap.dedent("""\
+            module main;
+            import std::memory;
+            import std::math::linalg::Vec2;
+            import std::math::linalg::Vec3;
+            import std::math::linalg::Vec4;
+            import std::math::linalg::Mat4;
+
+            @layout::gpu("std430")
+            c struct Camera {
+                view_proj: Mat4;
+                position: Vec4;
+                jitter: Vec2;
+            }
+
+            fn main(): i32 {
+                if (memory::size_of<Mat4>() != 64 || memory::size_of<Vec4>() != 16) {
+                    return 1;
+                }
+                if (memory::size_of<Vec3>() != 12 || memory::size_of<Vec2>() != 8) {
+                    return 2;
+                }
+                if (memory::size_of<Camera>() != 96) {
+                    return 3;
+                }
+                return 0;
+            }
+            """), exit_code=0)
+        # std140 rounds a nested struct up to 16 bytes: an 8-byte Vec2 member is E0841 there.
+        self.reject("module main;\nimport std::math::linalg::Vec2;\n"
+                    "@layout::gpu(\"std140\")\nc struct U { a: Vec2; b: Vec2; }\nfn main() {}\n",
+                    "E0841")
+
     def test_impl_unsafe_marker_rules(self):
         # H4.1 E0863: `impl unsafe Share` needs a `///` invariant above the declaration; the
         # safe spelling is refused (inferred property); the statement form is E0901 (D-H4.2).

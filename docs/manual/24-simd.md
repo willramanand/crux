@@ -92,3 +92,45 @@ Under `@layout::gpu(..)` a `Simd<T, 2>` / `Simd<T, 4>` field is a GLSL / HLSL `v
 counts are E0841 with the fix: `Simd<T, 3>` is 16 bytes on the CPU but a `vec3` is 12 (write
 `@layout::vec T[3]`), `Simd<T, 1>` and `N > 4` have no GPU vector, and `i8` / `u8` / `i128`
 lanes have no GPU scalar.
+
+## Linear algebra
+
+`std::math::linalg` holds the graphics types built on these vectors: `Vec2` / `Vec4` / `Quat`
+wrap `f32x2` / `f32x4`, `Vec3` is three plain `f32` (12 bytes, a C `float[3]`) and `Mat4` is four
+`Vec4` columns. Matrices are column-major and multiply column vectors (`m * v`), the space is
+right-handed, and `perspective_rh` / `orthographic_rh` map depth to 0..1 (D3D12 / Vulkan /
+Metal); `perspective_infinite_reverse_rh` gives reverse Z. Every operation is plain `f32`
+arithmetic in a fixed order (no fused multiply-add), so the bits match on every target.
+`Mat4.inverse` returns `Mat4?` (null when the matrix is singular). The types are `c struct`s, so
+a std430 `@layout::gpu` block takes `Vec2` / `Vec4` / `Mat4` members as is; std140 rounds a
+nested struct up to 16 bytes, so an 8-byte `Vec2` member there is E0841.
+
+```crux run expect-exit=0
+module main;
+
+import std::math::linalg::Mat4;
+import std::math::linalg::Quat;
+import std::math::linalg::Vec3;
+
+fn main(): i32 {
+    let turn = Quat.from_rotation_y(1.5707964); // 90 degrees around +y
+    let model = Mat4.from_scale_rotation_translation(Vec3.splat(2.0), turn,
+                                                     Vec3.new(0.0, 0.0, -5.0));
+    let p = model.transform_point3(Vec3.unit_x()); // x -> -z, scaled, moved
+    if (!p.abs_diff_eq(Vec3.new(0.0, 0.0, -7.0), 0.0001)) {
+        return 1;
+    }
+    let view = Mat4.look_at_rh(Vec3.new(0.0, 0.0, 3.0), Vec3.zero(), Vec3.unit_y());
+    let proj = Mat4.perspective_rh(1.0, 16.0 / 9.0, 0.1, 100.0);
+    let clip = proj * view * p.extend(1.0);
+    if (!(clip.z() / clip.w() > 0.0 && clip.z() / clip.w() < 1.0)) {
+        return 2;
+    }
+    if let inverse = model.inverse() {
+        if ((model * inverse).abs_diff_eq(Mat4.identity(), 0.0001)) {
+            return 0;
+        }
+    }
+    return 3;
+}
+```

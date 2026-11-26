@@ -976,6 +976,9 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       SSE4.1, `crux_math_fma{f}` below FMA); H7.7f nits (constant clamp bounds E0501, Simd shift target,
       core-math `--check` ties MANIFEST); PathView text API (`PathView.posix("a/b")`, `*_bytes` forms,
       `PathLike` params on `join` / `push` / `std::fs` / `Library.open`)
+- [ ] H7.9 [O] Linear algebra `std::math::linalg`: slice 1 done (g2-c, D-C377 / D-C378: f32 Vec2 / Vec3 / Vec4 /
+      Quat / Mat4, float64 reference vectors, std430 GPU rows). Left: f64 / int twins, Mat3 / Vec3A, glm twin +
+      perf (D-H7.13), common tasks (simd.md Notes "H7.9 slice 1")
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 

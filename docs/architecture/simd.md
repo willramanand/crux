@@ -152,6 +152,18 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   over `f32x3` (16 B SIMD); `Mat3` = 3 x `Vec3A` (not GPU-safe); `Mat4` = 4 x `Vec4` columns (GPU-safe). Column-major,
   column vectors, right-handed, depth 0..1 + reverse-Z helpers; f64 twins `DVec2-4` / `DMat4` / `DQuat`; `IVec2-4` /
   `UVec2-4`. Answers Rhift H7-2: GPU-safe = Vec2, Vec4, Quat, Mat4, IVec / UVec 2 + 4; Vec3 via `@layout::vec`.
+- D-C377 (H7.9 slice 1, g2-c) Linear algebra types are `c struct` wrappers, not `distinct` (D-H7.12 text):
+  `Vec2 { v: f32x2 }`, `Vec4 { v: f32x4 }`, `Quat { v: f32x4 }`, `Vec3 { x, y, z: f32 }`, `Mat4 { x_axis ..
+  w_axis: Vec4 }`. `c struct` = fixed C layout -> std430 `@layout::gpu` blocks take them (a non-c struct is
+  E0801), C headers / bind-c see plain records; operators via `ops::*` conformances (operator methods `pub`).
+  std140 rejects `Vec2` members (nested struct rounds to 16, E0841): correct std140 rule, documented.
+  Alt: `distinct` over Simd (parses, but no conformance / method story yet; revisit with H7.9 slice 2).
+- D-C378 (H7.9 slice 1) Module `std::math::linalg` (leaf beside `std::math`; import per type). Fixed op order,
+  no FMA, no fast-math -> bit-identical on every target; `normalize` of zero = NaN lanes (glam);
+  `Mat4.inverse(): Mat4?` (null when det is 0 / not finite; adjugate / det, MESA order); `slerp` falls back to
+  nlerp when dot > 0.9995. Projections = glam `*_rh` formulas (depth 0..1) + `perspective_infinite_reverse_rh`.
+  Reference = float64 Python (Rodrigues, Hamilton, Gauss-Jordan) + projection properties, 2e-5 rel tol;
+  glm C++ twin + bit-exact rows = slice 2.
 - D-H7.13 O0 game perf: measure math lib O0 vs C++ glm -O0 twin (H7.9); over band -> std math leaves `alwaysinline`
   at O0 (A/B compile time). Measure first.
 - D896 Lane trap message names the first failing lane (`cttz` of the i1 mask bitcast to iN, cold block only -> no
@@ -407,3 +419,10 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   overflow / cast. Lane places = `T` GEP from the vector start. Tests: test_simd_type_layout,
   _gpu_layout_rows, _ops (O0 + O2), _traps_and_rejections, _ir; manual 24-simd. Debt: hardening-debt.md
   `H7.3` rows (ABI > 16 B by pointer, C twins, aarch64 cap, debug info, D896 lane names, asm rows, op matrix).
+- H7.9 slice 1 (`g2-c`, D-C377 / D-C378): stdlib/std/math/linalg.cx (Vec2 / Vec3 / Vec4 / Quat / Mat4, f32).
+  Tests: test_h7m_linalg_vectors (55 lines of f32 bits vs float64 reference: cross / dot / normalize / lerp /
+  min / max, axis-angle, Hamilton product, quat -> mat, slerp, TRS, determinant, inverse, singular -> null,
+  transpose, perspective near -> 0 / far -> 1, reverse Z, ortho box -> NDC, look_at; shown failing on a sign
+  flip in `Quat * Vec3`), test_h7m_linalg_gpu_layout (std430 block 96 B; std140 Vec2 E0841); manual 24
+  "Linear algebra". Left (slice 2+): f64 / int twins, Mat3 / Vec3A, glm C++ twin (bit-exact rows), O0 / O2
+  perf vs glm (D-H7.13), std rule 9 common tasks, `@layout::vec Vec3`.

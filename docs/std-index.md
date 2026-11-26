@@ -30,6 +30,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::math` (43 items, `stdlib/std/math.cx`)
+- `std::math::linalg` (120 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::arena` (11 items, `stdlib/std/memory/arena.cx`)
@@ -559,6 +560,131 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `i64.to_le_bytes` | fn | `pub fn i64.to_le_bytes(self: Self): u8[8]` | The little-endian bytes of `self` (Rust `i64::to_le_bytes`). |
 | `i64.from_be_bytes` | fn | `pub fn i64.from_be_bytes(bytes: u8[8]): i64` | `bytes` read as a big-endian `i64` (Rust `i64::from_be_bytes`). |
 | `i64.to_be_bytes` | fn | `pub fn i64.to_be_bytes(self: Self): u8[8]` | The big-endian bytes of `self` (Rust `i64::to_be_bytes`). |
+
+## `std::math::linalg`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Vec2` | c struct | `pub c struct Vec2 impl ops::Add, ops::Sub, ops::Mul<Vec2>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq` | A 2D vector (`f32x2`; GPU `vec2`). |
+| `Vec2.new` | fn | `pub fn Vec2.new(x: f32, y: f32): Vec2` | `(x, y)`. |
+| `Vec2.splat` | fn | `pub fn Vec2.splat(s: f32): Vec2` | Every lane `s`. |
+| `Vec2.zero` | fn | `pub fn Vec2.zero(): Vec2` | `(0, 0)`. |
+| `Vec2.from_simd` | fn | `pub fn Vec2.from_simd(v: f32x2): Vec2` | From the SIMD vector `v`. |
+| `Vec2.to_simd` | fn | `pub fn Vec2.to_simd(self: Vec2): f32x2` | The SIMD vector. |
+| `Vec2.to_array` | fn | `pub fn Vec2.to_array(self: Vec2): f32[2]` | `[x, y]`. |
+| `Vec2.x` | fn | `pub fn Vec2.x(self: Vec2): f32` | The x component. |
+| `Vec2.y` | fn | `pub fn Vec2.y(self: Vec2): f32` | The y component. |
+| `Vec2.add` | fn | `pub fn Vec2.add(self: Vec2, rhs: Vec2): Vec2` | Component-wise sum. |
+| `Vec2.sub` | fn | `pub fn Vec2.sub(self: Vec2, rhs: Vec2): Vec2` | Component-wise difference. |
+| `Vec2.ops::Mul` | fn | `pub fn Vec2.ops::Mul<Vec2>.mul(self: Vec2, rhs: Vec2): Vec2` | Component-wise product. |
+| `Vec2.ops::Mul` | fn | `pub fn Vec2.ops::Mul<f32>.mul(self: Vec2, rhs: f32): Vec2` | Scaled by `rhs`. |
+| `Vec2.div` | fn | `pub fn Vec2.div(self: Vec2, rhs: f32): Vec2` | Divided by `rhs`. |
+| `Vec2.neg` | fn | `pub fn Vec2.neg(self: Vec2): Vec2` | Negated. |
+| `Vec2.eq` | fn | `pub fn Vec2.eq(self: &Vec2, other: &Vec2): bool` | Exact component equality (`-0 == +0`, NaN never equal). |
+| `Vec2.dot` | fn | `pub fn Vec2.dot(self: Vec2, rhs: Vec2): f32` | `x * x' + y * y'`. |
+| `Vec2.length_squared` | fn | `pub fn Vec2.length_squared(self: Vec2): f32` | The squared length. |
+| `Vec2.length` | fn | `pub fn Vec2.length(self: Vec2): f32` | The length. |
+| `Vec2.normalize` | fn | `pub fn Vec2.normalize(self: Vec2): Vec2` | This vector scaled to length 1 (NaN lanes for a zero vector, like glam). |
+| `Vec2.lerp` | fn | `pub fn Vec2.lerp(self: Vec2, rhs: Vec2, t: f32): Vec2` | `self + (rhs - self) * t`. |
+| `Vec2.min` | fn | `pub fn Vec2.min(self: Vec2, rhs: Vec2): Vec2` | Component-wise minimum (NaN ignored). |
+| `Vec2.max` | fn | `pub fn Vec2.max(self: Vec2, rhs: Vec2): Vec2` | Component-wise maximum (NaN ignored). |
+| `Vec2.abs_diff_eq` | fn | `pub fn Vec2.abs_diff_eq(self: Vec2, other: Vec2, eps: f32): bool` | Whether every component differs from `other`'s by at most `eps`. |
+| `Vec3` | c struct | `pub c struct Vec3 impl ops::Add, ops::Sub, ops::Mul<Vec3>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq` | A 3D vector of three plain `f32` (12 bytes, Plain; a C `float[3]` / packed GPU `vec3`). |
+| `Vec3.new` | fn | `pub fn Vec3.new(x: f32, y: f32, z: f32): Vec3` | `(x, y, z)`. |
+| `Vec3.splat` | fn | `pub fn Vec3.splat(s: f32): Vec3` | Every component `s`. |
+| `Vec3.zero` | fn | `pub fn Vec3.zero(): Vec3` | `(0, 0, 0)`. |
+| `Vec3.unit_x` | fn | `pub fn Vec3.unit_x(): Vec3` | `(1, 0, 0)`. |
+| `Vec3.unit_y` | fn | `pub fn Vec3.unit_y(): Vec3` | `(0, 1, 0)`. |
+| `Vec3.unit_z` | fn | `pub fn Vec3.unit_z(): Vec3` | `(0, 0, 1)`. |
+| `Vec3.to_array` | fn | `pub fn Vec3.to_array(self: Vec3): f32[3]` | `[x, y, z]`. |
+| `Vec3.extend` | fn | `pub fn Vec3.extend(self: Vec3, w: f32): Vec4` | `(x, y, z, w)`. |
+| `Vec3.add` | fn | `pub fn Vec3.add(self: Vec3, rhs: Vec3): Vec3` | Component-wise sum. |
+| `Vec3.sub` | fn | `pub fn Vec3.sub(self: Vec3, rhs: Vec3): Vec3` | Component-wise difference. |
+| `Vec3.ops::Mul` | fn | `pub fn Vec3.ops::Mul<Vec3>.mul(self: Vec3, rhs: Vec3): Vec3` | Component-wise product. |
+| `Vec3.ops::Mul` | fn | `pub fn Vec3.ops::Mul<f32>.mul(self: Vec3, rhs: f32): Vec3` | Scaled by `rhs`. |
+| `Vec3.div` | fn | `pub fn Vec3.div(self: Vec3, rhs: f32): Vec3` | Divided by `rhs`. |
+| `Vec3.neg` | fn | `pub fn Vec3.neg(self: Vec3): Vec3` | Negated. |
+| `Vec3.eq` | fn | `pub fn Vec3.eq(self: &Vec3, other: &Vec3): bool` | Exact component equality. |
+| `Vec3.dot` | fn | `pub fn Vec3.dot(self: Vec3, rhs: Vec3): f32` | `x * x' + y * y' + z * z'` (left to right). |
+| `Vec3.cross` | fn | `pub fn Vec3.cross(self: Vec3, rhs: Vec3): Vec3` | The right-handed cross product. |
+| `Vec3.length_squared` | fn | `pub fn Vec3.length_squared(self: Vec3): f32` | The squared length. |
+| `Vec3.length` | fn | `pub fn Vec3.length(self: Vec3): f32` | The length. |
+| `Vec3.normalize` | fn | `pub fn Vec3.normalize(self: Vec3): Vec3` | This vector scaled to length 1 (NaN components for a zero vector, like glam). |
+| `Vec3.lerp` | fn | `pub fn Vec3.lerp(self: Vec3, rhs: Vec3, t: f32): Vec3` | `self + (rhs - self) * t`. |
+| `Vec3.abs_diff_eq` | fn | `pub fn Vec3.abs_diff_eq(self: Vec3, other: Vec3, eps: f32): bool` | Whether every component differs from `other`'s by at most `eps`. |
+| `Vec4` | c struct | `pub c struct Vec4 impl ops::Add, ops::Sub, ops::Mul<Vec4>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq` | A 4D vector (`f32x4`; GPU `vec4`, C `__m128`). |
+| `Vec4.new` | fn | `pub fn Vec4.new(x: f32, y: f32, z: f32, w: f32): Vec4` | `(x, y, z, w)`. |
+| `Vec4.splat` | fn | `pub fn Vec4.splat(s: f32): Vec4` | Every lane `s`. |
+| `Vec4.zero` | fn | `pub fn Vec4.zero(): Vec4` | `(0, 0, 0, 0)`. |
+| `Vec4.from_simd` | fn | `pub fn Vec4.from_simd(v: f32x4): Vec4` | From the SIMD vector `v`. |
+| `Vec4.to_simd` | fn | `pub fn Vec4.to_simd(self: Vec4): f32x4` | The SIMD vector. |
+| `Vec4.from_array` | fn | `pub fn Vec4.from_array(a: f32[4]): Vec4` | From `[x, y, z, w]`. |
+| `Vec4.to_array` | fn | `pub fn Vec4.to_array(self: Vec4): f32[4]` | `[x, y, z, w]`. |
+| `Vec4.x` | fn | `pub fn Vec4.x(self: Vec4): f32` | The x component. |
+| `Vec4.y` | fn | `pub fn Vec4.y(self: Vec4): f32` | The y component. |
+| `Vec4.z` | fn | `pub fn Vec4.z(self: Vec4): f32` | The z component. |
+| `Vec4.w` | fn | `pub fn Vec4.w(self: Vec4): f32` | The w component. |
+| `Vec4.truncate` | fn | `pub fn Vec4.truncate(self: Vec4): Vec3` | `(x, y, z)`, dropping w. |
+| `Vec4.add` | fn | `pub fn Vec4.add(self: Vec4, rhs: Vec4): Vec4` | Component-wise sum. |
+| `Vec4.sub` | fn | `pub fn Vec4.sub(self: Vec4, rhs: Vec4): Vec4` | Component-wise difference. |
+| `Vec4.ops::Mul` | fn | `pub fn Vec4.ops::Mul<Vec4>.mul(self: Vec4, rhs: Vec4): Vec4` | Component-wise product. |
+| `Vec4.ops::Mul` | fn | `pub fn Vec4.ops::Mul<f32>.mul(self: Vec4, rhs: f32): Vec4` | Scaled by `rhs`. |
+| `Vec4.div` | fn | `pub fn Vec4.div(self: Vec4, rhs: f32): Vec4` | Divided by `rhs`. |
+| `Vec4.neg` | fn | `pub fn Vec4.neg(self: Vec4): Vec4` | Negated. |
+| `Vec4.eq` | fn | `pub fn Vec4.eq(self: &Vec4, other: &Vec4): bool` | Exact component equality. |
+| `Vec4.dot` | fn | `pub fn Vec4.dot(self: Vec4, rhs: Vec4): f32` | The dot product (lanes summed in order x, y, z, w). |
+| `Vec4.length_squared` | fn | `pub fn Vec4.length_squared(self: Vec4): f32` | The squared length. |
+| `Vec4.length` | fn | `pub fn Vec4.length(self: Vec4): f32` | The length. |
+| `Vec4.normalize` | fn | `pub fn Vec4.normalize(self: Vec4): Vec4` | This vector scaled to length 1 (NaN lanes for a zero vector, like glam). |
+| `Vec4.lerp` | fn | `pub fn Vec4.lerp(self: Vec4, rhs: Vec4, t: f32): Vec4` | `self + (rhs - self) * t`. |
+| `Vec4.min` | fn | `pub fn Vec4.min(self: Vec4, rhs: Vec4): Vec4` | Component-wise minimum (NaN ignored). |
+| `Vec4.max` | fn | `pub fn Vec4.max(self: Vec4, rhs: Vec4): Vec4` | Component-wise maximum (NaN ignored). |
+| `Vec4.abs_diff_eq` | fn | `pub fn Vec4.abs_diff_eq(self: Vec4, other: Vec4, eps: f32): bool` | Whether every component differs from `other`'s by at most `eps`. |
+| `Quat` | c struct | `pub c struct Quat impl ops::Mul<Quat>, ops::Mul<Vec3>, ops::Eq` | A rotation quaternion `x i + y j + z k + w` (`f32x4`, w last like glam / GLSL). |
+| `Quat.identity` | fn | `pub fn Quat.identity(): Quat` | The no-rotation quaternion `(0, 0, 0, 1)`. |
+| `Quat.from_xyzw` | fn | `pub fn Quat.from_xyzw(x: f32, y: f32, z: f32, w: f32): Quat` | `(x, y, z, w)` as given (not normalized). |
+| `Quat.from_axis_angle` | fn | `pub fn Quat.from_axis_angle(axis: Vec3, angle: f32): Quat` | A rotation of `angle` radians around the unit vector `axis` (right-handed). |
+| `Quat.from_rotation_x` | fn | `pub fn Quat.from_rotation_x(angle: f32): Quat` | A rotation of `angle` radians around x. |
+| `Quat.from_rotation_y` | fn | `pub fn Quat.from_rotation_y(angle: f32): Quat` | A rotation of `angle` radians around y. |
+| `Quat.from_rotation_z` | fn | `pub fn Quat.from_rotation_z(angle: f32): Quat` | A rotation of `angle` radians around z. |
+| `Quat.x` | fn | `pub fn Quat.x(self: Quat): f32` | The x component. |
+| `Quat.y` | fn | `pub fn Quat.y(self: Quat): f32` | The y component. |
+| `Quat.z` | fn | `pub fn Quat.z(self: Quat): f32` | The z component. |
+| `Quat.w` | fn | `pub fn Quat.w(self: Quat): f32` | The w (scalar) component. |
+| `Quat.to_vec4` | fn | `pub fn Quat.to_vec4(self: Quat): Vec4` | `(x, y, z, w)` as a `Vec4`. |
+| `Quat.eq` | fn | `pub fn Quat.eq(self: &Quat, other: &Quat): bool` | Exact component equality. |
+| `Quat.length` | fn | `pub fn Quat.length(self: Quat): f32` | The length (1 for a rotation). |
+| `Quat.normalize` | fn | `pub fn Quat.normalize(self: Quat): Quat` | Scaled to length 1. |
+| `Quat.conjugate` | fn | `pub fn Quat.conjugate(self: Quat): Quat` | The conjugate `(-x, -y, -z, w)`: the inverse of a unit quaternion. |
+| `Quat.dot` | fn | `pub fn Quat.dot(self: Quat, rhs: Quat): f32` | The dot product. |
+| `Quat.ops::Mul` | fn | `pub fn Quat.ops::Mul<Quat>.mul(self: Quat, rhs: Quat): Quat` | The Hamilton product: rotating by `self * rhs` applies `rhs` first, then `self`. |
+| `Quat.ops::Mul` | fn | `pub fn Quat.ops::Mul<Vec3>.mul(self: Quat, rhs: Vec3): Vec3` | `rhs` rotated by this (unit) quaternion: `v + 2w (q x v) + 2 q x (q x v)`. |
+| `Quat.slerp` | fn | `pub fn Quat.slerp(self: Quat, end: Quat, t: f32): Quat` | Spherical linear interpolation from `self` (t = 0) to `end` (t = 1) along the shorter arc; nearly parallel inputs fall back to normalized linear interpolation. |
+| `Quat.abs_diff_eq` | fn | `pub fn Quat.abs_diff_eq(self: Quat, other: Quat, eps: f32): bool` | Whether every component differs from `other`'s by at most `eps`. |
+| `Mat4` | c struct | `pub c struct Mat4 impl ops::Mul<Mat4>, ops::Mul<Vec4>, ops::Eq` | A 4x4 matrix of four `Vec4` columns (column-major; `m * v` transforms column vector `v`). |
+| `Mat4.from_cols` | fn | `pub fn Mat4.from_cols(x_axis: Vec4, y_axis: Vec4, z_axis: Vec4, w_axis: Vec4): Mat4` | From four columns. |
+| `Mat4.identity` | fn | `pub fn Mat4.identity(): Mat4` | The identity matrix. |
+| `Mat4.from_cols_array` | fn | `pub fn Mat4.from_cols_array(a: f32[16]): Mat4` | From 16 values in column-major order (`a[4 * col + row]`). |
+| `Mat4.to_cols_array` | fn | `pub fn Mat4.to_cols_array(self: Mat4): f32[16]` | The 16 values in column-major order (`[4 * col + row]`). |
+| `Mat4.at` | fn | `pub fn Mat4.at(self: Mat4, row: usize, col: usize): f32` | The element at `row`, `col` (each 0..3; out of range traps). |
+| `Mat4.from_translation` | fn | `pub fn Mat4.from_translation(t: Vec3): Mat4` | A translation by `t`. |
+| `Mat4.from_scale` | fn | `pub fn Mat4.from_scale(s: Vec3): Mat4` | A non-uniform scale by `s`. |
+| `Mat4.from_quat` | fn | `pub fn Mat4.from_quat(q: Quat): Mat4` | The rotation of the unit quaternion `q`. |
+| `Mat4.from_scale_rotation_translation` | fn | `pub fn Mat4.from_scale_rotation_translation(scale: Vec3, rotation: Quat, translation: Vec3): Mat4` | Scale, then rotate, then translate (glam `from_scale_rotation_translation`). |
+| `Mat4.look_to_rh` | fn | `pub fn Mat4.look_to_rh(eye: Vec3, dir: Vec3, up: Vec3): Mat4` | A right-handed view matrix looking from `eye` along `dir` with `up` (glam `look_to_rh`). |
+| `Mat4.look_at_rh` | fn | `pub fn Mat4.look_at_rh(eye: Vec3, center: Vec3, up: Vec3): Mat4` | A right-handed view matrix looking from `eye` at `center` with `up` (glam `look_at_rh`). |
+| `Mat4.perspective_rh` | fn | `pub fn Mat4.perspective_rh(fov_y: f32, aspect: f32, z_near: f32, z_far: f32): Mat4` | A right-handed perspective projection, depth 0..1 (glam `perspective_rh`): vertical field of view `fov_y` radians, `aspect` = width / height, near / far planes `z_near` / `z_far` > 0. |
+| `Mat4.perspective_infinite_reverse_rh` | fn | `pub fn Mat4.perspective_infinite_reverse_rh(fov_y: f32, aspect: f32, z_near: f32): Mat4` | A right-handed perspective projection with reverse Z (near -> 1, infinitely far -> 0; glam `perspective_infinite_reverse_rh`), the best depth precision for a float buffer. |
+| `Mat4.orthographic_rh` | fn | `pub fn Mat4.orthographic_rh(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32 ): Mat4` | A right-handed orthographic projection, depth 0..1 (glam `orthographic_rh`). |
+| `Mat4.eq` | fn | `pub fn Mat4.eq(self: &Mat4, other: &Mat4): bool` | Exact element equality. |
+| `Mat4.ops::Mul` | fn | `pub fn Mat4.ops::Mul<Vec4>.mul(self: Mat4, rhs: Vec4): Vec4` | `self * rhs`: columns `x * c0 + y * c1 + z * c2 + w * c3` (summed in that order). |
+| `Mat4.ops::Mul` | fn | `pub fn Mat4.ops::Mul<Mat4>.mul(self: Mat4, rhs: Mat4): Mat4` | The matrix product `self * rhs` (applies `rhs` first). |
+| `Mat4.transform_point3` | fn | `pub fn Mat4.transform_point3(self: Mat4, p: Vec3): Vec3` | `p` transformed as a point (w = 1, no perspective divide). |
+| `Mat4.transform_vector3` | fn | `pub fn Mat4.transform_vector3(self: Mat4, v: Vec3): Vec3` | `v` transformed as a direction (w = 0: translation ignored). |
+| `Mat4.transpose` | fn | `pub fn Mat4.transpose(self: Mat4): Mat4` | Rows and columns swapped. |
+| `Mat4.determinant` | fn | `pub fn Mat4.determinant(self: Mat4): f32` | The determinant (cofactor expansion, fixed order). |
+| `Mat4.inverse` | fn | `pub fn Mat4.inverse(self: Mat4): Mat4?` | The inverse, or null when the determinant is zero (or not finite). |
+| `Mat4.abs_diff_eq` | fn | `pub fn Mat4.abs_diff_eq(self: Mat4, other: Mat4, eps: f32): bool` | Whether every element differs from `other`'s by at most `eps`. |
 
 ## `std::memory`
 
