@@ -1,0 +1,17 @@
+[package]
+entry = 'src/main.cx'
+name = 'app'
+version = '0.1.0'
+
+[features]
+"\u001b[2J" = ["\u0007"]
+default = ['missing']
+
+[profile."\u001b]0;x\u0007"]
+inherits = 'dev'
+
+[target."\u001b[1m"]
+features = ['+', '-', '+avx2/x']
+
+["\u001b[2J"]
+x = 1

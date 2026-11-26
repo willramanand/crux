@@ -1,0 +1,23 @@
+[package]
+entry = 'src/main.cx'
+name = 'app'
+version = '0.1.0'
+
+[features]
+default = ['fast']
+fast = []
+gpu = ['fast']
+
+[profile.bench]
+inherits = 'release'
+
+[profile.dev]
+debug = 'full'
+
+[target.windows-x64]
+cpu = 'x86-64-v3'
+features = ['-fma']
+libraries = ['user32']
+
+[target.linux-x64]
+features = ['+avx2']

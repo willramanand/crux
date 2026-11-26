@@ -1258,6 +1258,66 @@ fn main(): i32 {
                 manifest.write_text(text+base)
                 self.assertEqual(run(expected=1)['diagnostics'][0]['code'],'PKG0001')
 
+    def test_h55_manifest_bounds_and_hostile_keys(self):
+        """H5.5 security review: each count bound of `[features]` / `[profile]` / `[target.*]`
+        is PKG0001 one past the bound; a hostile (escape / overlong) manifest or lock key is
+        never echoed raw."""
+        app=self.new('h55-app')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        alias='windows-x64' if os.name=='nt' else 'linux-x64'
+        check=lambda expected:self.invoke('build','--manifest-path',manifest,'--offline',expected=expected)
+        over=[
+            '[features]\n'+''.join('f%d = []\n'%i for i in range(1025)),
+            '[features]\nbase = []\nmany = ['+','.join('"base"' for _ in range(1025))+']\n',
+            ''.join('[profile.p%d]\ninherits = "dev"\n'%i for i in range(1025)),
+            '[target.'+alias+']\nfeatures = ['+','.join('"+avx2"' for _ in range(257))+']\n']
+        for text in over:
+            with self.subTest(text=text[:40]):
+                manifest.write_text(base+'\n'+text)
+                self.assertEqual(check(1)['diagnostics'][0]['code'],'PKG0001')
+        at=['[features]\n'+''.join('f%d = []\n'%i for i in range(1024)),
+            ''.join('[profile.p%d]\ninherits = "dev"\n'%i for i in range(1024))]
+        for text in at:
+            with self.subTest(at=text[:40]):
+                manifest.write_text(base+'\n'+text)
+                check(0)
+        escape='\\u001b[2J'
+        hostile=[('["'+escape+'"]\nx = 1\n','PKG0901'),
+                 ('["'+'k'*100+'"]\nx = 1\n','PKG0901'),
+                 ('[dependencies.dep]\npath = "."\n"'+escape+'" = 1\n','PKG0901'),
+                 ('[dependencies."'+escape+'"]\npath = "."\n','PKG0004')]
+        for text,code in hostile:
+            with self.subTest(hostile=text[:30]):
+                manifest.write_text(base+'\n'+text)
+                failed=check(1)
+                self.assertEqual(failed['diagnostics'][0]['code'],code)
+                shown=json.dumps(failed)
+                self.assertNotIn('\\u001b',shown)
+                self.assertNotIn('k'*65,shown)
+        manifest.write_text(base)
+        check(0)
+        lock=app/'crux.lock'
+        if lock.exists():
+            good=lock.read_text()
+            lock.write_text('"'+escape+'" = 1\n'+good)
+            failed=self.invoke('build','--manifest-path',manifest,'--offline','--locked',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007')
+            self.assertNotIn('\\u001b',json.dumps(failed))
+            # Review fix: the locked package id in the identity diagnostic goes through the same
+            # bounded printable-ASCII filter as the keys.
+            ids=re.findall(r"id = '(p_[0-9a-f]+)'",good)
+            self.assertTrue(ids,good)
+            for what,hostile in (('escape','p_'+escape),('long','p_'+'k'*100)):
+                with self.subTest(lock_id=what):
+                    lock.write_text(good.replace("'"+ids[0]+"'",'"'+hostile+'"'))
+                    failed=self.invoke('build','--manifest-path',manifest,'--offline','--locked',expected=1)
+                    self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007')
+                    shown=json.dumps(failed)
+                    self.assertNotIn('\\u001b',shown)
+                    self.assertNotIn('k'*65,shown)
+            lock.write_text(good)
+
     def test_dependency_features_lock_v2(self):
         """H5.3a slice 2: `dep/feature` entries + `[dependencies] features` / `default_features`
         resolve per package (diamond union, defaults off on one edge, cyclic tables); lock format

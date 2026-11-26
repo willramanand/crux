@@ -3,12 +3,25 @@
 #include "noop.hpp"
 #include "toml_include.hpp"
 
+#include <algorithm>
 #include <fstream>
 
 namespace crux::project {
 namespace {
 [[noreturn]] void fail(const std::string& code, const std::string& message) {
     throw Error(code, message);
+}
+// H5.5 security review: a manifest / lock key echoed in a diagnostic is untrusted text (a quoted
+// TOML key may hold control bytes, terminal escapes or megabytes). Shown only when it is at most
+// 64 bytes of printable ASCII; otherwise a fixed placeholder.
+std::string shown_key(std::string_view key) {
+    constexpr size_t max_shown = 64;
+    const bool printable =
+        std::all_of(key.begin(), key.end(), [](char c) { return c >= 0x20 && c < 0x7f; });
+    if (key.empty() || key.size() > max_shown || !printable) {
+        return "(key not shown: empty, over 64 bytes or not printable ASCII)";
+    }
+    return std::string(key);
 }
 // H5.3a slice 2: crux.lock format 2 adds per-package `features`. Very early project: no reader
 // for format 1 (memory autonomy-refactors) -> PKG0007 telling the user to regenerate it.
@@ -348,7 +361,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
             key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
             key.str() != "c-import" && key.str() != "features") {
-            fail("PKG0901", "unsupported manifest section: " + std::string(key.str()) +
+            fail("PKG0901", "unsupported manifest section: " + shown_key(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
     }
@@ -628,7 +641,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             if (!valid_alias(alias) || !requirement) {
                 fail("PKG0004", "dependency keys must be explicit source identifiers with a local "
                                 "path table: " +
-                                    alias);
+                                    shown_key(alias));
             }
             for (const auto& [field, unused] : *requirement) {
                 (void)unused;
@@ -636,7 +649,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     field.str() != "features" && field.str() != "default_features") {
                     fail("PKG0901", "only local/path sources with optional exact versions are "
                                     "supported; unsupported field: " +
-                                        std::string(field.str()));
+                                        shown_key(field.str()));
                 }
             }
             auto path = required(*requirement, "path");
@@ -1033,7 +1046,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         (void)unused;
         if (key.str() != "format_version" && key.str() != "root" && key.str() != "packages" &&
             key.str() != "c_import") {
-            fail("PKG0007", "unsupported lock metadata: " + std::string(key.str()));
+            fail("PKG0007", "unsupported lock metadata: " + shown_key(key.str()));
         }
     }
     const auto entry = required(data, "root");
@@ -1080,10 +1093,10 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         row.declaration = required(*selection, "declaration");
         row.path = required(*selection, "path");
         if (!row.id.starts_with("p_") || !lock_digest(std::string_view(row.id).substr(2))) {
-            fail("PKG0007", "invalid locked package identity: " + row.id);
+            fail("PKG0007", "invalid locked package identity: " + shown_key(row.id));
         }
         if (!lock_digest(row.declaration)) {
-            fail("PKG0007", "invalid locked declaration digest: " + row.id);
+            fail("PKG0007", "invalid locked declaration digest: " + shown_key(row.id));
         }
         row.selected = locked_path(root, row.path);
         if (!paths.insert(row.selected).second) {
