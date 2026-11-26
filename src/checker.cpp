@@ -6079,7 +6079,7 @@ class Checker {
         } else if (!local && !program.structures->contains(module.name + '.' + root) &&
                    !program.enumerations->contains(module.name + '.' + root) &&
                    !imported_type(unit, root) && !unit.builtin_types.contains(root) &&
-                   module_import(e->text)) {
+                   module_import(e->text) && qualified_value_end(e->text) == std::string::npos) {
             s.fail("E0003", "module access uses '::', not '.'; migrate this qualified expression",
                    e->span);
         }
@@ -6165,6 +6165,28 @@ class Checker {
         }
         probe_member(type, name);
         s.fail("E0100", "unknown field '" + name + "' on " + type.name, span);
+    }
+    // `m.C.x.y` (as `m::C.x.y` folds): where `m.C` ends when `m` is a module and `C` one of its
+    // constants or statics while `C.x.y` is no member of it; else npos.
+    size_t qualified_value_end(const std::string& name) {
+        if (name.find('.') == std::string::npos || local_root(name)) {
+            return std::string::npos;
+        }
+        const auto imported = module_member(program, unit, name);
+        if (!imported) {
+            return std::string::npos;
+        }
+        const auto& [target, member] = *imported;
+        const auto dot = member.find('.');
+        if (dot == std::string::npos || find_constant(*target, member)) {
+            return std::string::npos;
+        }
+        const auto base = member.substr(0, dot);
+        const bool value = find_constant(*target, base) ||
+                           std::ranges::any_of(target->globals, [&](const auto& g) {
+                               return g.is_static && g.name == base;
+                           });
+        return value ? name.size() - member.size() + dot : std::string::npos;
     }
     std::pair<Module*, std::string> qualified(const std::string& name, Span span) {
         auto dot = name.find('.');
@@ -8573,12 +8595,15 @@ class Checker {
                     if (constant.poisoned) {
                         throw Poisoned{};
                     }
-                    return {constant.type,
-                            constant.symbol,
-                            false,
-                            constant.expr->constant,
-                            constant.expr->floating_constant,
-                            constant.link_name};
+                    Binding b{constant.type,
+                              constant.symbol,
+                              false,
+                              constant.expr->constant,
+                              constant.expr->floating_constant,
+                              constant.link_name};
+                    b.view = static_view_literal(constant) ? &constant : nullptr;
+                    b.composite = composite_constant(constant) ? &constant : nullptr;
+                    return b;
                 }
             }
         }
@@ -12901,6 +12926,9 @@ class Checker {
                 }
                 return function_pointer_of(*named, e->span);
             }
+            if (qualified_value_end(e->text) != std::string::npos) {
+                return std::nullopt; // `m::C.x`: typed where it is checked (Name case)
+            }
             return lookup(e->text, e->span).type;
         }
         if (e->kind == Expr::Call &&
@@ -14158,6 +14186,32 @@ class Checker {
                 e->is_place = false;
                 e->mutable_place = false;
                 break;
+            }
+            {
+                // `m::C.x.y` (PF1.c debt): the parser folds the dots into the name; a qualified
+                // constant / static has no dotted member, so check it as `(m::C).x.y`.
+                if (const auto dot = qualified_value_end(e->text); dot != std::string::npos) {
+                    std::vector<std::string> fields;
+                    for (auto begin = dot + 1;;) {
+                        const auto next = e->text.find('.', begin);
+                        fields.push_back(e->text.substr(begin, next - begin));
+                        if (next == std::string::npos) {
+                            break;
+                        }
+                        begin = next + 1;
+                    }
+                    e->text.resize(dot);
+                    for (auto& name : fields) {
+                        auto member = std::make_unique<Expr>();
+                        member->kind = Expr::Member;
+                        member->text = std::move(name);
+                        member->span = e->span;
+                        member->args.push_back(std::move(e));
+                        e = std::move(member);
+                    }
+                    expression(e, expected);
+                    return;
+                }
             }
             const auto& b = lookup(e->text, e->span);
             if (b.foreign && unsafe_depth == 0) {

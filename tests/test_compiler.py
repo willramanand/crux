@@ -10377,6 +10377,33 @@ fn main():i32{
                 self.reject("module main;\n" + body + "\nfn main(): i32 { return 0; }\n", code,
                             "unsupported" if code == "E0901" else "error")
 
+    def test_qualified_composite_constant_member(self):
+        # PF1.c debt (h7-rest): `m::C.field` (nested too) on another module's composite constant.
+        # Old code: E0100 "unknown constant 'geo::ORIGIN.y'".
+        files = {
+            "main.cx": "module main;\nimport geo;\n"
+                       "fn main(): i32 {\n    let y = geo::ORIGIN.y;\n"
+                       "    return y + geo::BOX.lo.x + geo::BOX.hi.y;\n}\n",
+            "geo.cx": "module geo;\npub struct P { pub x: i32; pub y: i32; }\n"
+                      "pub struct Box { pub lo: P; pub hi: P; }\n"
+                      "pub const ORIGIN: P = P { x: 1, y: 2 };\n"
+                      "pub const BOX: Box = Box { lo: ORIGIN, hi: P { x: 3, y: 4 } };\n",
+        }
+        self.import_program(files, exit_code=7)
+
+    def test_item_imported_composite_constant_member(self):
+        # PF1.c debt (h7-rest fix 1): `import m::C; C.x` and `import m::C as K; K.x.y` hit the
+        # E0003 "use '::'" migration check before the qualified-constant rewrite.
+        files = {
+            "main.cx": "module main;\nimport geo::ORIGIN;\nimport geo::BOX as K;\n"
+                       "fn main(): i32 {\n    return ORIGIN.x + ORIGIN.y + K.hi.y;\n}\n",
+            "geo.cx": "module geo;\npub struct P { pub x: i32; pub y: i32; }\n"
+                      "pub struct Box { pub lo: P; pub hi: P; }\n"
+                      "pub const ORIGIN: P = P { x: 1, y: 2 };\n"
+                      "pub const BOX: Box = Box { lo: ORIGIN, hi: P { x: 3, y: 4 } };\n",
+        }
+        self.import_program(files, exit_code=7)
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through
