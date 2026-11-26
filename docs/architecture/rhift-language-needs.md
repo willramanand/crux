@@ -38,6 +38,58 @@ a panic. A skip never fails the run; an expected-panic test that skips is skippe
 
 **Verify.** `test_unit_test_skip` (test_project.py): two skips + one pass, reasons, counts, exit 0, marker hidden.
 
+## L-7 `const fn` v1 + `reflect` runtime descriptors (design; build = slices below)
+
+**Problem.** Rhift wants `pub const VERTEX: VertexLayout = VertexLayout.of<Vertex>(&[..])` (const fn over struct
+literals, calls, `offset_of` / `size_of`) and editor property panels over `reflect struct Params` (runtime field
+list, read + checked write). Today both are E0901: the parser refuses `reflect` (src/parser.cpp "declaration
+feature"), and `const` initializers fold only integer expressions, `Atomic.new` and a few compiler-known
+initializers (spec section 12 Atomics, section 13). std::dylib's `load_table` / `resolve_table` read their table
+shape through the private `link_table<T>()` builtin (D-C69) that `reflect` should replace (user 2026-11-25).
+
+### `reflect` descriptors v1 (first: user pull-forward)
+- Syntax: `reflect struct T { .. }` (keyword already reserved, spec section 13; grammar `struct` rule has it).
+  Allowed on plain and `c struct`s, not generic templates in v1 (E0901 "reflect of a generic struct"), not enums.
+- Query: `std::reflect::fields<T>(): Fields` and `std::reflect::info<T>(): StructInfo` (`name`, `size`, `align`,
+  `fields()`). T must be a `reflect struct` (E0102 "T is not a reflect struct; declare `reflect struct`") or a
+  type parameter (checked per instance, like `link_table`).
+- Data: the compiler emits one static read-only descriptor per reflected type, only when a query names it (rule 11
+  "no runtime metadata unless a program asks"): per `pub` field `name`, `offset`, `size`, `kind` (closed
+  `FieldKind`: bool, i8..i64, u8..u64, f32, f64, struct, enum, array, pointer, other) and, for `struct` fields of a
+  reflect type, a link to its descriptor. Private fields are absent (spec 13: explicit registration later).
+- Representation v1: the `link_table` pattern (PointerMethod lowering returns a static `StringView`; std walks it
+  with no allocation). Later the same text becomes a typed constant slice once const aggregates land (const fn
+  slice 4) without changing the std API.
+- Access: `FieldInfo.get<V>(self, value: &T): V?` / `set<V>(self, value: &mut T, v: V): bool` check `kind` against
+  `V` at run time (null / false on mismatch) and go through one `unsafe` offset read / write inside std, so user
+  code needs no `unsafe`, the loan is the caller's `&` / `&mut` (spec 13: checked mutation takes a loan).
+- dylib: `load_table<T>` / `resolve_table<T>` require `T` = `reflect c struct` of pointer fields and read names
+  from the descriptor; `link_table` and `@runtime::builtin` go away (E0872 text kept for non-pointer fields).
+
+### `const fn` v1
+- `const fn f(..): R { .. }`: body = ordinary checked code limited to: locals (`let` / `var`), integer / float /
+  bool arithmetic and comparisons, `if` / `while` / `return`, struct and array literals, field reads and writes on
+  locals, calls to other `const fn`s, `size_of` / `align_of` / `offset_of`. Anything else in the body = E0901
+  naming the construct (pointer ops, `unsafe`, heap, I/O, extern calls, closures, interfaces).
+- Evaluation: an interpreter over checked Expr trees in the checker (new file next to the const folder at the
+  lane C seam `src/checker.cpp` const eval ~16255; PF1.c composite consts land there first, keep both), values =
+  integers / floats / bools / aggregates. Budget: 1M steps + call depth 256 per top-level constant (E0835-style
+  actionable diagnostic naming the constant, never a hang); results cached per (fn, args) within a check.
+- Contexts: `const` initializers, array lengths (spec section 5: becomes valid), `static_assert`, field defaults,
+  associated consts. A `const fn` stays callable at run time (same body, ordinary codegen).
+- Interface hash: a `pub const fn` body is part of the module interface (cross-module callers fold it), so its
+  body hash keys dependents (spec 13 "body hash becomes a build-cache dependency").
+- R4-12 `fields_of<T>()` (D1040-D1043, r4-rhift-spec-notes.md `## R4-12`) folds in naturally after slice 4: it
+  returns the same descriptor data as a const slice; parked until then (D1043 stands).
+
+### Slices (each < 1 h, in order)
+1. reflect parse + flag + `info` / `fields` builtin (descriptor text) + std::reflect walker + get / set; tests:
+   field list of a reflect struct, private field absent, E0102 on a plain struct, checked set kind mismatch.
+2. dylib onto reflect: `load_table` / `resolve_table` read the descriptor; drop `link_table`; dylib tests unchanged.
+3. const fn interpreter: scalars, locals, `if` / `while`, calls, budget diagnostic; array length + `static_assert`.
+4. const fn aggregates: struct / array literals, field writes, `offset_of` / `size_of`; `VertexLayout.of` shape test.
+5. cross-module: `pub const fn` body in the interface hash; cache test (body edit rebuilds the caller).
+
 ## Calls
 
 - D1045 (L-6): `Flags<E>` is a std library struct plus one checker coercion (variant literal -> one-bit set where
@@ -54,3 +106,10 @@ a panic. A skip never fails the run; an expected-panic test that skips is skippe
 - D1050 (L-3): skipped is its own status and count; skips never fail `crux test` (CI reads `test_summary.skipped`;
   a `--fail-on-skip` flag can come later).
 - D1051 (L-3): `skip` outside `crux test` exits 77 (the automake skip status) after printing the same line.
+- D1052 (L-7): reflect descriptors are emitted only for types a query names (not every `reflect struct`), so an
+  unused `reflect` costs nothing (rule 11 (a) / (d)).
+- D1053 (L-7): v1 descriptor = static text walked by std (the `link_table` pattern), a typed const slice later;
+  the std API (`StructInfo`, `FieldInfo`, `FieldKind`) does not change between them.
+- D1054 (L-7): checked access = run-time kind check returning null / false, no panic, no `unsafe` in user code.
+- D1055 (L-7): `const fn` evaluation budget 1M steps + depth 256 per constant, fixed (no flag in v1).
+- D1056 (L-7): reflect before const fn (user 2026-11-25 pull-forward); R4-12 stays parked behind const fn slice 4.
