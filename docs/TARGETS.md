@@ -43,6 +43,8 @@ Conditions take one compile-time string literal. String escapes decode before va
 
 Values no profile has yet (`none`, `uefi`, `riscv64`, `freestanding`, `efiapi`, `big`, `16`, `32`) are valid and evaluate false. Repeated terms remain AND terms; contradictory valid terms select no definition. There is no overload or precedence rule for overlapping active alternatives.
 
+Conditions written before `module` gate the whole module (D1030): inactive, the module is parsed and then emptied (no declarations, no imports opened), so `crux test` on another OS skips a `@target::os("windows") module win32_window;` file.
+
 Imports, ordinary/member functions, structs, enums, constants and global-declaration syntax retain conditions in the shared parsed representation. All source in a loaded module is lexed/parsed, including inactive declarations. Selection then removes inactive declarations before import traversal, names, types, borrowing, interfaces and lowering. Missing SDK modules behind inactive imports are not opened. Syntax/unsupported-parser errors and invalid annotations still diagnose inside inactive code. General annotations/reflection/derivation remain unsupported.
 
 Active mutable/nonconstant global storage remains unsupported; an inactive global can be parsed and excluded, while a selected one reports E0901. This does not introduce global constructors, unchecked mutable globals, general text expressions, generic declarations or foreign bindings. Block statements, variants of closed enums and match arms take conditions too (H5.4); conditions on fields, `let` statements or expressions are not supported attachment forms (E0122).

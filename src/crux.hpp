@@ -1887,6 +1887,10 @@ struct Module {
     // module's selection read (`feature:x=1`, `profile:bench=0`); hashed into its CGU key, so a
     // feature toggle rebuilds only the units it gates. Target predicates are keyed by target.
     std::vector<std::string> condition_inputs = {};
+    // RF1.b (D1030): `@target::..` conditions before `module` gate the whole module; false ->
+    // select_target empties it (`inactive`: no declarations, no imports opened).
+    std::vector<TargetPredicate> target_conditions = {};
+    bool inactive = false;
 };
 struct Unit {
     Source* source;

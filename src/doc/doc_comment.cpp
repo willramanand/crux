@@ -124,7 +124,7 @@ std::vector<Diagnostic> attach_doc_comments(const Source& source, const std::vec
         }
         return name.start;
     };
-    if (!tokens.empty() && tokens.front().text == "module") {
+    if (!tokens.empty() && (tokens.front().text == "module" || !module.target_conditions.empty())) {
         items[tokens.front().span.start] = &module.doc;
     }
     for (auto& function : module.functions) {

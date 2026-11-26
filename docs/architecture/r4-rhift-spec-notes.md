@@ -588,3 +588,13 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
 - **Calls:** D1029 [S] "static" = text literals, `@build::embed` / `embed_text` bytes, c / w literals and
   constants of them; `static` items stay out (interior-mutable, a `&G` result of a no-input fn stays
   E0204); alt: admit shared borrows of `static` items too. `&mut` results with no input stay E0204.
+
+### RF1.b F-005 module-level target conditions
+- Parser: `target_annotations()` before `module` -> `Module::target_conditions` (other `@` = E0801).
+  select_target: false -> the module becomes an empty `inactive` Module (name, doc, conditions kept;
+  whole source an inactive span; no imports opened, no embeds read). Formatter breaks after the
+  conditions; module doc comments attach across them.
+- `crux test` keeps loading every root-package module (L3, unimported modules' tests run); a gated-off
+  one is empty, so nothing of it is checked. No reachability filter: it would drop L3 tests.
+- **Calls:** D1030 [S] whole-module gating = empty module, not a missing one: an active import of it
+  loads fine and only names used through it fail (E0100); alt: E0112-style error at the import.

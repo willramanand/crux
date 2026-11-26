@@ -227,6 +227,33 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(sorted(c['name'] for c in again['test_cases']),
                          ['added later','deep one','entry','never imported'])
 
+    def test_unit_tests_skip_target_gated_modules(self):
+        # RF1.b (F-005, D1030): `@target::os(..)` before `module` gates the whole module, so
+        # `crux test` (which loads every src/ module) skips one for another OS: its missing
+        # imports and other-OS types are never resolved. Old code: E0003 at the `@`.
+        host,other=('windows','linux') if os.name=='nt' else ('linux','windows')
+        app=self.new('unit-tests-gated')
+        (app/'src/main.cx').write_text('module main;\n@target::os("'+other+'")\nimport osonly;\n'
+                                       'fn main(): i32 { return 0; }\ntest "entry" { assert(true); }\n')
+        (app/'src/osonly.cx').write_text('/// Only on '+other+'.\n@target::os("'+other+'")\n'
+                                         'module osonly;\nimport not_here::binding;\n'
+                                         'pub fn f(): NoSuchType {\n    return 1;\n}\n'
+                                         'test "other os" {\n    assert(false);\n}\n')
+        (app/'src/native.cx').write_text('@target::os("'+host+'")\nmodule native;\n'
+                                         'test "host os" {\n    assert(true);\n}\n')
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline')
+        status={(c['module'],c['name']):c['status'] for c in report['test_cases']}
+        self.assertEqual(status,{('main','entry'):'pass',('native','host os'):'pass'})
+        fmt=subprocess.run([str(TOOL),'fmt','--check',str(app/'src/osonly.cx'),str(app/'src/native.cx')],
+                           capture_output=True,text=True,timeout=45*SLOW)
+        self.assertEqual(fmt.returncode,0,fmt.stdout+fmt.stderr)
+        # Only target conditions may stand before `module`.
+        (app/'src/native.cx').write_text('@layout::align(8)\nmodule native;\n')
+        bad=subprocess.run([str(COMPILER),'check',str(app/'src/native.cx')],capture_output=True,
+                           text=True,timeout=45*SLOW)
+        self.assertNotEqual(bad.returncode,0)
+        self.assertIn('E0801',bad.stdout+bad.stderr)
+
     def test_unit_tests_stay_inside_the_package(self):
         # A nested package under src/ and the tests/ + examples/ programs of a package whose source
         # root is the package root are not modules of the package: their tests are not run

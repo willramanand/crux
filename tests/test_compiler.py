@@ -10048,6 +10048,25 @@ fn main():i32{
             with self.subTest(case=name):
                 self.reject(head + body + "\nfn main(): i32 { return 0; }\n", code)
 
+    def test_module_level_target_conditions(self):
+        # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
+        # builds; the inactive one is empty (its bad import never opens) and a name used through
+        # an active import of it does not resolve. Old code: E0003 at the `@`.
+        host, other = ("windows", "linux") if os.name == "nt" else ("linux", "windows")
+        files = {
+            "main.cx": "module main;\nimport native;\nimport osonly;\n"
+                       "fn main(): i32 { return native::f(); }\n",
+            "native.cx": "@target::os(\"" + host + "\")\nmodule native;\n"
+                         "pub fn f(): i32 { return 42; }\n",
+            "osonly.cx": "@target::all(os(\"" + other + "\"), arch(\"x86_64\"))\nmodule osonly;\n"
+                         "import not_here;\npub fn g(): NoSuchType { return 1; }\n",
+        }
+        self.import_program(files)
+        files["main.cx"] = "module main;\nimport osonly;\nfn main(): i32 { return osonly::g(); }\n"
+        source = self.module_fixture(files)
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertIn("E0100", [d["code"] for d in data["diagnostics"]], data)
+
     def test_ref_struct_field_overwrite_drop(self):
         # HX1.3 (HX1.2 review, D1000): overwriting a field holding a ref struct with a drop fn
         # (`h.g = G{..}`) drops the old value there, the same exclusive use of its carried loans

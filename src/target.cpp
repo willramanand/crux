@@ -760,6 +760,24 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
         }
         return evaluate(declaration.target_conditions, build);
     };
+    if (!module.target_conditions.empty()) {
+        for (const auto& condition : module.target_conditions) {
+            features(features, condition, false, false);
+        }
+        if (!evaluate(module.target_conditions, build)) {
+            // RF1.b (D1030): the whole module is inactive: loaded but empty (no declarations,
+            // no imports opened, no embeds read).
+            Module gated;
+            gated.name = std::move(module.name);
+            gated.doc = module.doc;
+            gated.target_conditions = std::move(module.target_conditions);
+            gated.inactive = true;
+            gated.condition_inputs.assign(inputs.begin(), inputs.end());
+            module = std::move(gated);
+            inactive_spans.push_back({0, source.text.size()});
+            return;
+        }
+    }
     std::vector<Span> removed;
     // H5.4: inner blocks come first, so a block is emptied only after the blocks inside it
     // were visited (their pointers stay valid); declarations are filtered after this.

@@ -2940,6 +2940,9 @@ class Parser {
     }
     Module module() {
         Module m;
+        // RF1.b (D1030): `@target::os("windows") module m;` gates the whole module.
+        m.target_conditions = target_annotations();
+        refuse_unattached();
         need("module");
         m.name = path();
         if (at(".")) {

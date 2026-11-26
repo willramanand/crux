@@ -1633,6 +1633,11 @@ For the proposed filesystem read operation: return bytes without text conversion
    in every configuration. A match arm naming a gated variant repeats the variant's conditions (else E0122), and
    exhaustiveness is checked per configuration. Using an inactive variant is an unresolved name with a note that
    names the condition. Fields, `let` statements and expressions stay E0122.
+   Conditions before `module` gate the whole module (RF1.b, D1030): `@target::os("windows") module
+   win32_window;`. When they are false the module is loaded but empty: no declaration of it is active and
+   none of its imports is opened, so `crux test` (which loads every root-package module) and an inactive
+   `@target` import both skip it; a name used through an active import of it does not resolve. Other
+   annotations before `module` are E0801.
 6. E0120-E0123 cover the extended grammar.
 
 ### Freestanding targets and runtime hooks

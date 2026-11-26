@@ -1722,7 +1722,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
 - [ ] RF1 Rhift G1 friction (before Rhift G2; each row removes a Rhift `TEMP WORKAROUND`, then Rhift drops it):
   - [x] RF1.a [lane A] F-004 struct field defaults (const) pulled forward from "Destruction redesign" (R4b b4 part):
         `{ width: 1280, .. }` literals; design-bar "defaults for everything optional"
-  - [ ] RF1.b [lane A] F-005 module-level `@target::os(..)` before `module` (whole-module gating, rhift-design.md
+  - [x] RF1.b [lane A] F-005 module-level `@target::os(..)` before `module` (whole-module gating, rhift-design.md
         §4.2) + `crux test` loads only reachable / target-enabled modules
   - [x] RF1.c [lane A] F-007 static-lifetime borrows: `@build::embed` (and other static read-only data) usable as
         `pub const X: Slice<u8>` and returned from a fn without a borrowed input

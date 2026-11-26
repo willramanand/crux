@@ -71,6 +71,9 @@ Syntax syntax(Source& source) {
             }
         }
     };
+    for (const auto& condition : module.target_conditions) {
+        result.statement_ends.push_back(condition.span.end); // RF1.b: before `module`
+    }
     annotation_ends(module.imports);
     annotation_ends(module.functions);
     annotation_ends(module.structures);
