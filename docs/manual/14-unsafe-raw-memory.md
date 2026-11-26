@@ -237,7 +237,7 @@ module raw::raw_access;
 
 import std::memory;
 
-fn main(): i32 {
+fn main(): u32 {
     var x: u32 = 40;
     let p = &raw mut x;
     var ys: u32[2] = [0, 0];
@@ -247,7 +247,7 @@ fn main(): i32 {
         q.write_volatile(q.read_volatile() + 1);
         memory::copy_nonoverlapping(q.cast_const(), &raw mut ys[0], 1);
     }
-    return ys[0] as i32;
+    return ys[0];
 }
 ```
 
@@ -534,7 +534,7 @@ fn Buf.view(self: &mut Buf): SliceMut<u32> from self {
     }
 }
 
-fn main(): i32 {
+fn main(): u32 {
     var b = Buf { data: [1, 2, 3, 4] };
     let v = b.view();
     v[3] = 36;
@@ -544,7 +544,7 @@ fn main(): i32 {
         let s = Slice.from_raw_parts(p, 4);
         total = s[0] + s[1] + s[2] + s[3];
     }
-    return total as i32;
+    return total;
 }
 ```
 
@@ -577,12 +577,12 @@ fn count(text: StringView): usize {
     return text.byte_len();
 }
 
-fn main(): i32 {
+fn main(): usize {
     var bytes: u8[2] = [72, 105];
     let view = bytes[0..2];
     // SAFETY: "Hi" is ASCII, so the bytes are well-formed UTF-8.
     unsafe {
-        return count(StringView.from_utf8_unchecked(view)) as i32;
+        return count(StringView.from_utf8_unchecked(view));
     }
 }
 ```
@@ -619,10 +619,10 @@ fn bytes<T>(): usize {
     return memory::size_of<T>();
 }
 
-fn main(): i32 {
+fn main(): i64 {
     static_assert(memory::size_of<u8*>() == 8, "64-bit pointers");
     var raw: u8[HEADER_BYTES / 4] = [1, 2];
-    return (bytes<Header>() + memory::size_of<u32[8]>()) as i32 + raw[1] as i32;
+    return (bytes<Header>() + memory::size_of<u32[8]>()) as i32 + raw[1];
 }
 ```
 
@@ -691,12 +691,12 @@ static_assert(memory::size_of<Wire>() == 7, "no padding");
 static_assert(memory::offset_of<Wire>(.id) == 5, "id right after length");
 static_assert(memory::size_of<Half>() == 6, "length at 2");
 
-fn main(): i32 {
+fn main(): i64 {
     var wire = Wire { tag: 1, length: 30, id: 9 };
     wire.length = wire.length + 2;
     let length = wire.length;
     let half = Half { tag: 0, length: 1 };
-    return (length + half.length) as i32 + wire.id as i32;
+    return (length + half.length) as i32 + wire.id;
 }
 ```
 
@@ -748,11 +748,11 @@ static_assert(memory::size_of<Header>() == 14, "#pragma pack(2)");
 static_assert(memory::offset_of<Header>(.stamp) == 6, "stamp at 6");
 static_assert(memory::offset_of<Record>(.value) == 8, "the raise survives a bare packed");
 
-fn main(): i32 {
+fn main(): u64 {
     var header = Header { tag: 1, length: 30, stamp: 9 };
     header.stamp = header.stamp + 2;
     let record = Record { kind: 0, value: 1 };
-    return (header.length as u64 + header.stamp + record.value) as i32;
+    return header.length as u64 + header.stamp + record.value;
 }
 ```
 
@@ -839,7 +839,7 @@ c struct Mixed {
 static_assert(memory::size_of<Flags>() == 4, "one u32 unit");
 static_assert(memory::offset_of<Mixed>(.count) == 2, "after one bitfield byte");
 
-fn main(): i32 {
+fn main(): u32 {
     var flags = Flags { kind: 0x2A, length: 0 };
     flags.length += 7;
     let bits: u32 = memory::bitcast<u32>(flags);
@@ -848,7 +848,7 @@ fn main(): i32 {
     if (bits != 0x72A || mixed.mode != 31 || mixed.level != 2) {
         return 1;
     }
-    return flags.kind as i32;
+    return flags.kind;
 }
 ```
 
@@ -1069,12 +1069,12 @@ Checked contracts (`P0008: unsafe precondition violated: <check>`):
 ```crux run expect-panic="unsafe precondition violated: alignment"
 module raw::raw_misaligned;
 
-fn main(): i32 {
+fn main(): u32 {
     var xs: u32[2] = [0, 0];
     let base = &raw mut xs[0];
     unsafe {
         let odd = base.cast<u8>().add(1).cast<u32>();
-        return odd.read() as i32;
+        return odd.read();
     }
 }
 ```
@@ -1083,14 +1083,14 @@ fn main(): i32 {
 module raw::raw_overlap;
 import std::memory;
 
-fn main(): i32 {
+fn main(): u32 {
     var xs: u32[4] = [1, 2, 3, 4];
     let base = &raw mut xs[0];
     unsafe {
         // Copies 2 elements from xs[0..2] to xs[1..3]: the regions share xs[1].
         memory::copy_nonoverlapping(base.cast_const(), base.add(1), 2);
     }
-    return xs[1] as i32;
+    return xs[1];
 }
 ```
 

@@ -4891,6 +4891,35 @@ fn main():i32{
         self.assertEqual(data["diagnostics"][0]["message"],
                          "redundant `as u64`: the value already converts here")
 
+    def test_std_only_visibility(self):
+        # SO.2 slice 3 (D939): `pub(std)` items (sys backends, D945 sibling-leaf helpers) reach
+        # shipped std units only; user code naming one (import or path) is E0111, and only the
+        # shipped std may declare one. Public std API built on them keeps working.
+        sys_module = "windows" if sys.platform == "win32" else "posix"
+        cases = (
+            ("import std::io::error::os_error;\nfn main(): i32 { return 0; }\n", "E0111",
+             "std-internal"),
+            ("import std::sys::" + sys_module + ";\nfn main(): i32 { return " + sys_module +
+             "::KIND_DIR as i32; }\n", "E0111", "std-internal"),
+            ("import std::io::error;\nfn main(): i32 { let e = error::os_error(2); return 0; }\n",
+             "E0111", "std-internal"),
+            ("pub(std) fn f(): i32 { return 1; }\nfn main(): i32 { return f() - 1; }\n", "E0111",
+             "reserved for the shipped std"),
+            ("struct S { pub(std) x: i32; }\nfn main(): i32 { return 0; }\n", "E0003",
+             "top-level declarations only"),
+        )
+        for body, code, words in cases:
+            source = self.fixture("module main;\n" + body)
+            data = self.envelope(self.invoke("check", source, "--format", "json"))
+            self.assertEqual(data["diagnostics"][0]["code"], code, (body, data))
+            self.assertIn(words, data["diagnostics"][0]["message"], body)
+        source = self.fixture("module main;\nimport std::io;\nimport std::fs;\n"
+                              "fn main() fails io::Error {\n"
+                              "    if (try fs::exists(\"no-such-file-here\")) { try io::println(\"yes\"); }\n"
+                              "    else { try io::println(\"no\"); }\n    return ok();\n}\n")
+        run = self.invoke("run", source)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "no"), run.stderr)
+
     def test_l1_string_view_slicing(self):
         # L1 slice 4 (D632, D-C267): `s[a..b]` on a StringView is a StringView of bytes a..b
         # (all four range forms, `&s[..]`, through `&StringView`); an end inside a UTF-8

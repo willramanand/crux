@@ -1867,6 +1867,22 @@ struct Module {
     std::vector<Enumeration> enumerations;
     std::vector<GlobalDeclaration> globals;
     std::vector<Interface> interfaces;
+    // SO.2 D939: top-level names declared `pub(std)` (public to shipped std units only) -> the
+    // written `pub(std)`. Other units naming one get E0111; only shipped std may declare one.
+    // Sorted by name (a vector keeps Module's move noexcept; std::map's is not on MSVC).
+    std::vector<std::pair<std::string, Span>> std_only;
+    bool is_std_only(std::string_view key) const {
+        auto at = std::lower_bound(std_only.begin(), std_only.end(), key,
+                                   [](const auto& e, std::string_view n) { return e.first < n; });
+        return at != std_only.end() && at->first == key;
+    }
+    void add_std_only(const std::string& key, Span written) {
+        auto at = std::lower_bound(std_only.begin(), std_only.end(), key,
+                                   [](const auto& e, const std::string& n) { return e.first < n; });
+        if (at == std_only.end() || at->first != key) {
+            std_only.emplace(at, key, written);
+        }
+    }
     std::vector<StatementRecord> statement_records;
     // IS1 A1: conformance list items + statements, and module-scope `type T.Name = X;`.
     std::vector<ConformanceDecl> conformances;

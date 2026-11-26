@@ -149,7 +149,7 @@ fn pay(amount: u32, ledger: &mut Ledger): u32 fails u32 {
     return ok(amount);
 }
 
-fn main(): i32 {
+fn main(): u32 {
     var ledger = Ledger { total: 0 };
     match pay(40, &mut ledger) {
         ok(v) => {}
@@ -159,7 +159,7 @@ fn main(): i32 {
         ok(v) => {}
         err(e) => {}
     }
-    return (ledger.total - 40) as i32;
+    return ledger.total - 40;
 }
 ```
 

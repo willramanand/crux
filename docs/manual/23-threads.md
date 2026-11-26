@@ -20,7 +20,7 @@ fn sum(n: u64): u64 {
     return total;
 }
 
-fn main(): i32 {
+fn main(): u64 {
     let n: u64 = 8;
     let worker = thread::start(fn [move n](): u64 { return sum(n); });
     thread::sleep(Duration.from_millis(1));
@@ -28,7 +28,7 @@ fn main(): i32 {
     if (thread::available_parallelism() < 1) {
         return 1;
     }
-    return (total + 6) as i32;
+    return total + 6;
 }
 ```
 
@@ -251,7 +251,7 @@ fn sum(values: Slice<u64>): u64 {
     return total;
 }
 
-fn main(): i32 {
+fn main(): u64 {
     let data: u64[6] = [1, 2, 3, 4, 5, 27];
     let left: Slice<u64> = data[0..3];
     let right: Slice<u64> = data[3..6];
@@ -266,7 +266,7 @@ fn main(): i32 {
     if (calls != 1) {
         return 1;
     }
-    return total as i32;
+    return total;
 }
 ```
 
@@ -353,9 +353,9 @@ fn parallel_sum(values: Slice<u64>): u64 {
     });
 }
 
-fn main(): i32 {
+fn main(): u64 {
     let data: u64[8] = [1, 2, 3, 4, 5, 6, 7, 14];
-    return parallel_sum(data[0..8]) as i32;
+    return parallel_sum(data[0..8]);
 }
 ```
 
@@ -428,7 +428,7 @@ import std::sync::Condvar;
 import std::sync::Mutex;
 import std::thread;
 
-fn main(): i32 {
+fn main(): u32 {
     let ready = Mutex<u32>.new(0);
     let changed = Condvar.new();
     thread::scope(fn(s: &thread::Scope) {
@@ -441,7 +441,7 @@ fn main(): i32 {
         var g = ready.lock();
         changed.wait_while(&mut g, fn(v: &mut u32): bool { return *v == 0; });
     });
-    return (move ready).into_inner() as i32;
+    return (move ready).into_inner();
 }
 ```
 
@@ -457,7 +457,7 @@ import std::sync::Barrier;
 import std::sync::Once;
 import std::thread;
 
-fn main(): i32 {
+fn main(): u64 {
     let table = Once<u64>.new();
     let start = Barrier.new(4);
     thread::scope(fn(s: &thread::Scope) {
@@ -470,7 +470,7 @@ fn main(): i32 {
             k += 1;
         }
     });
-    return (*table.get_or_init(fn(): u64 { return 0; }) + 2) as i32;
+    return *table.get_or_init(fn(): u64 { return 0; }) + 2;
 }
 ```
 
@@ -493,7 +493,7 @@ module manual::threads_channel;
 import std::sync;
 import std::thread;
 
-fn main(): i32 {
+fn main(): u32 {
     let ch = sync::channel<u32>(4);
     let rx = move ch.receiver;
     let tx = move ch.sender;
@@ -516,7 +516,7 @@ fn main(): i32 {
         }
     }
     discard (move a).join() + (move b).join();
-    return total as i32;
+    return total;
 }
 ```
 
@@ -541,7 +541,7 @@ import std::atomic::Atomic;
 import std::sync::AtomicShared;
 import std::thread;
 
-fn main(): i32 {
+fn main(): u32 {
     let hits = AtomicShared.new(Atomic<u32>.new(0));
     let mine = hits.clone();
     let worker = thread::start(fn [move mine](): u32 {
@@ -553,7 +553,7 @@ fn main(): i32 {
     if (hits.strong_count() != 1) {
         return 1;
     }
-    return hits.get().load() as i32;
+    return hits.get().load();
 }
 ```
 
@@ -616,9 +616,9 @@ struct Ui {
 
 static UI: MainThread<Ui> = MainThread.new(Ui { clicks: 40 });
 
-fn main(): i32 {
+fn main(): u32 {
     UI.with(fn(ui: &mut Ui) { ui.clicks += 2; });
-    return UI.with(fn(ui: &mut Ui): u32 { return ui.clicks; }) as i32;
+    return UI.with(fn(ui: &mut Ui): u32 { return ui.clicks; });
 }
 ```
 

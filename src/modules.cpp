@@ -22,6 +22,13 @@ std::string import_spelling(const std::string& path) {
     }
     return result;
 }
+// SO.2 D939: `pub(std)` is the shipped std's own visibility.
+void refuse_std_only(const Unit& unit) {
+    if (!unit.shipped_std && !unit.module.std_only.empty()) {
+        unit.source->fail("E0111", "pub(std) is reserved for the shipped std; use pub",
+                          unit.module.std_only.begin()->second);
+    }
+}
 class Loader {
     Source& entry;
     fs::path root;
@@ -482,6 +489,7 @@ class Loader {
         if (!target.source->diagnostics.empty()) {
             throw Stop{};
         }
+        refuse_std_only(target);
         std::optional<BuildConfig> package_build;
         select_target(*target.source, target.module,
                       program.build.for_package(requested.package_id, package_build),
@@ -540,6 +548,12 @@ class Loader {
         find(target.constants, Unit::ImportedSymbol::Constant);
         find(target.aliases, Unit::ImportedSymbol::Alias);
         find(target.interfaces, Unit::ImportedSymbol::Interface); // D733: `import std::ops::Add;`
+        if (result && !unit.shipped_std && target.is_std_only(name)) {
+            unit.source->fail("E0111",
+                              "imported symbol '" + import_spelling(import.path) +
+                                  "' is std-internal (pub(std)); use the public std API",
+                              import.span);
+        }
         if (!result) {
             // HX1.4 (H4.3): `import m::TICKS;` binds a `static` (not an `extern C` global).
             for (const auto& global : target.globals) {
@@ -774,6 +788,7 @@ class Loader {
                                                 package_build),
                       unit->inactive_spans);
         unit->shipped_std = shipped_std_entry(unit->module.name);
+        refuse_std_only(*unit);
         if (source_plan) {
             const auto& package = source_plan->packages.at(source_plan->entry_package);
             if (package.entry.empty() || !entry_file(package.entry) ||

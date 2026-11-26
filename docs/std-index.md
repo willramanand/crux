@@ -25,8 +25,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::io` (20 items, `stdlib/std/io.cx`)
-- `std::io::buffered` (11 items, `stdlib/std/io/buffered.cx`)
-- `std::io::error` (5 items, `stdlib/std/io/error.cx`)
+- `std::io::buffered` (10 items, `stdlib/std/io/buffered.cx`)
+- `std::io::error` (4 items, `stdlib/std/io/error.cx`)
 - `std::io::stdio` (31 items, `stdlib/std/io/stdio.cx`)
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
@@ -59,10 +59,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::arc` (12 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
-- `std::sync::mutex` (18 items, `stdlib/std/sync/mutex.cx`)
+- `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
-- `std::sys::posix` (61 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (51 items, `stdlib/std/sys/windows.cx`)
 - `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::test` (1 items, `stdlib/std/test.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
@@ -471,7 +469,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `BufWriter.get_ref` | fn | `pub fn BufWriter.get_ref(self: &Self): &W from self` | The wrapped writer. |
 | `BufWriter.flush` | fn | `pub fn BufWriter.flush(self: &mut Self) fails Error` | Writes everything held to `W`. |
 | `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing. |
-| `after_last_newline` | fn | `pub fn after_last_newline(bytes: Slice<u8>): usize` | Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939). |
 | `BufWriter.write_str` | fn | `pub fn BufWriter.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938; into the buffer while it fits). |
 
 ## `std::io::error`
@@ -481,7 +478,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ErrorKind` | enum | `pub enum ErrorKind` | What went wrong, portable across targets. |
 | `Error` | struct | `pub struct Error impl fmt::Describe` | An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when std itself found the problem). |
 | `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and what `main(): .. |
-| `os_error` | fn | `pub fn os_error(code: i32): Error` | Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939). |
 | `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
 
 ## `std::io::stdio`
@@ -1297,7 +1293,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `key` | fn | `pub fn key(word: &Atomic<u32>): const u32*` | `word`'s address as the OS wait / wake key. |
 | `Mutex` | struct | `pub struct Mutex<T>` | A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access. |
 | `Mutex.new` | fn | `pub fn Mutex.new(value: T): Self` | An unlocked mutex holding `value`. |
 | `Mutex.lock` | fn | `pub fn Mutex.lock(self: &Self): MutexGuard<T> from self` | Blocks until this thread holds the lock; the guard gives the `T` and unlocks when it drops. |
@@ -1326,128 +1321,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Once.get_or_init` | fn | `pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self` | The value: runs `f` to make it when no call has yet (other callers block meanwhile), else returns the stored one (`f` is dropped unrun). |
 | `Once.get` | fn | `pub fn Once.get(self: &Self): (&T)? from self` | The value when one is made, else null; never blocks or runs anything (Rust `OnceLock::get`). |
 | `Once.set` | fn | `pub fn Once.set(self: &Self, value: T): T?` | Stores `value` when the cell is empty and returns null; else gives `value` back. |
-
-## `std::sys::posix`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `std_handle` | fn | `pub fn std_handle(which: u32): usize` | File descriptor 0 / 1 / 2. |
-| `is_terminal` | fn | `pub fn is_terminal(handle: usize): bool` | Whether `handle` (a file descriptor) is a terminal: std's stdout is line-buffered then (R6a.4f, the C stdio rule). |
-| `read_handle` | fn | `pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32` | Reads up to `buf.len()` bytes; 0 = end of input. |
-| `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
-| `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (errno is positive). |
-| `os_bytes_ok` | fn | `pub fn os_bytes_ok(bytes: Slice<u8>): bool` | True when the OS can take `bytes` (a path or variable name) as they are: POSIX names are plain bytes, so always (R6a.5; the Windows backend refuses bytes that are not WTF-8). |
-| `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (argv from the entry shim, D982) to `out`. |
-| `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (no NUL inside: the caller checks) to `out`; false when it is unset. |
-| `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory to `out` (getcwd, buffer doubled on ERANGE). |
-| `open_file` | fn | `pub fn open_file(path: Slice<u8>, read: bool, write: bool, append: bool, truncate: bool, create: bool, create_new: bool ): usize fails i32` | Opens `path` (NUL-free) and returns the descriptor (O_CLOEXEC, mode 0666 before umask). |
-| `close_handle` | fn | `pub fn close_handle(handle: usize)` | Closes a descriptor from `open_file` (never retried: Linux frees it even on EINTR). |
-| `remove_file` | fn | `pub fn remove_file(path: Slice<u8>) fails i32` | Deletes the file at `path` (unlink(2)). |
-| `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (rename(2): atomic, not flushed, D986). |
-| `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name from getentropy(3) (`salt` mixed in; a failed call leaves the salt). |
-| `KIND_FILE:` | const | `pub const KIND_FILE: u8 = 0` | `FileStat.kind` values (shared with the Windows backend). |
-| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` | A directory. |
-| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` | A symlink (Windows: name-surrogate reparse point). |
-| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` | Anything else (device, pipe, socket). |
-| `KIND_UNKNOWN:` | const | `pub const KIND_UNKNOWN: u8 = 4` | The OS did not say (`DT_UNKNOWN`); the caller asks `stat_path`. |
-| `FileStat` | struct | `pub struct FileStat` | What `stat_path` found. |
-| `stat_path` | fn | `pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32` | Kind, size, mtime and mode of `path` (stat(2); `follow` = false: lstat(2), a symlink itself). |
-| `final_path` | fn | `pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32` | Appends the canonical form of `path` (realpath(3): absolute, symlinks resolved) to `out`. |
-| `create_dir` | fn | `pub fn create_dir(path: Slice<u8>) fails i32` | Creates the directory `path` (mode 0777 before umask; its parent must exist). |
-| `remove_dir` | fn | `pub fn remove_dir(path: Slice<u8>) fails i32` | Removes the empty directory `path` (rmdir(2)). |
-| `read_dir` | fn | `pub fn read_dir(path: Slice<u8>, names: &mut ArrayList<OsString>, kinds: &mut ArrayList<u8> ) fails i32` | Appends the entries of directory `path` (`.` / `..` skipped) to `names` and their kinds (`d_type`; KIND_UNKNOWN when the file system does not say) to `kinds`. |
-| `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the permission bits of `mode` (from `stat_path`; setuid / setgid / sticky are dropped). |
-| `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers). |
-| `ThreadStart` | type | `pub type ThreadStart = extern C fn(void*): void*?` | The C entry a new thread runs (`start(parameter)`). |
-| `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack (std::thread passes at least 64 KiB, a 16 KiB multiple); the handle, or the errno when the OS refuses. |
-| `thread_join` | fn | `pub fn thread_join(thread: usize)` | Waits until the thread ends (the thread's writes happen before this returns). |
-| `fd_wait` | fn | `pub fn fd_wait(fd: usize, millis: u64): bool fails i32` | Waits for descriptor `fd` (eventfd, pipe, timerfd, socket, ...) to be ready to read: true when it is (also on hang-up or error: a read then does not block), false when `millis` ran out first. |
-| `thread_detach` | fn | `pub fn thread_detach(thread: usize)` | Lets the thread run on unobserved (its resources go when it ends). |
-| `thread_yield` | fn | `pub fn thread_yield()` | Gives the processor to another ready thread. |
-| `thread_sleep` | fn | `pub fn thread_sleep(secs: u64, nanos: u32)` | Blocks this thread for at least `secs` seconds plus `nanos` (below one second) nanoseconds (EINTR resumes the rest). |
-| `current_thread_id` | fn | `pub fn current_thread_id(): u64` | The calling thread's id (`pthread_self`, unique among live threads). |
-| `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Names the calling thread (cut to what the OS keeps: 15 bytes on Linux, 63 on macOS). |
-| `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` |  |
-| `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Windows stub so std sources check as roots there (`cruxc doc`), like `errno`. |
-| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Clears the name a new thread inherited: Linux threads start with their creator's name, so an unnamed thread would read back as its creator. |
-| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Nothing to clear: macOS threads start unnamed. |
-| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Windows stub, like `thread_set_name`. |
-| `thread_name_into` | fn | `pub fn thread_name_into(out: u8*, capacity: usize): usize` | Writes the calling thread's name to `out`, at most `capacity` bytes and never a cut character; the byte count, 0 when it has none. |
-| `thread_name` | fn | `pub fn thread_name(out: &mut ArrayList<u8>): bool` | Appends the calling thread's name to `out`; false when it has none. |
-| `processor_count` | fn | `pub fn processor_count(): usize` | The online processors, at least 1. |
-| `FUTEX_FOREVER:` | const | `pub const FUTEX_FOREVER: u64 = 18446744073709551615` | `futex_wait`'s "no time limit". |
-| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit). |
-| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` |  |
-| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Windows stub of `futex_wait` (never called). |
-| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). |
-| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` |  |
-| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Windows stub of `futex_wake` (never called). |
-| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
-| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` |  |
-| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Windows stub of `futex_wake_all` (never called). |
-| `dylib_search_path_safe` | fn | `pub fn dylib_search_path_safe(): bool` | True when `LD_LIBRARY_PATH` is unset, empty, or every element is an absolute path. |
-| `dylib_open` | fn | `pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32` | Loads the shared library `name` (NUL-free bytes, checked by std::dylib) with RTLD_NOW \| RTLD_LOCAL: a path (`absolute`) as written, a bare name by the dynamic loader's own search. |
-| `dylib_symbol` | fn | `pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*?` | The address of symbol `name` (NUL-terminated bytes) in library `handle`, or null with the dlerror text appended to `message`. |
-| `dylib_close` | fn | `pub fn dylib_close(handle: usize)` | Unloads library `handle` (one dlclose per successful dlopen). |
-| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Appends the path of the running executable to `out` (Linux: `/proc/self/exe`; macOS: `_NSGetExecutablePath`). |
-| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` |  |
-| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Windows stub of `exe_path` (never called). |
-
-## `std::sys::windows`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `std_handle` | fn | `pub fn std_handle(which: u32): usize` | The handle of standard input (0), output (1) or error (2). |
-| `read_handle` | fn | `pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32` | Reads up to `buf.len()` bytes; 0 = end of input. |
-| `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
-| `is_console` | fn | `pub fn is_console(handle: usize): bool` | True when `handle` is a console (GetConsoleMode succeeds); pipes and files are not. |
-| `write_console` | fn | `pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32` | Writes up to `units.len()` UTF-16 units to console `handle` and returns how many went out. |
-| `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (no Win32 code is negative except ones past 0x7FFFFFFF, which these calls never return). |
-| `os_bytes_ok` | fn | `pub fn os_bytes_ok(bytes: Slice<u8>): bool` | True when the OS can take `bytes` (a path or variable name) as they are: well-formed WTF-8. |
-| `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (GetCommandLineW split by `cmdline::split`) to `out`. |
-| `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (WTF-8, no NUL inside: the caller checks) to `out` as WTF-8; false when it is unset. |
-| `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory (WTF-8) to `out`. |
-| `open_file` | fn | `pub fn open_file(path: Slice<u8>, read: bool, write: bool, append: bool, truncate: bool, create: bool, create_new: bool ): usize fails i32` | Opens `path` (WTF-8, NUL-free) and returns the handle. |
-| `close_handle` | fn | `pub fn close_handle(handle: usize)` | Closes a handle from `open_file` (errors ignored: the handle is gone either way). |
-| `remove_file` | fn | `pub fn remove_file(path: Slice<u8>) fails i32` | Deletes the file at `path`. |
-| `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one volume, not flushed: D986). |
-| `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name: the performance counter and the process / thread ids, with `salt`. |
-| `KIND_FILE:` | const | `pub const KIND_FILE: u8 = 0` | `FileStat.kind` values (shared with the POSIX backend). |
-| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` | A directory. |
-| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` | A symlink (Windows: name-surrogate reparse point). |
-| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` | Anything else (device, pipe, socket). |
-| `KIND_UNKNOWN:` | const | `pub const KIND_UNKNOWN: u8 = 4` | The OS did not say (POSIX `DT_UNKNOWN`); the caller asks `stat`. |
-| `FileStat` | struct | `pub struct FileStat` | What `stat` found. |
-| `stat_path` | fn | `pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32` | Kind, size, last-write time and attributes of `path`; `follow` = false describes a symlink / junction itself (any name-surrogate reparse point is `KIND_SYMLINK`, like Rust). |
-| `full_path` | fn | `pub fn full_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32` | Appends the absolute form of `path` to `out` (GetFullPathNameW: joined to the current directory of its drive, `.` / `..` folded lexically, `/` written as `\`). |
-| `final_path` | fn | `pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32` | Appends the final path of `path` (symlinks / junctions resolved; GetFinalPathNameByHandleW, always verbatim: `\\?\C:\..` / `\\?\UNC\..`) to `out`. |
-| `create_dir` | fn | `pub fn create_dir(path: Slice<u8>) fails i32` | Creates the directory `path` (its parent must exist). |
-| `remove_dir` | fn | `pub fn remove_dir(path: Slice<u8>) fails i32` | Removes the empty directory `path` (a junction / directory symlink: the link itself). |
-| `read_dir` | fn | `pub fn read_dir(path: Slice<u8>, names: &mut ArrayList<OsString>, kinds: &mut ArrayList<u8> ) fails i32` | Appends the entries of directory `path` (names as WTF-8, `.` / `..` skipped) to `names`, and their kinds to `kinds` (from the listing itself: FindFirstFileW / FindNextFileW). |
-| `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the attributes in `mode` (from `stat`) that a replace keeps: hidden, system, archive, not-content-indexed. |
-| `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (the exit status a parent sees). |
-| `ThreadStart` | type | `pub type ThreadStart = extern C fn(void*): u32` | The C entry a new thread runs (`start(parameter)`). |
-| `thread_create` | fn | `pub fn thread_create(start: ThreadStart, parameter: void*, stack: usize): usize fails i32` | Starts an OS thread running `start(parameter)` with a `stack`-byte stack (reserved); the handle, or the Win32 error when the OS refuses (no memory, too many threads). |
-| `thread_join` | fn | `pub fn thread_join(handle: usize)` | Waits until the thread ends, then closes its handle (the thread's writes happen before this returns). |
-| `thread_detach` | fn | `pub fn thread_detach(handle: usize)` | Lets the thread run on unobserved (its handle closes; the thread keeps running). |
-| `handle_wait` | fn | `pub fn handle_wait(handle: usize, millis: u64): bool fails i32` | Waits for `handle` (any waitable kernel object: event, timer, process, thread, swapchain latency object) to be signalled: true when it is (an abandoned mutex counts: its owner died holding it), fal... |
-| `thread_yield` | fn | `pub fn thread_yield()` | Gives the rest of this time slice to another ready thread. |
-| `thread_sleep` | fn | `pub fn thread_sleep(secs: u64, nanos: u32)` | Blocks this thread for at least `secs` seconds plus `nanos` nanoseconds: a high-resolution waitable timer (100 ns units), or whole milliseconds rounded up where the OS has none. |
-| `thread_set_name` | fn | `pub fn thread_set_name(name: Slice<u8>)` | Names the calling thread (`SetThreadDescription`: debuggers and `thread_name` read it). |
-| `thread_clear_inherited_name` | fn | `pub fn thread_clear_inherited_name()` | Nothing to clear: Windows threads start without a description. |
-| `thread_name_into` | fn | `pub fn thread_name_into(out: u8*, capacity: usize): usize` | Writes the calling thread's name (its description, WTF-8) to `out`, at most `capacity` bytes and never a cut character; the byte count, 0 when it has none. |
-| `thread_name` | fn | `pub fn thread_name(out: &mut ArrayList<u8>): bool` | Appends the calling thread's name (its description, WTF-8) to `out`; false when it has none. |
-| `current_thread_id` | fn | `pub fn current_thread_id(): u64` | The calling thread's id (unique among live threads). |
-| `processor_count` | fn | `pub fn processor_count(): usize` | The processors this process may run on (every group), at least 1. |
-| `FUTEX_FOREVER:` | const | `pub const FUTEX_FOREVER: u64 = 18446744073709551615` | `futex_wait`'s "no time limit". |
-| `futex_wait` | fn | `pub fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool` | Blocks while `*word == expected`, at most `nanos` nanoseconds (`FUTEX_FOREVER`: no limit). |
-| `futex_wake` | fn | `pub fn futex_wake(word: const u32*)` | Wakes one thread blocked in `futex_wait` on `word` (none waiting: no effect). |
-| `futex_wake_all` | fn | `pub fn futex_wake_all(word: const u32*)` | Wakes every thread blocked in `futex_wait` on `word`. |
-| `error_text` | fn | `pub fn error_text(code: u32, out: &mut ArrayList<u8>)` | Appends the system text for Win32 error / HRESULT `code` to `out` (WTF-8, the trailing line break dropped, at most 512 UTF-16 units). |
-| `dylib_open` | fn | `pub fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32` | Loads the DLL `name` (WTF-8, NUL-free, checked by std::dylib): a bare name from System32 only; an absolute path (`absolute`) with its dependencies from its own directory and System32. |
-| `dylib_symbol` | fn | `pub fn dylib_symbol(handle: usize, name: Slice<u8>, message: &mut ArrayList<u8>): u8*?` | The address of export `name` (NUL-terminated bytes) in the DLL `handle`, or null with the OS text appended to `message`. |
-| `dylib_close` | fn | `pub fn dylib_close(handle: usize)` | Unloads the DLL `handle` (one FreeLibrary per successful load). |
-| `exe_path` | fn | `pub fn exe_path(out: &mut ArrayList<u8>) fails i32` | Appends the path of the running executable (WTF-8) to `out` (GetModuleFileNameW, buffer doubled while it truncates, up to the longest Windows path). |
 
 ## `std::sys::windows::cmdline`
 

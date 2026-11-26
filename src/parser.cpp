@@ -598,13 +598,65 @@ class Parser {
                // borrowed as `&(raw(..))`.
                next.text == "(";
     }
-    bool visibility() {
+    bool visibility(std::optional<Span>* std_only = nullptr) {
         if (at("public")) {
             s.fail("E0003", "use 'pub' to expose a declaration; migrate legacy projects explicitly",
                    peek().span);
         }
-        return eat("pub");
+        const auto start = peek().span;
+        if (!eat("pub")) {
+            return false;
+        }
+        // SO.2 D939: `pub(std)` = public to shipped std units only (top-level declarations).
+        if (at("(") && pos + 2 < ts.size() && ts[pos + 1].text == "std" &&
+            ts[pos + 2].text == ")") {
+            if (!std_only) {
+                s.fail("E0003", "pub(std) applies to top-level declarations only", start);
+            }
+            // take(), not pos += 2: the formatter's layout records taken tokens.
+            mark(take(), SyntaxLayout::Tight);
+            take();
+            const auto end = take().span.end;
+            if (std_only) {
+                *std_only = Span{start.start, end};
+            }
+        }
+        return true;
     }
+    // D939: names a `pub(std)` declaration adds to the module (every collection a top-level
+    // declaration lands in), recorded when the declaration's parse ends (any exit path).
+    struct StdOnlyNames {
+        Module& m;
+        std::optional<Span> written;
+        size_t sizes[7];
+        explicit StdOnlyNames(Module& module)
+            : m(module),
+              sizes{module.functions.size(),  module.constants.size(),    module.aliases.size(),
+                    module.structures.size(), module.enumerations.size(), module.globals.size(),
+                    module.interfaces.size()} {}
+        StdOnlyNames(const StdOnlyNames&) = delete;
+        StdOnlyNames& operator=(const StdOnlyNames&) = delete;
+        template <class T> void add(const std::vector<T>& items, size_t from) {
+            for (size_t k = from; k < items.size(); ++k) {
+                m.add_std_only(items[k].name, *written);
+            }
+        }
+        // Runs on every exit of the declaration branch (many `continue`s); only bad_alloc can
+        // escape, which ends the compile anyway.
+        // NOLINTNEXTLINE(bugprone-exception-escape)
+        ~StdOnlyNames() {
+            if (!written) {
+                return;
+            }
+            add(m.functions, sizes[0]);
+            add(m.constants, sizes[1]);
+            add(m.aliases, sizes[2]);
+            add(m.structures, sizes[3]);
+            add(m.enumerations, sizes[4]);
+            add(m.globals, sizes[5]);
+            add(m.interfaces, sizes[6]);
+        }
+    };
     // c2 slice 4: a failed member of the interface / impl block opened at token `open` resyncs
     // to the next member (`fn`, `pub`, `type` between members) or the block's `}`, so later
     // members still parse in the block (Self in scope) instead of as top-level declarations.
@@ -3019,7 +3071,8 @@ class Parser {
                 f.span = peek().span;
                 f.span.start = declaration_start;
                 f.target_conditions = std::move(conditions);
-                f.public_symbol = visibility();
+                StdOnlyNames std_only(m);
+                f.public_symbol = visibility(&std_only.written);
                 pending.visible = f.public_symbol;
                 if (at("inline") || at("noinline")) {
                     f.inline_hint = take().text;

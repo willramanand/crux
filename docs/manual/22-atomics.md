@@ -111,14 +111,14 @@ module manual::atomic_get_mut;
 
 import std::atomic::Atomic;
 
-fn main(): i32 {
+fn main(): u32 {
     var counter = Atomic<u32>.new(40);
     let value = counter.get_mut();
     *value = *value + 2;
     if (!counter.is_lock_free()) {
         return 1;
     }
-    return counter.load() as i32;
+    return counter.load();
 }
 ```
 

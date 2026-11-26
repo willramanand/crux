@@ -325,6 +325,16 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
     }
     return name + args; // a primitive or an unknown name
 }
+// SO.2 D939: a `pub(std)` member of `target` named from a unit outside the shipped std.
+static void refuse_std_internal(const Unit& from, const Module& target, std::string_view member,
+                                const std::string& shown, Span span) {
+    if (!from.shipped_std && &target != &from.module && target.is_std_only(member)) {
+        from.source->fail("E0111",
+                          "'" + shown + "' is std-internal (pub(std)) in module " + target.name +
+                              "; use the public std API",
+                          span);
+    }
+}
 // D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
 // bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
 static Type lang_item_type(const Program& program, std::string_view name) {
@@ -1529,6 +1539,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                             "constant '" + e.text + "' is private to module " + target->name,
                             e.span);
             }
+            refuse_std_internal(unit, *target, member, e.text, e.span);
             if (constant.poisoned) {
                 throw Poisoned{};
             }
@@ -2484,6 +2495,9 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                           std::string(alias ? "type alias '" : "type '") + type.name.str() +
                               "' is private to module " + target->name,
                           span);
+    }
+    if (const auto selected = module_member(program, unit, type.name.str())) {
+        refuse_std_internal(unit, *target, selected->second, type.name.str(), span);
     }
     const bool poisoned = structure     ? structure->poisoned
                           : enumeration ? enumeration->poisoned
@@ -3563,6 +3577,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               "type alias '" + type.name + "' is private to module " + target->name,
                               span);
         }
+        refuse_std_internal(unit, *target, member, type.name.str(), span);
         if (!alias.resolved) {
             // Navigation reads checker state only: resolving here would report into the
             // alias's unit and poison or level it outside checking. Checking that stopped
@@ -3589,6 +3604,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         resolved.spelling = type.name;
         return resolved;
     }
+    refuse_std_internal(unit, *target, member, type.name.str(), span);
     auto found = program.structures->find(target->name + "." + member);
     auto enumeration = program.enumerations->find(target->name + "." + member);
     if (enumeration != program.enumerations->end()) {
@@ -5034,6 +5050,7 @@ class Checker {
         if (target != &module && !found->second->public_symbol) {
             s.fail("E0111", "enum '" + name + "' is private to module " + target->name, span);
         }
+        refuse_std_internal(unit, *target, member, name, span);
         if (found->second->poisoned) {
             throw Poisoned{};
         }
@@ -6378,6 +6395,7 @@ class Checker {
                     s.fail("E0111", "function '" + name + "' is private to module " + target->name,
                            span);
                 }
+                refuse_std_internal(unit, *target, f.name, name, span);
                 return usable(&f);
             }
         }
@@ -8553,6 +8571,7 @@ class Checker {
                     s.fail("E0111", "constant '" + name + "' is private to module " + target->name,
                            span);
                 }
+                refuse_std_internal(unit, *target, member, name, span);
                 if (c.poisoned) {
                     throw Poisoned{};
                 }
@@ -8571,6 +8590,7 @@ class Checker {
                     s.fail("E0111", "static '" + name + "' is private to module " + target->name,
                            span);
                 }
+                refuse_std_internal(unit, *target, member, name, span);
                 if (g.poisoned) {
                     throw Poisoned{};
                 }

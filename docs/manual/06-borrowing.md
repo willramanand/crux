@@ -418,7 +418,7 @@ fn Tokens.next(self: &mut Tokens): Slice<u8>? from self.text {
     return self.text[start..end];
 }
 
-fn main(): i32 {
+fn main(): usize {
     let text: u8[6] = [97, 98, 32, 99, 100, 101];
     var tokens = Tokens { text: &text, pos: 0 };
     let first = tokens.next(); // borrows `text`, not `tokens`
@@ -426,7 +426,7 @@ fn main(): i32 {
     var n: usize = 0;
     if let a = first { n += a.len(); }
     if let b = second { n += b.len(); }
-    return n as i32;
+    return n;
 }
 ```
 
@@ -449,14 +449,14 @@ fn Items.next(self: &mut Items): u32? {
     return first;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     let values: u32[3] = [1, 2, 3];
     var items = Items { rest: &values };
     var sum: u32 = 0;
     while (true) {
         if let v = items.next() { sum += v; } else { break; }
     }
-    return sum as i32;
+    return sum;
 }
 ```
 
@@ -505,7 +505,7 @@ fn ItemsMut.next(self: &mut ItemsMut): &mut u32? from self.rest {
     return move s.first;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     var values: u32[2] = [1, 2];
     {
         var items = ItemsMut { rest: &mut values };
@@ -513,7 +513,7 @@ fn main(): i32 {
             if let v = items.next() { *v += 20; } else { break; }
         }
     }
-    return (values[0] + values[1] - 1) as i32;
+    return values[0] + values[1] - 1;
 }
 ```
 
@@ -554,7 +554,7 @@ fn ItemsMut.next(self: &mut ItemsMut): u32? {
     return first;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     var values: u32[3] = [2, 3, 4];
     var sum: u32 = 0;
     {
@@ -563,7 +563,7 @@ fn main(): i32 {
             if let v = items.next() { sum += v; } else { break; }
         }
     }
-    return (sum + values[0]) as i32;
+    return sum + values[0];
 }
 ```
 
@@ -601,7 +601,7 @@ fn ItemsMut.next(self: &mut ItemsMut): &mut u32? from self.rest {
     return move s.first;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     var values: u32[2] = [1, 2];
     var items = ItemsMut { rest: &mut values };
     let a = items.next();
@@ -612,7 +612,7 @@ fn main(): i32 {
             *y = 2;
         }
     }
-    return (values[0] + values[1]) as i32;
+    return values[0] + values[1];
 }
 ```
 
@@ -712,14 +712,14 @@ fn id<ref T>(x: T): T {
     return move x;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     let a: u32 = 40;
     var m: u32 = 1;
     let r = id(&a);
     let q = id(&mut m);
     *q += 1;
     let w = Wrap<&u32> { t: r };
-    return (*w.t + m) as i32;
+    return *w.t + m;
 }
 ```
 
@@ -761,11 +761,11 @@ fn Holder.take(self: &mut Holder): It? from self.it {
     return move old;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     let a: u32 = 42;
     var h = Holder { it: It { rest: &a } };
     if let it = h.take() {
-        return (*it.rest) as i32;
+        return *it.rest;
     }
     return 1;
 }
@@ -778,14 +778,14 @@ module borrowing::swap_views;
 
 import std::memory;
 
-fn main(): i32 {
+fn main(): u32 {
     let a: u32 = 30;
     let b: u32 = 12;
     var r = &a;
     var s = &b;
     memory::swap(&mut r, &mut s);
     let old = memory::replace(&mut r, &a);
-    return (*r + *old) as i32;
+    return *r + *old;
 }
 ```
 
@@ -838,7 +838,7 @@ fn Items.next(self: &mut Items): &u32? from self.s {
     return &self.s[self.at - 1];
 }
 
-fn main(): i32 {
+fn main(): u32 {
     let a: u32[3] = [1, 2, 3];
     var it = Items { s: a[0..3], at: 0 };
     var sum: u32 = 0;
@@ -849,7 +849,7 @@ fn main(): i32 {
             break;
         }
     }
-    return sum as i32;
+    return sum;
 }
 ```
 
@@ -888,11 +888,11 @@ fn first<ref I: Iter>(var it: I): I.Item? {
     return it.next();
 }
 
-fn main(): i32 {
+fn main(): u32 {
     let a: u32[2] = [3, 4];
     if let x = first(Items { s: a[0..2], at: 0 }) {
         let v: u32 = *x;
-        return v as i32;
+        return v;
     }
     return 0;
 }

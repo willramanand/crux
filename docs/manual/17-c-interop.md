@@ -37,13 +37,13 @@ module interop::strlen;
 
 extern C fn strlen(s: const c_char*): usize;
 
-fn main(): i32 {
+fn main(): usize {
     var n: usize = 0;
     // SAFETY: a c"..." literal is NUL-terminated static data.
     unsafe {
         n = strlen(c"crux".ptr());
     }
-    return n as i32;
+    return n;
 }
 ```
 

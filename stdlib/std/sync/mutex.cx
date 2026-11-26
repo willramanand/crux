@@ -23,8 +23,8 @@ const CONTENDED: u32 = 2;
 const SPINS: u32 = 100;
 
 /// `word`'s address as the OS wait / wake key.
-/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939).
-pub fn key(word: &Atomic<u32>): const u32* {
+/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)`, D939).
+pub(std) fn key(word: &Atomic<u32>): const u32* {
     return word.as_ptr().cast_const();
 }
 

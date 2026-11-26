@@ -128,8 +128,8 @@ fn BufWriter.hold(self: &mut Self, bytes: Slice<u8>) fails Error {
 }
 
 // Index just past the last `\n` in `bytes`, or 0 when there is none.
-/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939).
-pub fn after_last_newline(bytes: Slice<u8>): usize {
+/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)`, D939).
+pub(std) fn after_last_newline(bytes: Slice<u8>): usize {
     var i = bytes.len();
     while (i > 0) {
         if (bytes[i - 1] == 0x0A) {

@@ -62,9 +62,9 @@ fn total(small: i32, large: i64): i64 {
     return small + large;
 }
 
-fn main(): i32 {
+fn main(): i64 {
     let sum = total(4, 5);
-    return sum as i32;
+    return sum;
 }
 ```
 
@@ -94,7 +94,7 @@ fn to_byte(value: i32): u8 {
 }
 
 fn main(): i32 {
-    return to_byte(300) as i32;
+    return to_byte(300);
 }
 ```
 
@@ -139,8 +139,8 @@ fn remaining(budget: u32, cost: u32): u32 {
     return budget - cost;
 }
 
-fn main(): i32 {
-    return remaining(5, 6) as i32;
+fn main(): u32 {
+    return remaining(5, 6);
 }
 ```
 
@@ -151,8 +151,8 @@ fn bit(index: u32): u32 {
     return 1 << index;
 }
 
-fn main(): i32 {
-    return bit(32) as i32;
+fn main(): u32 {
+    return bit(32);
 }
 ```
 
@@ -269,12 +269,12 @@ scalar (checked like `u32 as T`); the only way back is `char.from_u32(x)`, which
 ```crux run expect-exit=3
 module types::chars;
 
-fn main(): i32 {
+fn main(): u32 {
     let c = 'd';
     let offset = c as u32 - 'a' as u32;
     if let back = char.from_u32(0x41 + offset) {
         if (back == 'D' && b'A' == 65) {
-            return offset as i32;
+            return offset;
         }
     }
     return 100;
@@ -375,9 +375,9 @@ fn width(text: StringView): usize {
     return text.byte_len();
 }
 
-fn main(): i32 {
+fn main(): usize {
     let greeting: StringView = "h\u{e9}!";   // 'h', two bytes for U+00E9, '!'
-    return (width(greeting) + width("x")) as i32;
+    return width(greeting) + width("x");
 }
 ```
 
@@ -395,21 +395,21 @@ end inside a multi-byte scalar panics `P0006`. Text views are read-only, so `&mu
 ```crux run expect-exit=4
 module types::text_slices;
 
-fn main(): i32 {
+fn main(): usize {
     let word = "h\u{e9}llo";          // U+00E9 takes bytes 1 and 2
     let accent = word[1..3];         // "\u{e9}"
     let rest = word[3..];            // "llo"
-    return (accent.byte_len() + rest.byte_len() - word[..1].byte_len()) as i32;
+    return accent.byte_len() + rest.byte_len() - word[..1].byte_len();
 }
 ```
 
 ```crux run expect-panic="index out of bounds"
 module types::text_split;
 
-fn main(): i32 {
+fn main(): usize {
     let word = "h\u{e9}llo";
     let half = word[0..2];           // ends inside U+00E9
-    return half.byte_len() as i32;
+    return half.byte_len();
 }
 ```
 
@@ -429,13 +429,13 @@ static `StringView` as `"..."`.
 ```crux run expect-exit=31
 module types::raw_text;
 
-fn main(): i32 {
+fn main(): usize {
     let quote = """She said "hi" \n""";   // 16 bytes: `\n` stays a backslash and an n
     let poem = """
         roses
           violets
         """;                                  // "roses\n  violets": 15 bytes
-    return (quote.byte_len() + poem.byte_len()) as i32;
+    return quote.byte_len() + poem.byte_len();
 }
 ```
 
@@ -453,7 +453,7 @@ one as `<ref T>`, and a plain struct field cannot hold one.
 ```crux run expect-exit=7
 module types::c_text;
 
-fn main(): i32 {
+fn main(): usize {
     let name = c"crux";          // 4 bytes + NUL
     let wide = w"\u{1F600}!";    // 3 UTF-16 units (a surrogate pair, '!') + NUL
     if (name.bytes()[0] != 99) { // 'c'
@@ -461,7 +461,7 @@ fn main(): i32 {
     }
     let p: const c_char* = name.ptr();
     discard p;
-    return (name.len() + wide.len()) as i32;
+    return name.len() + wide.len();
 }
 ```
 
@@ -482,10 +482,10 @@ hole has no allocation-free value on its own: it needs a handler target such as
 ```crux run expect-exit=12
 module types::interpolated;
 
-fn main(): i32 {
+fn main(): usize {
     let greeting = $"he{"ll" + "o"} {{x}}";   // "hello {x}": 9 bytes
     let joined = "ab" + "c";                  // folded at compile time: 3 bytes
-    return (greeting.byte_len() + joined.byte_len()) as i32;
+    return greeting.byte_len() + joined.byte_len();
 }
 ```
 
@@ -595,7 +595,7 @@ module types::utf8_walk;
 
 import std::string::utf8;
 
-fn main(): i32 {
+fn main(): usize {
     var out: u8[4] = [0, 0, 0, 0];
     let written = utf8::encode('\u{1F600}', &mut out);
     if (written != utf8::encoded_len('\u{1F600}')) {
@@ -603,7 +603,7 @@ fn main(): i32 {
     }
     if let step = utf8::decode_next(&out, 0) {
         if (step.scalar == '\u{1F600}') {
-            return step.length as i32;
+            return step.length;
         }
     }
     return 101;

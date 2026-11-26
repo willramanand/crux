@@ -85,8 +85,8 @@ pub fn Error.description(self: &Self): StringView {
     };
 }
 
-/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)` later, D939).
-pub fn os_error(code: i32): Error {
+/// Std-internal (SO.1 D945: a sibling leaf calls it; `pub(std)`, D939).
+pub(std) fn os_error(code: i32): Error {
     return Error { kind: kind_of(code), code: code };
 }
 

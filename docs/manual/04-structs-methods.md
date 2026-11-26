@@ -349,12 +349,12 @@ fn draw(p: &Pipeline<NoGroups, u32, Vertex>): u32 {
     return p.groups();
 }
 
-fn main(): i32 {
+fn main(): u32 {
     let tri: Pipeline<NoGroups, u32, Vertex> = make(3);
     if (memory::size_of<Pipeline<NoGroups, u32, Vertex>>() != 4) {
         return 1;
     }
-    return (draw(&tri) - 3) as i32;
+    return draw(&tri) - 3;
 }
 ```
 

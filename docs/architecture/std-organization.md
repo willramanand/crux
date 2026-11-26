@@ -88,8 +88,9 @@ coll|os|platform.` Leaves name their facade. Checker: every std source file has 
 ## Visibility
 
 `pub` = user API. Std-internal items (all of `sys::*`, `sys::rt`, `memory::core` raw helpers, test hooks) need a
-std-only visibility: D939 proposes `pub(std)` (visible to shipped std units only, as sealed StringView methods are
-today); until then they stay `pub` and doc says "std-internal".
+std-only visibility: D939 `pub(std)` (visible to shipped std units only, as sealed StringView methods are). Done
+SO.2 slice 3: every top-level `pub` of `sys::{posix, windows, rt}` + the D945 helpers is `pub(std)`
+(`scripts/mark_std_internal.py`, 116 items); `sys::windows::cmdline.split` stays `pub` (its MSVC vectors are a user-level test).
 
 ## Comparison
 

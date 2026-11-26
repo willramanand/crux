@@ -126,11 +126,11 @@ fn sum(view: View): u32 {
     return total;
 }
 
-fn main(): i32 {
+fn main(): u32 {
     var row: Byte[8] = [1; 8];
     fill(row[2..8], 4);
     let head: View = row[0..4];
-    return (sum(head) + sum(&row)) as i32;
+    return sum(head) + sum(&row);
 }
 ```
 
@@ -409,12 +409,12 @@ module arrays::splits_mut;
 
 import std::slice;
 
-fn main(): i32 {
+fn main(): u32 {
     var xs: u32[4] = [1, 2, 3, 4];
     let s = slice::split_at_mut<u32>(&mut xs, 2);
     s.left[0] = s.right[1] * 10;
     s.right[0] = 0;
-    return (xs[0] + xs[1] + xs[2]) as i32;
+    return xs[0] + xs[1] + xs[2];
 }
 ```
 
@@ -423,11 +423,11 @@ module arrays::splits;
 
 import std::slice;
 
-fn main(): i32 {
+fn main(): u32 {
     let xs: u32[4] = [30, 2, 3, 7];
     let s = slice::split_first<u32>(&xs);
     let halves = slice::split_at<u32>(s.rest, 2);
-    return (*s.first + halves.left[0] + halves.right[0] + 3) as i32;
+    return *s.first + halves.left[0] + halves.right[0] + 3;
 }
 ```
 

@@ -287,6 +287,15 @@ fn reserved_token(src: StringView, t: lex::Token): bool {
     return false;
 }
 
+// SO.2 D939: `pub` or `pub(std)` before a top-level declaration.
+fn visibility(src: StringView, p: &mut Layout) {
+    if (eat(src, p, "pub") && at(src, p, "(")) {
+        mark_need(src, p, "(", tight);
+        need(src, p, "std");
+        need(src, p, ")");
+    }
+}
+
 fn identifier(src: StringView, p: &mut Layout) {
     if (lex::code(p.tok.kind) != 0 || reserved(src, p)) {
         fail(p);
@@ -1054,6 +1063,9 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
     var t = p.tok;
     if (spells(src, t, "pub")) {
         t = lex::next(src, t.end);
+        if (spells(src, t, "(")) { // D939 `pub(std)`
+            t = lex::next(src, lex::next(src, lex::next(src, t.end).end).end);
+        }
     }
     let second = lex::next(src, t.end);
     let third = lex::next(src, second.end);
@@ -1922,7 +1934,7 @@ pub fn parse(src: StringView, p: &mut Layout) {
             expression(src, p, 1, true, false);
             need(src, p, ";");
         } else {
-            eat(src, p, "pub");
+            visibility(src, p);
             if (eat(src, p, "import")) {
                 // R5.3d: `pub import a::X;` re-export.
                 path(src, p);
