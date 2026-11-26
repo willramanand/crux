@@ -15,7 +15,7 @@ struct MemoryOperation {
     std::string_view signature;
 };
 
-inline constexpr std::array<MemoryOperation, 18> memory_operations = {{
+inline constexpr std::array<MemoryOperation, 19> memory_operations = {{
     {"size_of", "size_of<T>(): usize"},
     {"align_of", "align_of<T>(): usize"},
     {"offset_of", "offset_of<T>(.field): usize"},
@@ -24,6 +24,7 @@ inline constexpr std::array<MemoryOperation, 18> memory_operations = {{
     {"bytes_of", "bytes_of(v: &T): Slice<u8>"},
     {"bytes_of_mut", "bytes_of_mut(v: &mut T): SliceMut<u8>"},
     {"zeroed", "zeroed<T>(): T"},
+    {"c_zeroed", "c_zeroed<T>(): T"}, // RF1.g: zero-valid T (padding / null pointers ok)
     {"read_from", "read_from<T>(bytes: Slice<u8>, offset: usize): T"},
     {"forget", "forget<T>(value: T)"},
     {"copy", "unsafe copy<T>(source: const T*, dest: T*, count: usize)"},

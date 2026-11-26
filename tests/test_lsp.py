@@ -6353,6 +6353,27 @@ class LspTests(unittest.TestCase):
         self.assertIn('order: MemoryOrder',listed['fence'])
         self.assertEqual(client.stop(),0)
 
+    def test_memory_completion(self):
+        # rf1-c nit: `memory::` lists every compiler-provided operation from the shared table,
+        # incl. RF1.g `c_zeroed` (checker + std have it; the table did not).
+        text=('module main;\nimport std::memory;\n\n'
+              'fn main(): i32 {\n    return 0;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        edited=text.replace('    return 0;','    let r = memory::;\n    return 0;')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                                                'contentChanges':[{'text':edited}]})
+        at=edited.index('memory::;')+len('memory::')
+        items=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                       'position':position(edited,at,False)})['items']
+        listed={i['label']:i.get('detail') or '' for i in items}
+        for label in ('zeroed','c_zeroed','size_of','alloc'):
+            self.assertIn(label,listed)
+        self.assertEqual([i['label'] for i in items].count('c_zeroed'),1)
+        self.assertEqual(client.stop(),0)
+
     def test_plain_failure_reason_diagnostic(self):
         # c-raw-mem-ed3 (D-C99): the E0832 diagnostic (shown on hover by editors) names why
         # the instance is not Plain: here the padding gap of `Pad` at its bound use.
