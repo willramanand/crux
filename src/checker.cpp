@@ -3730,6 +3730,7 @@ struct Binding {
     std::string link_name;
     bool poisoned = false;
     bool foreign = false; // R6a.7 slice 4: an `extern C let / var` (link_name = the C symbol)
+    const Constant* view = nullptr; // RF1.c (D1029): a static view constant (uses = its literal)
 };
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
@@ -5883,7 +5884,8 @@ class Checker {
     }
     void validate_qualification(const E& e) {
         static_path(*e);
-        if (e->kind == Expr::Call && payloadless_variant_receiver(*e)) {
+        if (e->kind == Expr::Call &&
+            (payloadless_variant_receiver(*e) || qualified_constant_receiver(*e))) {
             // RF1.j (F-013): `E.v.m(..)` / `q::E.v.m(..)` calls `m` on the variant value.
             const auto dot = e->text.find_last_of('.');
             auto object = std::make_unique<Expr>();
@@ -6186,6 +6188,10 @@ class Checker {
         }
         if (index) {
             index_name(e);
+        }
+        if (static_view_literal(*found)) {
+            view_constant_use(e, *found);
+            return true;
         }
         e.type = found->type;
         e.symbol = found->symbol;
@@ -8398,8 +8404,10 @@ class Checker {
                 if (c.poisoned) {
                     throw Poisoned{};
                 }
-                return {c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
-                        c.link_name};
+                Binding b{c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
+                          c.link_name};
+                b.view = static_view_literal(c) ? &c : nullptr;
+                return b;
             }
             for (const auto& g : target->globals) {
                 if (!g.is_static || g.name != member) {
@@ -10171,6 +10179,21 @@ class Checker {
         return std::ranges::any_of(enumeration->variants, [&](const auto& v) {
             return v.name == tag && v.fields.empty() && !v.inactive;
         });
+    }
+    // RF1.c: a Call `q::C.m(..)` whose `q::C` is a constant of another module
+    // (`assets::NAME.bytes()`) calls `m` on the constant's value.
+    bool qualified_constant_receiver(const Expr& e) {
+        if (!e.module_segments || e.type_args || functions.contains(e.text)) {
+            return false;
+        }
+        const auto last = e.text.find_last_of('.');
+        if (last == std::string::npos || last == 0) {
+            return false;
+        }
+        const auto selected = module_member(program, unit, e.text.substr(0, last));
+        return selected && selected->first->constant_index &&
+               selected->second.find('.') == std::string::npos &&
+               find_constant(*selected->first, selected->second);
     }
     bool constant_receiver(const std::string& text) {
         bool raw = false;
@@ -13869,6 +13892,10 @@ class Checker {
                        e->span);
             }
             index_name(*e);
+            if (b.view) {
+                view_constant_use(*e, *b.view);
+                break;
+            }
             e->type = b.type;
             e->symbol = b.id;
             e->constant = b.constant;
@@ -16053,6 +16080,10 @@ class Checker {
             e->kind = Expr::Name;
             e->text = name;
             e->span = span;
+            if (static_view_literal(*found)) {
+                view_constant_use(*e, *found); // `name: StringView = "x"` in a ref struct
+                return e;
+            }
             e->type = found->type;
             e->symbol = found->symbol;
             e->constant = found->expr->constant;
@@ -16062,6 +16093,23 @@ class Checker {
             return e;
         }
         return nullptr;
+    }
+    // RF1.c (D1029): a use of a static view constant becomes its literal (a static-text loan in
+    // the borrow checker, the shared text global in lowering).
+    static void view_constant_use(Expr& e, const Constant& c) {
+        const Expr& literal = *c.expr;
+        e.kind = Expr::Integer;
+        e.literal = literal.literal;
+        e.text = literal.text;
+        e.embed_pending = literal.embed_pending;
+        e.type = c.type;
+        e.module_segments = 0;
+        e.symbol = -1;
+        e.link_name.clear();
+        e.constant.reset();
+        e.floating_constant.reset();
+        e.is_place = false;
+        e.mutable_place = false;
     }
     // Writes the constant `init` of `type` into `g.image` at `offset`. `Atomic.new(c)` /
     // `InteriorMut.new(c)` are compiler-known constant constructors until `const fn` (D-H4.6):
@@ -16137,6 +16185,22 @@ class Checker {
             s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
         }
         c.type = resolve_type(program, unit, c.type, c.span);
+        if (static_view_literal(c)) {
+            // RF1.c (D1029): static read-only data; each use is the literal itself.
+            constant_initializer = true;
+            expression(c.expr, c.type);
+            constant_initializer = false;
+            if (c.expr->type != c.type) {
+                s.fail("E0102",
+                       "constant '" + c.name + "' has type `" + display_type(c.type) +
+                           "` but its literal is `" + display_type(c.expr->type) + "`",
+                       c.expr->span);
+            }
+            c.symbol = bind(c.name, c.type, false, c.span);
+            scopes.back()[c.name].link_name = c.link_name;
+            scopes.back()[c.name].view = &c;
+            return;
+        }
         if (c.type.contains_ref_struct()) {
             s.fail("E0207", "a ref struct cannot be stored in a global", c.span);
         } else if (c.type.contains_borrow()) {
@@ -21364,6 +21428,13 @@ std::string interface_text(const Module& module) {
     }
     for (const auto& c : module.constants) {
         if (c.public_symbol) {
+            if (static_view_literal(c)) { // RF1.c: the bytes enter the hash, not the text
+                const auto [low, high] = fnv_pair(c.expr->text);
+                out << "const " << c.name << ':' << display_type(c.type) << "=view"
+                    << static_cast<int>(c.expr->literal) << ':' << c.expr->text.size() << ':' << low
+                    << ':' << high << '\n';
+                continue;
+            }
             if (c.expr->floating_constant) {
                 out << "const " << c.name << ':' << c.type.name << '='
                     << floating_bits(*c.expr->floating_constant) << '\n';

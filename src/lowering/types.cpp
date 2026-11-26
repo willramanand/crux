@@ -410,6 +410,9 @@ Init constant_value(const Constant& c) {
 } // namespace
 void Backend::declare_constants(const Unit& unit) {
     for (const auto& c : unit.module.constants) {
+        if (static_view_literal(c)) {
+            continue; // RF1.c (D1029): uses lower as the literal
+        }
         constants[c.link_name] =
             module.global('@' + c.link_name, "internal constant", ir(c.type), constant_value(c));
     }

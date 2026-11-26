@@ -572,3 +572,19 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
 - **Calls:** D1028 [S] an unanchored view of a pointer-method chain (`p.cast<u8>()`, `p.add(n)`) borrows
   the chain's root place `p` (a local / parameter or a field path of one; `raw_view_pointer_root`) as if
   bound to a local first; a chain with no root place stays E0902 (D574); alt: keep E0902.
+
+### RF1.c F-007 static-lifetime borrows
+- Static view constants: `constant()` (checker) accepts a constant whose initializer is one text /
+  bytes literal (`static_view_literal`, crux.hpp) of exactly the constant's type; no global is
+  emitted (lowering `declare_constants` skips it); every use (scope Binding `view`, qualified /
+  item import, field default) becomes the literal (`view_constant_use`): a static-text loan in the
+  borrow checker, the per-module text global in lowering. The interface hash takes the bytes' FNV
+  pair + size. `q::C.m(..)` on a qualified constant now splits like `C.m(..)` (validate_qualification).
+- Results: `static_text_result` (D776) also admits a shared reference whose referent holds no loans
+  (`Slice<u8>`, `&T`, optional / Result of one); verify_return still admits only static-text loans.
+  A call with a borrowed result and no borrow source carries a shared static-text loan (borrowing.cpp
+  Call), so a bound `Slice<u8>` result is live; requirement `fn mk(): &Item;` follows (every impl body
+  is static-only), superseding its old E0902.
+- **Calls:** D1029 [S] "static" = text literals, `@build::embed` / `embed_text` bytes, c / w literals and
+  constants of them; `static` items stay out (interior-mutable, a `&G` result of a no-input fn stays
+  E0204); alt: admit shared borrows of `static` items too. `&mut` results with no input stay E0204.

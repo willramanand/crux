@@ -1014,9 +1014,12 @@ inline bool stores_borrow(const Type& type) {
 // D776: a result whose only borrows are shared ref struct values (`StringView`, `StringView?`,
 // a Result of one): with no borrowed input it can only hold static loans (text literals), so
 // it needs no borrow source. Slice 2c (D780): keyed on the ref struct, not the StringView name.
+// RF1.c (D1029): a shared reference whose referent holds no loans (`Slice<u8>`, `&T`) too; the
+// borrow checker (verify_return) admits only static-text loans in it.
 inline bool static_text_result(const Type& type) {
     if ((type.form == Type::Named && type.ref_struct() && !type.traits->mutable_borrows) ||
-        !type.contains_borrow()) {
+        !type.contains_borrow() ||
+        (type.form == Type::SharedReference && type.element && !type.element->contains_borrow())) {
         return true;
     }
     if (type.form != Type::Optional && type.form != Type::Result) {
@@ -1522,6 +1525,14 @@ struct Constant {
     bool late = false;        // D671 layout-query const: checked after signatures (D690)
     Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
 };
+// RF1.c (D1029): a static view constant's literal (`const B: Slice<u8> = @build::embed(..)`,
+// `const N: StringView = "x"`): each use of the constant is this literal; else nullptr.
+inline const Expr* static_view_literal(const Constant& c) {
+    const Expr& x = *c.expr;
+    const bool view = x.literal == Expr::Literal::Bytes || x.literal == Expr::Literal::Text ||
+                      x.literal == Expr::Literal::CText || x.literal == Expr::Literal::WText;
+    return x.kind == Expr::Integer && view ? &x : nullptr;
+}
 struct Import {
     std::string path, alias;
     Span span;

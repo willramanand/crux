@@ -6020,6 +6020,22 @@ class BorrowChecker {
                 state.set_reachable(available(e.type, result));
                 refresh_presence(result, e.type);
                 filter_results(result);
+            } else if (!e.borrow_source && !capture && !e.store_result &&
+                       e.type.contains_borrow() && state.reachable()) {
+                // RF1.c (D1029): a borrowed result with no borrowed input holds only static
+                // data (the callee's verify_return, D776): a shared static-text loan, so a
+                // bound `Slice<u8>` result is a live reference.
+                std::vector<std::pair<Projection, Type::Form>> paths;
+                borrow_paths(e.type, {}, paths);
+                const Access text{{global_root(static_text_name), {}}, {}, false, true};
+                for (const auto& [at, kind] : paths) {
+                    if (kind == Type::MutableReference) {
+                        continue;
+                    }
+                    auto output = borrow(e, text, false, state);
+                    output.at = at;
+                    result.references.add(output);
+                }
             }
             return result;
         }

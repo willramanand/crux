@@ -1331,7 +1331,8 @@ class CompilerTests(unittest.TestCase):
             ("enum E{bad,} fn f() fails E{return ok(1);} fn main(){}","E0102","error"),
             ("enum E{bad,} fn f():i32 fails E{} fn main(){}","E0108","error"),
             ("enum E{bad,} fn f():i32 fails E{return ok(1);} fn main(){defer f();}","E0303","error"),
-            ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0204","error"),
+            # RF1.c (D1029): no borrowed input -> only static loans may leave.
+            ("enum E{bad,} fn f():Result<&i32,E>{let x:i32=1;return ok(&x);} fn main(){}","E0204","error"),
             ("fn f():Result<i32,void>{} fn main(){}","E0102","error"),
             ("enum E{bad,} fn main(){let r:Result<i32,E>=.ok{payload:1};discard r;}","E0102","error"),
         ]
@@ -10010,6 +10011,43 @@ fn main():i32{
                     "    let w = V { ptr: &raw mut c };\n    return (*leak(&w, &raw mut c)) as i32;\n}\n",
                     "E0204")
 
+    def test_static_view_constants_and_results(self):
+        # RF1.c (F-007, D1029): `@build::embed` bytes / text literals as `pub const` values and as
+        # results of a fn with no borrowed input (only static loans may leave; the call carries a
+        # static loan). O0 + O2, across modules. Old code: E0204 at the const / the signature.
+        files = {
+            "main.cx": "module main;\nimport assets;\nimport std::string::StringView;\n"
+                       "ref struct Opts { title: StringView = \"win\"; w: u32 = 4; }\n"
+                       "fn main(): i32 {\n    let o = Opts { .. };\n    let a = assets::blob();\n"
+                       "    let b = assets::BLOB;\n    if (a[0] != 97 || b[5] != 102) { return 1; }\n"
+                       "    return (b.len() + a.len() + assets::text().len() + assets::name().bytes().len()"
+                       " + assets::NAME.bytes().len() + o.title.bytes().len() + o.w as usize) as i32;\n}\n",
+            "assets.cx": "module assets;\nimport std::string::StringView;\n"
+                         "pub const BLOB: Slice<u8> = @build::embed(\"blob.bin\");\n"
+                         "pub const NAME: StringView = \"rhift\";\n"
+                         "pub fn blob(): Slice<u8> { return BLOB; }\n"
+                         "pub fn text(): Slice<u8> { return \"abc\".bytes(); }\n"
+                         "pub fn name(): StringView { return NAME; }\n",
+            "blob.bin": "abcdef",
+        }
+        self.import_program(files, exit_code=32)
+        head = "module main;\nimport std::string::StringView;\n"
+        cases = {
+            "local slice": ("fn f(): Slice<u8> { let a: u8[3] = [1, 2, 3]; return (&a)[0..3]; }", "E0204"),
+            "static place": ("static G: u8[3] = [1, 2, 3];\nfn f(): Slice<u8> { return (&G)[0..3]; }", "E0204"),
+            "local ref": ("fn f(): &u32 { let a: u32 = 1; return &a; }", "E0204"),
+            "mut result": ("fn f(): &mut u8 { var a: u8 = 1; return &mut a; }", "E0204"),
+            "closure capture": ("fn f(): i32 { let a: u8[3] = [1, 2, 3]; let s = (&a)[0..3];"
+                                " let h = fn(): Slice<u8> { return s; }; let y = h(); return y.len() as i32; }", "E0204"),
+            "const of const": ("const B: Slice<u8> = \"ab\".bytes();", "E0204"),
+            "const type": ("const B: StringView = c\"x\";", "E0102"),
+            "const write": ("const N: StringView = \"x\";\nfn f() { N = \"y\"; }", "E0106"),
+            "static text": ("static S: StringView = \"x\";", "E0207"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(case=name):
+                self.reject(head + body + "\nfn main(): i32 { return 0; }\n", code)
+
     def test_ref_struct_field_overwrite_drop(self):
         # HX1.3 (HX1.2 review, D1000): overwriting a field holding a ref struct with a drop fn
         # (`h.g = G{..}`) drops the old value there, the same exclusive use of its carried loans
@@ -10287,10 +10325,15 @@ fn main():i32{
     def test_requirement_without_borrowed_input_has_no_source(self):
         # R4-14 s1 review nit: a static requirement with a borrowed result and no borrowed input
         # had its source set to parameter 0 (none exists), so the call carried no loans and was
-        # accepted silently. Old code: accepted.
-        self.reject("module main;\nstruct Item { n: i32; }\ninterface P { fn mk(): &Item; }\n"
-                    "fn g<T: P>(): i32 { let r = T.mk(); return r.n; }\nfn main() {}\n", "E0902",
-                    status="unsupported")
+        # accepted silently. Old code: accepted. RF1.c (D1029): such a result holds only static
+        # data (every impl's body may return only static loans), so the call carries a static
+        # loan: accepted, and an impl returning a static's place is E0204.
+        head = "module main;\nstruct Item { n: i32; }\ninterface P { fn mk(): &Item; }\n"
+        self.accept(head + "fn g<T: P>(): i32 { let r = T.mk(); return r.n; }\nfn main() {}\n")
+        self.reject(head + "struct A impl P { x: i32; }\nstatic G: Item = Item { n: 4 };\n"
+                    "fn A.mk(): &Item { return &G; }\n"
+                    "fn g<T: P>(): i32 { let r = T.mk(); return r.n; }\n"
+                    "fn main(): i32 { return g<A>(); }\n", "E0204")
 
     def test_requirement_ref_struct_result_borrows_self(self):
         # SA.7: a requirement returning a ref struct (`StringView`) borrows from `self` like the
