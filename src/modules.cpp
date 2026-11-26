@@ -370,16 +370,19 @@ class Loader {
     // pick the leaf module file. A module file counts only when its name matches exactly.
     // PF1.d (P-010): every OS runs the check; Linux mounts can fold case too (WSL DrvFs `/mnt/c`,
     // ext4 casefold, FAT / exFAT, SMB). It runs only after a probe hit, so misses cost nothing.
+    // A parent the process can traverse but not list (Linux `--x` dir) keeps the probe hit:
+    // the case check needs the listing, and refusing a file the OS just opened by name would
+    // break imports that worked before the check ran on every OS.
     static bool exact_case(const fs::path& path) {
         std::error_code error;
         const auto want = path.filename();
-        for (fs::directory_iterator it(path.parent_path(), error), end; !error && it != end;
-             it.increment(error)) {
+        fs::directory_iterator it(path.parent_path(), error);
+        for (const fs::directory_iterator end; !error && it != end; it.increment(error)) {
             if (it->path().filename() == want) {
                 return true;
             }
         }
-        return false;
+        return static_cast<bool>(error);
     }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;

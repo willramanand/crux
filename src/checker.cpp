@@ -12227,6 +12227,8 @@ class Checker {
         }
         return found;
     }
+    // L-6: element enums already given their one Flags<E> E0102.
+    std::unordered_set<const Enumeration*> flag_enums_reported;
     // L-6 (D1045): the element enum `E` of an expected `std::flags::Flags<E>`, else null.
     const Type* flags_element(const Type& type) const {
         if (type.form != Type::Named) {
@@ -12257,26 +12259,31 @@ class Checker {
             return false; // not a variant of E: the ordinary path reports it
         }
         const Enumeration& enumeration = *variant->first;
-        for (const auto& v : enumeration.variants) {
-            if (!v.fields.empty()) {
+        // A bad element enum is reported once per enum (not per literal x variant); the
+        // literal then becomes the empty set so no shift by >= 64 is ever computed.
+        const auto payload = std::ranges::find_if(enumeration.variants,
+                                                  [](const auto& v) { return !v.fields.empty(); });
+        const bool too_many = enumeration.variants.size() > 32;
+        const bool bad = payload != enumeration.variants.end() || too_many;
+        if (bad && flag_enums_reported.insert(&enumeration).second) {
+            if (payload != enumeration.variants.end()) {
                 s.fail("E0102",
                        "Flags<" + display_type(*element) + "> needs a fieldless enum; variant '" +
-                           v.name + "' has a payload",
+                           payload->name + "' has a payload",
+                       e->span);
+            } else {
+                s.fail("E0102",
+                       "Flags<" + display_type(*element) + "> holds at most 32 variants; " +
+                           display_type(*element) + " has " +
+                           std::to_string(enumeration.variants.size()),
                        e->span);
             }
-        }
-        if (enumeration.variants.size() > 32) {
-            s.fail("E0102",
-                   "Flags<" + display_type(*element) + "> holds at most 32 variants; " +
-                       display_type(*element) + " has " +
-                       std::to_string(enumeration.variants.size()),
-                   e->span);
         }
         index_variant(e->text, e->span, enumeration, variant->second);
         auto bits = std::make_unique<Expr>();
         bits->kind = Expr::Integer;
         bits->literal = Expr::Literal::Number;
-        bits->text = std::to_string(uint64_t{1} << variant->second);
+        bits->text = bad ? "0" : std::to_string(uint64_t{1} << variant->second);
         bits->span = e->span;
         e->kind = Expr::Initializer;
         e->text.clear();

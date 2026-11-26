@@ -21407,6 +21407,23 @@ fn main(): i32 {
         if ran==0:
             self.skipTest('no case-folding filesystem reachable (set CRUX_CASEFOLD_DIR)')
 
+    def test_import_through_unlistable_dir(self):
+        # rf2e-a nit: the exact-case check lists the parent dir; a traversable but unreadable
+        # `--x` dir (Linux) cannot be listed, so the probe hit stands (it used to fail E0110).
+        if os.name=='nt' or not hasattr(os,'geteuid') or os.geteuid()==0:
+            self.skipTest('needs a non-root POSIX user (root lists any dir)')
+        folder=Path(tempfile.mkdtemp(prefix='crux-x-dir-'))
+        try:
+            (folder/'kit').mkdir()
+            (folder/'kit/span.cx').write_text('module kit::span; pub fn width():i32{return 5;}',encoding='utf-8')
+            (folder/'main.cx').write_text('module app; import kit::span; fn main():i32{return span::width()-5;}',encoding='utf-8')
+            os.chmod(folder/'kit',0o111)
+            data=self.envelope(self.invoke('check',folder/'main.cx','--format','json'))
+            self.assertEqual(data['diagnostics'],[],data)
+        finally:
+            os.chmod(folder/'kit',0o755)
+            shutil.rmtree(folder,ignore_errors=True)
+
     def test_native_flag_sets(self):
         # L-6 (D1045-D1048): std::flags::Flags<E> over a fieldless enum; `.a | .b` where a set
         # is expected, one u32 bit per variant in declaration order.
@@ -21434,6 +21451,17 @@ fn main(): i32 {
             enum Shape { dot, line { n: i32 } }
             fn main() { let f: Flags<Shape> = .dot; }''','E0102')
         self.reject(head+'fn main() { let u = Usage.index; let f: Flags<Usage> = u; }','E0102')
+        # rf2e-a nits: > 32 variants and payload enums give one E0102 per enum (not per literal
+        # x variant), and variant 69 never computes `1 << 69` in the compiler.
+        wide=', '.join(f'v{i}' for i in range(70))
+        data=self.reject(f'''module app; import std::flags::Flags;
+            enum Wide {{ {wide} }}
+            fn main() {{ let a: Flags<Wide> = .v69; let b: Flags<Wide> = .v1 | .v68; }}''','E0102')
+        self.assertEqual([d['code'] for d in data['diagnostics']].count('E0102'),1,data)
+        data=self.reject('''module app; import std::flags::Flags;
+            enum Shape { dot, line { n: i32 }, arc { r: i32 } }
+            fn main() { let f: Flags<Shape> = .dot; let g: Flags<Shape> = .dot; }''','E0102')
+        self.assertEqual([d['code'] for d in data['diagnostics']].count('E0102'),1,data)
 
     def test_target_os_selection_native(self):
         expected=1 if os.name=='nt' else 2
