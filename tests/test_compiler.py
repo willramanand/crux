@@ -21340,6 +21340,37 @@ fn main(): i32 {
             data=self.envelope(self.invoke('check',source,'--format','json'))
             self.assertEqual(data['diagnostics'][0]['code'],code,data)
 
+    def test_symbol_import_on_case_folding_mount(self):
+        # PF1.d (P-010): `import kit::Span` probes `kit/Span.cx`; a case-folding filesystem
+        # finds `kit/span.cx` there, which must not count (the facade `kit.cx` re-exports Span).
+        # Linux used to skip the exact-case check: WSL DrvFs `/mnt/c` hit E0112.
+        roots=[Path(tempfile.gettempdir())]
+        if sys.platform.startswith('linux'):
+            roots+=[Path(p) for p in (os.environ.get('CRUX_CASEFOLD_DIR',''),'/mnt/c/Windows/Temp') if p]
+        files={'main.cx':'module app; import kit::Span; fn main():i32{let s=Span{width:5}; return s.width-5;}',
+               'kit.cx':'module kit; pub import kit::span::Span;',
+               'kit/span.cx':'module kit::span; pub struct Span{pub width:i32;}'}
+        ran=0
+        for root in roots:
+            try:
+                folder=Path(tempfile.mkdtemp(prefix='crux-case-',dir=root))
+            except OSError:
+                continue
+            try:
+                (folder/'probe.cx').write_text('',encoding='utf-8')
+                if not (folder/'PROBE.cx').exists():
+                    continue  # case-sensitive here: nothing to prove
+                for name,text in files.items():
+                    (folder/name).parent.mkdir(parents=True,exist_ok=True)
+                    (folder/name).write_text(text,encoding='utf-8')
+                data=self.envelope(self.invoke('check',folder/'main.cx','--format','json'))
+                self.assertEqual(data['diagnostics'],[],data)
+                ran+=1
+            finally:
+                shutil.rmtree(folder,ignore_errors=True)
+        if ran==0:
+            self.skipTest('no case-folding filesystem reachable (set CRUX_CASEFOLD_DIR)')
+
     def test_target_os_selection_native(self):
         expected=1 if os.name=='nt' else 2
         self.native(f'''module targets;

@@ -368,8 +368,9 @@ class Loader {
     // SO.1 (D-B3): on a case-insensitive filesystem (Windows, macOS default) `std/time/Duration.cx`
     // exists when `std/time/duration.cx` does, so the symbol import `std::time::Duration` would
     // pick the leaf module file. A module file counts only when its name matches exactly.
-    static bool exact_case([[maybe_unused]] const fs::path& path) {
-#if defined(_WIN32) || defined(__APPLE__)
+    // PF1.d (P-010): every OS runs the check; Linux mounts can fold case too (WSL DrvFs `/mnt/c`,
+    // ext4 casefold, FAT / exFAT, SMB). It runs only after a probe hit, so misses cost nothing.
+    static bool exact_case(const fs::path& path) {
         std::error_code error;
         const auto want = path.filename();
         for (fs::directory_iterator it(path.parent_path(), error), end; !error && it != end;
@@ -379,9 +380,6 @@ class Loader {
             }
         }
         return false;
-#else
-        return true;
-#endif
     }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
