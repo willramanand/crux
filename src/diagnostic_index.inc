@@ -28,7 +28,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"10-modules.md", "Modules, `pub` and imports", "The path must match the file", "the-path-must-match-the-file"},
     {"12-targets.md", "Targets and `@target`", "Errors", "errors"},
     {"12-targets.md", "Targets and `@target`", "Choosing a definition", "choosing-a-definition"},
-    {"12-targets.md", "Targets and `@target`", "Errors", "errors"},
+    {"12-targets.md", "Targets and `@target`", "Combining conditions, blocks, variants and arms", "combining-conditions-blocks-variants-and-arms"},
     {"12-targets.md", "Targets and `@target`", "Errors", "errors"},
     {"11-arrays-views.md", "Arrays and views", "Variadic `params`", "variadic-params"},
     {"03-types.md", "Types and numeric checks", "Text literals and `StringView`", "text-literals-and-stringview"},
