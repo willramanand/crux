@@ -19,7 +19,8 @@ Gates (commands as in docs/archive/fast-builds-p1b-plan.md "Gates" and .githooks
   G5 ir-snapshot       ir_snapshot.py snapshot <BuildDir>\cruxc.exe <SnapshotRef's sibling "corpus"> + diff vs -SnapshotRef
   G6 lowering-escapes  scripts/check_lowering_escapes.py
   G7 perf-gate         ctest -C Fast -L ^perf-gate$ --no-tests=error
-  G8 check-cpp         scripts/check-cpp.ps1 -RequireCommitted (format + tidy)
+  G8 check-cpp         scripts/check-cpp.ps1 -RequireCommitted (format + tidy); -TidySince <ref> = step mode: tidy only
+                       sources changed since the merge base with <ref> + includers of changed headers (pre-push stays full)
   G10 tsan             wsl bash <mirror>/scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
   G11 debugger         ctest -L debugger-ext (gdb / cdb cases, D292; G3 + G4 exclude the label; a missing debugger FAILS)
 Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 G11 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5 G11;
@@ -44,10 +45,13 @@ param(
     [string]$SnapshotRef,
     [int]$TimeoutMin = 60,
     [string[]]$GateEnv = @(),
+    [string]$TidySince,
     [switch]$Serial,
     [switch]$MirrorOnly
 )
 $ErrorActionPreference = 'Stop'
+# G3 runs ~57 min serially on a loaded host (2026-11-25: 3366-3609 s), so the 60 min default killed passing runs.
+if (!$PSBoundParameters.ContainsKey('TimeoutMin') -and ($Gates -join ',') -match 'G3') { $TimeoutMin = 120 }
 # Invoke-Step needs .NET Core (ProcessStartInfo.ArgumentList, Process.Kill(bool)); under Windows PowerShell 5
 # those fail mid-gate with an unrelated-looking error, so refuse up front.
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -325,6 +329,7 @@ function Invoke-Gate([string]$Gate, [string]$log) {
         }
         'G8' {
             $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts 'check-cpp.ps1'), '-RequireCommitted', '-BuildDirectory', $BuildDir)
+            if ($TidySince) { $arguments += @('-ChangedSince', $TidySince) }
             $step = Invoke-Step (Get-ToolPath 'powershell') $arguments $log $Worktree
             if ($step.Rc -eq 0) { return @{ Ok = $true; Counts = "$([regex]::Matches($step.Text, '(?m)^Checking ').Count) files" } }
             $why = if ($step.TimedOut) { "timeout after $TimeoutMin min" } else { "rc=$($step.Rc) $(Get-LastLine $step.Text)" }
@@ -406,7 +411,11 @@ function Initialize-GateLog([string]$Gate) {
     # ctest gates on a shared host: hang guards in the test harnesses scale with the CPU load sampled
     # now (tests/host_timing.py); -GateEnv or the caller's environment wins (gate-speed-t1.md ### G2 load flake).
     if ($Gate -in @('G2', 'G3') -and !$script:stepEnvironment.Contains('CRUX_TEST_TIMEOUT_SCALE') -and !$env:CRUX_TEST_TIMEOUT_SCALE) {
-        $script:stepEnvironment['CRUX_TEST_TIMEOUT_SCALE'] = Get-TimeoutScale
+        $scale = Get-TimeoutScale
+        # G3 lasts ~1 h and the load sampled at its start says little about the rest (2026-11-25: three
+        # ir-sink-equivalence compile-time-limit kills while lanes built, each passing alone): floor 2, cap stays 4.
+        if ($Gate -eq 'G3' -and [double]::Parse($scale, [Globalization.CultureInfo]::InvariantCulture) -lt 2) { $scale = '2' }
+        $script:stepEnvironment['CRUX_TEST_TIMEOUT_SCALE'] = $scale
     }
     if ($script:stepEnvironment.Count) {
         $shown = ($script:stepEnvironment.Keys | ForEach-Object { "$_=$($script:stepEnvironment[$_])" }) -join ' '

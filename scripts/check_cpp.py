@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,37 @@ def tidy_files(command, sources, build, env, root=ROOT):
         raise RuntimeError(f"clang-tidy failed in {len(failed)} file(s):\n"+"\n".join(f"  {name}" for name in failed))
 
 
+# Files whose change can alter the tidy result of any source: the step scope falls back to every source.
+TIDY_GLOBAL_INPUTS={".clang-tidy","CMakeLists.txt","scripts/check_cpp.py"}
+INCLUDE=re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]',re.M)
+
+
+def changed_scope(sources,ref,root=ROOT):
+    """Sources to tidy in step mode: changed sources, plus every source that includes (directly or through other
+    project headers) a changed header. Any global tidy input changed -> all sources."""
+    base=subprocess.check_output(["git","merge-base",ref,"HEAD"],cwd=root,text=True).strip()
+    changed={line.strip() for line in subprocess.check_output(["git","diff","--name-only",base,"--"],cwd=root,text=True).splitlines() if line.strip()}
+    changed|={line.strip() for line in subprocess.check_output(["git","ls-files","--others","--exclude-standard","--","src","tests"],cwd=root,text=True).splitlines() if line.strip()}
+    if changed&TIDY_GLOBAL_INPUTS:
+        print(f"clang-tidy scope: all {len(sources)} sources (global tidy input changed since {ref})")
+        return sources
+    project=[path for directory in (root/"src",root/"tests") for path in directory.rglob("*") if path.is_file()]
+    includes={}
+    for path in project:
+        if path.suffix.lower() in {".cpp",".cc",".cxx",".h",".hpp",".hh",".hxx",".in"}:
+            includes[path]={Path(name).name for name in INCLUDE.findall(path.read_text(encoding="utf-8",errors="replace"))}
+    dirty={Path(name).name for name in changed if Path(name).suffix.lower() in {".h",".hpp",".hh",".hxx",".in"}}
+    grew=True
+    while grew:  # headers that include a dirty header are dirty too
+        grew=False
+        for path,names in includes.items():
+            if path.suffix.lower()!=".cpp" and path.name not in dirty and names&dirty:
+                dirty.add(path.name); grew=True
+    picked=[path for path in sources if path.relative_to(root).as_posix() in changed or includes.get(path,set())&dirty]
+    print(f"clang-tidy scope: {len(picked)} of {len(sources)} sources (changed since {ref})")
+    return picked
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir",type=Path,default=ROOT/("build" if os.name=="nt" else "build-linux"))
@@ -87,6 +119,8 @@ def main():
     selection=parser.add_mutually_exclusive_group()
     selection.add_argument("--format-only",action="store_true")
     selection.add_argument("--tidy-only",action="store_true")
+    parser.add_argument("--changed-since",metavar="REF",help="step mode: clang-tidy only sources changed since the merge base "
+                        "with REF, plus sources that include a changed header (format still checks every file; pre-push stays full)")
     parser.add_argument("--clang-format")
     parser.add_argument("--clang-tidy")
     args=parser.parse_args()
@@ -117,7 +151,7 @@ def main():
         env=dict(os.environ)
         if os.name=="nt" and cache.get("CRUX_HOST_INCLUDE"):
             env["INCLUDE"]=cache["CRUX_HOST_INCLUDE"]
-        tidy_files([tidy],sources,build,env)
+        tidy_files([tidy],changed_scope(sources,args.changed_since) if args.changed_since else sources,build,env)
     if args.format_only: print("C++ formatting checks passed.")
     elif args.tidy_only: print("clang-tidy checks passed.")
     else: print("C++ formatting and clang-tidy checks passed.")

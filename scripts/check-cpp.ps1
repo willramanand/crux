@@ -1,7 +1,8 @@
 param(
     [string]$BuildDirectory,
     [switch]$FixFormat,
-    [switch]$RequireCommitted
+    [switch]$RequireCommitted,
+    [string]$ChangedSince
 )
 $ErrorActionPreference = 'Stop'
 $repoPath = Split-Path -Parent $PSScriptRoot
@@ -11,5 +12,6 @@ $arguments = @((Join-Path $PSScriptRoot 'check_cpp.py'))
 if ($BuildDirectory) { $arguments += @('--build-dir', $BuildDirectory) }
 if ($RequireCommitted) { $arguments += '--require-committed' }
 if ($FixFormat) { $arguments += '--fix-format' }
+if ($ChangedSince) { $arguments += @('--changed-since', $ChangedSince) }
 & $pythonPath.FullName @arguments
 if ($LASTEXITCODE -ne 0) { throw 'C++ quality checks failed.' }
