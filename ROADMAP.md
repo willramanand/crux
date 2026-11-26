@@ -1548,6 +1548,8 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
   - [x] HX1.7 [O] tooling + untrusted input (lane C after HX1.6)
   - [x] HX1.8 [O] phase end + concept ledger + exit (all lanes merged) - G1 G8 G2 G5 + G3 Win green on tip; G4 = 7 pre-existing
     harness fails (fixed by g4-fix); G10 / B / B2 / T1-T3 not run (lead stopped reruns); HX1 exit box left open; D1017 = user call
+    Exit benches (`pf1-b` 2026-11-26): T1 perf-gate-timed Win + Linux PASS; phase_bench record 2026-11-26b (10k noop x4 flag, contended);
+    T2 / T3 no paired verdict: baseline 0.3.13 cannot parse the generated project (D1044) -> hardening-debt.md `## HX1 exit benches` rows (HX2)
 
 ## S Self-hosting (formatter first, then compiler; parallel lane to G; design doc first)
 
