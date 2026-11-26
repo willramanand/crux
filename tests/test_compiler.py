@@ -9391,8 +9391,8 @@ fn main():i32{
                     "fn main():i32{return 0;}", "E0204")
         # Storage: only where a ref struct may live.
         self.reject("module m; struct H<ref T>{t:T;} fn main():i32{return 0;}", "E0207")
-        self.reject("module m; fn arr<ref T>(x:T):void{let a:T[1]=[move x];} fn main():i32{return 0;}",
-                    "E0901", status="unsupported")
+        # PF1.b (D1036): a fixed array of borrowed elements is a transparent loan level -> allowed.
+        self.accept("module m; fn arr<ref T>(x:T):void{let a:T[1]=[move x];} fn main():i32{return 0;}")
         # The result borrows its input: no escape past the source's scope; two inputs need `from`.
         self.reject("module m; fn id<ref T>(x:T):T{return move x;} fn main():i32{let z:u32=0;var r:&u32=&z;"
                     "{let a:u32=3;r=id(&a);}return (*r) as i32;}", "E0204")
