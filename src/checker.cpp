@@ -3297,9 +3297,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (element.name == "void") {
             unit.source->fail("E0102", "array elements must be value types", span);
         }
-        if (stores_borrow(element)) {
-            unit.source->fail("E0901", "arrays of borrowed elements are not implemented", span);
-        }
+        // PF1.b (D1036): arrays and slices of borrowed elements (`StringView[N]`,
+        // `Slice<StringView>`) are values whose loans are the join of their elements' loans;
+        // the borrow checker treats the array level as transparent (r4-rhift-spec-notes.md
+        // `## PF1.b`).
         if (type.length == Type::unsized) {
             return Type::array(std::move(element), Type::unsized);
         }

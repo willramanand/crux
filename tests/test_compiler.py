@@ -5759,8 +5759,9 @@ fn main():i32{
         for body, code in cases.items():
             with self.subTest(body=body):
                 self.reject("module s; " + body, code)
-        self.reject("module s; import std::string::StringView;"
-                    " fn main() { let a: StringView[2] = [\"a\", \"b\"]; }", "E0901", "unsupported")
+        # PF1.b (D1036): arrays of views are supported now (was E0901, test_borrowed_element_arrays).
+        self.accept("module s; import std::string::StringView;"
+                    " fn main() { let a: StringView[2] = [\"a\", \"b\"]; }")
 
     @staticmethod
     def utf8_vector_program():
@@ -9988,6 +9989,105 @@ fn main():i32{
                     data = self.envelope(self.invoke("check", source, "--format", "json", env=env))
                     self.assertEqual(data["status"], "error", data)
                     self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+
+    def test_borrowed_element_arrays(self):
+        # PF1.b (Ptah P-009, r4-rhift-spec-notes.md `## PF1.b`, D1036-D1039): `StringView[N]`,
+        # `Slice<StringView>`, `(&T)[N]` and ref struct fields of them. The array level is
+        # transparent: its loans are the join of its elements', an element read takes them all,
+        # an element write is a weak update. Old compiler: every case E0901 "arrays of borrowed
+        # elements"; a lift without the borrow_cfg index order accepted "element escape".
+        sparse = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1",
+                      CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module main;\nimport std::string::StringView;\nimport std::string::String;\n"
+                "import std::memory;\nfn same(a:StringView,b:StringView):bool{if(a.byte_len()!=b.byte_len()){return false;}"
+                "for(var i:usize=0;i<a.byte_len();i+=1){if(a.byte(i)!=b.byte(i)){return false;}}"
+                "return true;}\n")
+        first = "fn first(xs:Slice<StringView>):StringView from xs{return xs[0];}\n"
+        accepted = {
+            # Ptah router shape: a context list passed as a slice of views (`&a`, `a[0..1]`).
+            "slice param": ("struct Keymap{n:i32;}\nfn Keymap.resolve(self:&Keymap,ctx:Slice<StringView>):i32{"
+                            "var hit:i32=0;for(var i:usize=0;i<ctx.len();i+=1){if(same(ctx[i],\"Editor\")){"
+                            "hit+=self.n;}}return hit;}\nfn main():i32{let km=Keymap{n:21};"
+                            "let ctx:StringView[2]=[\"Editor\",\"Global\"];return km.resolve(&ctx)+km.resolve(ctx[0..1]);}"),
+            "owned views": (first + "fn main():i32{let s=String.from(\"abcd\");var a:StringView[2]=[s.view(),\"x\"];"
+                            "a[1]=s.view();let v:Slice<StringView>=&a;"
+                            "return (first(v).byte_len()+v[1].byte_len()) as i32+34;}"),
+            "loop stores": ("fn main():i32{let s=String.from(\"ab\");var a:StringView[3]=[\"x\";3];"
+                            "for(var i:usize=0;i<3;i+=1){a[i]=s.view();}var n:usize=0;"
+                            "for(var i:usize=0;i<3;i+=1){n+=a[i].byte_len();}return n as i32+36;}"),
+            "reference elements": "fn main():i32{let x:i32=40;let y:i32=2;let a:(&i32)[2]=[&x,&y];return *a[0]+*a[1];}",
+            "nested": "fn main():i32{let a:StringView[2][2]=[[\"a\",\"b\"],[\"cc\",\"d\"]];return a[1][0].byte_len() as i32+40;}",
+            "ref struct field": ("ref struct Ctx{names:StringView[2];}\nfn main():i32{let s=String.from(\"abc\");"
+                                 "let c=Ctx{names:[s.view(),\"zz\"]};return (c.names[0].byte_len()+c.names[1].byte_len()) as i32+37;}"),
+            "optional elements": ("fn main():i32{let s=String.from(\"ab\");var a:(StringView?)[2]=[null,s.view()];"
+                                  "var n:i32=40;if let v=a[1]{n+=v.byte_len() as i32;}return n;}"),
+            "returned array": ("fn pair(s:&String):StringView[2] from s{return [s.view(),\"x\"];}\n"
+                               "fn main():i32{let s=String.from(\"abcd\");let p=pair(&s);"
+                               "return (p[0].byte_len()+p[1].byte_len()) as i32+37;}"),
+            "by-value array": ("fn second(xs:StringView[2]):StringView from xs{return xs[1];}\n"
+                               "fn main():i32{let s=String.from(\"ab\");return second([\"x\",s.view()]).byte_len() as i32+40;}"),
+            "replace element": ("fn main():i32{let s=String.from(\"ab\");var a:StringView[1]=[\"xyz\"];"
+                                "let old=memory::replace(&mut a[0],s.view());return (old.byte_len()+a[0].byte_len()) as i32+37;}"),
+        }
+        for name, body in accepted.items():
+            with self.subTest(name):
+                self.accept(head + body + "\n", env=sparse)
+                self.native(head + body + "\n", exit_code=42)
+                if name == "slice param":
+                    self.native(head + body + "\n", exit_code=42, mode="release")
+        # An element read ends the array's loans at its last use, so the source may change after
+        # (old compiler: E0202, the base's touch was cleared by the index's prune).
+        last_use = {
+            "element read then write": ("fn main():i32{var x:i32=40;let a:(&i32)[1]=[&x];let n=*a[0];"
+                                        "x=2;return n+x;}"),
+            "element copy then write": ("fn main():i32{var x:i32=40;let a:(&i32)[1]=[&x];let r=a[0];"
+                                        "let n=*r;x=2;return n+x;}"),
+            "element method then push": ("fn main():i32{var s=String.from(\"ab\");let a:StringView[1]=[s.view()];"
+                                          "let n=a[0].byte_len();s.push_str(\"c\");return (n+s.view().byte_len()) as i32+37;}"),
+        }
+        for name, body in last_use.items():
+            for env in (None, sparse):
+                with self.subTest(name, sparse=env is not None):
+                    self.accept(head + body + "\n", env=env)
+            self.native(head + body + "\n", exit_code=42)
+        escape = "fn main():i32{var keep:StringView=\"x\";{let s=String.from(\"abc\");"
+        refused = {
+            # An element view kept past the array's source (RED on the naive lift: accepted).
+            "element escape": (escape + "let a:StringView[1]=[s.view()];let b=a[0];keep=b;}"
+                               "return keep.byte_len() as i32;}", "E0204"),
+            "slice result escape": (first + escape + "let a:StringView[1]=[s.view()];keep=first(&a);}"
+                                    "return keep.byte_len() as i32;}", "E0204"),
+            "subslice escape": (first + escape + "let a:StringView[2]=[s.view(),s.view()];keep=first(a[1..]);}"
+                                "return keep.byte_len() as i32;}", "E0204"),
+            "field element escape": ("ref struct Ctx{names:StringView[2];}\n" + escape +
+                                     "let c=Ctx{names:[s.view(),\"zz\"]};keep=c.names[1];}return keep.byte_len() as i32;}",
+                                     "E0204"),
+            "element reference escape": (escape + "let a:StringView[2]=[s.view(),\"x\"];let e=&a[1];keep=*e;}"
+                                         "return keep.byte_len() as i32;}", "E0204"),
+            # A shorter-lived view stored into a longer-lived array (weak update keeps old loans).
+            "store shorter": ("fn main():i32{var a:StringView[2]=[\"x\",\"y\"];{let s=String.from(\"abc\");"
+                              "a[1]=s.view();}return a[0].byte_len() as i32;}", "E0204"),
+            "loop store dangles": ("fn main():i32{var a:StringView[3]=[\"x\";3];{let s=String.from(\"ab\");"
+                                   "for(var i:usize=0;i<3;i+=1){a[i]=s.view();}}return a[0].byte_len() as i32;}", "E0204"),
+            "replace dangles": ("fn main():i32{var a:StringView[1]=[\"xyz\"];{let s=String.from(\"ab\");"
+                                "discard memory::replace(&mut a[0],s.view());}return a[0].byte_len() as i32;}", "E0204"),
+            "returned local views": ("fn mk():StringView[1]{let s=String.from(\"abc\");return [s.view()];}\n"
+                                     "fn main():i32{return 0;}", "E0204"),
+            # Writes: through a shared slice (E0104), through `SliceMut` (same-loan store, E0204),
+            # to the source while the array is live (E0202).
+            "write shared slice": ("fn put(xs:Slice<StringView>){xs[0]=\"z\";}\nfn main():i32{var a:StringView[1]=[\"x\"];"
+                                   "put(&a);return 0;}", "E0104"),
+            "write through SliceMut": ("fn put(xs:SliceMut<StringView>,v:StringView){xs[0]=v;}\n"
+                                       "fn main():i32{var a:StringView[1]=[\"x\"];put(&mut a,\"y\");return 0;}", "E0204"),
+            "source write while live": ("fn main():i32{var s=String.from(\"abc\");let a:StringView[1]=[s.view()];"
+                                        "s.push_str(\"d\");return a[0].byte_len() as i32;}", "E0202"),
+            "reference element write": ("fn main():i32{var x:i32=5;let a:(&i32)[2]=[&x,&x];x=6;"
+                                        "return *a[1];}", "E0202"),
+        }
+        for name, (body, code) in refused.items():
+            for env in (None, sparse):
+                with self.subTest(name, sparse=env is not None):
+                    self.reject(head + body + "\n", code, env=env)
 
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is

@@ -1787,9 +1787,10 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         enums, field defaults per f9732de4) in `src/build_cache.cpp` CGU key; RED test on old code (add field to
         private struct in `ArrayList<T>`, incremental rebuild must miss + run clean); audit other key inputs for the
         same hole (inline fns, consts, drop glue, layout attrs); Rhift hits it too
-  - [ ] PF1.b [lane A after R4-5] P-009 arrays / slices of borrowed elements (`Slice<StringView>`, `StringView[N]`
+  - [x] PF1.b [lane A after R4-5] P-009 arrays / slices of borrowed elements (`Slice<StringView>`, `StringView[N]`
         literal; E0901 at src/checker.cpp:3301): borrow region of the container = join of element regions; pairs
-        with R4-5 containers of `ref` values
+        with R4-5 containers of `ref` values — done `pf1-b` (D1036-D1039, `r4-rhift-spec-notes.md` `## PF1.b`,
+        `test_borrowed_element_arrays`; SliceMut element stores stay E0204 = debt row)
   - [ ] PF1.d [first free lane] P-010 module lookup on case-insensitive filesystems (WSL DrvFs `/mnt/c`, macOS
         APFS default, Windows if the Linux-path code runs there): `import std::time::Duration` probes
         `std/time/Duration.cx`, hits `duration.cx` -> E0112. Cause: `exact_case()` (src/modules.cpp ~368, SO.1

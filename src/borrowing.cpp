@@ -2369,8 +2369,11 @@ class BorrowChecker {
     const Type* type_at(const Type& type, const Projection& path, size_t from) const {
         const Type* current = &type;
         for (size_t i = from; i < path.size();) {
-            if ((current->form == Type::Optional && path[i] == optional_payload) ||
-                (current->form == Type::Owner && path[i] == owner_deref)) {
+            if (current->form == Type::Array && current->length != Type::unsized &&
+                current->element->contains_borrow()) {
+                current = current->element.get(); // PF1.b (D1036): no position of its own
+            } else if ((current->form == Type::Optional && path[i] == optional_payload) ||
+                       (current->form == Type::Owner && path[i] == owner_deref)) {
                 current = current->element.get();
                 ++i;
             } else if (current->form == Type::Result && i + 1 < path.size() && path[i] <= 1 &&
@@ -3023,6 +3026,10 @@ class BorrowChecker {
         }
         if (type.reference()) {
             paths.emplace_back(std::move(prefix), type.form);
+        } else if (type.form == Type::Array) {
+            // PF1.b (D1036): the array level is transparent: every element's loans sit at the
+            // element's own positions (the container region = the join of its elements').
+            borrow_paths(*type.element, std::move(prefix), paths);
         } else if (type.borrow_parameter()) {
             // DF.3a (D122): a `ref T` value's loans are opaque: one loan at its own path,
             // exclusive unless `T: Copy` (only shared borrows copy).
@@ -3064,6 +3071,10 @@ class BorrowChecker {
     const Type& reference_type(const Type& type, const Projection& path) const {
         const Type* current = &type;
         for (size_t i = 0; i < path.size();) {
+            if (current->form == Type::Array) {
+                current = current->element.get(); // PF1.b (D1036): no position of its own
+                continue;
+            }
             if (current->reference() && path[i] == carried_loans) {
                 // D1031: a loan the referent carries; at most the pointer's own capability
                 // reaches it (conservative for an exclusive pointer).
@@ -3094,6 +3105,9 @@ class BorrowChecker {
                 throw std::logic_error("internal error: invalid carried-reference type projection");
             }
         }
+        while (current->form == Type::Array) {
+            current = current->element.get();
+        }
         // DF.3a: a `ref T` value's opaque loan ends at the parameter type (no referent).
         if (!current->reference() && !current->borrow_parameter()) {
             throw std::logic_error(
@@ -3117,6 +3131,9 @@ class BorrowChecker {
     bool available(const Type& type, Value& value, Projection prefix = {}) const {
         if (!type.contains_borrow()) {
             return true;
+        }
+        if (type.form == Type::Array) {
+            return available(*type.element, value, std::move(prefix)); // PF1.b: transparent
         }
         if (type.reference() || type.borrow_parameter()) {
             // DF.3a: a `ref T` value's one opaque loan sits at its own path, like a reference.
@@ -4924,6 +4941,14 @@ class BorrowChecker {
             expression(*e.args[1], state);
             if (state.reachable()) {
                 state.truncate_held(before);
+                // PF1.b: the index's prune cleared the root's touch, but a borrowed element read
+                // visits the base after the index (borrow_cfg index_last), so this read can be
+                // the base's last use: touch it again for the prune at the Index point.
+                const int root = borrow_cfg::chain_root(*e.args[0]);
+                if (root >= 0) {
+                    state.touch(root);
+                    touch_referents(state, root);
+                }
             }
             for (auto& path : result) {
                 path.mut = path.mut && e.mutable_place;
@@ -5682,6 +5707,29 @@ class BorrowChecker {
             }
             return value;
         }
+        case Expr::Index:
+            if (!inspect && !e.type.copyable()) {
+                source.fail("E0205",
+                            "a noncopyable array or view element cannot be copied out; borrow "
+                            "it (`&a[i]`) or take it with `memory::replace(&mut a[i], v)`",
+                            e.span);
+            }
+            if (!e.type.contains_borrow()) {
+                for (const auto& place : places(e, state)) {
+                    access(place, false, state, e.span);
+                }
+                return unknown(e.type);
+            }
+            if (!e.is_place) {
+                // PF1.b (D1036): an element of an array value holds all of the array's loans.
+                auto base = expression(*e.args[0], state);
+                if (state.reachable()) {
+                    expression(*e.args[1], state);
+                }
+                return projection(base, {}, e.type);
+            }
+            // PF1.b: an element place reads like a field: the array's loans (transparent).
+            [[fallthrough]];
         case Expr::Dereference:
         case Expr::Member:
             if (!inspect && !e.type.copyable()) {
@@ -5776,31 +5824,35 @@ class BorrowChecker {
                 return projection(base, prefix, e.type);
             }
             return unknown(e.type);
-        case Expr::Index:
         case Expr::Length:
-            if (e.kind == Expr::Index && !inspect && !e.type.copyable()) {
-                source.fail("E0205",
-                            "a noncopyable array or view element cannot be copied out; borrow "
-                            "it (`&a[i]`) or take it with `memory::replace(&mut a[i], v)`",
-                            e.span);
-            }
-            for (const auto& place : places(e.kind == Expr::Index ? e : *e.args[0], state)) {
+            for (const auto& place : places(*e.args[0], state)) {
                 access(place, false, state, e.span);
             }
             return unknown(e.type);
-        case Expr::ArrayLiteral:
+        case Expr::ArrayLiteral: {
+            // PF1.b (D1036): an array of borrowed elements holds the join of their loans.
+            Value joined = unknown(e.type);
+            bool first = true;
             for (const auto& element : e.args) {
-                expression(*element, state);
+                auto item = expression(*element, state);
                 if (!state.reachable()) {
                     break;
                 }
+                if (e.type.contains_borrow()) {
+                    joined = first ? std::move(item) : unite(std::move(joined), item);
+                    first = false;
+                }
             }
-            return unknown(e.type);
+            return joined;
+        }
         case Expr::Subslice:
             return subslice(e, state);
         case Expr::ArrayRepeat:
             // The element is evaluated once (even for count 0) and copied; the count is constant.
-            expression(*e.args[0], state);
+            // PF1.b: every copy holds the element's loans.
+            if (auto item = expression(*e.args[0], state); e.type.contains_borrow()) {
+                return item;
+            }
             return unknown(e.type);
         case Expr::Null: {
             Value value;
@@ -6609,7 +6661,34 @@ class BorrowChecker {
                 }
                 const int level = state.local_at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
-            } else if (st.place->kind != Expr::Index) {
+            } else if (st.place->kind == Expr::Index) {
+                // PF1.b (D1036): an element write is a weak update of the array's loans (the
+                // index is unknown, so every other element may still hold the old ones).
+                // Stores through a reference were refused by same_loan_store (E0204).
+                if (st.place->type.contains_borrow()) {
+                    for (const auto& target : targets) {
+                        auto* local = local_at(state, target.path);
+                        if (!local) {
+                            continue;
+                        }
+                        for (auto reference : value.references.def()) {
+                            reference.at.insert(reference.at.begin(), target.path.fields.begin(),
+                                                target.path.fields.end());
+                            local->value.references.add(reference);
+                        }
+                        // Variant facts below the element are unknown now (any element).
+                        std::erase_if(local->value.tags, [&](const auto& fact) {
+                            return within(fact.first, target.path.fields);
+                        });
+                        if (!local->value.references.empty()) {
+                            state.add_borrower(target.path.root.symbol());
+                            state.touch(target.path.root.symbol());
+                            note_holder(local->value.references, target.path.root.symbol(),
+                                        NoteSite::field);
+                        }
+                    }
+                }
+            } else {
                 // Array elements are copyable values without references or result obligations.
                 for (const auto& target : targets) {
                     auto* local = local_at(state, target.path);

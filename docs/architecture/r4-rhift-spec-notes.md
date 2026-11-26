@@ -597,6 +597,47 @@ Status: built (r4-5c, slices 3a-3d; implementation notes at the end of this sect
     not its stored loans (needs D1031 carried sets on a by-value ref struct result); `execute` uses
     `get(i)` + `len()`. Debt rows: `iter`, flattened `get` placement, reborrow-root certainty.
 
+## PF1.b Arrays and slices of borrowed elements (Ptah P-009, lane A)
+
+Status: built (branch `pf1-b`, one commit).
+- **Problem.** `Slice<StringView>` params and `StringView[N]` literals (Ptah `src/input/router.cx`
+  context stacks) were E0901 "arrays of borrowed elements" (`checker.cpp` resolve_type): the borrow
+  checker had no loan positions for an array (`borrow_paths` threw on it). Workaround = owned
+  `ArrayList<String>` copies.
+- **D1036 transparent array level.** A fixed array `T[N]` has no loan position of its own: every
+  element's loans sit at the element's positions (`borrow_paths`, `reference_type`, `type_at`,
+  `available` skip the array level). The array's region = the join of its elements' (same idea as
+  R4-5 D1018 root placement, without a marker: the index is unknown, so any element may hold any
+  of them). Array literal = `unite` of the element values; `[v; n]` = v's value.
+- **Element reads.** An `a[i]` place path is the array's path (unchanged), so a borrowed element
+  read goes through the Member / Dereference place branch: a local's `projection`, or the carried
+  loans of a `&R` / `Slice<R>` referent (D745 `carried_references`, the R4-5 carried machinery).
+  `&a` / `a[i..j]` of an array local record the array's loans as the reference's carried set
+  (D745 `borrowed_carried`, already keyed on `contains_borrow`), so `first(&a)` / `xs[0]` results
+  live no longer than the array's sources. Non-place bases (`f()[0]`): the base value's loans.
+- **D1037 element writes = weak update.** `a[i] = v` on a local adds v's loans to the array's
+  (old ones stay: other elements), and drops the variant facts below it (optional elements). A
+  store through a reference (`SliceMut<StringView>`, `*(&mut a[i]) = v`) is the existing indexed
+  same-loan store refusal (E0204): conservative. `memory::replace(&mut a[i], v)` = SA.12 store
+  into the local (weak), accepted.
+- **D1038 index before base.** `borrow_cfg` visits a borrowed element read's index first, then
+  the base, so the base local stays live until the engine reads its loans after the index ran.
+  Without it the lift accepted `let b = a[0]; keep = b;` past the source (RED on the naive lift).
+- **Kept refused.** `(&R)[N]` of a ref struct `R` (a reference to a ref struct below the top level,
+  E0902, spec 6); writes through a shared slice (E0104).
+- **Tests.** `test_borrowed_element_arrays`: accepts (O0, sparse crosscheck + RECHECK; Ptah shape
+  also O2) slice param, owned views + weak store, loop stores, `(&i32)[2]`, nested, ref struct
+  field, `(StringView?)[2]`, returned array, by-value array, `memory::replace`. Refused (dense +
+  sparse): element / slice result / subslice / field element / element reference escapes,
+  shorter-lived store, loop store, replace dangles, returned local views (E0204), shared slice
+  write (E0104), `SliceMut` store (E0204), source write / reference element write while live
+  (E0202). Old compiler: every case E0901.
+- **Calls:** D1036 [L] transparent join (imprecise: a read of `a[0]` holds every element's loans;
+  per-index regions would need constant-index tracking). D1037 stores through `SliceMut` /
+  `&mut a[i]` stay E0204 (debt row). D1038 cfg order only for borrowed element types.
+  D1039 generic `T[N]` with a `ref T` (spec 6 said E0901) is admitted by the same rule (the
+  instance re-check covers it); spec 6 + manual ch4 updated.
+
 ## RF1 Rhift G1 friction (lane A)
 
 Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-friction.md there). One subsection per row.

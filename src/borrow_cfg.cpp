@@ -302,7 +302,11 @@ class Builder {
         }
         // A place under `&` (and the base of a member path under it) is addressed, not read.
         const bool child_address = (address && e.kind == Expr::Member) || e.kind == Expr::Borrow;
-        if (e.operands_first && e.args.size() > 1) { // c7 slice 4: the borrow engine's order
+        // PF1.b (D1036): a borrowed element read takes the array's loans after the index ran, so
+        // the base is read (live) until then.
+        const bool index_last =
+            e.kind == Expr::Index && e.args.size() > 1 && e.type.contains_borrow();
+        if ((e.operands_first || index_last) && e.args.size() > 1) { // c7 slice 4: engine order
             for (size_t i = 1; i < e.args.size(); ++i) {
                 expression(*e.args[i], child_address);
             }
