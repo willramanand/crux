@@ -111,6 +111,8 @@ struct NoopRequest {
     size_t jobs = 0; // 0 = default_workers
     // --borrow-work-scale (D53): a cached build must not skip the refusal a smaller scale gives.
     size_t borrow_work_scale = default_borrow_work_scale;
+    // RF2.a2: `shared` / `static` for a --lib build (keyed through `sanitize`); empty otherwise.
+    std::string library;
 };
 // The context fields hashed into InputManifest::context (D66).
 std::vector<std::string> noop_context_fields(const NoopRequest& request);
@@ -121,6 +123,11 @@ std::filesystem::path noop_manifest_file(const NoopRequest& request);
 // record later (debt). Off / ELF (DWARF inside the executable): never missing.
 bool debug_pdb_missing(const TargetDescription& target, const std::string& debug,
                        const std::filesystem::path& output);
+// RF2.a2: debug_pdb_missing for an executable (`library` empty) or a DLL, which on Windows is
+// also not current without its import library `<output>.lib`; a static archive has neither
+// (its objects carry the debug info), so never misses one.
+bool library_products_missing(const TargetDescription& target, const std::string& library,
+                              const std::string& debug, const std::filesystem::path& output);
 // H1.5 (D510): a Windows ASan build's executable loads the ASan DLL from its own directory; with
 // that copy gone or of another size than the configured one, the executable is not current.
 bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,

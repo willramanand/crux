@@ -865,6 +865,11 @@ static int run_compiler(int argc, char** argv) {
         if (const auto key = target_config_key(build); !key.empty()) {
             sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
         }
+        // RF2.a2: the library kind shapes objects (dllexport) and the link (slot, no-op record,
+        // as crux keys it for its in-process check). Executables keep their keys.
+        if (library) {
+            sanitize_key += (sanitize_key.empty() ? "" : " ") + ("library=" + library_kind);
+        }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
         // optimization level's default is keyed (CGU keys + no-op manifest); the default keeps
         // the keys it always had.
@@ -1013,8 +1018,10 @@ static int run_compiler(int argc, char** argv) {
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
         // R6a-5: the panic gate is no part of the request identity, so a gated build never takes
         // the fast path (a hit would skip the gate the previous, ungated build never ran).
-        // RF2.a1: library builds always run (the no-op manifest keys on the kind at RF2.a2).
-        const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj && !library &&
+        // RF2.a2: a library build keys its kind (sanitize_key); its side products are checked
+        // by kind (library_products_missing).
+        request.library = library_kind;
+        const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj &&
                                      layout_path.empty() && panic_gate.entries.empty() &&
                                      panic_gate.allowlist_path.empty() && fault == IrFault::None &&
                                      noop_allowed(request);
@@ -1448,10 +1455,11 @@ static int run_compiler(int argc, char** argv) {
             }
             // Every object reused: the executable is current only if its record (link
             // identity, these keys in link order, its bytes) is the one the manifest vouches for.
-            // A deleted PDB of a Windows debug build relinks (H1.3a).
+            // A deleted PDB of a Windows debug build relinks (H1.3a), as does a deleted import
+            // library of a Windows DLL (RF2.a2).
             const auto record = executable_record(secret, link_identity, keys, output);
             return record && digest_equal(*record, manifest->executable) &&
-                   !debug_pdb_missing(*selected, debug_name, output) &&
+                   !library_products_missing(*selected, library_kind, debug_name, output) &&
                    !sanitizer_runtime_missing(*selected, sanitize, output) &&
                    (vendor_needed.empty() || fs::is_regular_file(third_party_notices_path(output)));
         });

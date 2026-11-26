@@ -133,10 +133,26 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
 - Static: objects + runtime object + vendored archives + int128 helpers into one archive; no PDB (objects
   keep their CodeView / DWARF).
 - Keys: CGU key context `library=<kind>` (dllexport changes objects), link identity `library=<kind>`; the
-  input-manifest fast path is off for library builds until RF2.a2 keys the no-op manifest on the kind.
+  input-manifest fast path stayed off until RF2.a2.
 - Debug: `--debug=full` shared on Windows writes `<name>.pdb` beside the DLL (same H1.1 path as exes).
 - Size (Windows, O2, fixture with 6 exports): DLL 147456 B, static lib 762632 B (runtime + helpers
   members); hello `--release` exe path unchanged (dll_export off = IR byte-identical).
 - ctest `library-output` (tests/interop_twins/test_library_output.py): shared + static, O0 + O2, export
   list exact, clang C host (scalar, `c struct` by value in / out, callback, pointer), panic in an export
   ends the host non-zero with the panic text, two builds byte-identical, `main` + bad kind refused.
+
+### RF2.a2 (branch rf2-ab)
+
+- Manifest `[lib]` (src/project.cpp): keys `kind` (required, `shared` | `static`), `name` (1-64 of
+  `[A-Za-z0-9_-]`), `header` (RF2.b; `.h`, inside the package, <= 4096 B path); other keys / types =
+  PKG0001. Root package only drives the build; `crux run` / `crux fuzz` on a `[lib]` package = PKG0001;
+  `crux test` builds the normal test executable.
+- `crux build`: forwards `--lib <kind>`; output `.crux/build/<profile>/(lib)<name>.(dll|lib|so|a)`.
+- No-op keys: `library=<kind>` appended to the sanitize key on both sides (cruxc + the driver's in-process
+  check), so slot, CGU keys and the input manifest differ per kind. `NoopRequest::library` +
+  `library_products_missing` (src/noop.cpp): a Windows DLL is current only with its import library + PDB
+  (deleted implib -> relink, in the input-manifest and the CGU-hit paths); a static archive never needs a
+  PDB (no link PDB exists, so the H1.3a check would have missed forever). The input fast path is on.
+- Tests: tests/test_project.py `test_lib_table_builds_a_library` (shared + static: product, no-op hit,
+  implib relink, PDB, run refused, bad kind / name refused); Win + WSL.
+- Manual: docs/manual/17-c-interop.md "Building a C library".

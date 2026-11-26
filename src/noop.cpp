@@ -252,6 +252,22 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
     return !fs::is_regular_file(pdb, ignored);
 }
 
+bool library_products_missing(const TargetDescription& target, const std::string& library,
+                              const std::string& debug, const fs::path& output) {
+    if (library == "static") {
+        return false;
+    }
+    if (library == "shared" && std::string_view(target.os) == "windows") {
+        auto implib = output;
+        implib.replace_extension(".lib");
+        std::error_code ignored;
+        if (!fs::is_regular_file(implib, ignored)) {
+            return true;
+        }
+    }
+    return debug_pdb_missing(target, debug, output);
+}
+
 bool sanitize_key_has_address(std::string_view sanitize) {
     // The key starts with the raw set (`address,fuzzer`), then ` `-separated parts (`target=`,
     // `test`, `libs=a,b`, ...) whose names are user text: only the set's own members count.
@@ -465,7 +481,8 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
                          ("." + recorded_output.filename().string() + ".crux-lock"));
     const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
     if (!executable || !digest_equal(executable->digest, recorded->executable) ||
-        debug_pdb_missing(*request.target, request.debug, recorded_output) ||
+        library_products_missing(*request.target, request.library, request.debug,
+                                 recorded_output) ||
         sanitizer_runtime_missing(*request.target, request.sanitize, recorded_output)) {
         return std::nullopt;
     }

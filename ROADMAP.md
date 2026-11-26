@@ -1813,7 +1813,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         "go G4" when done + gated + pushed. G3 needs no cairn gate beyond its own friction rows.
         RF2.a / RF2.b design: `docs/architecture/library-output.md` (D-C379-D-C382, steps RF2.a1-RF2.b2).
   - [x] RF2.a1 [lane C] link captures + `--lib shared|static` + `dllexport` + no entry shim (library-output.md Steps)
-  - [ ] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
+  - [x] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
   - [ ] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
   - [ ] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
   - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)

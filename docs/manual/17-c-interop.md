@@ -161,6 +161,32 @@ function is not followed. A line without a reason, or a name that is no function
 is `E0005`, so a stale allowlist fails instead of hiding a panic. The check reads the code before
 LLVM optimization: a check that the optimizer would remove still counts.
 
+### Building a C library: `[lib]`
+
+A package with a `[lib]` table builds a shared or static library a C (or C++) host links, instead
+of an executable. Its root defines no `fn main`; its `export C fn`s are the library's interface.
+
+```toml
+[lib]
+kind = "shared"   # or "static"
+name = "cmath"    # optional; default: the package name
+```
+
+`crux build` writes `.crux/build/<profile>/` `cmath.dll` + import library `cmath.lib` on Windows,
+`libcmath.so` on Linux (`kind = "shared"`), or the archive `cmath.lib` / `libcmath.a`
+(`kind = "static"`). A shared library exports exactly the `export C fn`s; everything else stays
+local. The dev profile adds debug info (a PDB beside the DLL; DWARF inside the `.so`, and inside the
+archive's objects). An unchanged rebuild is a no-op; deleting the import library relinks it.
+Single files build the same with `cruxc build lib.cx --lib shared|static`.
+
+Things a host must know:
+
+- A panic still ends the whole process, the host included (prove entries panic-free with
+  `--deny-panic-from` above).
+- `std::env::args` is empty: the host owns the command line.
+- A static library carries the Crux runtime: link at most one Crux static library into one host.
+- `crux run` refuses a `[lib]` package; test it with `crux test` or a C host.
+
 ## C function pointers: `extern C fn(T): R`
 
 A C callback is a code pointer with the C calling convention: `extern C fn(T): R`. Naming an

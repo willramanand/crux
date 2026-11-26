@@ -321,6 +321,38 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(len(list((home/'git').iterdir())),1)
         self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=hooked)
 
+    def test_lib_table_builds_a_library(self):
+        # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the
+        # unchanged rebuild is a no-op hit; a deleted Windows import library relinks.
+        windows=os.name=='nt'
+        library=self.new('clib',True)
+        (library/'src/lib.cx').write_text('module lib;\nexport C fn clib_add(a: i32, b: i32): i32 { return a + b; }\n')
+        manifest=library/'crux.toml'
+        base=manifest.read_text()
+        for kind in ('shared','static'):
+            manifest.write_text(base+f'\n[lib]\nkind = "{kind}"\nname = "cmath"\n')
+            built=self.invoke('build','--manifest-path',manifest,'--offline')
+            shared=kind=='shared'
+            name=('cmath.dll' if shared else 'cmath.lib') if windows else ('libcmath.so' if shared else 'libcmath.a')
+            product=library/'.crux/build/dev'/name
+            self.assertTrue(product.is_file(),built)
+            again=self.invoke('build','--manifest-path',manifest,'--offline')
+            self.assertIn(('input_manifest',True),[(p['name'],p.get('cache_hit')) for p in again['phases']],again)
+            if shared and windows:
+                implib=product.with_suffix('.lib')
+                self.assertTrue(implib.is_file())
+                self.assertTrue(product.with_suffix('.pdb').is_file()) # dev profile: debug info
+                implib.unlink()
+                self.invoke('build','--manifest-path',manifest,'--offline')
+                self.assertTrue(implib.is_file())
+        self.invoke('run','--manifest-path',manifest,'--offline',expected=1)
+        manifest.write_text(base+'\n[lib]\nkind = "dynamic"\n')
+        failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        manifest.write_text(base+'\n[lib]\nkind = "shared"\nname = "../x"\n')
+        failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+
     def test_type_argument_field_default_edit_rebuilds_its_reader(self):
         # PF1.a nit (audit row 29 addendum): field defaults stay out of layout_text; the literal
         # that omits the field reads the hidden default constant, so a default edit must still

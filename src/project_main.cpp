@@ -682,7 +682,8 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
                 const fs::path& entry_source, const fs::path& cache_root,
                 const fs::path& destination, const fs::path& timings_path, bool release,
                 const std::string& debug, const std::string& sanitize, const std::string& jobs,
-                const std::string& borrow_scale, const crux::TargetDescription& target, bool json) {
+                const std::string& borrow_scale, const crux::TargetDescription& target, bool json,
+                const std::string& library) {
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
             return std::nullopt;
@@ -702,6 +703,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
         request.release = release;
         request.debug = debug;
         request.sanitize = sanitize;
+        request.library = library;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -1110,9 +1112,16 @@ int run_project(int argc, char** argv) {
         }
         // RF1.h (F-002, D-B6): a library package (entry `lib.cx`, the `crux new --lib` layout)
         // has no `main`, so `crux build` checks it (no executable) instead of failing E0107.
+        // RF2.a2 (library-output.md): a `[lib]` table makes `crux build` link that library
+        // (cruxc --lib) instead; nothing to run.
+        const auto& root_package = report.graph->packages.at(report.graph->entry);
+        const std::string& lib_kind = root_package.lib_kind;
+        if (!lib_kind.empty() && (report.command == "run" || report.command == "fuzz")) {
+            throw cp::Error("PKG0001", "a [lib] package builds a library: crux " + report.command +
+                                           " has nothing to run");
+        }
         const bool library_build =
-            report.command == "build" &&
-            report.graph->packages.at(report.graph->entry).entry.stem() == "lib";
+            report.command == "build" && lib_kind.empty() && root_package.entry.stem() == "lib";
         if (library_build && (!output.empty() || !timings.empty())) {
             throw cp::Error("PKG0001", "a library package builds no executable (crux build "
                                        "checks it): -o / --timings do not apply");
@@ -1143,8 +1152,21 @@ int run_project(int argc, char** argv) {
                 report_path = fs::absolute(timings);
                 guard_metadata(report_path, "timings report");
             }
+            // RF2.a2: the root's `[lib]` kind on `crux build` (never the test runners).
+            const std::string library_kind =
+                report.command == "build" && !unit_tests ? entry.lib_kind : std::string();
+            const bool windows_target = std::string_view(selected->os) == "windows";
             if (!checking) {
-                if (destination.empty() && fuzz) {
+                if (destination.empty() && !library_kind.empty()) {
+                    const auto& stem = entry.lib_name.empty() ? entry.name : entry.lib_name;
+                    const bool shared = library_kind == "shared";
+                    destination =
+                        root / ".crux/build" /
+                        (profile_chain.empty() ? (release ? "release" : "dev")
+                                               : profile_chain.front()) /
+                        ((windows_target ? "" : "lib") + stem +
+                         (windows_target ? (shared ? ".dll" : ".lib") : (shared ? ".so" : ".a")));
+                } else if (destination.empty() && fuzz) {
                     destination = root / ".crux/build" / (release ? "fuzz-release" : "fuzz-dev") /
                                   (fuzz_directory + executable_suffix);
                 } else if (destination.empty()) {
@@ -1257,13 +1279,17 @@ int run_project(int argc, char** argv) {
                 !key.empty()) {
                 sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
             }
+            // RF2.a2: keyed as cruxc --lib keys it (its side products: library_products_missing).
+            if (!library_kind.empty()) {
+                sanitize_key += (sanitize_key.empty() ? "" : " ") + ("library=" + library_kind);
+            }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (!checking) {
                 if (auto hit =
                         noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
                                         report_path, release, debug_level, sanitize_key, jobs,
-                                        borrow_scale, *selected, report.json)) {
+                                        borrow_scale, *selected, report.json, library_kind)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -1304,6 +1330,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (fuzz) {
                     command.push_back("--fuzz-target=" + fuzz_target);
+                }
+                if (!library_kind.empty()) {
+                    command.insert(command.end(), {"--lib", library_kind}); // RF2.a2
                 }
                 if (unit_tests) {
                     command.push_back("--test");

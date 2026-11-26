@@ -364,12 +364,55 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
             key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
-            key.str() != "c-import" && key.str() != "features") {
+            key.str() != "c-import" && key.str() != "features" && key.str() != "lib") {
             fail("PKG0901", "unsupported manifest section: " + shown_key(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
     }
     Package package;
+    // RF2.a2 (library-output.md): `[lib]`. Untrusted input: the three keys only, `kind` one of
+    // two words, `name` a bounded file stem ([A-Za-z0-9_-], <= 64), `header` a contained `.h`
+    // path; values are never echoed.
+    if (data.contains("lib")) {
+        const auto* lib = data["lib"].as_table();
+        if (!lib) {
+            fail("PKG0001", "[lib] must be a table");
+        }
+        for (const auto& [field, value] : *lib) {
+            const auto* text = value.as_string();
+            if (field.str() != "kind" && field.str() != "name" && field.str() != "header") {
+                fail("PKG0001", "[lib] takes kind, name and header only");
+            }
+            if (!text) {
+                fail("PKG0001", "[lib] " + std::string(field.str()) + " must be a string");
+            }
+            const std::string& v = text->get();
+            if (field.str() == "kind") {
+                if (v != "shared" && v != "static") {
+                    fail("PKG0001", "[lib] kind must be \"shared\" or \"static\"");
+                }
+                package.lib_kind = v;
+            } else if (field.str() == "name") {
+                const bool valid =
+                    !v.empty() && v.size() <= 64 && std::all_of(v.begin(), v.end(), [](char c) {
+                        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                               (c >= '0' && c <= '9') || c == '_' || c == '-';
+                    });
+                if (!valid) {
+                    fail("PKG0001", "[lib] name must be 1-64 letters, digits, '_' or '-'");
+                }
+                package.lib_name = v;
+            } else {
+                if (v.size() > 4096 || !v.ends_with(".h")) {
+                    fail("PKG0001", "[lib] header must be a relative .h path");
+                }
+                package.lib_header = contained(root, v);
+            }
+        }
+        if (package.lib_kind.empty()) {
+            fail("PKG0001", "[lib] needs kind = \"shared\" or \"static\"");
+        }
+    }
     // R6a.8 (D988): `[target.<alias>] libraries = ["user32"]`. Untrusted input: known target
     // names only, the keys below, bare library names (valid_link_library: never a linker flag or a
     // path), at most max_link_libraries per target, no repeats. Values are never echoed.
