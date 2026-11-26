@@ -1033,7 +1033,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       (doc `## Implementation notes (SR-b)`; [x] D-C216 migration -> lane A c7 first commit, done `r4c-c7-ops`)
 - [x] Rhift need L-3 (done `rf2e-a`, rhift-language-needs.md `## L-3`, D1049-D1051): test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
 - [x] Rhift need L-6 (done `rf2e-a`, rhift-language-needs.md `## L-6`, D1045-D1048): native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
-- [ ] Rhift need L-7 (design done `rf2e-a`, rhift-language-needs.md `## L-7`, D1052-D1056; build = `### Slices` 1-5 left): `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
+- [ ] Rhift need L-7 (design done `rf2e-a`, rhift-language-needs.md `## L-7`, D1052-D1056; slice 1 reflect descriptors done `l7-r9` D1065-D1067; `### Slices` 2-5 left): `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
       **User 2026-11-25: pull `reflect` forward now** (D-C335 overruled): design doc first, then move
       std::dylib `load_table` / `resolve_table` off the `link_table` builtin onto `reflect`.
 
@@ -1820,7 +1820,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)
   - [ ] RF2.d Rhift G2 / G3 friction (Rhift `docs/crux-friction.md` F-029+; none filed yet 2026-11-26): lead
         adds one RF2.d.N row per new F-number at each lane merge, Rhift rows first; closes when Rhift G3 lands
-  - [ ] RF2.e (`rf2e-a`: L-6, L-3 done; L-7 design done, slices left; R9 design doc `docs/architecture/async.md` D1057-D1064) Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
+  - [ ] RF2.e (`rf2e-a`: L-6, L-3 done; L-7 design done, slice 1 done `l7-r9`, slices 2-5 left; R9 design doc `docs/architecture/async.md` D1057-D1064) Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
         L-3 test skip, H9-2 SAL / vk.xml pointer contracts, L-7 `const fn` + `reflect`, R4-12 field iteration,
         R9-2 / R9-3 leaf futures + cancel on drop (R9 async design first; Ptah P-004 shares it), H7.4-H7.10
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
