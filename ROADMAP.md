@@ -1738,7 +1738,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [x] RF1.i [lane C, measure first] large-binding compile time: release O2 of Rhift triangle (48k-line `d3d12.cx`
         + 23k-line `win32.cx`) takes ~60-90 s (rhift-design.md §7 F-005 note): profile `--timings`, then lower only
         reachable decls of binding modules (unused C decls / COM vtables never lowered); A/B vs baseline (= F-012)
-  - [ ] RF1.j [lane A] syntax / checker nits: F-013 method chain on a qualified variant
+  - [x] RF1.j [lane A] syntax / checker nits: F-013 method chain on a qualified variant
         (`vk::E.V.raw()`) + `|` on C flag enums; F-015 `err(_)` wildcard only (lead pushback: block-arm `match`
         values + expression `unsafe { .. }` = implicit tail values, against the explicit-return rule; expression arms
         `true => 1` stay the way; user rejected both 2026-11-25); F-016 explicit

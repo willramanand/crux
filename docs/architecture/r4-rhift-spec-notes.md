@@ -554,3 +554,21 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
   per instance (E0831 sizes, E0832 non-Plain bitcast). Supersedes D674 (generic side = E0831).
 - **Calls:** D1027 [S] per-instance error at build only (`crux check` does not instantiate), as D665 /
   D667 raw-read instance checks; alt: require a `size_of` bound on F.
+
+### RF1.j F-013 / F-015 / F-016 / F-017 checker nits
+- F-013: `validate_qualification` (runs from `hint` and `expression`) rewrites a Call `E.v.m(..)` /
+  `q::E.v.m(..)` into a MethodCall on the Name `E.v` when `E.v` is a payload-less active variant of a
+  non-generic enum or a `c enum` member and no fn has that name (`payloadless_variant_receiver`);
+  `module_segments` moves to the receiver (also for `vk::Bits.B.raw()` / constant receivers). `|` on
+  `c enum` already worked; regression only.
+- F-015: `err(_)` already worked on main for every tried form (enum / struct / wrapping error, `void`
+  ok, generic, test block, `if let`); regression only. Block-arm values + expression `unsafe` rejected
+  (explicit-return rule).
+- F-016: `Slice<T>.from_raw_parts(..)` (type args written on the type, lane C's D-C369 scan) is a raw
+  view whose T must equal the pointer's element (E0102 otherwise); the type arg is then dropped.
+- F-017: `&(*p).f` / `&(*self.ptr).f` (a receiver auto-borrow) with a raw pointer place `p` borrows the
+  pointer place once (borrowing.cpp `raw_deref_pointer`, before any other read). Old code read the
+  place twice; the second read of `self` came after its last use (references pruned) -> E0902.
+- **Calls:** D1028 [S] an unanchored view of a pointer-method chain (`p.cast<u8>()`, `p.add(n)`) borrows
+  the chain's root place `p` (a local / parameter or a field path of one; `raw_view_pointer_root`) as if
+  bound to a local first; a chain with no root place stays E0902 (D574); alt: keep E0902.

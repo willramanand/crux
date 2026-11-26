@@ -9939,6 +9939,77 @@ fn main():i32{
         self.reject("module main;\nimport std::memory;\nfn main(): i32 { let x: u64 = 1;"
                     " unsafe { let y = memory::transmute<u32>(x); return y as i32; } }\n", "E0831")
 
+    def test_rhift_friction_rf1j(self):
+        # RF1.j (Rhift G1 friction). F-013: a method chain on a qualified payload-less variant
+        # or `c enum` member (`vk::Bits.B.raw()`, `Color.green.code()`) and `|` on c enums.
+        files = {
+            "main.cx": "module main;\nimport vk;\nfn main(): i32 {\n"
+                       "    let f: u32 = vk::Bits.B.raw() as u32;\n"
+                       "    let m = vk::Bits.A | vk::Bits.C;\n"
+                       "    let w = (vk::Bits.A | vk::Bits.B).raw();\n"
+                       "    return (f + m.raw() + w + vk::Bits.C.twice() + vk::Color.green.code())"
+                       " as i32 + 18;\n}\n",
+            "vk.cx": "module vk;\npub c enum Bits: u32 { A = 1, B = 2, C = 4 }\n"
+                     "pub fn Bits.twice(self: Bits): u32 { return self.raw() * 2; }\n"
+                     "pub enum Color { red, green }\n"
+                     "pub fn Color.code(self: Color): u32 { return 5; }\n",
+        }
+        self.import_program(files, exit_code=41)
+        self.native("module main;\nc enum Bits: u32 { A = 1, B = 2, C = 4 }\nenum Color { red, green }\n"
+                    "fn Color.code(self: Color): u32 { return 5; }\nfn main(): i32 {\n"
+                    "    let f: u32 = Bits.B.raw() as u32;\n    let m = Bits.A | Bits.C;\n"
+                    "    return (f + m.raw() + Color.green.code()) as i32 + 30;\n}\n", exit_code=42)
+        # F-015: `err(_)` ignores the error payload (enum, struct, wrapping enum, void ok, generic).
+        self.native("module main;\nimport std::collection::ArrayList;\nenum E { bad }\n"
+                    "struct Big { data: ArrayList<u8>; }\nenum W { io wraps Big, other }\n"
+                    "fn g(x: i32): void fails E { if (x > 0) { return ok(); } return err(.bad); }\n"
+                    "fn mk(): i32 fails Big { return err(Big { data: ArrayList<u8>.new() }); }\n"
+                    "fn mw(): i32 fails W { return err(.other); }\n"
+                    "fn gen<F>(x: F): F fails E { return ok(move x); }\n"
+                    "fn main(): i32 {\n    var r = 0;\n"
+                    "    match g(-1) { ok() => {}, err(_) => { r = 30; }, }\n"
+                    "    match mk() { ok(h) => { r = 1; }, err(_) => { r = r + 5; } }\n"
+                    "    match mw() { ok(h) => { r = 1; }, err(_) => { r = r + 2; } }\n"
+                    "    match gen<i32>(5) { ok(v) => { r = r + v; }, err(_) => {} }\n"
+                    "    return r;\n}\n", exit_code=42)
+        # F-016: type args on the type of a static call (`Slice<u8>.from_raw_parts`) and an
+        # unanchored view of a pointer-method chain, which borrows the root pointer (D1028).
+        view = ("module main;\nfn main(): i32 {\n    let a: u32[2] = [0x2a2a2a2a, 7];\n"
+                "    let p = (&raw a).cast<u32>();\n    unsafe {\n"
+                "        let s = Slice<u8>.from_raw_parts(p.cast<u8>(), 4);\n"
+                "        let t = Slice.from_raw_parts(p.add(1).cast<u8>(), 4);\n"
+                "        return (s[0] - t[0] + 7) as i32;\n    }\n}\n")
+        self.native(view, exit_code=42)
+        self.reject(view.replace("Slice<u8>.from_raw_parts", "Slice<u16>.from_raw_parts"), "E0102")
+        self.reject("module main;\nfn view(q: const u32*): Slice<u8> {\n    let p = q;\n"
+                    "    unsafe { return Slice<u8>.from_raw_parts(p.cast<u8>(), 4); }\n}\n"
+                    "fn main(): i32 { let a: u32[2] = [1, 7]; return view((&raw a).cast<u32>())[0] as i32; }\n",
+                    "E0204")
+        self.reject("module main;\nfn main(): i32 {\n    let a: u32[2] = [0x2a2a2a2a, 7];\n"
+                    "    let z: u8[1] = [0];\n    var s = (&z)[0..1];\n    {\n"
+                    "        let p = (&raw a).cast<u32>();\n"
+                    "        unsafe { s = Slice.from_raw_parts(p.add(1).cast<u8>(), 4); }\n    }\n"
+                    "    return s[0] as i32;\n}\n", "E0204")
+        # F-017: `(*self.ptr).f.m()` behaves like copying `self.ptr` to a local first. Old
+        # binary: E0902 "reference liveness could not be established" (the receiver borrow read
+        # `self` again after its last use). The borrow still holds the pointer place.
+        head = ("module main;\nimport std::atomic::Atomic;\nstruct C { hits: Atomic<u64>; n: u64; }\n"
+                "struct V { ptr: C*; }\n")
+        self.native(head + "fn V.hits(self: &V): u64 {\n    unsafe { return (*self.ptr).hits.load(); }\n}\n"
+                    "fn V.n(self: &V): u64 {\n    unsafe { let r = &(*self.ptr).n; return *r; }\n}\n"
+                    "fn main(): i32 {\n    var c = C { hits: Atomic.new(40), n: 2 };\n"
+                    "    let v = V { ptr: &raw mut c };\n    return (v.hits() + v.n()) as i32;\n}\n",
+                    exit_code=42)
+        self.reject(head + "fn main(): i32 {\n    var c = C { hits: Atomic.new(4), n: 1 };\n"
+                    "    var d = C { hits: Atomic.new(4), n: 2 };\n    var v = V { ptr: &raw mut c };\n"
+                    "    unsafe {\n        let r = &(*v.ptr).n;\n        v.ptr = &raw mut d;\n"
+                    "        return (*r) as i32;\n    }\n}\n", "E0202")
+        self.reject(head + "fn leak(w: &V, c: C*): &u64 {\n    let v = V { ptr: c };\n"
+                    "    unsafe { return &(*v.ptr).n; }\n}\n"
+                    "fn main(): i32 {\n    var c = C { hits: Atomic.new(4), n: 1 };\n"
+                    "    let w = V { ptr: &raw mut c };\n    return (*leak(&w, &raw mut c)) as i32;\n}\n",
+                    "E0204")
+
     def test_ref_struct_field_overwrite_drop(self):
         # HX1.3 (HX1.2 review, D1000): overwriting a field holding a ref struct with a drop fn
         # (`h.g = G{..}`) drops the old value there, the same exclusive use of its carried loans
@@ -18381,7 +18452,13 @@ fn main(): i32 {
             ("fn f(p:u32*){let s=SliceMut.from_raw_parts_mut(p,1);}", "E0830"),
             ("fn f(p:const u32*){unsafe{let s=SliceMut.from_raw_parts_mut(p,1);}}", "E0102"),
             ("fn f(p:void*){unsafe{let s=Slice.from_raw_parts(p.cast_const(),1);}}", "E0102"),
-            ("fn f(p:u32*){unsafe{let s=Slice.from_raw_parts(p.add(1),1);}}", "E0902"),
+            # RF1.j (D1028): a pointer-method chain borrows its root place (`p.add(1)` -> p);
+            # a chain with no root place still needs an anchor or a local.
+            ("fn q():u32*{return null;} fn f(){unsafe{let s=Slice.from_raw_parts(q().add(1),1);}}",
+             "E0902"),
+            ("fn f(p:u32*):Slice<u32>{unsafe{return Slice.from_raw_parts(p.add(1),1);}}", "E0204"),
+            ("struct I{v:u32;} struct H{p:const u32*;o:own I;} fn g(h:H){}"
+             "fn f(h:H){g(move h);unsafe{let s=Slice.from_raw_parts(h.p.add(1),1);}}", "E0201"),
             ("fn f(s:Slice<u32>){let p=s.as_mut_ptr();}", "E0102"),
             # D574: a view never outlives its source (the pointer's place, or the anchor).
             ("fn f(p:const u32*):Slice<u32>{unsafe{return Slice.from_raw_parts(p,1);}}",

@@ -4697,6 +4697,17 @@ class BorrowChecker {
         }
     }
     // A place's paths after one top-level use of it, checked against its root's moved fields.
+    // `&*p` / `&(*p).f` / `&(*p)[i]` with `p` a raw pointer place: the pointer `p`, else null.
+    static const Expr* raw_deref_pointer(const Expr& operand) {
+        const Expr* root = &operand;
+        while (root->kind == Expr::Member || root->kind == Expr::Index) {
+            root = root->args[0].get();
+        }
+        return root->kind == Expr::Dereference && root->args[0]->type.pointer() &&
+                       root->args[0]->is_place
+                   ? root->args[0].get()
+                   : nullptr;
+    }
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
         auto result = place_paths(e, state, overwrite);
         if (state.reachable()) {
@@ -5481,25 +5492,29 @@ class BorrowChecker {
         case Expr::Borrow: {
             Value value;
             const bool mut = e.type.form == Type::MutableReference;
-            auto paths = places(*e.args[0], state);
-            if (paths.empty() && state.reachable()) {
+            if (const Expr* pointer = raw_deref_pointer(*e.args[0])) {
                 // H2.2c (D662): `&*p` / `&(*p).f` (unsafe) has no loan path of its own: the
                 // reference borrows the pointer's place instead (scoped like `&p`, D660), so
                 // it never outlives the pointer and the pointer is not reassigned meanwhile.
-                const Expr* root = e.args[0].get();
-                while (root->kind == Expr::Member || root->kind == Expr::Index) {
-                    root = root->args[0].get();
+                // RF1.j (F-017): the pointer place is read once, so `&(*self.ptr).f` (the
+                // receiver of `(*self.ptr).f.m()`) does not read `self` after its last use.
+                const auto pointer_places = places(*pointer, state);
+                for (const Expr* at = e.args[0].get(); at->kind != Expr::Dereference;
+                     at = at->args[0].get()) {
+                    if (at->kind == Expr::Index) {
+                        expression(*at->args[1], state);
+                    }
                 }
-                if (root->kind == Expr::Dereference && root->args[0]->type.pointer() &&
-                    root->args[0]->is_place) {
+                if (state.reachable()) {
                     // A shared loan on the pointer, even for `&mut *p`: the pointee's
                     // exclusivity is the unsafe block's contract, not the pointer binding's.
-                    for (const auto& place : places(*root->args[0], state)) {
+                    for (const auto& place : pointer_places) {
                         value.references.add(borrow(e, place, false, state));
                     }
-                    return value;
                 }
+                return value;
             }
+            auto paths = places(*e.args[0], state);
             for (auto place : paths) {
                 std::optional<std::vector<Reference>> carried;
                 if (e.args[0]->type.contains_borrow()) {
@@ -6187,7 +6202,18 @@ class BorrowChecker {
                     // places() evaluates index operands and borrow() reports a moved-from place
                     // (`h.p` after `move h`) as E0201, so the operand is not also run through
                     // expression(): that would evaluate `ps[idx(move h)]` twice.
-                    const auto paths = places(*e.args[0], state);
+                    // RF1.j (D1028): a pointer-method chain borrows its root pointer place;
+                    // the chain's operands (`p.add(n)`'s n) are plain reads.
+                    const Expr* root =
+                        e.args[0]->is_place ? e.args[0].get() : raw_view_pointer_root(*e.args[0]);
+                    for (const Expr* link = e.args[0].get(); link != root && link;
+                         link = link->args.empty() ? nullptr : link->args[0].get()) {
+                        for (size_t i = 1; i < link->args.size(); ++i) {
+                            auto value = expression(*link->args[i], state);
+                            result.moves.insert(value.moves.begin(), value.moves.end());
+                        }
+                    }
+                    const auto paths = places(root ? *root : *e.args[0], state);
                     if (state.reachable()) {
                         for (const auto& place : paths) {
                             result.references.add(borrow(e, place, false, state));

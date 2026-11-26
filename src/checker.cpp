@@ -3859,6 +3859,25 @@ std::string byte_cast_instance_error(const Program& program, const std::string& 
     }
     return {};
 }
+const Expr* raw_view_pointer_root(const Expr& pointer) {
+    const Expr* p = &pointer;
+    while (p->kind == Expr::PointerMethod && p->type.pointer() && !p->args.empty() &&
+           p->args[0]->type.pointer()) {
+        p = p->args[0].get();
+    }
+    if (p == &pointer || !p->is_place) {
+        return nullptr;
+    }
+    for (const Expr* q = p; q; q = q->kind == Expr::Member ? q->args[0].get() : nullptr) {
+        if (q->kind == Expr::Name) {
+            return q->symbol >= 0 ? p : nullptr;
+        }
+        if (q->kind != Expr::Member || q->args.empty()) {
+            return nullptr;
+        }
+    }
+    return nullptr;
+}
 std::string atomic_instance_lock_free(const Program& program, const Type& type) {
     if (type.form != Type::Named) {
         return {};
@@ -5447,8 +5466,9 @@ class Checker {
     }
     // H2.2c (D573): `Slice.from_raw_parts(..)` / `SliceMut.from_raw_parts_mut(..)`; DF.3c
     // (D772): the split anchor `SliceMut.from_raw_parts_split(anchor, ..)`.
+    // RF1.j (F-016): `Slice<u8>.from_raw_parts(..)` writes the element type on the type.
     bool raw_view_call(const Expr& e) const {
-        return e.kind == Expr::Call && !e.type_args &&
+        return e.kind == Expr::Call && (!e.type_args || e.type_args_on_type) &&
                (e.text == "Slice.from_raw_parts" || e.text == "SliceMut.from_raw_parts_mut" ||
                 e.text == "SliceMut.from_raw_parts_split") &&
                !local_root(e.text);
@@ -5863,6 +5883,19 @@ class Checker {
     }
     void validate_qualification(const E& e) {
         static_path(*e);
+        if (e->kind == Expr::Call && payloadless_variant_receiver(*e)) {
+            // RF1.j (F-013): `E.v.m(..)` / `q::E.v.m(..)` calls `m` on the variant value.
+            const auto dot = e->text.find_last_of('.');
+            auto object = std::make_unique<Expr>();
+            object->kind = Expr::Name;
+            object->text = e->text.substr(0, dot);
+            object->module_segments = e->module_segments;
+            object->span = e->span;
+            e->module_segments = 0;
+            e->text = e->text.substr(dot + 1);
+            e->kind = Expr::MethodCall;
+            e->args.insert(e->args.begin(), std::move(object));
+        }
         qualified_member_call(e);
         alias_owner_call(e);
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
@@ -5905,6 +5938,7 @@ class Checker {
                                          : find_function(e->text, e->span) != nullptr);
         };
         if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall && !fn_value() &&
+            !raw_view_call(*e) &&
             (e->kind != Expr::Call || (e->type_args_on_type && !owner_args()) ||
              ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
               !memory_intrinsic_name(e->text) && !find_function(e->text, e->span)))) {
@@ -10104,6 +10138,40 @@ class Checker {
     }
     // `S.b.raw()` / `S.b.repr()`: the call path is a c enum constant plus the read suffix, so
     // the receiver is the constant, not a module alias (a local root is the usual receiver).
+    // RF1.j (F-013): a Call `E.v.m` / `q::E.v.m` whose `E.v` is a payload-less variant of a
+    // (non-generic) enum or a `c enum` member, and no function has that name.
+    bool payloadless_variant_receiver(const Expr& e) {
+        if (e.type_args || local_root(e.text) || functions.contains(e.text)) {
+            return false;
+        }
+        const auto last = e.text.find_last_of('.');
+        if (last == std::string::npos || last == 0) {
+            return false;
+        }
+        const auto prefix = e.text.substr(0, last);
+        const auto tag_dot = prefix.find_last_of('.');
+        if (tag_dot == std::string::npos || tag_dot == 0) {
+            return false;
+        }
+        size_t boundary = 0;
+        for (size_t i = 0; i < e.module_segments; ++i) {
+            boundary = e.text.find('.', boundary + (i == 0 ? 0 : 1));
+        }
+        if (e.module_segments && tag_dot <= boundary) {
+            return false; // `q::v.m`: the variant needs its enum
+        }
+        if (c_enum_member(prefix, {}).first) {
+            return true; // `vk::Bits.B.raw()`, `Bits.B.m()`
+        }
+        const auto* enumeration = enum_named(prefix.substr(0, tag_dot), e.span);
+        if (!enumeration || !enumeration->generics.empty()) {
+            return false;
+        }
+        const auto tag = prefix.substr(tag_dot + 1);
+        return std::ranges::any_of(enumeration->variants, [&](const auto& v) {
+            return v.name == tag && v.fields.empty() && !v.inactive;
+        });
+    }
     bool constant_receiver(const std::string& text) {
         bool raw = false;
         const auto suffix = read_suffix(text, raw);
@@ -10127,6 +10195,7 @@ class Checker {
             auto object = std::make_unique<Expr>();
             object->kind = Expr::Name;
             object->text = e.text.substr(0, e.text.size() - repr);
+            object->module_segments = e.module_segments; // RF1.j `vk::E.V.raw()`
             object->span = e.span;
             receiver = hint(object);
         } else if (e.kind == Expr::MethodCall && (e.text == "repr" || e.text == "raw") &&
@@ -10342,6 +10411,7 @@ class Checker {
             auto object = std::make_unique<Expr>();
             object->kind = Expr::Name;
             object->text = e->text.substr(0, dot);
+            object->module_segments = e->module_segments;
             object->span = e->span;
             const auto self_hint = hint(object);
             if (!self_hint || !int_method_type(*self_hint, e->text.substr(dot + 1))) {
@@ -10970,7 +11040,23 @@ class Checker {
             s.fail("E0102", spelled + " needs a sized pointee; cast `void*` with cast<u8>() first",
                    pointer->span);
         }
-        if (!anchored && !pointer->is_place) {
+        if (e->type_args) { // RF1.j (F-016): `Slice<T>.from_raw_parts`: T is the element
+            if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
+                s.fail("E0102", spelled + " takes one type argument (the element)", e->span);
+            }
+            const Type written = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            if (written != element) {
+                s.fail("E0102",
+                       spelled + "<" + display_type(written) + "> needs a pointer to `" +
+                           display_type(written) + "`, found `" + display_type(pointer->type) + "`",
+                       pointer->span);
+            }
+            e->type_args = nullptr;
+            e->type_args_on_type = false;
+        }
+        // RF1.j (F-016, D1028): an unanchored view of `p.cast<u8>()` / `p.add(n)` borrows the
+        // root pointer place `p`, as if the chain were bound to a local first.
+        if (!anchored && !pointer->is_place && !raw_view_pointer_root(*pointer)) {
             s.fail("E0902",
                    "a view without an anchor borrows its pointer; bind the pointer to a local "
                    "first or pass an anchor (D574)",
@@ -14002,6 +14088,8 @@ class Checker {
                 auto object = std::make_unique<Expr>();
                 object->kind = Expr::Name;
                 object->text = e->text.substr(0, dot);
+                object->module_segments = e->module_segments; // RF1.j `vk::E.V.raw()`
+                e->module_segments = 0;
                 object->span = e->span;
                 e->text = e->text.substr(dot + 1);
                 e->kind = Expr::MethodCall;

@@ -1539,6 +1539,11 @@ struct Field {
     // hidden module constant `default_constant_name(struct, field)` holding the value.
     bool has_default = false;
 };
+struct Expr;
+// RF1.j (F-016, D1028): the root pointer place of a checked pointer-method chain
+// (`p.cast<u8>()`, `p.add(n).cast<u8>()`): a local / parameter or a field path of one (no
+// index), else nullptr. An unanchored raw view of the chain borrows that place.
+const Expr* raw_view_pointer_root(const Expr& pointer);
 // RF1.a: the hidden constant of a field default (`$` keeps it out of user namespaces).
 inline std::string default_constant_name(const std::string& structure, const std::string& field) {
     return "$default$" + structure + '$' + field;
