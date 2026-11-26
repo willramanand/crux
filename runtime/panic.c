@@ -483,10 +483,20 @@ void* crux_try_allocate(size_t bytes, size_t align, const char* type) {
     const uint64_t id = ++next_resource;
     memcpy(payload - sizeof id, &id, sizeof id);
     fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)id, type);
+#ifdef CRUX_ASAN_FAULT
+    crux_asan_fault(payload, bytes);
+#endif
     return payload;
 #else
     (void)type;
-    return crux_block_allocate(bytes, align);
+    void* pointer = crux_block_allocate(bytes, align);
+#ifdef CRUX_ASAN_FAULT
+    // Same test fault as crux_allocate, so ASan fault injection covers `try new` too.
+    if (pointer) {
+        crux_asan_fault(pointer, bytes);
+    }
+#endif
+    return pointer;
 #endif
 }
 void* crux_allocate(size_t bytes, size_t align, const char* type, const char* file, unsigned line,
