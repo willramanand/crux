@@ -26224,6 +26224,11 @@ fn main(): i32 {
                            "fn f(): i32 fails i32 { let p = try new P { v: 1 }; return ok(p.v); }",
                            "E0302")
         self.assertIn("import std::memory::AllocError", data["diagnostics"][0]["message"])
+        # D-B13: the fallible box covers struct / enum payloads only; a closure is refused.
+        self.reject("module m; import std::memory::AllocError;\n"
+                    "fn f(): i32 fails AllocError { let g = try new fn [](): i32 { return 1; };\n"
+                    "    return ok(g()); }", "E0901",
+                    status="unsupported")
 
     def test_rf1l_option_ok_or(self):
         # RF1.l F-022: `T?.ok_or(e)` (std::option, sealed `fn Option.m`) on Copy and owned
