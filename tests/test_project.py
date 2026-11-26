@@ -321,6 +321,26 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(len(list((home/'git').iterdir())),1)
         self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=hooked)
 
+    def test_type_argument_field_default_edit_rebuilds_its_reader(self):
+        # PF1.a nit (audit row 29 addendum): field defaults stay out of layout_text; the literal
+        # that omits the field reads the hidden default constant, so a default edit must still
+        # rebuild the CGU holding that literal and the run must see the new value.
+        app=self.new('default-app')
+        (app/'src/main.cx').write_text('module main;\nimport engine;\n'
+            'fn main(): i32 {\n    return engine::run();\n}\n')
+        engine=app/'src/engine.cx'
+        def write(default):
+            engine.write_text('module engine;\nimport std::collection::ArrayList;\n'
+                f'struct Node {{\n    a: i32;\n    b: i32 = {default};\n}}\n'
+                'pub fn run(): i32 {\n    var nodes = ArrayList<Node>.new();\n'
+                '    nodes.push(Node { a: 1 });\n    var total: i32 = 0;\n    var i: usize = 0;\n'
+                '    while (i < nodes.len()) {\n        total += nodes[i].b;\n        i += 1;\n    }\n'
+                '    if (total == 7) {\n        return 0;\n    }\n    return total;\n}\n')
+        write(7)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline')
+        write(9)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=9)
+
     def test_doc_writes_the_site_with_the_manifest_version(self):
         # crux-doc.md step 7 (D319): `crux doc` wraps `cruxc doc --format html`; never --open here.
         app=self.new('doc-app')

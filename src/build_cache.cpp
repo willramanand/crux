@@ -130,6 +130,17 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
             }
         }
     };
+    // H5.4b gates: the written predicate tree (the resolved state is the variant's `inactive`).
+    const auto conditions = [&](const auto& self,
+                                const std::vector<TargetPredicate>& list) -> void {
+        for (const auto& p : list) {
+            out += " ?" + std::to_string(static_cast<int>(p.kind)) + '(' +
+                   std::to_string(p.predicate.size()) + ':' + p.predicate + '=' +
+                   std::to_string(p.value.size()) + ':' + p.value;
+            self(self, p.children);
+            out += ')';
+        }
+    };
     const auto reach = [&](const auto& self, const Type& t) -> void {
         if (t.form == Type::Named) {
             work.emplace_back(t.name.str());
@@ -163,6 +174,10 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
             directives(structure.annotations);
             out += " {";
             const size_t mark = work.size();
+            // Field defaults stay out: each is a hidden module constant (default_constant_name)
+            // read by the literal that omits the field, so it is a callee / interface_text input
+            // of the unit naming it; a generic body cannot name a type argument's defaults
+            // (docs/audits/2026-11-19-p1c-cache-security.md row 29 addendum, "Consts").
             for (const auto& field : structure.fields) {
                 out += field.name + ':' + field.type.name.str();
                 directives(field.annotations);
@@ -178,10 +193,18 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                    e != program.enumerations->end()) {
             const auto& enumeration = *e->second;
             out += "enum " + key + " linear=" + std::to_string(enumeration.linear) +
-                   " drop=" + std::to_string(enumeration.has_destructor()) + " {";
+                   " ref=" + std::to_string(enumeration.ref_enum) +
+                   " drop=" + std::to_string(enumeration.has_destructor());
+            conditions(conditions, enumeration.target_conditions);
+            out += " {";
             const size_t mark = work.size();
             for (const auto& variant : enumeration.variants) {
-                out += variant.name + (variant.wraps ? " wraps{" : "{");
+                out += variant.name + (variant.wraps ? " wraps" : "");
+                if (variant.inactive) {
+                    out += " off";
+                }
+                conditions(conditions, variant.target_conditions);
+                out += '{';
                 for (const auto& field : variant.fields) {
                     out += field.name + ':' + field.type.name.str() + ';';
                     reach(reach, field.type);
