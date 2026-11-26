@@ -97,7 +97,10 @@ workspaces.
   helper, `url.<base>.insteadOf`, hooks path, aliases, filters) and git never waits on a prompt.
   Private repositories: ssh (keys / agent are not git config; GIT_SSH_COMMAND stays the user's
   environment) or a file:// mirror. Alt: Cargo's `net.git-fetch-with-cli` (user config applies;
-  credentials work, rewrites and helpers run) behind an opt-in variable.
+  credentials work, rewrites and helpers run) behind an opt-in variable. git older than 2.32
+  ignores `GIT_CONFIG_GLOBAL`, so a fetch first runs `git --version` and refuses one (PKG0002;
+  unreadable version text too). A discard killed between its rename and removal leaves
+  `<key>.old-*`; the first cache open of a process removes those (never `.tmp-*` scratch).
 
 - `crux add ALIAS --git URL --rev HASH` (slice 2): same URL / rev checks as a manifest row before
   anything is written, then fetch + lock rewrite like `--path` (lock staged before the manifest);
@@ -119,7 +122,10 @@ workspaces.
   the workspace by walking up to the nearest manifest with `[workspace]` that lists it (an
   unlisted package stays standalone with its own lock), reads / writes that lock (`crux add`,
   `crux update`, c-import rows too) and sees only what the member reaches. At a virtual root (no
-  `[package]`) only `crux fetch` / `crux update` apply (the whole workspace), others PKG0001. A
+  `[package]`) only `crux fetch` / `crux update` apply (the whole workspace), others PKG0001
+  before any lock write. A broken ancestor manifest (bad TOML, bad `[workspace]`) fails only a
+  package it may list (a `members` string naming it, an unreadable list, unparsable text that
+  mentions `workspace`); unrelated ones are skipped. A
   changed member list = stale lock. Only `members` (no globs, no `exclude`); each member's build
   dir stays its own `.crux`. Alt: Cargo's shared target dir + `default-members` + globs (later).
 
@@ -144,5 +150,6 @@ Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree,
 | Hostile `crux add` input / old lock rows in `crux update` | add: `valid_git_url` / `valid_git_rev` before any write; update: old rows only compared (string fields), never opened or fetched | `test_add_git_dependency` (branch, missing rev, both sources, `ext::`), `test_update_rewrites_lock_and_verifies_checksums` (tampered cache refused, foreign URL row never fetched) |
 | Workspace members escaping the root / hostile workspace lock (D-B20) | members: only key `members`, strings through `contained` (no absolute path, `..` or link escape), must hold a crux.toml without `[workspace]`, no repeats; lock `members` = string ids that must select the listed member dirs in order (else stale), non-strings PKG0007 | `test_workspace_members_are_checked` |
 | User / system git config (credential helper, `insteadOf` rewrite, hooks) and `GIT_CONFIG_COUNT` / `_PARAMETERS` injection (D-B18) | `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<never created>`, injectors dropped, `GIT_TERMINAL_PROMPT=0` | `test_git_dependency_ignores_user_git_config` (global file + COUNT injection; plain git follows the rewrite) |
+| git < 2.32 silently reads the global config (GIT_CONFIG_GLOBAL unknown) | `git --version` checked once per program per process; older / unreadable = PKG0002 before any fetch | `test_git_dependency_refuses_git_without_clean_config` |
 
 Residual (debt rows): checksum recomputed once per process per checkout (no stat cache yet).

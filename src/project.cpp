@@ -1702,13 +1702,54 @@ std::optional<Workspace> workspace_at(const fs::path& directory) {
 }
 // The workspace the package at `root` belongs to: its own `[workspace]`, else the nearest
 // ancestor manifest with a `[workspace]`, when that one lists it (an unlisted package stays
-// standalone, with its own lock).
+// standalone, with its own lock). An ancestor manifest that is broken (bad TOML, a bad
+// `[workspace]`) fails only a package it may list; for any other package it is someone else's
+// file (PK.1 review): see `broken_ancestor`.
+enum class BrokenAncestor { may_list, not_a_workspace, lists_others };
+BrokenAncestor broken_ancestor(const fs::path& ancestor, const fs::path& root) {
+    toml::table data;
+    try {
+        data = document(ancestor / "crux.toml");
+    } catch (const Error&) {
+        // Unparsable: only a file that mentions a workspace could have been meant as one.
+        const auto input = read_bounded(ancestor / "crux.toml", metadata_size_limit());
+        return input.status == BoundedRead::Ok && input.text.find("workspace") == std::string::npos
+                   ? BrokenAncestor::not_a_workspace
+                   : BrokenAncestor::may_list;
+    }
+    const auto* listed = data["workspace"]["members"].as_array();
+    if (!listed) {
+        return BrokenAncestor::may_list; // no member list to read
+    }
+    for (const auto& item : *listed) {
+        const auto relative = item.value<std::string>();
+        std::error_code error;
+        if (!relative || (!relative->empty() &&
+                          fs::weakly_canonical(ancestor / *relative, error) == root && !error)) {
+            return BrokenAncestor::may_list;
+        }
+    }
+    return BrokenAncestor::lists_others;
+}
 std::optional<Workspace> workspace_of(const fs::path& root) {
     if (auto own = workspace_at(root)) {
         return own;
     }
     for (auto at = root.parent_path();; at = at.parent_path()) {
-        if (auto found = workspace_at(at)) {
+        std::optional<Workspace> found;
+        try {
+            found = workspace_at(at);
+        } catch (const Error&) {
+            switch (broken_ancestor(at, root)) {
+            case BrokenAncestor::may_list:
+                throw;
+            case BrokenAncestor::lists_others:
+                return std::nullopt; // the nearest workspace decides, as for a valid one
+            case BrokenAncestor::not_a_workspace:
+                break;
+            }
+        }
+        if (found) {
             const auto& members = found->members;
             if (std::find(members.begin(), members.end(), root) != members.end()) {
                 return found;
@@ -1770,6 +1811,10 @@ void refuse_virtual_root(const LockScope& scope, const fs::path& root, const cha
 }
 } // namespace
 
+bool virtual_workspace_root(const fs::path& root) {
+    const auto workspace = workspace_of(root);
+    return workspace && workspace->virtual_root && root == workspace->root;
+}
 Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
     git_fetch = !prepare ? GitFetch::unprepared : offline ? GitFetch::offline : GitFetch::allowed;
     const auto scope = lock_scope(root);

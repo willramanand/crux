@@ -365,6 +365,26 @@ class ProjectTests(unittest.TestCase):
         self.invoke('update','--manifest-path',app/'crux.toml')
         self.assertFalse((app/'crux.lock').exists())
 
+    def test_virtual_workspace_root_refuses_before_writing_the_lock(self):
+        # PK.1 review: `build` at a root without [package] is PKG0001 and writes no crux.lock.
+        self.workspace()
+        failed=self.invoke('build','--manifest-path',self.root/'crux.toml',expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        self.assertFalse((self.root/'crux.lock').exists())
+
+    def test_broken_unrelated_ancestor_manifest(self):
+        # PK.1 review: a broken ancestor crux.toml fails only a package it may list.
+        app=self.new('app')
+        top=self.root/'crux.toml'
+        for text,code in (('this is = = not toml','ok'),('[workspace]\nmembers = ["gone"]\n','ok'),
+                          ('[workspace]\nmembers = ["app", "gone"]\n','PKG0002'),
+                          ('[workspace\nmembers = ["app"]\n','PKG0001'),('[workspace]\nmembers = "app"\n','PKG0001')):
+            top.write_text(text)
+            if code=='ok':
+                self.invoke('check','--manifest-path',app/'crux.toml')
+            else:
+                self.assertEqual(self.code(self.invoke('check','--manifest-path',app/'crux.toml',expected=1)),code,text)
+
     def test_workspace_root_package_and_unlisted_package(self):
         app=self.workspace(members='["app", "common"]',package=True)
         self.invoke('run','--manifest-path',self.root/'crux.toml')
@@ -424,6 +444,40 @@ class ProjectTests(unittest.TestCase):
             self.assertNotEqual(plain.returncode,0,'fixture rewrite must break plain git')
             self.invoke('fetch','--manifest-path',app/'crux.toml',env=hostile)
             shutil.rmtree(home/'git')
+
+    def test_git_dependency_refuses_git_without_clean_config(self):
+        # PK.1 review: git < 2.32 ignores GIT_CONFIG_GLOBAL (it would read the user's config);
+        # fetching with one is refused before any fetch. Fake git = a script printing a version.
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        bin_dir=Path(tempfile.mkdtemp(prefix='fakegit-',dir=WORK))
+        for version,code in (('git version 2.31.8','PKG0002'),('not git','PKG0002')):
+            if os.name=='nt':
+                fake=bin_dir/'git.bat'
+                fake.write_text(f'@echo {version}\r\n')
+            else:
+                fake=bin_dir/'git'
+                fake.write_text(f'#!/bin/sh\necho "{version}"\n')
+                fake.chmod(0o755)
+            failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=dict(env,CRUX_GIT=str(fake)),expected=1)
+            self.assertEqual(self.code(failed),code,failed)
+            self.assertIn('2.32',failed['diagnostics'][0]['message'],failed)
+            self.assertFalse((home/'git').exists() and any((home/'git').iterdir()))
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+
+    def test_git_dependency_cache_sweeps_discarded_leftovers(self):
+        # PK.1 review: a discard killed between rename and removal leaves `<key>.old-<x>`; the
+        # next cache open removes it (a `.tmp-` scratch may be a fetch in flight: kept).
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        old=home/'git'/('0123456789abcdef0123456789abcdef.old-'+'a'*16)
+        scratch=home/'git'/('0123456789abcdef0123456789abcdef.tmp-'+'b'*16)
+        for made in (old,scratch):
+            (made/'src').mkdir(parents=True)
+            (made/'src/lib.cx').write_text('x')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        self.assertFalse(old.exists())
+        self.assertTrue(scratch.exists())
 
     def test_git_dependency_with_nested_path_dependency_stays_portable(self):
         # A multi-package repository: common's own manifest takes `leaf` from `leaf/` in the same

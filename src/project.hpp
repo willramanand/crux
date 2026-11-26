@@ -120,6 +120,8 @@ std::vector<fs::path> module_sources(const Package& package);
 std::vector<fs::path> directory_sources(const fs::path& directory);
 // `offline` (RF2.c PK.1): a git dependency missing from the cache is an error, never fetched.
 Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline = false);
+// D-B20: `root` (canonical, from discover) is a workspace root without its own [package].
+bool virtual_workspace_root(const fs::path& root);
 // R6a.9e: where the build cache keeps the generated module of `import` of the package at `root`
 // (`<root>/.crux/c-import/<first segment>/<rest>.cx`), and its bind-c `--module` text.
 fs::path c_import_output(const fs::path& root, const CImport& import);

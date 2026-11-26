@@ -119,6 +119,59 @@ std::vector<std::pair<std::string, std::string>> git_clean_configuration(const S
             {"GIT_CONFIG_GLOBAL", where.config.string()},
             {"GIT_TERMINAL_PROMPT", "0"}};
 }
+// `git version 2.45.1.windows.1` -> {2, 45}; nullopt when the text has no such prefix.
+std::optional<std::pair<unsigned, unsigned>> parse_git_version(std::string_view text) {
+    constexpr std::string_view prefix = "git version ";
+    if (!text.starts_with(prefix)) {
+        return std::nullopt;
+    }
+    text.remove_prefix(prefix.size());
+    const auto number = [&]() -> std::optional<unsigned> {
+        unsigned value = 0;
+        size_t digits = 0;
+        while (digits < text.size() && digits < 6 && text[digits] >= '0' && text[digits] <= '9') {
+            value = value * 10 + static_cast<unsigned>(text[digits] - '0');
+            ++digits;
+        }
+        text.remove_prefix(digits);
+        return digits == 0 ? std::nullopt : std::optional<unsigned>(value);
+    };
+    const auto major = number();
+    if (!major || text.empty() || text.front() != '.') {
+        return std::nullopt;
+    }
+    text.remove_prefix(1);
+    const auto minor = number();
+    if (!minor) {
+        return std::nullopt;
+    }
+    return std::pair{*major, *minor};
+}
+// GIT_CONFIG_GLOBAL (the clean-config rule above) needs git 2.32: an older git ignores it and
+// reads the user's global config file, so fetching with one is refused, never silently unclean.
+// Checked once per program per process.
+void require_clean_config_git(const Scratch& where) {
+    static std::map<std::string, bool> checked;
+    const auto program = git_program();
+    if (checked.contains(program)) {
+        return;
+    }
+    const auto configuration = git_clean_configuration(where);
+    ProcessOutput output;
+    try {
+        output = capture_process({program, "--version"}, git_output_limit, false, git_timeout_ms,
+                                 nullptr, &git_location_variables(), &configuration);
+    } catch (const std::exception& error) {
+        fail("PKG0002", std::string("git could not run: ") + error.what());
+    }
+    const auto version = parse_git_version(output.out);
+    if (output.exit_code != 0 || !version || *version < std::pair<unsigned, unsigned>{2, 32}) {
+        fail("PKG0002", "git dependencies need git 2.32 or newer (an older git ignores "
+                        "GIT_CONFIG_GLOBAL and would read your global git config); found: " +
+                            shown(output.out.substr(0, output.out.find('\n'))));
+    }
+    checked.emplace(program, true);
+}
 ProcessOutput run_git(const Scratch& where, const std::vector<std::string>& arguments) {
     std::vector<std::string> command = {git_program(),
                                         "--git-dir=" + where.repository.string(),
@@ -193,6 +246,7 @@ void fetch_into(const fs::path& scratch, const std::string& url, const std::stri
         fail("PKG0002", std::string("git dependency ") + step + " failed (exit " +
                             std::to_string(output.exit_code) + "): " + detail);
     };
+    require_clean_config_git(where);
     std::error_code made;
     fs::create_directories(tree, made);
     if (made) {
@@ -324,10 +378,37 @@ void check_source(const std::string& url, const std::string& rev) {
                         "(branches and tags are not pinned content)");
     }
 }
+// A discard renames the checkout to `<key>.old-<suffix>` and then removes it; a process killed
+// between the two leaves that directory. The first cache open of a process removes such
+// leftovers (never `.tmp-` scratch: that may be another process's fetch in flight).
+fs::path open_git_cache() {
+    static bool swept = false;
+    auto cache = git_cache_root();
+    if (swept) {
+        return cache;
+    }
+    swept = true;
+    std::error_code error;
+    std::vector<fs::path> leftovers;
+    for (auto it = fs::directory_iterator(cache, error); !error && it != fs::directory_iterator();
+         it.increment(error)) {
+        const auto name = it->path().filename().string();
+        const auto dot = name.find(".old-");
+        std::error_code ignored;
+        if (dot == 32 && lower_hex(std::string_view(name).substr(0, 32)) &&
+            it->is_directory(ignored) && !it->is_symlink(ignored)) {
+            leftovers.push_back(it->path());
+        }
+    }
+    for (const auto& path : leftovers) {
+        remove_tree(path);
+    }
+    return cache;
+}
 } // namespace
 void discard_git_checkout(const std::string& url, const std::string& rev) {
     check_source(url, rev);
-    const auto cache = git_cache_root();
+    const auto cache = open_git_cache();
     const auto directory = cache / cache_key(url, rev);
     std::error_code error;
     if (!fs::is_directory(directory, error)) {
@@ -343,7 +424,7 @@ void discard_git_checkout(const std::string& url, const std::string& rev) {
 }
 fs::path git_checkout(const std::string& url, const std::string& rev, GitFetch fetch) {
     check_source(url, rev);
-    const auto cache = git_cache_root();
+    const auto cache = open_git_cache();
     const auto key = cache_key(url, rev);
     auto directory = cache / key;
     std::error_code error;
