@@ -365,6 +365,103 @@ Calls:
 Left: none for R4-14. Debt: requirement `from p.field` through generic-bound / `&I` calls still conservative
 (hardening-debt.md `R4-14 fix` row).
 
+## R4-12 Compile-time field iteration: `fields_of<T>()` (proposal only, lane A)
+
+### 1. Need
+rhift-design.md 4.6 :509 alternative (a), 7 :973 R4-12, 11 R-G7 :1283. Derive vertex input / binding-group layouts
+from a hand-written Crux struct instead of a generated module:
+```c
+struct Vertex { pub pos: Vec3; pub uv: Vec2; pub color: u32; }
+const VERTEX_LAYOUT: VertexLayout = vertex_layout<Vertex>();   // const fn walks Vertex's fields
+```
+Rhift default (R-G7) needs none of this: the shader tool reads Slang reflection and writes typed Crux modules, plus
+the untyped dynamic level. So R4-12 = a proposal; nothing is built until a consumer picks it. Today: spec 13 :904
+allows field-name / field-type queries in principle, :919 says "generic reflection/code-generation loops are not
+introduced merely because queries exist"; the only queries built are `memory::size_of` / `align_of` /
+`offset_of<T>(.path)` (spec 13 "Static assertions and layout queries", src/checker.cpp:1239-1272, D669 / D671).
+`const fn` itself does not exist yet (spec 10 :568, ROADMAP L-7 `const fn` v1).
+
+### 2. Proposal (after L-7)
+- `std::memory::fields_of<T>(): Slice<FieldInfo>` (explicit import, like `size_of`). T = a sized struct (or a type
+  param bound at instantiation). Result = a compile-time constant slice, one entry per field in declaration order.
+- `FieldInfo` = plain std struct: `name: StringView`, `offset: usize`, `size: usize`, `align: usize`,
+  `kind: FieldKind` (closed enum: integer / float / bool / pointer / array / struct / enum / other),
+  `scalar_bits: u32` + `signed: bool` for numbers, `count: usize` for arrays (element info one level down via
+  `element: FieldKind` + `element_bits`), `type: TypeId` for struct / enum fields.
+- `TypeId` = an opaque compile-time constant, comparable with `==` only (`memory::type_id<Vec3>()`); no runtime
+  meaning, not a durable format (spec 13 :921).
+- Data, not code (D1040): the loop in `vertex_layout` is an ordinary `for f in fields_of<T>()` over constant data
+  inside a `const fn`. A field's type is a value (`FieldInfo`), never a type: no `f.Type` in a type position, no
+  per-field instantiation, no unrolled `inline for`. Nested structs: the const fn calls `fields_of` on a type it
+  names (`if f.type == type_id<Vec3>()`), it cannot recurse on an unnamed field type.
+- Const contexts only (D1041): `fields_of` outside a const fn body / const initializer / associated const (R4-11) /
+  array length / `static_assert` -> E0901 "fields_of is compile-time only; use `reflect` for runtime descriptors".
+  Nothing is emitted unless the program stores the result in a runtime constant it reads (then rodata, like any
+  const array).
+- Visibility (D1042): same rule as `offset_of`. Outside the defining module the slice lists the `pub` fields only
+  and carries `has_hidden: bool`; `size_of<T>()` stays the whole struct. A layout derivation that needs every byte
+  checks `!has_hidden` with `static_assert`.
+```c
+import std::memory;
+const fn vertex_layout<T>(): VertexLayout {
+    var out = VertexLayout { stride: memory::size_of<T>(), count: 0, attrs: [VertexAttr.empty(); 16] };
+    for f in memory::fields_of<T>() {
+        out.attrs[out.count] = VertexAttr { offset: f.offset, format: format_of(f) };   // format_of: const fn
+        out.count = out.count + 1;
+    }
+    return out;
+}
+let l = memory::fields_of<Vertex>();            // E0901 outside a const context
+const BAD: Slice<FieldInfo> = memory::fields_of<&Vertex>();   // E0834: not a struct
+```
+
+### 3. Options
+- A (default, D1040-D1042): constant descriptor data + ordinary const fn loops. One new query beside `offset_of`;
+  meets spec 13 :919 literally (the query adds data, not a code-generation loop).
+- B: Zig-style `inline for` / type-valued fields (`f.Type`) -> per-field code generation in generic bodies. Strongest
+  (derive serializers, hash), but it is the "generic reflection loop" spec 13 excludes, makes checking depend on
+  instantiation and fails rule 11 (f) next to generics. Rejected.
+- C: compiler-supported derives (`derive(VertexLayout)` style, spec 13 :921 "after M4"). Closed list, no user code;
+  each layout kind = a compiler feature. Worse fit for an engine-specific shape.
+- D: keep the default only (shader tool + dynamic level, R-G7). Zero language work; costs a generator step and a
+  second source of truth when the struct is hand-written.
+- Call D1043: park A behind L-7. Build only when a consumer (Rhift R-G7 option 3, Ptah, std serialization) asks; D
+  until then.
+
+### 4. Rule 11 + interactions
+- a: no allocation (constant data). b: freestanding (compile-time only). c: result = constant tables a C programmer
+  writes by hand (`offsetof` per field). d: cost visible: `const` at the use site. e: evaluated where written. f: one
+  way for compile-time field data; runtime data = `reflect` (same `FieldInfo` shape so code ports between them).
+  g: one query + one std struct + `TypeId`; the loop machinery is L-7's.
+- `reflect` (L-7 pulled forward 2026-11-25): runtime descriptors reuse `FieldInfo`; `fields_of<T>()` on a
+  `reflect` type equals its descriptor table read at compile time. The `reflect` design doc owns the struct layout;
+  R4-12 must not fork it.
+- Generics: `fields_of<T>()` in a generic const fn is evaluated per instantiation (types are concrete there); the
+  generic body type-checks once against `Slice<FieldInfo>`, so no instantiation-time errors beyond budget / E0834.
+- Borrowed fields: `FieldInfo` holds `StringView` names with static lifetime (RF1.c); `Slice<FieldInfo>` = slice of a
+  borrowed-element struct, legal since PF1.b (D1036).
+- Caches: the result depends on T's field layout. Inside the module: body hash. Across modules: pub field names /
+  types / offsets are already in the interface hash (offset_of, D669); hidden fields change `size` + offsets, so the
+  interface hash must cover the struct layout whenever `fields_of` / `offset_of` is used on it (seam check, slice 2).
+- Enums / unions / tuples: not in v1 (E0834); enum variants = a separate `variants_of<E>()` later if asked.
+
+### 5. Size (slices < 1 h, after L-7) + seams
+1. [S] std: `FieldInfo`, `FieldKind`, `TypeId` in std::memory; checker query beside `offset_of`
+   (src/checker.cpp:1239-1272 builtin recognition, :1634 / :11356 constant folding) producing a constant slice.
+   Check: accept / reject unit tests, static_assert on offsets.
+2. [O] const-eval: slice constant + `for` over it inside the L-7 evaluator (lane C const-eval seam,
+   src/checker.cpp ~16255); interface-hash coverage of layout for cross-module use. Check: cross-module cache test
+   (hidden field change rebuilds the user).
+3. [S] docs: spec 13 query list + D1040-D1042, manual, diagnostic text. Check: doc checks.
+
+### 6. Tests
+- accept: `vertex_layout<Vertex>()` offsets / stride equal `offset_of` / `size_of` (static_assert); nested struct by
+  `type_id` compare; generic const fn on 2 types; array field `count`; pub-only view from another module with
+  `has_hidden`.
+- reject: runtime use (E0901); non-struct / reference / pointer T (E0834); `f.type` used as a type (E0003 parse or
+  E0102); budget overflow on a huge struct loop -> actionable const-eval diagnostic.
+- old-code proof: every accept case fails on main (`fields_of` unknown).
+
 ## R4-3 Phantom / unused type parameters (G1 gate)
 
 Need (rhift-design.md 4.7 / 4.8): `Pipeline<Bind, Push, Vert> { key: Key; }`, `Draws<B, G, P, V>`,
