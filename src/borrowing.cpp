@@ -427,6 +427,12 @@ bool overlaps(const Path& a, const Path& b) {
         return false;
     }
     for (size_t i = 0; i < common; ++i) {
+        // R4-5 slice 3 (D1033): a fresh place is new memory, outside what any returned origin
+        // of the same input designates (`g.pass(arena.create(..))` with `g` holding a
+        // `from arena` loan). Reset / move of the input still overlaps both (a prefix).
+        if (a.fields[i] != b.fields[i] && (fresh_field(a.fields[i]) || fresh_field(b.fields[i]))) {
+            return false;
+        }
         if (returned_origin(a.fields[i]) || returned_origin(b.fields[i])) {
             if (a.fields[i] != b.fields[i]) {
                 return !split_origin(a.fields[i]) || !split_origin(b.fields[i]);

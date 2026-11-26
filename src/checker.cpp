@@ -8062,8 +8062,19 @@ class Checker {
         }
         expression(e->args[0]);
         // L1442: `h(x)` on `h: &own Fn(..)` / `&mut own FnMut(..)` calls `(*h)(x)`.
+        // R4-5 slice 3b (finding 4): `r(x)` on `r: &mut C` / `&C` of a closure type C (an
+        // `arena.create(fn ..)` result) calls `(*r)(x)`: the closure-value call below.
+        const auto closure_referent = [&](const Type& held) {
+            if (!held.reference() || !held.element || held.element->form != Type::Named ||
+                held.element->fn_pointer()) {
+                return false;
+            }
+            const auto found = program.structures->find(held.element->name.str());
+            return found != program.structures->end() && found->second->closure;
+        };
         if (const Type& held = e->args[0]->type;
-            held.reference() && held.element && held.element->owned_closure()) {
+            held.reference() && held.element &&
+            (held.element->owned_closure() || closure_referent(held))) {
             auto dereference = std::make_unique<Expr>();
             dereference->kind = Expr::Dereference;
             dereference->span = e->args[0]->span;

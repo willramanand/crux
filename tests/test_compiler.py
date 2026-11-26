@@ -9863,6 +9863,45 @@ fn main():i32{
                                        status="unsupported" if code == "E0901" else "error")
                     for diagnostic in data["diagnostics"]:
                         self.assertNotIn("declare `<ref", diagnostic["message"])
+        # Slice 3b (D1033 + finding 4): a create result goes straight into a graph that holds a
+        # `from arena` loan (was E0202: fresh place vs returned origin), and `r(x)` on a
+        # `&mut C` of a closure type calls it (was E0102 "binding 'r' is not callable").
+        graph = head.replace("import std::memory::AllocRef;",
+                             "import std::memory::AllocRef;\nimport std::memory::arena::ArenaList;") + (
+            "struct Pass{log:i32;} type PassFn=&mut FnMut(&mut Pass);\n"
+            "ref struct Graph{passes:ArenaList<PassFn>;}\n"
+            "fn Graph.begin(arena:&Arena):Graph from arena{return Graph{passes:ArenaList<PassFn>.new(arena)};}\n"
+            "fn Graph.pass<ref F:FnMut(&mut Pass)>(self:&mut Graph,f:&mut F){self.passes.push(move f);}\n"
+            "fn Graph.execute(self:&mut Graph,p:&mut Pass){"
+            "while(true){if let f=self.passes.pop_front(){f(p);}else{break;}}}\n")
+        inline = graph + (
+            "fn main():i32{" + arena + "let s:i32=4;var g=Graph.begin(&arena);"
+            "g.pass(arena.create(fn(p:&mut Pass){p.log=p.log*10+s;}));"
+            "g.pass(arena.create(fn(p:&mut Pass){p.log=p.log*10+s-2;}));"
+            "var p=Pass{log:0};g.execute(&mut p);return p.log;}\n")
+        call = head + ("fn main():i32{" + arena + "var n:i32=40;{let r=arena.create(fn(k:i32){n+=k;});"
+                       "r(1);r(1);}return n;}\n")
+        for text in (inline, call):
+            self.accept(text, env=sparse)
+            self.native(text, exit_code=42)
+        for name, (body, code) in {
+            "graph pass dangles": ("var g=Graph.begin(&arena);{let s:i32=3;"
+                                   "g.pass(arena.create(fn(p:&mut Pass){p.log=s;}));}"
+                                   "var p=Pass{log:0};g.execute(&mut p);return p.log;", "E0204"),
+            "graph captured write": ("var s:i32=3;var g=Graph.begin(&arena);"
+                                     "g.pass(arena.create(fn(p:&mut Pass){p.log=s;}));s=4;"
+                                     "var p=Pass{log:0};g.execute(&mut p);return p.log;", "E0202"),
+            "graph pass twice": ("let s:i32=3;var g=Graph.begin(&arena);"
+                                 "let r=arena.create(fn(p:&mut Pass){p.log=s;});g.pass(r);g.pass(r);"
+                                 "return 0;", "E0202"),
+        }.items():
+            with self.subTest(name):
+                self.reject(graph + "fn main():i32{" + arena + body + "}\n", code)
+        self.reject(graph + "fn main():i32{var arena=Arena.new(AllocRef.heap());let s:i32=3;"
+                    "var g=Graph.begin(&arena);g.pass(arena.create(fn(p:&mut Pass){p.log=s;}));"
+                    "arena.reset();var p=Pass{log:0};g.execute(&mut p);return p.log;}\n", "E0202")
+        self.reject(head + "fn main():i32{" + arena + "var n:i32=0;let r=arena.create(fn(k:i32){n+=k;});"
+                    "n=1;r(1);return n;}\n", "E0202")
 
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
