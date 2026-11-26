@@ -20,6 +20,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (32 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
+- `std::flags` (14 items, `stdlib/std/flags.cx`)
 - `std::fmt` (19 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
@@ -323,6 +324,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `WStr.ptr` | fn | `pub fn WStr.ptr(self: Self): const u16*` | The NUL-terminated units for a `const u16*` parameter; valid while the units live. |
 | `WStr.len` | fn | `pub fn WStr.len(self: Self): usize` | Length in UTF-16 units without the NUL. |
 | `WStr.units` | fn | `pub fn WStr.units(self: Self): Slice<u16>` | The units without the NUL, borrowing what the `WStr` borrows. |
+
+## `std::flags`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Flags` | struct | `pub struct Flags<E> impl ops::BitOr, ops::BitAnd, ops::BitXor, ops::Eq` | A set of `E` variants. |
+| `Flags.empty` | fn | `pub fn Flags.empty(): Self` | The empty set. |
+| `Flags.from_bits` | fn | `pub fn Flags.from_bits(bits: u32): Self` | The set with exactly the bits of `bits` (C interop; unknown bits are kept). |
+| `Flags.raw` | fn | `pub fn Flags.raw(self: &Self): u32` | The raw bits (C interop). |
+| `Flags.is_empty` | fn | `pub fn Flags.is_empty(self: &Self): bool` | True when no variant is in the set. |
+| `Flags.contains` | fn | `pub fn Flags.contains(self: &Self, other: Self): bool` | True when every variant of `other` is in the set (`flags.contains(.vertex)`). |
+| `Flags.intersects` | fn | `pub fn Flags.intersects(self: &Self, other: Self): bool` | True when the set shares at least one variant with `other`. |
+| `Flags.insert` | fn | `pub fn Flags.insert(self: &mut Self, other: Self)` | Adds the variants of `other`. |
+| `Flags.remove` | fn | `pub fn Flags.remove(self: &mut Self, other: Self)` | Removes the variants of `other`. |
+| `Flags.set` | fn | `pub fn Flags.set(self: &mut Self, other: Self, on: bool)` | Adds the variants of `other` when `on`, else removes them. |
+| `Flags.bitor` | fn | `pub fn Flags.bitor(self: Self, rhs: Self): Self` | `a \| b`: the union. |
+| `Flags.bitand` | fn | `pub fn Flags.bitand(self: Self, rhs: Self): Self` | `a & b`: the intersection. |
+| `Flags.bitxor` | fn | `pub fn Flags.bitxor(self: Self, rhs: Self): Self` | `a ^ b`: the symmetric difference. |
+| `Flags.eq` | fn | `pub fn Flags.eq(self: &Self, other: &Self): bool` | `a == b`: the same bits. |
 
 ## `std::fmt`
 

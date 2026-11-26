@@ -2239,3 +2239,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] phase-end | HX1 exit: T2 Linux + T3 wall rows (Win + Linux) not run: wait-idle 25 never met while lanes B / C build (10k O0 block stalled > 15 min); run in a user-paused window | scripts/phase_end.ps1 -Only T2,T3 | -> HX2
 - [ ] tooling | HX1 exit: `phase_end.ps1 -Only B0,T1,T2,T3` on a fresh ext4 mirror fails t1 Linux (`build-linux-release` missing; only stage B builds it) -> B0 should build the Linux Release tree or the header should say `-Only B0,B,T1..` | scripts/phase_end.ps1 | -> HX2
 - [ ] perf | HX1 exit: phase_bench 10k O0 noop 14.8 -> 60-66 ms (x4, both runs, host contended) while 100k noop is x1.1: fixed per-build cost, not per module; re-measure quiet, then bisect from 2026-11-23c if real | scripts/phase_bench.py | -> P2
+
+## RF2.e Rhift language needs (rf2e-a, lane A)
+- [ ] lang | L-6 D1046: a runtime `E` value does not coerce to `Flags<E>` (literals only); needs an enum-index query (`flag_literal`, src/checker.cpp)
+- [ ] lang | L-6: `Flags<E>` in an `extern` C signature untested (plain struct, not `c struct`); bind-c C flag enum -> Flags is manual (`from_bits(c.raw() as u32)`)
+- [ ] lang | L-6: literal coercion inside a generic fn (`Flags<T>`), > 32 variants E0102 and `.a | .b` as a call argument of a generic param untested

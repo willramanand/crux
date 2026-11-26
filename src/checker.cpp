@@ -12130,6 +12130,8 @@ class Checker {
     // R4c c7 (spec 11 Operators): MethodCall nodes made from an operator on a user type, each
     // with the std::ops conformance method the operand types chose.
     std::unordered_map<const Expr*, Function*> operator_methods;
+    // L-6 (D1045): the `Flags<E>` instance a `.a | ..` left variant literal is checked as.
+    std::unordered_map<const Expr*, Type> flag_receivers;
     bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
     // SO.2 slice 2 (W0921): the argument / returned value being checked against a fixed type
     // (non-generic parameter, function result). Only there is a written widening `as` redundant:
@@ -12208,6 +12210,66 @@ class Checker {
         }
         return found;
     }
+    // L-6 (D1045): the element enum `E` of an expected `std::flags::Flags<E>`, else null.
+    const Type* flags_element(const Type& type) const {
+        if (type.form != Type::Named) {
+            return nullptr;
+        }
+        const auto found = program.structures->find(type.name);
+        if (found == program.structures->end()) {
+            return nullptr;
+        }
+        const Structure& structure = *found->second;
+        if (!structure.instance_of || structure.instance_of->name != "Flags" ||
+            structure.instance_of->module_name != "std.flags" ||
+            structure.instance_args.size() != 1) {
+            return nullptr;
+        }
+        return &structure.instance_args[0];
+    }
+    // L-6 (D1045, D1046): where a `Flags<E>` is expected, the variant literal `.v` / `E.v` of
+    // a fieldless enum `E` is the one-bit set `{ bits: 1 << index }` (index = declaration
+    // order, at most 32 variants). The node becomes that initializer; false = not a flags use.
+    bool flag_literal(E& e, const Type& expected) {
+        const Type* element = flags_element(expected);
+        if (!element) {
+            return false;
+        }
+        const auto variant = variant_named(e->text, e->span, *element, e.get());
+        if (!variant || variant->first->type != *element) {
+            return false; // not a variant of E: the ordinary path reports it
+        }
+        const Enumeration& enumeration = *variant->first;
+        for (const auto& v : enumeration.variants) {
+            if (!v.fields.empty()) {
+                s.fail("E0102",
+                       "Flags<" + display_type(*element) + "> needs a fieldless enum; variant '" +
+                           v.name + "' has a payload",
+                       e->span);
+            }
+        }
+        if (enumeration.variants.size() > 32) {
+            s.fail("E0102",
+                   "Flags<" + display_type(*element) + "> holds at most 32 variants; " +
+                       display_type(*element) + " has " +
+                       std::to_string(enumeration.variants.size()),
+                   e->span);
+        }
+        index_variant(e->text, e->span, enumeration, variant->second);
+        auto bits = std::make_unique<Expr>();
+        bits->kind = Expr::Integer;
+        bits->literal = Expr::Literal::Number;
+        bits->text = std::to_string(uint64_t{1} << variant->second);
+        bits->span = e->span;
+        e->kind = Expr::Initializer;
+        e->text.clear();
+        e->field_names = {"bits"};
+        e->field_indices.clear();
+        e->args.clear();
+        e->args.push_back(std::move(bits));
+        expression(e, expected);
+        return true;
+    }
     bool operator_call(E& e, const std::optional<Type>& expected) {
         static const std::map<std::string, std::pair<std::string_view, std::string_view>,
                               std::less<>>
@@ -12221,7 +12283,17 @@ class Checker {
                       {">", {"Order", "compare"}}, {">=", {"Order", "compare"}}},
             unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
         const bool is_unary = e->kind == Expr::Unary;
-        auto left = hint(e->args[0]);
+        // L-6 (D1045): `.a | .b` (or `E.a | E.b`) where a `Flags<E>` is expected: the left
+        // variant literal is a one-bit set, so the operator is the set's (no hint: `.a` alone
+        // has no type).
+        const Type* flag_element = !is_unary && expected ? flags_element(*expected) : nullptr;
+        bool flag_left =
+            flag_element && e->args[0]->kind == Expr::Variant && e->args[0]->args.empty();
+        auto left = flag_left ? std::optional<Type>(*expected) : hint(e->args[0]);
+        if (flag_element && left && *left == *flag_element) {
+            flag_left = true; // `E.a | ..`: checked as the one-bit set too
+            left = *expected;
+        }
         // A borrowed operand (`a: &V`, `a == b`) selects the conformances of the pointee;
         // `receiver` re-borrows / copies it out of the reference.
         while (left && left->reference()) {
@@ -12366,6 +12438,9 @@ class Checker {
         call->span = e->span;
         call->args = std::move(e->args);
         operator_methods[call.get()] = chosen;
+        if (flag_left) {
+            flag_receivers[call.get()] = *left;
+        }
         if (op == "!=") {
             e->args.clear();
             e->kind = Expr::Unary;
@@ -13621,6 +13696,9 @@ class Checker {
         case Expr::Subslice:
             throw std::logic_error("internal error: slice expression checked twice");
         case Expr::Variant: {
+            if (expected && e->args.empty() && flag_literal(e, *expected)) {
+                break;
+            }
             if (expected && expected->form == Type::Result && !e->result_constructor) {
                 s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
             }
@@ -14285,11 +14363,14 @@ class Checker {
             const bool from_operator = operator_method != operator_methods.end();
             if (from_operator) {
                 function = operator_method->second; // c7: the operand types chose it
-                // A scalar receiver (`2.0 * v`, D735) types an untyped literal left operand.
+                // A scalar receiver (`2.0 * v`, D735) types an untyped literal left operand;
+                // so does a flag set (`.a | .b`, L-6 D1045).
                 const Type& self = function->parameters[0].type;
-                expression(e->args[0], self.form == Type::Named && self.numeric()
-                                           ? std::optional<Type>{self}
-                                           : std::optional<Type>{});
+                const auto flag = flag_receivers.find(e.get());
+                expression(e->args[0],
+                           flag != flag_receivers.end() ? std::optional<Type>{flag->second}
+                           : self.form == Type::Named && self.numeric() ? std::optional<Type>{self}
+                                                                        : std::optional<Type>{});
             } else if (instance) {
                 expression(e->args[0]);
                 function = any_method(e->args[0]->type, e->text, e->span);

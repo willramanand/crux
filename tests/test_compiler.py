@@ -21371,6 +21371,34 @@ fn main(): i32 {
         if ran==0:
             self.skipTest('no case-folding filesystem reachable (set CRUX_CASEFOLD_DIR)')
 
+    def test_native_flag_sets(self):
+        # L-6 (D1045-D1048): std::flags::Flags<E> over a fieldless enum; `.a | .b` where a set
+        # is expected, one u32 bit per variant in declaration order.
+        head='''module app; import std::flags::Flags;
+            enum Usage { vertex, index, copy_dst }
+            struct Desc { usage: Flags<Usage>; }
+            fn takes(f: Flags<Usage>): u32 { return f.raw(); }
+            '''
+        for mode in ('debug','release'):
+            self.native(head+'''fn main(): i32 {
+                var f: Flags<Usage> = .vertex | .copy_dst;
+                if (f.raw() != 5 || !f.contains(.vertex) || f.contains(.index)) { return 1; }
+                f.insert(.index); f.remove(.vertex);
+                if (f.raw() != 6) { return 2; }
+                let d = Desc { usage: Usage.index | Usage.vertex | .copy_dst };
+                if (d.usage.raw() != 7 || takes(.copy_dst) != 4) { return 3; }
+                let g: Flags<Usage> = .index;
+                if ((f & g) != g || !Flags<Usage>.empty().is_empty() || (f ^ g).raw() != 4) { return 4; }
+                f.set(.vertex, true);
+                let both: Flags<Usage> = .vertex | .index;
+                if (!f.intersects(.vertex | .index) || Flags<Usage>.from_bits(3) != both) { return 5; }
+                return 42;
+            }''',42,mode=mode)
+        self.reject('''module app; import std::flags::Flags;
+            enum Shape { dot, line { n: i32 } }
+            fn main() { let f: Flags<Shape> = .dot; }''','E0102')
+        self.reject(head+'fn main() { let u = Usage.index; let f: Flags<Usage> = u; }','E0102')
+
     def test_target_os_selection_native(self):
         expected=1 if os.name=='nt' else 2
         self.native(f'''module targets;
