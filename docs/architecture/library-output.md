@@ -1,0 +1,117 @@
+# Library output (RF2.a / RF2.b)
+
+Status: design (g2-c, 2026-11-25). Implementation steps RF2.a1-RF2.b2 below; notes section filled per step.
+
+## Problem
+
+G4 ships Rhift as a C ABI library that Ptah / Vortex (C, C++ and Crux hosts) load. cruxc links only
+executables today: `build` writes an exe (entry shim `main(argc, argv)` + runtime members), `--emit-obj`
+writes loose objects. `export C fn` already gets external linkage, default visibility and a stable
+unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but:
+
+- no DLL / .so / static archive, no import library, no soname;
+- no `dllexport`, so a Windows DLL would export nothing;
+- the entry shim and `std::env::args` assume an executable;
+- hosts hand-write the C header, which drifts from the Crux declarations (the G2 friction rows show
+  bind-c catches drift on the import side only).
+
+## Approach
+
+### Library kinds (RF2.a)
+
+- CLI: `cruxc build --lib shared|static <root.cx> -o <out>`. Package form: manifest `[lib]` table with
+  `kind = "shared" | "static"`, optional `name` (default: package name) and `header` (RF2.b). A package
+  with `[lib]` builds the library; `[lib]` + a root `main` = new error (one root, one artifact kind).
+- Outputs per target:
+  - windows-x64 shared: `<name>.dll` + import library `<name>.lib` (lld-link `/DLL /IMPLIB`) + `<name>.pdb`
+    under debug; static: `<name>.lib` (COFF archive).
+  - linux-x64 shared: `lib<name>.so` (`-shared -Wl,-soname,lib<name>.so`), DWARF in the file;
+    static: `lib<name>.a`.
+- Exports: every `export C fn` of the program, nothing else. Windows shared: LLVM DLL storage class
+  `dllexport` on those functions (lld-link builds the export table and import lib from it; no .def
+  file). Linux: they already have default visibility and everything else is hidden (llvm_sink.cpp), so the
+  dynamic symbol table holds exactly the exports. Static kind: no `dllexport` (host links the objects in).
+- Link lines: configure captures two more driver lines next to the exe one in scripts/link_command.cmake:
+  `clang -### -shared` (Windows: `_DllMainCRTStartup` CRT entry, `/DLL`; Linux: `-shared`, no crt1.o) and
+  the archiver (`llvm-lib` / `llvm-ar rcsD`, from the clang install). New config.hpp.in arrays; the
+  response-file path (link.cpp) covers them. Objects are PIC already (emit.cpp), so no codegen mode change.
+- Entry: a library has no entry shim. Runtime members (panic, stdout, math, args) link in as for an exe;
+  `std::env::args()` in a library returns the empty list (no argv; documented, not a trap).
+- Panics: a Crux panic in an exported function aborts the process after printing (no unwinding into C,
+  as today); the manual states it next to `export C fn`.
+- Static archives bundle the program objects plus the runtime members the program uses. Two Crux static
+  libraries in one host would define the runtime symbols twice: v1 = one Crux static library per host
+  (documented, link error names it); shared kind has no such limit (runtime hidden per DLL / .so).
+- Debug info: same `-g` / PDB rules as exes (`/DEBUG`, PDB beside the DLL); build cache + no-op manifest
+  key on the library kind and outputs (DLL + import lib + PDB all vouched).
+
+### C header emit (RF2.b)
+
+- `cruxc build --lib .. --emit-header <path>` / manifest `[lib] header = "include/<name>.h"`: one C11
+  header for the exported API, written beside the library (deterministic bytes, LF, `// generated` first).
+- Contents, in dependency order (a type before its first use, otherwise declaration order):
+  - include guard, `<stdint.h> <stddef.h> <stdbool.h>`, `extern "C"` block under `__cplusplus`;
+  - API macro `<NAME>_API` = `__declspec(dllimport)` on Windows for shared kind, empty for static / Linux;
+  - every `c struct` / `c union` / `c enum` reachable from an exported signature, laid out from layout.cpp
+    (explicit padding members where Crux pads; `_Static_assert` on `sizeof` / `_Alignof` / `offsetof` for
+    each record so a C compiler disagreeing with Crux fails the host build);
+  - non-`c` types reachable only by pointer = opaque `typedef struct <Name> <Name>;` (handles);
+  - `Simd` fields as aligned byte-exact structs (`typedef struct { _Alignas(16) float v[4]; }`), with the
+    clang vector form behind `__clang__` (D-C377 linalg types reach headers this way);
+  - function pointers (callbacks) as typedefs; doc comments `///` copied as `//` lines;
+  - one prototype per `export C fn`, parameter names kept.
+- Rejected in an exported signature (error, names the type + fix): by-value non-`c` records, generics,
+  `own` / borrowed references other than raw pointers, slices (pass `T*` + length), `fails` results.
+- Round-trip twin: emit header -> bind-c the header -> the bound declarations equal the Crux source
+  declarations (signatures, record layouts, enum values); a C host compiled by clang with the header calls
+  the library and checks results.
+
+## File map
+
+- src/main.cpp: `--lib`, `--emit-header` flags; library link path; refuse `main` + library.
+- src/project.cpp, src/project.hpp: `[lib]` table (bounded like every manifest table, H5.5), outputs.
+- scripts/link_command.cmake, src/config.hpp.in: shared + archive captures.
+- src/codegen/link.cpp, src/codegen/link.hpp: `shared_link_command`, `archive_command`.
+- src/codegen/llvm_sink.cpp: `dllexport` on exports for the shared Windows kind.
+- src/lowering/module.cpp: no entry shim for a library root.
+- new src/c_header.cpp + .hpp: header emit (layout.cpp facts, deterministic writer).
+- tests/test_compiler.py, tests/test_project.py: library + header cases; new C host twin under tests/.
+- docs/manual: interop chapter section "Building a C library"; docs/diagnostics.schema.json untouched
+  (new codes via the diagnostic index only).
+
+## Verification
+
+- Win + WSL, O0 + O2: shared lib from a fixture with scalar / `c struct` by value + pointer / callback /
+  opaque handle exports; a clang-built C host links the import lib (`-l`) and runs; a second host loads it
+  with `LoadLibrary` / `dlopen`; a Crux host loads it through `std::dylib`.
+- Export list exact: `llvm-readobj --coff-exports` / `llvm-nm -D --defined-only` = the `export C fn` names,
+  nothing else (no runtime, no std symbols).
+- Static kind: C host links `<name>.lib` / `lib<name>.a`, runs; second Crux static lib = named link error.
+- Header: compiles under clang `-std=c11 -Wall -Wextra -Werror -pedantic` and as C++17; `_Static_assert`s
+  hold; mutating a Crux record without re-emitting fails the host build (regression guard shown failing).
+- Round trip: header -> bind-c -> declarations equal the source (signature + layout table compare).
+- Determinism: two builds = identical DLL / .so / .lib / header bytes (`/Brepro`, no timestamps).
+- Size: hello `--release` exe unchanged (156672 B); a library exporting one `i32` fn reported in Notes.
+- Panic inside an exported fn: host process exits non-zero with the Crux panic text.
+- Debug: PDB / DWARF present; lldb breaks inside an exported fn called from the C host (manual check).
+
+## Decisions (default taken; user may overrule)
+
+- D-C379 Library kind is a build mode (`--lib` / `[lib]`), not a new command; one artifact per package.
+  Alt: `cruxc lib` command (more surface, same code path).
+- D-C380 Exports = exactly the `export C fn`s; no `pub` -> export mapping, no `.def` files. Windows uses
+  `dllexport` storage class. Alt: export every `pub fn` with mangled names (no stable C ABI).
+- D-C381 v1 allows one Crux static library per host (runtime defined once); shared libraries carry their
+  own hidden runtime. Alt: separate `crux_runtime.lib` the host links once (later, with PK packages).
+- D-C382 The header is generated, never hand-kept, and carries `_Static_assert` layout checks.
+  Alt: layout comments only (drift found at run time).
+
+## Steps
+
+- RF2.a1 Link captures + `--lib shared|static` + `dllexport` + no entry shim; Win + WSL fixtures, export
+  list exact, C host twin, determinism, size row.
+- RF2.a2 Manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual section.
+- RF2.b1 Header emit (records, enums, opaque handles, callbacks, Simd fields, asserts, rejections).
+- RF2.b2 Round-trip twin (bind-c + clang) + C++17 compile + regression guard + manual.
+
+## Notes (filled per step)

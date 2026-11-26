@@ -1800,6 +1800,11 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         API (structs, enums, fn decls; round-trip twin through bind-c + clang); RF2.c PK.1 git deps + lock (Ptah /
         Vortex consume Rhift by git, registry PK.5 later); RF2.d new Rhift G2 / G3 friction rows. Lead tells user
         "go G4" when done + gated + pushed. G3 needs no cairn gate beyond its own friction rows.
+        RF2.a / RF2.b design: `docs/architecture/library-output.md` (D-C379-D-C382, steps RF2.a1-RF2.b2).
+  - [ ] RF2.a1 [lane C] link captures + `--lib shared|static` + `dllexport` + no entry shim (library-output.md Steps)
+  - [ ] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
+  - [ ] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
+  - [ ] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 Next-gen tiers (V0b gap list, `docs/architecture/vortex-rewrite.md` §10.3; after G4, each = own Rhift step 0 + per-feature
