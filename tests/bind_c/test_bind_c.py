@@ -429,7 +429,8 @@ def run_case(crux, cruxc, work):
     env = dict(os.environ)
     env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
     env["CRUX_INTERNAL_VENDOR_LINKS"] = "app=cshapes"
-    exe = work / f"app{EXE}"
+    # Not `app`: on Linux (no .exe suffix) that is the source directory above.
+    exe = work / f"app-bin{EXE}"
     built = subprocess.run([str(cruxc), "build", str(app / "main.cx"), "-o", str(exe),
                             "--cache-root", str(work / "cache")],
                            capture_output=True, text=True, timeout=300, cwd=app, env=env)
@@ -713,8 +714,10 @@ def hostile_seed_cases(crux, work):
         before = tree_state(box)
         out = work / "seeds" / f"{seed.stem}.cx"
         result = bind(crux, inner / seed.name, out, extra=("--timeout", "5"))
+        # `a | b`: either refusal is acceptable (libclang builds differ: see the seed).
+        named = any(choice.strip() in result.stderr for choice in wanted.split(" | "))
         expect(f"seed {seed.name}: exit 1, '{wanted}', nothing written",
-               result.returncode == 1 and wanted in result.stderr and not out.exists()
+               result.returncode == 1 and named and not out.exists()
                and not out.with_suffix(".bind-c.toml").exists()
                and tree_state(box) == before, result.stderr[-2000:])
 

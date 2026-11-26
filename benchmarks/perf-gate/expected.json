@@ -23,8 +23,8 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1083822,
-     "borrow_work": 384329,
+     "bytes_hashed": 1084690,
+     "borrow_work": 384429,
      "instances": 0
     },
     "noop": {
@@ -43,13 +43,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1083834,
-     "borrow_work": 384341,
+     "bytes_hashed": 1084702,
+     "borrow_work": 384441,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-25T14:33:35+00:00",
-   "reason": "HX1.8 carried to Linux: L1 gen_project FORMAT_VERSION 3 (fewer source bytes hashed) + H7.2 half-float helpers (+180 B), same as the Windows records; other counters unchanged (G4 had not re-recorded since D452)",
+   "recorded_utc": "2026-11-26T07:10:43+00:00",
+   "reason": "R8 phase end: Linux counters were left at R4-5 3a; catch up with the Windows records (R4-5 3a-3d std arena, PF1.b borrowed-element arrays; borrow_work +100, bytes_hashed +868)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -294,6 +294,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-26T07:05:04+00:00",
    "reason": "PF1.b borrowed-element arrays (41112a6e) add borrow places per indexed element; L-6 flag literal coercion"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-26T07:10:43+00:00",
+   "reason": "R8 phase end: Linux counters were left at R4-5 3a; catch up with the Windows records (R4-5 3a-3d std arena, PF1.b borrowed-element arrays; borrow_work +100, bytes_hashed +868)"
   }
  ]
 }

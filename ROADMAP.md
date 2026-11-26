@@ -1924,8 +1924,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       `jobs::scope` (shared pool on first use), `Scope.start` -> `jobs::Handle<R>` (linear for linear R,
       R8-5), S1-S4 via the sealed table, waiters run queued jobs (nested scopes, 0-worker pool),
       D-B15 one Mutex queue (19.5x on 32 threads); TSan clean on WSL Linux
-- [ ] R8.8 [O] Phase end (concurrency.md Steps R8.8): safety review done (`## R8.8 safety review`, 2 residual
-      debt rows), manual `23-threads.md` jobs section done; left: phase gates + phase_bench record (lead)
+- [x] R8.8 [O] Phase end (concurrency.md Steps R8.8): safety review done (`## R8.8 safety review`, 2 residual
+      debt rows), manual `23-threads.md` jobs section done; G4 + G10 reds (all pre-existing on main) fixed, each rerun green
+      (Linux perf-gate counters, bind-c `app` exe vs dir, 2 stale conformance expectations on main; TSan hang guards
+      scale by CRUX_SANITIZER_CPU_FACTOR), phase_bench 2026-11-26 (contended host, no 2x flag)
 - [x] R8.1 friction carry (done `r8-c`: arm / `if let` bindings capturable, pointer methods on explicit generic
       call results, std::sys::windows `((const u16*)?)*` out-param): `((T*)?)*` extern out-param leaves the value null + `transmute<P>(x).add(i)` E0102
       (friction-log 2026-11-24 R8.1 slice 2) -> spec `T*?` C layout or reject it in extern signatures; a closure

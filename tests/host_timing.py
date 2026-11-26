@@ -47,10 +47,16 @@ def host_busy_percent(interval=0.25):
 
 def _scale():
     """D337: max of the scale gates.ps1 sampled before ctest started (env) and this harness process's
-    own sample at import, so load that arrived mid-run (other ctest -j jobs, a Vortex build) is seen."""
+    own sample at import, so load that arrived mid-run (other ctest -j jobs, a Vortex build) is seen.
+    The TSan build (D152 CRUX_SANITIZER_CPU_FACTOR, unset elsewhere) runs every compile 3-10x slower, so
+    its hang guards grow by that factor too; the fixed ctest TIMEOUT still catches a true hang."""
     scale = float(os.environ.get('CRUX_TEST_TIMEOUT_SCALE', '1'))
     if not scale >= 1:
         raise SystemExit(f'CRUX_TEST_TIMEOUT_SCALE={scale}: must be >= 1')
+    factor = float(os.environ.get('CRUX_SANITIZER_CPU_FACTOR', '1'))
+    if not factor >= 1:
+        raise SystemExit(f'CRUX_SANITIZER_CPU_FACTOR={factor}: must be >= 1')
+    scale *= factor
     busy = host_busy_percent()
     return max(scale, scale_for_busy(busy)) if busy is not None else scale
 
