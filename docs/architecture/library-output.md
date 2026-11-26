@@ -1,6 +1,6 @@
 # Library output (RF2.a / RF2.b)
 
-Status: design (g2-c, 2026-11-25). Implementation steps RF2.a1-RF2.b2 below; notes section filled per step.
+Status: implemented (RF2.a1-RF2.b2, branch rf2-ab, 2026-11-26); per-step notes below.
 
 ## Problem
 
@@ -178,3 +178,22 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
   + runs, C++17 `-fsyntax-only`, LF + no paths, deleted header rewritten by the no-op build, another dir =
   same bytes, E0614 / E0005 rows; tests/test_project.py lib_table asserts the `[lib] header` prototype +
   rewrite. Win + WSL.
+
+### RF2.b2 (branch rf2-ab)
+
+- Round trip needed one bind-c change: clang / gcc vector types (`ext_vector_type`, `vector_size`)
+  of 64-512 bits with C size = alignment = lanes x lane bind as the Crux `TxN` alias
+  (`vector_alias`, src/bind_c/bind_c.cpp); before, the header's `crux_f32x4` stayed unbound and took
+  every record / export using it along. bind-c generator 4 -> 5 (output can change; goldens' line).
+- ctest `c-header-roundtrip` (tests/interop_twins/test_c_header_roundtrip.py, needs libclang):
+  shared + static header -> `crux bind-c` -> only the header's own macros skipped; every export's
+  signature (names, types, result) and every record's field types equal the source after
+  normalising what C cannot carry (`c enum` / `distinct` -> repr, `T*?` -> `T*`, `c_int` -> `i32`);
+  size / align / offsets equal three ways (cruxc source, cruxc bound module, clang manifest); enum
+  constants equal. Regression guard shown failing on the old bind-c (12 rows: Shape + `api_area`).
+- Guard against drift: `-fpack-struct=1` host and a hand-edited header (`float x` -> `double x`)
+  both fail at `_Static_assert`. Deviation: a header left stale after a Crux record change is
+  self-consistent, so asserts cannot see it; the build rewrites the header beside the library
+  (RF2.b1), so the shipped pair is consistent. No ABI-hash link symbol (debt row).
+- C++17: covered by RF2.b1's `-x c++ -std=c++17` host compile. Manual: "The generated C header"
+  round-trip paragraph + bind-c vector row.

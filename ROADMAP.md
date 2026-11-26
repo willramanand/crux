@@ -1815,7 +1815,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [x] RF2.a1 [lane C] link captures + `--lib shared|static` + `dllexport` + no entry shim (library-output.md Steps)
   - [x] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
   - [x] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
-  - [ ] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
+  - [x] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
   - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)
   - [ ] RF2.d Rhift G2 / G3 friction (Rhift `docs/crux-friction.md` F-029+; none filed yet 2026-11-26): lead
         adds one RF2.d.N row per new F-number at each lane merge, Rhift rows first; closes when Rhift G3 lands

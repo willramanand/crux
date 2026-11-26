@@ -1011,6 +1011,47 @@ class Generator {
         }
     }
 
+    // The Crux `TxN` alias of a C vector type, or nullopt: lanes an integer or float, the whole
+    // 64, 128, 256 or 512 bits, and C size = alignment = lanes x lane size (Crux Simd layout).
+    std::optional<std::string> vector_alias(CXType type) {
+        const CXType lane = clang_.clang_getCanonicalType(clang_.clang_getElementType(type));
+        const long long count = clang_.clang_getNumElements(type);
+        const long long lane_size = clang_.clang_Type_getSizeOf(lane);
+        char kind = 0;
+        switch (lane.kind) {
+        case CXType_Float:
+        case CXType_Double:
+            kind = 'f';
+            break;
+        case CXType_Char_S:
+        case CXType_SChar:
+        case CXType_Short:
+        case CXType_Int:
+        case CXType_Long:
+        case CXType_LongLong:
+            kind = 'i';
+            break;
+        case CXType_Char_U:
+        case CXType_UChar:
+        case CXType_UShort:
+        case CXType_UInt:
+        case CXType_ULong:
+        case CXType_ULongLong:
+            kind = 'u';
+            break;
+        default:
+            return std::nullopt;
+        }
+        const long long bytes = count * lane_size;
+        if (count < 1 || lane_size < 1 ||
+            (bytes != 8 && bytes != 16 && bytes != 32 && bytes != 64) ||
+            clang_.clang_Type_getSizeOf(type) != bytes ||
+            clang_.clang_Type_getAlignOf(type) != bytes) {
+            return std::nullopt;
+        }
+        return std::string(1, kind) + std::to_string(lane_size * 8) + "x" + std::to_string(count);
+    }
+
     // Value = function signature, Field = struct field (pointers nullable in both: C stores
     // NULL there, and `T*?` is one null-niche word, H4.2c D889), Alias = typedef target (bare:
     // nullability is added where the alias is used), Pointee = behind a pointer (an incomplete
@@ -1193,6 +1234,15 @@ class Generator {
             reason = "uses " + clang_type(type) + ", which is not bound";
             return std::nullopt;
         }
+        case CXType_Vector:
+        case CXType_ExtVector:
+            // RF2.b2: a clang / gcc vector whose lanes fill 64-512 bits = the Crux `TxN` alias
+            // with the same size and alignment (the `crux_f32x4` typedef of a generated header).
+            if (auto lanes = vector_alias(type)) {
+                return lanes;
+            }
+            reason = "C vector " + clang_type(type) + " has no same-layout Crux Simd alias";
+            return std::nullopt;
         default:
             reason = "C type " + clang_type(type) + " has no Crux binding yet";
             return std::nullopt;

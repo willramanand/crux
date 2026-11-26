@@ -207,6 +207,13 @@ The header compiles as C11 and C++17 (`extern "C"`). It is written for the build
 (`c_long`, sizes). An export the header cannot spell is `E0614`: bitfield and packed records
 (for now), a type with no C form, or two types that would share one C name.
 
+The header round-trips: `crux bind-c` over it gives back the library's declarations (same
+signatures, record layouts and enum values; a `c enum` / `distinct` comes back as its integer
+type, since C keeps no more). So a second Crux package can bind a Crux library like any C one.
+The `_Static_assert`s are the guard against drift: a host compiled with `-fpack-struct`, or a
+hand-edited copy whose records no longer match, fails to compile. Rebuilding the library
+rewrites the header, so ship the header from the same build as the library.
+
 ## C function pointers: `extern C fn(T): R`
 
 A C callback is a code pointer with the C calling convention: `extern C fn(T): R`. Naming an
@@ -666,6 +673,7 @@ The other C kinds map as follows:
 | `struct T;` used only through `T*` | `pub c opaque T;` (pointer-only) |
 | `typedef int (*cb)(int);` | `pub type cb = extern C fn(c_int): c_int;` (`cb?` in signatures) |
 | `unsigned a : 3;` | `@layout::bits(3) pub a: c_uint;` |
+| `float __attribute__((ext_vector_type(4)))` | `f32x4` (a vector of 64-512 bits; others not bound) |
 | `VK_DEFINE_NON_DISPATCHABLE_HANDLE(VkBuffer)` | `pub distinct VkBuffer: u64;` |
 | `#define MAX 64` / `#define SCALE 2.5` | `pub const MAX: c_int = 64;` / `pub const SCALE: f64 = 2.5;` |
 
