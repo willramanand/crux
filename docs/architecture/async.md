@@ -1,0 +1,119 @@
+# R9 async: operations, leaf futures, cancellation, reactor hook (design only)
+
+Owner: R9 "Async I/O design" gate (ROADMAP `## R9`). Inputs: spec section 12 (async calls = noncopyable operation
+values, loans kept to completion, explicit awaits, task scopes), rule 11 (state machines + library executors,
+nothing linked by sync programs), Rhift needs R9-1..R9-4 (`C:/repos/rhift/docs/architecture/rhift-design.md`
+section 7), Ptah P-004 (timers, fence waits, async file dialogs on one main-thread executor). Calls D1057-D1064 are
+defaults -> user review. No code in this step.
+
+## 1. Problem
+
+- Rhift wants `try await core.done(serial)` and `await swap.ready()` inside one long-lived frame-loop task, with no
+  executor linked into Rhift and no allocation per await (R9-1, R9-4).
+- A library must be able to write a *leaf* operation (fence wait, present wait, timer, file dialog) that any
+  executor can drive: poll + waker registration on a native wake source (R9-2).
+- Dropping a pending leaf (window closed mid-wait) must deregister synchronously; GPU work is unaffected (R9-3).
+- Ptah drives timers, `FenceWait` / `PresentWait` and async dialogs from its main thread today with `WaitHandle` +
+  callbacks (`// TEMP WORKAROUND P-004`).
+- Generators (`gen fn`, D652) need the same suspend/resume transform.
+
+## 2. Approach
+
+### 2.1 Operation = compiler-generated state machine (spec 12)
+- `async fn f(a: A): R fails E` -> a call `f(a)` returns an anonymous operation type `f::Op` (noncopyable, sized,
+  stack-placed like any struct; size known at the call). Nothing runs until polled (rule 11 (e): what you see runs
+  only when awaited, the name `async` says so).
+- Lowering: frontend transform over the checked body (not LLVM coroutines; D1057): each `await` = a state; locals
+  live across an await move into the frame struct; borrows across an await keep their loans on the *operation
+  value* (spec 12: loans held to completion or drop), checked by the existing region engine with the operation as
+  the loan holder. A generic `async fn<B: Backend>` instantiates per type like any generic.
+- `fails E` + `try await op`: completion carries `R fails E`; `try` propagates as in sync code.
+- `gen fn` reuses the transform: `yield` = a state that returns `Some(v)` from `next()`; no waker (D1063).
+
+### 2.2 The leaf interface (std::task, no executor)
+```c
+pub enum Poll<T> { ready { value: T }, pending }
+pub interface Operation {
+    type Output;
+    fn poll(self: &mut Self, cx: &mut Context): Poll<Self.Output>;
+}
+pub struct Waker { .. }     // data pointer + vtable (wake, clone, drop), 2 words, no allocation itself
+pub struct Context { .. }   // borrows the Waker for one poll
+```
+- `await x` on any `x: impl Operation` compiles to the poll loop of the enclosing state machine. A hand-written leaf
+  (`FenceWait`) implements `Operation` directly: first poll registers `cx.waker()` with its wake source, returns
+  `.pending`; the executor calls `wake` when the source fires; the next poll returns `.ready`.
+- Rhift / Ptah link only `std::task` (interfaces + Poll + Waker) - no executor, no reactor (R9-2, rule 11 (b)).
+- Pinning: an operation is not moved after its first poll. v1 rule (D1058): `await` borrows the operation `&mut`
+  for its whole life (the frame owns it), and an executor's `spawn` takes it by value into storage it never moves;
+  the checker refuses a move of a polled operation (moved-after-poll = E02xx, by the move checker, no `Pin` type).
+
+### 2.3 Reactor hook (native wake sources)
+- `std::task::Reactor` interface (D1059): `register(self, source: &os::WaitHandle | fd, waker: Waker): Token`,
+  `deregister(self, token: Token)`. A leaf asks `cx.reactor()` (optional: `null` -> the leaf falls back to a
+  blocking wait thread-free path or reports `.unsupported`).
+- Backends in std (opt-in modules, nothing linked unless imported): Windows IOCP + `WaitForMultipleObjectsEx` for
+  event handles (fences, timers via waitable timers), Linux epoll + eventfd / timerfd (io_uring later as a second
+  backend behind the same interface, D1060), macOS kqueue later.
+- Wrapped C engines (curl multi, c-ares, nghttp2) register their fds / sockets through the same hook (R9 row).
+
+### 2.4 Executors are libraries
+- `std::task::block_on(op)` (one thread, one reactor) and `std::task::LocalExecutor` (single-thread, main-thread
+  safe: Ptah P-004, Rhift frame loop). Multi-thread executor = later (on R8 jobs), not needed by Rhift/Ptah.
+- Task storage: `LocalExecutor.spawn(op)` places the operation into caller-provided storage
+  (`spawn_in(&mut slot, op)`) or an allocator the call names (rule 11 (a): allocation visible). The frame-loop task
+  is allocated once; each `await swap.ready()` reuses the frame (R9-4: steady state allocation-free).
+- Async entry points (`async fn main`) stay a later extension (spec 2); a program writes `block_on(run())`.
+
+### 2.5 Cancellation = drop (R9-3)
+- Dropping an operation in any state runs its synchronous destructor: drops live frame locals of the current
+  state, then the awaited child (recursively). A leaf's destructor deregisters its token from the reactor before
+  returning (no async drop, no wake after drop). GPU work / staging retire by epoch in Rhift, untouched (D1061).
+- Task scopes (spec 12) join or cancel children before the scope's loans end; cancelling = dropping.
+- Wake-after-drop safety: `Waker` holds the executor's task slot index + generation; a stale wake is a no-op.
+
+### 2.6 Ptah P-004 shapes
+- Timers: `task::sleep(d): Sleep` leaf over the reactor's timer source.
+- Fence / present waits: Rhift `FenceWait` / `PresentWait` leaves over `os::WaitHandle` (Win32 event,
+  Vulkan timeline semaphore exported as event / fd).
+- Async file dialogs: a leaf over a completion posted by the dialog thread (the OS owns that thread) -> `Waker.wake`
+  from another thread: `Waker` is `Share + Transfer` (D1062).
+
+## 3. File map (planned; none exists yet)
+- std: `stdlib/std/task.cx` facade + leaves (poll / waker / context, reactor interface, block_on, local executor),
+  backends per OS under the std sys tree, `stdlib/std/time` sleep leaf.
+- compiler: async transform pass after checking (frame layout, state enum, poll fn), borrow engine: operation as
+  loan holder across awaits; checker: `async fn`, `await`, `try await`, moved-after-poll; lowering: poll fn codegen.
+- docs: spec section 12 async + cancellation text, manual chapter, this doc's implementation notes.
+
+## 4. Steps (each < 1 h slice; R9 phase, after the gate reviews this doc)
+1. std::task core: `Poll`, `Waker` (vtable), `Context`, `Operation` interface, `block_on` busy-poll; hand-written
+   leaf test (counter leaf ready on 3rd poll).
+2. Reactor hook + Windows IOCP / event backend + Linux epoll/eventfd backend; `Sleep` leaf; drop-deregisters test.
+3. Checker: `async fn` signatures, operation types, `await` on `Operation`, `try await`; refuse await outside async.
+4. Async transform: frame struct, state enum, poll codegen, locals across awaits; no borrows across await yet.
+5. Borrows across await: operation as loan holder; region tests (`&mut Swapchain` held across an await, E02xx on
+   conflicting use while suspended), generic `async fn<B>`.
+6. Cancellation: drop at every state (destructor per state), stale-wake no-op; ASan / TSan pass (R9-3 test).
+7. `LocalExecutor` + `spawn_in` storage + frame-loop sample (R9-4: allocation counter 0 per frame).
+8. `gen fn` + `yield` on the same transform (D652).
+9. Ptah / Rhift integration rows (FenceWait / PresentWait leaves in Rhift, Ptah timers / dialogs) as friction steps.
+
+## 5. Verify
+- Unit: leaf poll sequences, waker clone / drop counts, reactor register / deregister, stale wake.
+- Language: accept / reject tests for async fn, await placement, try await, moved-after-poll, loans across await.
+- Runtime: frame-loop sample with an allocation counter (0 per frame after warm-up); drop-at-every-state under
+  ASan (Linux G4) and TSan (G10) for cross-thread wake.
+- Size: a sync hello world links no std::task symbol (rule 11, `pay-for-what-you-use` size gate).
+- Perf: state-machine poll vs hand-written C callback loop on the frame-loop sample (paired A/B).
+
+## Calls (defaults; user review)
+- D1057: frontend state-machine transform, not LLVM coroutine intrinsics (portable across backends, frame size known
+  to the checker, debuggable states).
+- D1058: no `Pin` type; "not moved after first poll" is a move-checker rule on operation values.
+- D1059: reactor is an interface reached through `Context` (optional), not a global; leaves never name a backend.
+- D1060: Linux v1 backend = epoll + eventfd / timerfd; io_uring second, same interface.
+- D1061: cancellation = synchronous drop only; no async drop, no cancellation tokens in v1.
+- D1062: `Waker` is `Share + Transfer` (wake from any thread); `Context` is neither.
+- D1063: `gen fn` shares the transform but not `Operation` (iterators have no waker).
+- D1064: executors (`block_on`, `LocalExecutor`) live in std but are opt-in modules; multi-thread executor later.
