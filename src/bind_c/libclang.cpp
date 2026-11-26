@@ -21,11 +21,21 @@ namespace crux::bind_c {
 namespace {
 // Same loading rules as the LLVM table (llvm_api.cpp): an absolute path only; Win
 // LoadLibraryExW with the DLL's own directory + System32 (no PATH, no cwd), POSIX dlopen
-// RTLD_LOCAL.
+// RTLD_LOCAL. Windows: a file that is not a valid image (a corrupt or replaced libclang) must
+// fail the load, not open the "Bad Image" dialog and block a headless run forever, so this
+// thread's error mode suppresses the dialog for the call.
 void* open_library(const std::filesystem::path& library, std::string& error) {
 #ifdef _WIN32
+    DWORD previous = 0;
+    const bool mode_set =
+        ::SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previous) != 0;
     HMODULE module = ::LoadLibraryExW(
         library.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const DWORD load_error = ::GetLastError();
+    if (mode_set) {
+        ::SetThreadErrorMode(previous, nullptr);
+    }
+    ::SetLastError(load_error);
     if (!module) {
         error = std::system_category().message(static_cast<int>(::GetLastError()));
     }
