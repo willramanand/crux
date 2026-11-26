@@ -21514,6 +21514,12 @@ fn main(): i32 {
         data=self.reject(head+'struct Plain { pub x: i32; }\nfn main() { let i = reflect::info<Plain>(); }','E0102')
         self.assertIn('not a reflect struct',data['diagnostics'][0]['message'])
         self.reject(head+'reflect struct Box<T> { pub x: T; }\nfn main() {}','E0901',status='unsupported')
+        # L-7 s1 carry: a generic call result (`V?`) compared with a literal is E0102, not an
+        # E9000 lowering crash; a null test is still fine.
+        gen=head+'reflect struct P { pub n: u64; }\nfn main(): i32 {\n    var p = P { n: 7 };\n    var fs = reflect::info<P>().fields();\n    if let f = fs.next() { if (f.get<u64>(&p) %s) { return 1; } }\n    return 0;\n}'
+        data=self.reject(gen%'!= 7','E0102')
+        self.assertIn('numeric operands',data['diagnostics'][0]['message'])
+        self.accept(gen%'!= null')
         # `reflect` is contextual: a plain name elsewhere; `reflect fn` keeps its E0901.
         self.accept('module app; fn main() { let reflect = 1; }')
 

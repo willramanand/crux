@@ -14945,6 +14945,14 @@ class Checker {
                 concatenate_text(e);
                 break;
             }
+            // A generic call has no hint (`f.get<u64>(&p) != 7`: the result binds only when the
+            // call is checked), so the fallback target typed the literal i32 and an optional
+            // operand slipped through to lowering (E9000). Same rejection as the hinted path.
+            if (!logical && target.numeric() &&
+                (e->args[0]->type.form == Type::Optional ||
+                 e->args[1]->type.form == Type::Optional)) {
+                s.fail("E0102", "operator requires numeric operands", e->span);
+            }
             if (shift && !e->args[1]->type.integer()) {
                 s.fail("E0102", "shift count must be an integer", e->args[1]->span);
             }
