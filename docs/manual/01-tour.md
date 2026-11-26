@@ -203,6 +203,37 @@ fn main(): i32 {
 }
 ```
 
+A constant can also be an array or struct literal whose elements are constants (`[0.0; 4]`,
+`Vec2 { x: 1.0, y: HALF }`), and so can a field default. Each use is a fresh copy of the value, so
+a constant can be named before its declaration and cannot be written to:
+
+```crux run expect-exit=7
+module tour::composite;
+
+struct Vec2 {
+    x: f32;
+    y: f32;
+}
+struct Brush {
+    color: f32[4] = [1.0; 4];
+    tip: Vec2 = TIP;
+    size: i32 = 3;
+}
+const HALF: f32 = 0.5;
+const TIP: Vec2 = Vec2 { x: 1.0, y: HALF };
+const STEPS: i32[3] = [1, 2, 4];
+
+fn main(): i32 {
+    let brush = Brush {};
+    if (brush.color[3] != 1.0 || brush.tip.y != 0.5) {
+        return 1;
+    }
+    return brush.size + STEPS[2];
+}
+```
+
+Elements are checked like any constant: a function call inside one is `E0901`.
+
 ## Arithmetic is checked
 
 Integer arithmetic never wraps silently. An overflow, a division by zero, an out-of-range shift or a cast

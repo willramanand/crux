@@ -1541,6 +1541,14 @@ inline const Expr* static_view_literal(const Constant& c) {
                       x.literal == Expr::Literal::CText || x.literal == Expr::Literal::WText;
     return x.kind == Expr::Integer && view ? &x : nullptr;
 }
+// PF1.c (P-007): a composite constant (`const ZERO: f32[4] = [0.0; 4]`, a struct literal of
+// constants): no global; each use is a copy of its checked literal tree.
+inline bool composite_constant(const Constant& c) {
+    const Expr& x = *c.expr;
+    return !x.constant && !x.floating_constant &&
+           (x.kind == Expr::ArrayLiteral || x.kind == Expr::ArrayRepeat ||
+            x.kind == Expr::Initializer || x.kind == Expr::Variant);
+}
 struct Import {
     std::string path, alias;
     Span span;

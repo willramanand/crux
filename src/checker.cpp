@@ -3732,6 +3732,8 @@ struct Binding {
     bool poisoned = false;
     bool foreign = false; // R6a.7 slice 4: an `extern C let / var` (link_name = the C symbol)
     const Constant* view = nullptr; // RF1.c (D1029): a static view constant (uses = its literal)
+    // PF1.c (P-007): a composite constant (array / struct literal); each use = a copy of it.
+    const Constant* composite = nullptr;
 };
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
@@ -8455,6 +8457,7 @@ class Checker {
                 Binding b{c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
                           c.link_name};
                 b.view = static_view_literal(c) ? &c : nullptr;
+                b.composite = composite_constant(c) ? &c : nullptr;
                 return b;
             }
             for (const auto& g : target->globals) {
@@ -14051,6 +14054,10 @@ class Checker {
                 view_constant_use(*e, *b.view);
                 break;
             }
+            if (b.composite) {
+                e = composite_use(*b.composite->expr, e->span);
+                break;
+            }
             e->type = b.type;
             e->symbol = b.id;
             e->constant = b.constant;
@@ -15981,7 +15988,13 @@ class Checker {
         }
         for (auto& c : module.constants) {
             // D671: a layout query needs struct fields resolved: checked after signatures.
-            if (!c.placeholder && !c.poisoned && holds_layout_query(*c.expr)) {
+            // PF1.c: a composite literal needs struct fields resolved too, and so does a
+            // struct / array constant naming one (`up: Vec3 = UP`, in any order).
+            if (!c.placeholder && !c.poisoned &&
+                (holds_layout_query(*c.expr) || composite_constant(c) ||
+                 (c.expr->kind == Expr::Name &&
+                  (c.type.form == Type::Array ||
+                   (c.type.form == Type::Named && c.type.bits() == 0))))) {
                 late_constants.push_back(&c);
                 late_names.insert(c.name);
                 c.late = true;
@@ -16042,10 +16055,41 @@ class Checker {
         }
     }
     void layout_constants() {
-        for (Constant* c : late_constants) {
-            check_constant(*c);
+        // PF1.c: dependency order, so a late const may name one declared below it (a field
+        // default naming a module const); a cycle or an unknown name falls back to module
+        // order, which reports it.
+        std::unordered_set<std::string> pending_names;
+        for (const Constant* c : late_constants) {
+            pending_names.insert(c->name);
+        }
+        std::vector<Constant*> pending = late_constants;
+        while (!pending.empty()) {
+            std::vector<Constant*> blocked;
+            for (Constant* c : pending) {
+                if (names_pending(*c->expr, pending_names, c->name)) {
+                    blocked.push_back(c);
+                    continue;
+                }
+                check_constant(*c);
+                pending_names.erase(c->name);
+            }
+            if (blocked.size() == pending.size()) {
+                for (Constant* c : blocked) {
+                    check_constant(*c);
+                }
+                break;
+            }
+            pending = std::move(blocked);
         }
         late_constants.clear();
+    }
+    static bool names_pending(const Expr& e, const std::unordered_set<std::string>& pending,
+                              const std::string& self) {
+        if (e.kind == Expr::Name && e.text != self && pending.contains(e.text)) {
+            return true;
+        }
+        return std::any_of(e.args.begin(), e.args.end(),
+                           [&](const E& arg) { return arg && names_pending(*arg, pending, self); });
     }
     // H4.3 (spec 12 rule 8, memory-model.md F): T must be Share and the initializer constant
     // (E0862). Fills what lowering emits: the byte image (empty = all zero: .bss), size,
@@ -16245,6 +16289,9 @@ class Checker {
                 view_constant_use(*e, *found); // `name: StringView = "x"` in a ref struct
                 return e;
             }
+            if (composite_constant(*found)) {
+                return composite_use(*found->expr, span); // PF1.c: `m: f32[4] = [0.0; 4]`
+            }
             e->type = found->type;
             e->symbol = found->symbol;
             e->constant = found->expr->constant;
@@ -16271,6 +16318,66 @@ class Checker {
         e.floating_constant.reset();
         e.is_place = false;
         e.mutable_place = false;
+    }
+    // PF1.c (P-007): the first element of a checked composite constant that is not a folded
+    // scalar, `none` or a nested array / struct / enum literal of them; nullptr = all constant.
+    static const Expr* non_constant_element(const Expr& e) {
+        if (e.constant || e.floating_constant || e.kind == Expr::Null) {
+            return nullptr;
+        }
+        switch (e.kind) {
+        case Expr::ArrayLiteral:
+        case Expr::ArrayRepeat:
+        case Expr::Initializer:
+        case Expr::Variant:
+            for (const auto& arg : e.args) {
+                if (!arg) {
+                    return &e;
+                }
+                if (const Expr* bad = non_constant_element(*arg)) {
+                    return bad;
+                }
+            }
+            return nullptr;
+        default:
+            return &e;
+        }
+    }
+    // PF1.c: a use of a composite constant = a fresh copy of its checked tree at `span`. Scalar
+    // leaves become bare folded literals (no symbol, no link name), so the copy refers to
+    // nothing of the defining module and reads the same in any function or module.
+    static E composite_use(const Expr& e, Span span) {
+        auto c = std::make_unique<Expr>();
+        c->span = span;
+        c->type = e.type;
+        c->constant = e.constant;
+        c->floating_constant = e.floating_constant;
+        if (e.constant || e.floating_constant) {
+            c->kind = e.kind == Expr::Boolean ? Expr::Boolean
+                      : e.floating_constant   ? Expr::Float
+                                              : Expr::Integer;
+            c->literal = e.literal == Expr::Literal::Char || e.literal == Expr::Literal::Byte
+                             ? e.literal
+                             : Expr::Literal::Number;
+            c->text = e.text;
+            return c;
+        }
+        c->kind = e.kind;
+        c->text = e.text;
+        c->cast_type = e.cast_type;
+        c->literal = e.literal;
+        c->count = e.count;
+        c->tree_depth = e.tree_depth;
+        c->rest_defaults = e.rest_defaults;
+        c->module_segments = e.module_segments;
+        c->type_args = e.type_args;
+        c->link_name = e.link_name;
+        c->field_names = e.field_names;
+        c->field_indices = e.field_indices;
+        for (const auto& arg : e.args) {
+            c->args.push_back(composite_use(*arg, span));
+        }
+        return c;
     }
     // Writes the constant `init` of `type` into `g.image` at `offset`. `Atomic.new(c)` /
     // `InteriorMut.new(c)` are compiler-known constant constructors until `const fn` (D-H4.6):
@@ -16367,8 +16474,32 @@ class Checker {
         } else if (c.type.contains_borrow()) {
             s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
         }
-        // This pass runs before struct fields and enum payloads resolve, so composite
-        // values would report misleading type errors: they are unsupported in constants.
+        // PF1.c (P-007): an array / struct literal of constants, checked late (struct fields
+        // resolved); each use is a copy of the checked tree (composite_use).
+        if (c.late && (composite_constant(c) || c.expr->kind == Expr::Name) &&
+            (c.type.form == Type::Array || (c.type.form == Type::Named && c.type.bits() == 0))) {
+            constant_initializer = true;
+            expression(c.expr, c.type);
+            constant_initializer = false;
+            if (!composite_constant(c)) { // `const B: S = A` with A no composite constant
+                s.fail("E0901",
+                       "constant requires a scalar constant expression; a composite constant "
+                       "needs an array / struct literal",
+                       c.span);
+            }
+            if (const Expr* bad = non_constant_element(*c.expr)) {
+                s.fail("E0901",
+                       "composite constant element is not a constant; use literals, const "
+                       "items and array / struct literals of them",
+                       bad->span);
+            }
+            c.symbol = bind(c.name, c.type, false, c.span);
+            scopes.back()[c.name].link_name = c.link_name;
+            scopes.back()[c.name].composite = &c;
+            return;
+        }
+        // Other composite values (a heap `new`, a literal inside a scalar expression) stay
+        // unsupported in constants.
         if (c.type.form != Type::Named || c.type.bits() == 0 ||
             (composite_value(*c.expr) && !holds_layout_query(*c.expr))) {
             s.fail("E0901",
@@ -21556,6 +21687,31 @@ std::string generic_names(const std::vector<GenericParam>& generics) {
 }
 // The folded value of constant `c` as interface text, `type=value`. A static view literal hashes
 // its bytes (RF1.c), a float prints its bits, an integer prints decimal.
+// PF1.c: a checked composite constant tree as text: node kind, type, folded leaves (integers as
+// four 64-bit words, floats as bits), children in order.
+static void composite_constant_text(const Expr& e, std::ostringstream& out) {
+    out << '(' << static_cast<int>(e.kind) << ' ' << display_type(e.type) << ' ' << e.text;
+    if (e.constant) {
+        const Wide value = *e.constant;
+        for (int word = 0; word < 4; ++word) {
+            out << ' ' << static_cast<uint64_t>(value >> (64 * word));
+        }
+    } else if (e.floating_constant) {
+        out << " f" << floating_bits(*e.floating_constant);
+    }
+    for (const auto index : e.field_indices) {
+        out << " #" << index;
+    }
+    for (const auto& arg : e.args) {
+        if (arg) {
+            composite_constant_text(*arg, out);
+        }
+    }
+    if (e.count && e.count->constant) {
+        out << " x" << static_cast<uint64_t>(*e.count->constant);
+    }
+    out << ')';
+}
 static std::string constant_value_text(const Constant& c) {
     std::ostringstream out;
     if (static_view_literal(c)) { // RF1.c: the bytes enter the hash, not the text
@@ -21566,6 +21722,11 @@ static std::string constant_value_text(const Constant& c) {
     }
     if (c.expr->floating_constant) {
         out << c.type.name << '=' << floating_bits(*c.expr->floating_constant);
+        return out.str();
+    }
+    if (composite_constant(c)) { // PF1.c: importers copy the tree, so all of it is interface
+        out << display_type(c.type) << '=';
+        composite_constant_text(*c.expr, out);
         return out.str();
     }
     if (!c.expr->constant) {

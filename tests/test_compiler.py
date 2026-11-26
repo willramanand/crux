@@ -10341,6 +10341,42 @@ fn main():i32{
             with self.subTest(case=name):
                 self.reject(head + body + "\nfn main(): i32 { return 0; }\n", code)
 
+    def test_composite_constants_and_field_defaults(self):
+        # PF1.c (P-007): array repeat / array / struct literals of constants as `const` items and
+        # field defaults, named before their declaration, nested, across modules; each use a copy.
+        # Old code: E0901 "composite constants are not implemented" at each const.
+        files = {
+            "main.cx": "module main;\nimport geo;\n"
+                       "c struct Vec3 { x: f32; y: f32; z: f32; }\n"
+                       "struct Material { color: f32[4] = [0.5; 4]; weights: i32[3] = [1, 2, 3];"
+                       " up: Vec3 = UP; flags: u8 = 7; }\n"
+                       "const HALF: f32 = 0.5;\n"
+                       "const UP: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 };\n"
+                       "const ZERO4: f32[4] = [0.0; 4];\n"
+                       "const AXES: Vec3[2] = [UP, Vec3 { x: HALF, y: 0.0, z: -1.0 }];\n"
+                       "const TABLE: i32[3][2] = [[1, 2, 3], [4, 5, 6]];\n"
+                       "fn sum(xs: f32[4]): f32 { return xs[0] + xs[1] + xs[2] + xs[3]; }\n"
+                       "fn main(): i32 {\n    let m = Material {};\n    var z = ZERO4;\n"
+                       "    z[1] = 2.0;\n    let o = geo::ORIGIN;\n"
+                       "    if (sum(m.color) != 2.0 || m.weights[2] != 3 || m.up.y != 1.0) { return 1; }\n"
+                       "    if (sum(z) != 2.0 || sum(ZERO4) != 0.0) { return 2; }\n"
+                       "    if (AXES[1].x != 0.5 || AXES[0].y != 1.0 || TABLE[1][2] != 6) { return 3; }\n"
+                       "    return o.x + geo::CORNERS[1].y + m.flags as i32;\n}\n",
+            "geo.cx": "module geo;\npub struct P { pub x: i32; pub y: i32; }\nconst ONE: i32 = 1;\n"
+                      "pub const ORIGIN: P = P { x: ONE, y: 2 };\n"
+                      "pub const CORNERS: P[2] = [ORIGIN, P { x: 3, y: 4 }];\n",
+        }
+        self.import_program(files, exit_code=12)
+        cases = {
+            "call element": ("fn g(): i32 { return 1; }\nconst A: i32[2] = [g(), 1];", "E0901"),
+            "write": ("const Z: f32[2] = [0.0; 2];\nfn f() { Z[0] = 1.0; }", "E0104"),
+            "heap": ("struct B { v: i32; }\nconst H: own B = new B { v: 1 };", "E0901"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(case=name):
+                self.reject("module main;\n" + body + "\nfn main(): i32 { return 0; }\n", code,
+                            "unsupported" if code == "E0901" else "error")
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through
@@ -30245,13 +30281,13 @@ fn main(): i32 {
             ("fn f(a: u8[4_]) {}", "E0003"),
             ("const N: usize = missing(); fn f(a: u8[N]) {}", "E0100"),
             ("fn g(): usize { return 4; } const N: usize = g(); fn f(a: u8[N]) {}", "E0901"),
-            # Composite constants: the hoisted pass runs before fields resolve, so these must
-            # stay E0901 rather than misleading type errors.
-            ("struct P { x: i32; a: u8[2]; } const Q: P = P { x: 1, a: [1, 2] };", "E0901"),
+            # Composite constants (PF1.c, P-007): checked late, once fields resolve, so struct /
+            # enum literals of constants are accepted; a heap value inside a scalar stays E0901.
+            ("struct P { x: i32; a: u8[2]; } const Q: P = P { x: 1, a: [1, 2] };", None),
             ("struct B { v: i32; } struct P { x: i32; b: own B; } "
              "const Q: i32 = P { x: 1, b: new B { v: 1 } }.x;", "E0901"),
-            ("enum E { a { x: u8[2] }, b } const Q: E = E.a { x: [1, 2] };", "E0901"),
-            ("struct P { x: Late; } type Late = i32; const Q: P = P { x: 1 };", "E0901"),
+            ("enum E { a { x: u8[2] }, b } const Q: E = E.a { x: [1, 2] };", None),
+            ("struct P { x: Late; } type Late = i32; const Q: P = P { x: 1 };", None),
             ("const Q: u8 = [1, 2][0];", "E0901"),
         ]
         for declarations, code in cases:

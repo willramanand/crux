@@ -1799,8 +1799,9 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         D-B3) is compiled only `#if _WIN32 || __APPLE__`; Linux assumes case-sensitive FS (wrong on DrvFs, ext4
         casefold, FAT / exFAT, SMB / NFS). Fix: run the exact-case check on every OS (compare the directory entry
         name only when a probe hits); test on WSL `/mnt/c` + a case-folding temp dir; Rhift on `/mnt/c` hits it too
-  - [ ] PF1.c [any lane] P-007 composite constants in field defaults (`f32[4] = [0.0; 4]`, const struct literals;
+  - [x] PF1.c [any lane] P-007 composite constants in field defaults (`f32[4] = [0.0; 4]`, const struct literals;
         E0901 at src/checker.cpp:16255): array repeat / array / struct literals of const elements, also `const` decls
+        (D-C383: checked late in dependency order; each use = a copy of the checked tree, no rodata global)
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
