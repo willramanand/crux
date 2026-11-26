@@ -1792,9 +1792,10 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         with R4-5 containers of `ref` values
   - [ ] PF1.d [first free lane] P-010 module lookup on case-insensitive filesystems (WSL DrvFs `/mnt/c`, macOS
         APFS default, Windows if the Linux-path code runs there): `import std::time::Duration` probes
-        `std/time/Duration.cx`, hits `duration.cx` -> E0112. Resolve with exact-case match (compare the directory
-        entry name, never trust open() success) and try the facade module (`std/time.cx` re-export) first; test on
-        WSL `/mnt/c` + a case-folding temp dir; Rhift on `/mnt/c` hits it too
+        `std/time/Duration.cx`, hits `duration.cx` -> E0112. Cause: `exact_case()` (src/modules.cpp ~368, SO.1
+        D-B3) is compiled only `#if _WIN32 || __APPLE__`; Linux assumes case-sensitive FS (wrong on DrvFs, ext4
+        casefold, FAT / exFAT, SMB / NFS). Fix: run the exact-case check on every OS (compare the directory entry
+        name only when a probe hits); test on WSL `/mnt/c` + a case-folding temp dir; Rhift on `/mnt/c` hits it too
   - [ ] PF1.c [any lane] P-007 composite constants in field defaults (`f32[4] = [0.0; 4]`, const struct literals;
         E0901 at src/checker.cpp:16255): array repeat / array / struct literals of const elements, also `const` decls
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
