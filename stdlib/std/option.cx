@@ -1,0 +1,15 @@
+/// Methods on optionals `T?` (RF1.l F-022). Sealed: only std defines `fn Option.m`, and every
+/// method answers on any `T?` once this module is imported (`import std::option;`). The one
+/// error-mapping way stays `fails E` + `wraps` + `try` (spec section 8); `ok_or` only turns a
+/// missing value into an error so `try` can take it.
+module std::option;
+
+/// `ok(value)` when `self` holds one, else `err(error)` (Rust `Option::ok_or`). `error` is
+/// moved in and dropped when unused.
+/// `let v = try find(id).ok_or(LoadError.missing);` (manual 09 shows the FFI case).
+pub fn Option.ok_or<E>(self: Self, error: E): T fails E {
+    if let value = move self {
+        return ok(move value);
+    }
+    return err(move error);
+}

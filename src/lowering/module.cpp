@@ -360,6 +360,9 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
             if (name == "crux_rt_allocate") {
                 return Callee{name, p, {i64, i64}, {}, {}};
             }
+            if (name == "crux_try_allocate") { // RF1.l `try new`: (bytes, align, type label)
+                return Callee{name, p, {i64, i64, p}, {}, {}};
+            }
             if (name == "crux_rt_deallocate") {
                 return Callee{name, ir_types.void_type(), {p, i64, i64}, {}, {}};
             }

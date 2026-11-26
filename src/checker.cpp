@@ -4709,10 +4709,14 @@ static bool impl_target(const Program& program, const Type& t) {
 }
 // R5c.1 (D-R5c.10): the built-in owners of sealed std methods. `View` owners (`Slice`,
 // `SliceMut`) take one element param `T`; scalar owners (ints, floats, `StringView`) none.
-enum class SealedOwner : uint8_t { None, Scalar, View };
+// RF1.l (F-022): `Optional` owner `Option` = `T?` (`fn Option.ok_or`), element param `T` too.
+enum class SealedOwner : uint8_t { None, Scalar, View, Optional };
 static SealedOwner sealed_owner(const std::string& owner) {
     if (owner == "Slice" || owner == "SliceMut") {
         return SealedOwner::View;
+    }
+    if (owner == "Option") {
+        return SealedOwner::Optional;
     }
     const Type named{owner};
     return named.numeric() || named.string_view() ? SealedOwner::Scalar : SealedOwner::None;
@@ -7572,7 +7576,9 @@ class Checker {
     Function* sealed_method(const Type& type, const std::string& name) {
         // A sized array receiver (`xs.is_empty()` on `u32[2]`) answers too: it auto-views.
         const bool view = type.form == Type::Array;
-        if (!view && !(type.form == Type::Named && (type.numeric() || type.string_view()))) {
+        const bool optional = type.form == Type::Optional; // RF1.l: `fn Option.m` on any `T?`
+        if (!view && !optional &&
+            !(type.form == Type::Named && (type.numeric() || type.string_view()))) {
             return nullptr;
         }
         const auto found = program.sealed_methods.find(name);
@@ -7580,7 +7586,9 @@ class Checker {
             return nullptr;
         }
         for (auto* f : found->second) {
-            if (view ? f->method_type->form == Type::Array : *f->method_type == type) {
+            if (view       ? f->method_type->form == Type::Array
+                : optional ? f->method_type->form == Type::Optional
+                           : *f->method_type == type) {
                 return f;
             }
         }
@@ -7703,6 +7711,10 @@ class Checker {
                     shown += '>';
                 }
                 sealed_missing_method(shown, "std.slice", {"Slice", "SliceMut"}, name, span);
+            }
+            if (type.form == Type::Optional) {
+                // RF1.l: `T?` methods (`ok_or`) live in std::option.
+                sealed_missing_method(display_type(type), "std.option", {"Option"}, name, span);
             }
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
         }
@@ -12548,6 +12560,9 @@ class Checker {
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
+            if (e->args[0]->kind == Expr::New) {
+                return hint(e->args[0]); // `try new T {..}`: the owner (RF1.l)
+            }
             auto inner = hint(e->args[0]);
             return inner && inner->form == Type::Result ? std::optional<Type>{*inner->element}
                                                         : std::optional<Type>{};
@@ -13465,6 +13480,11 @@ class Checker {
                 auto target = Type::result(expected.value_or(*result.element), *result.error);
                 target = resolve_type(program, unit, target, e->span);
                 expression(e->args[0], target);
+            } else if (e->args[0]->kind == Expr::New) {
+                // RF1.l (spec 6): `try new T { .. }` = the fallible `new`, whose operand is
+                // `own T fails AllocError` (out of memory -> `AllocError.out_of_memory`).
+                e->args[0]->text = "try";
+                expression(e->args[0]);
             } else {
                 expression(e->args[0]);
             }
@@ -13614,7 +13634,11 @@ class Checker {
             break;
         }
         case Expr::New: {
+            const bool fallible = e->text == "try";
             if (e->args[0]->kind == Expr::Name && e->args[0]->text.starts_with("$closure")) {
+                if (fallible) {
+                    s.fail("E0901", "`try new` of a closure is not supported yet", e->span);
+                }
                 boxed_closure(e);
                 break;
             }
@@ -13633,6 +13657,23 @@ class Checker {
             }
             // R5.1a: `new` allocates at the payload's alignment (no over-alignment refusal).
             e->type = Type::compose(Type::Owner, std::move(type));
+            if (fallible) {
+                // args[1] = the `AllocError.out_of_memory` value the failure path returns.
+                auto found = program.enumerations->find("std.memory.core.AllocError");
+                if (found == program.enumerations->end()) {
+                    s.fail("E0302",
+                           "`try new` fails `AllocError`: `import std::memory::AllocError;`",
+                           e->span);
+                }
+                const Type error = found->second->type;
+                auto failure = std::make_unique<Expr>();
+                failure->kind = Expr::Variant;
+                failure->text = ".out_of_memory";
+                failure->span = e->span;
+                e->args.push_back(std::move(failure));
+                expression(e->args[1], error);
+                e->type = Type::result(std::move(e->type), error);
+            }
             break;
         }
         case Expr::PlaceValue:
@@ -16849,7 +16890,7 @@ class Phases {
                                            f.conformance_statement || f.conformance_qualifier
                                        ? SealedOwner::None
                                        : sealed_owner(builtin_owner(unit, owner));
-        if (sealed == SealedOwner::View) {
+        if (sealed == SealedOwner::View || sealed == SealedOwner::Optional) {
             owner_params = &sealed_view_params();
         }
         local_owner = local_owner || sealed == SealedOwner::Scalar;
@@ -16976,6 +17017,8 @@ class Phases {
             // The parser's spelling of `Slice<T>` / `SliceMut<T>`: a reference to `T[]`.
             with = Type::compose(owner == "Slice" ? Type::SharedReference : Type::MutableReference,
                                  Type::array(Type{"T"}, Type::unsized));
+        } else if (sealed == SealedOwner::Optional) {
+            with = Type::compose(Type::Optional, Type{"T"}); // `fn Option.m`: Self = `T?`
         }
         for (auto& parameter : f.parameters) {
             replace_self(parameter.type, with);
@@ -17902,6 +17945,8 @@ class Phases {
                             const bool fits = sealed == SealedOwner::View
                                                   ? receiver.form == Type::Array &&
                                                         receiver.length == Type::unsized
+                                              : sealed == SealedOwner::Optional
+                                                  ? receiver.form == Type::Optional
                                                   : receiver == Type{builtin_owner(*unit, owner)};
                             if (!fits) {
                                 std::string message = "a sealed method takes self: Self (the "

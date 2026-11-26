@@ -2207,3 +2207,7 @@ Verdict `[only A1,A2,A3,B0,B1,B,B2]`: A1 PASS; G3 Win Debug 141/142; G3 Win Rele
 - [ ] std | RF1.l fix 0: rename_replace retry tested with one ~20 ms holder; a holder held 5-40 ms under load and ERROR_SHARING_VIOLATION are untested | stdlib/std/sys/windows.cx rename_replace
 - [ ] structs | RF1.a: field defaults on generic structs = E0901; a default of a ref-struct type (`StringView`) needs RF1.c static borrows | src/parser.cpp struct fields | HX2
 - [ ] structs | RF1.a: field defaults on generic structs = E0901 (ref-struct `StringView` defaults landed with RF1.c, D1029) | src/parser.cpp struct fields | HX2
+- [ ] std | RF1.l fix 0: rename_replace retry tested with one ~20 ms holder (window now >= 635 ms, doubling waits); ERROR_SHARING_VIOLATION and a holder outliving the window mid-retry are untested | stdlib/std/sys/windows.cx rename_replace
+- [ ] lang | RF1.l D-B13: `try new` of a closure (`own Fn..`) is E0901; the fallible box covers struct / enum payloads only | src/checker.cpp Expr::New
+- [ ] lang | RF1.l D-B13: `try new` failure path tested by the `CRUX_INTERNAL_RUNTIME_FAULT=try-alloc` hook only (no real OOM, no freestanding `@runtime::allocate` hook route, no ASan run) | runtime/panic.c crux_try_allocate
+- [ ] std | RF1.l D-B14: `std::option` has only `ok_or`; `T?` sealed methods on a reference receiver (`(&T)?`) and `ok_or_else` (closure) untested / absent | stdlib/std/option.cx

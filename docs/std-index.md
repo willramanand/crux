@@ -36,6 +36,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
+- `std::option` (1 items, `stdlib/std/option.cx`)
 - `std::os` (2 items, `stdlib/std/os.cx`)
 - `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
@@ -720,6 +721,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `IndexMut` | interface | `pub interface IndexMut<Idx = usize>` | `a[i] = v`, `a[i] += v`, `&mut a[i]`: the place `*a.index_mut(i)`, an exclusive borrow of `a`. |
 | `Range` | struct | `pub struct Range<T: Copy>` | `a..b` as a value (L1, D628): the integers from `start` up to, not including, `end`. |
 | `RangeInclusive` | struct | `pub struct RangeInclusive<T: Copy>` | `a..=b` as a value: the integers from `start` through `end` (see `Range`). |
+
+## `std::option`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Option.ok_or` | fn | `pub fn Option.ok_or<E>(self: Self, error: E): T fails E` | `ok(value)` when `self` holds one, else `err(error)` (Rust `Option::ok_or`). |
 
 ## `std::os`
 

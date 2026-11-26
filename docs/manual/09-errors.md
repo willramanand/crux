@@ -228,13 +228,20 @@ fn main() {}
 
 `wraps` is the one way an error changes type (there is no `map_err`): a C wrapper declares its
 own enum, wraps the std errors it can meet (`alloc wraps AllocError`) and `try`s them; a null C
-handle becomes its own variant at the `if let`:
+handle becomes its own variant through `ok_or` (`import std::option;`, the one `T?` to
+`T fails E` step), and `try new` is the `new` that fails `AllocError` instead of stopping the
+program:
 
 ```crux run expect-exit=0
 module errors::ffi;
 
 import std::collection::ArrayList;
 import std::memory::AllocError;
+import std::option;
+
+struct Device {
+    handle: u32*;
+}
 
 enum DeviceError {
     no_device,
@@ -252,10 +259,9 @@ fn open(present: bool): usize fails DeviceError {
     var names = ArrayList<u8>.new();
     try names.try_reserve(64); // AllocError -> DeviceError.alloc
     var slot: u32 = 0;
-    if let device = find_device(&raw mut slot, present) {
-        return ok(names.capacity());
-    }
-    return err(.no_device);
+    let handle = try find_device(&raw mut slot, present).ok_or(DeviceError.no_device);
+    let device = try new Device { handle: handle }; // out of memory -> DeviceError.alloc
+    return ok(names.capacity());
 }
 
 fn main(): i32 {

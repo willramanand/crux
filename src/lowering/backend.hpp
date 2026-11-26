@@ -476,6 +476,8 @@ class Backend {
                      std::map<size_t, std::string>& retries);
     Value coalesce(const Expr& e, const Addr& dest = {});
     Value attempt(const Expr& e, const Addr& dest = {});
+    // `try new T { .. }` (RF1.l): crux_try_allocate; null -> drop the payload, return the error.
+    Value attempt_new(const Expr& e, const Addr& dest);
 
     // module.cpp: drop helper synthesis.
     void emit_drop(const Type& type);

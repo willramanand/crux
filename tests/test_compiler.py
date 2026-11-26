@@ -25646,6 +25646,144 @@ fn main(): i32 {
         self.assertEqual(run.stdout.decode().splitlines(),
                          ["9 2 5 4 0 2 0", "V? 2 false", "unterminated", "true true 6 5", "42 2"])
 
+    RF1L_TRY_NEW = """\
+        module main;
+        import std::memory::AllocError;
+        import std::string::String;
+
+        struct Node {
+            value: i32;
+            name: String;
+        }
+
+        enum MakeError {
+            alloc wraps AllocError,
+            bad,
+        }
+
+        fn make(v: i32): own Node fails AllocError {
+            let n = try new Node { value: v, name: String.from("n") };
+            return ok(move n);
+        }
+
+        fn wrapped(v: i32): i32 fails MakeError {
+            if (v < 0) {
+                return err(MakeError.bad);
+            }
+            let n = try new Node { value: v, name: String.from("w") };
+            let x = try new Node { value: 7, name: String.from("x") };
+            return ok(n.value + x.value);
+        }
+
+        fn code(e: MakeError): i32 {
+            return match e {
+                .alloc { cause } => 50,
+                .bad => 60,
+            };
+        }
+
+        fn main(): i32 {
+            let a = match make(5) {
+                ok(n) => n.value,
+                err(e) => 100,
+            };
+            let b = match wrapped(3) {
+                ok(v) => v,
+                err(e) => code(e),
+            };
+            return a + b;
+        }
+        """
+
+    def test_rf1l_try_new(self):
+        # RF1.l F-020 (spec 6): `try new` returns AllocError (plain or wrapped) instead of P0005;
+        # the fault hook fails every block, the built payload is dropped, nothing leaks.
+        source = self.fixture(textwrap.dedent(self.RF1L_TRY_NEW))
+        for mode in ("debug", "release"):
+            executable = source.parent / f"try-new-{mode}.exe"
+            args = ["build", source, "-o", executable, "--format", "json"]
+            data = self.envelope(self.invoke(*(args + (["--release"] if mode == "release" else []))))
+            self.assertEqual(data["status"], "success", data)
+            self.assertEqual(subprocess.run([str(executable)], timeout=30 * SCALE).returncode, 15)
+            failing = dict(os.environ, CRUX_INTERNAL_RUNTIME_FAULT="try-alloc")
+            self.assertEqual(subprocess.run([str(executable)], env=failing,
+                                            timeout=30 * SCALE).returncode, 150, mode)
+        traced = source.parent / "try-new-trace.exe"
+        data = self.envelope(self.invoke("build", source, "-o", traced, "--trace-resources",
+                                         "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        run = subprocess.run([str(traced)], capture_output=True, text=True, timeout=30 * SCALE)
+        events = [line.split()[0] for line in run.stderr.splitlines()]
+        self.assertEqual((events.count("crux.alloc"), events.count("crux.free")), (3, 3), run)
+        run = subprocess.run([str(traced)], capture_output=True, text=True, timeout=30 * SCALE,
+                             env=dict(os.environ, CRUX_INTERNAL_RUNTIME_FAULT="try-alloc"))
+        self.assertEqual(run.returncode, 150, run)
+        lines = run.stderr.splitlines()
+        # Two failed `try new`s, each dropping its built Node (and nothing allocated).
+        self.assertEqual(lines.count("crux.drop main.Node"), 2, run)
+        self.assertFalse([line for line in lines if line.startswith("crux.alloc")], run)
+        self.reject("module m; import std::memory::AllocError; struct P { v: i32; }\n"
+                    "fn f(): i32 { let p = try new P { v: 1 }; return p.v; }", "E0302")
+        self.reject("module m; import std::memory::AllocError; struct P { v: i32; }\n"
+                    "enum E { bad }\n"
+                    "fn f(): i32 fails E { let p = try new P { v: 1 }; return ok(p.v); }", "E0302")
+        data = self.reject("module m; struct P { v: i32; }\n"
+                           "fn f(): i32 fails i32 { let p = try new P { v: 1 }; return ok(p.v); }",
+                           "E0302")
+        self.assertIn("import std::memory::AllocError", data["diagnostics"][0]["message"])
+
+    def test_rf1l_option_ok_or(self):
+        # RF1.l F-022: `T?.ok_or(e)` (std::option, sealed `fn Option.m`) on Copy and owned
+        # payloads and errors; without the import the E0102 names it.
+        executable = self.build_io_program("""\
+            module main;
+            import std::option;
+            import std::string::String;
+
+            enum Missing {
+                gone,
+                named { what: String },
+            }
+
+            fn find(present: bool): i32? {
+                if (present) {
+                    return 7;
+                }
+                return null;
+            }
+
+            fn name(present: bool): String? {
+                if (present) {
+                    return String.from("abc");
+                }
+                return null;
+            }
+
+            fn need(present: bool): i32 fails Missing {
+                let v = try find(present).ok_or(Missing.gone);
+                return ok(v);
+            }
+
+            fn need_name(present: bool): usize fails Missing {
+                let s = try name(present).ok_or(Missing.named { what: String.from("x") });
+                return ok(s.len());
+            }
+
+            fn main(): i32 {
+                let a = match need(false) { ok(v) => v, err(e) => 100, };
+                let b = match need(true) { ok(v) => v, err(e) => 1000, };
+                let c = match need_name(true) { ok(n) => n as i32, err(e) => 2000, };
+                let d = match need_name(false) { ok(n) => n as i32, err(e) => 10, };
+                return a + b + c + d;
+            }
+            """, "ok-or")
+        self.assertEqual(subprocess.run([str(executable)], timeout=30 * SCALE).returncode, 120)
+        data = self.reject("module m; enum E { gone }\n"
+                           "fn f(x: i32?): i32 fails E { return ok(try x.ok_or(E.gone)); }",
+                           "E0102")
+        self.assertIn("import std::option;", data["diagnostics"][0]["message"])
+        self.reject("module m; fn Option.peek(self: Self): bool { return true; }", "E0415")
+
     def test_fs_faults(self):
         # R6a.4d fault pass over real OS failures (the std-os-fault shim covers short / failing
         # reads and writes): sharing violation (Windows: a handle opened with no sharing) on

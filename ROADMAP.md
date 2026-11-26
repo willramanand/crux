@@ -1753,7 +1753,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [x] RF1.k [lane C] FFI nits: F-014 `ptr.cast<T>()` to a `c opaque` pointee (E0607 today); F-018 C out-params
         `Handle*` (`VkDevice*?` -> non-null handle) take `&raw mut` of a nullable local / `Uninit<T>` out-slot helper
         (pairs with RF1.g); F-019 bind-c `.bind-c.toml` `key` hashes header contents, not the temp umbrella path
-  - [ ] RF1.l [lane B, std] F-020 no `Box<T>` (lead pushback: `own T` + `new` already is the box): add fallible
+  - [x] RF1.l [lane B, std] F-020 no `Box<T>` (lead pushback: `own T` + `new` already is the box): add fallible
         `try new` / allocator-taking form + stable raw address for C `pUserData` if missing, manual ch. shows the C
         callback pattern; zeroed heap buffer for C out-arrays; F-021 `unsafe CStr.from_ptr_bounded` + bounded eq /
         lossy ASCII; F-022 `Option.ok_or` only (lead pushback: no `map_err`; `fails E` + `x wraps AllocError` + `try`
@@ -1766,9 +1766,9 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         Slice 1 done (`rf1-l`, D-B10..D-B12 std-organization.md): F-021 CStr bounded / eq / lossy, F-023 method
         forms + `try_resize_zeroed` (Plain), F-024 `StringView.parse<T>` (vectors), F-025 endian (vectors), F-028
         `Once.get` / `set` (Atomic fn ptr already worked), F-020 `&raw mut *owner` pUserData + manual 17 callback
-        section, F-022 manual 09 FFI `wraps` example. Left slice 2 (compiler): fallible `try new` (spec §6 `new`
-        paragraph, checker + lowering alloc-fail path -> `AllocError`), `Option.ok_or` (methods on `T?`: checker
-        `sealed_owner` has no optional owner today)
+        section, F-022 manual 09 FFI `wraps` example. Slice 2 done (`rf1-l2`, D-B13, D-B14): `try new T {..}`
+        fails `AllocError` (spec §6, runtime `crux_try_allocate`), sealed `Option` owner + `std::option`
+        `ok_or`, manual 09 FFI example with `ok_or` / `try new` / `wraps`
   - [x] RF1.m [lane C] F-026 bind-c emits `u64` (fixed width) for 64-bit macro constants (`VkFlags64`, `VK_WHOLE_SIZE`),
         not platform `c_ulong` / `c_ulonglong`; F-027 (lead pushback: `T**` -> `const T**` is unsound, C refuses it
         too) allow only `T**` -> `T* const*`, and fix bind-c if it emits `const T**` where the header says

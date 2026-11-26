@@ -192,6 +192,14 @@ SO.2 calls (lane B):
   ptr, max)` borrows an anchor like `Slice.from_raw_parts(anchor, ..)` (no unbounded borrow), plus
   `CStr.eq` and `to_ascii_lossy(out)` (no allocation). Stable `pUserData` = `&raw mut *owner` (`new`
   never moves its block; manual 17 "C callbacks with user data"). Alt: Rust-style unbounded `from_ptr`.
+- D-B13 (RF1.l slice 2, F-020) fallible box = `try new T { .. }` (spec 6): the `new` keyword under `try`
+  becomes `own T fails AllocError` (runtime `crux_try_allocate`, NULL -> `out_of_memory`; payload built
+  first, dropped on failure), so it only appears under `try` (a local `match` on it needs a helper fn).
+  No allocator-taking form: `new` stays the global allocator (spec 6), others keep their own APIs. Alt:
+  `memory::try_new(v): own T fails AllocError` std fn, or a `new?` spelling usable without `try`.
+- D-B14 (RF1.l slice 2, F-022) `T?` methods: sealed owner `Option` (`fn Option.ok_or<E>(self: Self, e:
+  E): T fails E`, Self = `T?`) in a new leaf `std::option` (import hint on a missing method, like
+  std::slice). Only `ok_or`; no `map_err` (spec 8 `wraps`). Alt: methods on `T?` always loaded (prelude).
 
 ## Call-site friction audit
 

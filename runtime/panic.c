@@ -452,6 +452,43 @@ const char* __asan_default_options(void) {
 #endif
 #endif
 #endif
+// RF1.l (spec 6 `try new`): crux_allocate's block, but NULL on failure instead of P0005, so
+// the caller returns `AllocError.out_of_memory`. Freed by crux_deallocate like any owner.
+// CRUX_INTERNAL_RUNTIME_FAULT=try-alloc fails every call (tests reach the error path).
+void* crux_try_allocate(size_t bytes, size_t align, const char* type) {
+    // Relaxed atomics: threads may race on the first read; each computes the same answer.
+    static int fault = -1;
+    int seen = __atomic_load_n(&fault, __ATOMIC_RELAXED);
+    if (seen < 0) {
+        const char* value = getenv("CRUX_INTERNAL_RUNTIME_FAULT");
+        seen = value && !strcmp(value, "try-alloc");
+        __atomic_store_n(&fault, seen, __ATOMIC_RELAXED);
+    }
+    if (seen || !crux_align_valid(align)) {
+        return NULL;
+    }
+    if (!bytes) {
+        bytes = 1;
+    }
+#if CRUX_TRACE_RESOURCES
+    const size_t header = crux_header_size(align);
+    if (bytes > CRUX_SIZE_LIMIT - header || next_resource == UINT64_MAX) {
+        return NULL;
+    }
+    char* block = crux_block_allocate(header + bytes, align);
+    if (!block) {
+        return NULL;
+    }
+    char* payload = block + header;
+    const uint64_t id = ++next_resource;
+    memcpy(payload - sizeof id, &id, sizeof id);
+    fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)id, type);
+    return payload;
+#else
+    (void)type;
+    return crux_block_allocate(bytes, align);
+#endif
+}
 void* crux_allocate(size_t bytes, size_t align, const char* type, const char* file, unsigned line,
                     unsigned column) {
     if (!bytes) {

@@ -4,6 +4,13 @@
 #include <limits>
 
 namespace crux::lowering {
+namespace {
+// A runtime allocation (crux_allocate / crux_try_allocate) is untyped memory that now holds
+// the payload: the one escape both `new` paths share.
+Addr allocation(const Value& pointer, IrType payload) {
+    return Addr::assume(pointer, payload);
+}
+} // namespace
 Addr Backend::referent(const Expr& reference, const Type& type) {
     // A reference erases its referent's type in the IR.
     return Addr::assume(expression(reference), ir(type));
@@ -799,8 +806,7 @@ Value Backend::expression_value(const Expr& e) {
             {fn.size_of(held), fn.integer(types.i64(), std::to_string(types.alignment(held))),
              label, source_global.value(types), fn.integer(types.i32(), std::to_string(ln)),
              fn.integer(types.i32(), std::to_string(col))});
-        // The allocation is untyped memory that now holds the payload.
-        auto pointer = Addr::assume(*allocated, ir(payload));
+        auto pointer = allocation(*allocated, ir(payload));
         if (in_memory) {
             copy(pointer, built);
         } else {
@@ -1737,7 +1743,59 @@ Value Backend::coalesce(const Expr& e, const Addr& dest) {
     return fn.phi(ir(e.type), {{value, yes_origin}, {fallback, no_origin}});
 }
 // `try r`: the error edge builds the function's error result before any cleanup runs.
+Value Backend::attempt_new(const Expr& e, const Addr& dest) {
+    const auto& made = *e.args[0];
+    const auto& payload = *made.type.element->element;
+    // As `new`: the payload is fully built before allocation (nested `new` allocates first).
+    // A register payload that needs cleanup is spilled, so the failure path can drop it.
+    Addr built;
+    if (memory(payload)) {
+        built = view(*made.args[0]);
+    } else {
+        auto value = expression(*made.args[0]);
+        built = scratch(payload);
+        fn.store(value, built);
+    }
+    consume(*made.args[0]);
+    const auto held = ir(payload);
+    auto allocated =
+        *fn.call(module.callee("crux_try_allocate"),
+                 {fn.size_of(held), fn.integer(types.i64(), std::to_string(types.alignment(held))),
+                  box_label(payload).value(types)});
+    auto failed = fn.icmp(Pred::Eq, fn.cast(CastOp::PtrToAddr, allocated, types.i64()),
+                          fn.integer(types.i64(), "0"));
+    auto error = label(), success = label();
+    fn.br(failed, error, success);
+    begin(error);
+    if (payload.needs_cleanup()) {
+        drop_at(payload, built);
+    }
+    fn.store(fn.integer(types.i32(), "1"), fn.field(result_slot, 0));
+    auto error_slot = fn.field(result_slot, 2, 0);
+    if (e.wrap >= 0) {
+        // The AllocError becomes `cause` of the wrapping variant (as attempt()).
+        fn.store(fn.integer(types.i32(), std::to_string(e.wrap)), fn.field(error_slot, 0));
+        into(*made.args[1], fn.field(error_slot, static_cast<size_t>(e.wrap) + 1, 0));
+    } else {
+        into(*made.args[1], error_slot);
+    }
+    auto temporaries = pending_temporaries;
+    finish_return();
+    begin(success);
+    pending_temporaries = std::move(temporaries);
+    auto pointer = allocation(allocated, held);
+    copy(pointer, built);
+    auto owner = pointer.value(types);
+    if (dest) {
+        fn.store(owner, dest);
+        return {};
+    }
+    return owner;
+}
 Value Backend::attempt(const Expr& e, const Addr& dest) {
+    if (e.args[0]->kind == Expr::New && e.args[0]->text == "try") {
+        return attempt_new(e, dest);
+    }
     const auto& from = e.args[0]->type;
     auto result = view(*e.args[0]);
     consume(*e.args[0]);
