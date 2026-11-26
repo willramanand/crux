@@ -183,6 +183,33 @@ def main():
                       cwd=work)
         check(f"{kind} header deterministic", rebuilt.returncode == 0 and
               other.read_bytes() == text, rebuilt.stderr)
+        # ABI tie (RF2.b2 debt): a host built with the old header against a library whose Crux
+        # records changed fails to link, naming the header's ABI symbol; the new header links.
+        stale_dir = work / f"{kind}-stale"
+        stale_source = stale_dir / "api.cx"
+        stale_dir.mkdir()
+        stale_source.write_bytes(CRUX_SOURCE.replace("    y: f32;\n}", "    y: f32;\n    z: f32 = 0.0;\n}",
+                                                     1).encode())
+        stale_lib = stale_dir / library_name(kind)
+        stale_header = stale_dir / "include" / "api.h"
+        changed = run([cruxc, "build", stale_source, "--lib", kind, "-o", stale_lib,
+                       "--emit-header", stale_header], cwd=stale_dir)
+        check(f"{kind} changed build", changed.returncode == 0, changed.stderr)
+        if changed.returncode == 0:
+            symbol = text.split(b"extern const unsigned char ")[1].split(b";")[0].decode()
+            check(f"{kind} ABI symbol changes with the records",
+                  symbol.encode() not in stale_header.read_bytes(), symbol)
+            libs = ([stale_dir / "api.lib"] if WINDOWS else
+                    ["-L", stale_dir, "-lapi", f"-Wl,-rpath,{stale_dir}"]) if kind == "shared" \
+                else [stale_lib] + ([] if WINDOWS else ["-lm"])
+            old = run([clang, "-std=c11", *strict, host_c, "-o", stale_dir / ("old" + EXE),
+                       *libs], cwd=stale_dir, env=host_env)
+            check(f"{kind} stale header -> link error naming {symbol}",
+                  old.returncode != 0 and symbol in old.stderr, old.stderr[-1500:])
+            new = run([clang, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I",
+                       stale_header.parent, host_c, "-o", stale_dir / ("new" + EXE), *libs],
+                      cwd=stale_dir, env=host_env)
+            check(f"{kind} regenerated header links", new.returncode == 0, new.stderr[-1500:])
     refusals = {
         "bitfield": "c struct Flags {\n    @layout::bits(3) a: u32;\n    b: u32;\n}\n"
                     "export C fn f(p: const Flags*): u32 {\n    return 0;\n}\n",

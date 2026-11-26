@@ -19,8 +19,14 @@ struct CHeaderOptions {
     // A Windows DLL: prototypes are `__declspec(dllimport)` (`<PREFIX>_API`).
     bool dll_import = false;
 };
-// The header text. A signature the header cannot spell fails with E0614 at the export (bitfield
+struct CHeader {
+    std::string text;
+    // `<PREFIX>_CRUX_ABI_<hash>`: hash of the header's declarations. The header references it,
+    // the library must define it (LoweringOptions::abi_symbol): a stale header fails to link.
+    std::string abi_symbol;
+};
+// The header. A signature the header cannot spell fails with E0614 at the export (bitfield
 // or packed records, a non-C calling convention, two types with one C name, ...).
-std::string c_header(const Program& program, const CHeaderOptions& options);
+CHeader c_header(const Program& program, const CHeaderOptions& options);
 
 } // namespace crux

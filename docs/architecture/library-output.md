@@ -195,5 +195,12 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
   both fail at `_Static_assert`. Deviation: a header left stale after a Crux record change is
   self-consistent, so asserts cannot see it; the build rewrites the header beside the library
   (RF2.b1), so the shipped pair is consistent. No ABI-hash link symbol (debt row).
+- ABI tie (h7-rest, closes the debt row): the header ends with `extern const unsigned char
+  <PREFIX>_CRUX_ABI_<16 hex of BLAKE3 of the header above>` plus a reference (`/include:` pragma
+  under `_MSC_VER`, `__imp_` for a DLL; else a `static ... __attribute__((used))` pointer). The
+  entry CGU defines the 1-byte constant (`LoweringOptions::abi_symbol`, dllexport for a Windows
+  DLL, in the Linux version script); the symbol is in the CGU keys (`library` field). Test: ctest
+  `c-header` "stale header -> link error naming .." + "regenerated header links" (shared +
+  static, Win + WSL). bind-c skips the two variables (round trip ignores them).
 - C++17: covered by RF2.b1's `-x c++ -std=c++17` host compile. Manual: "The generated C header"
   round-trip paragraph + bind-c vector row.

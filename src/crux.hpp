@@ -2365,6 +2365,9 @@ struct LoweringOptions {
     // the `dllexport` storage class (lld-link builds the DLL export table + import library).
     // Off = IR byte-identical.
     bool dll_export = false;
+    // RF2.b2 debt (h7-rest): `--emit-header`: the entry CGU defines this exported one-byte
+    // constant (c_header's ABI symbol), which the header references. Empty = IR byte-identical.
+    std::string abi_symbol;
 };
 // `path` with the last `remap` prefix that matches on a component boundary replaced (or
 // unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.

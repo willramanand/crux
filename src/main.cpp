@@ -453,6 +453,8 @@ static int run_compiler(int argc, char** argv) {
     // RF2.b1: `--emit-header PATH` (with --lib): the C header of the exports.
     fs::path header_path;
     std::string header_text;
+    // The header's ABI symbol (c_header.hpp): defined by the library, keyed into its CGUs.
+    std::string header_abi_symbol;
     // R6a.8: `--link-lib=NAME` system libraries, in first-use order.
     std::vector<std::string> link_libraries;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
@@ -1131,9 +1133,11 @@ static int run_compiler(int argc, char** argv) {
             }
             // RF2.b1 (D-C382): generated from the checked program; written after the link.
             if (!header_path.empty()) {
-                header_text = c_header(program, {header_path.filename().string(),
+                auto header = c_header(program, {header_path.filename().string(),
                                                  library_kind == "shared" &&
                                                      std::string_view(selected->os) == "windows"});
+                header_text = std::move(header.text);
+                header_abi_symbol = std::move(header.abi_symbol);
             }
         }
         if (syntax_failed) {
@@ -1322,8 +1326,8 @@ static int run_compiler(int argc, char** argv) {
             active = "code_generation";
             const auto cgus = partition(program, release);
             const LoweringOptions lowering_options{
-                trace_resources, false, false, false,         false,         debug_level,
-                remap,           false, false, std::string(), unsafe_checks, false};
+                trace_resources, false, false,         false,         false, debug_level, remap,
+                false,           false, std::string(), unsafe_checks, false, false,       {}};
             fs::create_directories(output);
             const LlvmFatalScope fatal_scope(llvm_api());
             settle_lowering_memos(program);
@@ -1441,11 +1445,13 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         const bool hit = timings.measure("artifact_validation", [&] {
-            keys = cgu_keys(secret,
-                            {compiler_identity, llvm_identity, target_description_json(*selected),
-                             triple, release, trace_resources, emit_llvm, debug_name, remap_text,
-                             sanitize_key, unsafe_checks_key, library_kind},
-                            program, cgus, &timings.counters.bytes_hashed);
+            keys = cgu_keys(
+                secret,
+                {compiler_identity, llvm_identity, target_description_json(*selected), triple,
+                 release, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
+                 unsafe_checks_key,
+                 header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol},
+                program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
             }
@@ -1519,7 +1525,8 @@ static int run_compiler(int argc, char** argv) {
                 fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string(),
                 unsafe_checks,
                 test_build,
-                library_kind == "shared" && std::string_view(selected->os) == "windows"};
+                library_kind == "shared" && std::string_view(selected->os) == "windows",
+                header_abi_symbol};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -1906,6 +1913,9 @@ static int run_compiler(int argc, char** argv) {
                                 script += "    " + f.link_name + ";\n";
                             }
                         }
+                    }
+                    if (!header_abi_symbol.empty()) {
+                        script += "    " + header_abi_symbol + ";\n";
                     }
                     script += "  local: *;\n};\n";
                     const auto exports = staging.path / "exports.map";

@@ -497,6 +497,12 @@ void Backend::run() {
         close_function();
     };
     const bool entry = cgu.entry;
+    if (entry && !options.abi_symbol.empty()) {
+        // The generated C header's ABI tie (c_header.hpp): exported like an `export C fn`.
+        module.global("@" + options.abi_symbol,
+                      options.dll_export ? "dllexport constant" : "constant", types.i8(),
+                      Init::integer("1"));
+    }
     // Functions, then the entry point, drop glue and thunks; each of those may reach a function
     // still pending (RF1.i), so repeat until nothing new is queued. Every queue only grows.
     size_t lowered = 0, drops = 0, fn_thunks_done = 0, once_thunks_done = 0;

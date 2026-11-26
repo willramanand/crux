@@ -201,7 +201,11 @@ writes one C11 header for the library, next to each build; never edit it by hand
 - `Simd` fields as clang vector types (`crux_f32x4`), with an aligned-array struct elsewhere;
 - `c opaque` types and native structs reached only through a pointer as opaque handles
   (`typedef struct Counter Counter;`);
-- `CMATH_API`, `__declspec(dllimport)` for a Windows DLL, empty otherwise.
+- `CMATH_API`, `__declspec(dllimport)` for a Windows DLL, empty otherwise;
+- an ABI check: `CMATH_CRUX_ABI_<hash>` names a hash of the declarations above, the library
+  built with the header defines it, and the header references it. A host compiled with a header
+  from another build fails to link with `undefined symbol CMATH_CRUX_ABI_...`: regenerate the
+  header with the library.
 
 The header compiles as C11 and C++17 (`extern "C"`). It is written for the build's target
 (`c_long`, sizes). An export the header cannot spell is `E0614`: bitfield and packed records

@@ -346,6 +346,8 @@ Ref LlvmSink::global(const std::string& name, const std::string& linkage, IrType
             api.LLVMSetLinkage(variable, LLVMInternalLinkage);
         } else if (token == "unnamed_addr") {
             api.LLVMSetUnnamedAddress(variable, LLVMGlobalUnnamedAddr);
+        } else if (token == "dllexport") {
+            api.LLVMSetDLLStorageClass(variable, LLVMDLLExportStorageClass);
         } else if (token == "constant") {
             api.LLVMSetGlobalConstant(variable, 1);
         } else if (token == "global") {

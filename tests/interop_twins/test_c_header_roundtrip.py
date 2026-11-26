@@ -151,6 +151,9 @@ def main():
                    if line.startswith("warning: bind-c: not bound: ")}
         # `API_API` = `__declspec(dllimport)` for a Windows DLL: not a constant; empty otherwise.
         expected = EXPECTED_SKIPS | ({"macro API_API"} if WINDOWS and kind == "shared" else set())
+        # The ABI-check variable (bind-c binds no variables); a Crux host needs no link tie.
+        skipped = {name for name in skipped if not name.startswith("variable API_CRUX_ABI_")
+                   and name != "variable API_crux_abi_ref"}
         check(f"{kind} bind-c binds every declaration", skipped == expected,
               sorted(skipped ^ expected))
         text = bound.read_text(encoding="utf-8")
