@@ -2190,6 +2190,9 @@ class BorrowChecker {
     // The a3 graph has no block for the operand, so its join (unite of the left state, which
     // still holds them) gets no edge-death row: the logged ids become prune candidates again.
     std::vector<int>* prune_log = nullptr;
+    // R4-5 slice 3 (D1031): per fresh arena place dereferenced by the current place walk, the
+    // loans its pointer carried (marker stripped). Cleared around each value read / reborrow.
+    std::vector<std::pair<Path, std::vector<Reference>>> deref_carried;
     // test hook counters (forward-work line)
     uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
     uint64_t exit_hits = 0, exit_misses = 0, addressed_misses = 0;
@@ -2510,6 +2513,28 @@ class BorrowChecker {
             return result;
         }
         if (std::any_of(fields.begin(), fields.end(), special)) {
+            return std::nullopt;
+        }
+        if (std::any_of(fields.begin(), fields.end(), fresh_field)) {
+            // D1031: below a fresh arena place, the loans the dereferenced pointer carried
+            // (recorded by place_paths for this evaluation); unknown otherwise.
+            for (const auto& [key, references] : deref_carried) {
+                if (key.root != path.root || !within(fields, key.fields)) {
+                    continue;
+                }
+                const Projection below(
+                    fields.begin() + static_cast<std::ptrdiff_t>(key.fields.size()), fields.end());
+                for (const auto& reference : references) {
+                    if (within(reference.at, below)) {
+                        auto inner = reference;
+                        inner.at.erase(inner.at.begin(),
+                                       inner.at.begin() +
+                                           static_cast<std::ptrdiff_t>(below.size()));
+                        result.push_back(std::move(inner));
+                    }
+                }
+                return result;
+            }
             return std::nullopt;
         }
         if (const auto* local = local_find(state, path)) {
@@ -3025,6 +3050,11 @@ class BorrowChecker {
     const Type& reference_type(const Type& type, const Projection& path) const {
         const Type* current = &type;
         for (size_t i = 0; i < path.size();) {
+            if (current->reference() && path[i] == carried_loans) {
+                // D1031: a loan the referent carries; at most the pointer's own capability
+                // reaches it (conservative for an exclusive pointer).
+                return *current;
+            }
             if (current->form == Type::Optional && path[i] == optional_payload) {
                 current = current->element.get();
                 ++i;
@@ -4823,7 +4853,13 @@ class BorrowChecker {
             }
             auto value = expression(*e.args[0], state, true);
             std::vector<Access> result;
-            const LoanSet value_refs = value.references.def();
+            // D1031: `*r` names only the pointer's own loans, not those its referent carries.
+            LoanSet value_refs;
+            for (const auto& reference : value.references.def()) {
+                if (reference.at.empty() || reference.at[0] != carried_loans) {
+                    value_refs.insert(reference);
+                }
+            }
             for (const auto& reference : value_refs) {
                 const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                 result.push_back({loan.path, reference.permits,
@@ -4841,6 +4877,21 @@ class BorrowChecker {
             }
             if (result.empty()) {
                 source.fail("E0902", "dereference provenance could not be established", e.span);
+            }
+            // D1031: the loans a fresh referent carries, for the value read / reborrow of
+            // this place (fresh_carried_at).
+            std::vector<Reference> carried;
+            for (const auto& reference : value.references.def()) {
+                if (!reference.at.empty() && reference.at[0] == carried_loans) {
+                    auto inner = reference;
+                    inner.at.erase(inner.at.begin());
+                    carried.push_back(std::move(inner));
+                }
+            }
+            for (const auto& place : result) {
+                if (!place.path.fields.empty() && fresh_field(place.path.fields.back())) {
+                    deref_carried.emplace_back(place.path, carried);
+                }
             }
             return result;
         }
@@ -5514,6 +5565,7 @@ class BorrowChecker {
                 }
                 return value;
             }
+            deref_carried.clear();
             auto paths = places(*e.args[0], state);
             for (auto place : paths) {
                 std::optional<std::vector<Reference>> carried;
@@ -5546,9 +5598,19 @@ class BorrowChecker {
                             slot.push_back(inner);
                         }
                     }
+                    // D1031: a reborrow of a fresh arena place (`&mut *r`) carries the
+                    // referent's loans itself, as `r` did: they stay live while it is.
+                    if (std::any_of(place.path.fields.begin(), place.path.fields.end(),
+                                    fresh_field)) {
+                        for (auto inner : *carried) {
+                            inner.at.insert(inner.at.begin(), carried_loans);
+                            value.references.add(inner);
+                        }
+                    }
                 }
                 value.references.add(reference);
             }
+            deref_carried.clear();
             return value;
         }
         case Expr::RawAddress:
@@ -5615,6 +5677,7 @@ class BorrowChecker {
                 // Consumed (a copy, or the operand of `move`): its obligations go with the value.
                 // Evaluated once: a second walk would see a pruned reference (R4a.7).
                 const bool take = std::exchange(consume_next, false) || !inspect;
+                deref_carried.clear();
                 const auto accessed = places(e, state);
                 if (take && e.type.contains_obligation() && accessed.size() > 1) {
                     // Which referent the copy came from is unknown, so no obligation can be
@@ -5634,7 +5697,10 @@ class BorrowChecker {
                         // A copy out of a reference parameter's referent starts fresh
                         // obligations; the referent's stay with the caller (D148).
                         // R4b b6: a borrowed field of a ref struct local copies its loans.
-                        const auto* local = local_find(state, place.path);
+                        // D1031: a fresh arena place is no local's storage.
+                        const bool fresh = std::any_of(place.path.fields.begin(),
+                                                       place.path.fields.end(), fresh_field);
+                        const auto* local = fresh ? nullptr : local_find(state, place.path);
                         // R4b b7: through a `&R` parameter, the field's carried loans (D745).
                         std::optional<std::vector<Reference>> carried;
                         if (e.type.contains_borrow() && !local) {
@@ -5745,6 +5811,7 @@ class BorrowChecker {
             std::optional<Value> spawned; // R8.3: a `Scope.start` closure argument
             Value returned_input;
             LoanSet more_input_refs;
+            LoanSet fresh_carried;
             bool more_absences = false;
             // `&mut` arguments into result-bearing storage, reinstated once the call runs (D149).
             std::vector<std::pair<Path, const Type*>> replaced;
@@ -5786,6 +5853,11 @@ class BorrowChecker {
                     Value reborrow;
                     const LoanSet value_refs = value.references.def();
                     for (const auto& reference : value_refs) {
+                        if (!reference.at.empty() && reference.at[0] == carried_loans) {
+                            // D1031: the referent's loans ride on the reborrow unchanged.
+                            reborrow.references.add(reference);
+                            continue;
+                        }
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                         Access place{loan.path, reference.permits, loan.mut,
                                      value_refs.size() == 1};
@@ -5869,6 +5941,10 @@ class BorrowChecker {
                 }
                 // R8.3: S1 + the S2 hold also cover a deferred `Scope.start` (it runs at the end
                 // of its block, and the closure still borrows only what outlives the join).
+                // R4-5 slice 3 (D1032): the moved value's loans ride on the fresh result.
+                if (e.fresh_loan && argument_index == 1) {
+                    fresh_carried = argument.references.def();
+                }
                 if (e.scoped_spawn && argument_index == 1) {
                     scoped_spawn_scan(argument.references.check(), arg->span);
                     spawned = argument;
@@ -6015,6 +6091,24 @@ class BorrowChecker {
                             }
                         }
                         result.references.add(output);
+                    }
+                }
+                // R4-5 slice 3 (D1031 / D1032): a sealed create's fresh referent is no tracked
+                // place, so the loans the moved value carries sit on the result at the carried
+                // position {result position, carried_loans, value position..}: they stay live
+                // (and escape-checked) as long as the result, and `*r` reads them back.
+                if (e.fresh_loan) {
+                    for (const auto& [at, kind] : paths) {
+                        if (kind != Type::MutableReference) {
+                            continue;
+                        }
+                        for (auto carried : fresh_carried) {
+                            Projection position = at;
+                            position.push_back(carried_loans);
+                            position.insert(position.end(), carried.at.begin(), carried.at.end());
+                            carried.at = std::move(position);
+                            result.references.add(carried);
+                        }
                     }
                 }
                 state.set_reachable(available(e.type, result));

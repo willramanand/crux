@@ -198,6 +198,19 @@ RAW = {
             "fn main() { }\n", "E0202 (D763)"),
 }
 
+# R4-5c fix 1 (hardening-debt.md, HX2): a write through `**r` (`r: &mut &mut i32`) while a shared
+# reborrow `&*r` is live. Rust refuses (the `&&mut` view reads through `**s`); cruxc accepts, on
+# plain code (RR1, pre-existing) and through `arena.create(&mut x)` (RR2, reachable since 3a).
+# RR3 control: the shared view taken straight at the inner place (`&**r`) is E0202.
+RAW["RR1"] = ("module rr1;\nfn main() { var x: i32 = 1; var p = &mut x; let r = &mut p; "
+              "let s = &*r; **r = 4; let v = **s; }\n",
+              "reject: E0202 (Rust); accepted today (debt HX2)")
+RAW["RR2"] = ("module rr2;\nimport std::memory::arena::Arena;\nimport std::memory::AllocRef;\n"
+              "fn main() { let arena = Arena.new(AllocRef.heap()); var x: i32 = 1; let r = arena.create(&mut x); let s = &*r; **r = 4; let v = **s; }\n",
+              "reject: E0202 (Rust); accepted today (debt HX2)")
+RAW["RR3"] = ("module rr3;\nfn main() { var x: i32 = 1; var p = &mut x; let r = &mut p; "
+              "let s = &**r; **r = 4; let v = *s; }\n", "reject: E0202")
+
 # DF.3c slice 4 (K16, D124): items `from self.rest` of an exclusive `SliceMut` field. K16c: split
 # items (move-out + split) are disjoint, so two live items and an owner write after them; K16b /
 # K16d: an impl returning a borrow of the field (exclusive, or shared from `&ItemsMut`) = E0204.
@@ -470,6 +483,8 @@ RECORDED = {
     # R5.6a (D838): sealed fresh loans (`Arena.create`).
     "A1": "accept", "A2": "E0202", "A3": "E0202", "A4": "E0204", "A5": "accept", "A6": "accept",
     "A7": "E0202", "A8": "E0202", "A9": "E0204", "A10": "E0202", "A10b": "E0202", "A11": "accept", "FO1": "E0202",
+    # R4-5c fix 1: RR1 / RR2 accept = unsound-but-known (HX2 debt row); RR3 control refuses.
+    "RR1": "accept", "RR2": "accept", "RR3": "E0202",
     # R4-14 slice 2 (D-C246): `from p, q` union; every reject is the model's 'invalid-ref' / 'escape'.
     "U1": "E0202", "U2": "E0202", "U3": "accept", "U4": "E0202", "U5": "accept", "U6": "accept",
     "U7": "E0204", "U8": "E0202",

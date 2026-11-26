@@ -9796,6 +9796,74 @@ fn main():i32{
                 self.reject(decls + body + "\n", code,
                             status="unsupported" if code == "E0902" else "error")
 
+    def test_arena_create_ref(self):
+        # R4-5 slice 3 (r4-rhift-spec-notes.md `### 9`, D1031-D1034): `Arena.create<ref T>`
+        # moves a borrowing value (a closure env) into the arena; its loans ride on the result
+        # at the carried position, so they stay live as long as the result. Old compiler: every
+        # borrowed create E0204 "declare `<ref T>`"; with only `<ref T>` (r4-5b try) the block
+        # escape, the captured write and the returned local loan were accepted (unsound).
+        sparse = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1",
+                      CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        head = ("module main;\nimport std::memory::arena::Arena;\n"
+                "import std::memory::AllocRef;\n")
+        arena = "let arena=Arena.new(AllocRef.heap());"
+        accepted = {
+            # A closure env in the arena, called through a `&mut FnMut` view: 2 + 40.
+            "closure env": ("fn main():i32{" + arena + "var n:i32=0;let s:i32=40;"
+                            "{let r=arena.create(fn(k:i32){n+=k+s;});let f:&mut FnMut(i32)=move r;"
+                            "f(2);}return n;}"),
+            # `**r` reads the carried `&a` back (finding 2: E0902 dereference provenance).
+            "deref carried": "fn main():i32{" + arena + "let a:i32=42;let r=arena.create(&a);return **r;}",
+            # A reborrow `&mut *r` carries the referent's loans too.
+            "reborrow": ("fn main():i32{" + arena + "let a:i32=1;let b:i32=42;var keep=arena.create(&a);"
+                         "{let r=arena.create(&b);keep=&mut *r;}return **keep;}"),
+            "try_create": ("fn mk(arena:&Arena,s:&i32):i32 fails AllocError{let r=try arena.try_create(s);"
+                           "return ok(**r);} fn main():i32{" + arena + "let s:i32=42;"
+                           "let v=match mk(&arena,&s){ok(v)=>v,err(e)=>0,};return v;}"),
+        }
+        for name, body in accepted.items():
+            text = head + "import std::memory::AllocError;\n" + body + "\n"
+            with self.subTest(name):
+                self.accept(text, env=sparse)
+                self.native(text, exit_code=42)
+        refused = {
+            # Finding 1: the result kept past the block holds the closure's loan on `s`.
+            "block escape": ("fn main():i32{" + arena + "var n:i32=0;var keep:(&mut FnMut(i32))?=null;"
+                             "{var s:i32=5;let r=arena.create(fn(k:i32){n+=k+s;});keep=move r;}"
+                             "if let f=move keep{f(1);}return n;}", "E0204"),
+            "reborrow escape": ("fn main():i32{" + arena + "let a:i32=1;var keep=arena.create(&a);"
+                                "{let b:i32=2;let r=arena.create(&b);keep=&mut *r;}return **keep;}",
+                                "E0204"),
+            "captured write while live": ("fn main():i32{" + arena + "var n:i32=0;var s:i32=5;"
+                                          "let r=arena.create(fn(k:i32){n+=k+s;});s=7;"
+                                          "let f:&mut FnMut(i32)=move r;f(1);return n;}", "E0202"),
+            "returned local loan": ("fn mk(arena:&Arena):&Fn(i32):i32 from arena{let s:i32=5;"
+                                    "let r=arena.create(fn(k:i32):i32{return k+s;});"
+                                    "let f:&Fn(i32):i32=move r;return f;} fn main():i32{return 0;}",
+                                    "E0204"),
+            "try_create escape": ("fn mk(arena:&Arena):&Fn(i32):i32 fails AllocError from arena{"
+                                  "let s:i32=5;let r=try arena.try_create(fn(k:i32):i32{return k+s;});"
+                                  "let f:&Fn(i32):i32=move r;return ok(f);} fn main():i32{return 0;}",
+                                  "E0204"),
+            "reset while live": ("fn main():i32{var arena=Arena.new(AllocRef.heap());var n:i32=0;"
+                                 "let r=arena.create(fn(k:i32){n+=k;});arena.reset();"
+                                 "let f:&mut FnMut(i32)=move r;f(1);return n;}", "E0202"),
+            # Finding 5 (D959): a generic body cannot create a non-Copy type parameter.
+            "generic create": ("fn put<ref F:FnMut(i32)>(arena:&Arena,f:F){let r=arena.create(move f);}"
+                               "fn main():i32{return 0;}", "E0102"),
+            # The expected view type is no type argument (was E9000 in lowering).
+            "view inferred": ("fn main():i32{" + arena + "var n:i32=0;"
+                              "let f:&mut FnMut(i32)=arena.create(fn(k:i32){n+=k;});return n;}", "E0901"),
+        }
+        for name, (body, code) in refused.items():
+            text = head + "import std::memory::AllocError;\n" + body + "\n"
+            for env in (None, sparse):
+                with self.subTest(name, sparse=env is not None):
+                    data = self.reject(text, code, env=env,
+                                       status="unsupported" if code == "E0901" else "error")
+                    for diagnostic in data["diagnostics"]:
+                        self.assertNotIn("declare `<ref", diagnostic["message"])
+
     def test_dropck_k20(self):
         # DF.3b K20 (D763): a value holding loans that may run a destructor uses them when it is
         # dropped at its scope end, so its loans do not end early. Old compiler accepted every

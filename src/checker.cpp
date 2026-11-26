@@ -7341,6 +7341,16 @@ class Checker {
                            e->text + "' runs none (D959): an arena holds only types without one",
                        e->span);
             }
+            // R4-5 slice 3: a closure view type inferred from the expected result
+            // (`let f: &mut FnMut(..) = arena.create(fn ..)`) is no value type.
+            if (argument.fn_interface()) {
+                s.fail("E0901",
+                       "a closure type " + display_type(argument) +
+                           " cannot be the type argument '" + p.name + "' of '" + e->text +
+                           "' (only usable behind `&` / `&mut` / `own`); bind the call's result "
+                           "first, then convert it",
+                       e->span);
+            }
             // D-C216 / D824: a Linear argument needs a `<linear P>` parameter; a plain one may
             // drop or leak it (`Shared.new(move v)` with a `<linear T>` v).
             if (std::unordered_set<std::string> seen; !p.linear && holds_linear(argument, seen)) {
@@ -17814,7 +17824,13 @@ class Phases {
                     } else {
                         f.result = resolve_type(program, *unit, f.result, f.span);
                     }
-                    if (references_borrowing(f.result)) {
+                    // R4-5 slice 3 (D1032): the sealed `Arena.create<ref T>` result carries
+                    // the moved value's loans at its carried position (D1031).
+                    const bool sealed_carrier =
+                        unit->shipped_std && unit->module.name == "std.memory.arena" &&
+                        !f.parameters.empty() && f.parameters[0].name == "self" &&
+                        (f.name == "Arena.create" || f.name == "Arena.try_create");
+                    if (references_borrowing(f.result) && !sealed_carrier) {
                         unit->source->fail("E0902",
                                            "returning a reference to a ref struct is not "
                                            "supported yet",

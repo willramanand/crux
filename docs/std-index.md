@@ -738,8 +738,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Arena` | struct | `pub struct Arena` | A region allocator over an owned `AllocRef`. |
 | `Arena.new` | fn | `pub fn Arena.new(alloc: AllocRef): Arena` | An empty arena that allocates from `alloc` (no chunk until the first `create`). |
-| `Arena.create` | fn | `pub fn Arena.create<T>(self: &Arena, value: T): &mut T` | Moves `value` into the arena; the result lives as long as the arena. |
-| `Arena.try_create` | fn | `pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
+| `Arena.create` | fn | `pub fn Arena.create<ref T>(self: &Arena, value: T): &mut T` | Moves `value` into the arena; the result lives as long as the arena. |
+| `Arena.try_create` | fn | `pub fn Arena.try_create<ref T>(self: &Arena, value: T): &mut T fails AllocError` | Moves `value` into the arena, or returns the allocator's error (the value is dropped). |
 | `Arena.reset` | fn | `pub fn Arena.reset(self: &mut Arena)` | Clears the arena: every value created so far is gone. |
 | `Arena.chunk_bytes` | fn | `pub fn Arena.chunk_bytes(self: &Arena): usize` | Bytes held in chunks (bump chunks and own chunks), for tests and tuning. |
 | `ArenaList` | ref struct | `pub ref struct ArenaList<ref T>` | A growable list whose element block lives in an arena (Rhift R4-5, D1018-D1021). |

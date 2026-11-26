@@ -18,7 +18,7 @@ import std::memory::alloc_ref::AllocRef;
 import std::memory::core::Layout;
 import std::cell::Cell;
 
-type SlotPtr<T> = T*;
+type SlotPtr<ref T> = T*;
 // `block.cast<ChunkHeader>()` trips tools/fmt-cx (debt row), so headers go through transmute.
 type HeaderPtr = ChunkHeader*;
 
@@ -205,8 +205,10 @@ fn Arena.free_until(self: &Arena, from: u8*?, keep: u8*?) {
 
 /// Moves `value` into the arena; the result lives as long as the arena. Stops the program
 /// (P0009) when the allocator fails (`try_create` returns the error instead). `T` must have no
-/// destructor (D959): the arena never runs one.
-pub fn Arena.create<T>(self: &Arena, value: T): &mut T {
+/// destructor (D959): the arena never runs one. `value` may borrow (a closure env that
+/// captures by reference, D1032): the result then carries those loans, so it cannot outlive
+/// what `value` borrowed.
+pub fn Arena.create<ref T>(self: &Arena, value: T): &mut T {
     let found: u8*? = match self.bump(memory::size_of<T>(), memory::align_of<T>()) {
         ok(p) => p,
         err(e) => null,
@@ -224,7 +226,7 @@ pub fn Arena.create<T>(self: &Arena, value: T): &mut T {
 }
 
 /// Moves `value` into the arena, or returns the allocator's error (the value is dropped).
-pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError {
+pub fn Arena.try_create<ref T>(self: &Arena, value: T): &mut T fails AllocError {
     let found = try self.bump(memory::size_of<T>(), memory::align_of<T>());
     unsafe {
         let slot = memory::transmute<SlotPtr<T>>(found);
