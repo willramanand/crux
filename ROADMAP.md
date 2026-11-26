@@ -1771,6 +1771,12 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
       vs C3 build
 - [ ] G4 C ABI export (Ptah / Vortex hosts) + publish Rhift Crux package
+  - **G4 go (lead 2026-11-25):** cruxc has no library output today (no DLL / .so / static lib, no exported C
+        symbols). Cairn-side before G4: RF2.a library targets (`[lib] kind = "shared" | "static"`, DLL + import lib
+        / .so, exported `extern C` fns with stable names, visibility, PDB / DWARF); RF2.b C header emit for exported
+        API (structs, enums, fn decls; round-trip twin through bind-c + clang); RF2.c PK.1 git deps + lock (Ptah /
+        Vortex consume Rhift by git, registry PK.5 later); RF2.d new Rhift G2 / G3 friction rows. Lead tells user
+        "go G4" when done + gated + pushed. G3 needs no cairn gate beyond its own friction rows.
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 Next-gen tiers (V0b gap list, `docs/architecture/vortex-rewrite.md` §10.3; after G4, each = own Rhift step 0 + per-feature
