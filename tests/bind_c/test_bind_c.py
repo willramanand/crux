@@ -280,12 +280,48 @@ def cache_cases(crux, work):
            and out.stat().st_mtime_ns == stamp
            and skip_report(second.stderr) == skip_report(first.stderr) != "",
            second.stdout + second.stderr)
+    # Review fix (perf): the libclang digest is memoized by (size, mtime) beside the per-user
+    # cache secret, so a no-op run does not re-hash the library. A memo with the matching stamp
+    # is trusted (tampered digest -> key miss proves it was read); a gone memo is re-hashed.
+    memo_env = dict(os.environ)
+    memo_env["CRUX_INTERNAL_CACHE_SECRET_FILE"] = str(cache / "secret" / "cache-key")
+    warm = bind(crux, header, out, env=memo_env)
+    memos = list((cache / "secret").glob("libclang-*"))
+    expect("cache: libclang digest memo written, run is a hit",
+           "is up to date" in warm.stdout and len(memos) == 1
+           and re.fullmatch(r"\d+ -?\d+ [0-9a-f]{64}", memos[0].read_text(encoding="ascii").strip()),
+           warm.stdout + warm.stderr + str(memos))
+    if len(memos) == 1:
+        stamp_fields = memos[0].read_text(encoding="ascii").split()
+        memos[0].write_bytes((" ".join(stamp_fields[:2] + ["a" * 64]) + "\n").encode("ascii"))
+        forged = bind(crux, header, out, env=memo_env)
+        expect("cache: memo with matching stamp is trusted (other digest -> key miss)",
+               forged.returncode == 0 and "up to date" not in forged.stdout,
+               forged.stdout + forged.stderr)
+        memos[0].unlink()
+        bind(crux, header, out, env=memo_env)  # real digest again: regenerates
+        healed = bind(crux, header, out, env=memo_env)
+        expect("cache: memo gone -> re-hashed, hit again",
+               "is up to date" in healed.stdout, healed.stdout + healed.stderr)
     env = dict(os.environ)
     env["CRUX_LIBCLANG"] = str(cache / "no-such-libclang" / ("libclang.dll" if os.name == "nt"
                                                              else "libclang.so"))
     other = bind(crux, header, out, env=env)
     expect("cache: other libclang (toolchain change) -> miss (tries to load it)",
            other.returncode == 1 and "cannot load libclang" in other.stderr, other.stderr)
+    # rf1-c nit: a same-size libclang with other bytes (upgrade) is a miss too (content digest).
+    chosen = os.environ.get("CRUX_TEST_LIBCLANG")
+    real = Path(chosen) if chosen else None
+    if real is not None and real.is_file():
+        fake = cache / "same-size" / real.name
+        fake.parent.mkdir()
+        with fake.open("wb") as f:
+            f.truncate(real.stat().st_size)
+        env["CRUX_LIBCLANG"] = str(fake)
+        same_size = bind(crux, header, out, env=env)
+        expect("cache: same-size other libclang -> miss (tries to load it)",
+               same_size.returncode == 1 and "up to date" not in same_size.stdout,
+               same_size.stdout + same_size.stderr)
     with (cache / "src" / "shapes_types.h").open("a", encoding="utf-8", newline="\n") as f:
         f.write("/* edited */\n")
     edited = bind(crux, header, out)

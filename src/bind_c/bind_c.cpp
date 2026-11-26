@@ -3095,11 +3095,96 @@ std::optional<fs::path> clang_builtin_include() {
 // Bound on one header read for the cache digests (the parse itself is clang's).
 constexpr size_t header_max_bytes = size_t{256} * 1024 * 1024;
 
+// rf1-c nit: the libclang identity in the cache key = BLAKE3 of its bytes (streamed), so an
+// upgrade to a same-size build is a miss; still no load. Unreadable -> "?" (the load then fails).
+std::string hash_libclang(const fs::path& library) {
+    std::ifstream file(library, std::ios::binary);
+    if (!file) {
+        return "?";
+    }
+    Hasher hasher;
+    std::vector<char> chunk(size_t{1} << 20);
+    while (file) {
+        file.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        hasher.update(chunk.data(), static_cast<size_t>(file.gcount()));
+    }
+    return file.bad() ? std::string("?") : hasher.hex_digest();
+}
+
+// Review fix (perf): the digest streams the whole library (84 MB for libclang.dll), and a
+// no-op `crux build` over a c-import pays it on every run. Memoized per library path by
+// (size, mtime) in a one-line file beside the per-user cache secret: "<size> <mtime> <digest>".
+// A hint only (any read problem, mismatch or unwritable directory -> hash again); the stat is
+// taken before the read so a change during the hash can only cause a later miss.
+std::string stat_stamp(const fs::path& library) {
+    std::error_code error;
+    const auto size = fs::file_size(library, error);
+    if (error) {
+        return {};
+    }
+    const auto time = fs::last_write_time(library, error);
+    if (error) {
+        return {};
+    }
+    return std::to_string(size) + " " + std::to_string(time.time_since_epoch().count());
+}
+
+fs::path libclang_memo_file(const fs::path& library) {
+    try {
+        return cache_secret_path().parent_path() /
+               ("libclang-" + hash_hex(library.generic_string()).substr(0, 16));
+    } catch (const std::exception&) {
+        return {}; // no locatable cache directory: no memo
+    }
+}
+
+std::string libclang_digest() {
+    static std::string memo_path; // per process: the key is computed twice on a miss
+    static std::string memo_digest;
+    const fs::path library = libclang_path();
+    if (library.string() == memo_path) {
+        return memo_digest;
+    }
+    const std::string stamp = stat_stamp(library);
+    const fs::path file = stamp.empty() ? fs::path() : libclang_memo_file(library);
+    std::string digest;
+    if (!file.empty()) {
+        std::ifstream memo(file, std::ios::binary);
+        std::string line;
+        // "<size> <mtime> <64 hex>": bounded read, never trusted beyond a matching stamp.
+        if (memo && std::getline(memo, line) && line.size() == stamp.size() + 1 + 64 &&
+            line.compare(0, stamp.size() + 1, stamp + " ") == 0 &&
+            hex_digest(std::string_view(line).substr(stamp.size() + 1))) {
+            digest = line.substr(stamp.size() + 1);
+        }
+    }
+    if (digest.empty()) {
+        digest = hash_libclang(library);
+        if (!file.empty() && digest.size() == 64) {
+            std::error_code error;
+            fs::create_directories(file.parent_path(), error);
+            const fs::path temporary = file.string() + ".tmp";
+            {
+                std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+                out << stamp << " " << digest << "\n";
+            }
+            fs::rename(temporary, file, error);
+            if (error) {
+                fs::remove(temporary, error);
+            }
+        }
+    }
+    memo_path = library.string();
+    memo_digest = digest;
+    return digest;
+}
+
 // R6a.9c cache key: generator version, target, module, header name, root count, defines,
-// libclang size (a toolchain change is a miss without loading it) and every opened header's
-// root index, relative path and digest. Length-prefixed fields, so no two option lists hash
-// alike. RF1.k (Rhift F-019, D-C372): content only, no absolute root path or libclang path /
-// mtime, so the same headers bound from another (temp) directory or machine give the same key.
+// libclang content digest (a toolchain change is a miss without loading it) and every opened
+// header's root index, relative path and digest. Length-prefixed fields, so no two option lists
+// hash alike. RF1.k (Rhift F-019, D-C372): content only, no absolute root path or libclang path /
+// mtime (libclang by content digest), so the same headers bound from another (temp) directory or
+// machine give the same key.
 std::string cache_key(const Options& options, const std::vector<fs::path>& roots,
                       const std::vector<ManifestInput>& inputs) {
     Hasher hasher;
@@ -3124,10 +3209,7 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
     if (options.com) {
         field("com"); // absent otherwise: non-COM cache keys stay as before
     }
-    std::error_code error;
-    const fs::path library = libclang_path();
-    const auto size = fs::file_size(library, error);
-    field(error ? std::string("?") : std::to_string(size));
+    field(libclang_digest());
     field(std::to_string(inputs.size()));
     for (const ManifestInput& input : inputs) {
         field(std::to_string(input.root));

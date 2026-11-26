@@ -892,7 +892,7 @@ if(BUILD_TESTING)
     add_test(NAME bind-c COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_c.py"
       "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c")
     set_tests_properties(bind-c PROPERTIES LABELS "fast;interop" TIMEOUT 300
-      ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+      ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR};CRUX_TEST_LIBCLANG=${CRUX_LIBCLANG_LIBRARY}")
     # R6a.9e: `crux.toml` `[c-import.*]` -> build-time bind-c into `.crux/c-import`, check / LSP
     # from the cache only, and one reject per D985 manifest mitigation.
     add_test(NAME c-import COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_c_import.py"
