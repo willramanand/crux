@@ -2213,3 +2213,4 @@ Verdict `[only A1,A2,A3,B0,B1,B,B2]`: A1 PASS; G3 Win Debug 141/142; G3 Win Rele
 - [ ] lang | RF1.l D-B13: `try new` of a closure (`own Fn..`) is E0901; the fallible box covers struct / enum payloads only | src/checker.cpp Expr::New
 - [ ] lang | RF1.l D-B13: `try new` failure path tested by the `CRUX_INTERNAL_RUNTIME_FAULT=try-alloc` hook only (no real OOM, no freestanding `@runtime::allocate` hook route, no ASan run) | runtime/panic.c crux_try_allocate
 - [ ] std | RF1.l D-B14: `std::option` has only `ok_or`; `T?` sealed methods on a reference receiver (`(&T)?`) and `ok_or_else` (closure) untested / absent | stdlib/std/option.cx
+- [ ] bind-c | libclang digest memo (`libclang-<hash>` beside the cache secret) is a plain unauthenticated hint: no symlink-chain check on its directory, no MAC; a same-user writer can only force a key miss or pin a stale digest | src/bind_c/bind_c.cpp libclang_digest
