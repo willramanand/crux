@@ -1031,9 +1031,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       b2-b3 build on). User 2026-11-22: D-C200 cut L6 yes; D-C201 no (keep inference + (a)-(c)); D-C217 part 2 no (keep keywords)
       [x] SR-a: steps 1, 3, 4, 5, 8 (step 2 = user calls; doc `## Implementation notes (SR-a)`); [x] SR-b: steps 6, 7
       (doc `## Implementation notes (SR-b)`; [x] D-C216 migration -> lane A c7 first commit, done `r4c-c7-ops`)
-- [ ] Rhift need L-3: test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
-- [ ] Rhift need L-6: native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
-- [ ] Rhift need L-7: `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
+- [x] Rhift need L-3 (done `rf2e-a`, rhift-language-needs.md `## L-3`, D1049-D1051): test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
+- [x] Rhift need L-6 (done `rf2e-a`, rhift-language-needs.md `## L-6`, D1045-D1048): native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
+- [ ] Rhift need L-7 (design done `rf2e-a`, rhift-language-needs.md `## L-7`, D1052-D1056; build = `### Slices` 1-5 left): `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
       **User 2026-11-25: pull `reflect` forward now** (D-C335 overruled): design doc first, then move
       std::dylib `load_table` / `resolve_table` off the `link_table` builtin onto `reflect`.
 
@@ -1793,7 +1793,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         literal; E0901 at src/checker.cpp:3301): borrow region of the container = join of element regions; pairs
         with R4-5 containers of `ref` values — done `pf1-b` (D1036-D1039, `r4-rhift-spec-notes.md` `## PF1.b`,
         `test_borrowed_element_arrays`; SliceMut element stores stay E0204 = debt row)
-  - [ ] PF1.d [first free lane] P-010 module lookup on case-insensitive filesystems (WSL DrvFs `/mnt/c`, macOS
+  - [x] PF1.d (done `rf2e-a`: check on every OS, test_symbol_import_on_case_folding_mount, WSL `/mnt/c` RED->GREEN) P-010 module lookup on case-insensitive filesystems (WSL DrvFs `/mnt/c`, macOS
         APFS default, Windows if the Linux-path code runs there): `import std::time::Duration` probes
         `std/time/Duration.cx`, hits `duration.cx` -> E0112. Cause: `exact_case()` (src/modules.cpp ~368, SO.1
         D-B3) is compiled only `#if _WIN32 || __APPLE__`; Linux assumes case-sensitive FS (wrong on DrvFs, ext4
@@ -1819,7 +1819,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)
   - [ ] RF2.d Rhift G2 / G3 friction (Rhift `docs/crux-friction.md` F-029+; none filed yet 2026-11-26): lead
         adds one RF2.d.N row per new F-number at each lane merge, Rhift rows first; closes when Rhift G3 lands
-  - [ ] RF2.e Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
+  - [ ] RF2.e (`rf2e-a`: L-6, L-3 done; L-7 design done, slices left; R9 design doc `docs/architecture/async.md` D1057-D1064) Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
         L-3 test skip, H9-2 SAL / vk.xml pointer contracts, L-7 `const fn` + `reflect`, R4-12 field iteration,
         R9-2 / R9-3 leaf futures + cancel on drop (R9 async design first; Ptah P-004 shares it), H7.4-H7.10
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
@@ -1951,7 +1951,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 ## R9 Concurrency II: async + networking (own design gate)
 
 - [ ] Generators `gen fn` + `yield` (core-ergonomics.md D652): reuse the async state-machine transform, no allocation
-- [ ] Async I/O design BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
+- [ ] Async I/O design (draft `rf2e-a`: `docs/architecture/async.md`, D1057-D1064, awaits gate review) BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
