@@ -1,0 +1,315 @@
+/// Runtime struct descriptors (spec section 13, L-7 slice 1, D1052-D1054, D1065-D1067):
+/// `reflect struct T { .. }` lets a program list `T`'s public fields at run time and read or
+/// write them by name, for editor property panels and serializers.
+///
+/// ```crux
+/// reflect struct Params { pub gain: f32; pub taps: i32; secret: i32; }
+///
+/// var p = Params { gain: 1.5, taps: 4, secret: 0 };
+/// var fields = reflect::fields<Params>();
+/// while (true) {
+///     if let f = fields.next() {
+///         if (f.name() == "taps") { f.set<i32>(&mut p, 8); }
+///     } else {
+///         break;
+///     }
+/// }
+/// ```
+///
+/// The compiler emits one static read-only descriptor per reflected type, and only for types a
+/// query names (D1052): an unused `reflect` costs nothing. Private fields are absent. Access is
+/// checked at run time (D1054): `get` / `set` answer null / false when `V` is not the field's
+/// scalar kind, so user code needs no `unsafe`; the loan is the caller's `&` / `&mut`.
+module std::reflect;
+
+import std::memory;
+import std::ops;
+import std::string::StringView;
+
+// The descriptor text of reflect struct `T` (E0102 for any other type): `name NUL size NUL
+// align NUL`, then per pub field `name NUL offset NUL size NUL kind NUL` (decimal numbers,
+// FieldKind codes in declaration order below).
+@runtime::builtin fn reflect_descriptor<T>(): StringView;
+// The FieldKind code of `V`.
+@runtime::builtin fn reflect_kind<V>(): u32;
+
+/// The closed kind of a reflected field (`isize` / `usize` are the fixed-width kind of the
+/// target's pointer width).
+pub enum FieldKind impl ops::Eq {
+    bool,
+    i8,
+    i16,
+    i32,
+    i64,
+    u8,
+    u16,
+    u32,
+    u64,
+    f32,
+    f64,
+    structure,
+    enumeration,
+    array,
+    pointer,
+    other,
+}
+
+// The index of the NUL that ends the entry starting at `at`.
+fn entry_end(spec: Slice<u8>, at: usize): usize {
+    var end = at;
+    while (spec[end] != 0) {
+        end += 1;
+    }
+    return end;
+}
+
+// The decimal number of the entry starting at `at`.
+fn entry_number(spec: Slice<u8>, at: usize): usize {
+    var value: usize = 0;
+    var i = at;
+    while (spec[i] != 0) {
+        value = value * 10 + ((spec[i] - 48) as usize);
+        i += 1;
+    }
+    return value;
+}
+
+// The code of `kind` (reflect_kind order).
+fn code_of(kind: FieldKind): u32 {
+    match (kind) {
+        .bool => {
+            return 0;
+        }
+        .i8 => {
+            return 1;
+        }
+        .i16 => {
+            return 2;
+        }
+        .i32 => {
+            return 3;
+        }
+        .i64 => {
+            return 4;
+        }
+        .u8 => {
+            return 5;
+        }
+        .u16 => {
+            return 6;
+        }
+        .u32 => {
+            return 7;
+        }
+        .u64 => {
+            return 8;
+        }
+        .f32 => {
+            return 9;
+        }
+        .f64 => {
+            return 10;
+        }
+        .structure => {
+            return 11;
+        }
+        .enumeration => {
+            return 12;
+        }
+        .array => {
+            return 13;
+        }
+        .pointer => {
+            return 14;
+        }
+        .other => {
+            return 15;
+        }
+    }
+}
+
+/// `a == b` on two kinds.
+pub fn FieldKind.eq(self: &FieldKind, other: &FieldKind): bool {
+    return code_of(*self) == code_of(*other);
+}
+
+// The FieldKind of code `code`.
+fn kind_of(code: u32): FieldKind {
+    if (code == 0) {
+        return FieldKind.bool;
+    }
+    if (code == 1) {
+        return FieldKind.i8;
+    }
+    if (code == 2) {
+        return FieldKind.i16;
+    }
+    if (code == 3) {
+        return FieldKind.i32;
+    }
+    if (code == 4) {
+        return FieldKind.i64;
+    }
+    if (code == 5) {
+        return FieldKind.u8;
+    }
+    if (code == 6) {
+        return FieldKind.u16;
+    }
+    if (code == 7) {
+        return FieldKind.u32;
+    }
+    if (code == 8) {
+        return FieldKind.u64;
+    }
+    if (code == 9) {
+        return FieldKind.f32;
+    }
+    if (code == 10) {
+        return FieldKind.f64;
+    }
+    if (code == 11) {
+        return FieldKind.structure;
+    }
+    if (code == 12) {
+        return FieldKind.enumeration;
+    }
+    if (code == 13) {
+        return FieldKind.array;
+    }
+    if (code == 14) {
+        return FieldKind.pointer;
+    }
+    return FieldKind.other;
+}
+
+// The text of the descriptor entry `at..end` of `T`.
+fn entry_text<T>(at: usize, end: usize): StringView {
+    // SAFETY: the compiler writes descriptor names as ASCII identifiers (valid UTF-8).
+    unsafe {
+        return StringView.from_utf8_unchecked(
+            reflect_descriptor<T>().bytes()[at..end]
+        );
+    }
+}
+
+/// The shape of reflect struct `T` (`reflect::info<T>()`).
+pub struct StructInfo<T> {
+    /// `T`'s size in bytes (`memory::size_of<T>()`).
+    pub size: usize;
+    /// `T`'s alignment in bytes.
+    pub align: usize;
+    name_end: usize;
+}
+
+/// One public field of reflect struct `T` (from `Fields.next`).
+pub struct FieldInfo<T> {
+    /// The field's byte offset inside `T` (`memory::offset_of`).
+    pub offset: usize;
+    /// The field's size in bytes.
+    pub size: usize;
+    code: u32;
+    name_at: usize;
+    name_end: usize;
+}
+
+/// The public fields of reflect struct `T` in declaration order (`reflect::fields<T>()`).
+pub struct Fields<T> {
+    at: usize;
+}
+
+/// The shape of `T`; `T` must be a `reflect struct` (E0102 otherwise).
+pub fn info<T>(): StructInfo<T> {
+    let spec = reflect_descriptor<T>().bytes();
+    let name_end = entry_end(spec, 0);
+    let size_end = entry_end(spec, name_end + 1);
+    return StructInfo<T> {
+        size: entry_number(spec, name_end + 1),
+        align: entry_number(spec, size_end + 1),
+        name_end: name_end,
+    };
+}
+
+/// The public fields of `T`; `T` must be a `reflect struct` (E0102 otherwise).
+pub fn fields<T>(): Fields<T> {
+    let spec = reflect_descriptor<T>().bytes();
+    let name_end = entry_end(spec, 0);
+    let size_end = entry_end(spec, name_end + 1);
+    return Fields<T> { at: entry_end(spec, size_end + 1) + 1 };
+}
+
+/// `T`'s declared name.
+pub fn StructInfo.name(self: &Self): StringView {
+    return entry_text<T>(0, self.name_end);
+}
+
+/// `T`'s public fields (`reflect::fields<T>()`).
+pub fn StructInfo.fields(self: &Self): Fields<T> {
+    return fields<T>();
+}
+
+/// The next public field, or null after the last.
+pub fn Fields.next(self: &mut Self): FieldInfo<T>? {
+    let spec = reflect_descriptor<T>().bytes();
+    if (self.at >= spec.len()) {
+        return null;
+    }
+    let name_at = self.at;
+    let name_end = entry_end(spec, name_at);
+    let offset_end = entry_end(spec, name_end + 1);
+    let size_end = entry_end(spec, offset_end + 1);
+    let kind_end = entry_end(spec, size_end + 1);
+    self.at = kind_end + 1;
+    return FieldInfo<T> {
+        offset: entry_number(spec, name_end + 1),
+        size: entry_number(spec, offset_end + 1),
+        code: entry_number(spec, size_end + 1) as u32,
+        name_at: name_at,
+        name_end: name_end,
+    };
+}
+
+/// The field's declared name.
+pub fn FieldInfo.name(self: &Self): StringView {
+    return entry_text<T>(self.name_at, self.name_end);
+}
+
+/// The field's kind.
+pub fn FieldInfo.kind(self: &Self): FieldKind {
+    return kind_of(self.code);
+}
+
+// True when `V` is exactly this field's scalar kind (v1 access covers bool, integers and
+// floats; D1066).
+// (A free fn: tools/fmt-cx refuses a generic method call, debt row R5.6b.)
+fn accepts<V>(code: u32, size: usize): bool {
+    let want = reflect_kind<V>();
+    return want <= 10 && want == code && memory::size_of<V>() == size;
+}
+
+/// The field's value in `value` when `V` is its kind, else null (D1054).
+pub fn FieldInfo.get<V>(self: &Self, value: &T): V? {
+    if (!accepts<V>(self.code, self.size)) {
+        return null;
+    }
+    // SAFETY: the descriptor of `T` places a field of exactly `V`'s kind and size at `offset`
+    // inside `*value`, which the shared loan keeps alive.
+    unsafe {
+        let base = memory::transmute<const u8*>(&raw *value);
+        return memory::transmute<const V*>(base.add(self.offset)).read();
+    }
+}
+
+/// Stores `v` into the field of `value` when `V` is its kind and answers true, else false and
+/// `value` is unchanged (D1054).
+pub fn FieldInfo.set<V>(self: &Self, value: &mut T, v: V): bool {
+    if (!accepts<V>(self.code, self.size)) {
+        return false;
+    }
+    // SAFETY: as `get`; the unique loan makes the write the only access to `*value`.
+    unsafe {
+        let base = memory::transmute<u8*>(&raw mut *value);
+        memory::transmute<V*>(base.add(self.offset)).write(move v);
+    }
+    return true;
+}

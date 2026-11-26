@@ -616,7 +616,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.text == "uninit_value") {
             return; // H2.3c: Uninit.new leaves the slot unwritten (no store at all)
         }
-        if (e.text == "link_table") {
+        if (e.text == "link_table" || e.text == "reflect_descriptor") {
             // H9.2b: the StringView holds the static text's {ptr, len} as field 0 (D780).
             fn.store(pointer_method(e, nullptr), fn.field(dest, 0));
             return;
@@ -1462,6 +1462,18 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
             source->fail("E0872", why + " ('link_table')", e.span);
         }
         return text_view(*text);
+    }
+    // L-7 slice 1: std::reflect's descriptor text / FieldKind code of this instance's type.
+    if (op == "reflect_descriptor") {
+        std::string why;
+        const auto text = reflect_descriptor(program, e.cast_type, why);
+        if (!text) {
+            source->fail("E0102", why, e.span);
+        }
+        return text_view(*text);
+    }
+    if (op == "reflect_kind") {
+        return fn.integer(ir(e.type), std::to_string(reflect_kind(program, e.cast_type)));
     }
     // H2.3a: a layout query the checker could not fold (`T` a generic parameter, substituted
     // per instance into cast_type).

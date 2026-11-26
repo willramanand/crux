@@ -269,7 +269,7 @@ fn reserved_token(src: StringView, t: lex::Token): bool {
     if (lex::code(t.kind) != 0) {
         return false;
     }
-    let words = " fn pub public module import let var const type if else while for return break continue true false null as mut own move new struct enum match fails try defer drop unsafe extern export async await spawn tasks interface impl distinct discard reflect inline noinline ".bytes();
+    let words = " fn pub public module import let var const type if else while for return break continue true false null as mut own move new struct enum match fails try defer drop unsafe extern export async await spawn tasks interface impl distinct discard inline noinline ".bytes();
     let n = t.end - t.start;
     var i: usize = 0;
     while (i + n + 1 < words.len()) {
@@ -1728,6 +1728,13 @@ fn declaration(src: StringView, p: &mut Layout) {
         parse_type(src, p);
         need(src, p, ";");
         return;
+    }
+    // L-7 (C++ parser `reflect_struct`, D1065): `reflect struct` / `reflect c struct`; a plain
+    // word elsewhere.
+    if (spells(src, p.tok, "reflect") &&
+        (spells(src, after, "struct") ||
+         (spells(src, after, "c") && spells(src, lex::next(src, after.end), "struct")))) {
+        eat(src, p, "reflect");
     }
     var c_record = false;
     if (spells(src, p.tok, "c")) {

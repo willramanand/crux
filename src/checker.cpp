@@ -1813,6 +1813,83 @@ std::optional<std::string> crux::link_table_descriptor(const Program& program, c
     }
     return text;
 }
+// L-7 slice 1 (D1052, D1053): std::reflect's closed FieldKind code of `t` (FieldKind order in
+// stdlib/std/reflect.cx); isize / usize are the fixed-width kind of the target pointer width.
+uint32_t crux::reflect_kind(const Program& program, const Type& t) {
+    if (t.form == Type::Array) {
+        return 13;
+    }
+    if (t.pointer() || t.c_fn_pointer() || t.reference()) {
+        return 14;
+    }
+    if (t.form != Type::Named) {
+        return 15;
+    }
+    const bool wide = !program.target || program.target->pointer_bits == 64;
+    static const std::map<std::string, uint32_t, std::less<>> scalars = {
+        {"bool", 0}, {"i8", 1},  {"i16", 2}, {"i32", 3}, {"i64", 4},  {"u8", 5},
+        {"u16", 6},  {"u32", 7}, {"u64", 8}, {"f32", 9}, {"f64", 10}, {"c_char", 1},
+    };
+    if (const auto found = scalars.find(t.name); found != scalars.end()) {
+        return found->second;
+    }
+    if (t.name == "isize") {
+        return wide ? 4 : 3;
+    }
+    if (t.name == "usize") {
+        return wide ? 8 : 7;
+    }
+    if (program.structures->contains(t.name)) {
+        return 11;
+    }
+    if (program.enumerations->contains(t.name)) {
+        return 12;
+    }
+    return 15;
+}
+// L-7 slice 1 (D1053): the runtime descriptor of `reflect struct` `t` as static text walked by
+// std::reflect: `name NUL size NUL align NUL`, then per `pub` field `name NUL offset NUL size
+// NUL kind NUL` (decimal numbers, FieldKind codes). Private fields are absent (spec 13). Else
+// nullopt with the E0102 reason in `why`.
+std::optional<std::string> crux::reflect_descriptor(const Program& program, const Type& t,
+                                                    std::string& why) {
+    const auto found =
+        t.form == Type::Named ? program.structures->find(t.name) : program.structures->end();
+    if (found == program.structures->end() || !found->second->reflect) {
+        why = display_type(t) + " is not a reflect struct; declare `reflect struct`";
+        return std::nullopt;
+    }
+    const Structure& structure = *found->second;
+    if (structure.c_union || layout::has_bitfields(structure)) {
+        why = "reflect struct " + display_type(t) +
+              " has no byte offset per field (a `c union` or bitfields); v1 reflects plain fields";
+        return std::nullopt;
+    }
+    lowering::IrTypes types;
+    std::set<std::string> open;
+    const auto laid = laid_out(types, program, t, open);
+    if (!laid) {
+        why = "reflect struct " + display_type(t) + " has no layout here";
+        return std::nullopt;
+    }
+    std::string text = structure.name;
+    text += '\0';
+    text += std::to_string(types.alloc_size(*laid)) + '\0';
+    text += std::to_string(types.alignment(*laid)) + '\0';
+    for (size_t i = 0; i < structure.fields.size(); ++i) {
+        const Field& field = structure.fields[i];
+        if (!field.public_symbol) {
+            continue;
+        }
+        std::set<std::string> field_open;
+        const auto shape = laid_out(types, program, field.type, field_open);
+        text += field.name + '\0';
+        text += std::to_string(lowering::field_offset(types, *laid, {i})) + '\0';
+        text += std::to_string(shape ? types.alloc_size(*shape) : 0) + '\0';
+        text += std::to_string(reflect_kind(program, field.type)) + '\0';
+    }
+    return text;
+}
 namespace crux {
 namespace {
 // L4: the type of `@build::embed(...)`: a shared view of static bytes.
@@ -7349,6 +7426,9 @@ class Checker {
             if (f.foreign_table && argument.form != Type::Parameter) {
                 link_table_check(argument, e->span, e->text);
             }
+            if (f.reflect_query && argument.form != Type::Parameter) {
+                reflect_check(argument, e->span);
+            }
             // R5.6b (D959): the arena runs no destructors, so the sealed `Arena.create` /
             // `try_create` take only a T without one (a non-Copy parameter may have one).
             if (f.fresh_loan && (argument.needs_cleanup() ||
@@ -11345,6 +11425,32 @@ class Checker {
         e->type_args.reset();
         e->is_place = false;
     }
+    // L-7 slice 1: E0102 unless `t` is a reflect struct (reflect_descriptor).
+    void reflect_check(const Type& t, Span span) {
+        std::string why;
+        if (!reflect_descriptor(program, t, why)) {
+            s.fail("E0102", why, span);
+        }
+    }
+    // std::reflect's builtins: `reflect_descriptor<T>(): StringView` (T's descriptor text) and
+    // `reflect_kind<V>(): u32` (V's FieldKind code). PointerMethod lowering answers per
+    // instance (cast_type = T, a parameter in a generic body); a concrete T is checked here.
+    void reflect_builtin(E& e, const std::string& name) {
+        if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
+            (*e->type_args)[0].value) {
+            s.fail("E0102", name + "<T>() takes one type argument", e->span);
+        }
+        const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        if (name == "reflect_descriptor" && t.form != Type::Parameter) {
+            reflect_check(t, e->span);
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = name;
+        e->type = name == "reflect_kind" ? Type{"u32"} : string_view_type(program);
+        e->cast_type = t;
+        e->type_args.reset();
+        e->is_place = false;
+    }
     // `memory::size_of<T>()` / `memory::align_of<T>()` (spec section 13 Static assertions and
     // layout queries): a usize constant when `T` is laid out here, else (a generic `T`) the
     // PointerMethod lowering answers per instance (cast_type = T). No unsafe needed.
@@ -11710,6 +11816,10 @@ class Checker {
         }
         if (name == "link_table") {
             link_table_query(e);
+            return true;
+        }
+        if (name == "reflect_descriptor" || name == "reflect_kind") {
+            reflect_builtin(e, name);
             return true;
         }
         if (name == "uninit_value") {
@@ -18339,6 +18449,9 @@ class Phases {
                                       f.generics.size() == 1 &&
                                       ((f.receiver && f.name == "Library.load_table") ||
                                        (!f.receiver && f.name == "resolve_table"));
+                    f.reflect_query = unit->shipped_std && unit->module.name == "std.reflect" &&
+                                      f.generics.size() == 1 && !f.receiver &&
+                                      (f.name == "info" || f.name == "fields");
                     if (!f.result.contains_borrow()) {
                         if (!f.borrow_from.empty()) {
                             unit->source->fail("E0204", "'from' requires a borrowed result",

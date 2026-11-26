@@ -15,14 +15,16 @@ static bool alpha(char c) {
 static bool digit(char c) {
     return c >= '0' && c <= '9';
 }
+// L-7 slice 1 (D1065): `reflect` is contextual (only before `struct` / `c struct`), so the
+// std module path `std::reflect` is a plain name.
 bool reserved_word(std::string_view word) {
     static const std::set<std::string, std::less<>> reserved = {
-        "fn",       "pub",     "public",  "module", "import",   "let",    "var",       "const",
-        "type",     "if",      "else",    "while",  "for",      "return", "break",     "continue",
-        "true",     "false",   "null",    "as",     "mut",      "own",    "move",      "new",
-        "struct",   "enum",    "match",   "fails",  "try",      "defer",  "drop",      "unsafe",
-        "extern",   "export",  "async",   "await",  "spawn",    "tasks",  "interface", "impl",
-        "distinct", "discard", "reflect", "inline", "noinline", "static"};
+        "fn",       "pub",     "public", "module",   "import", "let",    "var",       "const",
+        "type",     "if",      "else",   "while",    "for",    "return", "break",     "continue",
+        "true",     "false",   "null",   "as",       "mut",    "own",    "move",      "new",
+        "struct",   "enum",    "match",  "fails",    "try",    "defer",  "drop",      "unsafe",
+        "extern",   "export",  "async",  "await",    "spawn",  "tasks",  "interface", "impl",
+        "distinct", "discard", "inline", "noinline", "static"};
     return reserved.contains(word);
 }
 bool valid_identifier(std::string_view word) {
@@ -3255,6 +3257,14 @@ class Parser {
                     m.structures.push_back(std::move(structure));
                     continue;
                 }
+                // L-7 slice 1 (spec 13): `reflect struct` / `reflect c struct`.
+                const bool reflect_struct = at("reflect") && pos + 1 < ts.size() &&
+                                            (ts[pos + 1].text == "struct" ||
+                                             (ts[pos + 1].text == "c" && pos + 2 < ts.size() &&
+                                              ts[pos + 2].text == "struct"));
+                if (reflect_struct) {
+                    take();
+                }
                 // H3.1b2 (D-C57): `c struct` = a struct with target C layout; H3.1b3: `c union`
                 // = the same record with every member at offset 0.
                 const bool c_struct =
@@ -3283,6 +3293,7 @@ class Parser {
                     Structure structure;
                     structure.c_layout = c_struct || c_union;
                     structure.c_union = c_union;
+                    structure.reflect = reflect_struct;
                     structure.ref_struct = ref_struct;
                     structure.linear = linear_struct;
                     structure.span.start = f.span.start;
@@ -3296,6 +3307,10 @@ class Parser {
                                                            : c_struct ? annotations::CStruct
                                                                       : annotations::Struct);
                     structure.generics = generic_params();
+                    if (reflect_struct && !structure.generics.empty()) {
+                        s.fail("E0901", "reflect of a generic struct is not implemented",
+                               structure_name.span);
+                    }
                     if (at(":")) {
                         // IS1 A2 (D706, D712): the legacy-list code is retired; `:` after a
                         // type name is only a c enum representation.

@@ -942,7 +942,7 @@ Closures are specified in section 11. Expression bodies (`=> expression`, sectio
 
 The approved `@target::` mechanism (sections 13 and 16) carries compiler directives. Keyword exceptions (user
 2026-11-22, D-C217 part 2): the modifier keywords `inline` / `noinline` (function optimization hints, this
-section), `reflect` (struct descriptors, this section) and `thread_local` (statics, section 12, R8.5)
+section), `reflect` (struct descriptors, this section; contextual before `struct`, so `std::reflect` is a plain path, D1065) and `thread_local` (statics, section 12, R8.5)
 stay keywords. No other directive becomes a keyword; new directives use a built-in namespace.
 Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`. Each name declares its
 attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the std struct the

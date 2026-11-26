@@ -21463,6 +21463,60 @@ fn main(): i32 {
             fn main() { let f: Flags<Shape> = .dot; let g: Flags<Shape> = .dot; }''','E0102')
         self.assertEqual([d['code'] for d in data['diagnostics']].count('E0102'),1,data)
 
+    def test_reflect_struct_descriptors(self):
+        # L-7 slice 1 (D1052-D1054, D1065-D1067): `reflect struct` -> std::reflect info / fields
+        # over the pub fields (private absent), checked get / set by scalar kind.
+        program='''module app;
+import std::reflect;
+import std::reflect::FieldKind;
+import std::string;
+import std::string::StringView;
+
+reflect struct Params {
+    pub gain: f32;
+    pub taps: i32;
+    secret: i32;
+    pub on: bool;
+    pub count: u64;
+}
+
+fn same(a: StringView, b: StringView): bool { return a.byte_len() == b.byte_len() && a.starts_with(b); }
+
+fn main(): i32 {
+    var p = Params { gain: 1.5, taps: 4, secret: 9, on: false, count: 7 };
+    let info = reflect::info<Params>();
+    if (!same(info.name(), "Params") || info.size != 24 || info.align != 8) { return 1; }
+    var fields = info.fields();
+    var n: i32 = 0;
+    while (true) {
+        if let f = fields.next() {
+            n += 1;
+            if (same(f.name(), "secret")) { return 2; }
+            if (same(f.name(), "taps")) {
+                if (f.offset != 4 || f.kind() != FieldKind.i32) { return 3; }
+                if ((f.get<i32>(&p) ?? 0) != 4) { return 4; }
+                if (!f.set<i32>(&mut p, 8) || p.taps != 8) { return 5; }
+                if (f.set<i64>(&mut p, 1) || f.get<f32>(&p) != null) { return 6; }
+            }
+            let c: u64 = f.get<u64>(&p) ?? 0;
+            if (same(f.name(), "count") && c != 7) { return 7; }
+            if (same(f.name(), "on") && !f.set<bool>(&mut p, true)) { return 8; }
+        } else {
+            break;
+        }
+    }
+    if (n != 4 || !p.on || p.secret != 9) { return 9; }
+    return 42;
+}'''
+        for mode in ('debug','release'):
+            self.native(program,42,mode=mode)
+        head='module app; import std::reflect;\n'
+        data=self.reject(head+'struct Plain { pub x: i32; }\nfn main() { let i = reflect::info<Plain>(); }','E0102')
+        self.assertIn('not a reflect struct',data['diagnostics'][0]['message'])
+        self.reject(head+'reflect struct Box<T> { pub x: T; }\nfn main() {}','E0901',status='unsupported')
+        # `reflect` is contextual: a plain name elsewhere; `reflect fn` keeps its E0901.
+        self.accept('module app; fn main() { let reflect = 1; }')
+
     def test_target_os_selection_native(self):
         expected=1 if os.name=='nt' else 2
         self.native(f'''module targets;

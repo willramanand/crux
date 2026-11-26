@@ -47,6 +47,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
+- `std::reflect` (14 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (28 items, `stdlib/std/slice.cx`)
 - `std::string` (45 items, `stdlib/std/string.cx`)
@@ -1036,6 +1037,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `exit` | fn | `pub fn exit(code: i64): never` | Ends the process at once with exit status `code`. |
+
+## `std::reflect`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `FieldKind` | enum | `pub enum FieldKind impl ops::Eq` | The closed kind of a reflected field (`isize` / `usize` are the fixed-width kind of the target's pointer width). |
+| `FieldKind.eq` | fn | `pub fn FieldKind.eq(self: &FieldKind, other: &FieldKind): bool` | `a == b` on two kinds. |
+| `StructInfo` | struct | `pub struct StructInfo<T>` | The shape of reflect struct `T` (`reflect::info<T>()`). |
+| `FieldInfo` | struct | `pub struct FieldInfo<T>` | One public field of reflect struct `T` (from `Fields.next`). |
+| `Fields` | struct | `pub struct Fields<T>` | The public fields of reflect struct `T` in declaration order (`reflect::fields<T>()`). |
+| `info` | fn | `pub fn info<T>(): StructInfo<T>` | The shape of `T`; `T` must be a `reflect struct` (E0102 otherwise). |
+| `fields` | fn | `pub fn fields<T>(): Fields<T>` | The public fields of `T`; `T` must be a `reflect struct` (E0102 otherwise). |
+| `StructInfo.name` | fn | `pub fn StructInfo.name(self: &Self): StringView` | `T`'s declared name. |
+| `StructInfo.fields` | fn | `pub fn StructInfo.fields(self: &Self): Fields<T>` | `T`'s public fields (`reflect::fields<T>()`). |
+| `Fields.next` | fn | `pub fn Fields.next(self: &mut Self): FieldInfo<T>?` | The next public field, or null after the last. |
+| `FieldInfo.name` | fn | `pub fn FieldInfo.name(self: &Self): StringView` | The field's declared name. |
+| `FieldInfo.kind` | fn | `pub fn FieldInfo.kind(self: &Self): FieldKind` | The field's kind. |
+| `FieldInfo.get` | fn | `pub fn FieldInfo.get<V>(self: &Self, value: &T): V?` | The field's value in `value` when `V` is its kind, else null (D1054). |
+| `FieldInfo.set` | fn | `pub fn FieldInfo.set<V>(self: &Self, value: &mut T, v: V): bool` | Stores `v` into the field of `value` when `V` is its kind and answers true, else false and `value` is unchanged (D1054). |
 
 ## `std::shared`
 

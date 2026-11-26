@@ -113,3 +113,18 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
 - D1054 (L-7): checked access = run-time kind check returning null / false, no panic, no `unsafe` in user code.
 - D1055 (L-7): `const fn` evaluation budget 1M steps + depth 256 per constant, fixed (no flag in v1).
 - D1056 (L-7): reflect before const fn (user 2026-11-25 pull-forward); R4-12 stays parked behind const fn slice 4.
+- D1065 (L-7 s1): `reflect` is a contextual word (only before `struct` / `c struct`), not reserved, so the
+  std module is `std::reflect` as designed; `reflect fn` / `reflect enum` keep E0901.
+- D1066 (L-7 s1): v1 `get` / `set` accept only the field's exact scalar kind (bool, i8..u64, f32, f64; same
+  size); struct / enum / array / pointer fields answer null / false until a type-identity check lands
+  (a kind match alone could reinterpret a struct holding owners).
+- D1067 (L-7 s1): `StructInfo<T>`, `Fields<T>`, `FieldInfo<T>` carry `T` (phantom), so `get(&value)` is typed
+  to the reflected struct and a descriptor cannot be applied to another type; `FieldKind` names `structure`
+  / `enumeration` (`struct` / `enum` are reserved) and `isize` / `usize` map to the pointer-width kind.
+
+### Implementation notes (L-7 slice 1, `l7-r9`)
+- Parser: `reflect struct` / `reflect c struct` set `Structure::reflect` (src/parser.cpp); a generic one is
+  E0901. Checker: std::reflect's `@runtime::builtin` `reflect_descriptor<T>()` (static StringView, the
+  `link_table` pattern) and `reflect_kind<V>()` (u32); `info<T>` / `fields<T>` are sealed by path
+  (`Function::reflect_query`) so a concrete non-reflect T is E0102 at the call. Text built by
+  `crux::reflect_descriptor` (src/checker.cpp, laid_out + field_offset); lowering answers per instance.

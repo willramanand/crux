@@ -1402,6 +1402,9 @@ struct Function {
     // H9.2b (D-C69): `Library.load_table<T>` / `dylib::resolve_table<T>` (sealed by path): T
     // must be a `c struct` of C code / raw pointers at each call (E0872 names the bad field).
     bool foreign_table = false;
+    // L-7 slice 1: std::reflect `info<T>` / `fields<T>` (sealed by path): T must be a
+    // `reflect struct` at each call (E0102).
+    bool reflect_query = false;
     // SA.12 (D-C314, replaces D775's sealed `replace`): from the signature, every `d: &mut T`
     // parameter (`T` ref) with parameters that can deliver a `T`; each call stores their loans
     // into `*d` (a caller local takes them, else the same-loan store, D758). `store_result`: a
@@ -1619,6 +1622,8 @@ struct Structure {
     // H3.1b2 (D-C57): `c struct`: target C layout (natural C = native order + natural
     // alignment until packed / bits land), C-compatible fields only, no destructor (E0609).
     bool c_layout = false;
+    // L-7 slice 1 (spec 13): `reflect struct`; std::reflect::info / fields name it (D1052).
+    bool reflect = false;
     // H3.1b3 (D701): `c union` (c_layout too): every member at offset 0, size = max rounded to
     // max align, member access unsafe (E0612), an initializer names exactly one member.
     bool c_union = false;
@@ -2515,6 +2520,11 @@ std::string display_type(const Type& type);
 // the E0872 reason in `why`.
 std::optional<std::string> link_table_descriptor(const Program& program, const Type& t,
                                                  std::string& why);
+// L-7 slice 1 (checker.cpp): the std::reflect descriptor text of `reflect struct` `t`, else
+// nullopt with the E0102 reason in `why`; reflect_kind = `t`'s FieldKind code.
+std::optional<std::string> reflect_descriptor(const Program& program, const Type& t,
+                                              std::string& why);
+uint32_t reflect_kind(const Program& program, const Type& t);
 // DF.4a (E0208): how to end a value of `type`, which holds a linear value: names the first
 // linear type inside it and its consumers (`; consume it by moving it, or with L.finish`).
 std::string linear_consume_hint(const Program& program, const Type& type);
