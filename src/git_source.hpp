@@ -26,6 +26,9 @@ fs::path git_cache_root();
 // tree is checked (regular files and directories only) and its checksum computed once per
 // process; the result is registered for git_origin.
 fs::path git_checkout(const std::string& url, const std::string& rev, GitFetch fetch);
+// `crux update ALIAS` (D-B19): removes the cached checkout of (url, rev) so the next
+// git_checkout fetches it again. Same URL / rev checks as git_checkout; a missing entry is fine.
+void discard_git_checkout(const std::string& url, const std::string& rev);
 // The source a git_checkout result came from, or null for any other directory.
 const GitSource* git_origin(const fs::path& root);
 // Where `path` sits in a fetched checkout: the checkout's source and root, and `path` relative to

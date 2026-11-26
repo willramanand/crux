@@ -211,7 +211,13 @@ rhift = { git = "https://example.com/rhift.git", rev = "0123456789abcdef01234567
 user cache directory) and records a checksum of its files in `crux.lock`; later builds refuse a
 checkout whose files no longer match. After the first fetch, `--offline` builds need no network;
 `--offline` with an empty cache is `PKG0002`. Only `https://`, `ssh://` and `file://` URLs are
-accepted, and no git hooks or filters run during the fetch.
+accepted, and no git hooks or filters run during the fetch. Git runs without your system or global
+git config (no credential helper or `insteadOf` rewrite) and never prompts: reach a private
+repository over `ssh://`.
+
+`crux add rhift --git URL --rev HASH` writes that line for you. `crux update` rewrites `crux.lock`
+from the manifests; it refuses (`PKG0007`) when a cached checkout no longer matches the checksum the
+lock pinned for the same commit, and `crux update rhift` fetches that dependency again.
 
 Not yet: module re-exports (`pub import a::b;`), grouped imports (`import a::{X, Y};`), glob imports, import
 cycles (`E0901`: two modules cannot import each other). `std::...` paths always resolve to the shipped

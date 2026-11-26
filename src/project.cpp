@@ -1798,14 +1798,31 @@ void attach_c_imports(Graph& graph) {
         graph.packages.at(graph.entry).dependencies.emplace(alias, id);
     }
 }
-void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
-                    bool locked) {
+void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
+                    bool locked, bool offline) {
     if (!valid_alias(alias)) {
         fail("PKG0004", "dependency alias must be an explicit source identifier: " + alias);
     }
-    const auto selected = fs::weakly_canonical(fs::absolute(path));
-    if (!fs::is_directory(selected)) {
-        fail("PKG0002", "local dependency is unavailable: " + selected.string());
+    const bool from_git = !source.git.empty();
+    if (from_git == !source.path.empty() || from_git == source.rev.empty()) {
+        fail("PKG0001",
+             "add requires an alias and either --path DIRECTORY or --git URL --rev HASH");
+    }
+    fs::path selected;
+    toml::table entry;
+    if (from_git) {
+        // Untrusted URL / rev: the same checks as a manifest row, before anything is written.
+        if (!valid_git_url(source.git) || !valid_git_rev(source.rev)) {
+            fail("PKG0001", "add --git takes an https://, ssh:// or file:// URL and --rev a full "
+                            "40- or 64-digit lower-case commit hash");
+        }
+        entry = toml::table{{"git", source.git}, {"rev", source.rev}};
+    } else {
+        selected = fs::weakly_canonical(fs::absolute(source.path));
+        if (!fs::is_directory(selected)) {
+            fail("PKG0002", "local dependency is unavailable: " + selected.string());
+        }
+        entry = toml::table{{"path", portable(selected, root)}};
     }
     auto manifest = document(root / "crux.toml");
     auto* dependencies = manifest["dependencies"].as_table();
@@ -1815,8 +1832,13 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     }
     if (const auto* existing = (*dependencies)[alias].as_table()) {
         const auto old_path = (*existing)["path"].value<std::string>();
-        if (old_path && fs::weakly_canonical(root / *old_path) == selected) {
-            resolve(root, locked, true);
+        const auto old_git = (*existing)["git"].value<std::string>();
+        const auto old_rev = (*existing)["rev"].value<std::string>();
+        const bool same =
+            from_git ? !old_path && old_git == source.git && old_rev == source.rev
+                     : !old_git && old_path && fs::weakly_canonical(root / *old_path) == selected;
+        if (same) {
+            resolve(root, locked, true, offline);
             return;
         }
     }
@@ -1827,7 +1849,8 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     if (fs::is_regular_file(root / "crux.lock")) {
         check_lock_format(document(root / "crux.lock"));
     }
-    dependencies->insert_or_assign(alias, toml::table{{"path", portable(selected, root)}});
+    dependencies->insert_or_assign(alias, std::move(entry));
+    git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
     auto candidate = fresh_graph(root, &manifest);
     writable_metadata(root / "crux.toml");
     writable_metadata(root / "crux.lock");
@@ -1843,6 +1866,59 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     // Both are staged before either is published; lock first, so a failed second rename leaves
     // the user-authored manifest exactly as it was.
     write_changed({{root / "crux.lock", lock_text}, {root / "crux.toml", manifest_text}});
+}
+Graph update(const fs::path& root, const std::string& alias, bool offline) {
+    git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
+    const auto lock = root / "crux.lock";
+    std::optional<toml::table> old;
+    if (fs::is_regular_file(lock)) {
+        old = document(lock);
+        check_lock_format(*old);
+    }
+    if (!alias.empty()) {
+        const auto manifest = document(root / "crux.toml");
+        const auto* entry = manifest["dependencies"][alias].as_table();
+        if (!valid_alias(alias) || !entry) {
+            fail("PKG0001", "update names no dependency of the root package: " + shown_key(alias));
+        }
+        const auto url = (*entry)["git"].value<std::string>();
+        if (url && !offline) {
+            discard_git_checkout(*url, (*entry)["rev"].value<std::string>().value_or(""));
+        }
+    }
+    auto graph = fresh_graph(root);
+    if (old) {
+        // The old lock is untrusted: only its string fields are compared, nothing is opened or
+        // fetched because of it (the fetches above come from the manifests).
+        std::map<std::pair<std::string, std::string>, std::string> pinned;
+        if (const auto* rows = (*old)["packages"].as_array()) {
+            for (const auto& node : *rows) {
+                const auto* row = node.as_table();
+                const auto git = row ? (*row)["git"].value<std::string>() : std::nullopt;
+                const auto rev = row ? (*row)["rev"].value<std::string>() : std::nullopt;
+                const auto sum = row ? (*row)["checksum"].value<std::string>() : std::nullopt;
+                if (git && rev && sum) {
+                    pinned.emplace(std::pair{*git, *rev}, *sum);
+                }
+            }
+        }
+        for (const auto& [id, package] : graph.packages) {
+            (void)id;
+            const auto found = pinned.find({package.git, package.rev});
+            if (!package.git.empty() && found != pinned.end() &&
+                found->second != package.checksum) {
+                fail("PKG0007", "git dependency content changed under its locked rev (history "
+                                "rewritten or cache tampered); crux.lock was not changed: " +
+                                    package.git + " " + package.rev);
+            }
+        }
+    }
+    auto fresh = locked_graph(graph);
+    if (old) {
+        fresh = with_c_import_rows(std::move(fresh), *old);
+    }
+    write_metadata(lock, text(fresh));
+    return graph;
 }
 std::string source_plan(const Graph& graph) {
     return source_plan(graph, resolve_features(graph, {}), {});

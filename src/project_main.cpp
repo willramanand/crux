@@ -636,7 +636,8 @@ void help() {
     std::cout
         << "Crux project tool " CRUX_COMPILER_VERSION "\n"
            "  crux new DIRECTORY [--lib]\n"
-           "  crux add ALIAS --path DIRECTORY\n"
+           "  crux add ALIAS --path DIRECTORY | --git URL --rev HASH\n"
+           "  crux update [ALIAS] [--manifest-path PATH] [--offline]\n"
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
            "threads)\n"
@@ -823,6 +824,7 @@ int run_project(int argc, char** argv) {
         std::vector<std::string> requested_features;
         bool no_default_features = false, all_features = false;
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
+        std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             if (passthrough) {
@@ -926,6 +928,10 @@ int run_project(int argc, char** argv) {
                 timings = value();
             } else if (arg == "--path") {
                 path = value();
+            } else if (arg == "--git") {
+                git_url = value();
+            } else if (arg == "--rev") {
+                git_rev = value();
             } else if (arg == "--out") {
                 doc_out = value();
             } else if (arg == "--open") {
@@ -955,9 +961,9 @@ int run_project(int argc, char** argv) {
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
                    "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"fmt\","
-                   "\"lsp\",\"symbolize\",\"bind-c\","
+                   "\"lsp\",\"symbolize\",\"bind-c\",\"update\","
                    "\"capabilities\"],"
-                   "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
+                   "\"sources\":{\"path\":\"supported\",\"git\":\"supported\",\"registry\":"
                    "\"unsupported\"},"
                    "\"unsupported\":[\"native_recipes\",\"C_ABI_execution\",\"binding_"
                    "generation\",\"upstream_adapters\",\"system_providers\",\"prebuilt_"
@@ -989,7 +995,8 @@ int run_project(int argc, char** argv) {
                             "target is unavailable in this native host toolchain: " + target);
         }
         const bool executable_command = report.command == "build" || report.command == "run";
-        if ((library && report.command != "new") || (!path.empty() && report.command != "add") ||
+        if ((library && report.command != "new") ||
+            ((!path.empty() || !git_url.empty() || !git_rev.empty()) && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
             ((release || !debug.empty() || !sanitize.empty()) && !executable_command &&
              report.command != "test" && !fuzz) ||
@@ -1039,12 +1046,27 @@ int run_project(int argc, char** argv) {
             return 0;
         }
         if (report.command == "add") {
-            if (positional.size() != 1 || path.empty()) {
-                throw cp::Error("PKG0001", "add requires an alias and --path DIRECTORY");
+            if (positional.size() != 1 || path.empty() == git_url.empty() ||
+                git_url.empty() != git_rev.empty()) {
+                throw cp::Error("PKG0001", "add requires an alias and either --path DIRECTORY or "
+                                           "--git URL --rev HASH");
             }
             const auto root = cp::discover(manifest);
-            cp::add_dependency(root, positional[0], path, report.locked);
-            report.graph = cp::resolve(root, report.locked, true);
+            cp::add_dependency(root, positional[0], {path, git_url, git_rev}, report.locked,
+                               report.offline);
+            report.graph = cp::resolve(root, report.locked, true, report.offline);
+            report.emit(0);
+            return 0;
+        }
+        if (report.command == "update") {
+            // D-B19: a lock rewrite by definition, so --locked contradicts it.
+            if (positional.size() > 1 || report.locked) {
+                throw cp::Error("PKG0001", "update takes at most one dependency alias and cannot "
+                                           "use --locked");
+            }
+            const auto root = cp::discover(manifest);
+            report.graph = cp::update(root, positional.empty() ? std::string() : positional[0],
+                                      report.offline);
             report.emit(0);
             return 0;
         }

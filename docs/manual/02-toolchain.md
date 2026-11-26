@@ -108,6 +108,8 @@ Inside the package directory:
 | `crux run [--release]` | build, then run the entry program |
 | `crux test [FILTER] [--release]` | run the package's `test` declarations, then every `tests/*.cx` program (it imports the package by its name, like a dependent; `-` reads as `_`: `my-lib` is `import my_lib;`) |
 | `crux add ALIAS --path DIR` | add a local path dependency, imported as `ALIAS` |
+| `crux add ALIAS --git URL --rev HASH` | add a git dependency pinned to a full commit hash |
+| `crux update [ALIAS]` | rewrite `crux.lock` from the manifests; `ALIAS` fetches that git dependency again |
 | `crux fetch`, `--locked`, `--offline` | prepare / freeze the lock; never fetch silently |
 
 ### Tests

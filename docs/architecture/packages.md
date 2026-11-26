@@ -99,6 +99,19 @@ cache + lock checksums + `--locked` / `--offline`; workspaces, `crux add --git`,
   environment) or a file:// mirror. Alt: Cargo's `net.git-fetch-with-cli` (user config applies;
   credentials work, rewrites and helpers run) behind an opt-in variable.
 
+- `crux add ALIAS --git URL --rev HASH` (slice 2): same URL / rev checks as a manifest row before
+  anything is written, then fetch + lock rewrite like `--path` (lock staged before the manifest);
+  the same source again only re-resolves (fine under `--locked`), another one under `--locked` is
+  PKG0007.
+- D-B19 `crux update [ALIAS]`: resolves from the manifests alone (the old lock's selections are
+  ignored) and rewrites the lock, keeping its `[[c_import]]` rows. Every git package whose (url,
+  rev) the old lock pinned must hash to the pinned checksum, else PKG0007 and the lock stays (a
+  history rewrite or a tampered cache never re-pins silently). `ALIAS` (a root dependency)
+  discards that git dependency's cached checkout first and fetches it again (repairs a damaged
+  cache; `--offline` skips the discard). `--locked` = PKG0001. Revs are full hashes (D-B16), so
+  update never moves a dependency: it re-pins what the manifests name. Alt: Cargo's update that
+  re-resolves branch / tag names (needs named revs, D-B16 alt).
+
 ### Trust boundary + security review
 
 Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree, the cache dir.
@@ -117,6 +130,7 @@ Untrusted: the manifest's URL / rev, a checked-in `crux.lock`, the fetched tree,
 | Size / count | manifest + lock bounded by `metadata_size_limit` (existing); git output captured <= 64 KiB, 10 min deadline per git step; tree size unbounded (no source-tree caps, memory no-arbitrary-limits) | existing metadata bound tests |
 | Untrusted text in diagnostics | lock ids via `shown_key` (H5.5); fetched file names + git stderr via `shown` (<= 256 B printable ASCII) | non-ASCII URL refused |
 | Host-dependent bytes (CRLF) | `core.autocrlf=false`, `core.eol=lf` | checksum equality across fetches |
+| Hostile `crux add` input / old lock rows in `crux update` | add: `valid_git_url` / `valid_git_rev` before any write; update: old rows only compared (string fields), never opened or fetched | `test_add_git_dependency` (branch, missing rev, both sources, `ext::`), `test_update_rewrites_lock_and_verifies_checksums` (tampered cache refused, foreign URL row never fetched) |
 | User / system git config (credential helper, `insteadOf` rewrite, hooks) and `GIT_CONFIG_COUNT` / `_PARAMETERS` injection (D-B18) | `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<never created>`, injectors dropped, `GIT_TERMINAL_PROMPT=0` | `test_git_dependency_ignores_user_git_config` (global file + COUNT injection; plain git follows the rewrite) |
 
 Residual (debt rows): checksum recomputed once per process per checkout (no stat cache yet).

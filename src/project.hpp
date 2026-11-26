@@ -135,8 +135,20 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
 // c-imports (source root = its cache directory) and the alias to the entry package. A missing
 // generated module -> PKG0002 "run crux build" (check / LSP never run libclang).
 void attach_c_imports(Graph& graph);
-void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
-                    bool locked);
+// `crux add ALIAS --path DIR` or (PK.1) `--git URL --rev HASH`: exactly one source.
+struct AddSource {
+    fs::path path;
+    std::string git, rev;
+};
+// Writes the requirement into the manifest and re-resolves the lock (git: fetched unless
+// `offline`). The same source again only re-resolves; `locked` refuses any change.
+void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
+                    bool locked, bool offline = false);
+// `crux update [ALIAS]` (D-B19): resolves from the manifests alone (the old lock's selections
+// are ignored) and rewrites crux.lock. A git package whose (url, rev) the old lock already
+// pinned must still have that checksum (else PKG0007, nothing written). ALIAS (a dependency of
+// the root package) re-fetches that git dependency first unless `offline`.
+Graph update(const fs::path& root, const std::string& alias, bool offline);
 // H5.3a slice 2: the root's feature choice (CLI); dependents' requests come from manifests.
 struct FeatureRequest {
     std::vector<std::string> features = {};

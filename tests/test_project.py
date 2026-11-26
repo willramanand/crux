@@ -259,6 +259,65 @@ class ProjectTests(unittest.TestCase):
         self.invoke('fetch','--manifest-path',app/'crux.toml',env=hooked)
         self.assertFalse(marker.exists(),'a git hook ran during crux fetch')
 
+    def test_add_git_dependency(self):
+        repo,url,rev,home,env,app=self.git_fixture()
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n')
+        manifest=app/'crux.toml'
+        # Refused before anything is written: a branch name, --git without --rev, both sources.
+        for args,code in ((('--git',url,'--rev','main'),'PKG0001'),(('--git',url),'PKG0001'),
+                          (('--git',url,'--rev',rev,'--path',repo),'PKG0001'),
+                          (('--git','ext::sh -c x','--rev',rev),'PKG0001')):
+            failed=self.invoke('add','common',*args,'--manifest-path',manifest,env=env,expected=1)
+            self.assertEqual(self.code(failed),code,failed)
+            self.assertNotIn('common',manifest.read_text())
+        self.invoke('add','common','--git',url,'--rev',rev,'--manifest-path',manifest,env=env)
+        deps=tomllib.loads(manifest.read_text())['dependencies']
+        self.assertEqual(deps['common'],{'git':url,'rev':rev})
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual((row['source'],row['rev']),('git',rev))
+        self.invoke('run','--manifest-path',manifest,'--locked','--offline',env=env)
+        # The same source again is a no-op even under --locked; another rev is refused there.
+        before=(manifest.read_bytes(),(app/'crux.lock').read_bytes())
+        self.invoke('add','common','--git',url,'--rev',rev,'--manifest-path',manifest,'--locked',env=env)
+        other='0'*40
+        failed=self.invoke('add','common','--git',url,'--rev',other,'--manifest-path',manifest,'--locked',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.assertEqual((manifest.read_bytes(),(app/'crux.lock').read_bytes()),before)
+
+    def test_update_rewrites_lock_and_verifies_checksums(self):
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        manifest,lock=app/'crux.toml',app/'crux.lock'
+        self.invoke('fetch','--manifest-path',manifest,env=env)
+        pinned=lock.read_text()
+        # Unchanged manifests: the fresh lock equals the one fetch wrote.
+        self.assertEqual(len(tomllib.loads(pinned)['packages']),2)
+        self.invoke('update','--manifest-path',manifest,env=env)
+        self.assertEqual(lock.read_text(),pinned)
+        for args in (('update','--locked'),('update','nope'),('update','a','b')):
+            failed=self.invoke(*args,'--manifest-path',manifest,env=env,expected=1)
+            self.assertEqual(self.code(failed),'PKG0001',failed)
+        # A tampered cache: update refuses (content changed under the locked rev), lock untouched.
+        cached=next(d for d in (home/'git').iterdir())/'src/lib.cx'
+        cached.write_text('module lib; pub fn value():i32{return 7;}')
+        failed=self.invoke('update','--manifest-path',manifest,env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.assertIn('locked rev',failed['diagnostics'][0]['message'])
+        self.assertEqual(lock.read_text(),pinned)
+        # `update common --offline` cannot repair it (no fetch); `update common` re-fetches.
+        failed=self.invoke('update','common','--offline','--manifest-path',manifest,env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.invoke('update','common','--manifest-path',manifest,env=env)
+        self.assertIn('42',cached.read_text())
+        self.assertEqual(lock.read_text(),pinned)
+        self.invoke('run','--manifest-path',manifest,'--locked','--offline',env=env)
+        # Hostile old lock rows only ever make update refuse; nothing is fetched because of them.
+        hostile=pinned.replace(url,(WORK/'never-fetched').as_uri())
+        lock.write_text(hostile)
+        self.invoke('update','--manifest-path',manifest,'--offline',env=env)
+        self.assertEqual(lock.read_text(),pinned)
+        self.assertFalse((WORK/'never-fetched').exists())
+
     def test_git_dependency_ignores_user_git_config(self):
         # D-B18: git runs with a clean config. The user's global file and GIT_CONFIG_COUNT
         # injection both rewrite the URL to a missing repository (insteadOf); plain git follows

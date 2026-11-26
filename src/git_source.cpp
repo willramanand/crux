@@ -309,7 +309,11 @@ std::string tree_checksum(const fs::path& root) {
     }
     return hasher.hex_digest();
 }
-fs::path git_checkout(const std::string& url, const std::string& rev, GitFetch fetch) {
+namespace {
+std::string cache_key(const std::string& url, const std::string& rev) {
+    return hash_hex(url + '\n' + rev).substr(0, 32);
+}
+void check_source(const std::string& url, const std::string& rev) {
     if (!valid_git_url(url)) {
         fail("PKG0001", "git dependency URLs use https://, ssh:// or file://, at most " +
                             std::to_string(max_git_url) +
@@ -319,8 +323,28 @@ fs::path git_checkout(const std::string& url, const std::string& rev, GitFetch f
         fail("PKG0001", "git dependency rev must be a full 40- or 64-digit lower-case commit hash "
                         "(branches and tags are not pinned content)");
     }
+}
+} // namespace
+void discard_git_checkout(const std::string& url, const std::string& rev) {
+    check_source(url, rev);
     const auto cache = git_cache_root();
-    const auto key = hash_hex(url + '\n' + rev).substr(0, 32);
+    const auto directory = cache / cache_key(url, rev);
+    std::error_code error;
+    if (!fs::is_directory(directory, error)) {
+        return;
+    }
+    // Renamed aside first: a concurrent reader sees the old tree or none, never a partial one.
+    const auto aside = cache / (cache_key(url, rev) + ".old-" + temporary_suffix());
+    fs::rename(directory, aside, error);
+    if (error) {
+        fail("PKG0002", "cannot discard the cached git checkout " + directory.string());
+    }
+    remove_tree(aside);
+}
+fs::path git_checkout(const std::string& url, const std::string& rev, GitFetch fetch) {
+    check_source(url, rev);
+    const auto cache = git_cache_root();
+    const auto key = cache_key(url, rev);
     auto directory = cache / key;
     std::error_code error;
     if (!fs::is_directory(directory, error)) {
