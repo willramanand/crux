@@ -1701,6 +1701,12 @@ Readiness check at every milestone end -> tell user when met:
   self-hosted compiler written once, not chased through churn; Vortex then starts on the faster S5 compiler + S6
   LSP. S1.9d = filler between Rhift phases. One lane from Thu 2026-11-26: V engine lane no longer parallel to
   Ptah core (runs after S6 unless lanes reopen).
+- **Ptah now (user 2026-11-25):** Ptah engine rewrite in Crux starts now, parallel to Rhift G2-G4, run by its own
+  agent in `C:/repos/ptah` (lead never edits it; compiler = `ptah-cc` worktree, lead refreshes). Framework design
+  stays Ptah's `framework-direction.md` F1-F17: language-agnostic, versioned C ABI = only entry point, generated
+  host veneers. Ptah renderer waits for Rhift G2 core. Ptah friction = P-0NN rows (RF1-style, cairn-side owned by
+  lead; one lane from 11-26 -> Rhift rows first). RF2.a library output + RF2.b C header emit now serve Ptah's C ABI
+  as well as Rhift G4 -> top of lane C after the G2 items.
 - [ ] (-> H7m H7.7-H7.10, `docs/architecture/simd.md`) Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
