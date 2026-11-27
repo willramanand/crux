@@ -235,9 +235,17 @@ void Backend::consume(const Expr& e) {
     }
 }
 void Backend::local_slot(int symbol, const Type& type) {
+    if (async_local(symbol)) {
+        if (type.needs_cleanup()) {
+            moved_slots(symbol);
+        }
+        return;
+    }
     auto& local = locals[symbol];
     // A generic R = void local holds nothing; a byte slot keeps the alloca sized (never read).
-    local.slot = fn.stack_slot(slot(symbol), type.name == "void" ? types.i8() : ir(type));
+    // R9 step 4: an empty record, the shape of a void payload field (`task::Poll<void>`).
+    local.slot =
+        fn.stack_slot(slot(symbol), type.name == "void" ? types.literal({}, false) : ir(type));
     if (type.needs_cleanup()) {
         local.live = fn.flag(live(symbol));
         moved_slots(symbol);
@@ -247,7 +255,7 @@ void Backend::local_slot(int symbol, const Type& type) {
 // memory value takes a pooled statement slot, so sibling statements share one; its drop flag
 // stays its own.
 void Backend::statement_local(int symbol, const Type& type) {
-    if (!memory(type)) {
+    if (!memory(type) || (async_frame && async_frame->slots.contains(symbol))) {
         local_slot(symbol, type);
         return;
     }
@@ -331,6 +339,10 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
     case Stmt::Binding: {
+        if (async_frame && st.expr && st.expr->kind == Expr::Await) {
+            await_binding(st); // R9 step 4: one suspension point
+            break;
+        }
         local_slot(st.symbol, st.type);
         const auto& local = locals.at(st.symbol);
         if (debug()) {
@@ -478,6 +490,11 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
     case Stmt::Return: {
+        if (async_frame) {
+            async_return_statement(st); // R9 step 4: completes the operation
+            fn.set_ended(true);
+            break;
+        }
         if (st.expr && memory(st.expr->type)) {
             into(*st.expr, result_slot);
             consume(*st.expr);

@@ -31,14 +31,15 @@ Callee Backend::signature(const Function& f) {
     if (f.c_abi != Function::CAbi::None) {
         return c_signature(f); // R6a.1: the C convention lives apart (c_abi.cpp)
     }
-    const auto result = returning(f.result);
+    const auto& returned = lowered_result(f);
+    const auto result = returning(returned);
     Callee callee{f.link_name,
                   result == Passing::Indirect ? types.void_type()
-                  : result == Passing::Direct ? types.flat(ir(f.result))
-                                              : ir(f.result),
+                  : result == Passing::Direct ? types.flat(ir(returned))
+                                              : ir(returned),
                   {},
                   {},
-                  result == Passing::Indirect ? ir(f.result) : IrType()};
+                  result == Passing::Indirect ? ir(returned) : IrType()};
     if (callee.result == types.i1()) {
         callee.result_attributes = {{Attribute::ZeroExt}};
     }
@@ -69,7 +70,8 @@ Value Backend::widen_bool(const Value& value) {
     return fn.cast(CastOp::Zext, value, types.i8());
 }
 void Backend::begin_function(const Function& f) {
-    const auto result = returning(f.result);
+    const auto& returned = lowered_result(f);
+    const auto result = returning(returned);
     partial_moves = &f.partial_moves;
     // R6a.6: a C fn's records / Win64 i128 follow its CPass rows, not the native rule.
     const auto& own = module.callee(f.link_name);
@@ -141,9 +143,9 @@ void Backend::begin_function(const Function& f) {
         // H1.2c (D293): the real signature at full; `lines` keeps the empty subroutine type.
         DebugSignature signature;
         if (options.debug == LoweringOptions::Debug::Full) {
-            signature.push_back(f.result.name == "void" && f.result.form == Type::Named
+            signature.push_back(returned.name == "void" && returned.form == Type::Named
                                     ? nullptr
-                                    : debug_type(f.result));
+                                    : debug_type(returned));
             for (const auto& p : f.parameters) {
                 signature.push_back(debug_type(p.type));
             }
@@ -158,7 +160,7 @@ void Backend::begin_function(const Function& f) {
     if (result_indirect) {
         result_slot = fn.parameter("%ret", callee.sret);
     } else if (callee.c_abi ? c_result.kind == CPass::Kind::Coerce : result == Passing::Direct) {
-        result_slot = fn.stack_slot("%retslot", ir(f.result));
+        result_slot = fn.stack_slot("%retslot", ir(returned));
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
@@ -360,16 +362,6 @@ std::optional<Value> Backend::inline_call(const Expr& call) {
     return value;
 }
 Value Backend::call_value(const Expr& call, const Addr& dest) {
-    if (call.type.form == Type::Named) {
-        // R9 step 3: `check` accepts async code; its operations compile with the transform.
-        const auto found = program.structures->find(call.type.name.str());
-        if (found != program.structures->end() && found->second->async_fn) {
-            source->fail("E0901",
-                         "calling an `async fn` compiles with the async transform (R9 step 4); "
-                         "`check` accepts it today",
-                         call.span);
-        }
-    }
     if (auto inlined = inline_call(call)) {
         return *inlined;
     }
@@ -495,6 +487,10 @@ Value Backend::direct_result() {
     return fn.load(packed);
 }
 void Backend::finish_return() {
+    if (async_frame) {
+        async_complete(); // R9 step 4: `try` / fallthrough inside a poll body
+        return;
+    }
     flush_temporaries();
     cleanup_from(0);
     if (result_indirect) {

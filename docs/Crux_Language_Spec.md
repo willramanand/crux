@@ -1958,6 +1958,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | P0008 | Unsafe precondition violated (unsafe checks) |
 | P0010 | Raw allocation alignment not a power of two (runtime) |
 | P0011 | Invalid argument: float `clamp(lo, hi)` with `lo > hi` or a NaN bound (runtime) |
+| P0012 | An async operation polled again after it completed (runtime) |
 | PKG0011 | Linker script or link arguments declared outside the root package |
 
 Reused: E0608 (calling conventions), E0607, E0609, E0611, E0120-E0123, E0005, E0901 (user annotations),

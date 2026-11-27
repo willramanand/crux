@@ -1166,6 +1166,8 @@ static int run_compiler(int argc, char** argv) {
             }
             write();
         });
+        // R9 step 4: the async state-machine layout needs the checked, borrow-checked bodies.
+        async_transform(program);
         checks[active] = "passed";
         active.clear();
         if (!layout_path.empty()) {

@@ -382,6 +382,7 @@ class CompilerTests(unittest.TestCase):
             self.assertIn("main.cx:", run.stderr)
         else:
             self.assertEqual(run.returncode, exit_code, run.stderr)
+        return run
 
     def resources(self, body, exit_code=42, frees=None, drops=None, mode="debug"):
         source = self.fixture("module resources; " + body)
@@ -19264,7 +19265,7 @@ fn main(): i32 {
     def test_async_fn_check(self):
         # R9 step 3 (docs/architecture/async.md 2.1): `async fn` calls return an operation,
         # `await` takes an async fn call or a std::task::Operation value, `try await`
-        # propagates a fallible one; build refuses until the transform (step 4).
+        # propagates a fallible one; R9 step 4: it builds (the op drops unpolled).
         program = '''module main;
 import std::task;
 enum LoadError { missing }
@@ -19286,8 +19287,7 @@ async fn total(): u32 fails LoadError {
 async fn nothing() {}
 fn main(): i32 { let op = total(); return 0; }'''
         self.accept(program)
-        built = self.envelope(self.invoke("build", self.fixture(program), "-o", WORK / "async_op.exe", "--format", "json"))
-        self.assertIn("E0901", [d["code"] for d in built["diagnostics"]], built)
+        self.native(program, 0)
         head = "module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\n"
         for body, code, needle in [
             ("fn main() { let x = await one(); }", "E0920", "only in an `async fn`"),
@@ -19304,6 +19304,124 @@ fn main(): i32 { let op = total(); return 0; }'''
                 data = self.reject(head + body, code,
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertIn(needle, data["diagnostics"][0]["message"])
+
+    def test_async_state_machine(self):
+        # R9 steps 4 + 6 (docs/architecture/async.md 2.1, D1057-D1061): an async fn's body runs
+        # as `<f>$op.poll` over a frame; locals survive suspension (a leaf pending first), `try
+        # await` propagates, loops / if / match arms await, block_on drives void and valued ops,
+        # and dropping the operation at any state drops exactly the live frame slots.
+        later = (
+            "struct Later impl task::Operation { value: u32; polls: u32; }\n"
+            "type Later.Output = u32;\n"
+            "fn Later.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+            "    self.polls = self.polls + 1;\n"
+            "    if (self.polls < 3) { return task::Poll<u32>.pending; }\n"
+            "    return task::Poll<u32>.ready { value: self.value };\n"
+            "}\n")
+        chain = ("module main;\nimport std::task;\n" + later +
+                 "enum LoadError { missing }\n"
+                 "async fn size(n: u32): u32 fails LoadError {\n"
+                 "    if (n == 0) { return err(.missing); }\n"
+                 "    return ok(n * 2);\n"
+                 "}\n"
+                 "async fn total(base: u32): u32 fails LoadError {\n"
+                 "    let a = try await size(base);\n"
+                 "    var leaf = Later { value: a, polls: 0 };\n"
+                 "    let c = await leaf;\n"
+                 "    let d = await Later { value: 5, polls: 0 };\n"
+                 "    return ok(c + d + try await size(1));\n"
+                 "}\n"
+                 "async fn nothing() {}\n"
+                 "fn main(): i32 {\n"
+                 "    task::block_on(nothing());\n"
+                 "    let missing = match task::block_on(total(0)) { ok(_) => 0, err(_) => 1, };\n"
+                 "    if (missing != 1) { return 1; }\n"
+                 "    return match task::block_on(total(20)) { ok(n) => n as i32, err(_) => 2, };\n"
+                 "}\n")
+        flow = ("module main;\nimport std::task;\n" + later +
+                "enum Pick { small { n: u32 }, big }\n"
+                "async fn step(i: u32): u32 { return await Later { value: i, polls: 0 }; }\n"
+                "async fn sum(n: u32): u32 {\n"
+                "    var total: u32 = 0;\n"
+                "    var i: u32 = 0;\n"
+                "    while (i < n) {\n"
+                "        if (i % 2 == 0) {\n"
+                "            total = total + await step(i);\n"
+                "        } else {\n"
+                "            var p = Pick.big;\n"
+                "            if (i < 2) { p = Pick.small { n: i }; }\n"
+                "            match p {\n"
+                "                .small { n } => { total = total + await step(n * 10); }\n"
+                "                .big => { total = total + 1; }\n"
+                "            }\n"
+                "        }\n"
+                "        i = i + 1;\n"
+                "    }\n"
+                "    return total;\n"
+                "}\n"
+                "fn main(): i32 { return task::block_on(sum(6)) as i32; }\n")
+        cancel = ("module main;\nimport std::task;\nimport std::io;\n" + later +
+                  "struct Noisy { id: u32; }\n"
+                  "drop fn Noisy(self: &mut Noisy) {\n"
+                  "    if (self.id == 1) { discard io::println(\"drop 1\"); }\n"
+                  "    else if (self.id == 2) { discard io::println(\"drop 2\"); }\n"
+                  "    else { discard io::println(\"drop 3\"); }\n"
+                  "}\n"
+                  "async fn hold(n: Noisy): u32 {\n"
+                  "    let local = Noisy { id: 2 };\n"
+                  "    let x = await Later { value: 10, polls: 0 };\n"
+                  "    discard io::println(\"resumed\");\n"
+                  "    let late = Noisy { id: 3 };\n"
+                  "    return x + n.id + local.id + late.id;\n"
+                  "}\n"
+                  "fn main(): i32 {\n"
+                  "    let total = task::block_on(hold(Noisy { id: 1 }));\n"
+                  "    discard io::println(\"cancel\");\n"
+                  "    {\n"
+                  "        var op = hold(Noisy { id: 1 });\n"
+                  "        let waker = task::Waker.noop();\n"
+                  "        var cx = task::Context.from_waker(&waker);\n"
+                  "        if (op.poll(&mut cx).is_ready()) { return 1; }\n"
+                  "    }\n"
+                  "    discard io::println(\"unpolled\");\n"
+                  "    { let op = hold(Noisy { id: 1 }); }\n"
+                  "    return total as i32;\n"
+                  "}\n")
+        dropped = ["drop 3", "drop 2", "drop 1", "cancel", "drop 2", "drop 1", "unpolled", "drop 1"]
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(chain, 47, mode=mode)
+                self.native(flow, 18, mode=mode)
+                run = self.native(cancel, 16, mode=mode)
+                self.assertEqual(run.stdout.splitlines(), ["resumed"] + dropped, run.stdout)
+        # A poll after `ready` is a contract violation (P0012).
+        self.native("module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\n"
+                    "fn main(): i32 {\n    var op = one();\n"
+                    "    let waker = task::Waker.noop();\n"
+                    "    var cx = task::Context.from_waker(&waker);\n"
+                    "    discard op.poll(&mut cx);\n    discard op.poll(&mut cx);\n    return 0;\n}\n",
+                    panic="P0012")
+        head = "module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\n"
+        for body, needle in [
+            ("async fn a(b: bool): bool { return b && await one() == 1; }", "only on some paths"),
+            ("async fn a(): u32 { defer one(); return await one(); }", "`defer`"),
+            ("async fn a(): u32 { while (await one() == 0) {} return 0; }", "loop condition"),
+            ("async fn r(n: u32): u32 { if (n == 0) { return 0; } return await r(n - 1); }",
+             "recursive"),
+            ("async fn a(): u32 { var x: u32 = 1; let r = &mut x; let v = await one(); *r = v;"
+             " return x; }", "borrow held across an `await`"),
+            ("async fn a(): u32 { var xs: u32[3] = [1, 2, 3]; var t: u32 = 0;"
+             " for (x in xs) { t = t + *x + await one(); } return t; }",
+             "borrow held across an `await`"),
+        ]:
+            with self.subTest(body=body):
+                built = self.envelope(self.invoke("build", self.fixture(head + body + "\nfn main() {}"),
+                                                  "-o", WORK / "async_refuse.exe", "--format", "json"))
+                codes = [d["code"] for d in built["diagnostics"]]
+                self.assertTrue(codes, built)
+                if needle:
+                    self.assertEqual(codes[0], "E0901", built)
+                    self.assertIn(needle, built["diagnostics"][0]["message"])
 
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of

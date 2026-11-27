@@ -377,6 +377,39 @@ class Backend {
     void statement(const Stmt& st);
     void lower_statement(const Stmt& st);
 
+    // async.cpp (R9 steps 4 + 6): the operation constructor, the state-machine poll and the
+    // frame's flagged drop glue.
+    struct AsyncFrame {
+        const Function* body = nullptr;
+        Addr state, poll_slot;
+        Value cx;
+        Passing passing = Passing::Scalar;
+        std::map<int, Local> slots;
+        std::vector<std::string> resumes;
+        std::vector<bool> begun;
+        struct Declared {
+            std::string name;
+            size_t at = 0;
+            Type type;
+            Ref storage;
+        };
+        std::vector<Declared> declared;
+        size_t next_state = 0;
+        bool done = false;
+    };
+    std::optional<AsyncFrame> async_frame;
+    // The IR result of `f`: an async fn returns its operation.
+    static const Type& lowered_result(const Function& f);
+    void lower_async_constructor(const Function& f);
+    void lower_async_poll(const Function& p);
+    // A body local the frame holds: binds locals[symbol] to its frame slot.
+    bool async_local(int symbol);
+    void async_return();
+    void async_complete();
+    void async_return_statement(const Stmt& st);
+    void await_binding(const Stmt& st);
+    void drop_async_frame(const Structure& op, const Addr& object);
+
     // expressions.cpp: places, values, casts, arithmetic, match.
     // Sized arrays, structs, enums, results and optionals live in memory: built in place,
     // copied with memcpy.

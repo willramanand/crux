@@ -686,7 +686,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         matching(e, dest);
         return;
     case Expr::Await:
-        source->fail("E0901", "`await` compiles with the async transform (R9 step 4)", e.span);
+        throw std::logic_error("internal error: await outside its suspension statement");
     case Expr::Try:
         attempt(e, dest);
         return;
@@ -800,7 +800,7 @@ Value Backend::expression_value(const Expr& e) {
     }
     switch (e.kind) {
     case Expr::Await:
-        source->fail("E0901", "`await` compiles with the async transform (R9 step 4)", e.span);
+        throw std::logic_error("internal error: await outside its suspension statement");
     case Expr::Try:
         return attempt(e);
     case Expr::Match:

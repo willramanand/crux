@@ -290,5 +290,9 @@ void Backend::debug_variable(const std::string& name, size_t at, const Type& typ
     }
     const auto [line, column] = source->position(at);
     sink.debug_variable(name, line, column, *debug_type(type), storage, argument);
+    if (async_frame) {
+        // R9 step 4: a resume enters past the declaration; await_binding declares it again.
+        async_frame->declared.push_back({name, at, type, storage});
+    }
 }
 } // namespace crux::lowering

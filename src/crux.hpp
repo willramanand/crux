@@ -994,6 +994,7 @@ bool floating_in_integer_range(double value, const Type& integer_type);
 std::string floating_bits(double value);
 struct MatchArm;
 struct Function;
+struct Structure;
 // R4c c4 (D116): a call to a generic fn and its bound type arguments (concrete outside generic
 // bodies; inside one they may mention the caller's own parameters until the instance clone
 // substitutes them).
@@ -1439,6 +1440,12 @@ struct Function {
     bool const_fn = false;
     // R9 step 3: `async fn`: a call returns an operation (Structure::async_fn), `await` inside.
     bool async_function = false;
+    // R9 step 4 (docs/architecture/async.md 2.1): an `async fn`'s operation type (the frame
+    // struct a call returns) and its synthesized `poll` method (Program::async_polls); on that
+    // poll fn, `async_body` = the async fn whose body it lowers as a state machine.
+    Structure* async_op = nullptr;
+    Function* async_poll = nullptr;
+    const Function* async_body = nullptr;
     bool const_ready = false;
     // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
     // E0802 by the checker); a call outside a context enabling them is E0851.
@@ -1631,6 +1638,19 @@ struct Structure {
     // R9 step 3 (docs/architecture/async.md 2.1): the anonymous operation type a call of this
     // `async fn` returns (no fields until the async transform lays out its frame).
     const Function* async_fn = nullptr;
+    // R9 step 4 (async_transform.cpp): the frame's slots: field 0 is the `$state` word; each
+    // local symbol of the body (parameters, bindings, temporaries, awaited children) has a value
+    // field and, when it needs cleanup, a drop-flag field (`flag`; SIZE_MAX = none). The drop
+    // glue drops exactly the flagged-live fields, so dropping in any state cancels (R9-3).
+    struct AsyncSlot {
+        int symbol = -1;
+        size_t value = 0, flag = SIZE_MAX;
+    };
+    std::vector<AsyncSlot> async_slots = {};
+    // The number of suspension points (await states) of the body; `$state` = 0 before the first
+    // poll, k at await k, async_done after completion.
+    size_t async_states = 0;
+    static constexpr uint32_t async_done = 0xFFFFFFFFu;
     Span span;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     std::vector<Field> fields;
@@ -2116,6 +2136,8 @@ struct Program {
     std::vector<std::unique_ptr<Enumeration>> enumeration_instances;
     // R4d d3: capturing closures' environment structs (`mod.$closure<N>$env`), made in bodies.
     std::vector<std::unique_ptr<Structure>> closure_environments;
+    // R9 step 4: the `poll` methods of `async fn` operation types (Function::async_poll).
+    std::vector<std::unique_ptr<Function>> async_polls;
     // L-7 slice 3: every `const fn` by link name (registered when its unit's bodies start),
     // for the const_eval interpreter's calls; `const_ready` says whether it may run.
     std::unordered_map<std::string, Function*> const_functions;
@@ -2277,6 +2299,8 @@ const Unit* exact_unit(const Program& program, const Unit& unit, const std::stri
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
 StorageLayout storage_layout(const Program& program, const Type& type);
+// R9 step 4: lays out an async fn's operation once async_transform gave it the frame's fields.
+void measure_async_frame(Program& program, const Structure& op, Source& source);
 // H3.1b3 (D703, layout oracle D-C54): `--emit-layout` JSON of the layout engine's result for
 // every laid-out non-generic struct / c struct / c union of the non-std modules, sorted by
 // name: {"records":[{name, kind, size, align, fields:[{name, offset, size, align}]}]}.
@@ -2352,6 +2376,10 @@ void recheck_root(Program& program, bool executable, bool& needs_full);
 struct BorrowFacts;
 void check_borrows(Program& program, uint64_t& work, bool root_only = false,
                    BorrowFacts* facts = nullptr);
+// R9 step 4 (async_transform.cpp, docs/architecture/async.md 2.1): after the borrow check, lifts
+// every `await` of an `async fn` body into its own `let $awaitN = await op;` statement and lays
+// out the operation's frame (Structure::async_slots); lowering then emits the poll state machine.
+void async_transform(Program& program);
 // D115 recheck (CRUX_INTERNAL_RECHECK_INSTANCES=1, codegen/instances.cpp): borrow-checks one
 // substituted instance body; an error its generic did not have -> E9000 at the generic's span.
 void recheck_instance_borrows(Program& program, size_t unit, Function& instance);

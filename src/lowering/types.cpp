@@ -349,7 +349,14 @@ void Backend::define_named(IrType named) {
     }
     std::vector<IrType> union_members;
     auto body = named_body(
-        types, program, name, [&](const Type& field) -> std::optional<IrType> { return ir(field); },
+        types, program, name,
+        [&](const Type& field) -> std::optional<IrType> {
+            // R9 step 4: a void payload field (`task::Poll<void>.ready`) is an empty record.
+            if (field.form == Type::Named && field.name == "void") {
+                return types.literal({}, false);
+            }
+            return ir(field);
+        },
         &union_members);
     if (!body) {
         throw std::logic_error("internal error: IR type mismatch: no struct or enum " + name);

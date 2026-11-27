@@ -25,8 +25,9 @@ namespace {
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
 static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
 static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
-// H7.4 slice 2: inherited_target_features is checker-only (skipped).
-static_assert(sizeof(Function) == 1984,
+// H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 step 4: async_op /
+// async_poll / async_body are skipped too (a generic `async fn` is E0901 until step 5).
+static_assert(sizeof(Function) == 2016,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -193,6 +194,11 @@ class Instantiator {
             for (const auto& f : program.units[u]->module.functions) {
                 unit_of.emplace(&f, u);
                 unit_of_link.emplace(f.link_name, u);
+                if (f.async_poll) {
+                    // R9 step 4: an async fn's poll belongs to the fn's unit.
+                    unit_of.emplace(f.async_poll, u);
+                    unit_of_link.emplace(f.async_poll->link_name, u);
+                }
             }
         }
     }

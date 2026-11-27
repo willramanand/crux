@@ -266,7 +266,12 @@ void Backend::emit_drop(const Type& type) {
                                                  structure.instance_args);
             fn.call(module.callee(link), {Arg(object, types)});
         }
-        for (size_t field = structure.fields.size(); field > 0; --field) {
+        if (structure.async_fn) {
+            // R9 step 6 (D1061): cancellation = drop at any state: each frame slot drops only
+            // while its flag says it holds a live value (zeroed frame = nothing live).
+            drop_async_frame(structure, object);
+        }
+        for (size_t field = structure.fields.size(); field > 0 && !structure.async_fn; --field) {
             const auto& member = structure.fields[field - 1];
             if (member.type.needs_cleanup()) {
                 auto pointer = fn.field(object, field - 1);
@@ -491,6 +496,16 @@ void Backend::run() {
         if (options.type_fault) {
             // Fault injection: an i64 stored through a pointer to i32 must never print.
             fn.store(fn.integer(types.i64(), "0"), fn.stack_slot("%crux.fault", types.i32()));
+        }
+        if (f.async_op) {
+            lower_async_constructor(f); // R9 step 4: the body lowers in `<f>$op.poll`
+            close_function();
+            return;
+        }
+        if (f.async_body) {
+            lower_async_poll(f);
+            close_function();
+            return;
         }
         statement(*f.body);
         if (!fn.ended()) {

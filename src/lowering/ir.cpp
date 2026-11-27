@@ -60,6 +60,7 @@ static const char* panic_text(const std::string& category) {
         {"P0008.slice", "unsafe precondition violated: slice length"},
         {"P0010", "allocation alignment is not a power of two"},
         {"P0011.clamp", "invalid argument: clamp needs lo <= hi, neither NaN"},
+        {"P0012", "async operation polled after it completed"},
     };
     auto found = texts.find(category);
     if (found == texts.end()) {

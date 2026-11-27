@@ -16,6 +16,8 @@ MODE:
             enums, optionals, results, a recursive `own` list node, if-let / arm bindings (D296).
   lldb-arrays DEBUGGER = lldb: tests/debugger/arrays.cx at --debug=full O0 prints fixed arrays
             (nested, of structs), a view's len + elements via ptr, real fn signatures (H1.2c).
+  lldb-async DEBUGGER = lldb: tests/debugger/async.cx at --debug=full O0: an async fn's frame
+            locals (parameter, local, awaited result) print after its await resumes (R9).
   lldb-formatters DEBUGGER = lldb: runtime/debug/crux_lldb.py loaded, views / payload enums /
             optionals / results / i8 print formatted (H1.3b); ArrayList lists its elements and
             String shows its text (R5.4c / R5.5c, tests/debugger/lists.cx).
@@ -422,6 +424,28 @@ LISTS = HERE / "debugger" / "lists.cx"
 LISTS_TOTAL_LINE = 14
 
 
+ASYNC = HERE / "debugger" / "async.cx"
+# async.cx: `after`'s binding (resumed past the await) and the return in `work`'s poll.
+ASYNC_AFTER_LINE = 16
+
+
+def check_async(debugger: str, cruxc: str, work: Path) -> int:
+    # R9 step 4 (H1 rule: new lowering emits debug info): an async fn's locals live in its
+    # operation frame; at a line after the await, the poll's frame variables print the values
+    # bound before the suspension (parameter, local, awaited result).
+    if not debugger or not Path(debugger).exists() and shutil.which(debugger) is None:
+        return fail(f"lldb not found: {INSTALL['lldb']}")
+    exe = work / f"async{EXE}"
+    build(cruxc, ASYNC, exe, work / "cache-async", "--debug=full")
+    expected = ["base = 11", "before = 12", "got = 30", "after = 42"]
+    output = lldb_at(debugger, exe, "async.cx", ASYNC_AFTER_LINE, ["base", "before", "got", "after"])
+    missing = [e for e in expected if e not in output]
+    if missing:
+        return fail(f"lldb async line {ASYNC_AFTER_LINE}: missing {missing} in:\n{output[-4000:]}")
+    print(f"lldb async line {ASYNC_AFTER_LINE}: {len(expected)} values")
+    return 0
+
+
 def check_arrays(debugger: str, cruxc: str, work: Path) -> int:
     # H1.2c: fixed arrays (incl. nested + of structs) print every element; a view prints `len`
     # and its elements through `ptr`; subprograms carry their real signature (D293), so a
@@ -635,6 +659,8 @@ def main() -> int:
         return check_enums(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     if mode == "lldb-arrays":
         return check_arrays(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
+    if mode == "lldb-async":
+        return check_async(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     if mode == "lldb-formatters":
         return check_formatters("lldb", sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     if mode == "natvis":

@@ -18,6 +18,10 @@ Partition partition(const Program& program, bool optimize) {
                 continue; // D115: generic bodies lower per instance (R4c c4)
             }
             result.functions.emplace(f.link_name, &f);
+            if (f.async_poll) {
+                // R9 step 4: an async fn's state-machine poll lowers beside it.
+                result.functions.emplace(f.async_poll->link_name, f.async_poll);
+            }
         }
         for (const auto& c : unit->module.constants) {
             result.constants.emplace(c.link_name, &c);
@@ -42,6 +46,9 @@ Partition partition(const Program& program, bool optimize) {
                     continue;
                 }
                 whole.fns.push_back({index, &f});
+                if (f.async_poll) {
+                    whole.fns.push_back({index, f.async_poll});
+                }
             }
         }
         result.cgus.push_back(std::move(whole));
@@ -72,6 +79,9 @@ Partition partition(const Program& program, bool optimize) {
             }
             const size_t bucket = static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
             result.cgus[first + bucket].fns.push_back({index, &f});
+            if (f.async_poll) {
+                result.cgus[first + bucket].fns.push_back({index, f.async_poll});
+            }
         }
         if (buckets > 1) {
             // Empty buckets are dropped, except that a unit without any function keeps its
