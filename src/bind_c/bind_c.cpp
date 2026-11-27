@@ -62,7 +62,8 @@ struct Options {
     // H9.3b (D-C71): bind CINTERFACE COM declarations as interfaces + wrappers (Windows only).
     bool com = false;
     // H9.3d (D-C398): interfaces that also get a Crux implementation (`XImpl`, `X.implement`);
-    // sorted + unique (a vector, so Options stays nothrow-constructible).
+    // sorted + unique specs `X` or `X:Base1,Base2` (D-C399: the bases QueryInterface also
+    // answers), a vector so Options stays nothrow-constructible.
     std::vector<std::string> com_implement;
 };
 
@@ -186,13 +187,30 @@ Options parse_options(int argc, char** argv) {
             if (options.com_implement.size() >= 4096) {
                 throw Failure("--com-implement is given at most 4096 times");
             }
-            const std::string name = take();
-            if (!ascii_c_identifier(name)) {
-                throw Failure("--com-implement takes a C interface name");
+            const std::string spec = take();
+            const size_t colon = spec.find(':');
+            const std::string name = spec.substr(0, colon);
+            bool valid = ascii_c_identifier(name);
+            if (colon != std::string::npos) {
+                const std::string bases = spec.substr(colon + 1);
+                for (size_t at = 0; valid && at <= bases.size();) {
+                    const size_t comma = std::min(bases.find(',', at), bases.size());
+                    valid = ascii_c_identifier(bases.substr(at, comma - at));
+                    at = comma + 1;
+                }
             }
-            const auto at = std::ranges::lower_bound(options.com_implement, name);
-            if (at == options.com_implement.end() || *at != name) {
-                options.com_implement.insert(at, name);
+            if (!valid) {
+                throw Failure("--com-implement takes a C interface name, optionally "
+                              "`:Base1,Base2`");
+            }
+            const auto at = std::ranges::lower_bound(options.com_implement, spec);
+            if (at == options.com_implement.end() || *at != spec) {
+                for (const std::string& other : options.com_implement) {
+                    if (other.substr(0, other.find(':')) == name) {
+                        throw Failure("--com-implement names " + name + " twice");
+                    }
+                }
+                options.com_implement.insert(at, spec);
             }
         } else if (arg == "--clang-builtins" && !has_value) {
             options.clang_builtins = true;
@@ -263,7 +281,8 @@ std::string evaluated_literal(const LibClang& clang, CXEvalResult result) {
 class Generator {
   public:
     Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound,
-              const Overlay* overlay, bool com, std::set<std::string> implement = {})
+              const Overlay* overlay, bool com,
+              std::map<std::string, std::vector<std::string>> implement = {})
         : clang_(clang), windows_(std::string_view(target.os) == "windows"),
           long64_(!windows_ && target.pointer_bits == 64), bound_(std::move(bound)),
           overlay_(overlay), com_(com), com_implement_(std::move(implement)) {}
@@ -2337,14 +2356,15 @@ class Generator {
             }
             if (com_implement_.contains(iface)) {
                 std::string reason;
-                if (auto server = com_server(iface, slots->second, methods, reason)) {
+                if (auto server = com_server(iface, com_implement_.at(iface), slots->second,
+                                             methods, reason)) {
                     items_.push_back(std::move(*server));
                 } else {
                     skip("interface", iface, "no Crux implementation (X.implement): " + reason);
                 }
             }
         }
-        for (const std::string& name : com_implement_) {
+        for (const auto& [name, bases] : com_implement_) {
             if (std::ranges::find(com_interfaces_, name) == com_interfaces_.end()) {
                 skip("interface", name, "--com-implement names no bound COM interface");
             }
@@ -2354,11 +2374,14 @@ class Generator {
     // H9.3d (D-C73, D-C398): Crux-implemented `iface` objects. `ifaceImpl` = one method per slot
     // after IUnknown's with the slot's raw C parameters (callers are foreign code), one generic
     // `extern C` thunk per slot over `com::Object<ifaceVtbl, T>`, and `iface.implement(value)`
-    // building the vtable. QueryInterface answers IUnknown, `iface` and every bound interface
-    // with an IID and slots of its own whose slot list (names + types after `this`) starts
-    // `iface`'s (never an IUnknown-only marker such as IAgileObject: that is a promise), since
-    // the object hands out one pointer for all of them.
+    // building the vtable. QueryInterface answers IUnknown, `iface` and each base the caller
+    // listed (`--com-implement X:Base`, D-C399; libclang gives C vtables no base list, and a
+    // same-shape unrelated interface must not answer S_OK). A listed base needs an IID and
+    // slots of its own whose slot list (names + types after `this`) starts `iface`'s (never
+    // an IUnknown-only marker such as IAgileObject: that is a promise), since the object hands
+    // out one pointer for all of them.
     std::optional<std::string> com_server(const std::string& iface,
+                                          const std::vector<std::string>& bases,
                                           const std::vector<ComSlot>& slots,
                                           std::set<std::string>& methods, std::string& reason) {
         const std::string vtbl = iface + "Vtbl";
@@ -2423,27 +2446,34 @@ class Generator {
         for (const std::string& name : own) {
             names_.emplace(name, "Crux implementation of " + iface);
         }
-        // The interfaces this object also is (vtable prefixes), for QueryInterface.
+        // The listed interfaces this object also is (checked vtable prefixes), for
+        // QueryInterface.
         std::string iids = iface + ".iid()";
         size_t iid_count = 1;
-        for (const std::string& base : com_interfaces_) {
-            const auto other = com_vtbls_.find(base + "Vtbl");
-            if (base == iface || base == "IUnknown" || !com_with_iid_.contains(base) ||
-                other == com_vtbls_.end() || com_partial_.contains(base + "Vtbl") ||
-                other->second.size() >= slots.size() || other->second.size() <= 3) {
+        std::set<std::string> answered{iface, "IUnknown"};
+        for (const std::string& base : bases) {
+            if (!answered.insert(base).second) {
                 continue;
             }
-            bool prefix_of = true;
-            for (size_t i = 0; i < other->second.size() && prefix_of; ++i) {
+            const auto other = com_vtbls_.find(base + "Vtbl");
+            bool prefix_of = std::ranges::find(com_interfaces_, base) != com_interfaces_.end() &&
+                             com_with_iid_.contains(base) && other != com_vtbls_.end() &&
+                             !com_partial_.contains(base + "Vtbl") &&
+                             other->second.size() < slots.size() && other->second.size() > 3;
+            for (size_t i = 0; prefix_of && i < other->second.size(); ++i) {
                 const auto& a = other->second[i].types;
                 const auto& b = slots[i].types;
                 prefix_of = other->second[i].name == slots[i].name && a.size() == b.size() &&
                             std::equal(a.begin() + 1, a.end(), b.begin() + 1);
             }
-            if (prefix_of) {
-                iids += ", " + base + ".iid()";
-                ++iid_count;
+            if (!prefix_of) {
+                reason = "base " + base +
+                         " is no bound COM interface with an IID whose own slots start " + iface +
+                         "'s";
+                return std::nullopt;
             }
+            iids += ", " + base + ".iid()";
+            ++iid_count;
         }
         const std::string bound = "<T: " + impl + " + Share + Transfer>";
         const std::string object = "com::Object<" + vtbl + ", T>";
@@ -2472,8 +2502,11 @@ class Generator {
                     name = crux_name(slot.params[c]);
                 }
                 if (name.empty() || !taken.insert(name).second) {
+                    // argN may itself be a C parameter's name: take the first free spelling.
                     name = "arg" + std::to_string(i);
-                    taken.insert(name);
+                    while (!taken.insert(name).second) {
+                        name += '_';
+                    }
                 }
                 names.push_back(name);
             }
@@ -3247,12 +3280,13 @@ class Generator {
     // non-null vtable with `this: X*`, member-form aggregate returns, `X impl com::Interface`
     // with the DEFINE_GUID IID, typed wrapper methods on `X`.
     bool com_ = false;
-    std::set<std::string> com_implement_; // H9.3d --com-implement
-    bool com_memory_ = false;             // a wrapper uses memory::Uninit (member-form return)
-    bool com_guid_ = false; // the output names com::Guid (needs `import std::os::windows::com`)
-    bool com_bstr_ = false; // a wrapper uses bstr::Bstr (needs `import std::os::windows::bstr`)
-    bool com_slot_ = false; // mapping a COM slot / wrapper: unbound record pointee -> void
-    std::string com_this_;  // while mapping a vtable: its interface's Crux name
+    // H9.3d --com-implement: interface -> the bases QueryInterface also answers (D-C399)
+    std::map<std::string, std::vector<std::string>> com_implement_;
+    bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
+    bool com_guid_ = false;   // the output names com::Guid (needs `import std::os::windows::com`)
+    bool com_bstr_ = false;   // a wrapper uses bstr::Bstr (needs `import std::os::windows::bstr`)
+    bool com_slot_ = false;   // mapping a COM slot / wrapper: unbound record pointee -> void
+    std::string com_this_;    // while mapping a vtable: its interface's Crux name
     std::map<std::string, std::vector<ComSlot>> com_vtbls_; // vtable Crux name -> slots
     std::set<std::string> com_partial_;       // vtables with an untyped (unbound) slot
     std::vector<std::string> com_interfaces_; // in binding order
@@ -3366,7 +3400,7 @@ void usage(std::ostream& out) {
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
            "                   [--system-include DIR].. [--clang-builtins] [--timeout SECONDS]\n"
            "                   [--confine DIR].. [--overlay FILE.toml] [--com]\n"
-           "                   [--com-implement INTERFACE]..\n"
+           "                   [--com-implement INTERFACE[:BASE,..]]..\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
            "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
@@ -3380,8 +3414,9 @@ void usage(std::ostream& out) {
            "  --com (windows targets): CINTERFACE `X` / `XVtbl` pairs bind as "
            "std::os::windows::com\n"
            "  interfaces (DEFINE_GUID IID, member-form record returns, wrapper methods on X).\n"
-           "  --com-implement X (repeatable): also `XImpl` + `X.implement(value)`, a Crux object\n"
-           "  COM callers reach through X's vtable (opt-in: each one costs compile time).\n";
+           "  --com-implement X[:Base,..] (repeatable): also `XImpl` + `X.implement(value)`, a\n"
+           "  Crux object COM callers reach through X's vtable (opt-in: each one costs compile\n"
+           "  time); QueryInterface also answers each listed base (a vtable prefix of X).\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -3823,8 +3858,17 @@ int generate(const Options& options, const Overlay* overlay) {
         throw Failure("the header has C errors; nothing written");
     }
 
-    Generator generator(*clang, *target, bound, overlay, options.com,
-                        {options.com_implement.begin(), options.com_implement.end()});
+    std::map<std::string, std::vector<std::string>> implement;
+    for (const std::string& spec : options.com_implement) {
+        const size_t colon = spec.find(':');
+        std::vector<std::string>& bases = implement[spec.substr(0, colon)];
+        for (size_t at = colon; at != std::string::npos && at < spec.size();) {
+            const size_t comma = std::min(spec.find(',', at + 1), spec.size());
+            bases.push_back(spec.substr(at + 1, comma - at - 1));
+            at = comma;
+        }
+    }
+    Generator generator(*clang, *target, bound, overlay, options.com, std::move(implement));
     if (options.com) {
         for (const auto& [root, relative] : inclusions.inside) {
             const BoundedRead bytes = read_bounded(roots[root] / relative, header_max_bytes);

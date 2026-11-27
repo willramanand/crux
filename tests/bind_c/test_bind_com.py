@@ -585,6 +585,28 @@ def main():
                "IOrphanImpl" not in text and "interface IOrphan: no Crux implementation" in
                served.stderr and "INope: --com-implement names no bound COM interface" in
                served.stderr, served.stderr)
+    # D-C399: QueryInterface answers only listed bases (ITwin has IBase's shape, unrelated);
+    # an unnamed C parameter's argN fallback never reuses a C name (`arg2`).
+    based = bind(crux, work / "based.cx", "windows-x64",
+                 ["--com", "--com-implement", "IDerived:IBase", "--com-implement", "IBase:IDerived"],
+                 header="com-bases.h")
+    if expect("bind-c --com-implement IDerived:IBase", based.returncode == 0,
+              based.stdout + based.stderr):
+        text = (work / "based.cx").read_text(encoding="utf-8")
+        expect("IDerived QI answers IBase, never same-shape ITwin",
+               "let iids: com::Guid[2] = [IDerived.iid(), IBase.iid()];" in text and
+               "ITwin.iid()" not in text.split("IDerivedImpl", 1)[-1], text)
+        expect("argN fallback skips a taken C name",
+               "fn Get(self: &Self, arg2: c_int, arg2_: c_int): HRESULT;" in text, text)
+        expect("a base that is not a vtable prefix is a reported skip",
+               "IBaseImpl" not in text and "base IDerived is no bound COM interface" in
+               based.stderr, based.stderr)
+    twice = bind(crux, work / "twice.cx", "windows-x64",
+                 ["--com", "--com-implement", "IDerived", "--com-implement", "IDerived:IBase"],
+                 header="com-bases.h")
+    expect("one interface named twice refused",
+           twice.returncode == 2 and "--com-implement names IDerived twice" in twice.stderr,
+           twice.stderr)
     if os.name != "nt":
         print("SKIP Windows legs (COM objects need a Windows host)")
     else:

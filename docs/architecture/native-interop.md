@@ -553,9 +553,12 @@ Each row: case — expected — test (step).
   E_NOINTERFACE. Panic in a slot aborts (N26, spec "Panics abort"). bind-c `--com-implement X` (opt-in per
   interface: all-interface generation measured 2.9 -> 5.7 MB SDK binding, check 18.6 s -> 51 s; IStream alone
   within noise) emits `XImpl` (slot methods with raw C params), `X_impl_<Slot><T>` thunks, `X.implement(value)`;
-  bases for QI = bound interfaces with own slots whose slot list prefixes X's (never an IUnknown-only marker like
+  bases for QI (listed per D-C399) = bound interfaces with own slots whose slot list prefixes X's (never an IUnknown-only marker like
   IAgileObject: its IID promises behaviour). `com::new_owner(value)` = IUnknown-only owner (Ptah P-006 DirectWrite
   `referenceKey` owner). `generator_version` 7.
+- D-C399 (H9.3d review) QI bases are listed, not inferred: `--com-implement X:Base1,Base2`; each base must still
+  be a bound interface with an IID and own slots prefixing X's (else X gets no server, reported skip). Unlisted
+  same-shape interfaces never answer S_OK (C vtables carry no base list). Alt: keep slot-prefix inference.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)

@@ -478,7 +478,7 @@ def main():
     out = work / "bound.cx"
     ran = subprocess.run([str(crux), "bind-c", "--header", str(header), "--module", "bound",
                           "--target", "windows-x64", "--out", str(out), "--com",
-                          "--com-implement", "IStream"] + args,
+                          "--com-implement", "IStream:ISequentialStream"] + args,
                          capture_output=True, text=True, timeout=600)
     if not expect("bind-c --com over d3d12.h + dxgi1_4.h + wincodec.h", ran.returncode == 0,
                   ran.stdout + ran.stderr):
