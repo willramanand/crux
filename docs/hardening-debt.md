@@ -2550,3 +2550,4 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: quiet-host 1M rerun (host contended: lane 1 a2 bisect) | fast-builds-p2.md `### b4`.
 - debt: b5 nits kept (D-P2.25): interface_text source spellings, textual-prefix false match | checker.cpp `interface_surface_hash`.
 - gap: surface fn line audited for free fns / methods only; callee flags on interface requirements, pub statics / consts and struct members (unsafe / feature on a requirement) not audited against the importer check surface; fuzz `flag` op covers free fns only | checker.cpp `interface_surface_hash`, scripts/incremental_fuzz.py.
+- flake: lsp-0 test_completion_prewarm_backoff_holds_the_workspace_build failed once under G2 load (-j 4, 434 s), passed alone 13.6 s; not touched by the lazy-body fix | tests/test_lsp.py.
