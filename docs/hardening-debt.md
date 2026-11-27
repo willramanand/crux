@@ -2479,6 +2479,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   is measured after checking, so a struct field holding an op type measured earlier may see a stale layout.
 - R9 s4 frame: no slot overlap (D1085; frame = sum of all locals); debug replay at resume ignores lexical scope
   (out-of-scope locals stay visible); fast mode: no RED proofs, no fuzz of await placement.
+- R9 s4 check: a program with an `async fn` must `import std::task` (E0901 otherwise; no implicit std::task load);
+  fmt-cx refuses async sources, so tests/debugger/async.cx sits in test_fmt_cx.py GAP_FILES until it parses async.
 - R9 s6 cancel: ASan run by hand only (no ctest ASan async row); TSan / cross-thread wake and stale-wake no-op
   untested until the step 7 executor; drop-at-every-state covered by one 3-await sample, not generated.
 - R9 s4 borrows across await: the transform refuses (E0901) every frame slot holding a loan once the fn awaits, even one dead before the first await (conservative; no liveness); step 5 / D1058 (moved-after-poll check) replaces it with a loan-on-operation rule. src/async_transform.cpp Transform::run.

@@ -33,6 +33,8 @@ PATTERNS = {
 MAXIMUM = {
     # Assume: an `&I` vtable pointer (R4d d1), the [N x ptr] table its {data, vtable} pair erases.
     "abi.cpp": {"assume": 1},
+    # Assume: an async poll's `self` pointer as its operation frame (R9 step 4).
+    "async.cpp": {"assume": 1},
     # Assume: referent() (dereference, borrowed match / if-let scrutinee), slice data,
     # crux_allocate result.
     "expressions.cpp": {"assume": 3},

@@ -60,6 +60,7 @@ returned `ready` panics (P0012).
 
 ```crux
 module manual::async_fn;
+import std::task;
 
 enum LoadError { missing }
 
@@ -83,6 +84,7 @@ fn main() {}
 
 ```crux expect-error=E0920
 module manual::await_sync;
+import std::task;
 
 async fn one(): u32 {
     return 1;
@@ -95,6 +97,7 @@ fn main() {
 
 ```crux expect-error=E0921
 module manual::await_value;
+import std::task;
 
 async fn twice(n: u32): u32 {
     return await n;
@@ -103,7 +106,8 @@ async fn twice(n: u32): u32 {
 fn main() {}
 ```
 
-Not yet (E0901): an `async fn main` (write `fn main()` that runs an executor), generic `async fn`s
+A program with an `async fn` imports `std::task` (its operations implement `task::Operation`;
+E0901 otherwise). Not yet (E0901): an `async fn main` (write `fn main()` that runs an executor), generic `async fn`s
 and borrowed parameters (R9 step 5), recursive `async fn`s, and an `await` inside `&&`/`||`, a
 `match` arm expression, a loop condition, a `defer` or after a call in the same expression (bind
 it with `let` first).

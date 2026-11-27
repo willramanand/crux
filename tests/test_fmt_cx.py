@@ -36,6 +36,9 @@ LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
 LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
 WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
+# Known fmt-cx gaps (each a docs/hardening-debt.md row): fmt-cx refuses `async fn` / `await`
+# (FMT0003, debt `R9 s3`); drop the entry when fmt-cx parses async.
+GAP_FILES = {"tests/debugger/async.cx"}
 # D-C261: `crux fmt` runs fmt-cx when it sits beside crux; this harness compares fmt-cx against the
 # C++ formatter, so every `crux fmt` it spawns takes the C++ oracle path.
 os.environ["CRUX_FMT_ENGINE"] = "cxx"
@@ -48,7 +51,7 @@ def corpus(goldens=False):
     files = []
     for name in tracked_names(ROOT, patterns):
         parts = pathlib.PurePosixPath(name).parts
-        if SKIP_DIRS & set(parts) or parts[0].startswith("build"):
+        if SKIP_DIRS & set(parts) or parts[0].startswith("build") or name in GAP_FILES:
             continue
         files.append(ROOT / name)
     return sorted(files)
