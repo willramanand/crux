@@ -360,6 +360,16 @@ std::optional<Value> Backend::inline_call(const Expr& call) {
     return value;
 }
 Value Backend::call_value(const Expr& call, const Addr& dest) {
+    if (call.type.form == Type::Named) {
+        // R9 step 3: `check` accepts async code; its operations compile with the transform.
+        const auto found = program.structures->find(call.type.name.str());
+        if (found != program.structures->end() && found->second->async_fn) {
+            source->fail("E0901",
+                         "calling an `async fn` compiles with the async transform (R9 step 4); "
+                         "`check` accepts it today",
+                         call.span);
+        }
+    }
     if (auto inlined = inline_call(call)) {
         return *inlined;
     }

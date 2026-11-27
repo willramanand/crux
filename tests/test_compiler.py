@@ -13035,8 +13035,8 @@ fn main():i32{
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
         # `distinct` left the list in H3.1c (the declaration is implemented); `extern` / `export`
         # left it in R6a.1 (extern C / export C): a bare `extern fn` / `export fn` is now an E0608
-        # calling-convention error.
-        for word in ("c", "async", "reflect"):
+        # calling-convention error. `async` left it in R9 step 3 (`async fn` checks).
+        for word in ("c", "reflect"):
             with self.subTest(word=word):
                 data = self.reject("module tests::is1;\n" + word + " fn f() {}\nfn main() {}\n",
                                    "E0901", status="unsupported")
@@ -18910,6 +18910,50 @@ fn main(): i32 {
     discard h.bump();
     return h.bump();
 }''', 42)
+
+    def test_async_fn_check(self):
+        # R9 step 3 (docs/architecture/async.md 2.1): `async fn` calls return an operation,
+        # `await` takes an async fn call or a std::task::Operation value, `try await`
+        # propagates a fallible one; build refuses until the transform (step 4).
+        program = '''module main;
+import std::task;
+enum LoadError { missing }
+async fn size(n: u32): u32 fails LoadError {
+    if (n == 0) { return err(.missing); }
+    return ok(n * 2);
+}
+struct Ready impl task::Operation { value: u32; }
+type Ready.Output = u32;
+fn Ready.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    return task::Poll<u32>.ready { value: self.value };
+}
+async fn total(): u32 fails LoadError {
+    let a = try await size(20);
+    var leaf = Ready { value: a };
+    let c = await leaf;
+    return ok(c + try await size(1));
+}
+async fn nothing() {}
+fn main(): i32 { let op = total(); return 0; }'''
+        self.accept(program)
+        built = self.envelope(self.invoke("build", self.fixture(program), "-o", WORK / "async_op.exe", "--format", "json"))
+        self.assertIn("E0901", [d["code"] for d in built["diagnostics"]], built)
+        head = "module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\n"
+        for body, code, needle in [
+            ("fn main() { let x = await one(); }", "E0920", "only in an `async fn`"),
+            ("async fn two(n: u32): u32 { return await n; }\nfn main() {}", "E0921",
+             "needs an operation"),
+            ("fn main() { let x: u32 = one(); }", "E0102", ""),
+            ("async fn main() {}", "E0901", "async entry point"),
+            ("async fn g<T>(x: T) {}\nfn main() {}", "E0901", "generic `async fn`"),
+            ("async fn r(x: &u32) {}\nfn main() {}", "E0901", "holding a borrow"),
+            ("async fn t(): u32 { let v = try await one(); return v; }\nfn main() {}", "E0302",
+             ""),
+        ]:
+            with self.subTest(code=code, body=body):
+                data = self.reject(head + body, code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertIn(needle, data["diagnostics"][0]["message"])
 
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of

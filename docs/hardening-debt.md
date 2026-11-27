@@ -2406,3 +2406,6 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - R9 s2 reactor: `Registration` holds the reactor's address (raw); a registration moved out past the reactor's
   life dangles (no lifetime tie, unsafe contract only); the OS waker's handle word goes stale after the reactor drops.
 - R9 s2 reactor: no cross-thread wake test (TSan), no 64-handle cap test, no stale-id release test.
+- R9 s3 async check: `await` of an immutable (`let`) operation is not refused (poll needs `&mut`); an async op type
+  does not implement std::task::Operation yet (`block_on(f())` is a bound error until step 4); fmt-cx refuses
+  `async` / `await` sources (FMT0003); LSP hover / completion know nothing of async (src/checker.cpp await_expression).

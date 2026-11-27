@@ -681,6 +681,8 @@ void Backend::construct(const Expr& e, const Addr& dest) {
     case Expr::Match:
         matching(e, dest);
         return;
+    case Expr::Await:
+        source->fail("E0901", "`await` compiles with the async transform (R9 step 4)", e.span);
     case Expr::Try:
         attempt(e, dest);
         return;
@@ -793,6 +795,8 @@ Value Backend::expression_value(const Expr& e) {
         return text_view(e.text);
     }
     switch (e.kind) {
+    case Expr::Await:
+        source->fail("E0901", "`await` compiles with the async transform (R9 step 4)", e.span);
     case Expr::Try:
         return attempt(e);
     case Expr::Match:

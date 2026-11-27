@@ -2440,6 +2440,11 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::Try;
             left->args.push_back(expr(12, named_initializer));
+        } else if (t.text == "await") {
+            // R9 step 3: `try await f()` = `try (await f())` (spec 20).
+            left = std::make_unique<Expr>();
+            left->kind = Expr::Await;
+            left->args.push_back(expr(12, named_initializer));
         } else if (t.text == ".") {
             mark(t, SyntaxLayout::Prefix);
             left = std::make_unique<Expr>();
@@ -2553,7 +2558,7 @@ class Parser {
                 left->kind = Expr::Boolean;
             } else if (t.text == "null") {
                 left->kind = Expr::Null;
-            } else if (t.text == "try" || t.text == "await" || t.text == "spawn") {
+            } else if (t.text == "try" || t.text == "spawn") {
                 s.fail("E0901", "expression feature '" + t.text + "' is not implemented", t.span);
             } else if (t.kind == Token::Word) {
                 validate_identifier(t);
@@ -3747,6 +3752,10 @@ class Parser {
                     f.unsafe_function = true;
                     written_unsafe = true;
                 }
+                if (at("async") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
+                    take();
+                    f.async_function = true;
+                }
                 if (!at("fn")) {
                     // SA.11 (D-C305): Rust's `impl I for T` / `unsafe impl` is no item: the plain
                     // E0003 plus the AX note naming the Crux conformance form.
@@ -3758,8 +3767,8 @@ class Parser {
                                   "interface) with each method at module scope as `fn T.m`");
                     }
                     static const std::set<std::string> later = {
-                        "enum",  "drop",    "c",      "extern",   "export", "unsafe",
-                        "async", "reflect", "inline", "noinline", "var",    "let"};
+                        "enum",    "drop",   "c",        "extern", "export", "unsafe",
+                        "reflect", "inline", "noinline", "var",    "let"};
                     if (later.contains(peek().text)) {
                         s.fail("E0901",
                                "declaration feature '" + peek().text + "' is not implemented",

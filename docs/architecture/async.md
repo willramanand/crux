@@ -125,3 +125,8 @@ pub struct Context { .. }   // borrows the Waker for one poll
   (at most 63 registrations, then `register` fails); IOCP joins when std has sockets. A registration fires once
   (a pending leaf registers again on each pending poll; dropping it deregisters). The reactor's own waker
   signals the wake source, so a fired source also costs one spurious poll.
+- D1083 (R9 s3): an `async fn` call's type is a checker-made noncopyable struct `<module>.<fn>$op`
+  (Structure::async_fn; fields come with the transform); `await` yields the fn's declared result (`R fails E` stays a
+  result, so `try await` is plain `try`). `await` of a named operation polls it in place (no move, D1058); of a
+  temporary consumes it. `check` accepts async code; `build` refuses it (E0901) until step 4. New codes: E0920 (await
+  outside async fn), E0921 (await on a non-operation).

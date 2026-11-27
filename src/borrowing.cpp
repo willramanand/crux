@@ -5505,6 +5505,16 @@ class BorrowChecker {
             return result;
         }
         switch (e.kind) {
+        case Expr::Await: {
+            // R9 step 3: an operation temporary is consumed; a named one is polled in place
+            // (D1058, read here; step 5 makes it the loan holder across the suspension).
+            auto value = expression(*e.args[0], state, e.args[0]->is_place);
+            Value result = unknown(e.type);
+            if (!e.args[0]->is_place) {
+                result.moves = std::move(value.moves);
+            }
+            return result;
+        }
         case Expr::Try: {
             auto value = expression(*e.args[0], state);
             if (!state.reachable()) {

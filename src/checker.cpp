@@ -12850,6 +12850,97 @@ class Checker {
         expression(e, type);
         cast_site = outer;
     }
+    // R9 step 3 (docs/architecture/async.md 2.1): what an `async fn` may declare before the
+    // transform handles it; its body checks like a sync body with `result` = the declared one.
+    void async_signature(const Function& f) {
+        if (f.name == "main") {
+            s.fail("E0901",
+                   "an async entry point is a later extension (spec 2); write `fn main()` that "
+                   "runs `block_on(run())`",
+                   f.span);
+        }
+        if (!f.generics.empty()) {
+            s.fail("E0901", "a generic `async fn` is not implemented yet (R9 step 5)", f.span);
+        }
+        for (const auto& p : f.parameters) {
+            if (p.type.contains_borrow()) {
+                s.fail("E0901",
+                       "an `async fn` parameter holding a borrow ('" + p.name +
+                           "') is not implemented yet (R9 step 5: the operation holds the loan)",
+                       p.span);
+            }
+        }
+    }
+    // The operation type a call of async fn `f` returns: `<module>.<f>$op`, noncopyable, made
+    // once per fn (the transform gives it the frame's fields).
+    Type async_operation(const Function& f) {
+        const std::string name = module.name + "." + f.name + "$op";
+        if (auto found = program.structures->find(name); found != program.structures->end()) {
+            return found->second->type;
+        }
+        auto made = std::make_unique<Structure>();
+        auto& op = *made;
+        op.name = f.name + "$op";
+        op.module_name = module.name;
+        op.span = f.span;
+        op.async_fn = &f;
+        op.public_symbol = f.public_symbol;
+        op.type = Type{name};
+        op.type.traits = std::make_shared<TypeTraits>();
+        op.type.traits->copyable = false;
+        (*program.structures)[name] = &op;
+        program.closure_environments.push_back(std::move(made));
+        return op.type;
+    }
+    // `await op`: only in an `async fn` (E0920); `op` is an `async fn` call's operation or a
+    // value whose type implements std::task::Operation (E0921); the result is the operation's
+    // (`R fails E` stays a result: `try await`).
+    void await_expression(E& e) {
+        if (!current_function || !current_function->async_function) {
+            s.fail("E0920",
+                   "`await` is allowed only in an `async fn`; a sync caller runs the operation "
+                   "with an executor (`task::block_on(op)`)",
+                   e->span);
+        }
+        expression(e->args[0]);
+        const Type& op = e->args[0]->type;
+        if (op.form == Type::Named) {
+            if (auto found = program.structures->find(op.name);
+                found != program.structures->end() && found->second->async_fn) {
+                e->type = found->second->async_fn->result;
+                return;
+            }
+            if (const auto* operation = task_interface("Operation");
+                operation && satisfies_interface(program, op, operation)) {
+                GenericParam bound;
+                bound.name = "O";
+                bound.interfaces.push_back({&unit, operation});
+                Type parameter{"O"};
+                parameter.form = Type::Parameter;
+                e->type = project_associated(program, bound, op,
+                                             projection_type(parameter, "Output", false));
+                return;
+            }
+        }
+        s.fail("E0921",
+               "`await` needs an operation (an `async fn` call or a std::task::Operation value), "
+               "found " +
+                   display(op),
+               e->args[0]->span);
+    }
+    const Interface* task_interface(std::string_view name) const {
+        for (const auto& u : program.units) {
+            if (u->module.name != "std.task") {
+                continue;
+            }
+            for (const auto& i : u->module.interfaces) {
+                if (i.name == name) {
+                    return &i;
+                }
+            }
+        }
+        return nullptr;
+    }
     const Interface* ops_interface(std::string_view name) const {
         for (const auto& u : program.units) {
             if (u->module.name != "std.ops") {
@@ -14326,6 +14417,10 @@ class Checker {
             }
         }
         switch (e->kind) {
+        case Expr::Await: {
+            await_expression(e);
+            break;
+        }
         case Expr::Try: {
             if (result.form != Type::Result) {
                 s.fail("E0302",
@@ -15316,7 +15411,7 @@ class Checker {
                     s.fail("E0830", message, e->span);
                 }
             }
-            e->type = result_type;
+            e->type = f.async_function ? async_operation(f) : result_type;
             e->kind = Expr::Call;
             // H2.1d: a call to a `never` fn has no value (void) and ends reachability.
             e->terminates = f.never_result;
@@ -17766,6 +17861,9 @@ class Checker {
         scopes.emplace_back();
         result = f.result;
         current_function = &f;
+        if (f.async_function) {
+            async_signature(f);
+        }
         // An unsafe fn body is not an unsafe block (D556); the caller's depth comes back after.
         const DepthRestore depth(unsafe_depth, 0);
         for (auto& p : f.parameters) {

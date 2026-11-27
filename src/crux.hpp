@@ -1099,6 +1099,8 @@ struct Expr {
         Variant,
         Match,
         Try,
+        // R9 step 3: `await op`, args = {op}; the operation's result (`R` / `R fails E`).
+        Await,
         ArrayLiteral,
         ArrayRepeat,
         Index,
@@ -1435,6 +1437,8 @@ struct Function {
     // L-7 slice 3: `const fn`; const_ready once its checked body passed the v1 subset
     // (const_eval::refused_construct), so constant contexts may run it.
     bool const_fn = false;
+    // R9 step 3: `async fn`: a call returns an operation (Structure::async_fn), `await` inside.
+    bool async_function = false;
     bool const_ready = false;
     // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
     // E0802 by the checker); a call outside a context enabling them is E0851.
@@ -1624,6 +1628,9 @@ struct Structure {
     // R4d d3 (D746): the anonymous ref struct of a capturing closure literal (fields = the
     // captures as `&T` / `&mut T`); calling a value of it calls `closure` with `&v` / `&mut v`.
     Function* closure = nullptr;
+    // R9 step 3 (docs/architecture/async.md 2.1): the anonymous operation type a call of this
+    // `async fn` returns (no fields until the async transform lays out its frame).
+    const Function* async_fn = nullptr;
     Span span;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     std::vector<Field> fields;
