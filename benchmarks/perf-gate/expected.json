@@ -28,7 +28,8 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2083635
+     "link_input_bytes": 2083635,
+     "units_summarized": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -41,7 +42,8 @@
      "instances": 0,
      "modules_checked": 0,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 0
+     "link_input_bytes": 0,
+     "units_summarized": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -50,11 +52,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1084702,
-     "borrow_work": 384441,
+     "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1240371,
-     "link_input_bytes": 2083717
+     "link_input_bytes": 2083717,
+     "units_summarized": 20
     },
     "public": {
      "functions_lowered": 36,
@@ -63,15 +66,16 @@
      "cgus_reused": 19,
      "processes_spawned": 1,
      "bytes_hashed": 1084911,
-     "borrow_work": 384498,
+     "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1175404,
-     "link_input_bytes": 2083980
+     "link_input_bytes": 2083980,
+     "units_summarized": 18
     }
    },
-   "recorded_utc": "2026-11-27T17:47:38+00:00",
-   "reason": "P2 a0 + b5: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
+   "recorded_utc": "2026-11-27T17:49:42+00:00",
+   "reason": "P2 b4: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -91,7 +95,8 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2083635
+     "link_input_bytes": 2083635,
+     "units_summarized": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -104,7 +109,8 @@
      "instances": 0,
      "modules_checked": 0,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 0
+     "link_input_bytes": 0,
+     "units_summarized": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -113,11 +119,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1084702,
-     "borrow_work": 384441,
+     "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1240371,
-     "link_input_bytes": 2083717
+     "link_input_bytes": 2083717,
+     "units_summarized": 20
     },
     "public": {
      "functions_lowered": 36,
@@ -126,15 +133,16 @@
      "cgus_reused": 19,
      "processes_spawned": 1,
      "bytes_hashed": 1084911,
-     "borrow_work": 384498,
+     "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1175404,
-     "link_input_bytes": 2083980
+     "link_input_bytes": 2083980,
+     "units_summarized": 18
     }
    },
-   "recorded_utc": "2026-11-27T17:47:38+00:00",
-   "reason": "P2 a0 + b5: all scenarios carry modules_checked, object_bytes_rehashed, link_input_bytes; new public scenario (early cutoff, hub + 1 direct importer rebuilt); cold / noop / one-body unchanged",
+   "recorded_utc": "2026-11-27T17:49:42+00:00",
+   "reason": "P2 a0 + b5 + b4: every scenario carries modules_checked, object_bytes_rehashed, link_input_bytes, units_summarized; one-body borrow_work 384441 -> 19223 (module summaries skip unchanged plain bodies), public scenario from b5",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -358,6 +366,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-27T17:47:38+00:00",
    "reason": "P2 a0 + b5: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-27T17:49:42+00:00",
+   "reason": "P2 a0 + b5 + b4: every scenario carries modules_checked, object_bytes_rehashed, link_input_bytes, units_summarized; one-body borrow_work 384441 -> 19223 (module summaries skip unchanged plain bodies), public scenario from b5"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-27T17:49:42+00:00",
+   "reason": "P2 b4: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
   }
  ]
 }

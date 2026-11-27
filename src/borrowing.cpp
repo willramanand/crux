@@ -6,6 +6,7 @@
 #include "borrow_view.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
+#include "summary.hpp"
 
 #include <array>
 #include <atomic>
@@ -8067,8 +8068,15 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     }
     const auto visits = [&](size_t index) { return !root_only || index == 0; };
     const std::vector<size_t> order = root_only ? std::vector<size_t>{0} : program.order;
+    // P2 b4: a summarized unit's plain bodies keep their recorded bits and are not walked; a
+    // plain body that reports here is never summarized.
+    auto* const summaries = root_only ? nullptr : program.body_summaries;
+    if (summaries) {
+        apply_summary_bits(program);
+    }
     for (size_t index : order) {
         auto& unit = *program.units[index];
+        const bool skipped = summaries && summaries->skips(index);
         for (auto& function : unit.module.functions) {
             if (function.c_abi == Function::CAbi::Extern || function.builtin) {
                 // R6a.1: no body; C never replaces a Crux owner through a parameter.
@@ -8076,17 +8084,31 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
                 function.replacement_spans.assign(function.parameters.size(), Span{});
                 continue;
             }
+            const bool plain = summaries && summary_plain_function(function);
+            if (plain && skipped) {
+                continue;
+            }
             const size_t first = unit.source->diagnostics.size();
+            const size_t warned = unit.source->warnings.size();
+            // A plain body that reports anything makes its unit unsummarizable (P2 b4).
+            const auto taint = [&] {
+                if (plain && (unit.source->diagnostics.size() != first ||
+                              unit.source->warnings.size() != warned)) {
+                    summaries->tainted[index] = 1;
+                }
+            };
             Replay replay;
             try {
                 recover(*unit.source, [&] { check_body(*unit.source, function, program, replay); });
             } catch (const Stop&) {
+                taint();
                 add_work();
                 if (log) {
                     log->record(*unit.source, function, first, borrow_work(), replay);
                 }
                 throw;
             }
+            taint();
             add_work();
             if (log) {
                 log->record(*unit.source, function, first, borrow_work(), replay);

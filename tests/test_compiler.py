@@ -13690,6 +13690,38 @@ fn main():i32{
         box.write_text(box.read_text().replace("pub w: i32", "pub w: i64"))
         self.assertEqual(build(), (3, 1))
 
+    def test_module_summaries(self):
+        # P2 b4: an unchanged unit's plain bodies skip check + borrow check via its keyed
+        # summary; the build matches CRUX_INTERNAL_SUMMARIES=off. A planted, forged or truncated
+        # summary file is refused (counter 0, build still correct).
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { let a = lib::twice(3); return a + 1; }",
+            "lib.cx": "module lib; pub fn twice(x: i32): i32 { let y = x * 2; return y; }"
+                      " fn unused(v: i32): i32 { let w = v; return w; }"})
+        main = source.parent / "main.cx"; executable = source.parent / "sum.exe"
+        timing = source.parent / "t.json"; cache = source.parent / "cache"
+        def build(code, env=None):
+            result = self.invoke("build", source, "-o", executable, "--cache-root", cache,
+                                 "--timings", timing, "--format", "json", env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, code)
+            return json.loads(timing.read_text())["counters"]["units_summarized"]
+        self.assertEqual(build(7), 0)
+        main.write_text(main.read_text().replace("a + 1", "a + 2"))
+        self.assertEqual(build(8), 1)
+        main.write_text(main.read_text().replace("a + 2", "a + 3"))
+        self.assertEqual(build(9, {"CRUX_INTERNAL_SUMMARIES": "off"}), 0)
+        files = sorted(cache.rglob("summaries"))
+        self.assertEqual(len(files), 1, files)
+        good = files[0].read_bytes()
+        forged = bytearray(good); forged[-3] ^= 1
+        for step, bad in enumerate([bytes(forged), good[:-5], b"crux-summary-1\nmac " + b"0" * 64 + b"\n"]):
+            files[0].write_bytes(bad)
+            main.write_text(main.read_text().replace(f"a + {3 + step}", f"a + {4 + step}"))
+            self.assertEqual(build(10 + step), 0, step)
+        main.write_text(main.read_text().replace("a + 6", "a + 7"))
+        self.assertEqual(build(13), 1)
+
     def test_generic_types(self):
         # R4c c5 slice 1 (D471-D473): generic structs / enums check once with opaque fields;
         # each `Pair<u8, u64>` is its own nominal instance (fields re-resolved with the args):
@@ -21437,7 +21469,7 @@ fn main(): i32 {
             self.assertEqual(sorted(data["counters"]),["borrow_work","bytes_hashed","cgus_built","cgus_reused",
                                                        "functions_lowered","instances","ir_instructions",
                                                        "link_input_bytes","modules_checked","object_bytes_rehashed",
-                                                       "processes_spawned"])
+                                                       "processes_spawned","units_summarized"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
         # Link only: code generation runs in process, the panic runtime is embedded.

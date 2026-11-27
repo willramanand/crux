@@ -8,6 +8,7 @@
 #include "memory_ops.hpp"
 #include "stack.hpp"
 #include "stage_timer.hpp"
+#include "summary.hpp"
 #include "target.hpp"
 
 #include <algorithm>
@@ -24,6 +25,25 @@
 #include <vector>
 
 namespace crux {
+namespace {
+// P2 b4: grows whenever a body check reports in `source` or adds program-wide state (counted
+// creations / lookups in body_effects, plus every registry a body may add to). Memos are left
+// out: they hold the same answer whoever fills them.
+uint64_t body_effect_mark(const Program& program, const Source& source) {
+    uint64_t mark = program.body_effects + source.diagnostics.size() + source.warnings.size();
+    mark += program.structures ? program.structures->size() : 0;
+    mark += program.enumerations ? program.enumerations->size() : 0;
+    mark += program.conformances.size() + program.associated_types.size() +
+            program.associated_consts.size() + program.conformance_methods.size() +
+            program.conformance_homes.size() + program.conformance_conditions.size() +
+            program.sealed_methods.size() + program.instance_bound_checks.size() +
+            program.deferred_storage.size() + program.unsettled_instances.size() +
+            program.result_shapes.size() + program.closure_environments.size() +
+            program.async_polls.size() + program.structure_instances.size() +
+            program.enumeration_instances.size() + program.const_functions.size();
+    return mark;
+}
+} // namespace
 const Unit* exact_unit(const Program& program, const Unit& unit, const std::string& prefix) {
     auto logical = unit.module.name;
     if (!unit.package_id.empty()) {
@@ -3123,6 +3143,7 @@ std::string atomic_lock_free(const Program& program, const Type& value) {
 // re-resolved from the template's written types with the parameters bound).
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
                    std::vector<Type> args, Unit* use, Span use_span) {
+    ++program.body_effects; // P2 b4
     const auto& generics = structure ? structure->generics : enumeration->generics;
     bool defer_bounds = false;
     if (use && !program.navigating) {
@@ -3866,6 +3887,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 }
 // The enum behind a resolved `T fails E` (created by the first unit that resolves it, D242).
 Type result_shape(Program& program, Unit& unit, const Type& result, Span span) {
+    ++program.body_effects; // P2 b4
     if (auto found = program.enumerations->find(result.name);
         found != program.enumerations->end()) {
         auto& shape = *found->second;
@@ -7737,6 +7759,7 @@ class Checker {
                           interface->module_name + '.' + interface->name;
         cast->field_names = std::move(slots);
         if (std::ranges::any_of(slot_calls, [](const auto& c) { return c != nullptr; })) {
+            ++program.body_effects; // P2 b4
             cast->dyn_slot_calls =
                 std::make_shared<const std::vector<std::shared_ptr<const InstanceCall>>>(
                     std::move(slot_calls));
@@ -8242,6 +8265,7 @@ class Checker {
             e->link_name = instance_link_name(f.link_name, call->args);
         }
         e->instance_call = std::move(call);
+        ++program.body_effects; // P2 b4
         Type made = substitute(f, f.result, bound);
         // R8.1: `R fails E` with R bound here names a result shape nothing spelled yet
         // (`Result<i32, i32>`); register it so a match on the call finds its enum. Also when it
@@ -9701,6 +9725,7 @@ class Checker {
     // mutates x), so the b6 / b7 engine holds the loans to the value's last use. The closure fn
     // gets the hidden first param `$env: &Env` (Fn) / `&mut Env` (FnMut).
     void closure_value(E& e, Function& closure, const std::optional<Type>& expected) {
+        ++program.body_effects; // P2 b4
         // d3 slice 4 (D749): a closure nested in a closure captures the enclosing closure's own
         // params / locals like any local. d3 slice 5 (D750): a name from beyond it is the
         // enclosing closure's own capture (its scan took the inner captures), so the inner env
@@ -13052,6 +13077,7 @@ class Checker {
     // The operation type a call of async fn `f` returns: `<module>.<f>$op`, noncopyable, made
     // once per fn (the transform gives it the frame's fields).
     Type async_operation(const Function& f) {
+        ++program.body_effects; // P2 b4
         // The fn's own module (a call may come from another): its link name is
         // `crux_fn_<module>$<name>`.
         std::string home = module.name;
@@ -13759,6 +13785,7 @@ class Checker {
                 call.link_name = instance_link_name(write->link_name, instance->args);
             }
             call.instance_call = std::move(instance);
+            ++program.body_effects; // P2 b4
         }
         call.bound_interface = write->bound_interface;
         call.bound_arguments = write->bound_arguments;
@@ -18181,10 +18208,22 @@ class Checker {
                 ++index->probe_bodies_skipped;
                 continue;
             }
+            // P2 b4: a summarized unit's plain bodies passed before with no effect; any other
+            // plain body that reports or reaches program-wide state is never summarized.
+            auto* const summaries = program.body_summaries;
+            const bool plain = summaries && summary_plain_function(f);
+            if (plain && summaries->skips(summaries->current)) {
+                continue;
+            }
+            const auto mark = plain ? body_effect_mark(program, s) : 0;
             const Unwind restore(*this);
             const bool checked = recover(s, [&] { body(f); });
             if (f.const_fn && checked) {
                 recover(s, [&] { const_fn_subset(f); });
+            }
+            if (plain && body_effect_mark(program, s) != mark &&
+                summaries->current < summaries->tainted.size()) {
+                summaries->tainted[summaries->current] = 1;
             }
         }
         if (!focused) {
@@ -22982,6 +23021,9 @@ class Phases {
                 });
             }
             propagate();
+            if (program.body_summaries) {
+                program.body_summaries->enter_unit(program, index); // P2 b4
+            }
             checkers[index]->run(executable && index == 0);
             for (const auto& shape : program.result_shapes) {
                 recover(*unit.source, [&] {

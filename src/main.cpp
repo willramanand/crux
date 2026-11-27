@@ -21,6 +21,7 @@
 #include "noop.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
+#include "summary.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -409,6 +410,11 @@ void spin_for(uint64_t milliseconds) {
     while (std::chrono::steady_clock::now() < until) {
         sink = sink + 1;
     }
+}
+// P2 b4: set once a build met a stale summary; its rerun records summaries but reads none.
+bool& summaries_retry() {
+    static bool retry = false;
+    return retry;
 }
 // Test-only (R3d.5): one JSON line per borrow fact, `{"kind":"move"|"loan", ...}`, byte spans.
 void write_borrow_facts(const std::string& path, const BorrowFacts& facts) {
@@ -1099,10 +1105,45 @@ static int run_compiler(int argc, char** argv) {
             import.alias = "__crux_t" + std::to_string(i);
             module.imports.push_back(std::move(import));
         }
+        // P2 b4 (src/summary.hpp): module summaries on plain debug builds that reach the CGU
+        // store; every mode that reads checked bodies elsewhere (layout / lint / docs / header /
+        // emit-obj / panic gate / borrow facts / O2's whole-program CGU) runs without them.
+        std::optional<BodySummaries> summaries;
+        const auto summary_file = fs::absolute(cache_root / request_slot / "summaries");
+        if (command != "check" && !release && !emit_obj && !emit_llvm && fault == IrFault::None &&
+            !library && header_path.empty() && layout_path.empty() && !lint_check && !doc_check &&
+            !doc_command && !fuzzer && panic_gate.entries.empty() &&
+            panic_gate.allowlist_path.empty() && !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
+            environment_value("CRUX_INTERNAL_SUMMARIES") != "off") {
+            summaries.emplace();
+            summaries->read = !summaries_retry();
+            summaries->context = compiler_identity + "\n" + target_description_json(*selected) +
+                                 "\ncommand=" + command + (test_build ? " test" : "") +
+                                 "\nconditions=" + build_conditions_key(build) +
+                                 "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key;
+        }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
                                 source_plan ? &*source_plan : nullptr, build);
         });
+        if (summaries) {
+            summaries->secret = secret_value ? *secret_value : cache_secret();
+            if (summaries->read) {
+                uint64_t source_bytes = 0;
+                for (const auto& unit : program.units) {
+                    source_bytes += unit->source->text.size();
+                }
+                timings.measure("summary_read", [&] {
+                    check_cache_links(cache_root, request_slot);
+                    if (auto file = read_summaries(summaries->secret, summary_file,
+                                                   summary_size_bound(source_bytes))) {
+                        summaries->loaded = std::move(*file);
+                    }
+                });
+            }
+            summaries->begin(program);
+            program.body_summaries = &*summaries;
+        }
         checks[active] = syntax_failed ? "failed" : "passed";
         const auto& entry_module = program.units[0]->module;
         // P2 a0: stage `output_guard` (one same_path per unit, ~0.5 s per build at 1M).
@@ -1409,6 +1450,28 @@ static int run_compiler(int argc, char** argv) {
         fs::create_directories(cache);
         const auto object_directory = fs::absolute(cache_root / "objects");
         fs::create_directories(object_directory);
+        // P2 b4: each unit's CGU input after the borrow check (memos dropped: the summary
+        // predictions filled them before the bodies' bits existed); a skipped unit's must equal
+        // the one its summary recorded, else the build reruns without summaries.
+        std::vector<std::string> unit_inputs;
+        if (summaries) {
+            timings.measure("summary_verify", [&] {
+                program.interface_surfaces.reset();
+                program.deep_interface_hashes.reset();
+                unit_inputs.reserve(program.units.size());
+                for (size_t u = 0; u < program.units.size(); ++u) {
+                    unit_inputs.push_back(
+                        unit_input_digest(program, u, &timings.counters.bytes_hashed));
+                    if (summaries->skips(u) &&
+                        std::string_view(unit_inputs.back()) !=
+                            std::string_view(
+                                reinterpret_cast<const char*>(summaries->used[u]->input.data()),
+                                hash_size)) {
+                        throw SummaryStale{};
+                    }
+                }
+            });
+        }
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
         const auto cgus = timings.measure("partition", [&] { return partition(program, release); });
         timings.counters.instances = cgus.instances.size(); // R4c c4 (D117)
@@ -1475,7 +1538,7 @@ static int run_compiler(int argc, char** argv) {
                  release, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
                  unsafe_checks_key,
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol},
-                program, cgus, &timings.counters.bytes_hashed);
+                program, cgus, &timings.counters.bytes_hashed, summaries ? &unit_inputs : nullptr);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
             }
@@ -1513,6 +1576,15 @@ static int run_compiler(int argc, char** argv) {
                    !sanitizer_runtime_missing(*selected, sanitize, output) &&
                    (vendor_needed.empty() || fs::is_regular_file(third_party_notices_path(output)));
         });
+        // P2 b4: a skipped unit has no checked plain bodies to lower; its CGUs must all hit.
+        if (summaries) {
+            for (const auto i : misses) {
+                if (cgus.cgus[i].whole_program || summaries->skips(cgus.cgus[i].unit)) {
+                    throw SummaryStale{};
+                }
+            }
+            timings.counters.units_summarized = summaries->skipped_units;
+        }
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;
         if (!hit) {
@@ -2169,6 +2241,20 @@ static int run_compiler(int argc, char** argv) {
                 replace_file(header_path, header_text);
             }
         }
+        // P2 b4: this build's summaries (every unit no plain body tainted), beside the input
+        // manifest's slot; unchanged bytes are left alone.
+        if (summaries) {
+            timings.measure("summary_write", [&] {
+                check_cache_links(cache_root, request_slot);
+                const auto text =
+                    format_summaries(summaries->secret, collect_summaries(program, unit_inputs));
+                const auto current = read_bounded(summary_file, text.size() + 1);
+                if (current.status != BoundedRead::Ok || current.text != text) {
+                    fs::create_directories(summary_file.parent_path());
+                    replace_file(summary_file, text);
+                }
+            });
+        }
         // P1c 15 (D42): the input manifest, written last: it vouches for the CGU manifest and
         // the executable now on disk. Builds that bypass the store leave none behind.
         {
@@ -2277,6 +2363,8 @@ static int run_compiler(int argc, char** argv) {
                     ? "unsupported"
                     : "failed";
         }
+    } catch (const SummaryStale&) {
+        throw; // P2 b4: main() reruns the build without reading summaries
     } catch (const std::exception& e) {
         source.diagnostics.push_back({"E9000", e.what(), {0, 0}, std::nullopt});
         if (!active.empty()) {
@@ -2290,7 +2378,16 @@ static int run_compiler(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         // The whole invocation, destructors included, runs on the frontend stack (stack.hpp).
-        return crux::run_on_frontend_stack([&] { return run_compiler(argc, argv); });
+        // P2 b4: a stale module summary throws before anything is published; the build then
+        // reruns once with summaries recorded but not read.
+        return crux::run_on_frontend_stack([&] {
+            try {
+                return run_compiler(argc, argv);
+            } catch (const crux::SummaryStale&) {
+                summaries_retry() = true;
+                return run_compiler(argc, argv);
+            }
+        });
     } catch (const std::exception& error) {
         std::fprintf(stderr, "cruxc: fatal error: %s\n", error.what());
     } catch (...) {

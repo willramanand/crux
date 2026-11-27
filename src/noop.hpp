@@ -44,6 +44,8 @@ struct Counters {
     uint64_t modules_checked = 0;
     uint64_t object_bytes_rehashed = 0;
     uint64_t link_input_bytes = 0;
+    // P2 b4: units whose plain bodies a module summary skipped (check + borrow check).
+    uint64_t units_summarized = 0;
     void count_ir(const std::string& ir);
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped. P2 a0
