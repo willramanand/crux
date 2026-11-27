@@ -296,22 +296,22 @@ Profiles: cdb non-invasive stack sampler on a `-O2 -g` cruxc (WPR needs elevatio
 
 Causes (typecheck flat to 0.3.20, two steps after):
 - 0.3.20 -> 0.3.21 (+4.9 s): 8652c6d0 `Wide = _BitInt(256)` (R1d). `Checker::integer`'s per-digit range check
-  divided 256 bits (compiler-rt loop): 28% exclusive of the tip bodies phase. Fix e82a4d28: multiply, then compare.
+  divided 256 bits (compiler-rt loop): 28% exclusive of the tip bodies phase. Fix b3d98670: multiply, then compare.
 - 0.3.22 -> 0.4.0 (+4.7 s; 74b313d5 R4c c7, in 0.3.23 by ancestry, release not timed): `ops_interface` scanned every unit per operator expression
-  (modules x operators): 16% of tip bodies. Fix d42702b1: std module units found once per unit count.
+  (modules x operators): 16% of tip bodies. Fix 02b6ed02: std module units found once per unit count.
 - Next in the fixed profile: `user_operand` / `distinct_structure` walked `program.structures` +
-  `enumerations` (program-wide string-keyed std::map) for every scalar operator. Fix 71f9c16a: scalar names
+  `enumerations` (program-wide string-keyed std::map) for every scalar operator. Fix 28aaf5b5: scalar names
   are reserved (E0101) -> early out.
-- Heap: ~31% of `reference_loans` + 7% of bodies in the NT heap. Fix 20dd3026: cruxc manifest `SegmentHeap`.
+- Heap: ~31% of `reference_loans` + 7% of bodies in the NT heap. Fix f10d96a0: cruxc manifest `SegmentHeap`.
 
 | A/B, 1M one-body (paired run)           | CPU ms | ratio | resolve_and_typecheck | load | loans |
 |-----------------------------------------|-------:|------:|----------------------:|-----:|------:|
-| tip 5ec00ca6 / fix1 (integer + ops)     | 26569 / 20486 | 0.77x | 12801 / 6974 | 5199 / 5265 | 4444 / 4339 |
+| tip 6f0a3dce / fix1 (integer + ops)     | 26569 / 20486 | 0.77x | 12801 / 6974 | 5199 / 5265 | 4444 / 4339 |
 | fix1 / fix2 (+ scalar early out)        | 20486 / 19415 | 0.95x |  6974 / 5435 | flat | flat |
 | fix2 / + segment heap (5 samples)       | 19304 / 18411 | 0.95x |  flat        | 0.82x | 0.92x |
 | fix2 / + segment heap, 100k (9 samples) | 1686 / 1659   | 0.98x (noise) | | | |
 
-Tip -> a2: 1M one-body CPU ~0.69x, typecheck ~0.43x. Gate `frontend-scaling` (slow): tip 19.4x FAIL (100k
+Tip -> a2: 1M one-body CPU ~0.69x, typecheck ~0.43x. Gate `frontend-scaling` (ctest label `perf-target`, not `slow`: known red, so G3 / G4 / G10 exclude it; a2b moves it back to `slow` once it passes; run it with `ctest -L perf-target`): tip 19.4x FAIL (100k
 1430 ms, 1M 27706 ms); a2 tip 15.6-17.9x, still FAIL (D-P2.14). Not superlinear by creep alone: 0.3.13 is
 already 13.2x (100k 978 ms; typecheck 18.6x), and local-only phases scale > 10x too (parse 12x, loans 20x)
 -> program-wide std::map lookups (`structures`, `functions`, scopes) + heap growth + cache misses at 1M,
