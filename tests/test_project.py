@@ -807,6 +807,22 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('test result: ok. 1 passed; 0 failed; 2 skipped; 0 filtered out',human.stdout)
         self.assertNotIn('crux-test-skip',human.stdout)
 
+    def test_unit_test_count_is_not_capped(self):
+        # P2 a1 (Vortex shape, ~5000 root-package tests): one `--crux-test-run` argv with every
+        # index overflowed the Windows command line ("PKG0002: cannot launch"); runs are now
+        # batched. A failing test in a later batch still restarts the binary and is reported.
+        app=self.new('unit-tests-many')
+        count=6000
+        tests=''.join('test "t%d" { assert(%s); }'%(i,'false' if i==4000 else 'true')
+                      for i in range(count))
+        (app/'src/main.cx').write_text('module main; fn main():i32{ return 0; }'+tests)
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline',expected=1,
+                           timeout=600)
+        self.assertEqual(report['test_summary'],{'passed':count-1,'failed':1,'skipped':0,'filtered':0})
+        status={c['name']:c['status'] for c in report['test_cases']}
+        self.assertEqual(status['t4000'],'fail')
+        self.assertEqual(status['t%d'%(count-1)],'pass')
+
     def test_unit_tests_of_modules_nothing_imports(self):
         # A module under src/ that no import reaches still has its tests run (old: skipped
         # silently, `1 passed` with the module's failing test unseen); nested modules too.

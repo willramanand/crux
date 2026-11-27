@@ -525,10 +525,20 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     };
     constexpr int skip_status = 77;
     size_t next = 0;
+    // P2 a1: one run's argv stays under the Windows command-line limit (32767 UTF-16 units,
+    // quotes included), so a package with thousands of tests runs them in batches.
+    constexpr size_t test_run_command_limit = 16384;
     while (next < pending.size()) {
         std::vector<std::string> run{binary.string(), "--crux-test-run"};
-        for (size_t k = next; k < pending.size(); ++k) {
-            run.push_back(std::to_string(pending[k]));
+        size_t length = binary.string().size() + 20;
+        size_t batch_end = next;
+        for (; batch_end < pending.size(); ++batch_end) {
+            auto index = std::to_string(pending[batch_end]);
+            if (batch_end > next && length + index.size() + 3 > test_run_command_limit) {
+                break;
+            }
+            length += index.size() + 3; // quotes + separator
+            run.push_back(std::move(index));
         }
         auto result = crux::capture_process(run, program_output_limit);
         std::optional<size_t> current;
@@ -575,6 +585,9 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             continue;
         }
         if (!current) {
+            if (next == batch_end && next < pending.size()) {
+                continue; // this batch ran to the end: start the next one
+            }
             if (next < pending.size()) {
                 // Ended between tests (not a panic inside one): every remaining test fails.
                 for (; next < pending.size(); ++next) {
