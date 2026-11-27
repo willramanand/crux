@@ -88,7 +88,10 @@ P2a (measure, creep, O2):
 - a3 [O] O2 A/B whole / per-module / per-module + ThinLTO (`src/codegen/cgu.cpp:13`, `:36`). Gate: 100k O2 cold
   <= 1.0x C++ twin Win + Linux; 5 kernels in band; generated-program runtime <= 1.05x whole-program; O2 fuzz green.
 - a4 [O] O2 incremental: per-CGU O2 + ThinLTO incremental cache. Gate: 100k O2 one-body - O0 one-body <= C++ O2
-  one-body (public same); `cgus_built` exact; `incremental_fuzz.py` at O2; cache security tests.
+  one-body (public same); `cgus_built` exact; `incremental_fuzz.py` at O2; cache security tests. Done (D-P2.31,
+  Notes `### a4`): exact + fuzz + security met; time gate missed (720 vs 392 ms) = frontend -> a4b.
+- a4b [O] Summaries at --release (D-P2.24 lift): skipped units keep parsing / checking copyable bodies (<= 1 KB or
+  `inline`) for O2 copies. Gate: a4's time gate; O2 fuzz summaries on vs off differ in path, 0 failed.
 - a5 [O] Linux ~2x Win at O2 (1M 565 vs 302 s): perf vs WPA, same commit. Gate: named cause with data; ours ->
   Linux / Win <= 1.25x, else recorded.
 - a6 [O] Fast-dev O1 profile (old 20b). Gate: 100k one-body 1-2 s; kernels <= 2x O2; budgets row.
@@ -184,13 +187,20 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - D-P2.30 (a3) O2 default = per-module CGUs (+ D36 buckets) with cross-unit body copies: a call into another
   unit lowers the callee as an `internal` copy in the caller's CGU when small (<= 1 KB source or `inline`, not
   `noinline`), plus every private fn that copy reaches (any size) -> private fns stay `internal` in their own
-  CGU (kernels = whole-program machine code). Instances not placed -> own `linkonce_odr` copy. Key folds the import
-  closure's source (`crux-cgu-8`; landed after b5's 7). `CRUX_INTERNAL_O2_CGUS=whole` = A/B hook. ThinLTO rejected (C API writes no
+  CGU (kernels = whole-program machine code). Instances not placed -> own `linkonce_odr` copy. Key folded the import
+  closure's source (`crux-cgu-8`; landed after b5's 7; a4 replaces the fold by D-P2.31). `CRUX_INTERNAL_O2_CGUS=whole` = A/B hook. ThinLTO rejected (C API writes no
   summaries; kernels worse); available_externally copies rejected (map 1.10-1.19x). Alt: whole + ThinLTO in a4.
+- D-P2.31 (a4) O2 incremental = recorded copy keys, no ThinLTO cache: lowering records every other-unit fn a CGU
+  referenced (`IrCounts::cross_unit_callees`); `<slot>/copies` (`crux-cgu-copies 1`, keyed MAC, bound max(16 MiB,
+  64 KiB x CGUs)) keeps them per cgu_keys base key; key = `copy_key(base, callees, answers)`: copy -> copied
+  unit's unit input (+ instance type-arg layouts), call -> callee unit's interface surface hash. No record ->
+  rebuild. Copy reach = per unit (edit any body of a unit -> every CGU that copied anything from it rebuilds).
+  Alt: per-function body hashes (exact, but private reach + spans; later if the 100k gate needs it).
 
 ## Format-bump plan
 
-- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 7 at b5, 8 at a3 (done: O2 strategy + import-closure bodies; 6 skipped); `crux-cgu-unit-3` (`:240`) -> 4 at b5;
+- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 7 at b5, 8 at a3 (done: O2 strategy + import-closure bodies; 6 skipped; a4 drops the fold
+  inside 8: unmerged, old keys only miss) + new `<slot>/copies` `crux-cgu-copies 1` (a4); `crux-cgu-unit-3` (`:240`) -> 4 at b5;
   `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`; surface audit (b4 s2): `crux-iface-2` -> 3,
   `crux-deep-12` -> 13.
 - Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
@@ -203,7 +213,11 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 
 ## Security review points
 
-- a4: O2 + ThinLTO caches under P1c 14 rules (keyed MAC, forged / foreign, bounds, lock + rename).
+- a4: O2 + ThinLTO caches under P1c 14 rules (keyed MAC, forged / foreign, bounds, lock + rename). Done (no
+  ThinLTO cache): `copies` reader = size bound before read, MAC (constant time) before parse, count <= bytes / 5,
+  bases distinct, names ascending; record only picks a key (object still needs a MAC'd manifest entry + re-hash);
+  written by replace_file under the output lock, before the manifest. Tests: `tests/hash.cpp` copies_format,
+  `test_release_copy_keys_rebuild_exactly_the_copying_cgus` (forged file -> full rebuild, correct exit).
 - b4: summaries parsed every build, may ship in a cloned tree: MAC before parse, size / count bounds, depth guards,
   reader fuzz target, one test per mitigation.
 - b6: in-process lld argv never from cache records.
@@ -480,3 +494,29 @@ Earlier quiet Win run (plain per-module, no copies): module 2080 / whole 35278 /
 - O2 incremental fuzz (`incremental_fuzz.py --release --generic`): 40 sequences, 148 ops, 0 failed.
 - Guards: `test_release_body_edit_rebuilds_the_callers_copy` (fails with the deep-import fold removed: stale
   copy links, exit 0 not 1); link-size `multi` O2 pin back to `{main}` (copied private `utf8::step` inlines).
+
+### a4 O2 incremental (2026-11-27, Win, Release, `--debug=none`, quiet: 0 of 20 samples contended)
+
+Data: `benchmarks/performance/2026-11-27/p2-a4-ab-windows.json` (`benchmark_builds.py --clock cpu --wait-idle 30`,
+5 paired samples, candidate = a4 tip, baseline = a3 tip `c8722766`). Design D-P2.31 (copy keys, no ThinLTO).
+
+| 100k (median ms)      | a4 wall | a4 CPU | a3 wall | a3 CPU | A/B CPU | C++ wall |
+|-----------------------|--------:|-------:|--------:|-------:|--------:|---------:|
+| O0 one-body           | 294     | 350    | 290     | 341    | 1.05x   | 338      |
+| O0 public             | 338     | 489    | 334     | 501    | 0.98x   | 440      |
+| O2 one-body           | 1014    | 1127   | 1056    | 1962   | 0.57x   | 392      |
+| O2 public             | 1091    | 2964   | 1584    | 16665  | 0.18x   | 525      |
+
+- Gate MISSED: O2 one-body - O0 one-body = 720 ms > C++ O2 one-body 392 ms (public 753 > 525). Cause (one
+  `--timings` run, salt 3): `cgus_built` 2 of 201, `cgu_codegen` 100 ms + link 66 ms; the rest = frontend
+  (load 310 + typecheck 237 + reference_loans 185 ms) because summaries / lazy bodies are dev-only (D-P2.24):
+  O2 copies need other units' bodies. Fix = summaries at --release keeping copyable bodies (a4b).
+- Exact: copy keys rebuild the edited unit + exactly the CGUs that copied from it (unit granularity); a3's
+  closure fold rebuilt every importer (O2 public CPU 16.7 -> 3.0 s). `copies` file 128 KB at 100k (bound 16 MiB).
+- O2 fuzz (`incremental_fuzz.py --release --generic --flags --reexport`, 10k): summaries default 120 seq / 401
+  ops, `CRUX_INTERNAL_SUMMARIES=off` 120 seq / 429 ops, 0 failed. At --release both arms run without summaries
+  (D-P2.24), so "on vs off" is the same path until a4b.
+- Guards: `test_release_copy_keys_rebuild_exactly_the_copying_cgus` (both directions: body edit -> copier only,
+  call-only -> callee only, callee turning copyable -> caller, forged `copies` -> full rebuild then reuse);
+  `tests/hash.cpp` copies_format (round trip, foreign secret, every flipped byte, 14 grammar cases, bounds,
+  writer drops malformed / repeated bases). a3 nit (providers hashed twice) gone with the fold.

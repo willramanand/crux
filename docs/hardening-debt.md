@@ -2568,3 +2568,10 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: O2 unit key folds every deep import's whole source (coarse): any body edit in a deep dependency rebuilds every importer's CGU at O2; a4 needs per-body hashes | src/build_cache.cpp.
 - gap: generated-program runtime gate measured on an ~8 ms startup-dominated run (1.01-1.04x); kernels proven by identical object code, timings contended | fast-builds-p2.md Notes `### a3`.
 - skipped: G12 SKIP path (no WSL) checked by hand only; reviewer pass (fast mode); O2 fuzz 40 sequences at default size only | scripts/gates.ps1, scripts/incremental_fuzz.py.
+
+## P2 a4 O2 incremental (`p2-a4`, fast mode)
+- gap: gate missed: 100k O2 one-body - O0 one-body 720 ms > C++ O2 one-body 392 ms (public 753 > 525); codegen 100 ms, rest = frontend without summaries at --release (D-P2.24) -> a4b | fast-builds-p2.md Notes `### a4`.
+- gap: fuzz "summaries on vs off" at O2 runs the same path (summaries never at --release) until a4b | scripts/incremental_fuzz.py.
+- gap: copy reach per unit, not per body: any body edit in a unit rebuilds every CGU that copied anything from it | src/build_cache.cpp copy_key.
+- skipped: main.cpp "copy records over the bound" branch (file removed + note) tested only through next_copies in tests/hash.cpp, no project-level hook | src/main.cpp.
+- skipped: perf-gate O2 `cgus_built` row (exactness proven by test_release_copy_keys_* only); Linux O2 one-body not measured; reviewer pass (fast mode) | benchmarks/perf-gate/expected.json.
