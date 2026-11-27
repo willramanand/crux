@@ -2749,7 +2749,9 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                                   "' takes a type, not a constant",
                               written[i].span);
         }
-        auto arg = resolve_type(program, unit, written[i].type, written[i].span, locals);
+        auto arg = written[i].resolved
+                       ? written[i].type
+                       : resolve_type(program, unit, written[i].type, written[i].span, locals);
         if (arg.name == "void") {
             unit.source->fail("E0102", "a type argument must be a value type", written[i].span);
         }
@@ -6599,7 +6601,7 @@ class Checker {
             if (args) {
                 auto rewritten = std::make_shared<TypeArguments>();
                 for (const auto& a : *args) {
-                    rewritten->push_back(TypeArgument{a, nullptr, e->span});
+                    rewritten->push_back(TypeArgument{a, nullptr, e->span, true});
                 }
                 e->type_args = std::move(rewritten);
                 e->type_args_on_type = true;
@@ -6629,7 +6631,7 @@ class Checker {
         e->text = prefix + *name + e->text.substr(dot);
         auto rewritten = std::make_shared<TypeArguments>();
         for (const auto& a : *args) {
-            rewritten->push_back(TypeArgument{a, nullptr, e->span});
+            rewritten->push_back(TypeArgument{a, nullptr, e->span, true});
         }
         e->type_args = std::move(rewritten);
     }
@@ -8087,7 +8089,9 @@ class Checker {
                 if (written[i].value) {
                     s.fail("E0901", "const generic arguments are not checked yet", written[i].span);
                 }
-                bound[first + i] = resolve_local(written[i].type, written[i].span);
+                bound[first + i] = written[i].resolved
+                                       ? written[i].type
+                                       : resolve_local(written[i].type, written[i].span);
             }
         }
         if (instance && f.owner_generics && !e->args.empty()) {
@@ -13575,6 +13579,12 @@ class Checker {
         auto left = flag_left ? std::optional<Type>(*expected) : hint(e->args[0]);
         if (flag_element && left && *left == *flag_element) {
             flag_left = true; // `E.a | ..`: checked as the one-bit set too
+            left = *expected;
+        }
+        // RF2.d.6 (Rhift F-031): `.a | .b | .c` = `(.a | .b) | .c`; the untyped left chain
+        // checks as the expected set too (its own left variant then does).
+        if (flag_element && !left && e->args[0]->kind == Expr::Binary) {
+            flag_left = true;
             left = *expected;
         }
         // A borrowed operand (`a: &V`, `a == b`) selects the conformances of the pointee;

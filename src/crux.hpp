@@ -923,6 +923,9 @@ struct TypeArgument {
     Type type;
     std::shared_ptr<const Expr> value;
     Span span;
+    // RF2.d.6 (F-031): a checker-made argument already resolved (canonical `mod.Name`, which
+    // the calling unit may not be able to spell); instantiate_type takes it as is.
+    bool resolved = false;
 };
 using TypeArguments = std::vector<TypeArgument>;
 // `<T: A + B, const N: usize>` on a fn / struct / enum / alias (R4c c1, D114): parsed and kept

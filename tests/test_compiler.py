@@ -10656,6 +10656,22 @@ fn main():i32{
         self.native(source, exit_code=31)
         self.native(source, exit_code=31, mode="release")
 
+    def test_flags_alias_chains_and_foreign_static_calls(self):
+        # RF2.d.6 (Rhift F-031 reopened): `.depth | .compute | .timeline` was E0102 (the left
+        # `.depth | .compute` had no type), and `FeatureSet.empty()` in a module that imports
+        # only the alias was E0110 "unknown module qualification 'types::Feature'" (the
+        # rewritten `Flags<types.Feature>` re-resolved its canonical argument there).
+        self.import_program({
+            "main.cx": "module main;\nimport hal;\nfn main(): i32 {\n"
+                       "    return (hal::all().raw() + hal::none().raw()) as i32;\n}\n",
+            "types.cx": "module types;\nimport std::flags::Flags;\n"
+                        "pub enum Feature { depth, compute, timeline }\n"
+                        "pub type FeatureSet = Flags<Feature>;\n",
+            "hal.cx": "module hal;\nimport std::flags::Flags;\nimport types::FeatureSet;\n"
+                      "pub fn none(): FeatureSet { return FeatureSet.empty(); }\n"
+                      "pub fn all(): FeatureSet { return .depth | .compute | .timeline; }\n"},
+            exit_code=7)
+
     def test_generic_struct_fields_and_methods_project_params(self):
         # RF2.d.2 (Rhift F-030): `raw: B.Device` in `struct DeviceCore<B: Backend>` and
         # `&B.Device` in `fn DeviceCore.get` were E0003 "module-qualified types use '::'".
