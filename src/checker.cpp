@@ -23764,6 +23764,15 @@ std::string interface_text(const Module& module) {
             for (bool replaces : f.replaces_parameters) {
                 out << replaces;
             }
+            // P2 b4: every flag an importer's call check reads (E0830 unsafe, E0851 target
+            // features, reachability after a `never` call, `await` on an async / gen call): the
+            // module summaries predict the importer's check from this surface alone.
+            out << " unsafe=" << f.unsafe_function << " never=" << f.never_result
+                << " async=" << f.async_function << f.generator << " const=" << f.const_fn
+                << " features=";
+            for (const auto& feature : f.target_features) {
+                out << feature << ',';
+            }
             out << '\n';
             // D787 (crux-deep-11): an importer's lowering inlines a projection body, so the
             // body is interface: editing it rekeys every importer.

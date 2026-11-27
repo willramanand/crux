@@ -13722,6 +13722,55 @@ fn main():i32{
         main.write_text(main.read_text().replace("a + 6", "a + 7"))
         self.assertEqual(build(13), 1)
 
+    def test_module_summaries_callee_flags(self):
+        # P2 b4 (fix round 1): an importer's check reads its callees' `unsafe` / `never` /
+        # `@codegen::target_feature` flags, so a lib edit flipping one rekeys the importer's
+        # prediction: the same diagnostic as CRUX_INTERNAL_SUMMARIES=off, never a silent accept.
+        cases = [
+            # (a multi-statement body: a one-`return` body is an inline projection, whose line in
+            # the surface would rekey the importer on its own)
+            ("unsafe", "pub fn f(x: i32): i32 { let y = x; return y; }",
+             "pub unsafe fn f(x: i32): i32 { let y = x; return y; }",
+             "fn main(): i32 { let a = lib::f(3); return a; }", "E0830"),
+            ("never", "pub fn f(): never { while (true) {} }", "pub fn f() { }",
+             "fn main(): i32 { let a = 1; lib::f(); }", None),
+            ("feature", "pub fn f(x: i32): i32 { let y = x; return y; }",
+             '@codegen::target_feature("avx2") pub fn f(x: i32): i32 { let y = x; return y; }',
+             "fn main(): i32 { let a = lib::f(3); return a; }", "E0851")]
+        for name, before, after, main_body, code in cases:
+            with self.subTest(flag=name):
+                source = self.module_fixture({
+                    "main.cx": "module app; import lib; " + main_body,
+                    "lib.cx": "module lib; " + before})
+                lib = source.parent / "lib.cx"; executable = source.parent / "flags.exe"
+                cache = source.parent / "cache"
+                def build(root, env=None):
+                    return self.invoke("build", source, "-o", executable, "--cache-root", root,
+                                       "--format", "json", env=env)
+                self.assertEqual(build(cache).returncode, 0)
+                lib.write_text("module lib; " + after)
+                on = self.envelope(build(cache))
+                # A fresh cache root: the truth, with no summary and no cached build to reuse.
+                off = self.envelope(build(source.parent / "cache-off", {"CRUX_INTERNAL_SUMMARIES": "off"}))
+                self.assertEqual(off["status"], "error")
+                if code:
+                    self.assertEqual([d["code"] for d in off["diagnostics"]], [code], off)
+                self.assertEqual([d["code"] for d in on["diagnostics"]],
+                                 [d["code"] for d in off["diagnostics"]], on)
+        # The same flag is part of the importer's CGU key (summaries off): a caller that still
+        # checks after the edit must not keep its cached `unreachable` after the call.
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { let a = 5; lib::f(); return a; }",
+            "lib.cx": "module lib; pub fn f(): never { while (true) {} }"})
+        executable = source.parent / "never.exe"; cache = source.parent / "cache"
+        off = {"CRUX_INTERNAL_SUMMARIES": "off"}
+        built = self.invoke("build", source, "-o", executable, "--cache-root", cache, "--format", "json", env=off)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        (source.parent / "lib.cx").write_text("module lib; pub fn f() { }")
+        built = self.invoke("build", source, "-o", executable, "--cache-root", cache, "--format", "json", env=off)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertEqual(subprocess.run([str(executable)], timeout=20).returncode, 5)
+
     def test_module_summaries_key_borrow_budget(self):
         # P2 b4: a summary recorded with the borrow budget lifted must not skip the over-budget
         # body in a later default build (the context folds every input-manifest field).
