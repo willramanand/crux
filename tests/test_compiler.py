@@ -32613,9 +32613,14 @@ fn main(): i32 {
             "enum uses": ("enum E { a, b } " + "".join(f"type A{i} = u8; " for i in range(n))
                           + calls, "enum E { a, b } " + calls),
         }
+        # CPU time still inflates under host load (shared cores, caches), and only upward: take
+        # the best of three interleaved pairs so one unlucky run cannot fail the bound.
         for name, (indexed, baseline) in shapes.items():
             with self.subTest(shape=name):
-                self.assertLess(timed(indexed), 1.5 * timed(baseline) + 1.5)
+                pairs = [(timed(indexed), timed(baseline)) for _ in range(3)]
+                best_indexed = min(a for a, _ in pairs)
+                best_baseline = min(b for _, b in pairs)
+                self.assertLess(best_indexed, 1.5 * best_baseline + 1.5, pairs)
 
     def test_index_cannot_invalidate_its_base(self):
         # The base address is computed before the index; an index that frees or replaces the
