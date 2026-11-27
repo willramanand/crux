@@ -92,6 +92,30 @@ extern "C" Counter *counter_make() {
 }
 extern "C" uint32_t counter_refs() { return g_refs; }
 
+/* H9.3d (D-C398): drive a Crux-implemented ICounter (bind-c --com-implement) through the C++
+   member ABI: virtual calls, the hidden RetVal of GetPair / GetDesc. 0 = all pass. */
+extern "C" int counter_drive(Counter *c) {
+    int total = 0;
+    if (c->Add(5, &total) != 0 || total != 5) return 1;
+    if (c->Add(-1, &total) != (int32_t)0x80070057) return 2;
+    Pair p = c->GetPair(3);
+    if (p.x != 15 || p.y != -7) return 3;
+    Desc d = c->GetDesc();
+    if (d.a != 0x1122334455667788ull || d.b != 5 || d.c != 56 || d.d[4] != 99) return 4;
+    if (c->Count() != 5 || c->Poll() != 0) return 5;
+    c->Reset();
+    if (c->Count() != 0) return 6;
+    void *out = (void *)1;
+    if (c->QueryInterface(&IID_ICounter, &out) != 0 || out != c || c->Release() != 1) return 7;
+    if (c->QueryInterface(&IID_IUnknown, &out) != 0 || out != c || c->Release() != 1) return 8;
+    const Guid other = {1, 2, 3, {0}};
+    out = (void *)1;
+    if (c->QueryInterface(&other, &out) != (int32_t)0x80004002 || out != nullptr) return 9;
+    if (c->AddRef() != 2 || c->Release() != 1) return 10;
+    if (c->Query(0, &IID_ICounter, &out) != (int32_t)0x80004005 || out != nullptr) return 11;
+    return 0;
+}
+
 /* H9.3 Bstr: IText over the real oleaut32 allocator (the Crux side links oleaut32 through
    std::os::windows::bstr; nothing here names the library). */
 extern "C" __declspec(dllimport) wchar_t *__stdcall SysAllocStringLen(const wchar_t *, unsigned);
@@ -150,11 +174,14 @@ extern "C" uint32_t text_commit_mib() {
 
 MAIN = """module main;
 
+import bound;
 import bound::Desc;
 import bound::ICounter;
 import bound::IText;
 import bound::Pair;
+import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::memory;
 import std::os::windows::bstr::Bstr;
 import std::os::windows::com;
 import std::os::windows::com::Com;
@@ -162,6 +189,7 @@ import std::os::windows::com::IUnknown;
 
 extern C fn counter_make(): ICounter*;
 extern C fn counter_refs(): u32;
+extern C fn counter_drive(c: ICounter*): c_int;
 extern C fn text_make(): IText*;
 extern C fn text_commit_mib(): u32;
 
@@ -356,10 +384,92 @@ fn text_checks(): i32 fails com::HResult {
     return ok(0);
 }
 
+// H9.3d (D-C398): a Crux ICounter (bind-c --com-implement ICounter) the C++ twin drives.
+struct CruxCounter impl bound::ICounterImpl {
+    total: Atomic<i32>;
+}
+
+fn CruxCounter.Add(self: &CruxCounter, n: c_int, total: c_int*?): bound::HRESULT {
+    if (n < 0) {
+        return -2147024809; // E_INVALIDARG
+    }
+    let now = self.total.load() + n;
+    self.total.store(now);
+    if let out = total {
+        // SAFETY: an optional out total, written when given.
+        unsafe {
+            out.write(now);
+        }
+    }
+    return 0;
+}
+
+fn CruxCounter.Poll(self: &CruxCounter): bound::HRESULT {
+    return 0;
+}
+
+fn CruxCounter.GetPair(self: &CruxCounter, result: Pair*, scale: c_int): Pair* {
+    // SAFETY: the member-form hidden result slot the caller passes (never null).
+    unsafe {
+        result.write(Pair { x: self.total.load() * scale, y: -7 });
+    }
+    return result;
+}
+
+fn CruxCounter.GetDesc(self: &CruxCounter, RetVal: Desc*?): Desc*? {
+    if let out = RetVal {
+        // SAFETY: the caller's result slot.
+        unsafe {
+            out.write(Desc { a: 0x1122334455667788, b: self.total.load() as c_uint, c: 56,
+                             d: [0, 0, 0, 0, 99] });
+        }
+    }
+    return RetVal;
+}
+
+fn CruxCounter.Count(self: &CruxCounter): bound::UINT {
+    return self.total.load() as c_uint;
+}
+
+fn CruxCounter.Reset(self: &CruxCounter) {
+    self.total.store(0);
+}
+
+fn CruxCounter.Clone(self: &CruxCounter, ppCounter: ICounter**?): bound::HRESULT {
+    return -2147467263; // E_NOTIMPL
+}
+
+fn CruxCounter.Query(self: &CruxCounter, tag: c_int, riid: bound::REFIID?, ppv: void**?): bound::HRESULT {
+    if let out = ppv {
+        // SAFETY: a non-null out slot is writable.
+        unsafe {
+            memory::transmute<OptSlot>(out).write(null);
+        }
+    }
+    return -2147467259; // E_FAIL
+}
+
+type OptSlot = (void*?)*;
+
+fn served(): i32 {
+    let c = ICounter.implement(CruxCounter { total: Atomic<i32>.new(0) });
+    // SAFETY: the twin drives the object only during the call; c holds a reference throughout.
+    unsafe {
+        return counter_drive(c.as_raw());
+    }
+}
+
 fn main(): i32 {
     match run() {
         ok(v) => {
-            return v;
+            if (v != 0) {
+                return v;
+            }
+            let s = served();
+            if (s != 0) {
+                return 200 + s;
+            }
+            return 0;
         },
         err(e) => {
             return 100;
@@ -455,6 +565,26 @@ def main():
            not (work / "linux.cx").exists(), linux.stdout + linux.stderr)
     plain = bind(crux, work / "plain.cx", "linux-x64")
     expect("same header binds without --com on linux", plain.returncode == 0, plain.stderr)
+    alone = bind(crux, work / "alone.cx", "windows-x64", ["--com-implement", "ICounter"])
+    expect("H9.3d: --com-implement without --com refused",
+           alone.returncode == 1 and "--com-implement needs --com" in alone.stderr,
+           alone.stdout + alone.stderr)
+    # H9.3d (D-C398): opt-in servers; an IID-less or unknown name is a reported skip.
+    served = bind(crux, work / "served.cx", "windows-x64",
+                  ["--com", "--com-implement", "ICounter", "--com-implement", "IOrphan",
+                   "--com-implement", "INope"])
+    if expect("bind-c --com-implement ICounter IOrphan INope", served.returncode == 0,
+              served.stdout + served.stderr):
+        text = (work / "served.cx").read_text(encoding="utf-8")
+        expect("ICounterImpl + ICounter.implement emitted",
+               "\npub interface ICounterImpl {\n" in text and
+               "\npub fn ICounter.implement<T: ICounterImpl + Share + Transfer>(value: T): "
+               "com::Com<ICounter> {" in text and
+               "let iids: com::Guid[1] = [ICounter.iid()];" in text)
+        expect("IOrphan (no IID) and INope (unbound) are reported skips, nothing emitted",
+               "IOrphanImpl" not in text and "interface IOrphan: no Crux implementation" in
+               served.stderr and "INope: --com-implement names no bound COM interface" in
+               served.stderr, served.stderr)
     if os.name != "nt":
         print("SKIP Windows legs (COM objects need a Windows host)")
     else:
@@ -621,7 +751,8 @@ def unsound_legs(crux, work):
 
 def windows_legs(crux, cruxc, work):
     bound = work / "bound.cx"
-    ran = bind(crux, bound, "windows-x64", ["--com"])
+    # H9.3d: the golden includes the ICounter server (ICounterImpl, thunks, implement).
+    ran = bind(crux, bound, "windows-x64", ["--com", "--com-implement", "ICounter"])
     if not expect("bind-c --com windows-x64", ran.returncode == 0, ran.stdout + ran.stderr):
         return
     golden = FIXTURE / "com.windows-x64.cx.golden"

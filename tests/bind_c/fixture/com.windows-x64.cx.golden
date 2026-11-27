@@ -262,6 +262,128 @@ pub fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<
     }
 }
 
+/// `ICounter` implemented in Crux (H9.3d): one method per vtable slot after IUnknown's, with
+/// the slot's raw C parameters (the callers are foreign code: check every pointer).
+/// `ICounter.implement(value)` makes an object.
+pub interface ICounterImpl {
+    fn Add(self: &Self, n: c_int, total: c_int*?): HRESULT;
+    fn Poll(self: &Self): HRESULT;
+    fn GetPair(self: &Self, result: Pair*, scale: c_int): Pair*;
+    fn GetDesc(self: &Self, RetVal: Desc*?): Desc*?;
+    fn Count(self: &Self): UINT;
+    fn Reset(self: &Self);
+    fn Clone(self: &Self, ppCounter: ICounter**?): HRESULT;
+    fn Query(self: &Self, tag: c_int, riid: REFIID?, ppv: void**?): HRESULT;
+}
+
+extern C fn ICounter_impl_QueryInterface<T: ICounterImpl + Share + Transfer>(this_: ICounter*, riid: REFIID?, ppvObject: void**?): HRESULT {
+    let iids: com::Guid[1] = [ICounter.iid()];
+    // SAFETY: COM calls a slot with this object's own interface pointer.
+    unsafe {
+        return com::Object<ICounterVtbl, T>.query(this_, riid, ppvObject, &iids) as c_long;
+    }
+}
+
+extern C fn ICounter_impl_AddRef<T: ICounterImpl + Share + Transfer>(this_: ICounter*): ULONG {
+    // SAFETY: COM calls a slot with this object's own interface pointer.
+    unsafe {
+        return com::Object<ICounterVtbl, T>.add_ref(this_) as c_ulong;
+    }
+}
+
+extern C fn ICounter_impl_Release<T: ICounterImpl + Share + Transfer>(this_: ICounter*): ULONG {
+    // SAFETY: COM calls a slot with this object's own interface pointer.
+    unsafe {
+        return com::Object<ICounterVtbl, T>.release(this_) as c_ulong;
+    }
+}
+
+extern C fn ICounter_impl_Add<T: ICounterImpl + Share + Transfer>(this_: ICounter*, n: c_int, total: c_int*?): HRESULT {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).Add(n, total);
+    }
+}
+
+extern C fn ICounter_impl_Poll<T: ICounterImpl + Share + Transfer>(this_: ICounter*): HRESULT {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).Poll();
+    }
+}
+
+extern C fn ICounter_impl_GetPair<T: ICounterImpl + Share + Transfer>(this_: ICounter*, result: Pair*, scale: c_int): Pair* {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).GetPair(result, scale);
+    }
+}
+
+extern C fn ICounter_impl_GetDesc<T: ICounterImpl + Share + Transfer>(this_: ICounter*, RetVal: Desc*?): Desc*? {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).GetDesc(RetVal);
+    }
+}
+
+extern C fn ICounter_impl_Count<T: ICounterImpl + Share + Transfer>(this_: ICounter*): UINT {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).Count();
+    }
+}
+
+extern C fn ICounter_impl_Reset<T: ICounterImpl + Share + Transfer>(this_: ICounter*) {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        (*com::Object<ICounterVtbl, T>.value_of(this_)).Reset();
+    }
+}
+
+extern C fn ICounter_impl_Clone<T: ICounterImpl + Share + Transfer>(this_: ICounter*, ppCounter: ICounter**?): HRESULT {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).Clone(ppCounter);
+    }
+}
+
+extern C fn ICounter_impl_Query<T: ICounterImpl + Share + Transfer>(this_: ICounter*, tag: c_int, riid: REFIID?, ppv: void**?): HRESULT {
+    // SAFETY: COM calls a slot with this object's own interface pointer, holding a
+    // reference for the call.
+    unsafe {
+        return (*com::Object<ICounterVtbl, T>.value_of(this_)).Query(tag, riid, ppv);
+    }
+}
+
+/// A new Crux `ICounter` object over `value` (count 1): COM callers reach its `ICounterImpl`
+/// methods, QueryInterface answers IUnknown, ICounter and its bases, the last Release drops `value`.
+pub fn ICounter.implement<T: ICounterImpl + Share + Transfer>(value: T): com::Com<ICounter> {
+    let vtbl = ICounterVtbl {
+        QueryInterface: ICounter_impl_QueryInterface<T>,
+        AddRef: ICounter_impl_AddRef<T>,
+        Release: ICounter_impl_Release<T>,
+        Add: ICounter_impl_Add<T>,
+        Poll: ICounter_impl_Poll<T>,
+        GetPair: ICounter_impl_GetPair<T>,
+        GetDesc: ICounter_impl_GetDesc<T>,
+        Count: ICounter_impl_Count<T>,
+        Reset: ICounter_impl_Reset<T>,
+        Clone: ICounter_impl_Clone<T>,
+        Query: ICounter_impl_Query<T>,
+    };
+    // SAFETY: ICounter's vtable, every slot this object's thunk.
+    unsafe {
+        return com::new_object<ICounter, ICounterVtbl, T>(move value, vtbl);
+    }
+}
+
 pub fn IMidl.iid(): com::Guid {
     return com::Guid { data1: 0xa1b2c3d4, data2: 0xe5f6, data3: 0x718, data4: [0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90] };
 }

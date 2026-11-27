@@ -9,6 +9,9 @@ vendored), then a program through the generated wrappers, O0 and O2:
 - WIC (IIDs only in MIDL_INTERFACE text): CoCreateInstance of the imaging factory, a memory
   IWICStream over an embedded PNG, CreateDecoderFromStream (IWICStream cast to IStream),
   container format == PNG, frame 0 size == the PNG's.
+- H9.3d (D-C398): `--com-implement IStream` -> a Crux IStream over the same PNG that WIC
+  decodes (CreateDecoderFromStream reads through the Crux Read / Seek / Stat); QueryInterface
+  answers IUnknown / ISequentialStream / IStream with one pointer, E_NOINTERFACE + null out else.
 
 A missing SDK or non-Windows host is a printed SKIP, not a failure.
 
@@ -67,6 +70,7 @@ def png_bytes():
 MAIN = """module main;
 
 import bound;
+import std::atomic::Atomic;
 import std::memory;
 import std::os::windows::com;
 import std::os::windows::com::Com;
@@ -207,6 +211,204 @@ fn wic(): i32 fails com::HResult {
     if (w != @W@ || h != @H@) {
         return ok(12);
     }
+    return crux_stream(&factory);
+}
+
+// H9.3d (D-C398): a Crux IStream (bind-c --com-implement IStream) over the PNG bytes; WIC
+// decodes from it. Callers are foreign: every pointer is checked, every count bounded.
+struct PngStream impl bound::IStreamImpl {
+    bytes: u8[@N@];
+    pos: Atomic<u64>;
+    reads: Atomic<u32>*;
+}
+
+/// Invariant: `reads` points at the test's counter, which outlives every stream reference
+/// (checked: main's counter lives until its last Release).
+PngStream impl unsafe Share;
+/// Invariant: as Share.
+PngStream impl unsafe Transfer;
+
+const E_NOTIMPL: c_long = -2147467263; // 0x80004001
+const STG_E_INVALIDFUNCTION: c_long = -2147287039; // 0x80030001
+const STG_E_ACCESSDENIED: c_long = -2147287035; // 0x80030005
+type BytePtr = u8*;
+
+fn PngStream.Read(self: &PngStream, pv: void*?, cb: c_ulong, pcbRead: c_ulong*?): c_long {
+    // SAFETY: the counter outlives the stream (type invariant).
+    unsafe {
+        discard (*self.reads).fetch_add_wrapping(1);
+    }
+    let at = self.pos.load();
+    var n: u64 = 0;
+    if (at < @N@) {
+        n = @N@ - at;
+    }
+    if ((cb as u64) < n) {
+        n = cb as u64;
+    }
+    if let out = pv {
+        // SAFETY: IStream::Read's contract: pv holds cb bytes; n <= cb and at + n <= @N@.
+        unsafe {
+            memory::copy_nonoverlapping(&raw self.bytes[at as usize], memory::transmute<BytePtr>(out), n as usize);
+        }
+    } else {
+        return STG_E_INVALIDFUNCTION;
+    }
+    self.pos.store(at + n);
+    if let done = pcbRead {
+        // SAFETY: an optional out count, written when given.
+        unsafe {
+            done.write(n as c_ulong);
+        }
+    }
+    if (n < (cb as u64)) {
+        return 1; // S_FALSE: the end
+    }
+    return 0;
+}
+
+fn PngStream.Write(self: &PngStream, pv: (const void*)?, cb: c_ulong, pcbWritten: c_ulong*?): c_long {
+    return STG_E_ACCESSDENIED;
+}
+
+fn PngStream.Seek(self: &PngStream, dlibMove: bound::_LARGE_INTEGER, dwOrigin: c_ulong,
+                  plibNewPosition: bound::_ULARGE_INTEGER*?): c_long {
+    // SAFETY: every LARGE_INTEGER member is the same 8 bytes.
+    var delta: i64 = 0;
+    unsafe {
+        delta = dlibMove.QuadPart;
+    }
+    var base: i64 = 0;
+    if (dwOrigin == 1) {
+        base = self.pos.load() as i64;
+    } else if (dwOrigin == 2) {
+        base = @N@;
+    } else if (dwOrigin != 0) {
+        return STG_E_INVALIDFUNCTION;
+    }
+    if (delta < -base || delta > @N@ - base) {
+        return STG_E_INVALIDFUNCTION;
+    }
+    let at = (base + delta) as u64;
+    self.pos.store(at);
+    if let out = plibNewPosition {
+        // SAFETY: an optional out position, written when given.
+        unsafe {
+            out.write(bound::_ULARGE_INTEGER { QuadPart: at });
+        }
+    }
+    return 0;
+}
+
+fn PngStream.SetSize(self: &PngStream, libNewSize: bound::_ULARGE_INTEGER): c_long {
+    return STG_E_ACCESSDENIED;
+}
+
+fn PngStream.CopyTo(self: &PngStream, pstm: bound::IStream*?, cb: bound::_ULARGE_INTEGER,
+                    pcbRead: bound::_ULARGE_INTEGER*?, pcbWritten: bound::_ULARGE_INTEGER*?): c_long {
+    return E_NOTIMPL;
+}
+
+fn PngStream.Commit(self: &PngStream, grfCommitFlags: c_ulong): c_long {
+    return 0;
+}
+
+fn PngStream.Revert(self: &PngStream): c_long {
+    return 0;
+}
+
+fn PngStream.LockRegion(self: &PngStream, libOffset: bound::_ULARGE_INTEGER, cb: bound::_ULARGE_INTEGER,
+                        dwLockType: c_ulong): c_long {
+    return E_NOTIMPL;
+}
+
+fn PngStream.UnlockRegion(self: &PngStream, libOffset: bound::_ULARGE_INTEGER, cb: bound::_ULARGE_INTEGER,
+                          dwLockType: c_ulong): c_long {
+    return E_NOTIMPL;
+}
+
+fn PngStream.Stat(self: &PngStream, pstatstg: bound::tagSTATSTG*?, grfStatFlag: c_ulong): c_long {
+    if let out = pstatstg {
+        let never = bound::_FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let st = bound::tagSTATSTG {
+            pwcsName: null, // STATFLAG_NONAME: no name to free
+            type_: 2, // STGTY_STREAM
+            cbSize: bound::_ULARGE_INTEGER { QuadPart: @N@ },
+            mtime: never,
+            ctime: never,
+            atime: never,
+            grfMode: 0,
+            grfLocksSupported: 0,
+            clsid: com::Guid { data1: 0, data2: 0, data3: 0, data4: [0, 0, 0, 0, 0, 0, 0, 0] },
+            grfStateBits: 0,
+            reserved: 0,
+        };
+        // SAFETY: the caller's STATSTG buffer holds one.
+        unsafe {
+            out.write(st);
+        }
+        return 0;
+    }
+    return STG_E_INVALIDFUNCTION;
+}
+
+fn PngStream.Clone(self: &PngStream, ppstm: bound::IStream**?): c_long {
+    return E_NOTIMPL;
+}
+
+// A C view of any COM object's IUnknown slots, for the raw QueryInterface / count checks.
+c struct RawVtbl {
+    qi: extern C fn(Raw*, (const com::Guid*)?, void**?): i32;
+    add_ref: extern C fn(Raw*): u32;
+    release: extern C fn(Raw*): u32;
+}
+c struct Raw {
+    vtbl: const RawVtbl*;
+}
+type RawPtr = Raw*;
+
+fn crux_stream(factory: &Com<bound::IWICImagingFactory>): i32 fails com::HResult {
+    var reads = Atomic<u32>.new(0);
+    let istream = bound::IStream.implement(PngStream {
+        bytes: png(),
+        pos: Atomic<u64>.new(0),
+        reads: &raw mut reads,
+    });
+    // N25: QueryInterface answers IUnknown, ISequentialStream (IStream's base) and IStream
+    // with the one pointer, and nothing else (null out, E_NOINTERFACE).
+    let seq = try istream.cast<bound::ISequentialStream>();
+    let unknown = try istream.cast<com::IUnknown>();
+    unsafe {
+        if (memory::transmute<RawPtr>(seq.as_raw()) != memory::transmute<RawPtr>(istream.as_raw()) ||
+            memory::transmute<RawPtr>(unknown.as_raw()) != memory::transmute<RawPtr>(istream.as_raw())) {
+            return ok(21);
+        }
+        let u = memory::transmute<RawPtr>(istream.as_raw());
+        var out: void*? = null;
+        let other = bound::IWICStream.iid();
+        if (((*(*u).vtbl).qi)(u, &raw other, com::void_slot(&mut out)) != com::E_NOINTERFACE || out != null) {
+            return ok(22);
+        }
+        if (((*(*u).vtbl).qi)(u, &raw other, null) != com::E_POINTER) {
+            return ok(23);
+        }
+        // istream + seq + unknown hold 3; AddRef / Release report the count.
+        if (((*(*u).vtbl).add_ref)(u) != 4 || ((*(*u).vtbl).release)(u) != 3) {
+            return ok(24);
+        }
+    }
+    let decoder = try factory.get().CreateDecoderFromStream(
+        istream.get(), null, bound::WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
+    let frame = try decoder.get().GetFrame(0);
+    var w: u32 = 0;
+    var h: u32 = 0;
+    try frame.get().GetSize(&mut w, &mut h);
+    if (w != @W@ || h != @H@) {
+        return ok(25);
+    }
+    if (reads.load() == 0) {
+        return ok(26); // WIC decoded through the Crux Read
+    }
     return ok(0);
 }
 
@@ -275,7 +477,8 @@ def main():
         args += ["--system-include", str(root)]
     out = work / "bound.cx"
     ran = subprocess.run([str(crux), "bind-c", "--header", str(header), "--module", "bound",
-                          "--target", "windows-x64", "--out", str(out), "--com"] + args,
+                          "--target", "windows-x64", "--out", str(out), "--com",
+                          "--com-implement", "IStream"] + args,
                          capture_output=True, text=True, timeout=600)
     if not expect("bind-c --com over d3d12.h + dxgi1_4.h + wincodec.h", ran.returncode == 0,
                   ran.stdout + ran.stderr):
@@ -297,6 +500,15 @@ def main():
     for signature in ("pub unsafe fn IWICImagingFactory.CreateDecoderFromFilename(",
                       "pub unsafe fn IWICStream.InitializeFromFilename("):
         expect(f"unsafe: {signature[11:-1]}", signature in text)
+    # H9.3d (D-C398): only the asked interface gets a Crux implementation; its QueryInterface
+    # answers IStream + its real base ISequentialStream, never an IUnknown-only marker.
+    expect("IStreamImpl + IStream.implement", "\npub interface IStreamImpl {\n" in text and
+           "\npub fn IStream.implement<T: IStreamImpl + Share + Transfer>(value: T): "
+           "com::Com<IStream> {" in text)
+    expect("QI iids = IStream + ISequentialStream",
+           "let iids: com::Guid[2] = [IStream.iid(), ISequentialStream.iid()];" in text)
+    expect("no other interface is implemented (opt-in)",
+           text.count("\npub interface ") == text.count("\npub interface IStreamImpl {"))
     expect("no safe wrapper borrows a character: `&c_ushort` / `&c_char`",
            not any(line.startswith("pub fn ") and ("&c_ushort" in line or "&c_char" in line)
                    for line in text.splitlines()))
