@@ -44,7 +44,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os` (2 items, `stdlib/std/os.cx`)
 - `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
-- `std::os::windows::com` (33 items, `stdlib/std/os/windows/com.cx`)
+- `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
@@ -1263,6 +1263,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Com.cast` | fn | `pub fn Com.cast<U: Interface>(self: &Self): Com<U> fails HResult` | The same object through interface `U` (QueryInterface with `U`'s IID): fails with the HRESULT (`E_NOINTERFACE`) when the object does not implement it; nothing leaks either way. |
 | `Com.adopt_out` | fn | `pub unsafe fn Com.adopt_out(hr: i32, out: void*?): Com<T> fails HResult` | Adopts the reference an out-parameter call (`QueryInterface`, `CoCreateInstance`, a generated `_COM_Outptr_` wrapper) wrote to `out`: fails with `hr` when it is negative, with `E_POINTER` when the... |
 | `Com.adopt_ptr` | fn | `pub unsafe fn Com.adopt_ptr(hr: i32, out: T*?): Com<T> fails HResult` | Adopts the reference a typed out-parameter call wrote to `out` (as `adopt_out`). |
+| `Object` | c struct | `pub c struct Object<V, T>` | A COM object implemented in Crux: one allocation whose interface pointer (the address COM callers hold) is the object itself, so the vtable pointer comes first (C layout, D-C398), then the referenc... |
+| `MAX_OBJECT_REFS:` | const | `pub const MAX_OBJECT_REFS: u32 = 2147483647` | Counts stop the program at this value instead of wrapping to a freed object. |
+| `new_object` | fn | `pub unsafe fn new_object<I: Interface, V, T: Share + Transfer>(value: T, vtbl: V): Com<I>` | A new object holding `value` with count 1, behind the interface pointer `I*`. |
+| `Object.value_of` | fn | `pub unsafe fn Object.value_of<P>(this: P*): const T*` | The value behind an interface pointer, for a slot thunk to call its method. |
+| `Object.add_ref` | fn | `pub unsafe fn Object.add_ref<P>(this: P*): u32` | `AddRef`: the new count. |
+| `Object.release` | fn | `pub unsafe fn Object.release<P>(this: P*): u32` | `Release`: the new count; the last one drops the value and frees the object. |
+| `Object.query` | fn | `pub unsafe fn Object.query<P>(this: P*, riid: (const Guid*)?, ppv: void**?, iids: Slice<Guid>): i32` | `QueryInterface`: for IUnknown and each identifier in `iids` (the interface the object was made for and its bases, whose vtables are prefixes of `V`) writes the same pointer, AddRef'd, and returns... |
+| `Owner` | struct | `pub struct Owner<T: Share + Transfer>` | The value of an IUnknown-only owner object (`new_owner`). |
+| `new_owner` | fn | `pub fn new_owner<T: Share + Transfer>(value: T): Com<IUnknown>` | An IUnknown object that keeps `value` alive until COM releases its last reference (a COM "owner" / lifetime handle: DirectWrite `CreateInMemoryFontFileReference`'s `referenceKey` owner, Ptah P-006). |
 
 ## `std::os::windows::ole`
 
