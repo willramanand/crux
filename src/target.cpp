@@ -365,8 +365,11 @@ constexpr CpuRow cpu_rows[] = {
 // A known feature and what it implies (one step; the closure follows the chain).
 struct FeatureRow {
     std::string_view arch, name;
-    std::array<std::string_view, 3> implies;
+    std::array<std::string_view, 10> implies;
 };
+// Every feature tag scripts/gen_arch_intrinsics.py emits must be a row here and in
+// runtime_feature_bit (test_vendor_intrinsics_tags_guardable), else E0851 asks for a guard
+// that E0802 refuses. Implies mirror LLVM X86.td (only names this table knows).
 constexpr FeatureRow feature_rows[] = {
     {"x86_64", "cmov", {}},
     {"x86_64", "cx8", {}},
@@ -377,7 +380,8 @@ constexpr FeatureRow feature_rows[] = {
     {"x86_64", "sse3", {"sse2"}},
     {"x86_64", "ssse3", {"sse3"}},
     {"x86_64", "sse4.1", {"ssse3"}},
-    {"x86_64", "sse4.2", {"sse4.1"}},
+    {"x86_64", "sse4.2", {"sse4.1", "crc32"}},
+    {"x86_64", "crc32", {}},
     {"x86_64", "cx16", {"cx8"}},
     {"x86_64", "sahf", {}},
     {"x86_64", "popcnt", {}},
@@ -396,6 +400,24 @@ constexpr FeatureRow feature_rows[] = {
     {"x86_64", "avx512dq", {"avx512f"}},
     {"x86_64", "avx512vl", {"avx512f"}},
     {"x86_64", "avx512vnni", {"avx512f"}},
+    {"x86_64", "avx512ifma", {"avx512f"}},
+    {"x86_64", "avx512vbmi", {"avx512bw"}},
+    {"x86_64", "avx512vbmi2", {"avx512bw"}},
+    {"x86_64", "avx512bitalg", {"avx512bw"}},
+    {"x86_64", "avx512fp16", {"avx512bw"}},
+    {"x86_64", "avx512bmm", {"avx512bw"}},
+    {"x86_64",
+     "avx10.1",
+     {"avx512cd", "avx512vbmi", "avx512ifma", "avx512vnni", "avx512vbmi2", "avx512bitalg",
+      "avx512fp16", "avx512vl", "avx512dq"}},
+    {"x86_64", "avx10.2", {"avx10.1"}},
+    {"x86_64", "avxvnni", {"avx2"}},
+    {"x86_64", "avxifma", {"avx2"}},
+    {"x86_64", "avxneconvert", {"avx2"}},
+    {"x86_64", "sha512", {"avx2"}},
+    {"x86_64", "sm3", {"avx"}},
+    {"x86_64", "sm4", {"avx2"}},
+    {"x86_64", "movrs", {}},
     {"x86_64", "aes", {"sse2"}},
     {"x86_64", "pclmul", {"sse2"}},
     {"x86_64", "sha", {"sse2"}},
@@ -472,11 +494,14 @@ std::vector<std::string> target_feature_closure(const TargetDescription& target,
 int runtime_feature_bit(const TargetDescription& target, std::string_view name) {
     // Keep in the order of runtime/cpu.c `crux_cpu_feature_names` (the bit = the index).
     static constexpr std::string_view x86_detected[] = {
-        "sse3",    "ssse3",    "sse4.1",   "sse4.2",   "popcnt",     "avx",        "avx2",
-        "fma",     "f16c",     "bmi",      "bmi2",     "lzcnt",      "movbe",      "xsave",
-        "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",   "avx512vnni", "aes",
-        "pclmul",  "sha",      "gfni",     "vaes",     "vpclmulqdq", "rdrnd",      "rdseed",
-        "adx",     "cx16",     "sahf"};
+        "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "avx", "avx2", "fma", "f16c", "bmi", "bmi2",
+        "lzcnt", "movbe", "xsave", "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",
+        "avx512vnni", "aes", "pclmul", "sha", "gfni", "vaes", "vpclmulqdq", "rdrnd", "rdseed",
+        "adx", "cx16", "sahf",
+        // H7.5 review: every tag the generated vendor rows carry.
+        "crc32", "avx512ifma", "avx512vbmi", "avx512vbmi2", "avx512bitalg", "avx512fp16",
+        "avx512bmm", "avx10.1", "avx10.2", "avxvnni", "avxifma", "avxneconvert", "sha512", "sm3",
+        "sm4", "movrs"};
     // H7.4 slice 2: getauxval (Linux) / sysctlbyname (macOS) / IsProcessorFeaturePresent.
     static constexpr std::string_view aarch64_detected[] = {
         "fp-armv8", "neon", "crc", "aes", "sha2", "lse", "rdm", "dotprod", "fullfp16", "rcpc"};

@@ -163,6 +163,8 @@ struct Replay {
         for (const auto element : split_arch_list(value.substr(1, value.size() - 2))) {
             const auto lane = typed(element).second;
             // A poison lane picks lane 0: defined where clang's is undefined, never less correct.
+            // The mask text then differs from clang's (`i32 0` for `i32 poison`), so an IR diff
+            // vs clang (H7.5 check, debt `## H7.5 slice 1`) must normalize poison mask lanes.
             lanes.push_back(lane == "poison" ? 0 : static_cast<uint32_t>(number(lane, row)));
         }
         return lanes;

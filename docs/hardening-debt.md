@@ -2372,3 +2372,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: std-index ignores `distinct` decls -> M128.. not listed | scripts/gen_std_index.py.
 - carry (H7.4 slice 2 guard forms `let ok = has_feature(..)`, while, match) still open: not cheap (needs flow facts
   on bools) | src/checker.cpp target_feature_need.
+- rule (H7.5 review BUG fix, `h7-5b`): every tag the generator emits must be a `feature_rows` entry + a
+  `runtime_feature_bit` / runtime/cpu.c bit (cpuid leaf per LLVM Host.cpp); test_vendor_intrinsics_tags_guardable
+  fails otherwise. Generator does not filter by it (new clang tag -> test red -> add row + bit) | src/target.cpp.
+- skipped: new x86 bits (leaf 7.1, 0x24 AVX10 version, 0x80000021 BMM, 7.0 EDX fp16) untested on a CPU that has
+  them (host lacks AVX-512 / AVX10) | runtime/cpu.c crux_cpu_probe.

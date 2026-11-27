@@ -14,10 +14,14 @@ uint64_t crux_cpu_features;
 
 #if defined(__x86_64__) || defined(_M_X64)
 static const char* const crux_cpu_feature_names[] = {
-    "sse3",     "ssse3",      "sse4.1",   "sse4.2",     "popcnt", "avx",    "avx2",    "fma",
-    "f16c",     "bmi",        "bmi2",     "lzcnt",      "movbe",  "xsave",  "avx512f", "avx512bw",
-    "avx512cd", "avx512dq",   "avx512vl", "avx512vnni", "aes",    "pclmul", "sha",     "gfni",
-    "vaes",     "vpclmulqdq", "rdrnd",    "rdseed",     "adx",    "cx16",   "sahf"};
+    "sse3",         "ssse3",      "sse4.1",     "sse4.2",     "popcnt",      "avx",
+    "avx2",         "fma",        "f16c",       "bmi",        "bmi2",        "lzcnt",
+    "movbe",        "xsave",      "avx512f",    "avx512bw",   "avx512cd",    "avx512dq",
+    "avx512vl",     "avx512vnni", "aes",        "pclmul",     "sha",         "gfni",
+    "vaes",         "vpclmulqdq", "rdrnd",      "rdseed",     "adx",         "cx16",
+    "sahf",         "crc32",      "avx512ifma", "avx512vbmi", "avx512vbmi2", "avx512bitalg",
+    "avx512fp16",   "avx512bmm",  "avx10.1",    "avx10.2",    "avxvnni",     "avxifma",
+    "avxneconvert", "sha512",     "sm3",        "sm4",        "movrs"};
 enum {
     CRUX_SSE3,
     CRUX_SSSE3,
@@ -50,6 +54,22 @@ enum {
     CRUX_ADX,
     CRUX_CX16,
     CRUX_SAHF,
+    CRUX_CRC32,
+    CRUX_AVX512IFMA,
+    CRUX_AVX512VBMI,
+    CRUX_AVX512VBMI2,
+    CRUX_AVX512BITALG,
+    CRUX_AVX512FP16,
+    CRUX_AVX512BMM,
+    CRUX_AVX101,
+    CRUX_AVX102,
+    CRUX_AVXVNNI,
+    CRUX_AVXIFMA,
+    CRUX_AVXNECONVERT,
+    CRUX_SHA512,
+    CRUX_SM3,
+    CRUX_SM4,
+    CRUX_MOVRS,
     CRUX_FEATURE_COUNT
 };
 
@@ -73,6 +93,7 @@ static uint64_t crux_cpu_probe(void) {
     CRUX_SET(ecx1 & (1u << 13), CRUX_CX16);
     CRUX_SET(ecx1 & (1u << 19), CRUX_SSE41);
     CRUX_SET(ecx1 & (1u << 20), CRUX_SSE42);
+    CRUX_SET(ecx1 & (1u << 20), CRUX_CRC32); // LLVM Host.cpp: crc32 = sse4.2
     CRUX_SET(ecx1 & (1u << 22), CRUX_MOVBE);
     CRUX_SET(ecx1 & (1u << 23), CRUX_POPCNT);
     CRUX_SET(ecx1 & (1u << 25), CRUX_AES);
@@ -109,12 +130,43 @@ static uint64_t crux_cpu_probe(void) {
         CRUX_SET(avx_os && (ecx7 & (1u << 9)), CRUX_VAES);
         CRUX_SET(avx_os && (ecx7 & (1u << 10)), CRUX_VPCLMULQDQ);
         CRUX_SET(avx512_os && (ecx7 & (1u << 11)), CRUX_AVX512VNNI);
+        // Bits per clang cpuid.h / LLVM Host.cpp getAvailableFeatures.
+        const uint32_t edx7 = r[3];
+        const uint32_t max_sub7 = r[0];
+        CRUX_SET(avx512_os && (ebx7 & (1u << 21)), CRUX_AVX512IFMA);
+        CRUX_SET(avx512_os && (ecx7 & (1u << 1)), CRUX_AVX512VBMI);
+        CRUX_SET(avx512_os && (ecx7 & (1u << 6)), CRUX_AVX512VBMI2);
+        CRUX_SET(avx512_os && (ecx7 & (1u << 12)), CRUX_AVX512BITALG);
+        CRUX_SET(avx512_os && (edx7 & (1u << 23)), CRUX_AVX512FP16);
+        if (max_sub7 >= 1) {
+            crux_cpuid(7, 1, r);
+            const uint32_t eax71 = r[0], edx71 = r[3];
+            CRUX_SET(avx_os && (eax71 & (1u << 0)), CRUX_SHA512);
+            CRUX_SET(avx_os && (eax71 & (1u << 1)), CRUX_SM3);
+            CRUX_SET(avx_os && (eax71 & (1u << 2)), CRUX_SM4);
+            CRUX_SET(avx_os && (eax71 & (1u << 4)), CRUX_AVXVNNI);
+            CRUX_SET(avx_os && (eax71 & (1u << 23)), CRUX_AVXIFMA);
+            CRUX_SET(eax71 & (1u << 31), CRUX_MOVRS);
+            CRUX_SET(avx_os && (edx71 & (1u << 5)), CRUX_AVXNECONVERT);
+            // AVX10: 7.1 EDX bit 19, version = leaf 0x24 EBX[7:0].
+            if (avx512_os && (edx71 & (1u << 19)) && max_leaf >= 0x24) {
+                crux_cpuid(0x24, 0, r);
+                const uint32_t version = r[1] & 0xff;
+                CRUX_SET(version >= 1, CRUX_AVX101);
+                CRUX_SET(version >= 2, CRUX_AVX102);
+            }
+        }
     }
     crux_cpuid(0x80000000u, 0, r);
-    if (r[0] >= 0x80000001u) {
+    const uint32_t max_ext = r[0];
+    if (max_ext >= 0x80000001u) {
         crux_cpuid(0x80000001u, 0, r);
         CRUX_SET(r[2] & (1u << 0), CRUX_SAHF);
         CRUX_SET(r[2] & (1u << 5), CRUX_LZCNT);
+    }
+    if (max_ext >= 0x80000021u) {
+        crux_cpuid(0x80000021u, 0, r);
+        CRUX_SET(avx512_os && (r[0] & (1u << 23)), CRUX_AVX512BMM);
     }
 #undef CRUX_SET
     return word;
@@ -122,14 +174,48 @@ static uint64_t crux_cpu_probe(void) {
 
 // A feature whose prerequisite is gone is gone too (src/target.cpp feature_rows implies), so
 // `-avx` also clears avx2 / fma / .. and a guard never proves an impossible CPU.
-static const uint8_t crux_cpu_requires[][2] = {
-    {CRUX_SSSE3, CRUX_SSE3},       {CRUX_SSE41, CRUX_SSSE3},      {CRUX_SSE42, CRUX_SSE41},
-    {CRUX_AVX, CRUX_SSE42},        {CRUX_AVX2, CRUX_AVX},         {CRUX_FMA, CRUX_AVX},
-    {CRUX_F16C, CRUX_AVX},         {CRUX_AVX512F, CRUX_AVX2},     {CRUX_AVX512F, CRUX_FMA},
-    {CRUX_AVX512F, CRUX_F16C},     {CRUX_AVX512BW, CRUX_AVX512F}, {CRUX_AVX512CD, CRUX_AVX512F},
-    {CRUX_AVX512DQ, CRUX_AVX512F}, {CRUX_AVX512VL, CRUX_AVX512F}, {CRUX_AVX512VNNI, CRUX_AVX512F},
-    {CRUX_VAES, CRUX_AVX},         {CRUX_VAES, CRUX_AES},         {CRUX_VPCLMULQDQ, CRUX_AVX},
-    {CRUX_VPCLMULQDQ, CRUX_PCLMUL}};
+static const uint8_t crux_cpu_requires[][2] = {{CRUX_SSSE3, CRUX_SSE3},
+                                               {CRUX_SSE41, CRUX_SSSE3},
+                                               {CRUX_SSE42, CRUX_SSE41},
+                                               {CRUX_AVX, CRUX_SSE42},
+                                               {CRUX_AVX2, CRUX_AVX},
+                                               {CRUX_FMA, CRUX_AVX},
+                                               {CRUX_F16C, CRUX_AVX},
+                                               {CRUX_AVX512F, CRUX_AVX2},
+                                               {CRUX_AVX512F, CRUX_FMA},
+                                               {CRUX_AVX512F, CRUX_F16C},
+                                               {CRUX_AVX512BW, CRUX_AVX512F},
+                                               {CRUX_AVX512CD, CRUX_AVX512F},
+                                               {CRUX_AVX512DQ, CRUX_AVX512F},
+                                               {CRUX_AVX512VL, CRUX_AVX512F},
+                                               {CRUX_AVX512VNNI, CRUX_AVX512F},
+                                               {CRUX_VAES, CRUX_AVX},
+                                               {CRUX_VAES, CRUX_AES},
+                                               {CRUX_VPCLMULQDQ, CRUX_AVX},
+                                               {CRUX_VPCLMULQDQ, CRUX_PCLMUL},
+                                               {CRUX_SSE42, CRUX_CRC32},
+                                               {CRUX_AVX512IFMA, CRUX_AVX512F},
+                                               {CRUX_AVX512VBMI, CRUX_AVX512BW},
+                                               {CRUX_AVX512VBMI2, CRUX_AVX512BW},
+                                               {CRUX_AVX512BITALG, CRUX_AVX512BW},
+                                               {CRUX_AVX512FP16, CRUX_AVX512BW},
+                                               {CRUX_AVX512BMM, CRUX_AVX512BW},
+                                               {CRUX_AVX101, CRUX_AVX512CD},
+                                               {CRUX_AVX101, CRUX_AVX512VBMI},
+                                               {CRUX_AVX101, CRUX_AVX512IFMA},
+                                               {CRUX_AVX101, CRUX_AVX512VNNI},
+                                               {CRUX_AVX101, CRUX_AVX512VBMI2},
+                                               {CRUX_AVX101, CRUX_AVX512BITALG},
+                                               {CRUX_AVX101, CRUX_AVX512FP16},
+                                               {CRUX_AVX101, CRUX_AVX512VL},
+                                               {CRUX_AVX101, CRUX_AVX512DQ},
+                                               {CRUX_AVX102, CRUX_AVX101},
+                                               {CRUX_AVXVNNI, CRUX_AVX2},
+                                               {CRUX_AVXIFMA, CRUX_AVX2},
+                                               {CRUX_AVXNECONVERT, CRUX_AVX2},
+                                               {CRUX_SHA512, CRUX_AVX2},
+                                               {CRUX_SM3, CRUX_AVX},
+                                               {CRUX_SM4, CRUX_AVX2}};
 #define CRUX_CPU_DETECTS 1
 
 #elif defined(__aarch64__) || defined(_M_ARM64)

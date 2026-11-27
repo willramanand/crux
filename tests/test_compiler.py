@@ -29031,6 +29031,43 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                                 '--clang', clang, '--check'], capture_output=True, text=True,
                                timeout=300 * SCALE)
         self.assertEqual(check.returncode, 0, check.stderr)
+
+    def test_vendor_intrinsics_tags_guardable(self):
+        # H7.5 review BUG: every feature tag a generated row carries is a known, run-time
+        # detectable feature, so the guard E0851 asks for is never refused by E0802. One
+        # guarded call per distinct tag set (a row without pointer params where one exists).
+        table = ROOT / 'src' / 'codegen' / 'arch_intrinsics.inc'
+        rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"',
+                          table.read_text(), re.M)
+        reprs = {'M128': 'f32x4.splat(1.0)', 'M128d': 'f64x2.splat(1.0)', 'M128i': 'i64x2.splat(1)',
+                 'M256': 'f32x8.splat(1.0)', 'M256d': 'f64x4.splat(1.0)', 'M256i': 'i64x4.splat(1)',
+                 'M512': 'f32x16.splat(1.0)', 'M512d': 'f64x8.splat(1.0)',
+                 'M512i': 'i64x8.splat(1)'}
+        by_tags = {}
+        for name, tags, result, params in rows:
+            plain = '*' not in params
+            if tags not in by_tags or (plain and '*' in by_tags[tags][2]):
+                by_tags[tags] = (name, result, params)
+        self.assertGreater(len(by_tags), 30)
+
+        def arg(t):
+            if t in reprs:
+                return '%s.from_repr(%s)' % (t, reprs[t])
+            return '1.0' if t.startswith('f') else '1'
+        lines = ['module main;', 'import std::arch;', 'import std::arch::x86_64;']
+        lines += ['import std::arch::x86_64::%s;' % name for name in reprs]
+        lines.append('fn main(): i32 {')
+        for tags, (name, result, params) in sorted(by_tags.items()):
+            guard = ' && '.join('arch::has_feature("%s")' % t for t in tags.split(','))
+            if '*' in params:
+                lines.append('    if (%s) { }' % guard)
+                continue
+            call = 'x86_64::%s(%s)' % (name, ', '.join(arg(p) for p in params.split(',') if p))
+            lines.append('    if (%s) { %s; }' % (guard, call if result == 'void'
+                                                  else 'let r_%s = %s' % (name, call)))
+        lines.append('    return 0; }')
+        self.accept('\n'.join(lines) + '\n')
+
     def test_target_feature_ir(self):
         # H7.4: the fn carries its features; each has_feature is one acquire load of the
         # lazily filled word (no constructor: no llvm.global_ctors, so no .init_array /
