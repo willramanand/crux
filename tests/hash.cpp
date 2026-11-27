@@ -17,6 +17,7 @@
 #include "build_cache.hpp"
 #include "codegen/pool.hpp"
 #include "crux.hpp"
+#include "summary.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -895,8 +896,66 @@ void input_manifest_format(const Digest& secret, const fs::path& directory) {
     std::cout << "ok input manifest format: " << text.size() << " bytes, " << grammar.size()
               << " grammar cases\n";
 }
+std::string signed_summary(const Digest& secret, const std::string& body) {
+    Hasher mac(secret);
+    mac.update("crux-summary-mac-1\n").update(body);
+    return "crux-summary-1\nmac " + mac.hex_digest() + '\n' + body;
+}
+
+// P2 b4: the module summary file is untrusted input (security review points b4).
+void summary_format(const Digest& secret) {
+    SummaryFile written;
+    written.units.push_back(
+        {test_key(1), test_key(2), {{0, "a", {}}, {3, "b c:d", {true, false}}}});
+    written.units.push_back({test_key(3), test_key(4), {}});
+    const auto text = format_summaries(secret, written);
+    const auto read = parse_summaries(secret, text, text.size());
+    require(read && read->units.size() == 2 && read->units[0].predict == test_key(1) &&
+                read->units[0].input == test_key(2) && read->units[0].functions.size() == 2 &&
+                read->units[0].functions[1].index == 3 &&
+                read->units[0].functions[1].name == "b c:d" &&
+                read->units[0].functions[1].replaces == std::vector<bool>{true, false} &&
+                read->units[1].functions.empty(),
+            "summary round trip");
+    require(!parse_summaries(test_key(77), text, text.size()), "foreign secret's summary refused");
+    for (size_t at = 0; at < text.size(); ++at) {
+        auto damaged = text;
+        damaged[at] = static_cast<char>(damaged[at] ^ 0x01);
+        require(!parse_summaries(secret, damaged, text.size()),
+                "forged byte " + std::to_string(at));
+    }
+    for (size_t keep = 0; keep < text.size(); ++keep) {
+        require(!parse_summaries(secret, text.substr(0, keep), text.size()),
+                "truncated to " + std::to_string(keep));
+    }
+    require(!parse_summaries(secret, text, text.size() - 1), "over the read bound");
+    require(parse_summaries(secret, signed_summary(secret, ""), 1024).has_value(),
+            "empty body is valid");
+    // Authenticated but malformed: the grammar is strict even under a valid MAC.
+    const auto p = to_hex(test_key(5)), i = to_hex(test_key(6));
+    const std::map<std::string, std::string> bad = {
+        {"unknown line", "junk\n"},
+        {"missing newline", "unit " + p + ' ' + i + " 0"},
+        {"count over", "unit " + p + ' ' + i + " 1\n"},
+        {"leading zero", "unit " + p + ' ' + i + " 01\nfn 0 - 1:a\n"},
+        {"upper hex", "unit " + to_hex(test_key(5)).replace(0, 1, "A") + ' ' + i + " 0\n"},
+        {"duplicate predict", "unit " + p + ' ' + i + " 0\nunit " + p + ' ' + i + " 0\n"},
+        {"index order", "unit " + p + ' ' + i + " 2\nfn 1 - 1:a\nfn 1 - 1:b\n"},
+        {"bad bit", "unit " + p + ' ' + i + " 1\nfn 0 012 1:a\n"},
+        {"name length", "unit " + p + ' ' + i + " 1\nfn 0 - 2:a\n"},
+        {"function count bound",
+         "unit " + p + ' ' + i + ' ' + std::to_string(summary_function_limit + 1) + "\n"},
+    };
+    for (const auto& [name, body] : bad) {
+        require(!parse_summaries(secret, signed_summary(secret, body), 1 << 20),
+                "summary grammar: " + name);
+    }
+    std::printf("ok summary format: %zu bytes, %zu grammar cases\n", text.size(), bad.size());
+}
+
 int manifest(const fs::path& directory) {
     const auto secret = test_key(11);
+    summary_format(secret);
     manifest_format(secret);
     manifest_retention_order();
     input_manifest_format(secret, directory / "input");

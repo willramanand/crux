@@ -2125,6 +2125,7 @@ struct DeferredStorageCheck {
     Unit* unit;
 };
 struct ResolutionIndex;
+struct BodySummaries;
 // Implicit move: conformances, root_conformances, associated_types, ... (as Partition, cgu.hpp).
 // NOLINTNEXTLINE(bugprone-exception-escape): std::set / std::map move allocates on MSVC
 struct Program {
@@ -2294,6 +2295,11 @@ struct Program {
         std::unordered_map<std::string, std::vector<size_t>> units_by_module;
     };
     mutable std::unique_ptr<InterfaceSurfaces> interface_surfaces;
+    // P2 b4 (src/summary.hpp): the build's module summaries (owned by the driver; null = off)
+    // and a count of program-wide effects a body check made (instances, closure environments,
+    // result shapes, async frames); a plain body that changes it is never summarized.
+    BodySummaries* body_summaries = nullptr;
+    uint64_t body_effects = 0;
     // Optional editor output: when set, checking records use-site -> declaration links.
     ResolutionIndex* resolutions = nullptr;
 };

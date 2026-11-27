@@ -1,0 +1,329 @@
+#include "summary.hpp"
+
+#include "build_cache.hpp"
+#include "crux.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <exception>
+
+namespace crux {
+namespace {
+constexpr std::string_view summary_header = "crux-summary-1\n";
+constexpr std::string_view summary_mac_domain = "crux-summary-mac-1\n";
+constexpr size_t hex_digits = 2 * hash_size;
+
+Digest summary_mac(const Digest& secret, std::string_view body) {
+    Hasher hasher(secret);
+    hasher.update(summary_mac_domain).update(body);
+    return hasher.digest();
+}
+std::optional<Digest> parse_digest(std::string_view text) {
+    if (text.size() != hex_digits) {
+        return std::nullopt;
+    }
+    Digest digest{};
+    for (size_t i = 0; i < hash_size; ++i) {
+        unsigned value = 0;
+        for (size_t j = 0; j < 2; ++j) {
+            const char c = text[2 * i + j];
+            unsigned nibble = 0;
+            if (c >= '0' && c <= '9') {
+                nibble = static_cast<unsigned>(c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                nibble = static_cast<unsigned>(c - 'a' + 10);
+            } else {
+                return std::nullopt;
+            }
+            value = value * 16 + nibble;
+        }
+        digest[i] = static_cast<unsigned char>(value);
+    }
+    return digest;
+}
+// Decimal without sign or leading zeros, at most `limit`.
+std::optional<size_t> parse_count(std::string_view text, size_t limit) {
+    if (text.empty() || text.size() > 20 || (text.size() > 1 && text[0] == '0')) {
+        return std::nullopt;
+    }
+    size_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value > limit) {
+        return std::nullopt;
+    }
+    return value;
+}
+// The next `\n`-terminated line (without it), or nothing at the end / on a missing newline.
+std::optional<std::string_view> next_line(std::string_view& bytes) {
+    const auto end = bytes.find('\n');
+    if (end == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto line = bytes.substr(0, end);
+    bytes.remove_prefix(end + 1);
+    return line;
+}
+// Splits off the text up to the next space.
+std::optional<std::string_view> word(std::string_view& line) {
+    const auto end = line.find(' ');
+    if (end == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto token = line.substr(0, end);
+    line.remove_prefix(end + 1);
+    return token;
+}
+std::string digest_bytes(const Digest& digest) {
+    return {reinterpret_cast<const char*>(digest.data()), digest.size()};
+}
+} // namespace
+
+bool summary_plain_function(const Function& f) {
+    if (!f.generics.empty() || f.owner_generics != 0 || f.const_fn || f.async_function ||
+        f.generator || f.closure || f.instance || !f.body) {
+        return false;
+    }
+    // inline_projection needs one `return` statement; anything that shape stays checked.
+    return !(f.body->kind == Stmt::Block && f.body->statements.size() == 1 &&
+             f.body->statements[0] && f.body->statements[0]->kind == Stmt::Return);
+}
+
+std::string format_summaries(const Digest& secret, const SummaryFile& file) {
+    std::string body;
+    for (const auto& unit : file.units) {
+        body += "unit " + to_hex(unit.predict) + ' ' + to_hex(unit.input) + ' ' +
+                std::to_string(unit.functions.size()) + '\n';
+        for (const auto& f : unit.functions) {
+            body += "fn " + std::to_string(f.index) + ' ';
+            if (f.replaces.empty()) {
+                body += '-';
+            }
+            for (const bool bit : f.replaces) {
+                body += bit ? '1' : '0';
+            }
+            body += ' ' + std::to_string(f.name.size()) + ':' + f.name + '\n';
+        }
+    }
+    return std::string(summary_header) + "mac " + to_hex(summary_mac(secret, body)) + '\n' + body;
+}
+
+std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_view bytes,
+                                           size_t max_bytes) {
+    if (bytes.size() > max_bytes || !bytes.starts_with(summary_header)) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(summary_header.size());
+    constexpr std::string_view mac_tag = "mac ";
+    if (bytes.size() < mac_tag.size() + hex_digits + 1 || !bytes.starts_with(mac_tag) ||
+        bytes[mac_tag.size() + hex_digits] != '\n') {
+        return std::nullopt;
+    }
+    const auto recorded = parse_digest(bytes.substr(mac_tag.size(), hex_digits));
+    if (!recorded) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(mac_tag.size() + hex_digits + 1);
+    // Authenticate before parsing: an unauthenticated body is never interpreted.
+    if (!digest_equal(*recorded, summary_mac(secret, bytes))) {
+        return std::nullopt;
+    }
+    SummaryFile file;
+    std::unordered_map<std::string, bool> seen;
+    while (!bytes.empty()) {
+        auto line = next_line(bytes);
+        if (!line || !line->starts_with("unit ") || file.units.size() >= summary_unit_limit) {
+            return std::nullopt;
+        }
+        line->remove_prefix(5);
+        const auto predict_text = word(*line);
+        const auto input_text = word(*line);
+        if (!predict_text || !input_text) {
+            return std::nullopt;
+        }
+        const auto predict = parse_digest(*predict_text);
+        const auto input = parse_digest(*input_text);
+        const auto count = parse_count(*line, summary_function_limit);
+        if (!predict || !input || !count || !seen.emplace(digest_bytes(*predict), true).second) {
+            return std::nullopt;
+        }
+        UnitSummary unit{*predict, *input, {}};
+        for (size_t i = 0; i < *count; ++i) {
+            auto fn = next_line(bytes);
+            if (!fn || !fn->starts_with("fn ")) {
+                return std::nullopt;
+            }
+            fn->remove_prefix(3);
+            const auto index_text = word(*fn);
+            const auto bits = word(*fn);
+            if (!index_text || !bits) {
+                return std::nullopt;
+            }
+            const auto index = parse_count(*index_text, summary_function_limit - 1);
+            if (!index || (!unit.functions.empty() && *index <= unit.functions.back().index)) {
+                return std::nullopt;
+            }
+            SummaryFunction function;
+            function.index = static_cast<uint32_t>(*index);
+            if (*bits != "-") {
+                if (bits->size() > summary_parameter_limit) {
+                    return std::nullopt;
+                }
+                for (const char c : *bits) {
+                    if (c != '0' && c != '1') {
+                        return std::nullopt;
+                    }
+                    function.replaces.push_back(c == '1');
+                }
+            }
+            const auto colon = fn->find(':');
+            if (colon == std::string_view::npos) {
+                return std::nullopt;
+            }
+            const auto length = parse_count(fn->substr(0, colon), summary_name_limit);
+            if (!length || fn->size() - colon - 1 != *length) {
+                return std::nullopt;
+            }
+            function.name = std::string(fn->substr(colon + 1));
+            unit.functions.push_back(std::move(function));
+        }
+        file.units.push_back(std::move(unit));
+    }
+    return file;
+}
+
+std::optional<SummaryFile> read_summaries(const Digest& secret, const std::filesystem::path& file,
+                                          size_t max_bytes) {
+    try {
+        const auto read = read_bounded(file, max_bytes);
+        if (read.status != BoundedRead::Ok) {
+            return std::nullopt;
+        }
+        return parse_summaries(secret, read.text, max_bytes);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+void BodySummaries::begin(const Program& program) {
+    used.assign(program.units.size(), nullptr);
+    predict.assign(program.units.size(), Digest{});
+    tainted.assign(program.units.size(), 0);
+    skipped_units = 0;
+    by_predict.clear();
+    if (read) {
+        for (const auto& unit : loaded.units) {
+            by_predict.emplace(digest_bytes(unit.predict), &unit);
+        }
+    }
+}
+
+void BodySummaries::enter_unit(const Program& program, std::size_t index) {
+    current = index;
+    if (index >= used.size()) {
+        return;
+    }
+    Hasher hasher(secret);
+    hasher.update("crux-summary-predict-1\n");
+    hasher.update(std::to_string(context.size()) + "\n").update(context);
+    hasher.update(unit_input_digest(program, index));
+    predict[index] = hasher.digest();
+    if (!read) {
+        return;
+    }
+    const auto found = by_predict.find(digest_bytes(predict[index]));
+    if (found == by_predict.end()) {
+        return;
+    }
+    // The recorded plain functions must be exactly this unit's (same index, name, arity).
+    const auto& functions = program.units[index]->module.functions;
+    size_t at = 0;
+    for (size_t i = 0; i < functions.size(); ++i) {
+        if (!summary_plain_function(functions[i])) {
+            continue;
+        }
+        const auto& recorded = found->second->functions;
+        if (at >= recorded.size() || recorded[at].index != i ||
+            recorded[at].name != functions[i].link_name ||
+            (!recorded[at].replaces.empty() &&
+             recorded[at].replaces.size() != functions[i].parameters.size())) {
+            return;
+        }
+        ++at;
+    }
+    if (at != found->second->functions.size()) {
+        return;
+    }
+    used[index] = found->second;
+    ++skipped_units;
+}
+
+void apply_summary_bits(Program& program) {
+    auto* summaries = program.body_summaries;
+    if (!summaries) {
+        return;
+    }
+    for (size_t index = 0; index < program.units.size(); ++index) {
+        if (!summaries->skips(index)) {
+            continue;
+        }
+        auto& functions = program.units[index]->module.functions;
+        for (const auto& recorded : summaries->used[index]->functions) {
+            auto& f = functions[recorded.index];
+            f.replaces_parameters = recorded.replaces;
+            if (f.replaces_parameters.empty()) {
+                f.replaces_parameters.assign(f.parameters.size(), false);
+            }
+            f.replacement_spans.assign(f.parameters.size(), Span{});
+            f.replacement_calls.clear();
+        }
+    }
+}
+
+SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs) {
+    SummaryFile file;
+    const auto* summaries = program.body_summaries;
+    if (!summaries || inputs.size() != program.units.size()) {
+        return file;
+    }
+    std::unordered_map<std::string, bool> seen;
+    for (size_t index = 0; index < program.units.size(); ++index) {
+        if (summaries->tainted[index] || inputs[index].size() != hash_size ||
+            !seen.emplace(digest_bytes(summaries->predict[index]), true).second) {
+            continue;
+        }
+        UnitSummary unit;
+        unit.predict = summaries->predict[index];
+        std::copy(inputs[index].begin(), inputs[index].end(), unit.input.begin());
+        const auto& functions = program.units[index]->module.functions;
+        if (functions.size() > summary_function_limit || file.units.size() >= summary_unit_limit) {
+            continue;
+        }
+        bool fits = true;
+        for (size_t i = 0; i < functions.size(); ++i) {
+            const auto& f = functions[i];
+            if (!summary_plain_function(f)) {
+                continue;
+            }
+            // A record the parser would refuse would refuse the whole file: leave the unit out.
+            if (f.parameters.size() > summary_parameter_limit ||
+                f.link_name.size() > summary_name_limit ||
+                f.link_name.find('\n') != std::string::npos) {
+                fits = false;
+                break;
+            }
+            SummaryFunction function;
+            function.index = static_cast<uint32_t>(i);
+            function.name = f.link_name;
+            if (std::find(f.replaces_parameters.begin(), f.replaces_parameters.end(), true) !=
+                f.replaces_parameters.end()) {
+                function.replaces = f.replaces_parameters;
+            }
+            unit.functions.push_back(std::move(function));
+        }
+        if (fits) {
+            file.units.push_back(std::move(unit));
+        }
+    }
+    return file;
+}
+} // namespace crux
