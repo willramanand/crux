@@ -179,8 +179,11 @@ void check_panic_reachability(const Program& program, Source& report,
         if (const auto dot = unit->module.name.find('.');
             unit->module.name.starts_with("p_") && dot != std::string::npos) {
             const auto label = user_text(std::string_view(unit->module.name).substr(0, dot));
-            if (!label.starts_with("p_") && !module.starts_with(label + "::")) {
-                qualified = label + "::" + module;
+            std::string head(label);
+            head += "::";
+            if (!label.starts_with("p_") && !module.starts_with(head)) {
+                qualified = std::move(head);
+                qualified += module;
             }
         }
         for (const auto& f : unit->module.functions) {
@@ -194,10 +197,16 @@ void check_panic_reachability(const Program& program, Source& report,
                 }
             } else if (f.link_name.starts_with(prefix)) {
                 const auto item = f.link_name.substr(prefix.size());
-                display.emplace(f.link_name, module + "::" + item);
+                std::string shown = module;
+                shown += "::";
+                shown += item;
                 if (!qualified.empty()) {
-                    aliases.emplace(qualified + "::" + item, module + "::" + item);
+                    std::string alias = qualified;
+                    alias += "::";
+                    alias += item;
+                    aliases.emplace(std::move(alias), shown);
                 }
+                display.emplace(f.link_name, std::move(shown));
             }
         }
     }
