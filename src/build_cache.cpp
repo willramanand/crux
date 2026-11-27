@@ -1,18 +1,32 @@
 #include "build_cache.hpp"
 
 #include "codegen/cgu.hpp"
+#include "codegen/pool.hpp"
 #include "crux.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace crux {
 namespace fs = std::filesystem;
@@ -80,7 +94,68 @@ struct Streamed {
 };
 // Streams the first `limit` bytes of a regular file (checked without following a link) into
 // `hasher`; nothing when the file is not regular or unreadable. Never reads more than limit + 1.
-std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64_t limit) {
+// `also` (optional) is fed the same bytes (P2 b1: two digests from one read).
+std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64_t limit,
+                                    Hasher* also = nullptr) {
+#ifdef _WIN32
+    // P2 b1: one handle per file (open without following a link, attribute-tag query, reads in
+    // up to 1 MiB blocks) instead of a status call plus an ifstream: Windows file-system calls
+    // serialize across threads, and the 1M store check opens ~2000 objects. Same share mode as
+    // the ifstream (no FILE_SHARE_DELETE: a concurrent replace waits, as before).
+    const HANDLE handle = CreateFileW(
+        file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+    struct Closer {
+        HANDLE handle;
+        explicit Closer(HANDLE h) : handle(h) {}
+        Closer(const Closer&) = delete;
+        Closer& operator=(const Closer&) = delete;
+        ~Closer() {
+            CloseHandle(handle);
+        }
+    } closer{handle};
+    // symlink_status's "regular file": not a directory, not a symlink / junction reparse point.
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+         (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
+          tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT))) {
+        return std::nullopt;
+    }
+    // One block per thread, reused: a fresh 1 MiB allocation per file is a fresh mapping (page
+    // faults + zeroing) on Windows' heap.
+    constexpr DWORD block = DWORD{1} << 20;
+    thread_local const std::unique_ptr<char[]> buffer(new char[block]);
+    Streamed streamed;
+    while (streamed.size < limit) {
+        const auto want = static_cast<DWORD>(std::min<uint64_t>(block, limit - streamed.size));
+        DWORD got = 0;
+        if (!ReadFile(handle, buffer.get(), want, &got, nullptr)) {
+            return std::nullopt;
+        }
+        if (got == 0) {
+            break;
+        }
+        streamed.size += got;
+        hasher.update(buffer.get(), got);
+        if (also) {
+            also->update(buffer.get(), got);
+        }
+    }
+    if (streamed.size == limit) {
+        char extra = 0;
+        DWORD got = 0;
+        if (!ReadFile(handle, &extra, 1, &got, nullptr)) {
+            return std::nullopt;
+        }
+        streamed.more = got == 1;
+    }
+    return streamed;
+#else
     std::error_code error;
     if (!fs::is_regular_file(fs::symlink_status(file, error)) || error) {
         return std::nullopt;
@@ -100,6 +175,9 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
         }
         streamed.size += got;
         hasher.update(buffer.data(), static_cast<size_t>(got));
+        if (also) {
+            also->update(buffer.data(), static_cast<size_t>(got));
+        }
     }
     if (in.bad()) {
         return std::nullopt;
@@ -109,6 +187,7 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
         streamed.more = static_cast<bool>(in.read(&extra, 1)) && in.gcount() == 1;
     }
     return streamed;
+#endif
 }
 // PF1.a (P-008): the transitive layout of the nominal types `roots` names, as the clones of a
 // generic over them see it: per struct / enum (instances included, private ones too) its ABI
@@ -287,6 +366,36 @@ const std::string& UnitInputs::operator()(size_t unit) {
     return *slot;
 }
 
+std::vector<std::string> unit_input_digests(const Program& program, size_t workers,
+                                            uint64_t* source_bytes_hashed) {
+    const size_t count = program.units.size();
+    // interface_surface_hash memoizes into the program (not thread-safe): fill it here, so each
+    // worker's lookups below only read it. A surface folds the named units already memoized, so
+    // the fill order is the serial unit_input_digest loop's (every caller then sees one value).
+    for (size_t i = 0; i < count; ++i) {
+        for (auto import : deep_import_order(program, i)) {
+            (void)interface_surface_hash(program, import);
+        }
+    }
+    std::vector<std::string> digests(count);
+    std::vector<uint64_t> bytes(count, 0);
+    const auto escaped = run_pool(workers, count, [&](size_t i) {
+        digests[i] = unit_input_digest(program, i, &bytes[i]);
+        return true;
+    });
+    for (const auto& error : escaped) {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+    if (source_bytes_hashed) {
+        for (const auto b : bytes) {
+            *source_bytes_hashed += b;
+        }
+    }
+    return digests;
+}
+
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
@@ -413,8 +522,8 @@ std::optional<FileDigest> file_product_digest(const Digest& secret, const fs::pa
     return FileDigest{hasher.digest(), streamed->size};
 }
 std::optional<Digest> executable_record(const Digest& secret, std::string_view link_identity,
-                                        const std::vector<Digest>& keys,
-                                        const fs::path& executable) {
+                                        const std::vector<Digest>& keys, const fs::path& executable,
+                                        FileDigest* product) {
     Hasher hasher(secret);
     hasher.update("crux-exe-1\n");
     field(hasher, link_identity);
@@ -422,9 +531,15 @@ std::optional<Digest> executable_record(const Digest& secret, std::string_view l
     for (const auto& key : keys) {
         field(hasher, key);
     }
+    Hasher file(secret);
+    file.update("crux-file-1\n");
     // No size limit: a large executable must not fail every build.
-    if (!stream_file(hasher, executable, UINT64_MAX)) {
+    const auto streamed = stream_file(hasher, executable, UINT64_MAX, product ? &file : nullptr);
+    if (!streamed) {
         return std::nullopt;
+    }
+    if (product) {
+        *product = FileDigest{file.digest(), streamed->size};
     }
     return hasher.digest();
 }
@@ -951,17 +1066,11 @@ fs::path ObjectStore::path(const Digest& key) const {
     return directory_ / (to_hex(key) + ".o");
 }
 bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size) const {
-    std::error_code error;
     const auto file = path(key);
-    if (!fs::is_regular_file(fs::symlink_status(file, error)) || error) {
-        return false;
-    }
-    // Size guard: the recorded size, before reading and while reading (the first `size` bytes
-    // are hashed and nothing may follow them), so a grown, truncated or swapped file is refused
-    // and at most size + 1 bytes are ever read.
-    if (fs::file_size(file, error) != size || error) {
-        return false;
-    }
+    // Size guard: the recorded size while reading (the first `size` bytes are hashed and nothing
+    // may follow them), so a grown, truncated or swapped file is refused and at most size + 1
+    // bytes are ever read. stream_file refuses a link or any non-regular file (P2 b1: no separate
+    // status / size calls before it; the store check opens every reused object).
     Hasher hasher(secret_);
     hasher.update("crux-file-1\n");
     const auto streamed = stream_file(hasher, file, size);

@@ -2322,6 +2322,9 @@ struct Program {
     // module name; same single-thread rule as deep_interface_hashes.
     struct InterfaceSurfaces {
         std::vector<std::string> hashes;
+        // P2 b1: fingerprint() of each hashed unit's interface_text and that text's size
+        // ("" = not computed), so metadata.json need not format the interfaces again.
+        std::vector<std::pair<std::string, size_t>> interface_fingerprints;
         std::unordered_map<std::string, std::vector<size_t>> units_by_module;
     };
     mutable std::unique_ptr<InterfaceSurfaces> interface_surfaces;

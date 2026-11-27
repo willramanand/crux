@@ -25,6 +25,7 @@
 #include "summary.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -1501,12 +1502,14 @@ static int run_compiler(int argc, char** argv) {
             timings.measure("summary_verify", [&] {
                 program.interface_surfaces.reset();
                 program.deep_interface_hashes.reset();
-                unit_inputs.reserve(program.units.size());
-                for (size_t u = 0; u < program.units.size(); ++u) {
-                    unit_inputs.push_back(
-                        unit_input_digest(program, u, &timings.counters.bytes_hashed));
+                // P2 b1: on the pool (-j), one task per unit.
+                const size_t units = program.units.size();
+                unit_inputs = unit_input_digests(
+                    program, jobs ? std::min(jobs, units) : default_workers(units),
+                    &timings.counters.bytes_hashed);
+                for (size_t u = 0; u < units; ++u) {
                     if (summaries->skips(u) &&
-                        std::string_view(unit_inputs.back()) !=
+                        std::string_view(unit_inputs[u]) !=
                             std::string_view(
                                 reinterpret_cast<const char*>(summaries->used[u]->input.data()),
                                 hash_size)) {
@@ -1622,11 +1625,33 @@ static int run_compiler(int argc, char** argv) {
                     recorded.emplace(entry.key, &entry);
                 }
             }
-            // Every reused object is re-hashed against its MAC'd record (no mtime trust).
+            // Every reused object is re-hashed against its MAC'd record (no mtime trust); P2 b1:
+            // the objects are hashed on the pool (-j), the results taken in CGU order.
+            std::vector<const ManifestEntry*> entries(cgu_count, nullptr);
             for (size_t i = 0; i < cgu_count; ++i) {
                 const auto found = recorded.find(keys[i]);
-                if (found != recorded.end() && (!copying || callees[i]) &&
-                    store.get(keys[i], found->second->digest, found->second->size)) {
+                // P2 a4: a copying CGU reuses only under the key of its recorded callees.
+                entries[i] = found == recorded.end() || (copying && !callees[i])
+                                 ? nullptr
+                                 : found->second;
+            }
+            std::vector<char> present(cgu_count, 0);
+            const auto escaped = run_pool(
+                jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count), cgu_count,
+                [&](size_t i) {
+                    present[i] =
+                        entries[i] && store.get(keys[i], entries[i]->digest, entries[i]->size) ? 1
+                                                                                               : 0;
+                    return true;
+                });
+            for (const auto& error : escaped) {
+                if (error) {
+                    std::rethrow_exception(error);
+                }
+            }
+            for (size_t i = 0; i < cgu_count; ++i) {
+                const auto found = recorded.find(keys[i]);
+                if (present[i] != 0) {
                     timings.counters.object_bytes_rehashed += found->second->size;
                     reused[i] = true;
                     digests[i] = found->second->digest;
@@ -1666,6 +1691,9 @@ static int run_compiler(int argc, char** argv) {
         }
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;
+        // P2 b1: the linked executable's file_product_digest, read with its record from the
+        // staged file published unchanged (rename), so the input manifest need not re-read it.
+        std::optional<FileDigest> linked_product;
         if (!hit) {
             active = "code_generation";
             // staged_ir: scratch for a rejected CGU's text (reject); the --emit-llvm texts go
@@ -2143,7 +2171,13 @@ static int run_compiler(int argc, char** argv) {
             // The executable record, taken before publication: re-reading the published path
             // afterwards could hash another writer's file.
             linked = timings.measure("exe_record", [&] {
-                return executable_record(secret, link_identity, keys, staged_output.path);
+                FileDigest product;
+                auto record =
+                    executable_record(secret, link_identity, keys, staged_output.path, &product);
+                if (record) {
+                    linked_product = product;
+                }
+                return record;
             });
             if (!linked) {
                 throw std::runtime_error("cannot read the linked executable " +
@@ -2251,13 +2285,37 @@ static int run_compiler(int argc, char** argv) {
                  << ",\"optimization\":" << json_string(option)
                  << ",\"llvm_version\":\"" CRUX_LLVM_VERSION "\",\"output\":"
                  << json_string(output.string()) << ",\"modules\":[";
-        for (size_t i = 0; i < program.units.size(); ++i) {
+        // P2 b1: the source fingerprints on the pool (-j); each interface fingerprint taken from
+        // the interface-surface memo when the cache keys computed it (else formatted here: on
+        // one thread, as MSVC's stream construction contends across threads).
+        const size_t unit_count = program.units.size();
+        std::vector<std::string> source_fingerprints(unit_count);
+        for (const auto& error :
+             run_pool(jobs ? std::min(jobs, unit_count) : default_workers(unit_count), unit_count,
+                      [&](size_t i) {
+                          source_fingerprints[i] = fingerprint(program.units[i]->source->text);
+                          return true;
+                      })) {
+            if (error) {
+                std::rethrow_exception(error);
+            }
+        }
+        const auto* surfaces = program.interface_surfaces.get();
+        for (size_t i = 0; i < unit_count; ++i) {
             const auto& unit = *program.units[i];
+            timings.counters.bytes_hashed += unit.source->text.size();
+            std::string surface_fingerprint;
+            if (surfaces && i < surfaces->interface_fingerprints.size() &&
+                !surfaces->interface_fingerprints[i].first.empty()) {
+                surface_fingerprint = surfaces->interface_fingerprints[i].first;
+                timings.counters.bytes_hashed += surfaces->interface_fingerprints[i].second;
+            } else {
+                surface_fingerprint = content_fingerprint(interface_text(unit.module));
+            }
             metadata << (i ? "," : "") << "{\"name\":" << json_string(unit.module.name)
-                     << ",\"file\":" << json_string(unit.source->path) << ",\"source_fingerprint\":"
-                     << json_string(content_fingerprint(unit.source->text))
-                     << ",\"public_interface_fingerprint\":"
-                     << json_string(content_fingerprint(interface_text(unit.module)))
+                     << ",\"file\":" << json_string(unit.source->path)
+                     << ",\"source_fingerprint\":" << json_string(source_fingerprints[i])
+                     << ",\"public_interface_fingerprint\":" << json_string(surface_fingerprint)
                      << ",\"inactive_spans\":[";
             for (size_t j = 0; j < unit.inactive_spans.size(); ++j) {
                 metadata << (j ? "," : "") << "{\"start_byte\":" << unit.inactive_spans[j].start
@@ -2380,7 +2438,8 @@ static int run_compiler(int argc, char** argv) {
             std::optional<std::string> text;
             const auto cgu_manifest =
                 read_bounded(manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
-            const auto executable = file_product_digest(secret, output, UINT64_MAX);
+            const auto executable =
+                linked_product ? linked_product : file_product_digest(secret, output, UINT64_MAX);
             // H1.3a: debug / remap builds record one too (their level is a context field).
             // D-C38 (D-C36 follow-up): a vendored build records the vendored install files, the
             // archives it linked and its notices file as inputs, so an unchanged vendored build
@@ -2410,11 +2469,25 @@ static int run_compiler(int argc, char** argv) {
                 record.cgu_count = cgu_count;
                 record.executable = executable->digest;
                 record.files.reserve(program.units.size());
-                for (const auto& unit : program.units) {
+                // P2 b1: the source digests on the pool (-j), recorded in unit order.
+                std::vector<Digest> source_digests(unit_count);
+                for (const auto& error :
+                     run_pool(jobs ? std::min(jobs, unit_count) : default_workers(unit_count),
+                              unit_count, [&](size_t i) {
+                                  source_digests[i] =
+                                      product_digest(secret, program.units[i]->source->text);
+                                  return true;
+                              })) {
+                    if (error) {
+                        std::rethrow_exception(error);
+                    }
+                }
+                for (size_t i = 0; i < unit_count; ++i) {
+                    const auto& unit = program.units[i];
                     const auto& text_now = unit->source->text;
                     timings.counters.bytes_hashed += text_now.size();
                     record.files.push_back(
-                        {unit->source->path, text_now.size(), product_digest(secret, text_now)});
+                        {unit->source->path, text_now.size(), source_digests[i]});
                     // L4 (D642): the bytes this build embedded (not a re-read), so an edit to an
                     // embedded file is never a no-op hit.
                     for (const auto& file : unit->embedded) {

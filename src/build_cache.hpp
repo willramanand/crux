@@ -142,6 +142,11 @@ std::optional<std::vector<CopyRecord>> parse_copies(const Digest& secret, std::s
 // non-regular or unreadable file is nothing.
 std::optional<std::vector<CopyRecord>>
 read_copies(const Digest& secret, const std::filesystem::path& file, size_t max_bytes);
+// P2 b1: unit_input_digest of every unit, in unit order, on up to `workers` threads. The
+// interface-surface memo is filled first on the calling thread, so the workers only read it.
+// Same bytes and `source_bytes_hashed` total as the serial loop; rethrows a worker's exception.
+std::vector<std::string> unit_input_digests(const Program& program, size_t workers,
+                                            uint64_t* source_bytes_hashed = nullptr);
 
 // Keyed digest of a build product (object or executable): keyed BLAKE3 of "crux-file-1\n" +
 // `bytes`. The domain prefix keeps a product digest from ever equalling a manifest MAC or key.
@@ -157,10 +162,12 @@ std::optional<FileDigest> file_product_digest(const Digest& secret,
 // The record the manifest keeps for an executable: keyed BLAKE3 of "crux-exe-1\n", the link
 // identity (linker, environment, runtime, options), the CGU keys in link order and the
 // executable's bytes. Any change to how or from what it would be linked changes the record, so
-// a stale executable is relinked even when every object is reused.
+// a stale executable is relinked even when every object is reused. `product` (optional) gets the
+// executable's file_product_digest from the same read (P2 b1).
 std::optional<Digest> executable_record(const Digest& secret, std::string_view link_identity,
                                         const std::vector<Digest>& keys,
-                                        const std::filesystem::path& executable);
+                                        const std::filesystem::path& executable,
+                                        FileDigest* product = nullptr);
 // Constant-time equality (MAC and digest comparisons).
 bool digest_equal(const Digest& a, const Digest& b);
 
