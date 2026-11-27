@@ -16,19 +16,20 @@ constexpr ArchIntrinsic x86_64_rows[] = {
 struct Table {
     std::unordered_map<std::string_view, const ArchIntrinsic*> by_name;
     std::vector<const ArchIntrinsic*> rows;
+
+    // Filled in place: no (potentially throwing) move of the hash map out of a builder.
+    Table() {
+        rows.reserve(std::size(x86_64_rows));
+        for (const auto& row : x86_64_rows) {
+            by_name.emplace(row.name, &row);
+            rows.push_back(&row);
+        }
+    }
 };
 
 // Built on first use only: a program that names no vendor intrinsic never hashes the table.
 const Table& x86_64_table() {
-    static const Table table = [] {
-        Table built;
-        built.rows.reserve(std::size(x86_64_rows));
-        for (const auto& row : x86_64_rows) {
-            built.by_name.emplace(row.name, &row);
-            built.rows.push_back(&row);
-        }
-        return built;
-    }();
+    static const Table table;
     return table;
 }
 

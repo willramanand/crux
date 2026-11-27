@@ -1670,6 +1670,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                             e.span);
             }
             std::vector<Wide> values;
+            values.reserve(e.args.size());
             for (const auto& arg : e.args) {
                 values.push_back(fold_length_value(program, unit, *arg, locals));
             }
@@ -6165,7 +6166,10 @@ class Checker {
         }
         for (const auto& [alias, index] : unit.imports) {
             if (program.units[index]->module.name == module_name) {
-                return alias + "." + name;
+                std::string spelled = alias;
+                spelled += '.';
+                spelled += name;
+                return spelled;
             }
         }
         return {};
@@ -15904,7 +15908,9 @@ class Checker {
                 std::vector<std::vector<std::string>>& guards;
                 size_t size;
                 ~GuardRestore() {
-                    guards.resize(size);
+                    while (guards.size() > size) {
+                        guards.pop_back();
+                    }
                 }
             } guard_restore{feature_guards, feature_guards.size()};
             bool returned = false;

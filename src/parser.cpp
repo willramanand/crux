@@ -442,26 +442,26 @@ class Parser {
                     ts[i + 1].kind != Token::Word || ts[i + 2].text != "<") {
                     continue;
                 }
-                auto& names = (*owner_generic_names)[ts[i + 1].text];
-                int depth = 1;
+                auto& generic_names = (*owner_generic_names)[ts[i + 1].text];
+                int angle_depth = 1;
                 bool expect = true;
-                for (size_t j = i + 3; j < ts.size() && depth > 0; ++j) {
+                for (size_t j = i + 3; j < ts.size() && angle_depth > 0; ++j) {
                     const auto& t = ts[j].text;
                     if (t == "{" || t == ";") {
                         break;
                     }
                     if (t == "<") {
-                        ++depth;
+                        ++angle_depth;
                     } else if (t == ">") {
-                        --depth;
+                        --angle_depth;
                     } else if (t == ">>") {
-                        depth -= 2;
-                    } else if (depth == 1 && t == ",") {
+                        angle_depth -= 2;
+                    } else if (angle_depth == 1 && t == ",") {
                         expect = true;
-                    } else if (depth == 1 && expect && ts[j].kind == Token::Word &&
+                    } else if (angle_depth == 1 && expect && ts[j].kind == Token::Word &&
                                !((t == "linear" || t == "ref" || t == "const") &&
                                  j + 1 < ts.size() && ts[j + 1].kind == Token::Word)) {
-                        names.push_back(t);
+                        generic_names.push_back(t);
                         expect = false;
                     }
                 }
@@ -4425,7 +4425,7 @@ class Parser {
                 path += c == '.' ? std::string("::") : std::string(1, c);
             }
             m.explicit_owner_args.push_back(
-                {path, keyword + ' ' + path + written_tokens(tail_start), *args});
+                {path, keyword + ' ' + path + written_tokens(tail_start), *args, {}});
         }
     }
     // IS1 A1 (spec 20 `receiver`): after a receiver path, `. [iface_ref .] name`. The qualifier

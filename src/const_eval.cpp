@@ -3,6 +3,7 @@
 
 #include <bit>
 #include <cmath>
+#include <exception>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -49,9 +50,13 @@ Wide encode(double v, const Type& t) {
     return Wide(std::bit_cast<uint64_t>(v));
 }
 
-struct Failure {
+struct Failure : std::exception {
     std::string why;
     Span at;
+    Failure(std::string reason, Span where) : why(std::move(reason)), at(where) {}
+    const char* what() const noexcept override {
+        return why.c_str();
+    }
 };
 enum class Flow { Normal, Break, Continue, Return };
 
@@ -60,7 +65,7 @@ struct Machine {
     uint64_t steps = 0;
     int depth = 0;
     std::unordered_map<int, Wide>* locals = nullptr;
-    std::optional<Wide> place_value;
+    std::optional<Wide> place_value = std::nullopt;
     Wide returned = 0;
 
     [[noreturn]] void fail(std::string why, Span at) {
@@ -242,6 +247,7 @@ struct Machine {
         case Expr::Call:
             if (const Function* f = resolve(e)) {
                 std::vector<Wide> args;
+                args.reserve(e.args.size());
                 for (const auto& arg : e.args) {
                     args.push_back(value(*arg));
                 }
@@ -339,9 +345,9 @@ struct Machine {
 // The v1 subset check over a checked body: same constructs the Machine runs.
 struct Subset {
     const Resolve& resolve;
-    std::optional<std::pair<Span, std::string>> found;
+    std::optional<std::pair<Span, std::string>> found = std::nullopt;
     // Parameter and `let` / `var` symbols seen so far (bindings precede their uses).
-    std::unordered_set<int> locals;
+    std::unordered_set<int> locals = {};
     void refuse(Span at, std::string what) {
         if (!found) {
             found.emplace(at, std::move(what));

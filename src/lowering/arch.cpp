@@ -333,6 +333,7 @@ const Callee& Backend::vendor_thunk(const ArchIntrinsic& row) {
 void Backend::emit_vendor_thunk(const ArchIntrinsic& row) {
     const auto& callee = module.callee("crux.arch." + std::string(row.name));
     std::vector<Parameter> parameters;
+    parameters.reserve(callee.params.size());
     for (size_t i = 0; i < callee.params.size(); ++i) {
         parameters.push_back({{}, "%a" + std::to_string(i)});
     }
