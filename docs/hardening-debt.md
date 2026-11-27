@@ -2335,10 +2335,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   bool / to bool on floats (src/const_eval.cpp float_binary / Cast).
 - const fn (s4a): const_order scans names by spelling; a qualified `a::C` call constant read in a body
   is not ordered (cross-module, src/checker.cpp const_order).
-- const fn (s4b): generic const fn still E0901, so Rhift's `VertexLayout.of<Vertex>()` is the non-generic `VertexLayout.of()`
-  form today (needs per-instance bodies; src/checker.cpp const_fn_subset).
-- const fn (s4b): a composite constant literal reading another composite constant's field
-  (`[VERTEX.attrs[0].format]`) is E0110 (late-constant order vs call constants, src/checker.cpp constant).
+- const fn (s6): generic const fn: `memory::offset_of<T>(.f)` over a type parameter stays E0834 (check-once
+  generics; needs a per-instance offset in checker + lowering); values of type T are refused (E0901); no
+  test for a cross-module generic const fn, an array length calling one (runs without type args ->
+  E0835), or `T.Name` projections in a body (src/const_eval.cpp concrete, src/checker.cpp fold_length_value).
+- const fn (s6): call-constant detection by dotted-name first segment over-approximates (a local
+  shadowing a constant name in a const fn body orders it later; src/checker.cpp holds_const_call / spelled).
 - const fn (s4b): no tests for enum fields in a const fn result (E0901 via non_constant_element), `var s: S;`
   without initializer, nested Member/Index writes three deep, c union literal (src/const_eval.cpp aggregate / part).
 - const fn (s4b): Machine copies a whole aggregate per by-value read (now charged per cell against the step

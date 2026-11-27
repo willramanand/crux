@@ -154,6 +154,21 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
   by first-use order. Editing any const fn rekeys importers; tighter (reachable-from-pub only)
   = later if rebuilds show up.
 
+### L-7 slice 6 implementation notes (l7-s6)
+- s4b review shoulds: the Machine charges every scalar cell an array repeat builds before
+  allocating (nested repeats multiply) and every aggregate copy (local / place / `op=` reads);
+  call arguments and returns move. One 1M-step budget bounds work and memory (E0835).
+- Generic const fn: `const fn VertexLayout.of<T>()` runs per call. `const_eval::Generics`
+  (checker hooks) substitutes the call's `instance_call` args (nested generic calls inside a
+  generic body substitute through the running instance) and lays out unfolded
+  `memory::size_of<T>()` / `align_of<T>()`. `const_callee` keys a generic call by its template's
+  link name. Subset: a layout PointerMethod is runnable; a T-typed value is not (E0901).
+- Constants reading a call constant's parts (`[K.f]`, `K.g[0] + 1`, `= K`) are call constants
+  too (fixed point over the unit's constants, any order); dotted names depend on their first
+  segment in `holds_const_call` / `const_order`.
+- Left: `offset_of<T>` over a type parameter (E0834), R4-12 `fields_of`, per-(fn, args) cache,
+  struct-field / signature array lengths calling a const fn (D1076).
+
 ### L-7 slice 5 implementation notes (l7-s4b)
 - `interface_text` (src/checker.cpp) adds `const fn <link> <tree>` per const fn via
   `ConstFnSpeller` (kind, text, type, folded values, link names, field indices, local order).

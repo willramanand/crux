@@ -78,6 +78,14 @@ struct Machine {
     std::unordered_map<int, Value>* locals = nullptr;
     const Value* place_value = nullptr; // `x op= v`: x, read in place while v runs
     Value returned{};
+    // L-7 slice 6: the generic const fn running now (nullptr = none) and its type arguments.
+    const Generics* generics = nullptr;
+    const Function* instance_of = nullptr;
+    std::vector<Type> instance_args;
+
+    Type concrete(const Type& t) const {
+        return instance_of ? generics->substitute(*instance_of, instance_args, t) : t;
+    }
 
     [[noreturn]] void fail(std::string why, Span at) {
         throw Failure{std::move(why), at};
@@ -368,7 +376,24 @@ struct Machine {
                 for (const auto& arg : e.args) {
                     args.push_back(eval(*arg));
                 }
-                return invoke(*f, std::move(args), e.span);
+                std::vector<Type> type_args;
+                if (!f->generics.empty()) {
+                    if (!generics || !e.instance_call) {
+                        fail("a generic const fn call cannot run here at compile time", e.span);
+                    }
+                    for (const Type& t : e.instance_call->args) {
+                        type_args.push_back(concrete(t));
+                    }
+                }
+                return invoke(*f, std::move(args), e.span, std::move(type_args));
+            }
+            break;
+        case Expr::PointerMethod:
+            // L-7 slice 6: a layout query over a type parameter, answered per instance.
+            if (e.layout_query && generics && (e.text == "size_of" || e.text == "align_of")) {
+                if (const auto laid = generics->layout(e.text, concrete(e.cast_type))) {
+                    return *laid;
+                }
             }
             break;
         default:
@@ -376,12 +401,17 @@ struct Machine {
         }
         fail("this expression is not a compile-time value", e.span);
     }
-    Value invoke(const Function& f, std::vector<Value> args, Span at) {
+    Value invoke(const Function& f, std::vector<Value> args, Span at,
+                 std::vector<Type> type_args = {}) {
         if (++depth > depth_budget) {
             fail("const fn evaluation nested deeper than " + std::to_string(depth_budget) +
                      " calls (endless recursion?)",
                  at);
         }
+        // A failure throws out of the whole evaluation, so only a normal return restores these.
+        const Function* saved_instance =
+            std::exchange(instance_of, f.generics.empty() ? nullptr : &f);
+        std::vector<Type> saved_args = std::exchange(instance_args, std::move(type_args));
         std::unordered_map<int, Value> frame;
         for (size_t i = 0; i < f.parameters.size() && i < args.size(); ++i) {
             frame[f.parameters[i].symbol] = std::move(args[i]);
@@ -389,6 +419,8 @@ struct Machine {
         auto* saved = std::exchange(locals, &frame);
         const Flow flow = f.body ? statement(*f.body) : Flow::Normal;
         locals = saved;
+        instance_of = saved_instance;
+        instance_args = std::move(saved_args);
         --depth;
         if (flow != Flow::Return) {
             fail("const fn '" + f.name + "' ended without returning a value", f.span);
@@ -529,9 +561,18 @@ struct Subset {
                 return;
             }
             break;
+        case Expr::PointerMethod:
+            // L-7 slice 6: `memory::size_of<T>()` / `align_of<T>()` over a type parameter
+            // (a concrete one folded above).
+            if (e.layout_query && (e.text == "size_of" || e.text == "align_of")) {
+                return;
+            }
+            refuse(e.span, e.layout_query ? "a layout query over a type parameter (const fn v1 "
+                                            "answers size_of / align_of per instance)"
+                                          : "a pointer operation");
+            return;
         case Expr::RawAddress:
         case Expr::Dereference:
-        case Expr::PointerMethod:
             refuse(e.span, "a pointer operation");
             return;
         case Expr::New:
@@ -623,8 +664,9 @@ struct Subset {
 
 } // namespace
 
-Outcome expression(const Expr& e, const Resolve& resolve) {
+Outcome expression(const Expr& e, const Resolve& resolve, const Generics* generics) {
     Machine machine{resolve};
+    machine.generics = generics;
     try {
         Value v = machine.eval(e);
         return {v.bits, std::move(v), {}, {}};

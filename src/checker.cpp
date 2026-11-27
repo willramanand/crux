@@ -16706,7 +16706,25 @@ class Checker {
                 f.poisoned = true;
             }
         }
+        // L-7 slice 6: which constants call a const fn or read one that does (`[K.f]`, K a
+        // call constant), in any declaration order; they all wait for the body pass.
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (auto& c : module.constants) {
+                if (!c.placeholder && !c.poisoned && !call_names.contains(c.name) &&
+                    holds_const_call(*c.expr)) {
+                    call_names.insert(c.name);
+                    grew = true;
+                }
+            }
+        }
         for (auto& c : module.constants) {
+            // L-7 slice 3: a call to a `const fn` runs once that fn's body is checked: the
+            // constant waits for the body pass (run(), const fns first).
+            if (call_names.contains(c.name)) {
+                call_constants.push_back(&c);
+                continue;
+            }
             // D671: a layout query needs struct fields resolved: checked after signatures.
             // PF1.c: a composite literal needs struct fields resolved too, and so does a
             // struct / array constant naming one (`up: Vec3 = UP`, in any order).
@@ -16718,13 +16736,6 @@ class Checker {
                 late_constants.push_back(&c);
                 late_names.insert(c.name);
                 c.late = true;
-                continue;
-            }
-            // L-7 slice 3: a call to a `const fn` runs once that fn's body is checked: the
-            // constant waits for the body pass (run(), const fns first).
-            if (!c.placeholder && !c.poisoned && holds_const_call(*c.expr)) {
-                call_constants.push_back(&c);
-                call_names.insert(c.name);
                 continue;
             }
             check_constant(c);
@@ -16767,7 +16778,8 @@ class Checker {
                 }
             }
         }
-        if (e.kind == Expr::Name && call_names.contains(e.text)) {
+        // A dotted name reads a member of its first segment (`K.attrs[0]`).
+        if (e.kind == Expr::Name && call_names.contains(e.text.substr(0, e.text.find('.')))) {
             return true;
         }
         return std::any_of(e.args.begin(), e.args.end(),
@@ -16776,10 +16788,15 @@ class Checker {
     // The const_eval resolvers: `any` = every const fn (the v1 subset check of a body), else
     // only one whose checked body passed it (evaluation).
     const Function* const_callee(const Expr& call, bool any) const {
-        if (call.kind != Expr::Call || call.link_name.empty()) {
+        // L-7 slice 6: a generic call names its template (its own link name is the instance's,
+        // or empty inside a generic body).
+        const std::string& key = call.instance_call && call.instance_call->generic
+                                     ? call.instance_call->generic->link_name
+                                     : call.link_name;
+        if (call.kind != Expr::Call || key.empty()) {
             return nullptr;
         }
-        const auto found = program.const_functions.find(call.link_name);
+        const auto found = program.const_functions.find(key);
         if (found == program.const_functions.end() || (!any && !found->second->const_ready)) {
             return nullptr;
         }
@@ -16787,12 +16804,14 @@ class Checker {
     }
     // Runs a checked constant expression that did not fold through `const fn` calls; an
     // evaluation failure is E0835 naming `what` (the constant context).
-    void run_const_calls(E& e, const std::string& what) {
-        if (e->constant || e->floating_constant || !calls_const_fn(*e)) {
+    // `always`: a call constant reading another one's parts (`K.f + 1`) runs with no call.
+    void run_const_calls(E& e, const std::string& what, bool always = false) {
+        if (e->constant || e->floating_constant || (!always && !calls_const_fn(*e))) {
             return;
         }
-        const auto outcome =
-            const_eval::expression(*e, [&](const Expr& call) { return const_callee(call, false); });
+        const auto hooks = const_generics();
+        const auto outcome = const_eval::expression(
+            *e, [&](const Expr& call) { return const_callee(call, false); }, &hooks);
         if (!outcome.error.empty()) {
             s.fail("E0835", what + ": " + outcome.error,
                    outcome.at.end > outcome.at.start ? outcome.at : e->span);
@@ -16804,6 +16823,25 @@ class Checker {
             e->floating_constant = const_eval::float_value(*outcome.value); // L-7 slice 4
         }
     }
+    // L-7 slice 6: the Machine's hooks for generic const fns (substitution, layouts).
+    const_eval::Generics const_generics() {
+        return {[this](const Function& f, const std::vector<Type>& args, const Type& t) {
+                    Bindings bound(f.generics.size());
+                    for (size_t i = 0; i < bound.size() && i < args.size(); ++i) {
+                        bound[i] = args[i];
+                    }
+                    return substitute(f, t, bound);
+                },
+                [this](const std::string& query, const Type& t) -> std::optional<Wide> {
+                    std::set<std::string> open;
+                    const auto laid = layout_type(t, open);
+                    if (!laid) {
+                        return std::nullopt;
+                    }
+                    return Wide(query == "size_of" ? layout_types.alloc_size(*laid)
+                                                   : layout_types.alignment(*laid));
+                }};
+    }
     bool calls_const_fn(const Expr& e) const {
         return const_callee(e, true) ||
                std::any_of(e.args.begin(), e.args.end(),
@@ -16812,9 +16850,8 @@ class Checker {
     // L-7 slice 3: a const fn's checked body within the v1 subset may run at compile time
     // (const_ready); anything else is E0901 naming the construct.
     void const_fn_subset(Function& f) {
-        if (!f.generics.empty()) {
-            s.fail("E0901", "a generic `const fn` is not implemented", f.span);
-        }
+        // L-7 slice 6: a generic const fn runs per call with its type arguments; values of a
+        // type parameter are not runnable (the Subset refuses them), layout queries are.
         if (const auto refused = const_eval::refused_construct(
                 f, [&](const Expr& call) { return const_callee(call, true); })) {
             s.fail("E0901",
@@ -16827,7 +16864,9 @@ class Checker {
     // Source names a tree calls / reads (unchecked: by spelling, shadowing over-approximates).
     static void spelled(const Expr& e, std::vector<std::string>& calls,
                         std::vector<std::string>& names) {
-        (e.kind == Expr::Call ? calls : names).push_back(e.text);
+        // A dotted name (`K.f`) depends on its first segment.
+        (e.kind == Expr::Call ? calls : names)
+            .push_back(e.kind == Expr::Call ? e.text : e.text.substr(0, e.text.find('.')));
         for (const auto& arg : e.args) {
             if (arg) {
                 spelled(*arg, calls, names);
@@ -17467,8 +17506,9 @@ class Checker {
         if (call_names.contains(c.name) &&
             (c.type.form == Type::Array || (c.type.form == Type::Named && c.type.bits() == 0))) {
             expression(c.expr, c.type);
+            const auto hooks = const_generics();
             const auto outcome = const_eval::expression(
-                *c.expr, [&](const Expr& call) { return const_callee(call, false); });
+                *c.expr, [&](const Expr& call) { return const_callee(call, false); }, &hooks);
             if (!outcome.error.empty()) {
                 s.fail("E0835", "constant '" + c.name + "': " + outcome.error,
                        outcome.at.end > outcome.at.start ? outcome.at : c.expr->span);
@@ -17503,7 +17543,7 @@ class Checker {
         expression(c.expr, c.type);
         constant_initializer = false;
         if (calls) {
-            run_const_calls(c.expr, "constant '" + c.name + "'");
+            run_const_calls(c.expr, "constant '" + c.name + "'", true);
         }
         if (!c.expr->constant && !c.expr->floating_constant) {
             s.fail("E0901",

@@ -22041,6 +22041,40 @@ fn main(): i32 {
     let local = VERTEX;
     return local.attrs[2].format as i32 + VERTEX.attrs[3].format as i32 + 40;
 }''',41)
+        # L-7 slice 6: generic const fn (Rhift's `VertexLayout.of<T>()`): type arguments
+        # substitute per call, size_of / align_of over T answer per instance, nested generic calls.
+        self.native('''module app;
+import std::memory;
+struct Vertex { pub pos: f32[3]; pub uv: f32[2]; pub color: u32; }
+struct Small { pub a: u16; }
+struct VertexLayout { pub stride: u32; pub align: u32; }
+const fn stride_of<T>(): u32 { return memory::size_of<T>() as u32; }
+const fn VertexLayout.of<T>(): VertexLayout {
+    return VertexLayout { stride: stride_of<T>(), align: memory::align_of<T>() as u32 };
+}
+const VERTEX: VertexLayout = VertexLayout.of<Vertex>();
+const SMALL: u32 = VertexLayout.of<Small>().stride;
+static_assert(stride_of<u64>() == 8, "u64");
+fn main(): i32 {
+    if (VERTEX.stride != 24 || VERTEX.align != 4) { return 1; }
+    if (SMALL != 2) { return 2; }
+    let run = VertexLayout.of<Small>();
+    return run.stride as i32 + 40;
+}''',42)
+        # L-7 slice 6: constants reading a const fn computed composite's parts (any order) wait
+        # for it in the body pass (was E0110 / E0901: checked before it).
+        self.native('''module app;
+const F: u32[2] = [K.f, K.g[1]];
+struct A { pub f: u32; pub g: u32[2]; }
+const fn mk(): A { return A { f: 3, g: [4, 5] }; }
+const K: A = mk();
+const S: u32 = K.g[0] + 1;
+const L: A = K;
+const N: u32[2] = K.g;
+fn main(): i32 { return (F[0] + F[1] + S + L.f + N[1]) as i32; }''',21)
+        data=self.reject('module app;\nconst fn id<T>(x: T): T { return x; }\nconst A: i32 = id<i32>(1);\nfn main() {}',
+                         'E0901',status='unsupported')
+        self.assertIn('type const fn v1 cannot hold',data['diagnostics'][0]['message'])
         head='module app;\nfn plain(x: i32): i32 { return x; }\nstatic G: i32 = 4;\n'
         for body,const,code,text in (
                 ('var i = 0; while (true) { i += 0; } return n;','','E0835','budget of 1000000 steps'),

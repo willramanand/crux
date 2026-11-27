@@ -20,6 +20,15 @@ constexpr int depth_budget = 256;
 // no const fn whose body is ready to run.
 using Resolve = std::function<const Function*(const Expr& call)>;
 
+// L-7 slice 6: a generic const fn runs per call with its type arguments. The checker
+// substitutes them into a type that mentions the fn's parameters and lays out the concrete
+// result of `memory::size_of` / `align_of` (an unfolded layout query in a generic body).
+struct Generics {
+    std::function<Type(const Function& generic, const std::vector<Type>& args, const Type& t)>
+        substitute;
+    std::function<std::optional<Wide>(const std::string& query, const Type& t)> layout;
+};
+
 // L-7 slice 4b: a Machine value. A scalar is `bits` (a float = its f64 bit pattern); a struct
 // is `parts` in field-index order, an array its elements (the static type says which).
 struct Value {
@@ -44,7 +53,8 @@ double float_value(Wide bits);
 
 // Evaluates a checked expression with no locals (a const initializer, a static_assert
 // condition): folded constants, operators, calls to const fns.
-Outcome expression(const Expr& e, const Resolve& resolve);
+// Without `generics`, a generic const fn call fails evaluation (E0835 at the caller).
+Outcome expression(const Expr& e, const Resolve& resolve, const Generics* generics = nullptr);
 // Calls `f` with already folded argument values.
 Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve);
 
