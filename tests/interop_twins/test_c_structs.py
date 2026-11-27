@@ -129,6 +129,14 @@ def shapes():
         ("UW", "union", [F("w", "i128"), F("d", "f64")], {}),
         ("UWd", "union", [F("d", "f64"), F("w", "i128")], {}),
         ("SW", "struct", [F("u", "UW")], {}),
+        # RF2.d.4 (F-033 follow-up): a struct holding a `c union` by value across extern C /
+        # export C: Rhift's repro (16 B: Win64 Indirect, SysV two INTEGER eightbytes) and a
+        # D3D12_RESOURCE_BARRIER-like 32 B record (header + union of pointer records).
+        ("UL", "union", [F("a", "u64"), F("b", "u64")], {}),
+        ("SUL", "struct", [F("kind", "u32"), F("flags", "u32"), F("inner", "UL")], {}),
+        ("TB", "struct", [F("p", "ptr"), F("a", "u32"), F("b", "u32")], {}),
+        ("UBr", "union", [F("t", "TB"), F("x", "PPP")], {}),
+        ("SBr", "struct", [F("kind", "u32"), F("flags", "u32"), F("u", "UBr")], {}),
     ]
     return out
 
