@@ -267,6 +267,10 @@ A literal or variant payload that names the template bare (`Pair { .. }`, `Opt.s
 with no expected instance infers the arguments from its field values, like a generic call
 infers from its arguments (`2` alone is `i32`); a parameter no field determines is `E0102`.
 
+A bounded parameter's associated types work in the template as in a generic fn: with
+`struct Core<B: Backend> { raw: B.Device; }`, a method writes `fn Core.get(self: &Core<B>): &B.Device`,
+and `Core<Null>` stores `Null`'s `Device` in `raw`.
+
 A `const N: usize` parameter (any integer type) on a struct or enum takes an integer literal,
 optionally negative, range-checked against its type, or an enclosing const parameter
 (`Buf<T, N>` inside a template's own fields). It sizes array fields (`T[N]`), and each value is

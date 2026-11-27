@@ -3540,7 +3540,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                     borrows = borrows || (a.name == name && a.ref);
                 }
             }
-            if (!declared || parameter.type.form != Type::Parameter) {
+            if (declared && parameter.type.form != Type::Parameter) {
+                // RF2.d.2 (F-030): an instance's field `B.Device` with B bound to its argument
+                // (instantiate binds the template's params to the args): the argument's type.
+                return project_associated(program, parameter, parameter.type,
+                                          projection_type(Type{parameter.name}, name, borrows));
+            }
+            if (!declared) {
                 std::string message = "type parameter '" + parameter.name;
                 message += "' has no associated type '";
                 message += name;

@@ -10523,6 +10523,25 @@ fn main():i32{
                   "    return n + Q.make(8).x + take(.depth | .compute);\n}\n")
         self.native(source, exit_code=31)
 
+    def test_generic_struct_fields_and_methods_project_params(self):
+        # RF2.d.2 (Rhift F-030): `raw: B.Device` in `struct DeviceCore<B: Backend>` and
+        # `&B.Device` in `fn DeviceCore.get` were E0003 "module-qualified types use '::'".
+        source = ("module main;\ninterface Backend { type Device; fn make(): Self.Device; }\n"
+                  "struct Dev { id: i32; pad: u64; }\nstruct Null impl Backend { z: i32; }\n"
+                  "type Null.Device = Dev;\nfn Null.make(): Dev { return Dev { id: 7, pad: 1 }; }\n"
+                  "struct DeviceCore<B: Backend> { n: i32; raw: B.Device; }\n"
+                  "fn DeviceCore.get(self: &DeviceCore<B>): &B.Device from self {\n"
+                  "    return &self.raw;\n}\n"
+                  "fn DeviceCore.new(): DeviceCore<B> {\n    let d: B.Device = B.make();\n"
+                  "    return DeviceCore<B> { n: 2, raw: move d };\n}\n"
+                  "fn main(): i32 {\n    let c = DeviceCore<Null>.new();\n"
+                  "    return c.get().id * c.n;\n}\n")
+        self.native(source, exit_code=14)
+        self.reject("module main;\nstruct Core<B> { raw: B.Device; }\nfn main(): i32 { return 0; }\n",
+                    "E0100")
+        self.reject("module main;\nstruct Core { raw: gfx.Device; }\nfn main(): i32 { return 0; }\n",
+                    "E0003")
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through

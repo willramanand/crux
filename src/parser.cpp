@@ -430,6 +430,46 @@ class Parser {
     // R4c c5 slice 2 (D475): the type parameters of the fn being parsed (signature + body), so
     // `T.Name` parses as an associated type path (any other `X.Y` type stays E0003).
     std::vector<std::string> type_parameter_names;
+    // RF2.d.2 (F-030): each generic struct / enum of this file -> its parameter names, so a
+    // method `fn Owner.m` (whose params are the owner's, D476) parses `B.Assoc` projections.
+    // One token scan, on first need; a declaration after the method counts too.
+    std::optional<std::map<std::string, std::vector<std::string>>> owner_generic_names;
+    const std::vector<std::string>* owner_params(const std::string& owner) {
+        if (!owner_generic_names) {
+            owner_generic_names.emplace();
+            for (size_t i = 0; i + 2 < ts.size(); ++i) {
+                if ((ts[i].text != "struct" && ts[i].text != "enum") ||
+                    ts[i + 1].kind != Token::Word || ts[i + 2].text != "<") {
+                    continue;
+                }
+                auto& names = (*owner_generic_names)[ts[i + 1].text];
+                int depth = 1;
+                bool expect = true;
+                for (size_t j = i + 3; j < ts.size() && depth > 0; ++j) {
+                    const auto& t = ts[j].text;
+                    if (t == "{" || t == ";") {
+                        break;
+                    }
+                    if (t == "<") {
+                        ++depth;
+                    } else if (t == ">") {
+                        --depth;
+                    } else if (t == ">>") {
+                        depth -= 2;
+                    } else if (depth == 1 && t == ",") {
+                        expect = true;
+                    } else if (depth == 1 && expect && ts[j].kind == Token::Word &&
+                               !((t == "linear" || t == "ref" || t == "const") &&
+                                 j + 1 < ts.size() && ts[j + 1].kind == Token::Word)) {
+                        names.push_back(t);
+                        expect = false;
+                    }
+                }
+            }
+        }
+        const auto found = owner_generic_names->find(owner);
+        return found == owner_generic_names->end() ? nullptr : &found->second;
+    }
     // R4d d3 slice 7 (D755): the generics of the fn whose body is being parsed; a closure
     // literal whose tokens name one inherits them all (it is generic over them).
     std::vector<GenericParam> enclosing_generics;
@@ -3398,6 +3438,11 @@ class Parser {
                                          structure.target_conditions, m.structures.size());
                     }
                     mark(need("{"), SyntaxLayout::Members);
+                    // RF2.d.2 (F-030): field types may project the struct's params (`B.Device`).
+                    type_parameter_names.clear();
+                    for (const auto& g : structure.generics) {
+                        type_parameter_names.push_back(g.name);
+                    }
                     const bool gpu_record =
                         std::any_of(structure.annotations.begin(), structure.annotations.end(),
                                     [](const BuiltinAnnotation& a) {
@@ -3435,6 +3480,7 @@ class Parser {
                             m.constants.back().target_conditions = structure.target_conditions;
                         }
                     }
+                    type_parameter_names.clear();
                     structure.span.end = need("}").span.end;
                     m.structures.push_back(std::move(structure));
                     continue;
@@ -4105,6 +4151,16 @@ class Parser {
         type_parameter_names.clear();
         for (const auto& g : f.generics) {
             type_parameter_names.push_back(g.name);
+        }
+        // RF2.d.2 (F-030): a method's implicit owner params (`fn Core.get(..): &B.Device`).
+        if (!f.closure) {
+            std::string owner = f.name.starts_with("$drop.") ? f.name.substr(6) : f.name;
+            const auto dot = owner.find('.');
+            owner = dot == std::string::npos ? std::string() : owner.substr(0, dot);
+            if (const auto* names = owner.empty() ? nullptr : owner_params(owner)) {
+                type_parameter_names.insert(type_parameter_names.end(), names->begin(),
+                                            names->end());
+            }
         }
         mark(need("("), SyntaxLayout::List);
         if (!at(")")) {
