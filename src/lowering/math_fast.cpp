@@ -281,9 +281,13 @@ struct Lanes {
         r = fn.select(fn.binary(BinOp::And, negative, odd), flip(r, ci(INT32_MIN)), r);
         const auto lt0 = fn.fcmp(FPred::Olt, x, c(0.0));
         const auto fractional = fn.fcmp(FPred::Une, trunc(y), y);
-        r = fn.select(fn.binary(BinOp::And, lt0, fractional),
-                      c(std::numeric_limits<double>::quiet_NaN()), r);
+        // -inf with a non-integer y is not NaN: +inf for y > 0, +0 for y < 0, which
+        // exp2(y log2 inf) already gives.
         const auto inf = c(std::numeric_limits<double>::infinity());
+        const auto finite_lt0 = fn.binary(
+            BinOp::And, lt0, fn.fcmp(FPred::Ogt, x, c(-std::numeric_limits<double>::infinity())));
+        r = fn.select(fn.binary(BinOp::And, finite_lt0, fractional),
+                      c(std::numeric_limits<double>::quiet_NaN()), r);
         const auto one =
             fn.binary(BinOp::Or, fn.fcmp(FPred::Oeq, y, c(0.0)), fn.fcmp(FPred::Oeq, x, c(1.0)));
         const auto unit_inf = fn.binary(BinOp::And, fn.fcmp(FPred::Oeq, ax, c(1.0)),

@@ -17991,7 +17991,8 @@ fn main(): i32 {
                  ("fast::log2(idf(0.0) / 0.0)", nan),
                  ("fast::pow(idf(-8.0), 0.5)", nan), ("fast::pow(idf(0.0) / 0.0, 0.0)", 1.0),
                  ("fast::pow(idf(1.0), 0.0 / 0.0)", 1.0), ("fast::pow(idf(-1.0), 1.0 / 0.0)", 1.0),
-                 ("fast::pow(idf(2.0), 10.0)", 1024.0), ("fast::recip(idf(-0.0))", -inf)]
+                 ("fast::pow(idf(2.0), 10.0)", 1024.0), ("fast::recip(idf(-0.0))", -inf),
+                 ("fast::pow(idf(-1.0) / 0.0, 0.5)", inf), ("fast::pow(idf(-1.0) / 0.0, -0.5)", 0.0)]
         lines = ["module fastmath;", "import std::io;", "import std::memory;", "import std::math::fast;",
                  "fn idf(x: f32): f32 { return x; }", "fn main() fails io::Error {"]
         for expr, *_ in approx + exact:
