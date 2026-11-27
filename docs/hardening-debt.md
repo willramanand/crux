@@ -2533,10 +2533,17 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 
 ## P2 b4 module summaries (`p2-b4`, fast mode)
 - gap: 1M one-body < 1 s missed: load_modules (read + lex + parse of every file) now the floor; needs lazy body parse / lex skip (b4 slice 2) + b3 | fast-builds-p2.md `### b4`.
-- gap: no test reaches the `SummaryStale` rerun (needs an edit that flips a callee's replaces bit an importer folds); covered only by design + fuzz | main.cpp `summaries_retry`.
+- fixed (b4 s2): `SummaryStale` rerun reached by `test_module_summaries_lazy_bodies` (object store deleted); the input-digest-mismatch branch of `summary_verify` still untested | main.cpp `summaries_retry`.
 - gap: effect list (`++program.body_effects`, 7 sites + registry sizes) is hand-kept: a new checker side effect not counted would let a unit skip wrongly; differential fuzz is the only net | checker.cpp `body_effect_mark`.
 - gap: a non-plain fn of a skipped unit sees callee bits applied at borrow start (not in source order); equal by construction, not tested separately | summary.cpp `apply_summary_bits`.
-- skipped: summary reader libFuzzer target (security points b4 ask one); strict parser has flip / truncate / grammar unit tests | tests/hash.cpp `summary_format`.
+- fixed (b4 s2): summary reader libFuzzer target `crux-fuzz-summary`; only the Windows replay ran (no Linux `--fuzz` campaign this step) | tests/fuzz/fuzz_summary.cpp.
+
+## P2 b4 slice 2 lazy bodies (`p2-b4s2`, fast mode)
+- gap: methods, expression bodies (`=>`), the entry file and bodies holding closures / embeds / `StringView` words are never lazy (D-P2.26, D-P2.29) | parser.cpp `portable_signature`.
+- gap: D-P2.27 rests on "no pass before a unit's check reads a plain free fn body" (audited: const_order = const fns, closures, replace_self = methods, inline projection = one-`return`); a new pre-check body pass would read a placeholder; fuzz is the net | summary.cpp `BodySummaries::enter_unit`.
+- gap: `parse_lazy_body` refusal -> SummaryStale branch untested (needs a parser change under one compiler identity) | summary.cpp `enter_unit`.
+- gap: 1M one-body < 1 s still missed (2.2 s wall: load 960 ms serial reads + signature parse, link 330) -> b3 / b6 | fast-builds-p2.md `### b4 slice 2`.
+- skipped: summary + sidecar written as two replaces (a crash between leaves a size mismatch = one refused read, no harm) | main.cpp summary_write.
 - skipped: summaries off for check / release / lint / doc / emit / library / `--test-modules` (D-P2.24) | main.cpp summaries setup.
 - flake: lsp-incremental `shapes root qualified` (units_rechecked +0) failed once in contended G2, passed alone; LSP never sets body_summaries | tests/test_lsp_incremental.py:238.
 - skipped: Linux perf-gate counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.

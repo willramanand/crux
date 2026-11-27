@@ -162,6 +162,18 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   Alt: every command (check would need diagnostics replay).
 - D-P2.25 (b4) b5 nits (interface_text source spellings, textual-prefix false match) left: summaries key on
   unit inputs, not the surface, so no typed surface fell out. Alt: typed walk now.
+- D-P2.26 (b4 s2) Lazy bodies = plain free fns only (no method / destructor / conformance / receiver / generics /
+  test / c-abi / builtin / main), body parse touched no parser side state (closures, hidden loops / destructures,
+  embeds, condition blocks, range / text flags, resyncs, diagnostics) and no hidden-import words. Methods out:
+  the checker's `replace_self_in_body` rewrites member bodies before any unit's check. Alt: lazy methods too.
+- D-P2.27 (b4 s2) Lazy unit whose prediction misses (an import's surface changed) parses its bodies at
+  `enter_unit` (no pass before a unit's bodies reads a plain free fn's body); parse refusal -> SummaryStale.
+  Alt: SummaryStale on every miss (2x public-edit cost).
+- D-P2.28 (b4 s2) Summary read moves before load (spans steer the lexer); bound = MAC'd size sidecar
+  `<slot>/summaries.size`, file must be exactly that size. Alt: fixed representation bound (planted huge file
+  read whole).
+- D-P2.29 (b4 s2) Entry file (root unit) never lazy: main.cpp parses it before the loader. Alt: route the entry
+  through the loader's skips.
 
 ## Format-bump plan
 
@@ -169,7 +181,8 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`.
 - Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
 - New `crux-summary-1`: versioned header, keyed MAC, bounded sizes; any field change bumps. b4: one file
-  `<slot>/summaries` (no directory), so slot stays `crux-cache-5` until a4 / a3 adds `thinlto/`.
+  `<slot>/summaries` (no directory), so slot stays `crux-cache-5` until a4 / a3 adds `thinlto/`. b4 slice 2:
+  `crux-summary-2` (source key + body spans) + sidecar `<slot>/summaries.size` (`crux-summary-size-1`).
 - Timings JSON stays 0.2 (additive, D15). Bench JSON `/1` additive (`shape`, `command`); MEASURE_VERSION only on a
   method change. `budgets.json` `/1` + `vortex` block. `gen_project.py` FORMAT_VERSION stays 3 (old shapes
   byte-identical); vortex `vortex_format: 1`. Compiler minor bump per phase end.
@@ -324,3 +337,23 @@ syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios
   Now on the surface line (D-P2.21 invariant). Tests: `test_module_summaries_callee_flags` (E0830 / E0851 / never
   vs a fresh summaries-off build; CGU case), fuzz op `flag` (`--flags`, in `incremental-fuzz-smoke`); each shown
   failing on the old surface. Surface hashes change (cache keys), no format bump (cache miss only).
+
+### b4 slice 2 lazy bodies (`p2-b4s2`)
+
+- Measured first (Release, 100k one-body, summaries on): load_modules 450-530 ms of ~0.6 s; inside it lex 84,
+  parse 241, validate 4, rest = file reads (temp instrumentation, removed). So both lex and parse skip.
+- Shape: `crux-summary-2` adds per unit `source` = keyed BLAKE3(context, path, text) and per plain fn the body's
+  `{..}` span when `Function::body_portable` (D-P2.26). Summaries read before load (D-P2.28) -> `BodySummaries`
+  is the loader's `BodySkips`: a unit whose source key matches lexes those spans as one `lazy_body_text` token
+  each (`lex_skipping`); the parser keeps a placeholder block + `Function::lazy_body`. Loader falls back to a
+  full lex + parse when any span is refused or not taken by a portable fn. `enter_unit`: summary taken -> bodies
+  never parsed; else `parse_lazy_body` each (D-P2.27). `collect_summaries` re-records lazy spans as is.
+- Counter `bodies_unparsed` (fns still lazy after the CGU check). Tests: `test_module_summaries_lazy_bodies`
+  (skip counts, prediction-miss materialization, SummaryStale rerun via deleted object store, re-record; each
+  vs `CRUX_INTERNAL_SUMMARIES=off` diagnostics), `tests/hash.cpp` `summary_size_format` + v2 grammar cases,
+  libFuzzer target `crux-fuzz-summary` (replay ctest `fuzz-replay-summary`, seeds `tests/fuzz/summary/`).
+- Result (Release, contended host): 100k one-body wall 0.63 -> 0.32 s (load_modules 360 -> 87 ms); 1M one-body
+  wall 2.2 s (load 960, link 330, artifact_validation 255, check 150 ms); paired CPU A/B vs slice 1 (`--clock cpu
+  --wait-idle 25`, 3 samples, host partly busy: other crux / cruxc waited out) 7046 -> 2316 ms = 0.329x;
+  perf-gate one-body `bodies_unparsed` 342. Gate 1M < 1 s still missed: load is now
+  file reads + signature lex / parse + source-key hash, serial -> b3 parallel frontend; link -> b6.
