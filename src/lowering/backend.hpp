@@ -85,6 +85,11 @@ class Backend {
     std::map<const Expr*, ResourceSlot> owned_temporaries;
     std::vector<ResourceSlot> pending_temporaries;
     std::map<std::string, std::string> drop_names;
+    // RF2.d.6 F-044 (D1092): per unit index, the path global the drop glue's linear-field check
+    // names (drop glue lowers outside any function's unit).
+    std::map<size_t, Addr> drop_sources;
+    size_t linear_checks = 0;
+    void linear_field_check(const Structure& structure, const Addr& object);
     // Resource type name -> its label global (`@.resource_type.N`).
     std::map<std::string, Addr> type_labels;
     // Names of the program's structs and enums: the Named types memory() keeps in memory.

@@ -172,7 +172,7 @@ pub unsafe fn Uninit.assume_init(self: &mut Self): T {
 /// contains an `InteriorMut` is never given LLVM `noalias` / `readonly` (by-value parameter
 /// slots included), so a write through `get_ptr()` behind a shared `&` is defined. Single-thread
 /// core: it is not `Share` (H4.1). Safe wrappers (`std::cell::Cell<T>`) build on it.
-pub struct InteriorMut<T> {
+pub struct InteriorMut<linear T> {
     value: T;
 }
 
@@ -192,9 +192,11 @@ pub fn InteriorMut.get_ptr(self: &Self): T* {
 pub fn InteriorMut.into_inner(self: Self): T {
     // A bitwise read, then the husk is forgotten (a by-value field move out of a generic
     // parameter is not lowered yet: E9000 "partial move has no drop flag").
+    // The husk ends in a never-dropped slot: `forget` refuses a linear T (F-044).
+    var spent = Uninit<InteriorMut<T>>.new();
     unsafe {
         let value = (&raw self.value).read();
-        forget(move self);
+        spent.write(move self);
         return move value;
     }
 }

@@ -2479,6 +2479,13 @@ std::pair<Structure*, Enumeration*> find_template(Program& program, Unit& unit,
     }
     return {};
 }
+// RF2.d.6 F-044 (D1092): a struct with a `drop fn` does not inherit linearity from an optional
+// field (`cmd: Cmd?`): the drop fn can end it (`memory::replace(&mut self.cmd, null)`), and the
+// drop glue stops with P0009 if it is still set afterwards. Non-optional linear fields still
+// make the struct linear (a `&mut self` drop fn cannot consume them).
+static bool drop_fn_releases(const TypeTraits& traits, const Type& field) {
+    return traits.destructor && !traits.enumeration && field.form == Type::Optional;
+}
 // Nominal traits from concrete fields (instances made after the traits fixpoint finished).
 template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& each_field) {
     // c5 slice 5: an instance of a template with a destructor runs it (drop glue per instance).
@@ -2486,6 +2493,7 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
     traits.cleanup = traits.destructor;
     traits.results = false;
     traits.linear = traits.linear_root;
+    traits.released_linear = false;
     traits.interior = traits.interior_root;
     traits.mutable_borrows = false;
     traits.loan_drop = false;
@@ -2495,7 +2503,12 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
         traits.copyable = traits.copyable && t.copyable();
         traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
         traits.results = traits.results || t.contains_result();
-        traits.linear = traits.linear || (!traits.never_drops && t.contains_linear());
+        traits.linear = traits.linear || (!traits.never_drops && t.contains_linear() &&
+                                          !drop_fn_releases(traits, t));
+        traits.released_linear =
+            traits.released_linear ||
+            (!traits.never_drops && ((t.contains_linear() && drop_fn_releases(traits, t)) ||
+                                     t.contains_released_linear()));
         traits.interior = traits.interior || t.contains_interior_mut();
     });
 }
@@ -2503,6 +2516,18 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
 // `<linear T>` argument is linear whether or not a field holds it (D869), is itself linear.
 template <typename Instance>
 bool instance_linear_root(const Instance& instance, bool declared_linear) {
+    // RF2.d.6 F-044 (D1093): a `ref struct` / `ref enum` borrows rather than owns, so its
+    // `<linear T>` argument alone does not make it linear (`MutexGuard<T>` over a linear T is a
+    // view of the mutex); a field holding a linear value by value still does.
+    if constexpr (requires { instance.instance_of->ref_struct; }) {
+        if (instance.instance_of->ref_struct) {
+            return declared_linear;
+        }
+    } else {
+        if (instance.instance_of->ref_enum) {
+            return declared_linear;
+        }
+    }
     const auto& declared = instance.instance_of->generics;
     for (size_t i = 0; i < declared.size() && i < instance.instance_args.size(); ++i) {
         if (declared[i].linear && instance.instance_args[i].contains_linear()) {
@@ -12757,6 +12782,14 @@ class Checker {
                        "value); use its consuming API (D584)",
                        e->span);
             }
+            // D1092: a `drop fn` struct holding an optional linear field is not Linear, but only
+            // its drop glue (P0009 when still set) ends that field; forget would skip it.
+            if (e->args[0]->type.contains_released_linear()) {
+                s.fail("E0102",
+                       "memory::forget cannot end a value whose `drop fn` releases a Linear "
+                       "value; let it drop (D1092)",
+                       e->span);
+            }
         } else {
             // copy(src: const T*, dst: T*, count) / set_bytes(dst: T*, value: u8, count).
             const bool fill = name == "set_bytes";
@@ -15896,7 +15929,8 @@ class Checker {
                 const bool stores_linear =
                     base.traits && base.traits->never_drops &&
                     std::any_of(e->args.begin() + 1, e->args.end(), [&](const E& arg) {
-                        return !arg->type.reference() && holds_linear(arg->type, seen);
+                        return !arg->type.reference() && (holds_linear(arg->type, seen) ||
+                                                          arg->type.contains_released_linear());
                     });
                 if (stores_linear) {
                     std::string message = "'";
@@ -22879,7 +22913,7 @@ class Phases {
                     bool copyable = !structure.type.traits->destructor && !structure.linear;
                     bool cleanup = structure.type.traits->destructor;
                     bool results = false;
-                    bool linear = structure.linear;
+                    bool linear = structure.linear, released_linear = false;
                     bool interior =
                         is_memory_module(structure.module_name) && structure.name == "InteriorMut";
                     bool mutable_borrows = false, loan_drop = false;
@@ -22887,7 +22921,12 @@ class Phases {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
                         results = results || field.type.contains_result();
-                        linear = linear || field.type.contains_linear();
+                        linear = linear || (field.type.contains_linear() &&
+                                            !drop_fn_releases(*structure.type.traits, field.type));
+                        released_linear = released_linear ||
+                                          (field.type.contains_linear() &&
+                                           drop_fn_releases(*structure.type.traits, field.type)) ||
+                                          field.type.contains_released_linear();
                         interior = interior || field.type.contains_interior_mut();
                         mutable_borrows = mutable_borrows || field.type.contains_mutable_borrow();
                         loan_drop = loan_drop || field.type.drop_reads_loans();
@@ -22896,7 +22935,9 @@ class Phases {
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
                               traits.results != results || traits.interior != interior ||
                               traits.mutable_borrows != mutable_borrows ||
-                              traits.loan_drop != loan_drop || traits.linear != linear;
+                              traits.loan_drop != loan_drop || traits.linear != linear ||
+                              traits.released_linear != released_linear;
+                    traits.released_linear = released_linear;
                     traits.mutable_borrows = mutable_borrows;
                     traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
@@ -22913,6 +22954,7 @@ class Phases {
                     bool copyable = !enumeration.type.traits->destructor && !enumeration.linear;
                     bool cleanup = enumeration.type.traits->destructor, results = false;
                     bool interior = false, loan_drop = false, linear = enumeration.linear;
+                    bool released_linear = false;
                     bool mutable_borrows = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
@@ -22922,6 +22964,8 @@ class Phases {
                             cleanup = cleanup || field.type.needs_cleanup();
                             results = results || field.type.contains_result();
                             linear = linear || field.type.contains_linear();
+                            released_linear =
+                                released_linear || field.type.contains_released_linear();
                             interior = interior || field.type.contains_interior_mut();
                             loan_drop = loan_drop || field.type.drop_reads_loans();
                         }
@@ -22930,7 +22974,9 @@ class Phases {
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
                               traits.results != results || traits.interior != interior ||
                               traits.loan_drop != loan_drop || traits.linear != linear ||
+                              traits.released_linear != released_linear ||
                               traits.mutable_borrows != mutable_borrows;
+                    traits.released_linear = released_linear;
                     traits.mutable_borrows = mutable_borrows;
                     traits.loan_drop = loan_drop;
                     traits.copyable = copyable;
@@ -22959,6 +23005,7 @@ class Phases {
                           before.cleanup != after.cleanup || before.results != after.results ||
                           before.interior != after.interior ||
                           before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.released_linear != after.released_linear ||
                           before.linear_root != after.linear_root;
             }
             for (auto& instance : program.enumeration_instances) {
@@ -22980,6 +23027,7 @@ class Phases {
                           before.cleanup != after.cleanup || before.results != after.results ||
                           before.interior != after.interior ||
                           before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.released_linear != after.released_linear ||
                           before.linear_root != after.linear_root;
             }
         } while (changed);

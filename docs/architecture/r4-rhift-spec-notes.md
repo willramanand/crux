@@ -797,3 +797,24 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
   one is empty, so nothing of it is checked. No reachability filter: it would drop L3 tests.
 - **Calls:** D1030 [S] whole-module gating = empty module, not a missing one: an active import of it
   loads fine and only names used through it fail (E0100); alt: E0112-style error at the import.
+
+## RF2.d.6 Rhift adoption round 2 (lane C, `rf2e2`)
+
+### F-044 linear values in locks and slot tables
+- `Mutex<linear T>`, `InteriorMut<linear T>`, `AtomicShared<linear T>` (+ `AtomicBlock` /
+  `AtomicWeak`): an instance over a linear T is linear (D869); `Mutex.into_inner`,
+  `AtomicShared.into_inner(self): T?` (last strong reference gets the value, others `null`, as
+  Rust `Arc::into_inner`) and `AtomicWeak.release(self)` end them. `forget` refuses a linear T,
+  so `into_inner` husks end in a never-dropped `Uninit` slot (as `JoinHandle.join`).
+- **Calls:** D1092 [S] a struct with a `drop fn` is not linear through an optional field holding
+  a linear value (`CmdSlot { cmd: Cmd? }`): the drop fn can end it (`memory::replace(&mut
+  self.cmd, null)`); the drop glue checks each such field after the drop fn and stops with
+  `P0009: linear field 'CmdSlot.cmd' still set after its drop fn` (at the drop fn). Non-optional
+  linear fields keep the struct linear (`&mut self` cannot consume them). Such a struct (and any
+  type holding one) sets `TypeTraits::released_linear`, which `memory::forget` and a safe
+  `Uninit.write` refuse (E0102 / E0830) like a linear value: only drop glue ends the field.
+  Alt: static proof that
+  the drop fn empties every field (flow analysis over `&mut self`), or a `linear` slot primitive.
+- **Calls:** D1093 [S] a `ref struct` / `ref enum` declared `<linear T>` is not made linear by its
+  argument alone (it borrows, D869 is an ownership claim): `MutexGuard<T>` over a linear T is a
+  plain guard; a by-value linear field still makes it linear.

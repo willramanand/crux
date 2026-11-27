@@ -57,7 +57,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (6 items, `stdlib/std/string/view.cx`)
 - `std::sync` (14 items, `stdlib/std/sync.cx`)
-- `std::sync::arc` (12 items, `stdlib/std/sync/arc.cx`)
+- `std::sync::arc` (14 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
@@ -1110,7 +1110,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Uninit.as_mut_ptr` | fn | `pub fn Uninit.as_mut_ptr(self: &mut Self): T*` | A writable pointer to the contents, for out-parameters and in-place array init. |
 | `Uninit.write` | fn | `pub fn Uninit.write(self: &mut Self, value: T)` | Stores `value` without dropping what was there before (unsafe when `T` is Linear, D589). |
 | `Uninit.assume_init` | fn | `pub unsafe fn Uninit.assume_init(self: &mut Self): T` | Takes the value out (a bitwise move; the slot stays, still never dropped). |
-| `InteriorMut` | struct | `pub struct InteriorMut<T>` | The one way to mutate through `&` (spec section 12 Atomics rule 6, GE.1b). |
+| `InteriorMut` | struct | `pub struct InteriorMut<linear T>` | The one way to mutate through `&` (spec section 12 Atomics rule 6, GE.1b). |
 | `InteriorMut.new` | fn | `pub fn InteriorMut.new(value: T): Self` | Wraps `value`. |
 | `InteriorMut.get_ptr` | fn | `pub fn InteriorMut.get_ptr(self: &Self): T*` | A writable pointer to the contents, from a shared `&`. |
 | `InteriorMut.into_inner` | fn | `pub fn InteriorMut.into_inner(self: Self): T` | Unwraps the value (the owner has it exclusively). |
@@ -1560,8 +1560,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `AtomicShared` | struct | `pub struct AtomicShared<T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
-| `AtomicWeak` | struct | `pub struct AtomicWeak<T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
+| `AtomicShared` | struct | `pub struct AtomicShared<linear T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
+| `AtomicWeak` | struct | `pub struct AtomicWeak<linear T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
 | `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |
 | `AtomicShared.get` | fn | `pub fn AtomicShared.get(self: &Self): &T from self` | A shared borrow of the value (no count change). |
 | `AtomicShared.clone` | fn | `pub fn AtomicShared.clone(self: &Self): Self` | Another strong reference to the same value (strong + 1). |
@@ -1569,9 +1569,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AtomicShared.strong_count` | fn | `pub fn AtomicShared.strong_count(self: &Self): usize` | The number of strong references (this one included); other threads may change it at once. |
 | `AtomicShared.weak_count` | fn | `pub fn AtomicShared.weak_count(self: &Self): usize` | The number of `AtomicWeak` references; other threads may change it at once. |
 | `AtomicShared.ptr_eq` | fn | `pub fn AtomicShared.ptr_eq(self: &Self, other: &AtomicShared<T>): bool` | True when both refer to the same block. |
+| `AtomicShared.into_inner` | fn | `pub fn AtomicShared.into_inner(self: Self): T?` | Strong - 1 without dropping the value: the last strong reference gets it back, every other one gets `null` (Rust's `Arc::into_inner`). |
 | `AtomicWeak.upgrade` | fn | `pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>?` | A new strong reference while the value lives, else `null`: a compare-exchange loop never raises a strong count that already reached 0. |
 | `AtomicWeak.clone` | fn | `pub fn AtomicWeak.clone(self: &Self): Self` | Another weak reference to the same block (weak + 1). |
 | `AtomicWeak.strong_count` | fn | `pub fn AtomicWeak.strong_count(self: &Self): usize` | The number of strong references left (0 once the value is gone). |
+| `AtomicWeak.release` | fn | `pub fn AtomicWeak.release(self: Self)` | Ends this weak reference (weak - 1, as its drop): an `AtomicWeak` over a linear `T` is linear (D869), so it ends here. |
 
 ## `std::sync::barrier`
 
@@ -1602,21 +1604,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Mutex` | struct | `pub struct Mutex<T>` | A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access. |
+| `Mutex` | struct | `pub struct Mutex<linear T>` | A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access. |
 | `Mutex.new` | fn | `pub fn Mutex.new(value: T): Self` | An unlocked mutex holding `value`. |
 | `Mutex.lock` | fn | `pub fn Mutex.lock(self: &Self): MutexGuard<T> from self` | Blocks until this thread holds the lock; the guard gives the `T` and unlocks when it drops. |
 | `Mutex.try_lock` | fn | `pub fn Mutex.try_lock(self: &Self): MutexGuard<T>? from self` | The lock when it is free right now, else `null` (never blocks). |
 | `Mutex.with` | fn | `pub fn Mutex.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with the locked `T` and returns what it returned; unlocks after. |
 | `Mutex.get_mut` | fn | `pub fn Mutex.get_mut(self: &mut Self): &mut T from self` | The `T`, mutably, without locking: the `&mut` proves no other thread can reach the mutex. |
 | `Mutex.into_inner` | fn | `pub fn Mutex.into_inner(self: Self): T` | Unwraps the `T` (the owner has the mutex exclusively). |
-| `MutexGuard` | ref struct | `pub ref struct MutexGuard<T>` | A held `Mutex` lock: `get` / `get_mut` reach the `T`; dropping the guard unlocks. |
+| `MutexGuard` | ref struct | `pub ref struct MutexGuard<linear T>` | A held `Mutex` lock: `get` / `get_mut` reach the `T`; dropping the guard unlocks. |
 | `MutexGuard.get` | fn | `pub fn MutexGuard.get(self: &Self): &T from self` | The locked `T`. |
 | `MutexGuard.get_mut` | fn | `pub fn MutexGuard.get_mut(self: &mut Self): &mut T from self` | The locked `T`, mutably. |
 | `Condvar` | struct | `pub struct Condvar` | A condition variable: `wait` unlocks a guard's mutex and sleeps until `notify_one` / `notify_all` (or a spurious wake), then locks again. |
 | `Condvar.new` | fn | `pub fn Condvar.new(): Condvar` | A condvar nobody waits on. |
-| `Condvar.wait` | fn | `pub fn Condvar.wait<T>(self: &Self, guard: &mut MutexGuard<T>)` | Unlocks `guard`'s mutex, sleeps until notified (or a spurious wake), then locks it again (the guard stays valid throughout, D874). |
+| `Condvar.wait` | fn | `pub fn Condvar.wait<linear T>(self: &Self, guard: &mut MutexGuard<T>)` | Unlocks `guard`'s mutex, sleeps until notified (or a spurious wake), then locks it again (the guard stays valid throughout, D874). |
 | `Condvar.wait_while` | fn | `pub fn Condvar.wait_while<T, F: FnMut(&mut T): bool>(self: &Self, guard: &mut MutexGuard<T>, condition: F )` | Waits (as `wait`) while `condition(&mut T)` holds; returns with the lock held and the condition false. |
-| `Condvar.wait_timeout` | fn | `pub fn Condvar.wait_timeout<T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool` | Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a spurious wake. |
+| `Condvar.wait_timeout` | fn | `pub fn Condvar.wait_timeout<linear T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool` | Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a spurious wake. |
 | `Condvar.notify_one` | fn | `pub fn Condvar.notify_one(self: &Self)` | Wakes one waiting thread, if any. |
 | `Condvar.notify_all` | fn | `pub fn Condvar.notify_all(self: &Self)` | Wakes every waiting thread. |
 

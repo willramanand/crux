@@ -39,7 +39,7 @@ fn nanos_of(span: Duration): u64 {
 
 /// A mutual-exclusion lock owning a `T`: `lock` (or `with`) gives one thread at a time access.
 /// 4 bytes on top of `T`; uncontended lock + unlock = two atomic operations, no OS call.
-pub struct Mutex<T> {
+pub struct Mutex<linear T> {
     state: Atomic<u32>;
     value: InteriorMut<T>;
 }
@@ -97,9 +97,11 @@ pub fn Mutex.get_mut(self: &mut Self): &mut T from self {
 
 /// Unwraps the `T` (the owner has the mutex exclusively).
 pub fn Mutex.into_inner(self: Self): T {
+    // The husk ends in a never-dropped slot: `forget` refuses a linear T (F-044).
+    var spent = Uninit<Mutex<T>>.new();
     unsafe {
         let value = (&raw self.value).read().into_inner();
-        memory::forget(move self);
+        spent.write(move self);
         return move value;
     }
 }
@@ -163,7 +165,7 @@ fn Mutex.release(self: &Self) {
 }
 
 /// A held `Mutex` lock: `get` / `get_mut` reach the `T`; dropping the guard unlocks.
-pub ref struct MutexGuard<T> {
+pub ref struct MutexGuard<linear T> {
     mutex: &Mutex<T>;
 }
 
@@ -206,7 +208,7 @@ pub fn Condvar.new(): Condvar {
 /// Unlocks `guard`'s mutex, sleeps until notified (or a spurious wake), then locks it again
 /// (the guard stays valid throughout, D874). A notify between the unlock and the sleep is not
 /// lost.
-pub fn Condvar.wait<T>(self: &Self, guard: &mut MutexGuard<T>) {
+pub fn Condvar.wait<linear T>(self: &Self, guard: &mut MutexGuard<T>) {
     self.sleep(guard, sys::FUTEX_FOREVER);
 }
 
@@ -225,12 +227,12 @@ pub fn Condvar.wait_while<T, F: FnMut(&mut T): bool>(
 
 /// Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a
 /// spurious wake. The lock is held again either way.
-pub fn Condvar.wait_timeout<T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool {
+pub fn Condvar.wait_timeout<linear T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool {
     return self.sleep(guard, nanos_of(span));
 }
 
 /// The wait: read the sequence, unlock, sleep while the sequence is unchanged, lock.
-fn Condvar.sleep<T>(self: &Self, guard: &mut MutexGuard<T>, nanos: u64): bool {
+fn Condvar.sleep<linear T>(self: &Self, guard: &mut MutexGuard<T>, nanos: u64): bool {
     let mutex = guard.mutex;
     let seen = self.seq.load_explicit(.relaxed);
     mutex.release();

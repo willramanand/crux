@@ -457,6 +457,10 @@ struct TypeTraits {
     // the value holds one (root or any field / payload, settled with the traits).
     bool linear_root = false;
     bool linear = false;
+    // RF2.d.6 F-044 (D1092): a `drop fn` struct holds a linear value through an optional field and
+    // so stays non-linear (`linear` false); `released_linear` marks it (and what holds it) so a
+    // no-drop sink (`memory::forget`, a safe `Uninit.write`) refuses it like a linear value.
+    bool released_linear = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
@@ -730,6 +734,14 @@ struct Type {
         return !reference() && !pointer() && !fn_pointer() &&
                ((traits && traits->linear) || (element && element->contains_linear()) ||
                 (error && error->contains_linear()));
+    }
+    // D1092: whether a value of this type holds a linear value its `drop fn` can release
+    // (`TypeTraits::released_linear`): not linear itself, but it must not end without drop glue.
+    bool contains_released_linear() const {
+        return !reference() && !pointer() && !fn_pointer() &&
+               ((traits && traits->released_linear) ||
+                (element && element->contains_released_linear()) ||
+                (error && error->contains_released_linear()));
     }
     // The borrow checker's obligation positions: results (E0301) and linear values (E0208).
     bool contains_obligation() const {

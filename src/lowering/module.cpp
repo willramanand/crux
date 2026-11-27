@@ -171,6 +171,56 @@ void Backend::emit_once_thunk(const OnceThunk& thunk) {
     }
     close_function();
 }
+// RF2.d.6 F-044 (D1092): a struct with a `drop fn` is not linear through an optional field
+// holding a linear value (`cmd: Cmd?`); after its drop fn runs, a field still set stops the
+// program with P0009 (a linear value must never be dropped silently).
+void Backend::linear_field_check(const Structure& structure, const Addr& object) {
+    const Function* destructor = structure.destructor;
+    const Structure* owner = &structure;
+    if (!destructor && structure.instance_of) {
+        destructor = structure.instance_of->destructor;
+        owner = structure.instance_of;
+    }
+    if (!destructor) {
+        return;
+    }
+    for (size_t field = 0; field < structure.fields.size(); ++field) {
+        const auto& member = structure.fields[field];
+        if (member.type.form != Type::Optional || member.type.null_niche() ||
+            !member.type.contains_linear()) {
+            continue;
+        }
+        // The panic names the drop fn's site in its own unit.
+        size_t index = program.units.size();
+        for (size_t u = 0; u < program.units.size(); ++u) {
+            if (program.units[u].get() == owner->generic_unit ||
+                (!owner->generic_unit && program.units[u]->module.name == owner->module_name)) {
+                index = u;
+                break;
+            }
+        }
+        if (index == program.units.size()) {
+            continue; // no unit to name (never for a checked program)
+        }
+        const auto& unit = *program.units[index];
+        auto& file = drop_sources[index];
+        if (!file) {
+            const auto path = remap_path(
+                unit.runtime_path.empty() ? unit.source->path : unit.runtime_path, options.remap);
+            file = module.global("@.source.drop." + std::to_string(index),
+                                 "private unnamed_addr constant",
+                                 types.array(path.size() + 1, types.i8()), Init::bytes(path));
+        }
+        const std::string message = "P0009: linear field '" + owner->name + "." + member.name +
+                                    "' still set after its drop fn";
+        const auto text = module.global(
+            "@.panic.linear." + std::to_string(linear_checks++), "private unnamed_addr constant",
+            types.array(message.size() + 1, types.i8()), Init::bytes(message));
+        const auto [line, column] = unit.source->position(destructor->span.start);
+        const auto active = fn.load(fn.field(fn.field(object, field), 0));
+        fn.guard(active, text, file, line, column);
+    }
+}
 void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
     fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", module.callee(name),
@@ -267,6 +317,7 @@ void Backend::emit_drop(const Type& type) {
                                                  structure.instance_args);
             fn.call(module.callee(link), {Arg(object, types)});
         }
+        linear_field_check(structure, object);
         if (structure.async_fn) {
             // R9 step 6 (D1061): cancellation = drop at any state: each frame slot drops only
             // while its flag says it holds a live value (zeroed frame = nothing live).

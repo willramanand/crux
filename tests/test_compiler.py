@@ -10656,6 +10656,71 @@ fn main():i32{
         self.native(source, exit_code=31)
         self.native(source, exit_code=31, mode="release")
 
+    def test_drop_fn_optional_linear_fields_and_linear_locks(self):
+        # RF2.d.6 (Rhift F-044, D1092 / D1093): `CmdSlot { cmd: Cmd? }` with a `drop fn` was
+        # linear, so `Mutex<ArrayList<CmdSlot>>` was E0102; Mutex / AtomicShared now admit a
+        # linear T (`into_inner` ends them). A slot still set after its drop fn stops with P0009.
+        self.native("""module main;
+import std::collection::ArrayList;
+import std::memory;
+import std::sync::Mutex;
+import std::sync::AtomicShared;
+linear struct Cmd { id: u32; }
+fn Cmd.abandon(self: Cmd): u32 { let Cmd { id } = move self; return id; }
+struct CmdSlot { cmd: Cmd?; }
+drop fn CmdSlot(self: &mut CmdSlot) {
+    if let c = memory::replace(&mut self.cmd, null) { discard (move c).abandon(); }
+}
+fn main(): i32 {
+    let table = AtomicShared<Mutex<ArrayList<CmdSlot>>>.new(
+        Mutex<ArrayList<CmdSlot>>.new(ArrayList<CmdSlot>.new()));
+    table.get().lock().get_mut().push(CmdSlot { cmd: Cmd { id: 7 } });
+    let n = table.get().lock().get().len();
+    let m = Mutex<Cmd>.new(Cmd { id: 3 });
+    var total: u32 = (move m).into_inner().abandon();
+    let a = AtomicShared<Cmd>.new(Cmd { id: 4 });
+    let b = a.clone();
+    if let early = (move a).into_inner() { total = total + 100 + (move early).abandon(); }
+    if let last = (move b).into_inner() { total = total + (move last).abandon(); }
+    return (total as i32) + (n as i32);
+}
+""", exit_code=8)
+        self.native("""module main;
+linear struct Cmd { id: u32; }
+struct CmdSlot { cmd: Cmd?; tag: u32; }
+drop fn CmdSlot(self: &mut CmdSlot) { self.tag = 0; }
+fn main(): i32 {
+    let empty = CmdSlot { cmd: null, tag: 1 };
+    discard move empty;
+    let slot = CmdSlot { cmd: Cmd { id: 7 }, tag: 2 };
+    discard move slot;
+    return 0;
+}
+""", panic="P0009: linear field 'CmdSlot.cmd' still set after its drop fn")
+        # A non-optional linear field still makes the struct linear.
+        self.reject("""module main;
+linear struct Cmd { id: u32; }
+struct Held { cmd: Cmd; }
+drop fn Held(self: &mut Held) {}
+fn main(): i32 { let h = Held { cmd: Cmd { id: 1 } }; discard move h; return 0; }
+""", "E0208")
+        # Not linear, but no no-drop sink may skip the drop glue that ends its optional field
+        # (directly or inside another struct): `memory::forget` refuses it.
+        for held in ("CmdSlot", "Outer"):
+            self.reject("""module main;
+import std::memory;
+linear struct Cmd { id: u32; }
+struct CmdSlot { cmd: Cmd?; }
+drop fn CmdSlot(self: &mut CmdSlot) {}
+struct Outer { slot: CmdSlot; }
+fn main(): i32 {
+    let slot = CmdSlot { cmd: Cmd { id: 7 } };
+    let held = %s;
+    memory::forget(move held);
+    return 0;
+}
+""" % ("slot" if held == "CmdSlot" else "Outer { slot: move slot }"), "E0102")
+
     def test_flags_alias_chains_and_foreign_static_calls(self):
         # RF2.d.6 (Rhift F-031 reopened): `.depth | .compute | .timeline` was E0102 (the left
         # `.depth | .compute` had no type), and `FeatureSet.empty()` in a module that imports
