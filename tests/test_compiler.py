@@ -27490,6 +27490,38 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    def test_interface_requirement_fn_and_opaque_params(self):
+        # H9.3d: a requirement's `(extern C fn(..))?` parameter kept its params through the
+        # bound method (old: null params -> checker crash on a call through T), and an opaque
+        # pointee (`O*?`) resolved whole (old: E0607 "no size or value" on the bare `O`).
+        program = textwrap.dedent("""\
+            module main;
+            c opaque O;
+            pub interface Cb {
+                fn reg(self: &Self, f: (extern C fn(i32): i32)?, o: O*?): i32;
+            }
+            struct Twice impl Cb { k: i32; }
+            fn Twice.reg(self: &Twice, f: (extern C fn(i32): i32)?, o: O*?): i32 {
+                if let g = f {
+                    unsafe {
+                        return g(self.k) * 2;
+                    }
+                }
+                return 0;
+            }
+            extern C fn half(v: i32): i32 {
+                return v / 2;
+            }
+            fn through<T: Cb>(t: &T, f: (extern C fn(i32): i32)?): i32 {
+                return t.reg(f, null);
+            }
+            fn main(): i32 {
+                let t = Twice { k: 42 };
+                return through(&t, half);
+            }
+            """)
+        self.native(program, 42)
+
     @unittest.skipUnless(os.name == "nt", "the Win32 backend only")
     def test_fs_win32_buffers_aligned(self):
         # HX1.6: the stack buffers handed to GetFileInformationByHandle(Ex) / FindFirstFileW /

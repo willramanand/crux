@@ -3320,6 +3320,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                         if (t.form == Type::Named) {
                             return substitute_instance_type(program, t, map);
                         }
+                        if (t.signature_leaf()) { // H9.3d: a fn-type field keeps its params
+                            return t.map_signature(map);
+                        }
                         auto element = map(*t.element);
                         if (t.form == Type::Result) {
                             return Type::result(std::move(element), map(*t.error));
@@ -4319,6 +4322,9 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
                     // Instances are made on one thread (checker / partition), as in
                     // instances.cpp substitute.
                     return substitute_instance_type(const_cast<Program&>(program), t, map);
+                }
+                if (t.signature_leaf()) { // H9.3d: a fn-type alias target keeps its params
+                    return t.map_signature(map);
                 }
                 auto element = map(*t.element);
                 if (t.form == Type::Result) {
@@ -7266,7 +7272,22 @@ class Checker {
             } restore{program, scope};
             // c7 slice 3: a bound's omitted interface args are its defaults (`Rhs = Self`);
             // c7 slice 5 (D737): a written one (`Mul<f32>`) is already resolved here.
+            // H9.3d: a part naming no interface parameter resolves whole, so `ID2D1Image*?` is
+            // a pointer (its opaque pointee alone is no value: E0607).
+            std::function<bool(const Type&)> names_generic = [&](const Type& t) {
+                const bool named = std::ranges::any_of(
+                    bound->generics, [&](const GenericParam& g) { return t.name == g.name; });
+                return named || (t.element && names_generic(*t.element)) ||
+                       (t.error && names_generic(*t.error)) ||
+                       (t.params && std::ranges::any_of(*t.params, names_generic)) ||
+                       (t.args && std::ranges::any_of(*t.args, [&](const TypeArgument& a) {
+                            return names_generic(a.type);
+                        }));
+            };
             std::function<Type(const Type&)> defaults = [&](const Type& t) -> Type {
+                if (t.form != Type::Named && !names_generic(t)) {
+                    return bound_signature_type(t, param->type, *owner, span, bound);
+                }
                 if (t.form == Type::Named) {
                     for (size_t i = 0; i < bound->generics.size(); ++i) {
                         const auto& g = bound->generics[i];
@@ -7285,6 +7306,9 @@ class Checker {
                 }
                 if (!t.element) {
                     return bound_signature_type(t, param->type, *owner, span, bound);
+                }
+                if (t.signature_leaf()) { // H9.3d: `(extern C fn(void*?))?` keeps its params
+                    return t.map_signature(defaults);
                 }
                 auto element = defaults(*t.element);
                 if (t.form == Type::Result) {
