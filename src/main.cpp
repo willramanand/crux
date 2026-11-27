@@ -1105,7 +1105,9 @@ static int run_compiler(int argc, char** argv) {
         });
         checks[active] = syntax_failed ? "failed" : "passed";
         const auto& entry_module = program.units[0]->module;
+        // P2 a0: stage `output_guard` (one same_path per unit, ~0.5 s per build at 1M).
         auto protects_input = [&](const fs::path& destination) {
+            StageScope guard("output_guard");
             if (!source_plan_path.empty() && same_path(destination, source_plan_path)) {
                 return true;
             }

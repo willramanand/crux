@@ -21371,7 +21371,7 @@ fn main(): i32 {
         stages=cold["milliseconds"]
         for name in ("read","lex","parse","load_modules","load_modules.read","load_modules.lex",
                      "load_modules.parse","resolve_and_typecheck","resolve_and_typecheck.declare",
-                     "resolve_and_typecheck.bodies","reference_loans","partition","artifact_validation",
+                     "resolve_and_typecheck.bodies","output_guard","reference_loans","partition","artifact_validation",
                      "lowering_setup","cgu_codegen","llvm_ir","runtime_stage","link","exe_record","publish",
                      "metadata"):
             self.assertIn(name,stages,name)
