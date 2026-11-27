@@ -185,7 +185,8 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 ## Format-bump plan
 
 - `crux-cgu-5` (`src/build_cache.cpp:283`) -> 6 at a3, 7 at b5; `crux-cgu-unit-3` (`:240`) -> 4 at b5;
-  `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`.
+  `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`; surface audit (b4 s2): `crux-iface-2` -> 3,
+  `crux-deep-12` -> 13.
 - Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
 - New `crux-summary-1`: versioned header, keyed MAC, bounded sizes; any field change bumps. b4: one file
   `<slot>/summaries` (no directory), so slot stays `crux-cache-5` until a4 / a3 adds `thinlto/`. b4 slice 2:
@@ -352,6 +353,37 @@ re-walks each operand subtree, Type / shared_ptr copies, `local_root` substr).
   import stops at mid; a type named by mid's struct field still reaches main).
 - Left: quiet-host 1M rerun (`benchmark_builds.py --sizes 1M --scenarios public,one-body --wait-idle 25`),
   bench public-salt discrepancy, debt `## P2 b2 wrap + b5 early cutoff`.
+- Surface audit (`p2-b4s2`, 2026-11-27): every item kind an importer can see -> on `interface_text` or a
+  named unit. Gaps fixed (stale incremental on 17f59778, both loose + project unless noted): pub static type
+  (20 vs 10), `params` parameter (ok vs E0102), borrow `from` list (ok vs E0204), gated enum variant (loose; ok
+  vs E0100), c enum member value (1 vs 5), extern fn link name (97 vs 65). Keys `crux-iface-2` -> 3,
+  `crux-deep-12` -> 13. Guard: `test_early_cutoff_surface_completeness` (table, loose + project per row,
+  incremental == clean, gap rows stale on old), `test_early_cutoff_surface_ignores_docs_and_tests`. Fuzz
+  `--static` overlay (provider `pub static SROOT` of an origin struct, field-order op).
+
+  | Kind | Covered | How |
+  |---|---|---|
+  | fn signature (params, ret, generics, flags) | yes | `fn` line; flags since b4 r1; now + `params`, borrow `from` more, `carried` |
+  | extern / export fn (c abi) | fixed | `fn` line + ` link=` name + directives |
+  | const fn / inline projection bodies | yes | unit names all direct imports; body text on line |
+  | generic fn / type bodies | yes | `providers` fold, not surface |
+  | struct / union / c struct fields | yes | struct line + layout_text; now + `ref` / `reflect` / `opaque` |
+  | field defaults | yes | struct field line |
+  | enum variants + payloads | yes | enum line; now + `linear` / `ref`, ` off` for gated-out variants |
+  | c enum members | fixed | struct line ` cenum name=value` |
+  | interface (assoc types, consts, reqs) | fixed | generics, bounds, `const N:type`, req generics / params / borrow / flags |
+  | generic params (bounds, defaults, const) | fixed | generic_names: `const`, `:type`, bounds + args, fn bounds, `=T` |
+  | conformance list / markers | yes | conformance lines |
+  | conformance assoc defs (`pub const S.N`) | yes | assoc lines |
+  | alias | yes | alias line |
+  | const | yes | const line (type + value) |
+  | pub static / c extern let | fixed | globals block `static|extern name:type link var tls` + directives; size / align set later by static_value (not signature phase) -> left out, layout via type |
+  | pub(std) items | yes | `std_only name` lines |
+  | pub import / re-export | yes | re-export lines name `symbol.unit` (b5 fix) |
+  | embed const | yes | const line value; embedded file on unit input (guard row) |
+  | test blocks | n/a | not on surface (test proves edit builds same CGU count as body edit) |
+  | doc comments | n/a | not on surface (same test) |
+  | interface default methods / explicit enum discriminants | n/a | no such syntax |
 
 ### b4 module summaries slice 1 (`p2-b4`)
 
