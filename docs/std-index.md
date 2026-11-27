@@ -63,6 +63,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
 - `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
+- `std::task` (14 items, `stdlib/std/task.cx`)
 - `std::test` (1 items, `stdlib/std/test.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (1 items, `stdlib/std/time.cx`)
@@ -1338,6 +1339,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
+
+## `std::task`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Poll` | enum | `pub enum Poll<T>` | One poll's outcome. |
+| `Poll.is_ready` | fn | `pub fn Poll.is_ready(self: &Poll<T>): bool` | True when the operation finished. |
+| `WakerVtable` | struct | `pub struct WakerVtable` | The three entry points behind a `Waker`, all taking the waker's data word. |
+| `Waker` | struct | `pub struct Waker impl unsafe Share, unsafe Transfer` | A handle that schedules one task for another poll: a data word plus its vtable, held by value (4 words, no allocation; D1080: a `static` cannot hold fn addresses yet, so no vtable pointer). |
+| `Waker.from_raw` | fn | `pub unsafe fn Waker.from_raw(data: usize, vtable: WakerVtable): Waker` | A waker over `data` driven by `vtable`. |
+| `Waker.noop` | fn | `pub fn Waker.noop(): Waker` | A waker whose wake does nothing (busy-polling executors, tests). |
+| `Waker.wake` | fn | `pub fn Waker.wake(self: &Self)` | Schedules the task for another poll. |
+| `Waker.clone` | fn | `pub fn Waker.clone(self: &Self): Waker` | A second waker for the same task. |
+| `Waker.will_wake` | fn | `pub fn Waker.will_wake(self: &Self, other: &Waker): bool` | True when both wakers wake the same task the same way (a leaf keeps its registered waker when the next poll brings an equal one). |
+| `Context` | ref struct | `pub ref struct Context` | What one `poll` sees: the waker of the task being polled. |
+| `Context.from_waker` | fn | `pub fn Context.from_waker(waker: &Waker): Context from waker` | A context lending `waker` for one poll. |
+| `Context.waker` | fn | `pub fn Context.waker(self: &Context): &Waker from self` | The waker of the task being polled; a pending leaf clones it into its wake source. |
+| `Operation` | interface | `pub interface Operation` | A value that finishes by being polled (a hand-written leaf, or the state machine of an `async fn` call). |
+| `block_on` | fn | `pub fn block_on<O: Operation>(var op: O): O.Output` | Runs `op` to completion on this thread, polling until it is ready (R9 step 1: a busy-poll with a no-op waker; leaves that need a wake source use a reactor executor). |
 
 ## `std::test`
 

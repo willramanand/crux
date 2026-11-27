@@ -3986,6 +3986,38 @@ class TypeParameters {
         program.type_parameters = outer;
     }
 };
+// R9 step 1: `Self` / `Self.Name` inside a requirement's type arguments
+// (`Poll<Self.Output>`) resolve with `Self` as one more type parameter, bound by
+// `interface`, whose type is `self` (a bound parameter `T` -> projections `T.Name`).
+bool spells_self(const Type& t) {
+    if (t.form == Type::Named) {
+        return t.name == "Self" || t.name.starts_with("Self.") ||
+               (t.args &&
+                std::ranges::any_of(*t.args, [](const auto& a) { return spells_self(a.type); }));
+    }
+    return (t.element && spells_self(*t.element)) || (t.error && spells_self(*t.error));
+}
+Type self_stand_in() {
+    Type t{"Self"};
+    t.form = Type::Parameter;
+    return t;
+}
+Type resolve_self_args(Program& program, Unit& unit, const Interface* interface, const Type& want,
+                       const Type& self, Span span) {
+    std::vector<GenericParam> scope;
+    if (program.type_parameters) {
+        scope = *program.type_parameters;
+    }
+    GenericParam stand_in;
+    stand_in.name = "Self";
+    stand_in.type = self;
+    if (interface) {
+        stand_in.interfaces.emplace_back(&unit, interface);
+    }
+    scope.push_back(std::move(stand_in));
+    const TypeParameters guard(program, scope);
+    return resolve_type(program, unit, want, span);
+}
 // R4c c5: a generic struct / enum template's own fields resolve with its parameters opaque.
 class TemplateFields {
     Program& program;
@@ -6967,6 +6999,10 @@ class Checker {
                                  });
             return projection_type(self, name, borrows);
         }
+        if (want.form == Type::Named && want.args && mentions_self(want)) {
+            return resolve_self_args(program, owner, bound, want, self,
+                                     span); // `Poll<Self.Output>`
+        }
         if (want.form == Type::Named || !(want.element && mentions_self(want))) {
             return resolve_type(program, owner, want, span);
         }
@@ -6981,11 +7017,9 @@ class Checker {
         return Type::compose(want.form, std::move(element));
     }
     static bool mentions_self(const Type& t) {
-        if (t.form == Type::Named) {
-            return t.name == "Self" || t.name.starts_with("Self.");
-        }
-        return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
+        return spells_self(t);
     }
+
     // A call through a requirement (generic bound or `&I`) returns a borrow from the inputs the
     // requirement's `from a[, b]` names (else the borrowed receiver, else the first borrowed
     // input), found on the synthesized parameters. Requirements carry only the written names,
@@ -20075,7 +20109,9 @@ class Phases {
     static bool mentions_self(const Interface& interface, const Type& t) {
         if (t.form == Type::Named) {
             return t.name == "Self" || t.name.starts_with("Self.") ||
-                   interface_parameter(interface, t);
+                   interface_parameter(interface, t) ||
+                   (t.args && std::ranges::any_of(
+                                  *t.args, [](const auto& a) { return spells_self(a.type); }));
         }
         return (t.element && mentions_self(interface, *t.element)) ||
                (t.error && mentions_self(interface, *t.error));
@@ -20134,6 +20170,11 @@ class Phases {
             if (t.name == "Self" || interface_parameter(interface, t)) {
                 return;
             }
+            if (t.args) { // R9 step 1: `Poll<Self.Output>` (args name associated types)
+                static_cast<void>(
+                    resolve_self_args(program, unit, &interface, t, self_stand_in(), span));
+                return;
+            }
             const auto name = std::string(t.name).substr(5);
             for (const auto& a : interface.types) {
                 if (a.name == name) {
@@ -20161,6 +20202,36 @@ class Phases {
             return (found != requirement_parts.end()
                         ? found->second
                         : resolve_type(program, *c.owner, want, span)) == got;
+        }
+        if (want.form == Type::Named && want.args) {
+            // R9 step 1: `Poll<Self.Output>`: resolve over an opaque Self, then map Self and
+            // its projections to the impl's type and associated types.
+            const Type parametric =
+                resolve_self_args(program, *c.owner, c.interface, want, self_stand_in(), span);
+            std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
+                if (t.form == Type::Parameter) {
+                    if (const auto parts = projection_parts(t); parts && parts->first == "Self") {
+                        const auto found = c.types.find(parts->second);
+                        return found != c.types.end() ? found->second : t;
+                    }
+                    return t.name == "Self" ? *c.self : t;
+                }
+                if (t.form == Type::Named && mentions_type_parameter(t)) {
+                    return substitute_instance_type(program, t, map);
+                }
+                if (t.element && t.form != Type::Named && !t.signature_leaf()) {
+                    auto element = map(*t.element);
+                    if (t.form == Type::Result) {
+                        return Type::result(std::move(element), map(*t.error));
+                    }
+                    if (t.form == Type::Array) {
+                        return Type::array(std::move(element), t.length, t.length_text);
+                    }
+                    return Type::compose(t.form, std::move(element));
+                }
+                return t;
+            };
+            return map(parametric) == got;
         }
         if (want.form == Type::Named) {
             if (want.name == "Self") {

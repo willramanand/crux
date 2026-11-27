@@ -1,0 +1,148 @@
+/// Leaf operations, wakers and a minimal executor (R9, docs/architecture/async.md section 2.2).
+///
+/// An operation is a value that finishes by being polled: `poll` returns `Poll.ready` with the
+/// result, or `Poll.pending` after registering the context's waker with whatever will make
+/// progress. The executor calls `poll` again once the waker fires. Nothing here allocates and
+/// nothing is linked by a program that does not import `std::task` (rule 11 (b)).
+module std::task;
+
+import std::memory;
+
+/// One poll's outcome.
+pub enum Poll<T> {
+    /// The operation finished with `value`.
+    ready { pub value: T },
+    /// Not finished; the waker of the polling context fires when polling again can progress.
+    pending,
+}
+
+/// True when the operation finished.
+pub fn Poll.is_ready(self: &Poll<T>): bool {
+    match self {
+        .pending => {
+            return false;
+        }
+        _ => {
+            return true;
+        }
+    }
+}
+
+/// The three entry points behind a `Waker`, all taking the waker's data word. `wake` must be
+/// callable from any thread (D1062) and must tolerate a stale data word (a no-op then).
+pub struct WakerVtable {
+    /// Schedules the task the data word names for another poll.
+    pub wake: fn(usize);
+    /// Returns the data word of a second waker for the same task (taking a reference if the
+    /// data word counts them).
+    pub clone: fn(usize): usize;
+    /// Lets go of one waker's data word.
+    pub release: fn(usize);
+}
+
+/// A handle that schedules one task for another poll: a data word plus its vtable, held by
+/// value (4 words, no allocation; D1080: a `static` cannot hold fn addresses yet, so no
+/// vtable pointer). Cloning and dropping run the vtable's `clone` / `release`.
+///
+/// D1062: `Share + Transfer`, a waker is woken from any thread (an OS completion, a dialog
+/// thread); the `from_raw` contract makes its vtable entry points thread-safe.
+pub struct Waker impl unsafe Share, unsafe Transfer {
+    data: usize;
+    vtable: WakerVtable;
+}
+
+/// A waker over `data` driven by `vtable`.
+///
+/// SAFETY: the data word stays valid for every waker cloned from this one, the entry
+/// points are thread-safe, and `release` balances each `clone` plus this waker.
+pub unsafe fn Waker.from_raw(data: usize, vtable: WakerVtable): Waker {
+    return Waker { data: data, vtable: vtable };
+}
+
+/// A waker whose wake does nothing (busy-polling executors, tests).
+pub fn Waker.noop(): Waker {
+    return Waker {
+        data: 0,
+        vtable: WakerVtable { wake: noop_wake, clone: noop_clone, release: noop_release },
+    };
+}
+
+/// Schedules the task for another poll.
+pub fn Waker.wake(self: &Self) {
+    unsafe {
+        (self.vtable.wake)(self.data);
+    }
+}
+
+/// A second waker for the same task.
+pub fn Waker.clone(self: &Self): Waker {
+    unsafe {
+        return Waker { data: (self.vtable.clone)(self.data), vtable: self.vtable };
+    }
+}
+
+/// True when both wakers wake the same task the same way (a leaf keeps its registered waker
+/// when the next poll brings an equal one).
+pub fn Waker.will_wake(self: &Self, other: &Waker): bool {
+    unsafe {
+        // SAFETY: a fn pointer is one code address word; only compared, never called.
+        return self.data == other.data && memory::transmute<usize>(self.vtable.wake) ==
+                                              memory::transmute<usize>(other.vtable.wake);
+    }
+}
+
+
+drop fn Waker(self: &mut Waker) {
+    unsafe {
+        (self.vtable.release)(self.data);
+    }
+}
+
+fn noop_wake(data: usize) {}
+
+fn noop_clone(data: usize): usize {
+    return data;
+}
+
+fn noop_release(data: usize) {}
+
+
+/// What one `poll` sees: the waker of the task being polled.
+pub ref struct Context {
+    current: &Waker;
+}
+
+/// A context lending `waker` for one poll.
+pub fn Context.from_waker(waker: &Waker): Context from waker {
+    return Context { current: waker };
+}
+
+/// The waker of the task being polled; a pending leaf clones it into its wake source.
+pub fn Context.waker(self: &Context): &Waker from self {
+    return self.current;
+}
+
+/// A value that finishes by being polled (a hand-written leaf, or the state machine of an
+/// `async fn` call). Not moved after its first poll (D1058: the move checker, no `Pin`).
+pub interface Operation {
+    /// What the operation finishes with.
+    type Output;
+    /// Advances the operation: `ready` with the output, or `pending` after arranging for
+    /// `cx.waker()` to fire. Polling again after `ready` is a contract violation.
+    fn poll(self: &mut Self, cx: &mut Context): Poll<Self.Output>;
+}
+
+/// Runs `op` to completion on this thread, polling until it is ready (R9 step 1: a busy-poll
+/// with a no-op waker; leaves that need a wake source use a reactor executor).
+pub fn block_on<O: Operation>(var op: O): O.Output {
+    let waker = Waker.noop();
+    var cx = Context.from_waker(&waker);
+    while (true) {
+        match op.poll(&mut cx) {
+            .ready { value } => {
+                return move value;
+            }
+            .pending => {}
+        }
+    }
+}

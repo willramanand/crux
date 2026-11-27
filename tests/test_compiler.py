@@ -18706,6 +18706,111 @@ fn main(): i32 {
         self.reject("module main; import std::os::WaitHandle;\n"
                     "fn main() { let h = WaitHandle.from_raw(5); }\n", "E0830")
 
+    def test_std_task_core(self):
+        # R9 step 1 (docs/architecture/async.md 2.2): Poll / Waker / Context / Operation; a
+        # hand-written counter leaf ready on its 3rd poll under block_on (busy-poll) and under a
+        # counting waker (wakes, clones, releases balance).
+        self.native('''module main;
+import std::atomic::Atomic;
+import std::task;
+import std::task::Context;
+import std::task::Operation;
+import std::task::Poll;
+import std::task::Waker;
+import std::task::WakerVtable;
+
+static WAKES: Atomic<u32> = Atomic.new(0);
+static CLONES: Atomic<u32> = Atomic.new(0);
+static RELEASES: Atomic<u32> = Atomic.new(0);
+
+fn count_wake(data: usize) {
+    discard WAKES.fetch_add_wrapping(data as u32);
+}
+fn count_clone(data: usize): usize {
+    discard CLONES.fetch_add_wrapping(1);
+    return data;
+}
+fn count_release(data: usize) {
+    discard RELEASES.fetch_add_wrapping(1);
+}
+
+// A leaf ready on its third poll; each pending poll keeps a clone of the waker and wakes it.
+struct Counter impl Operation {
+    polls: u32;
+    held: Waker?;
+}
+type Counter.Output = u32;
+fn Counter.poll(self: &mut Counter, cx: &mut Context): Poll<u32> {
+    self.polls += 1;
+    if (self.polls == 3) {
+        self.held = null;
+        return Poll<u32>.ready { value: self.polls };
+    }
+    let w = cx.waker().clone();
+    w.wake();
+    self.held = move w;
+    return Poll<u32>.pending;
+}
+
+fn main(): i32 {
+    // block_on: busy-poll with the no-op waker.
+    if (task::block_on(Counter { polls: 0, held: null }) != 3) {
+        return 1;
+    }
+    {
+        var w = Waker.noop();
+        unsafe {
+            w = Waker.from_raw(
+                1, WakerVtable { wake: count_wake, clone: count_clone, release: count_release });
+        }
+        var op = Counter { polls: 0, held: null };
+        var cx = Context.from_waker(&w);
+        var polls: u32 = 0;
+        while (!op.poll(&mut cx).is_ready()) {
+            polls += 1;
+        }
+        if (polls != 2 || WAKES.load() != 2 || CLONES.load() != 2 || RELEASES.load() != 2) {
+            return 2;
+        }
+        let other = w.clone();
+        let noop = Waker.noop();
+        if (!other.will_wake(&w) || w.will_wake(&noop)) {
+            return 3;
+        }
+    }
+    // Every clone and the original are released.
+    if (RELEASES.load() != 4) {
+        return 4 + RELEASES.load() as i32;
+    }
+    return 42;
+}''', 42)
+        # `Self.Output` as a type argument of a requirement (`P<Self.Output>`): bound calls
+        # project it, conformance maps it to the impl's associated type (E0413 on a mismatch).
+        program = '''module main;
+enum P<T> { ready { pub value: T }, pending }
+interface Op {
+    type Output;
+    fn poll(self: &mut Self): P<Self.Output>;
+}
+struct C impl Op { n: u32; }
+type C.Output = u32;
+fn C.poll(self: &mut C): P<%s> {
+    self.n += 1;
+    if (self.n == 3) { return P<u32>.ready { value: 40 }; }
+    return P<u32>.pending;
+}
+fn run<O: Op>(var op: O): O.Output {
+    while (true) {
+        match op.poll() {
+            .ready { value } => { return move value; }
+            .pending => {}
+        }
+    }
+}
+fn main(): i32 { return run(C { n: 0 }) as i32 + 2; }'''
+        self.native(program % "u32", 42)
+        self.reject(program % "i32", "E0413")
+
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
         # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed
