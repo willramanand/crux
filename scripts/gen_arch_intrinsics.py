@@ -391,6 +391,23 @@ MAX_VALUES = 256  # immediates outside one 256-value window are refused (E0852),
 PROBE = 1000000
 
 
+def immediate_window(param, clang_range):
+    """(lo, hi) of the values generated for an immediate of Crux type `param` ("i8", "u32"):
+    the type's 256-value window (i8 -128..127, every other type 0..255) intersected with
+    clang's [lo, hi] when clang names one (no range diagnostic = any value compiles, the window
+    is kept). A clang range reaching past the window is an error, never truncated: pinned
+    clang 23.1.1 has none, a newer header that adds one must widen the domain (H7.5 s4 review)."""
+    bits = int(param[1:])
+    lo = -(1 << (bits - 1)) if param[0] == "i" and bits == 8 else 0
+    hi = lo + MAX_VALUES - 1
+    if clang_range is None:
+        return lo, hi
+    if clang_range[0] < lo or clang_range[1] > hi:
+        raise ValueError("clang range [%d, %d] reaches past the %d..%d window of %s" % (
+            clang_range[0], clang_range[1], lo, hi, param))
+    return clang_range
+
+
 def macro_surface(clang, work, arch, functions):
     """name -> {params, body, features}: the header's function-like macros of the name pattern."""
     source = os.path.join(work, "surface.c")  # written by surface()
@@ -665,20 +682,23 @@ def macro_rows(clang, work, arch, functions, skipped, union):
              for k, m in enumerate(macros) if m["imm"] is not None]
     owners = [k for k, m in enumerate(macros) if m["imm"] is not None]
     errors = diagnose(clang, work, arch, "ranges", lines)
-    def window(m):  # the values the Crux param type holds, within one 256-value window
-        bits = int(m["params"][m["imm"]][1:])
-        lo = -(1 << (bits - 1)) if m["params"][m["imm"]][0] == "i" and bits == 8 else 0
-        return lo, lo + MAX_VALUES - 1
     for k, m in enumerate(macros):
-        m["domain"] = [None] if m["imm"] is None else list(range(window(m)[0],
-                                                                 window(m)[1] + 1))
+        if m["imm"] is None:
+            m["domain"] = [None]
+            continue
+        lo, hi = immediate_window(m["params"][m["imm"]], None)
+        m["domain"] = list(range(lo, hi + 1))
     for index, k in enumerate(owners):
         for e in errors.get(index, ()):
             r = RANGE.search(e)
             if r:
-                lo, hi = window(macros[k])
-                lo, hi = max(lo, int(r.group(1))), min(hi, int(r.group(2)))
-                macros[k]["domain"] = list(range(lo, min(hi, lo + MAX_VALUES - 1) + 1))
+                m = macros[k]
+                try:
+                    lo, hi = immediate_window(m["params"][m["imm"]],
+                                              (int(r.group(1)), int(r.group(2))))
+                except ValueError as err:
+                    sys.exit("gen_arch_intrinsics: %s: %s" % (m["name"], err))
+                m["domain"] = list(range(lo, hi + 1))
 
     # 3. Each value clang accepts, and the result type the macro text implies.
     lines, keys = [], []

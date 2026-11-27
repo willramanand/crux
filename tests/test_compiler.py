@@ -29455,6 +29455,23 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                                timeout=300 * SCALE)
         self.assertEqual(check.returncode, 0, check.stderr)
 
+    def test_vendor_intrinsics_immediate_window(self):
+        # H7.5 slice 4 review: an immediate's generated domain = the Crux type's 256-value
+        # window cut to clang's range; a clang range past the window stops the generator
+        # instead of truncating (none in the pinned headers: the --check run stays current).
+        probe = subprocess.run([sys.executable, '-I', '-c',
+                                'import sys; sys.path.insert(0, sys.argv[1]); '
+                                'import gen_arch_intrinsics as g; w = g.immediate_window\n'
+                                'print(w("i8", None), w("u32", None), w("i32", (0, 7)))\n'
+                                'try:\n    w("u32", (0, 1000))\nexcept ValueError as e:\n'
+                                '    print("refused", e)\n',
+                                str(ROOT / 'scripts')], capture_output=True, text=True)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        lines = probe.stdout.splitlines()
+        self.assertEqual(lines[0], '(-128, 127) (0, 255) (0, 7)')
+        self.assertTrue(lines[1].startswith('refused clang range [0, 1000] reaches past'),
+                        lines)
+
     def test_vendor_intrinsics_tags_guardable(self):
         # H7.5 review BUG: every feature tag a generated row carries is a known, run-time
         # detectable feature, so the guard E0851 asks for is never refused by E0802. One

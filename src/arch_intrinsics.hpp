@@ -34,6 +34,9 @@ const ArchIntrinsic* find_arch_intrinsic(std::string_view arch, std::string_view
 // The IR body of `row` for immediate `value` (the row's body when it takes none), else
 // nullopt (clang refuses the value: E0852).
 std::optional<std::string> arch_immediate_body(const ArchIntrinsic& row, long long value);
+// "" when `row` is well formed, else what is wrong (an immediate row's template index / hole
+// out of range, no accepted value): the generated tables are checked whole (ctest arch-table).
+std::string arch_row_problem(const ArchIntrinsic& row);
 // The values an immediate row accepts, as text: "0..255", "4, 8..11".
 std::string arch_immediate_values(const ArchIntrinsic& row);
 // Every row of `arch` (doc / LSP listing, tests).

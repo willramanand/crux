@@ -625,6 +625,11 @@ if(BUILD_TESTING)
   target_link_libraries(crux-cancel-tests PRIVATE crux_frontend)
   target_compile_options(crux-cancel-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME analysis-cancel COMMAND crux-cancel-tests)
+  # H7.5 slice 4 review: every generated std::arch row well formed, malformed rows refuse.
+  add_executable(crux-arch-table-tests tests/arch_table.cpp)
+  target_link_libraries(crux-arch-table-tests PRIVATE crux_frontend)
+  target_compile_options(crux-arch-table-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME arch-table COMMAND crux-arch-table-tests)
   # BLAKE3 vectors, streaming, cache secret, deep interface hash (fast-builds P1c 14a).
   add_executable(crux-hash-tests tests/hash.cpp)
   target_link_libraries(crux-hash-tests PRIVATE crux_frontend crux_noop)
@@ -1234,7 +1239,7 @@ if(BUILD_TESTING)
     CompilerTests.test_generic_instance_impl_bound)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
+  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel arch-table hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other

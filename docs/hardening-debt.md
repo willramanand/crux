@@ -2428,6 +2428,9 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   `vcopyq_lane_*`) skipped; needs a value-pair domain | scripts/gen_arch_intrinsics.py macro_rows.
 - gap: immediate domain = one 256-value window by Crux type (i8 -128..127, else 0..255) intersected with clang's
   range; a clang range wider than that window is truncated to it | macro_rows window().
+  (h7-9b: a clang range past the window now stops the generator, none in pinned 23.1.1; a macro with no
+  clang range diagnostic still gets the window only, values past 255 = E0852 | immediate_window,
+  test_vendor_intrinsics_immediate_window.)
 - gap: NEON poly / mfloat8 / f16 / bf16 / `x2..x4` tuple rows still skipped (functions 818, macros 994 "C type
   outside slice"); tags not detectable (functions 86, macros 73) | NEON_VECTORS, runtime/cpu.c bits.
 - skipped: macro result / param types inferred from text (casts, `__ret`, callee propagation, ACLE vld1/vst1);

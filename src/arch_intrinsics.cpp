@@ -89,6 +89,18 @@ std::optional<std::string_view> value_entry(std::string_view values, long long i
     }
 }
 
+// Template `pick` of a blank-line-separated body (nullopt past the last one).
+std::optional<std::string_view> template_at(std::string_view body, size_t pick) {
+    for (size_t i = 0; i < pick; ++i) {
+        const auto gap = body.find("\n\n");
+        if (gap == std::string_view::npos) {
+            return std::nullopt;
+        }
+        body.remove_prefix(gap + 2);
+    }
+    return body.substr(0, body.find("\n\n"));
+}
+
 } // namespace
 
 std::optional<std::string> arch_immediate_body(const ArchIntrinsic& row, long long value) {
@@ -118,28 +130,68 @@ std::optional<std::string> arch_immediate_body(const ArchIntrinsic& row, long lo
             rest.remove_prefix(comma + 1);
         }
     }
-    std::string_view templ = row.body;
-    for (size_t i = 0; i < pick; ++i) {
-        templ.remove_prefix(templ.find("\n\n") + 2);
+    // A malformed row (pick past the last template, hole index past the entry's holes, `$`
+    // without `v` / digits) is caught over the whole table by arch_row_problem (ctest
+    // arch-table); here it only refuses, never throws or slices another template.
+    const auto templ = template_at(row.body, pick);
+    if (!templ) {
+        return std::nullopt;
     }
-    templ = templ.substr(0, templ.find("\n\n"));
     std::string body;
-    body.reserve(templ.size() + 16);
-    for (size_t i = 0; i < templ.size(); ++i) {
-        if (templ[i] != '$') {
-            body += templ[i];
-        } else if (i + 1 < templ.size() && templ[i + 1] == 'v') {
+    body.reserve(templ->size() + 16);
+    for (size_t i = 0; i < templ->size(); ++i) {
+        const char c = (*templ)[i];
+        if (c != '$') {
+            body += c;
+        } else if (i + 1 < templ->size() && (*templ)[i + 1] == 'v') {
             body += std::to_string(value);
             ++i;
         } else {
             size_t k = 0;
-            while (i + 1 < templ.size() && templ[i + 1] >= '0' && templ[i + 1] <= '9') {
-                k = k * 10 + static_cast<size_t>(templ[++i] - '0');
+            const size_t start = i;
+            while (i + 1 < templ->size() && (*templ)[i + 1] >= '0' && (*templ)[i + 1] <= '9') {
+                k = k * 10 + static_cast<size_t>((*templ)[++i] - '0');
             }
-            body += holes.at(k);
+            if (i == start || k >= holes.size()) {
+                return std::nullopt;
+            }
+            body += holes[k];
         }
     }
     return body;
+}
+
+std::string arch_row_problem(const ArchIntrinsic& row) {
+    if (row.imm < 0) {
+        return row.values.empty() ? std::string() : std::string(row.name) + ": values without imm";
+    }
+    if (row.values.empty()) {
+        return std::string(row.name) + ": immediate row without values";
+    }
+    long long value = row.imm_lo;
+    bool any = false;
+    for (auto values = row.values;; ++value) {
+        const auto semi = values.find(';');
+        const auto entry = values.substr(0, semi);
+        if (!entry.empty()) {
+            any = true;
+            const auto digits = entry.substr(0, entry.find(':'));
+            if (digits.empty() ||
+                digits.find_first_not_of("0123456789") != std::string_view::npos) {
+                return std::string(row.name) + ": value " + std::to_string(value) +
+                       ": template index `" + std::string(digits) + "`";
+            }
+            if (!arch_immediate_body(row, value)) {
+                return std::string(row.name) + ": value " + std::to_string(value) +
+                       ": template or hole out of range";
+            }
+        }
+        if (semi == std::string_view::npos) {
+            break;
+        }
+        values.remove_prefix(semi + 1);
+    }
+    return any ? std::string() : std::string(row.name) + ": no accepted value";
 }
 
 std::string arch_immediate_values(const ArchIntrinsic& row) {
