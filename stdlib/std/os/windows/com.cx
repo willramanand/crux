@@ -33,6 +33,7 @@
 /// part (`Guid`, `HResult`, `Interface`, `Com<T>` over pointers from elsewhere) exists.
 module std::os::windows::com;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::memory;
 import std::string::String;
@@ -208,8 +209,9 @@ pub unsafe interface Interface {
 
 /// IUnknown's vtable (every interface's first three slots).
 pub c struct IUnknownVtbl {
-    /// `QueryInterface(this, riid, ppv)`.
-    pub QueryInterface: extern C fn(IUnknown*, const Guid*, void**): i32;
+    /// `QueryInterface(this, riid, ppv)`; null pointers as bind-c spells them (a Crux object
+    /// answers a null `ppv` / `riid` with `E_POINTER`).
+    pub QueryInterface: extern C fn(IUnknown*, (const Guid*)?, void**?): i32;
     /// `AddRef(this)`: the new count.
     pub AddRef: extern C fn(IUnknown*): u32;
     /// `Release(this)`: the new count.
@@ -346,5 +348,202 @@ drop fn Com(self: &mut Com<T>) {
     unsafe {
         let u = unknown(self.raw);
         discard ((*(*u).lpVtbl).Release)(u);
+    }
+}
+
+// ---- Crux-implemented COM objects (H9.3d, D-C73, D-C398) ----
+
+/// A COM object implemented in Crux: one allocation whose interface pointer (the address COM
+/// callers hold) is the object itself, so the vtable pointer comes first (C layout, D-C398), then
+/// the reference count, the vtable `V` itself (`lpVtbl` points at `vtbl`: no generic statics
+/// yet) and the value. Never a value of its own: `new_object` returns the interface pointer, the
+/// slots reach `value` through it, the last Release drops it.
+/// `crux bind-c --com` emits `X.implement(value)` + one `extern C` thunk per slot over these.
+pub c struct Object<V, T> {
+    lpVtbl: const V*;
+    refs: u32;
+    vtbl: V;
+    value: T;
+}
+
+type ObjectPtr<V, T> = Object<V, T>*;
+type RefsPtr = Atomic<u32>*;
+type BytePtr = u8*;
+
+/// Counts stop the program at this value instead of wrapping to a freed object.
+pub const MAX_OBJECT_REFS: u32 = 2147483647;
+
+/// The object behind one of its interface pointers.
+/// Unsafe: `this` must be an interface pointer of a live `Object<V, T>`.
+unsafe fn object_of<V, T, P>(this: P*): Object<V, T>* {
+    // SAFETY: the caller's contract (the interface pointer is the object's address).
+    unsafe {
+        return memory::transmute<ObjectPtr<V, T>>(this);
+    }
+}
+
+/// The reference count, only ever accessed atomically (`Atomic<u32>` is laid out like `u32`).
+/// Unsafe: `o` must be a live object.
+unsafe fn object_refs<V, T>(o: Object<V, T>*): Atomic<u32>* {
+    // SAFETY: the caller's contract; `refs` is aligned for a u32.
+    unsafe {
+        return memory::transmute<RefsPtr>(&raw mut (*o).refs);
+    }
+}
+
+// Drops a value at the call (Release drops the object's value before freeing its memory).
+fn drop_now<T>(value: T) {}
+
+/// A new object holding `value` with count 1, behind the interface pointer `I*`.
+/// Unsafe: `V` must be `I`'s vtable (C layout, IUnknown's three slots first), every slot of
+/// `vtbl` a function taking this object's `I*` (the thunks bind-c emits), its IUnknown slots
+/// `Object<V, T>.query` / `add_ref` / `release`. Allocation failure stops the program.
+/// `T: Share`: COM may call slots from several threads at once (only `&T` is lent);
+/// `T: Transfer`: the last Release may run on any thread and drops the value there.
+pub unsafe fn new_object<I: Interface, V, T: Share + Transfer>(value: T, vtbl: V): Com<I> {
+    let size = memory::size_of<Object<V, T>>();
+    let align = memory::align_of<Object<V, T>>();
+    let found = memory::alloc(size, align);
+    assert(found != null, "allocation failed");
+    // SAFETY: a fresh block sized and aligned for the object; written once, then its
+    // `lpVtbl` points into itself (the address never moves).
+    unsafe {
+        let o = memory::transmute<ObjectPtr<V, T>>(found ?? memory::without_provenance<u8>(0));
+        let own_vtbl = &raw (*o).vtbl;
+        o.write(Object<V, T> { lpVtbl: own_vtbl, refs: 1, vtbl: move vtbl, value: move value });
+        return Com<I>.from_raw(memory::transmute<TPtr<I>>(o));
+    }
+}
+
+/// The value behind an interface pointer, for a slot thunk to call its method.
+/// Unsafe: `this` must be an interface pointer of a live `Object<V, T>` whose caller holds a
+/// reference for as long as the returned pointer is used.
+pub unsafe fn Object.value_of<P>(this: P*): const T* {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let o = object_of<V, T, P>(this);
+        return &raw (*o).value;
+    }
+}
+
+/// `AddRef`: the new count. Stops the program on an overflowing count and on an AddRef of an
+/// object whose count already reached zero (it is being destroyed): either would hand out a
+/// pointer to freed memory.
+/// Unsafe: `this` must be an interface pointer of a live `Object<V, T>`.
+pub unsafe fn Object.add_ref<P>(this: P*): u32 {
+    // SAFETY: the caller's contract; relaxed as Arc (the caller already holds a reference).
+    unsafe {
+        let refs = object_refs(object_of<V, T, P>(this));
+        let old = (*refs).fetch_add_wrapping_explicit(1, .relaxed);
+        assert(old != 0, "COM AddRef on an object being destroyed");
+        assert(old < MAX_OBJECT_REFS, "COM reference count overflow");
+        return old + 1;
+    }
+}
+
+/// `Release`: the new count; the last one drops the value and frees the object. Stops the
+/// program on a Release of a count already at zero (a Release with no reference left, also
+/// from inside the value's own destructor).
+/// Unsafe: `this` must be an interface pointer of a live `Object<V, T>`, giving up one
+/// reference its caller holds.
+pub unsafe fn Object.release<P>(this: P*): u32 {
+    // SAFETY: the caller's contract; the final decrement (release) + acquire load orders every
+    // other holder's use before the drop.
+    unsafe {
+        let o = object_of<V, T, P>(this);
+        let refs = object_refs(o);
+        let old = (*refs).fetch_sub_wrapping_explicit(1, .release);
+        if (old == 0) {
+            discard (*refs).fetch_add_wrapping_explicit(1, .relaxed);
+            assert(false, "COM Release without a reference");
+        }
+        if (old != 1) {
+            return old - 1;
+        }
+        discard (*refs).load_explicit(.acquire);
+        // Count 0 while the value drops: a Release / AddRef from its destructor stops above.
+        drop_now((&raw (*o).value).read());
+        memory::free(memory::transmute<BytePtr>(o), memory::size_of<Object<V, T>>(),
+                     memory::align_of<Object<V, T>>());
+    }
+    return 0;
+}
+
+/// `QueryInterface`: for IUnknown and each identifier in `iids` (the interface the object was
+/// made for and its bases, whose vtables are prefixes of `V`) writes the same pointer, AddRef'd,
+/// and returns `S_OK`; else writes null and returns `E_NOINTERFACE`. A null `ppv` is `E_POINTER`
+/// (nothing written), a null `riid` writes null and is `E_POINTER`.
+/// Unsafe: `this` must be an interface pointer of a live `Object<V, T>`; a non-null `riid` must
+/// point at a GUID and a non-null `ppv` at a writable pointer slot.
+pub unsafe fn Object.query<P>(this: P*, riid: (const Guid*)?, ppv: void**?, iids: Slice<Guid>): i32 {
+    if let out = ppv {
+        // SAFETY: `void*?` and `void*` share the pointer representation (null = None); the
+        // caller's contract makes `out` writable and a non-null `riid` a GUID.
+        unsafe {
+            let slot = memory::transmute<OptVoidPtrPtr>(out);
+            slot.write(null);
+            if let id = riid {
+                let unknown_iid = IUnknown.iid();
+                var known = (*id).equals(&unknown_iid);
+                var i: usize = 0;
+                while (!known && i < iids.len()) {
+                    known = (*id).equals(&iids[i]);
+                    i += 1;
+                }
+                if (!known) {
+                    return E_NOINTERFACE;
+                }
+                discard Object<V, T>.add_ref(this);
+                slot.write(memory::transmute<VoidPtr>(this));
+                return S_OK;
+            }
+        }
+    }
+    return E_POINTER;
+}
+
+type VoidPtr = void*;
+type OptVoidPtrPtr = (void*?)*;
+
+/// The value of an IUnknown-only owner object (`new_owner`).
+pub struct Owner<T: Share + Transfer> {
+    value: T;
+}
+
+extern C fn owner_query<T: Share + Transfer>(this: IUnknown*, riid: (const Guid*)?,
+                                             ppv: void**?): i32 {
+    // SAFETY: COM calls a slot with this object's own pointer.
+    unsafe {
+        let none: Guid[0] = [];
+        return Object<IUnknownVtbl, Owner<T>>.query(this, riid, ppv, &none);
+    }
+}
+
+extern C fn owner_add_ref<T: Share + Transfer>(this: IUnknown*): u32 {
+    // SAFETY: as `owner_query`.
+    unsafe {
+        return Object<IUnknownVtbl, Owner<T>>.add_ref(this);
+    }
+}
+
+extern C fn owner_release<T: Share + Transfer>(this: IUnknown*): u32 {
+    // SAFETY: as `owner_query`.
+    unsafe {
+        return Object<IUnknownVtbl, Owner<T>>.release(this);
+    }
+}
+
+/// An IUnknown object that keeps `value` alive until COM releases its last reference (a COM
+/// "owner" / lifetime handle: DirectWrite `CreateInMemoryFontFileReference`'s `referenceKey`
+/// owner, Ptah P-006). QueryInterface answers IUnknown only.
+pub fn new_owner<T: Share + Transfer>(value: T): Com<IUnknown> {
+    let vtbl = IUnknownVtbl {
+        QueryInterface: owner_query<T>,
+        AddRef: owner_add_ref<T>,
+        Release: owner_release<T>,
+    };
+    // SAFETY: IUnknown's vtable whose slots are this object's thunks.
+    unsafe {
+        return new_object<IUnknown, IUnknownVtbl, Owner<T>>(Owner<T> { value: move value }, vtbl);
     }
 }

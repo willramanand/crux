@@ -27502,6 +27502,109 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    COM_PROBE = textwrap.dedent("""\
+        module main;
+        import std::atomic::Atomic;
+        import std::memory;
+        import std::os::windows::com;
+
+        struct Probe {
+            drops: Atomic<u32>*;
+            fail: bool;
+        }
+        drop fn Probe(self: &mut Probe) {
+            unsafe {
+                discard (*self.drops).fetch_add_wrapping(1);
+            }
+        }
+        /// Invariant: the counter is atomic and outlives the probe.
+        Probe impl unsafe Share;
+        /// Invariant: as Share.
+        Probe impl unsafe Transfer;
+
+        // A C view of any COM object: the IUnknown slots + com::Object's count.
+        c struct RawVtbl {
+            qi: extern C fn(Raw*, (const com::Guid*)?, void**?): i32;
+            add_ref: extern C fn(Raw*): u32;
+            release: extern C fn(Raw*): u32;
+            get: extern C fn(Raw*, u32): i32;
+        }
+        c struct Raw {
+            vtbl: const RawVtbl*;
+            refs: u32;
+        }
+        type RawPtr = Raw*;
+
+        // A bind-c --com-implement shaped interface (H9.3d): IFoo + IFooImpl + thunks.
+        pub c struct IFooVtbl {
+            pub QueryInterface: extern C fn(IFoo*, (const com::Guid*)?, void**?): c_long;
+            pub AddRef: extern C fn(IFoo*): c_ulong;
+            pub Release: extern C fn(IFoo*): c_ulong;
+            pub Get: extern C fn(IFoo*, c_ulong): c_long;
+        }
+        pub struct IFoo impl unsafe com::Interface {
+            lpVtbl: const IFooVtbl*;
+            com_seal: com::Sealed;
+        }
+        pub fn IFoo.iid(): com::Guid {
+            return com::Guid { data1: 9, data2: 2, data3: 3, data4: [0, 0, 0, 0, 0, 0, 0, 1] };
+        }
+        pub interface IFooImpl {
+            fn Get(self: &Self, x: c_ulong): c_long;
+        }
+        extern C fn IFoo_impl_QueryInterface<T: IFooImpl + Share + Transfer>(this_: IFoo*, riid: (const com::Guid*)?, ppvObject: void**?): c_long {
+            let iids: com::Guid[1] = [IFoo.iid()];
+            unsafe {
+                return com::Object<IFooVtbl, T>.query(this_, riid, ppvObject, &iids) as c_long;
+            }
+        }
+        extern C fn IFoo_impl_AddRef<T: IFooImpl + Share + Transfer>(this_: IFoo*): c_ulong {
+            unsafe {
+                return com::Object<IFooVtbl, T>.add_ref(this_) as c_ulong;
+            }
+        }
+        extern C fn IFoo_impl_Release<T: IFooImpl + Share + Transfer>(this_: IFoo*): c_ulong {
+            unsafe {
+                return com::Object<IFooVtbl, T>.release(this_) as c_ulong;
+            }
+        }
+        extern C fn IFoo_impl_Get<T: IFooImpl + Share + Transfer>(this_: IFoo*, x: c_ulong): c_long {
+            unsafe {
+                return (*com::Object<IFooVtbl, T>.value_of(this_)).Get(x);
+            }
+        }
+        pub fn IFoo.implement<T: IFooImpl + Share + Transfer>(value: T): com::Com<IFoo> {
+            let vtbl = IFooVtbl {
+                QueryInterface: IFoo_impl_QueryInterface<T>,
+                AddRef: IFoo_impl_AddRef<T>,
+                Release: IFoo_impl_Release<T>,
+                Get: IFoo_impl_Get<T>,
+            };
+            unsafe {
+                return com::new_object<IFoo, IFooVtbl, T>(move value, vtbl);
+            }
+        }
+        struct Foo impl IFooImpl {
+            k: c_long;
+            fail: bool;
+        }
+        fn Foo.Get(self: &Foo, x: c_ulong): c_long {
+            assert(!self.fail, "Get failed inside a COM call");
+            return self.k + x as c_long;
+        }
+
+        fn main(): i32 {
+            var drops = Atomic<u32>.new(0);
+            let owner = com::new_owner(Probe { drops: &raw mut drops, fail: false });
+            let two = owner.clone();
+            unsafe {
+                let u = memory::transmute<RawPtr>(owner.as_raw());
+                @BODY@
+            }
+            return 42;
+        }
+        """)
+
     def test_interface_requirement_fn_and_opaque_params(self):
         # H9.3d: a requirement's `(extern C fn(..))?` parameter kept its params through the
         # bound method (old: null params -> checker crash on a call through T), and an opaque
@@ -27533,6 +27636,57 @@ fn main(): i32 {
             }
             """)
         self.native(program, 42)
+
+    @unittest.skipUnless(os.name == "nt", "COM is Windows only")
+    def test_com_objects(self):
+        # H9.3d (D-C73, D-C398): com::Object<V, T> refcount + QueryInterface (N25) + the trust
+        # boundary aborts: count overflow, AddRef on a dying object, Release without a
+        # reference, a panic inside a COM method (N26: never unwinds into the foreign caller).
+        ok = """
+                if (((*(*u).vtbl).add_ref)(u) != 3) { return 1; }
+                if (((*(*u).vtbl).release)(u) != 2) { return 2; }
+                if ((*u).refs != 2) { return 6; }
+                var out: void*? = null;
+                let other = com::Guid { data1: 1, data2: 2, data3: 3, data4: [0, 0, 0, 0, 0, 0, 0, 0] };
+                if (((*(*u).vtbl).qi)(u, &raw other, com::void_slot(&mut out)) != com::E_NOINTERFACE || out != null) { return 7; }
+                if (((*(*u).vtbl).qi)(u, &raw other, null) != com::E_POINTER) { return 8; }
+                if (((*(*u).vtbl).qi)(u, null, com::void_slot(&mut out)) != com::E_POINTER || out != null) { return 9; }
+                let unknown = com::IUnknown.iid();
+                if (((*(*u).vtbl).qi)(u, &raw unknown, com::void_slot(&mut out)) != com::S_OK || out == null) { return 10; }
+                if (((*(*u).vtbl).release)(u) != 2) { return 11; }
+                let foo = IFoo.implement(Foo { k: 40, fail: false });
+                let f = memory::transmute<RawPtr>(foo.as_raw());
+                if (((*(*f).vtbl).get)(f, 2) != 42) { return 12; }
+                let iid = IFoo.iid();
+                if (((*(*f).vtbl).qi)(f, &raw iid, com::void_slot(&mut out)) != com::S_OK || ((*(*f).vtbl).release)(f) != 1) { return 13; }
+                discard move owner;
+                if (drops.load() != 0) { return 4; }
+                discard move two;
+                if (drops.load() != 1) { return 5; }"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.COM_PROBE.replace("@BODY@", ok), 42, mode=mode)
+        aborts = (
+            ("(*u).refs = com::MAX_OBJECT_REFS; discard ((*(*u).vtbl).add_ref)(u);",
+             "COM reference count overflow"),
+            ("(*u).refs = 0; discard ((*(*u).vtbl).add_ref)(u);",
+             "COM AddRef on an object being destroyed"),
+            ("(*u).refs = 0; discard ((*(*u).vtbl).release)(u);",
+             "COM Release without a reference"),
+            ("let foo = IFoo.implement(Foo { k: 1, fail: true }); "
+             "let f = memory::transmute<RawPtr>(foo.as_raw()); discard ((*(*f).vtbl).get)(f, 2);",
+             "Get failed inside a COM call"),
+        )
+        for body, message in aborts:
+            with self.subTest(message=message):
+                source = self.fixture(self.COM_PROBE.replace("@BODY@", body))
+                executable = source.parent / "com.exe"
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertNotIn(run.returncode, (0, 42), run.stderr)
+                self.assertIn(message, run.stderr)
 
     @unittest.skipUnless(os.name == "nt", "the Win32 backend only")
     def test_fs_win32_buffers_aligned(self):
