@@ -1013,6 +1013,11 @@ Win, vs C++ twin; baseline 11-19 in parentheses): O0 one-body < 1 s (6.7 s; cpp 
 incl. ~350k `test` lines, generics-heavy) vs C++ twin. Step 0 = measure where the O0 ~7 s incremental floor goes.
 Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
 
+- [x] P2 a0 [lane 1] timers + profile: stage split, `untimed_ms`, counters, `output_guard`; floor table tip vs
+      0.3.13 (fast-builds-p2.md Notes `### a0`; contended, WPR skipped: debt `## P2 a0 + a1`)
+- [x] P2 a1 [lane 1] Vortex shape `gen_project.py --shape vortex` + C++ twin, bench `--shape` / `--command test` /
+      `test-body`, `crux test` argv batching; T1 Win rows (Notes `### a1`; contended, quiet rerun owed; D-P2.10-13)
+- [ ] P2 a2 creep bisect + fix (fast-builds-p2.md a2), quiet window; then a3 O2 A/B
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel
