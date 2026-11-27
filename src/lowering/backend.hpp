@@ -1,6 +1,7 @@
 #pragma once
 
 // Internal to src/lowering: the typed LLVM IR emitter behind crux::llvm_ir().
+#include "arch_intrinsics.hpp"
 #include "codegen/cgu.hpp"
 #include "lowering/builder.hpp"
 #include "lowering/ir.hpp"
@@ -92,6 +93,9 @@ class Backend {
     // d3 slice 6 (D754): `fn(A): R` -> `&Fn` thunk names, each emitted once per module (queue).
     std::set<std::string> fn_thunks;
     std::vector<std::pair<std::string, Callee>> fn_thunk_queue;
+    // H7.5: vendor intrinsic thunks (lowering/arch.cpp), each emitted once per module (queue).
+    std::set<std::string> vendor_thunks;
+    std::vector<const ArchIntrinsic*> vendor_queue;
     // d4 slice 4 (D756): `own FnOnce` slot-0 thunks: name -> (closure fn, env type).
     struct OnceThunk {
         std::string name, closure;
@@ -451,6 +455,9 @@ class Backend {
     // at env (vtable slot 0 of `&p` as `&Fn`); named after the IR signature, defined once.
     std::string fn_pointer_thunk(const Type& pointer);
     void emit_fn_pointer_thunk(const std::string& name, const Callee& target);
+    const Callee& vendor_thunk(const ArchIntrinsic& row);
+    void emit_vendor_thunk(const ArchIntrinsic& row);
+    Value vendor_call(const Expr& e);
     // Slot `index` of a `count`-slot vtable `table` (`&I` / `&Fn(..)` / `own Fn(..)`).
     Value vtable_slot(const Value& table, std::size_t count, std::size_t index);
     // The trace label of a `new` block of `payload`: its type, or one shared `closure` label for

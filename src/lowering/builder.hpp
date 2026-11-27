@@ -279,6 +279,7 @@ enum class Attribute {
     SignExt,
     InlineHint,
     NoInline,
+    AlwaysInline, // H7.5: vendor intrinsic thunks (clang's always_inline)
     NoReturn,
     SanitizeAddress,
     SanitizeThread,
@@ -525,7 +526,9 @@ enum class CastOp {
     FPExt,
     PtrToInt,
     PtrToAddr,
-    IntToPtr
+    IntToPtr,
+    // H7.5: same total bits, no lane-wise shape rule (vendor intrinsic bodies, <4 x i1> -> i4).
+    Bitcast
 };
 enum class Overflow { SAdd, UAdd, SSub, USub, SMul, UMul };
 // H4.2 (memory-model.md B): the C11 orderings as LLVM spells them (relaxed = monotonic) and the

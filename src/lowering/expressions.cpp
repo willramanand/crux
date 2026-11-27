@@ -1424,6 +1424,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type
     }
+    if (op.starts_with("arch.vendor.")) {
+        return vendor_call(e);
+    }
     if (op == "arch.has_feature") {
         // H7.4 (spec 15 SIMD rule 8): a profile feature folds to true; a detected one reads the
         // lazily filled word (runtime/cpu.c): one atomic load, crux_cpu_detect on first use

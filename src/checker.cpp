@@ -1,5 +1,6 @@
 #include "annotations.hpp"
 #include "const_eval.hpp"
+#include "arch_intrinsics.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 #include "layout.hpp"
@@ -5102,12 +5103,17 @@ class Checker {
         }
     }
     void target_feature_use(const Function& f, Span span, std::string_view use) {
-        if (f.target_features.empty() || unsafe_depth > 0) {
+        target_feature_need(f.target_features, f.name, span, use);
+    }
+    // H7.5: the E0851 rule for `features` (a fn's own list or a vendor intrinsic's tag).
+    void target_feature_need(const std::vector<std::string>& features, const std::string& callee,
+                             Span span, std::string_view use) {
+        if (features.empty() || unsafe_depth > 0) {
             return;
         }
         const auto have = enabled_target_features();
         std::string missing;
-        for (const auto& name : f.target_features) {
+        for (const auto& name : features) {
             if (std::ranges::find(have, name) == have.end() &&
                 !program.build.target_feature(name)) {
                 missing += (missing.empty() ? "" : ", ") + name;
@@ -5117,12 +5123,12 @@ class Checker {
             return;
         }
         std::string guard;
-        for (const auto& name : f.target_features) {
+        for (const auto& name : features) {
             guard += (guard.empty() ? "arch::has_feature(\"" : " && arch::has_feature(\"") + name +
                      "\")";
         }
         s.fail("E0851",
-               std::string(use) + " '" + f.name + "' needs target features not enabled here (" +
+               std::string(use) + " '" + callee + "' needs target features not enabled here (" +
                    missing + "); note: guard it with `if (" + guard +
                    ") { .. }`, call it from a fn with @codegen::target_feature of a superset, "
                    "raise the profile's `cpu` / `features`, or assert CPU support in "
@@ -5147,6 +5153,83 @@ class Checker {
         } else if (e.kind == Expr::Unary && e.text == "!" && e.args.size() == 1) {
             feature_guard_names(*e.args[0], names);
         }
+    }
+    // H7.5 (spec 15 SIMD rule 9, D-H7.7): `x86_64::_mm_add_ps(a, b)`, a row of the generated
+    // vendor table (arch_intrinsics.hpp) named through `std::arch::x86_64`, which declares only
+    // the vendor vector types. Feature tags follow the E0851 rule; pointer parameters need
+    // `unsafe` (E0830). Lowering replays the row's clang IR (lowering/arch.cpp).
+    const ArchIntrinsic* vendor_row(const Expr& e) {
+        if (e.kind != Expr::Call || e.type_args || local_root(e.text) ||
+            functions.contains(e.text)) {
+            return nullptr;
+        }
+        const auto selected = module_member(program, unit, e.text);
+        if (!selected || selected->first->name != "std.arch.x86_64" ||
+            selected->second.find('.') != std::string::npos) {
+            return nullptr;
+        }
+        return find_arch_intrinsic("x86_64", selected->second);
+    }
+    // A row's Crux spelling (`M128`, `const f32*`, `u32`) as a type.
+    static Type vendor_type(std::string_view spelled) {
+        bool is_const = false;
+        if (spelled.starts_with("const ")) {
+            is_const = true;
+            spelled.remove_prefix(6);
+        }
+        const bool pointer = spelled.ends_with('*');
+        if (pointer) {
+            spelled.remove_suffix(1);
+        }
+        Type t = spelled.starts_with('M') ? Type{"std.arch.x86_64." + std::string(spelled)}
+                                          : Type{std::string(spelled)};
+        return pointer ? Type::compose(is_const ? Type::ConstPointer : Type::Pointer, t) : t;
+    }
+    bool vendor_intrinsic(E& e) {
+        const auto* row = vendor_row(*e);
+        if (!row) {
+            return false;
+        }
+        const std::string name(row->name);
+        if (std::string_view{program.target->arch} != "x86_64") {
+            s.fail("E0802",
+                   "std::arch::x86_64::" + name + " needs an x86-64 target (this is " +
+                       std::string(program.target->name) +
+                       "); note: guard the module use with "
+                       "a target condition",
+                   e->span);
+        }
+
+        const auto params = split_arch_list(row->params);
+        if (e->args.size() != params.size()) {
+            s.fail("E0102",
+                   "x86_64::" + name + " takes " + std::to_string(params.size()) +
+                       " argument(s) (" + std::string(row->params) + ")",
+                   e->span);
+        }
+        bool pointer_taking = false;
+        for (size_t i = 0; i < e->args.size() && i < params.size(); ++i) {
+            const Type want = vendor_type(params[i]);
+            pointer_taking = pointer_taking || want.pointer();
+            expression(e->args[i], want);
+        }
+        if (pointer_taking && unsafe_depth == 0) {
+            s.fail("E0830",
+                   "call to pointer-taking vendor intrinsic 'x86_64::" + name +
+                       "' requires an `unsafe { }` block (the pointer must cover the bytes it "
+                       "reads or writes)",
+                   e->span);
+        }
+        std::vector<std::string> features;
+        for (const auto feature : split_arch_list(row->features)) {
+            features.emplace_back(feature);
+        }
+        target_feature_need(features, "x86_64::" + name, e->span, "call to");
+        e->kind = Expr::PointerMethod;
+        e->text = "arch.vendor." + name;
+        e->type = vendor_type(row->result);
+        e->is_place = false;
+        return true;
     }
     // H7.4 (spec 15 SIMD rule 8): `arch::has_feature("name")`, a literal name the target's table
     // knows (E0802); lowering folds profile features and reads the detected word otherwise.
@@ -13275,6 +13358,9 @@ class Checker {
         if (e->kind == Expr::Boolean) {
             return Type{"bool"};
         }
+        if (const auto* row = vendor_row(*e)) {
+            return vendor_type(row->result); // H7.5 `x86_64::_mm_add_ps(a, b).repr()`
+        }
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
         }
@@ -14824,7 +14910,8 @@ class Checker {
                 // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
             }
-            if (e->kind == Expr::Call && (memory_intrinsic(e) || atomic_fence(e))) {
+            if (e->kind == Expr::Call &&
+                (memory_intrinsic(e) || atomic_fence(e) || vendor_intrinsic(e))) {
                 break;
             }
             if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text)) {

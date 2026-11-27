@@ -139,6 +139,8 @@ LLVMOpcode opcode(lowering::CastOp op) {
         return LLVMPtrToAddr;
     case lowering::CastOp::IntToPtr:
         return LLVMIntToPtr;
+    case lowering::CastOp::Bitcast:
+        return LLVMBitCast;
     }
     internal("unknown cast");
 }

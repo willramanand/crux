@@ -26,6 +26,8 @@ const char* text(Attribute attribute) {
         return "inlinehint";
     case Attribute::NoInline:
         return "noinline";
+    case Attribute::AlwaysInline:
+        return "alwaysinline";
     case Attribute::NoReturn:
         return "noreturn";
     case Attribute::SanitizeAddress:
@@ -270,6 +272,8 @@ const char* text(CastOp op) {
         return "ptrtoaddr";
     case CastOp::IntToPtr:
         return "inttoptr";
+    case CastOp::Bitcast:
+        return "bitcast";
     }
     return "";
 }
@@ -1368,6 +1372,21 @@ Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
     case CastOp::IntToPtr:
         ok = lowering::integer(from) && to->kind == IrTypeNode::Ptr;
         break;
+    case CastOp::Bitcast: {
+        const auto bits = [](IrType t) -> uint64_t {
+            const auto lane = lane_of(t);
+            const uint64_t width = lowering::integer(lane)            ? lane->bits
+                                   : lane->kind == IrTypeNode::Double ? 64
+                                   : lane->kind == IrTypeNode::Float  ? 32
+                                   : floating(lane)                   ? 16
+                                                                      : 0;
+            return width * (t->kind == IrTypeNode::Vector ? t->length : 1);
+        };
+        ok = bits(value.type) != 0 && bits(value.type) == bits(whole);
+        return ok ? Value{whole, emit().cast(op, value.type, value.ref, whole)}
+                  : (mismatch("bitcast to " + whole.text(), "an equal-sized type", value.type),
+                     Value{});
+    }
     }
     if (!ok || !shaped) {
         mismatch(std::string(text(op)) + " to " + whole.text(), "a convertible type", value.type);

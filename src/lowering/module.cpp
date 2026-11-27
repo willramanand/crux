@@ -512,7 +512,7 @@ void Backend::run() {
     }
     // Functions, then the entry point, drop glue and thunks; each of those may reach a function
     // still pending (RF1.i), so repeat until nothing new is queued. Every queue only grows.
-    size_t lowered = 0, drops = 0, fn_thunks_done = 0, once_thunks_done = 0;
+    size_t lowered = 0, drops = 0, fn_thunks_done = 0, once_thunks_done = 0, vendor_done = 0;
     bool entry_done = !entry;
     while (true) {
         while (lowered < lower_queue.size()) {
@@ -532,6 +532,10 @@ void Backend::run() {
         if (fn_thunks_done < fn_thunk_queue.size()) {
             const auto thunk = fn_thunk_queue[fn_thunks_done++];
             emit_fn_pointer_thunk(thunk.first, thunk.second);
+            continue;
+        }
+        if (vendor_done < vendor_queue.size()) {
+            emit_vendor_thunk(*vendor_queue[vendor_done++]);
             continue;
         }
         if (once_thunks_done < once_thunk_queue.size()) {

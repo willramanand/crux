@@ -28899,6 +28899,138 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             with self.subTest(body=body):
                 self.reject(base + body, code, 'unsupported' if code == 'E0901' else 'error')
 
+    VENDOR_PROGRAM = textwrap.dedent("""\
+        module main;
+        import std::arch;
+        import std::arch::x86_64;
+        import std::arch::x86_64::M128;
+        import std::arch::x86_64::M128i;
+        import std::arch::x86_64::M256;
+
+        @codegen::target_feature("avx2", "fma")
+        fn fma8(x: f32, y: f32, z: f32): f32 {
+            let r = x86_64::_mm256_fmadd_ps(M256.from_repr(f32x8.splat(x)),
+                                            M256.from_repr(f32x8.splat(y)),
+                                            M256.from_repr(f32x8.splat(z)));
+            let w = x86_64::_mm256_max_ps(r, x86_64::_mm256_set1_ps(0.0));
+            return w.repr().reduce_add();
+        }
+
+        fn main(): i32 {
+            let a = M128.from_repr([1.0, 2.0, 3.0, 4.0]);
+            let b = M128.from_repr([10.0, 20.0, 30.0, 40.0]);
+            let s = x86_64::_mm_add_ps(a, b).repr();
+            let m = x86_64::_mm_min_ps(a, b).repr();
+            let mask = x86_64::_mm_movemask_ps(x86_64::_mm_cmplt_ps(a, b));
+            let i = x86_64::_mm_add_epi32(M128i.from_repr([1, 2]), M128i.from_repr([3, 4])).repr();
+            var crc: u32 = 0;
+            let xs: f32[4] = [5.0, 6.0, 7.0, 8.0];
+            var l = f32x4.splat(0.0);
+            unsafe {
+                crc = x86_64::_mm_crc32_u32(0, 42);
+                l = x86_64::_mm_loadu_ps(&raw xs[0]).repr();
+            }
+            var total = s.reduce_add() + m.reduce_add() + l.reduce_add();
+            if (arch::has_feature("avx2") && arch::has_feature("fma")) {
+                total = total + fma8(2.0, 3.0, 1.0);
+            }
+            if (mask != 15 || i.reduce_add() != 10) { return 2; }
+            if (crc != 2651215084) { return 3; }
+            return total as i32;
+        }
+        """)
+
+    def test_vendor_intrinsics_run(self):
+        # H7.5 (spec 15 SIMD rule 9): generated x86_64 rows run with clang's semantics, debug and
+        # release: SSE add / min / cmplt+movemask, SSE2 epi32 add, SSE4.2 crc32c (2651215084 =
+        # crc32c(0, 42u32), Intel's raw form), an unaligned pointer load, and AVX2+FMA in a
+        # feature fn behind a has_feature guard (110 + 10 + 26 [+ 56 with AVX2+FMA]).
+        if platform.machine().lower() not in ('amd64', 'x86_64'):
+            self.skipTest('x86-64 host only')
+        if os.name == 'nt':
+            import ctypes
+            host = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))  # AVX2
+        else:
+            flags = Path('/proc/cpuinfo').read_text()
+            host = ' avx2' in flags and ' fma' in flags
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(self.VENDOR_PROGRAM, 202 if host else 146, mode=mode)
+
+    def test_vendor_intrinsics_contexts(self):
+        # H7.5: feature tags follow the E0851 rule; pointer-taking rows need `unsafe` (E0830);
+        # arity E0102; a row's result names its vendor type (`.repr()` on a call).
+        head = ('module main; import std::arch; import std::arch::x86_64;'
+                ' import std::arch::x86_64::M256; import std::arch::x86_64::M128; ')
+        v = ' let v = M256.from_repr(f32x8.splat(1.0));'
+        self.accept(head + 'fn main(): i32 {' + v + ' if (arch::has_feature("avx")) {'
+                    ' let r = x86_64::_mm256_add_ps(v, v); } return 0; }')
+        self.accept(head + 'fn main(): i32 {' + v + ' if (arch::has_feature("avx2")) {'
+                    ' let r = x86_64::_mm256_add_ps(v, v).repr(); } return 0; }')
+        self.accept(head + 'fn main(): i32 {' + v + ' unsafe { let r = x86_64::_mm256_add_ps(v, v); }'
+                    ' return 0; }')
+        self.accept(head + 'fn main(): i32 { let a = M128.from_repr(f32x4.splat(1.0));'
+                    ' let r = x86_64::_mm_sqrt_ps(a); return 0; }')
+        rejects = [
+            ('fn main(): i32 {' + v + ' let r = x86_64::_mm256_add_ps(v, v); return 0; }', 'E0851'),
+            ('fn main(): i32 { let xs: f32[4] = [1.0, 2.0, 3.0, 4.0];'
+             ' let r = x86_64::_mm_loadu_ps(&raw xs[0]); return 0; }', 'E0830'),
+            ('fn main(): i32 { let a = M128.from_repr(f32x4.splat(1.0));'
+             ' let r = x86_64::_mm_add_ps(a); return 0; }', 'E0102'),
+            ('fn main(): i32 { let r = x86_64::_mm_add_ps(f32x4.splat(1.0), f32x4.splat(1.0));'
+             ' return 0; }', 'E0102'),
+        ]
+        for body, code in rejects:
+            with self.subTest(body=body):
+                self.reject(head + body, code)
+
+    def test_vendor_intrinsics_every_row(self):
+        # H7.5 (D-H7.7): every generated row checks, replays and passes LLVM instruction
+        # selection in its own feature thunk (debug + release objects, no run: AVX-512 rows
+        # cannot run on every host). The table is current: with the pinned clang present, the
+        # generator's --check run matches the committed .inc (skip with reason otherwise).
+        table = ROOT / 'src' / 'codegen' / 'arch_intrinsics.inc'
+        reprs = {'M128': 'f32x4.splat(1.0)', 'M128d': 'f64x2.splat(1.0)', 'M128i': 'i64x2.splat(1)',
+                 'M256': 'f32x8.splat(1.0)', 'M256d': 'f64x4.splat(1.0)', 'M256i': 'i64x4.splat(1)',
+                 'M512': 'f32x16.splat(1.0)', 'M512d': 'f64x8.splat(1.0)',
+                 'M512i': 'i64x8.splat(1)'}
+        rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "[^"]*", "([^"]*)", "([^"]*)"',
+                          table.read_text(), re.M)
+        self.assertGreater(len(rows), 3000)
+
+        def arg(t):
+            if t.endswith('*'):
+                return 'memory::without_provenance<%s>(64)' % t.replace('const ', '')[:-1]
+            if t in reprs:
+                return '%s.from_repr(%s)' % (t, reprs[t])
+            return '1.0' if t.startswith('f') else '1'
+        lines = ['module main;', 'import std::arch::x86_64;', 'import std::memory;']
+        lines += ['import std::arch::x86_64::%s;' % name for name in reprs]
+        chunks = range(0, len(rows), 100)
+        for c in chunks:
+            lines.append('fn chunk%d() { unsafe {' % (c // 100))
+            for name, result, params in rows[c:c + 100]:
+                call = 'x86_64::%s(%s)' % (name, ', '.join(arg(p) for p in params.split(',') if p))
+                lines.append('    %s;' % call if result == 'void' else '    let r_%s = %s;' % (name, call))
+            lines.append('} }')
+        lines.append('fn main(): i32 {')
+        lines += ['    chunk%d();' % (c // 100) for c in chunks]
+        lines.append('    return 0; }')
+        source = self.fixture('\n'.join(lines) + '\n')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                out = source.parent / ('rows-' + mode)
+                result = self.invoke('build', source, '--emit-obj', '-o', out,
+                                     *(['--release'] if mode == 'release' else []))
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        clang = shutil.which('clang') or r'C:\Program Files\LLVM\bin\clang.exe'
+        if not os.path.exists(clang) or '6dfe1677' not in subprocess.run(
+                [clang, '--version'], capture_output=True, text=True).stdout:
+            self.skipTest('pinned clang 23.1.1 @6dfe1677 absent: table freshness unchecked')
+        check = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'gen_arch_intrinsics.py'),
+                                '--clang', clang, '--check'], capture_output=True, text=True,
+                               timeout=300 * SCALE)
+        self.assertEqual(check.returncode, 0, check.stderr)
     def test_target_feature_ir(self):
         # H7.4: the fn carries its features; each has_feature is one acquire load of the
         # lazily filled word (no constructor: no llvm.global_ctors, so no .init_array /

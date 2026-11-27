@@ -1,0 +1,33 @@
+/// x86-64 vendor intrinsics (spec section 15 "SIMD and numeric hardware", rule 9).
+///
+/// Exact Intel names and semantics (`_mm_add_ps`, `_mm256_fmadd_ps`, `_mm_crc32_u32`), lowered
+/// straight to the IR clang's own headers produce. The intrinsics live in a compiler table
+/// generated from the pinned clang (scripts/gen_arch_intrinsics.py, D-H7.7): a program that
+/// names none pays nothing. Each is tagged with its `__target__` features: a call needs them
+/// enabled (a `@codegen::target_feature` fn, an `arch::has_feature` guard, the profile, or
+/// `unsafe`; E0851). Pointer-taking intrinsics (`_mm_loadu_ps`) are unsafe.
+///
+/// The vendor vector types below are `distinct` over `Simd`: `M128.from_repr(v)` /
+/// `m.repr()` convert to and from the lane view, `memory::bitcast` reinterprets
+/// (`M128i` -> `M128`). Integer vectors keep clang's `i64` lanes; the intrinsic picks the lane
+/// width (`_mm_add_epi32` adds four `i32`).
+module std::arch::x86_64;
+
+/// `__m128`: four `f32` lanes.
+pub distinct M128: f32x4;
+/// `__m128d`: two `f64` lanes.
+pub distinct M128d: f64x2;
+/// `__m128i`: 128 integer bits (two `i64` lanes, clang's `__v2di`).
+pub distinct M128i: i64x2;
+/// `__m256`: eight `f32` lanes (AVX).
+pub distinct M256: f32x8;
+/// `__m256d`: four `f64` lanes (AVX).
+pub distinct M256d: f64x4;
+/// `__m256i`: 256 integer bits (four `i64` lanes).
+pub distinct M256i: i64x4;
+/// `__m512`: sixteen `f32` lanes (AVX-512).
+pub distinct M512: f32x16;
+/// `__m512d`: eight `f64` lanes (AVX-512).
+pub distinct M512d: f64x8;
+/// `__m512i`: 512 integer bits (eight `i64` lanes).
+pub distinct M512i: i64x8;
