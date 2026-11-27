@@ -255,6 +255,8 @@
 [
   "async"
   "await"
+  "gen"
+  "yield"
   "spawn"
   "tasks"
 ] @keyword.coroutine

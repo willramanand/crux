@@ -345,3 +345,31 @@ fn f(xs: Slice<i32>) {
               (field_identifier))
             (arguments)))
         (block)))))
+
+================================================================================
+gen fn and yield statements
+================================================================================
+
+gen fn numbers(n: u32): u32 {
+    yield n * 10;
+    yield 7;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (function_modifiers)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (yield_statement
+        (binary_expression
+          (identifier)
+          (integer_literal)))
+      (yield_statement
+        (integer_literal)))))

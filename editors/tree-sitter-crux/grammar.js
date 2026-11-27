@@ -192,12 +192,13 @@ module.exports = grammar({
 
     visibility_modifier: _ => 'pub',
 
-    // Formatter order: pub, export C/extern C, unsafe, async, inline/noinline, const.
+    // Formatter order: pub, export C/extern C, unsafe, async / gen, inline/noinline, const.
     // The grammar accepts any order; the compiler validates combinations.
     function_modifiers: $ => repeat1(choice(
       $.linkage,
       'unsafe',
       'async',
+      'gen',
       'inline',
       'noinline',
       'const',
@@ -540,6 +541,7 @@ module.exports = grammar({
       $.for_statement,
       $.for_in_statement,
       $.return_statement,
+      $.yield_statement,
       $.break_statement,
       $.continue_statement,
       $.defer_statement,
@@ -622,6 +624,8 @@ module.exports = grammar({
     ),
 
     return_statement: $ => seq('return', optional($._expression), ';'),
+    // R9 step 8 (D652): `yield e;` in a `gen fn` body (the compiler refuses it elsewhere).
+    yield_statement: $ => seq('yield', $._expression, ';'),
 
     _loop_label: $ => seq(field('label', alias($.identifier, $.label)), ':'),
 
