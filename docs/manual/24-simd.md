@@ -150,8 +150,8 @@ nothing. The vector types are `distinct` over `Simd`: `M128.from_repr(v)` wraps 
 while the intrinsic picks the lane width. Each intrinsic carries its features, checked the same
 way as a `@codegen::target_feature` call (E0851 outside a guard, a matching function, the
 profile or `unsafe`). Pointer-taking intrinsics (`_mm_loadu_ps`) need `unsafe` (E0830), and
-naming one on another target is E0802. Intrinsics that take an immediate (`_mm_shuffle_ps`) and
-`std::arch::aarch64` are not available yet.
+naming one on another target is E0802. Intrinsics that take an immediate (`_mm_shuffle_ps`) are
+not available yet.
 
 ```crux run expect-exit=0
 module main;
@@ -172,6 +172,26 @@ fn main(): i32 {
         }
     }
     return 0;
+}
+```
+
+### NEON: `std::arch::aarch64`
+
+`std::arch::aarch64` has Arm's NEON intrinsics under their ACLE names (`vaddq_f32`,
+`vmulq_s32`, `vaeseq_u8`), generated the same way from clang's `arm_neon.h`. NEON vector types
+are the plain `Simd` spellings, since the lane type is already in the C name: `float32x4_t` is
+`f32x4`, `int8x16_t` is `i8x16`, `float64x1_t` is `f64x1` (D-C394). The module has no types of
+its own. Feature tags (`neon`, `aes`, `sha2`, `crc`, `rdm`, `dotprod`, ..) follow the same
+guard rules as x86; an intrinsic whose tags cannot be detected at run time is not generated.
+Naming one on an x86-64 target is E0802:
+
+```crux expect-error=E0802
+module main;
+import std::arch::aarch64;
+
+fn main(): i32 {
+    let sum = aarch64::vaddq_f32(f32x4.splat(1.0), f32x4.splat(2.0));
+    return sum.reduce_add() as i32;
 }
 ```
 

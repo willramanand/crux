@@ -29207,8 +29207,8 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             import ctypes
             host = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))  # AVX2
         else:
-            flags = Path('/proc/cpuinfo').read_text()
-            host = ' avx2' in flags and ' fma' in flags
+            flags = set(Path('/proc/cpuinfo').read_text().split())  # whole flags: not fma4
+            host = 'avx2' in flags and 'fma' in flags
         executable = source.parent / ('program.exe' if os.name == 'nt' else 'program')
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
@@ -29354,8 +29354,8 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             import ctypes
             host = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))  # AVX2
         else:
-            flags = Path('/proc/cpuinfo').read_text()
-            host = ' avx2' in flags and ' fma' in flags
+            flags = set(Path('/proc/cpuinfo').read_text().split())  # whole flags: not fma4
+            host = 'avx2' in flags and 'fma' in flags
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
                 self.native(self.VENDOR_PROGRAM, 202 if host else 146, mode=mode)
@@ -29582,8 +29582,8 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             # No PF_ flag names FMA: a CPUID probe below (leaf 1 ECX bit 12), since the
             # generated main returns -1 without FMA and the -mfma twin would fault.
         else:
-            flags = Path('/proc/cpuinfo').read_text()
-            host = ' avx2' in flags and ' fma' in flags
+            flags = set(Path('/proc/cpuinfo').read_text().split())  # whole flags: not fma4
+            host = 'avx2' in flags and 'fma' in flags
         if not host:
             self.skipTest('host lacks AVX2 or FMA')
         sys.path.insert(0, str(ROOT / 'scripts'))
