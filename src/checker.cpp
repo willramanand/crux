@@ -12479,6 +12479,23 @@ class Checker {
         e->type = Type{"void"};
         e->is_place = false;
     }
+    // RF2.d.6 (D1099): whether `e` reads a field / element of a literal aggregate (a composite
+    // constant's copied tree: `P.x`, `ARR[1]`).
+    static bool reads_literal_part(const Expr& e) {
+        if ((e.kind == Expr::Member || e.kind == Expr::Index) && !e.args.empty() && e.args[0]) {
+            const Expr* base = e.args[0].get();
+            while ((base->kind == Expr::Member || base->kind == Expr::Index) &&
+                   !base->args.empty() && base->args[0]) {
+                base = base->args[0].get();
+            }
+            if (base->kind == Expr::Initializer || base->kind == Expr::ArrayLiteral ||
+                base->kind == Expr::ArrayRepeat) {
+                return true;
+            }
+        }
+        return std::any_of(e.args.begin(), e.args.end(),
+                           [](const E& arg) { return arg && reads_literal_part(*arg); });
+    }
     void static_assertion(E& e, bool keep_operands = false) {
         if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
             e->args[1]->kind != Expr::Integer) {
@@ -12488,7 +12505,7 @@ class Checker {
         expression(e->args[0], Type{"bool"});
         const std::string& message = e->args[1]->text;
         run_const_calls(e->args[0], "static_assert"); // L-7 slice 3: const fn calls
-        if (!e->args[0]->constant) {
+        if (!e->args[0]->constant && reads_literal_part(*e->args[0])) {
             // RF2.d.6 (D1099): a field / element of a composite constant (`P.x == 1`, its use a
             // copied literal tree) folds through the interpreter; anything else stays E0835.
             const auto hooks = const_generics();
