@@ -18589,11 +18589,16 @@ fn main(): i32 {
         # glm's exact operation order and must match bit for bit; `tol` rows are the same math
         # in another order (glm normalize = v * inversesqrt, (a + b) + (c + d) mat * vec) and
         # match within 1e-5 relative. Debug and release builds both.
-        glm = Path(os.environ.get('CRUX_GLM', r'C:\repos\ProjectVortex\out\cpm-cache\glm'
-                                  r'\299099970234ed199059bb08f43e1c3df19e28d9'))
+        # CRUX_GLM = a glm 1.0 checkout (the folder holding glm/glm.hpp); no default path into
+        # another repo's cache.
+        if not os.environ.get('CRUX_GLM'):
+            self.skipTest('set CRUX_GLM to a glm 1.0 checkout (folder with glm/glm.hpp) to run '
+                          'the glm twin')
+        glm = Path(os.environ['CRUX_GLM'])
         clang = shutil.which('clang++') or r'C:\Program Files\LLVM\bin\clang++.exe'
         if not (glm / 'glm' / 'glm.hpp').exists() or not os.path.exists(clang):
-            self.skipTest('glm 1.0 (CRUX_GLM) or clang++ absent: glm twin unchecked')
+            self.skipTest('CRUX_GLM=%s has no glm/glm.hpp, or clang++ absent: glm twin unchecked'
+                          % glm)
         work = RUN / 'glm_twin'
         work.mkdir(exist_ok=True)
         lines = ['#include <cstdio>', '#include <glm/glm.hpp>', '#include <glm/gtc/quaternion.hpp>',

@@ -1063,7 +1063,7 @@ pub fn Mat3.transpose(self: Mat3): Mat3 {
     return Mat3.from_cols_array([a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]]);
 }
 
-/// The determinant `x_axis . (y_axis x z_axis)` (glam order).
+/// The determinant `z_axis . (x_axis x y_axis)` (glam order).
 pub fn Mat3.determinant(self: Mat3): f32 {
     return self.z_axis.dot(self.x_axis.cross(self.y_axis));
 }
