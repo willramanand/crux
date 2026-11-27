@@ -25,7 +25,11 @@ class StageScope {
     StageScope(const StageScope&) = delete;
     StageScope& operator=(const StageScope&) = delete;
     ~StageScope() {
-        stop();
+        try {
+            stop();
+        } catch (...) {
+            stages_ = nullptr; // out of memory while timing: drop this sample, never throw here
+        }
     }
     void stop() {
         if (stages_) {

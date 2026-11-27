@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <sstream>
 #include <string_view>
+#include <system_error>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -93,20 +95,26 @@ void Timings::adopt_driver_origin() {
     if (colon == std::string::npos) {
         return;
     }
-    try {
-        const auto ns = std::stoll(value->substr(0, colon));
-        const double driver_ms = std::stod(value->substr(colon + 1));
-        const std::chrono::steady_clock::time_point start{
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::nanoseconds(ns))};
-        if (start > origin || driver_ms < 0) {
-            return;
-        }
-        origin = start;
-        stages["driver"] += driver_ms;
-    } catch (const std::exception&) {
-        // A hand-set bad value only loses the driver split.
+    // A hand-set bad value only loses the driver split.
+    const std::string& text = *value;
+    long long ns = 0;
+    double driver_ms = 0;
+    const char* const begin = text.c_str();
+    const char* const end = begin + text.size();
+    const auto parsed_ns = std::from_chars(begin, begin + colon, ns);
+    const auto parsed_ms = std::from_chars(begin + colon + 1, end, driver_ms);
+    if (parsed_ns.ec != std::errc() || parsed_ns.ptr != begin + colon ||
+        parsed_ms.ec != std::errc() || parsed_ms.ptr != end) {
+        return;
     }
+    const std::chrono::steady_clock::time_point start{
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::nanoseconds(ns))};
+    if (start > origin || driver_ms < 0) {
+        return;
+    }
+    origin = start;
+    stages["driver"] += driver_ms;
 }
 
 bool llvm_library_mapped() {
