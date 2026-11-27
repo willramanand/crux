@@ -144,13 +144,28 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   before. Fix in a1 (`src/project_main.cpp` run_unit_tests), guard `test_unit_test_count_is_not_capped`.
 - D-P2.20 (b5) Surface names units textually (module-name prefixes of interface text, superset = safe).
   Alt: typed walk of interface Types -> defining units (exact, more code). Lane 2 calls use D-P2.20+.
+- D-P2.21 (b4) Summaries predict, then verify: a unit's summary is keyed (keyed BLAKE3) on compile context +
+  `unit_input_digest` before its bodies run; after borrow + async every skipped unit's input is recomputed and must
+  equal the recorded one, else `SummaryStale` -> one rerun without reading summaries. Alt: key on imports' summaries
+  (needs b3's DAG order).
+- D-P2.22 (b4) Skip only "plain" fns (no generics / owner generics, not const / async / gen / closure / instance,
+  not a single-`return` body = inline_projection candidate); a plain check that bumps `body_effects` (instances,
+  closures, dyn slots, async ops, registries) or a diagnostic taints the unit = never summarized. Alt: replay effects.
+- D-P2.23 (b4) Summary payload = per plain fn the borrow `replaces_parameters` bits only (spans empty: only read for
+  diagnostics, and a summarized unit had none). Alt: full borrow facts.
+- D-P2.24 (b4) Summaries only for dev `build` / `run` / `test` without release, emit-obj / llvm, library, header,
+  lint, doc, fuzzer, panic gate, borrow facts, fault injection; `CRUX_INTERNAL_SUMMARIES=off` = test hook.
+  Alt: every command (check would need diagnostics replay).
+- D-P2.25 (b4) b5 nits (interface_text source spellings, textual-prefix false match) left: summaries key on
+  unit inputs, not the surface, so no typed surface fell out. Alt: typed walk now.
 
 ## Format-bump plan
 
 - `crux-cgu-5` (`src/build_cache.cpp:283`) -> 6 at a3, 7 at b5; `crux-cgu-unit-3` (`:240`) -> 4 at b5;
   `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`.
 - Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
-- New `crux-summary-1`: versioned header, keyed MAC, bounded sizes; any field change bumps.
+- New `crux-summary-1`: versioned header, keyed MAC, bounded sizes; any field change bumps. b4: one file
+  `<slot>/summaries` (no directory), so slot stays `crux-cache-5` until a4 / a3 adds `thinlto/`.
 - Timings JSON stays 0.2 (additive, D15). Bench JSON `/1` additive (`shape`, `command`); MEASURE_VERSION only on a
   method change. `budgets.json` `/1` + `vortex` block. `gen_project.py` FORMAT_VERSION stays 3 (old shapes
   byte-identical); vortex `vortex_format: 1`. Compiler minor bump per phase end.
@@ -277,3 +292,25 @@ syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios
   import stops at mid; a type named by mid's struct field still reaches main).
 - Left: quiet-host 1M rerun (`benchmark_builds.py --sizes 1M --scenarios public,one-body --wait-idle 25`),
   bench public-salt discrepancy, debt `## P2 b2 wrap + b5 early cutoff`.
+
+### b4 module summaries slice 1 (`p2-b4`)
+
+- Shape: `src/summary.{hpp,cpp}`, file `<slot>/summaries` (`crux-summary-1`). Bodies phase: `enter_unit` predicts
+  (D-P2.21) and a match skips the unit's plain fns (D-P2.22) in check + borrow; `apply_summary_bits` restores their
+  replace bits (D-P2.23). `summary_verify` (after async) recomputes every unit input, a skipped unit's must match,
+  and its CGUs must all hit; else `SummaryStale` -> one rerun reading none. Written after publish (only untainted
+  units, bytes unchanged -> no write). Counter `units_summarized`; perf-gate re-pinned (one-body borrow_work
+  384441 -> 19223, public 384498 -> 57976).
+- Security (points b4): MAC before parse, read bound 4x source + 16 MiB, flat grammar (no depth to guard), unit /
+  fn / parameter / name bounds, distinct predictions, increasing indices; `check_cache_links` before read and
+  write. Tests: `tests/hash.cpp` `summary_format` (foreign secret, every flipped byte, every truncation, bound,
+  10 authenticated-malformed bodies); `test_module_summaries` (planted forged / truncated / foreign file refused,
+  build correct, counter 0; `CRUX_INTERNAL_SUMMARIES=off` same exits).
+- Measured (host contended: lane 1 ctest, 62-82% CPU; Debug binaries): 100k one-body check 34.6 s -> 0.49 s,
+  borrow 8.6 s -> 49 ms, 200 / 201 units summarized; 1M one-body paired CPU (benchmark_builds `--clock cpu`, 3
+  pairs) off 291.8 s vs on 86.6 s = 0.297x. Rest = load_modules (read + lex + parse every file) + verify hash.
+- Gate 1M one-body < 1 s missed (a0 floor: load 4.0 s of 14 s release): slice 2 = lazy body parse / lex skip for
+  summarized units, then b3. Fuzz 10k summaries on vs clean: 62 plain (185 ops) + 40 `--generic` (135 ops), 0
+  failed.
+- Left: quiet-host 1M rerun (`benchmark_builds.py --sizes 1M --scenarios one-body --clock cpu --wait-idle 25`,
+  Release), slice 2, debt `## P2 b4 module summaries`.

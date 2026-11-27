@@ -1032,7 +1032,10 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
   - [~] b2 wrap (`p2-b2`, user order incremental first): 3 perf fixes, 100k frontend 4.0-4.2 MB/s/thread (gate 20
         missed); rest after b3 (fast-builds-p2.md Notes `### b2`)
   - [x] b5 early cutoff (`p2-b2`): import interface surfaces (`crux-iface-1`), perf-gate `public` scenario
-        (fast-builds-p2.md Notes `### b5`); b4 module summaries not started
+        (fast-builds-p2.md Notes `### b5`)
+  - [~] b4 module summaries slice 1 (`p2-b4`): plain bodies of unchanged units skip check + borrow
+        (`crux-summary-1`), 1M one-body CPU 0.297x paired; gate < 1 s missed -> slice 2 lazy body parse
+        (fast-builds-p2.md Notes `### b4`)
 - [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project

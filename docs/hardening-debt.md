@@ -2530,3 +2530,14 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: gen fuzz never makes an interface name another module's type (only own `RecordN`); transitive path covered by one test | scripts/incremental_fuzz.py ops.
 - skipped: Linux perf-gate `public` counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.
 - skipped: clean-host 1M A/B (lane 1 on host; contended rows flagged) | fast-builds-p2.md `### b5`.
+
+## P2 b4 module summaries (`p2-b4`, fast mode)
+- gap: 1M one-body < 1 s missed: load_modules (read + lex + parse of every file) now the floor; needs lazy body parse / lex skip (b4 slice 2) + b3 | fast-builds-p2.md `### b4`.
+- gap: no test reaches the `SummaryStale` rerun (needs an edit that flips a callee's replaces bit an importer folds); covered only by design + fuzz | main.cpp `summaries_retry`.
+- gap: effect list (`++program.body_effects`, 7 sites + registry sizes) is hand-kept: a new checker side effect not counted would let a unit skip wrongly; differential fuzz is the only net | checker.cpp `body_effect_mark`.
+- gap: a non-plain fn of a skipped unit sees callee bits applied at borrow start (not in source order); equal by construction, not tested separately | summary.cpp `apply_summary_bits`.
+- skipped: summary reader libFuzzer target (security points b4 ask one); strict parser has flip / truncate / grammar unit tests | tests/hash.cpp `summary_format`.
+- skipped: summaries off for check / release / lint / doc / emit / library (D-P2.24) | main.cpp summaries setup.
+- skipped: Linux perf-gate counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.
+- skipped: quiet-host 1M rerun (host contended: lane 1 a2 bisect) | fast-builds-p2.md `### b4`.
+- debt: b5 nits kept (D-P2.25): interface_text source spellings, textual-prefix false match | checker.cpp `interface_surface_hash`.
