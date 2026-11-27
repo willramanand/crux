@@ -3300,8 +3300,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     // A root recheck keeps only instances made for other units (forget_root_checking): the unit
     // a phase visits decides (a root use through a lib alias resolves in lib's unit).
     const Unit* root = program.units.empty() ? nullptr : program.units[0].get();
-    const bool root_made =
-        !use || use == root || !program.checking_unit || program.checking_unit == root;
+    // D1101: a request with no use site (a generic body's own spelling, `Uninit<Self<T>>`) is
+    // the visited unit's; only with neither known is it the root's.
+    const bool root_made = use == root || !program.checking_unit || program.checking_unit == root;
     std::vector<GenericParam> bound = generics;
     for (size_t i = 0; i < bound.size(); ++i) {
         bound[i].type = args[i];
