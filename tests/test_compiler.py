@@ -19584,6 +19584,59 @@ fn main(): i32 { let op = total(); return 0; }'''
             with self.subTest(mode=mode):
                 self.native(src, 0, mode=mode)
 
+    def test_async_local_executor_cross_thread_wake(self):
+        # R9 step 6 rest (D1062, D1089): a waker moved to another thread wakes the task (atomic
+        # flag); the executor polls it on its own thread. On Linux the program also runs under
+        # ThreadSanitizer (`--sanitize=thread`; a report fails the run).
+        src = (
+            "module main;\n"
+            "import std::task;\n"
+            "import std::task::local::LocalExecutor;\n"
+            "import std::task::local::Task;\n"
+            "import std::thread;\n"
+            "\n"
+            "// Ready once another thread woke it `goal` times; never wakes itself.\n"
+            "struct Remote impl task::Operation { saved: task::Waker; polls: u32; goal: u32; }\n"
+            "type Remote.Output = u32;\n"
+            "fn Remote.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+            "    self.saved = cx.waker().clone();\n"
+            "    self.polls = self.polls + 1;\n"
+            "    if (self.polls > self.goal) { return task::Poll<u32>.ready { value: self.polls }; }\n"
+            "    return task::Poll<u32>.pending;\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var ex = LocalExecutor.new(2);\n"
+            "    var t = Task.new(Remote { saved: task::Waker.noop(), polls: 0, goal: 3 });\n"
+            "    unsafe { discard ex.spawn_in(&mut t); }\n"
+            "    var round: u32 = 0;\n"
+            "    while (round < 3) {\n"
+            "        if (ex.run_until_stalled() != 1) { return 1; }\n"
+            "        if (ex.run_until_stalled() != 0) { return 2; }\n"
+            "        let w = t.operation().saved.clone();\n"
+            "        let h = thread::start(fn [move w](): u32 { w.wake(); w.wake(); return 0; });\n"
+            "        discard (move h).join();\n"
+            "        round = round + 1;\n"
+            "    }\n"
+            "    if (ex.run_until_stalled() != 1) { return 3; }\n"
+            "    if let v = t.take() { if (v != 4) { return 4; } } else { return 5; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, 0, mode=mode)
+        if sys.platform.startswith("linux"):
+            source = self.fixture(src)
+            executable = source.parent / "program_tsan"
+            built = self.invoke("build", source, "-o", executable, "--sanitize=thread",
+                                "--format", "json")
+            self.assertEqual(built.returncode, 0, self.envelope(built))
+            run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                 timeout=60 * SCALE)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("ThreadSanitizer", run.stderr)
+
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
         # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed

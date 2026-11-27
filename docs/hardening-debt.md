@@ -2481,8 +2481,10 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - R9 s4 frame: no slot overlap (D1085; frame = sum of all locals); debug replay at resume ignores lexical scope
   (out-of-scope locals stay visible); fast mode: no RED proofs, no fuzz of await placement.
 - R9 s4 check: a program with an `async fn` must `import std::task` (E0901 otherwise; no implicit std::task load).
-- R9 s6 cancel: ASan run by hand only (no ctest ASan async row); TSan / cross-thread wake and stale-wake no-op
-  untested until the step 7 executor; drop-at-every-state covered by one 3-await sample, not generated.
+- R9 s6 cancel: ASan run by hand only (no ctest ASan async row; s7 executor samples ASan-clean by hand too);
+  stale-wake + cross-thread wake tested (test_async_local_executor*), but the `--sanitize=thread` run of the
+  cross-thread test only executes on Linux and was not run in R9 slice 3 (Windows host, fast mode: next Linux
+  suite / G10); drop-at-every-state covered by one 3-await sample, not generated.
 - R9 s7 LocalExecutor (D1089): waker tag packs 48-bit address + 16-bit generation (64-bit targets only, ABA
   after 65536 reuses of one entry); `run` busy-spins while all tasks pend (no reactor integration); owned
   operations only (`spawn_in<O>`, no `ref O` tasks); spawn scans the table linearly. stdlib/std/task/local.cx.
