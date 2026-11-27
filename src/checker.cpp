@@ -1432,6 +1432,95 @@ struct PlaceholderScope {
         fold_placeholder = saved;
     }
 };
+// R4c c3 slice 2: generic substitution, shared by the checker's generic calls and the const fn
+// hooks of an array length (L-7 slice 6 review).
+using Bindings = std::vector<std::optional<Type>>;
+bool mentions_type_parameter(const Type& t) {
+    return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.element && mentions_type_parameter(*t.element)) ||
+           (t.error && mentions_type_parameter(*t.error)) ||
+           (t.signature_leaf() && std::ranges::any_of(*t.params, [](const Type& p) {
+                return mentions_type_parameter(p);
+            }));
+}
+std::optional<size_t> generic_parameter_index(const Function& f, const Type& t) {
+    // A projection `T.Name` belongs to T (bound once T is; never bound by itself).
+    const auto parts = projection_parts(t);
+    const std::string name = parts ? parts->first : t.name.str();
+    for (size_t i = 0; i < f.generics.size(); ++i) {
+        if (f.generics[i].name == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+Type substitute_generic(Program& program, const Function& f, const Type& t, const Bindings& bound) {
+    if (t.form == Type::Parameter) {
+        auto index = generic_parameter_index(f, t);
+        if (!index || !bound[*index]) {
+            return t;
+        }
+        return projection_parts(t)
+                   ? project_associated(program, f.generics[*index], *bound[*index], t)
+                   : *bound[*index];
+    }
+    if (!mentions_type_parameter(t)) {
+        return t;
+    }
+    if (t.form == Type::Named) {
+        return substitute_instance_type(program, t, [&](const Type& arg) {
+            return substitute_generic(program, f, arg, bound);
+        });
+    }
+    if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
+        return t.map_signature(
+            [&](const Type& p) { return substitute_generic(program, f, p, bound); });
+    }
+    auto element = substitute_generic(program, f, *t.element, bound);
+    if (t.form == Type::Result) {
+        return Type::result(std::move(element), substitute_generic(program, f, *t.error, bound));
+    }
+    if (t.form == Type::Array) {
+        return Type::array(std::move(element), t.length, t.length_text);
+    }
+    return Type::compose(t.form, std::move(element));
+}
+// The const_eval resolvers: `any` = every const fn (the v1 subset check of a body), else only
+// one whose checked body passed it (evaluation).
+const Function* const_callee_of(const Program& program, const Expr& call, bool any) {
+    // L-7 slice 6: a generic call names its template (its own link name is the instance's, or
+    // empty inside a generic body).
+    const std::string& key = call.instance_call && call.instance_call->generic
+                                 ? call.instance_call->generic->link_name
+                                 : call.link_name;
+    if (call.kind != Expr::Call || key.empty()) {
+        return nullptr;
+    }
+    const auto found = program.const_functions.find(key);
+    if (found == program.const_functions.end() || (!any && !found->second->const_ready)) {
+        return nullptr;
+    }
+    return found->second;
+}
+// L-7 slice 6: the Machine's hooks for generic const fns (substitution, layouts); `types`
+// caches the layouts and must outlive the hooks.
+const_eval::Generics const_generics_of(Program& program, lowering::IrTypes& types) {
+    return {[&program](const Function& f, const std::vector<Type>& args, const Type& t) {
+                Bindings bound(f.generics.size());
+                for (size_t i = 0; i < bound.size() && i < args.size(); ++i) {
+                    bound[i] = args[i];
+                }
+                return substitute_generic(program, f, t, bound);
+            },
+            [&program, &types](const std::string& query, const Type& t) -> std::optional<Wide> {
+                std::set<std::string> open;
+                const auto laid = laid_out(types, program, t, open);
+                if (!laid) {
+                    return std::nullopt;
+                }
+                return Wide(query == "size_of" ? types.alloc_size(*laid) : types.alignment(*laid));
+            }};
+}
 // L-7 slice 3: the ready const fn (checked body, v1 subset) `name` spells from `unit`.
 const Function* ready_const_fn(Program& program, Unit& unit, const std::string& name) {
     const Module* owner = &unit.module;
@@ -1674,12 +1763,31 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             for (const auto& arg : e.args) {
                 values.push_back(fold_length_value(program, unit, *arg, locals));
             }
-            const auto outcome = const_eval::call(*f, values, [&](const Expr& call) {
-                const auto found = program.const_functions.find(call.link_name);
-                return found != program.const_functions.end() && found->second->const_ready
-                           ? found->second
-                           : nullptr;
-            });
+            // L-7 slice 6 review: a generic const fn (`u8[stride_of<T>()]`) runs per instance
+            // with the same template-keyed resolver and hooks as const items.
+            std::vector<Type> type_args;
+            const size_t written = e.type_args ? e.type_args->size() : 0;
+            if (written != f->generics.size()) {
+                source.fail("E0102",
+                            "const fn '" + f->name + "' takes " +
+                                std::to_string(f->generics.size()) + " type argument" +
+                                (f->generics.size() == 1 ? "" : "s") + ", got " +
+                                std::to_string(written),
+                            e.span);
+            }
+            for (size_t i = 0; i < written; ++i) {
+                const auto& arg = (*e.type_args)[i];
+                if (arg.value) {
+                    source.fail("E0102", "const fn '" + f->name + "' takes types, not values",
+                                arg.span);
+                }
+                type_args.push_back(resolve_type(program, unit, arg.type, arg.span, locals));
+            }
+            lowering::IrTypes types;
+            const auto hooks = const_generics_of(program, types);
+            const auto outcome = const_eval::call(
+                *f, values, [&](const Expr& call) { return const_callee_of(program, call, false); },
+                &hooks, std::move(type_args));
             if (!outcome.value) {
                 source.fail("E0835", "array length: " + outcome.error, e.span);
             }
@@ -7471,25 +7579,11 @@ class Checker {
     // the explicit `f<..>` arguments, else the expected result type, else the arguments (left to
     // right); each binding must satisfy its bounds. Returns the substituted result type.
     static bool mentions_parameter(const Type& t) {
-        return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
-               (t.element && mentions_parameter(*t.element)) ||
-               (t.error && mentions_parameter(*t.error)) ||
-               (t.signature_leaf() && std::ranges::any_of(*t.params, [](const Type& p) {
-                    return mentions_parameter(p);
-                }));
+        return mentions_type_parameter(t);
     }
     static std::optional<size_t> parameter_index(const Function& f, const Type& t) {
-        // A projection `T.Name` belongs to T (bound once T is; never bound by itself).
-        const auto parts = projection_parts(t);
-        const std::string name = parts ? parts->first : t.name.str();
-        for (size_t i = 0; i < f.generics.size(); ++i) {
-            if (f.generics[i].name == name) {
-                return i;
-            }
-        }
-        return std::nullopt;
+        return generic_parameter_index(f, t);
     }
-    using Bindings = std::vector<std::optional<Type>>;
     bool mentions_unbound(const Function& f, const Type& t, const Bindings& bound) const {
         if (t.form == Type::Parameter) {
             auto index = parameter_index(f, t);
@@ -7682,33 +7776,7 @@ class Checker {
         return nullptr;
     }
     Type substitute(const Function& f, const Type& t, const Bindings& bound) {
-        if (t.form == Type::Parameter) {
-            auto index = parameter_index(f, t);
-            if (!index || !bound[*index]) {
-                return t;
-            }
-            return projection_parts(t)
-                       ? project_associated(program, f.generics[*index], *bound[*index], t)
-                       : *bound[*index];
-        }
-        if (!mentions_parameter(t)) {
-            return t;
-        }
-        if (t.form == Type::Named) {
-            return substitute_instance_type(
-                program, t, [&](const Type& arg) { return substitute(f, arg, bound); });
-        }
-        if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
-            return t.map_signature([&](const Type& p) { return substitute(f, p, bound); });
-        }
-        auto element = substitute(f, *t.element, bound);
-        if (t.form == Type::Result) {
-            return Type::result(std::move(element), substitute(f, *t.error, bound));
-        }
-        if (t.form == Type::Array) {
-            return Type::array(std::move(element), t.length, t.length_text);
-        }
-        return Type::compose(t.form, std::move(element));
+        return substitute_generic(program, f, t, bound);
     }
     bool satisfies(const Type& type, const Interface* interface) {
         return satisfies_interface(program, type, interface);
@@ -16785,22 +16853,8 @@ class Checker {
         return std::any_of(e.args.begin(), e.args.end(),
                            [&](const E& arg) { return arg && holds_const_call(*arg); });
     }
-    // The const_eval resolvers: `any` = every const fn (the v1 subset check of a body), else
-    // only one whose checked body passed it (evaluation).
     const Function* const_callee(const Expr& call, bool any) const {
-        // L-7 slice 6: a generic call names its template (its own link name is the instance's,
-        // or empty inside a generic body).
-        const std::string& key = call.instance_call && call.instance_call->generic
-                                     ? call.instance_call->generic->link_name
-                                     : call.link_name;
-        if (call.kind != Expr::Call || key.empty()) {
-            return nullptr;
-        }
-        const auto found = program.const_functions.find(key);
-        if (found == program.const_functions.end() || (!any && !found->second->const_ready)) {
-            return nullptr;
-        }
-        return found->second;
+        return const_callee_of(program, call, any);
     }
     // Runs a checked constant expression that did not fold through `const fn` calls; an
     // evaluation failure is E0835 naming `what` (the constant context).
@@ -16823,24 +16877,8 @@ class Checker {
             e->floating_constant = const_eval::float_value(*outcome.value); // L-7 slice 4
         }
     }
-    // L-7 slice 6: the Machine's hooks for generic const fns (substitution, layouts).
     const_eval::Generics const_generics() {
-        return {[this](const Function& f, const std::vector<Type>& args, const Type& t) {
-                    Bindings bound(f.generics.size());
-                    for (size_t i = 0; i < bound.size() && i < args.size(); ++i) {
-                        bound[i] = args[i];
-                    }
-                    return substitute(f, t, bound);
-                },
-                [this](const std::string& query, const Type& t) -> std::optional<Wide> {
-                    std::set<std::string> open;
-                    const auto laid = layout_type(t, open);
-                    if (!laid) {
-                        return std::nullopt;
-                    }
-                    return Wide(query == "size_of" ? layout_types.alloc_size(*laid)
-                                                   : layout_types.alignment(*laid));
-                }};
+        return const_generics_of(program, layout_types);
     }
     bool calls_const_fn(const Expr& e) const {
         return const_callee(e, true) ||

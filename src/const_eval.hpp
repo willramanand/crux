@@ -55,8 +55,10 @@ double float_value(Wide bits);
 // condition): folded constants, operators, calls to const fns.
 // Without `generics`, a generic const fn call fails evaluation (E0835 at the caller).
 Outcome expression(const Expr& e, const Resolve& resolve, const Generics* generics = nullptr);
-// Calls `f` with already folded argument values.
-Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve);
+// Calls `f` with already folded argument values; a generic `f` runs as the instance for
+// `type_args` through `generics` (an array length `u8[stride_of<T>()]`).
+Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve,
+             const Generics* generics = nullptr, std::vector<Type> type_args = {});
 
 // The first construct of a checked const fn body outside the v1 subset (E0901 names it), as
 // (span, what); nullopt when the whole body can run at compile time.

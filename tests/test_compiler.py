@@ -22072,6 +22072,34 @@ const S: u32 = K.g[0] + 1;
 const L: A = K;
 const N: u32[2] = K.g;
 fn main(): i32 { return (F[0] + F[1] + S + L.f + N[1]) as i32; }''',21)
+        # L-7 slice 6 review: an array length calling a generic const fn runs per instance
+        # (was E0835: no type arguments, link-name resolver missed the nested generic call).
+        self.native('''module app;
+import std::memory;
+struct V { pub a: u32; pub b: u16; }
+const fn stride_of<T>(): u32 { return memory::size_of<T>() as u32; }
+const fn twice<T>(): u32 { return stride_of<T>() * 2; }
+fn main(): i32 {
+    let a: u8[stride_of<V>()] = [0; 8];
+    let b: u8[twice<u32>()] = [0; 8];
+    return (a.len() + b.len()) as i32 + 26;
+}''',42)
+        self.reject('module app;\nconst fn w<T>(): u32 { return 1; }\nfn main() { let a: u8[w()] = [0; 1]; }',
+                    'E0102')
+        # Rhift shape: the layout type + generic const fn live in another module.
+        self.import_program({'main.cx':'''module app;
+import api;
+struct Vertex { pub pos: f32[3]; pub color: u32; }
+const LAYOUT: api::VertexLayout = api::VertexLayout.of<Vertex>();
+fn main(): i32 {
+    if (LAYOUT.stride != 16) { return 1; }
+    return LAYOUT.align as i32 + 38;
+}''','api.cx':'''module api;
+import std::memory;
+pub struct VertexLayout { pub stride: u32; pub align: u32; }
+pub const fn VertexLayout.of<T>(): VertexLayout {
+    return VertexLayout { stride: memory::size_of<T>() as u32, align: memory::align_of<T>() as u32 };
+}'''})
         data=self.reject('module app;\nconst fn id<T>(x: T): T { return x; }\nconst A: i32 = id<i32>(1);\nfn main() {}',
                          'E0901',status='unsupported')
         self.assertIn('type const fn v1 cannot hold',data['diagnostics'][0]['message'])

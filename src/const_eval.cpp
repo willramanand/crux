@@ -675,10 +675,16 @@ Outcome expression(const Expr& e, const Resolve& resolve, const Generics* generi
     }
 }
 
-Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve) {
+Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve,
+             const Generics* generics, std::vector<Type> type_args) {
     Machine machine{resolve};
+    machine.generics = generics;
+    if (!f.generics.empty() && (!generics || type_args.size() != f.generics.size())) {
+        return {std::nullopt, std::nullopt,
+                "a generic const fn call cannot run here at compile time", f.span};
+    }
     try {
-        Value v = machine.invoke(f, {args.begin(), args.end()}, f.span);
+        Value v = machine.invoke(f, {args.begin(), args.end()}, f.span, std::move(type_args));
         return {v.bits, std::move(v), {}, {}};
     } catch (const Failure& failure) {
         return {std::nullopt, std::nullopt, failure.why, failure.at};

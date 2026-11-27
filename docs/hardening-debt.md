@@ -2337,8 +2337,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   is not ordered (cross-module, src/checker.cpp const_order).
 - const fn (s6): generic const fn: `memory::offset_of<T>(.f)` over a type parameter stays E0834 (check-once
   generics; needs a per-instance offset in checker + lowering); values of type T are refused (E0901); no
-  test for a cross-module generic const fn, an array length calling one (runs without type args ->
-  E0835), or `T.Name` projections in a body (src/const_eval.cpp concrete, src/checker.cpp fold_length_value).
+  test for `T.Name` projections in a body, or an array length `u8[stride_of<T>()]` inside a generic fn
+  (T unbound at fold time -> E0835; src/const_eval.cpp concrete, src/checker.cpp fold_length_value).
 - const fn (s6): call-constant detection by dotted-name first segment over-approximates (a local
   shadowing a constant name in a const fn body orders it later; src/checker.cpp holds_const_call / spelled).
 - const fn (s4b): no tests for enum fields in a const fn result (E0901 via non_constant_element), `var s: S;`
