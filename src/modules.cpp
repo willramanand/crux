@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <stdexcept>
 #include <utility>
 
 namespace crux {
@@ -174,6 +175,12 @@ class Loader {
     // weakly_canonical is itself (canonical is idempotent), the entry's identity is read once.
     void fetch(Fetched& fetched) const {
         const auto& path = fetched.candidate.path;
+        // Test hook (P2 b6): CRUX_INTERNAL_PREFETCH_FAULT=<file name> throws from this guess's
+        // task, so test_prefetch_fault_refetches shows the walk asks the filesystem itself.
+        static const auto fault = environment_value("CRUX_INTERNAL_PREFETCH_FAULT");
+        if (fault && path.filename().string() == *fault) {
+            throw std::runtime_error("CRUX_INTERNAL_PREFETCH_FAULT");
+        }
         const auto status = fs::status(path, fetched.exists_error);
         fetched.exists = fs::exists(status);
         if (fs::status_known(status)) {

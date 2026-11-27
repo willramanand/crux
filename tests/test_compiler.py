@@ -14079,6 +14079,29 @@ fn main():i32{
                 self.assertFalse(serial_prefetched)
                 self.assertEqual(parallel_prefetched, name == "clean")
 
+    def test_prefetch_fault_refetches(self):
+        # P2 b6 (b3 review nit): a prefetch task that throws leaves its guess unanswered and
+        # run_pool skips the later indexes of that wave; nothing of them is memoized, so the
+        # walk asks the filesystem (and parses) itself. Without the `answered` guard the
+        # defaulted answers (exists = false) were kept and the import read as missing.
+        source = self.module_fixture({
+            "main.cx": "module app; import a; import b; fn main(): i32 { return a::f() + b::g(); }",
+            "a.cx": "module a; import c; pub fn f(): i32 { return c::k(); }",
+            "b.cx": "module b; import c; pub fn g(): i32 { return c::k() + 1; }",
+            "c.cx": "module c; pub fn k(): i32 { return 3; }"})
+        for fault in ("a.cx", "b.cx", "c.cx"):
+            with self.subTest(fault):
+                timing = source.parent / "t.json"
+                timing.unlink(missing_ok=True)
+                output = source.parent / f"fault-{fault}.exe"
+                result = self.invoke("build", source, "-o", output, "--timings", timing,
+                                     "--cache-root", source.parent / f"cache-{fault}",
+                                     env={"CRUX_FRONTEND_THREADS": "8",
+                                          "CRUX_INTERNAL_PREFETCH_FAULT": fault})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("load_modules.prefetch", json.loads(timing.read_text())["milliseconds"])
+                self.assertEqual(subprocess.run([output]).returncode, 7)
+
     def test_module_summaries_lazy_bodies_literals(self):
         # P2 b4 slice 2 (fix round 1): a lazy body using a string literal an earlier fn in the
         # same file already used still counts as portable; its later parse must not flip a flag
