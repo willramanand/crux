@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -295,7 +296,7 @@ int secret_reuse_checks(const fs::path& scratch) {
     const auto key = cache_secret();
     size_t checks = 0;
 #ifndef _WIN32
-    for (const mode_t mode : {0644, 0640, 0604, 0620, 0602}) {
+    for (const mode_t mode : std::initializer_list<mode_t>{0644, 0640, 0604, 0620, 0602}) {
         require(::chmod(key_file.c_str(), mode) == 0, "chmod key");
         require(refuses("readable or writable by other users"),
                 "key mode " + std::to_string(mode) + " must be refused");
@@ -303,7 +304,7 @@ int secret_reuse_checks(const fs::path& scratch) {
         ++checks;
     }
     require(::chmod(key_file.c_str(), 0600) == 0 && cache_secret() == key, "0600 key reused");
-    for (const mode_t mode : {0770, 0707, 0730}) {
+    for (const mode_t mode : std::initializer_list<mode_t>{0770, 0707, 0730}) {
         require(::chmod(dir.c_str(), mode) == 0, "chmod dir");
         require(refuses("writable by other users"),
                 "directory mode " + std::to_string(mode) + " must be refused");
