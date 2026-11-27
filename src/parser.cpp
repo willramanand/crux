@@ -1777,9 +1777,13 @@ class Parser {
                     fail_all();
                 }
             } else if ((x == ":" && before == ")" && parens >= 0) ||
-                       (x == "..." && parens > 0 && (before == "," || before == "("))) {
+                       (x == "..." && parens > 0 && (before == "," || before == "(")) ||
+                       (x == "." && ts[i + 1].kind == Token::Word &&
+                        (before == "Self" || std::ranges::find(type_parameter_names, before) !=
+                                                 type_parameter_names.end()))) {
                 // R4d d2: a function pointer type's `): R` result. H9.2: a C variadic
-                // pointer type's `...` (`extern C fn(A, ...)`).
+                // pointer type's `...` (`extern C fn(A, ...)`). RF2.d.6 (F-045): `B.Cl` an
+                // associated type of a type parameter (`ArrayList<B.Cl?>.new()`).
             } else if (t.kind != Token::Number && t.kind != Token::Char && x != "::" && x != "," &&
                        x != "&" && x != "?" && x != "[" && x != "]") {
                 fail_all();
@@ -3326,7 +3330,16 @@ class Parser {
                         definition.interface = std::move(tail.qualifier);
                         definition.name = tail.name.text;
                         need("=");
+                        // RF2.d.6 (F-045): `type W.T = B.T;` forwards a generic owner's
+                        // param's associated type (the owner's params, like a method's).
+                        type_parameter_names.clear();
+                        if (const auto* names = owner.find('.') == std::string::npos
+                                                    ? owner_params(owner)
+                                                    : nullptr) {
+                            type_parameter_names = *names;
+                        }
                         definition.type = type();
+                        type_parameter_names.clear();
                         definition.span = {f.span.start, need(";").span.end};
                         definition.target_conditions = std::move(f.target_conditions);
                         m.associated_definitions.push_back(std::move(definition));

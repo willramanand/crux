@@ -4356,8 +4356,14 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
             // "module-qualified types use '::'"), so none reaches here (is1-a7 review).
             std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
                 if (t.form == Type::Parameter) {
+                    // RF2.d.6 (F-045): `type W.T = B.T;` projects the instance's argument.
+                    const auto inner = projection_parts(t);
                     for (size_t i = 0; i < template_params->size() && i < instance_args->size();
                          ++i) {
+                        if (inner && (*template_params)[i].name == inner->first) {
+                            return project_associated(program, (*template_params)[i],
+                                                      (*instance_args)[i], t);
+                        }
                         if ((*template_params)[i].name == t.name.str()) {
                             return (*instance_args)[i];
                         }

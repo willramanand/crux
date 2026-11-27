@@ -10698,6 +10698,29 @@ fn main():i32{
                        use.replace("return c.raw.x + c.held.v.x - 42", "discard c; return 42"),
             "core.cx": "module core;\n" + core})
 
+    def test_associated_type_forwarding_and_expression_projections(self):
+        # RF2.d.6 (Rhift F-045): `type W.T = B.T;` was E0003 "module-qualified types use '::'"
+        # and `ArrayList<B.T?>.new()` / `first<B.T>(..)` in a generic body were E0003 / E0004
+        # (the `<` scan took `B.T` for a member access, so `<` read as less-than).
+        source = ("module main;\nimport std::collection::ArrayList;\n"
+                  "interface I { type T; fn make(): Self.T; }\nstruct Leaf { v: i32; }\n"
+                  "struct Base impl I {}\ntype Base.T = Leaf;\n"
+                  "fn Base.make(): Leaf { return Leaf { v: 5 }; }\n"
+                  "struct W<B: I> impl I {}\ntype W.T = B.T;\n"
+                  "fn W.make(): B.T { return B.make(); }\n"
+                  "fn first<U>(xs: &ArrayList<U?>): usize { return xs.len(); }\n"
+                  "fn count<B: I>(): i32 {\n    var xs = ArrayList<B.T?>.new();\n"
+                  "    xs.push(B.make());\n    xs.push(null);\n"
+                  "    return (first<B.T>(&xs) + 4) as i32;\n}\n"
+                  "fn twice<X: I>(): X.T { return X.make(); }\n"
+                  "fn main(): i32 {\n    let l = twice<W<Base>>();\n"
+                  "    return l.v + count<Base>();\n}\n")
+        self.native(source, exit_code=11)
+        # Only a type parameter's (or Self's) `.Name` reads as a projection; `a.b < c` stays
+        # a comparison.
+        self.reject("module main;\nstruct W<B> {}\ntype W.T = gfx.T;\nfn main(): i32 { return 0; }\n",
+                    "E0003")
+
     def test_value_match_leaving_block_arms(self):
         # RF2.d.2 (Ptah P-011, D1068): `err(e) => { discard retire(move tex); return err(e); }`
         # in a value-producing match was E0901. A block arm must leave (`return` / panic; blocks
