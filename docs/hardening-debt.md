@@ -2449,3 +2449,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: host contended (other lane builds): saxpy noisy, phase record flags 6 rows (none >= 2x); quiet-host rerun owed | benchmarks/performance/2026-11-27.
 - gap: utf8 / matmul 0.72x / 0.83x of C twin unexplained (C buffers `static`, Crux locals); not profiled (measure-only) | docs/PERFORMANCE.md `## H7`.
 - skipped: reviewer high pass (fast mode) | -.
+
+## H7.9 slice 2 (`h7-9b`, fast mode)
+- gap: no `DVec3A` / `DMat3` (f64 SIMD 3-vector / 3x3); Mat3 is f32 only | stdlib/std/math/linalg.cx, scripts/gen_linalg.py.
+- gap: int twins lack abs / signum / clamp / element sums; no I64 / U64 / bool vectors (glam has them) | INT_METHODS.
+- gap: `Simd<f32, 3>.splat(s)` = E0901 (explicit type args on a generic static call), no `f32x3` alias; std uses array literals | src/checker.cpp.
+- gap: one generic `Vec<T, N>` impossible (no const generic params); twins generated text instead | D-C396.
+- skipped: glm twin = one fixed input set (17 rows), no random sweep; perf = one-off scratch loop, best of 5, not a committed workload / phase record row | test_h7m_linalg_vs_glm, docs/PERFORMANCE.md `## H7.9`.
+- skipped: perf vs glm with `GLM_FORCE_INTRINSICS` (SSE path) not measured | -.

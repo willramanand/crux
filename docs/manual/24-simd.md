@@ -292,3 +292,21 @@ fn main(): i32 {
     return 0;
 }
 ```
+
+### Common tasks
+
+The same jobs in Crux, Rust [glam](https://docs.rs/glam) and Go
+[mathgl](https://pkg.go.dev/github.com/go-gl/mathgl/mgl32) (Go has no standard vector type):
+
+| task | Crux | Rust glam | Go mgl32 |
+|---|---|---|---|
+| model matrix | `Mat4.from_scale_rotation_translation(s, r, t)` | `Mat4::from_scale_rotation_translation(s, r, t)` | `mgl32.Translate3D(..).Mul4(r.Mat4()).Mul4(mgl32.Scale3D(..))` |
+| camera | `Mat4.look_at_rh(eye, target, Vec3.unit_y())` | `Mat4::look_at_rh(eye, target, Vec3::Y)` | `mgl32.LookAtV(eye, target, up)` |
+| projection (depth 0..1) | `Mat4.perspective_rh(fov, aspect, near, far)` | `Mat4::perspective_rh(fov, aspect, near, far)` | none (`Perspective` is GL -1..1) |
+| transform a point | `m.transform_point3(p)` | `m.transform_point3(p)` | `mgl32.TransformCoordinate(p, m)` |
+| rotate by a quaternion | `q * v` | `q * v` | `q.Rotate(v)` |
+| blend rotations | `a.slerp(b, t)` | `a.slerp(b, t)` | `mgl32.QuatSlerp(a, b, t)` |
+| invert (may fail) | `if let inv = m.inverse() { .. }` | `m.inverse()` (no check: NaN / inf) | `m.Inv()` (zero matrix on failure) |
+| compare floats | `a.abs_diff_eq(b, 1e-6)` | `a.abs_diff_eq(b, 1e-6)` | `a.ApproxEqualThreshold(b, 1e-6)` |
+| GPU vec3 member | `@layout::vec` `Vec3` field | `Vec3A` or manual padding (crevice / encase) | manual padding |
+| double precision | `DVec3` / `DMat4` | `DVec3` / `DMat4` | `mgl64` package |

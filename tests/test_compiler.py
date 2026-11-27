@@ -18560,6 +18560,101 @@ fn main(): i32 {
         self.reject("module main;\nimport std::math::linalg::UVec2;\n"
                     "fn main() { let v = -UVec2.splat(1); }\n", "E0102")
 
+    GLM_ROWS = [
+        # name, kind (bit = same IEEE op order as glm, tol = same math, other order), glm, Crux
+        ('add', 'bit', 'a + b', '(a + b).to_array()'),
+        ('scale', 'bit', 'a * 2.5f', '(a * 2.5).to_array()'),
+        ('dot', 'bit', 'glm::dot(a, b)', '[a.dot(b)]'),
+        ('cross', 'bit', 'glm::cross(a, b)', 'a.cross(b).to_array()'),
+        ('length', 'bit', 'glm::length(a)', '[a.length()]'),
+        ('translate', 'bit', 'glm::translate(glm::mat4(1.0f), a)',
+         'Mat4.from_translation(a).to_cols_array()'),
+        ('transpose', 'bit', 'glm::transpose(m)', 'm.transpose().to_cols_array()'),
+        ('normalize', 'tol', 'glm::normalize(a)', 'a.normalize().to_array()'),
+        ('lerp', 'tol', 'glm::mix(a, b, 0.3f)', 'a.lerp(b, 0.3).to_array()'),
+        ('quat_mul', 'tol', 'p * q', '(p * q).to_vec4().to_array()'),
+        ('quat_rotate', 'tol', 'p * a', '(p * a).to_array()'),
+        ('mat_vec', 'tol', 'm * v', '(m * v).to_array()'),
+        ('mat_mat', 'tol', 'm * n', '(m * n).to_cols_array()'),
+        ('determinant', 'tol', 'glm::determinant(m)', '[m.determinant()]'),
+        ('inverse', 'tol', 'glm::inverse(m)', 'inv.to_cols_array()'),
+        ('perspective', 'tol', 'glm::perspectiveRH_ZO(1.1f, 1.6f, 0.1f, 100.0f)',
+         'Mat4.perspective_rh(1.1, 1.6, 0.1, 100.0).to_cols_array()'),
+        ('look_at', 'tol', 'glm::lookAtRH(b, a, glm::vec3(0.0f, 1.0f, 0.0f))',
+         'Mat4.look_at_rh(b, a, Vec3.unit_y()).to_cols_array()'),
+    ]
+
+    def test_h7m_linalg_vs_glm(self):
+        # H7.9 slice 2 (D-H7.13): std::math::linalg against a glm 1.0 C++ twin. `bit` rows use
+        # glm's exact operation order and must match bit for bit; `tol` rows are the same math
+        # in another order (glm normalize = v * inversesqrt, (a + b) + (c + d) mat * vec) and
+        # match within 1e-5 relative. Debug and release builds both.
+        glm = Path(os.environ.get('CRUX_GLM', r'C:\repos\ProjectVortex\out\cpm-cache\glm'
+                                  r'\299099970234ed199059bb08f43e1c3df19e28d9'))
+        clang = shutil.which('clang++') or r'C:\Program Files\LLVM\bin\clang++.exe'
+        if not (glm / 'glm' / 'glm.hpp').exists() or not os.path.exists(clang):
+            self.skipTest('glm 1.0 (CRUX_GLM) or clang++ absent: glm twin unchecked')
+        work = RUN / 'glm_twin'
+        work.mkdir(exist_ok=True)
+        lines = ['#include <cstdio>', '#include <glm/glm.hpp>', '#include <glm/gtc/quaternion.hpp>',
+                 '#include <glm/gtc/matrix_transform.hpp>', '#include <glm/gtc/type_ptr.hpp>',
+                 '#include <cstring>',
+                 'static void out(const float* p, int n) { for (int i = 0; i < n; ++i) {',
+                 '  unsigned u; std::memcpy(&u, p + i, 4); std::printf("%08x ", u); }',
+                 '  std::printf("\\n"); }',
+                 'template <class T> static void row(const T& v) { out(glm::value_ptr(v),'
+                 ' sizeof(T) / 4); }',
+                 'static void row(float v) { out(&v, 1); }',
+                 'int main() {',
+                 '  glm::vec3 a(0.1f, 1.7f, -2.3f), b(3.3f, -0.7f, 0.45f);',
+                 '  glm::vec4 v(0.3f, -1.1f, 2.2f, 1.0f);',
+                 '  glm::quat p(0.9f, 0.1f, 0.2f, 0.3f), q(0.5f, -0.4f, 0.25f, 0.6f);',
+                 '  glm::mat4 m(2.1f, 0.3f, -0.4f, 0.0f, 0.2f, 1.7f, 0.5f, 0.0f,'
+                 ' -0.3f, 0.6f, 2.4f, 0.0f, 1.5f, -2.2f, 0.7f, 1.0f);',
+                 '  glm::mat4 n(0.7f, -0.2f, 0.1f, 0.0f, 0.4f, 1.3f, -0.6f, 0.0f,'
+                 ' 0.25f, 0.5f, 0.9f, 0.0f, -1.0f, 0.3f, 2.0f, 1.0f);']
+        lines += ['  row(%s);' % glm_expr for _, _, glm_expr, _ in self.GLM_ROWS]
+        lines.append('  return 0; }')
+        twin = work / 'twin.cpp'
+        twin.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        exe = work / 'twin.exe'
+        build = subprocess.run([clang, '-std=c++17', '-O0', '-I', str(glm), str(twin), '-o',
+                                str(exe)], capture_output=True, text=True, timeout=120 * SCALE)
+        self.assertEqual(build.returncode, 0, build.stderr[-3000:])
+        rows = subprocess.run([str(exe)], capture_output=True, text=True,
+                              timeout=10 * SCALE).stdout.splitlines()
+        self.assertEqual(len(rows), len(self.GLM_ROWS))
+        body = []
+        for index, ((name, kind, _, crux), want) in enumerate(zip(self.GLM_ROWS, rows), 1):
+            body.append('    let r%d: f32[%d] = %s; // %s' % (index, len(want.split()), crux,
+                                                             name))
+            for lane, bits in enumerate(want.split()):
+                test = ('memory::bitcast<u32>(r%d[%d]) != 0x%s' if kind == 'bit'
+                        else '!near(r%d[%d], 0x%s)') % (index, lane, bits)
+                body.append('    if (%s) { return %d; }' % (test, index))
+        source = '\n'.join([
+            'module main;', 'import std::memory;', 'import std::math::linalg::Vec3;',
+            'import std::math::linalg::Vec4;', 'import std::math::linalg::Quat;',
+            'import std::math::linalg::Mat4;',
+            'fn near(x: f32, want: u32): bool {',
+            '    let w = memory::bitcast<f32>(want);', '    var scale = w.abs();',
+            '    if (scale < 1.0) { scale = 1.0; }',
+            '    return (x - w).abs() <= 0.00001 * scale;', '}',
+            'fn main(): i32 {',
+            '    let a = Vec3.new(0.1, 1.7, -2.3);', '    let b = Vec3.new(3.3, -0.7, 0.45);',
+            '    let v = Vec4.new(0.3, -1.1, 2.2, 1.0);',
+            '    let p = Quat.from_xyzw(0.1, 0.2, 0.3, 0.9);',
+            '    let q = Quat.from_xyzw(-0.4, 0.25, 0.6, 0.5);',
+            '    let m = Mat4.from_cols_array([2.1, 0.3, -0.4, 0.0, 0.2, 1.7, 0.5, 0.0, -0.3, 0.6,'
+            ' 2.4, 0.0, 1.5, -2.2, 0.7, 1.0]);',
+            '    let n = Mat4.from_cols_array([0.7, -0.2, 0.1, 0.0, 0.4, 1.3, -0.6, 0.0, 0.25,'
+            ' 0.5, 0.9, 0.0, -1.0, 0.3, 2.0, 1.0]);',
+            '    var inv = Mat4.identity();', '    if let i = m.inverse() { inv = i; }',
+            *body, '    return 0;', '}']) + '\n'
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(source, exit_code=0, mode=mode)
+
     def test_impl_unsafe_marker_rules(self):
         # H4.1 E0863: `impl unsafe Share` needs a `///` invariant above the declaration; the
         # safe spelling is refused (inferred property); the statement form is E0901 (D-H4.2).

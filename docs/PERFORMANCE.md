@@ -289,6 +289,24 @@ ms (+0.4%), wall min 1381 vs 1407 ms. `cruxc.exe` grows 9.36 -> 11.35 MB (the 2.
 0.6 MB aarch64 row tables; debt `## H7.5 slice 4`). Phase record:
 `benchmarks/performance/2026-11-27/windows-phase-record.json` (no row >= 2x vs 2026-11-26b).
 
+## H7.9: std::math::linalg vs a glm 1.0 twin (D-H7.13, 2026-11-27)
+
+One loop of 2 * 10^7 iterations: `v = m * v` (Mat4 * Vec4), `p = r * p` (Quat * Vec3),
+`q = q * r` (Quat * Quat), and `acc = acc * m` (Mat4 * Mat4) every 1024th iteration, with a
+result-dependent exit. Crux `cruxc build` (O0) / `--release` vs glm 1.0.3 `clang++ -O0` / `-O2`
+(23.1.1, glm defaults: no `GLM_FORCE_INTRINSICS`). Best of 5 wall time, i9-13900K Windows, quiet
+host (CPU load 6 %). Scratch twin, not a committed workload.
+
+| build | Crux ms | glm ms | Crux / glm |
+|---|---|---|---|
+| O0 | 725 | 2574 | 0.28x |
+| O2 / release | 123 | 139 | 0.88x |
+
+D-H7.13 decided by the data: Crux O0 is 3.5x faster than glm O0 (glm's O0 cost is its template
+layers: constructor / `operator[]` / `compute_*` calls per lane; Crux std math is plain
+`Simd` lane ops). No `alwaysinline` on std math leaves. Correctness twin:
+`test_h7m_linalg_vs_glm` (7 bit-exact rows with glm's op order, 10 rows within 1e-5).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

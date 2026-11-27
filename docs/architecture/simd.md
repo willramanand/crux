@@ -471,6 +471,12 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   flip in `Quat * Vec3`), test_h7m_linalg_gpu_layout (std430 block 96 B; std140 Vec2 E0841); manual 24
   "Linear algebra". Left (slice 2+): f64 / int twins, Mat3 / Vec3A, glm C++ twin (bit-exact rows), O0 / O2
   perf vs glm (D-H7.13), std rule 9 common tasks, `@layout::vec Vec3`.
+- H7.9 slice 2 (`h7-9b`, D-C396): Vec3A / Mat3 + generated f64 / int twins (scripts/gen_linalg.py, `--check`
+  in test), `@layout::vec` on a 2..4-field c struct (src/layout.cpp vec_lanes), Vec3A / Mat3 GPU field E0841.
+  glm 1.0 twin test_h7m_linalg_vs_glm (C++ built per run, skip if glm / clang++ absent; 7 bit-exact rows, 10
+  within 1e-5, debug + release; shown failing on a 1-ulp change). Perf (PERFORMANCE.md `## H7.9`): O0 0.28x
+  glm time, O2 0.88x -> D-H7.13 no `alwaysinline`. Manual 24 "Common tasks" (Crux / glam / mathgl).
+  Debt `## H7.9 slice 2`.
 - H7.4 slice 1 (`h7-4`, D-C384 / D-C385): `@codegen::target_feature` row (Argument::FeatureList, names vs
   src/target.cpp feature table -> E0802), `Function::target_features` -> fn attribute
   `"target-features"` = profile string + `+name` (src/lowering/abi.cpp; builder.cpp lets the fn's own key
