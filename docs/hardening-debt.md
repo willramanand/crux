@@ -2341,8 +2341,10 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   (`[VERTEX.attrs[0].format]`) is E0110 (late-constant order vs call constants, src/checker.cpp constant).
 - const fn (s4b): no tests for enum fields in a const fn result (E0901 via non_constant_element), `var s: S;`
   without initializer, nested Member/Index writes three deep, c union literal (src/const_eval.cpp aggregate / part).
-- const fn (s4b): Machine copies a whole aggregate per by-value read / call argument (fine for layouts; a
-  1M-element array budget = 1M Value nodes, src/const_eval.cpp aggregate).
+- const fn (s4b): Machine copies a whole aggregate per by-value read (now charged per cell against the step
+  budget, s6; no sharing / copy-on-write; one cell = one ~56-byte Value node, src/const_eval.cpp copied).
+- const fn (s6): aggregate Initializer sizes `parts` by argument count, not the struct's field count; a
+  defaulted field left out of a literal past the last written index reads as "c union" (src/const_eval.cpp aggregate).
 - const fn (s5): interface text spells every const fn body, private unreachable ones too (over-rekeys);
   no test for a body-only edit of a pub const fn used by an importer's array length (src/checker.cpp interface_text).
 - const fn: no user manual section yet (docs/manual; spec section 13 text still says const fn is future).

@@ -17306,7 +17306,7 @@ class Checker {
             e->literal = Expr::Literal::Number;
             e->constant = v.bits;
             e->text = type.name == "bool" ? (v.bits != 0 ? "true" : "false")
-                                          : std::to_string(static_cast<long long>(v.bits));
+                                          : wide_decimal(v.bits); // u64 / i128 / u128 too
             return e;
         }
         if (type.form == Type::Named && type.floating()) {

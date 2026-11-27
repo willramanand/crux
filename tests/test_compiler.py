@@ -12655,6 +12655,20 @@ fn main():i32{
             codes.append(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode)
         self.assertEqual(codes, [3, 7])
 
+    def test_pub_composite_const_from_const_fn(self):
+        # L-7 s4b review nit: a pub struct const computed by a const fn in api, read by main
+        # (field + array element of the imported composite constant tree).
+        source = self.module_fixture({
+            "main.cx": "module main;import api;fn main():i32{return api::K.n+api::K.xs[1];}",
+            "api.cx": ("module api;pub struct L{pub n:i32;pub xs:i32[2];}"
+                       "const fn k():L{var l=L{n:3,xs:[0;2]};l.xs[1]=l.n*10;return l;}"
+                       "pub const K:L=k();\n"),
+        })
+        output = source.parent / ("pub-composite.exe" if os.name == "nt" else "pub-composite")
+        result = self.invoke("build", source, "-o", output, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode, 33)
+
     def test_projection_inline_private_helper_rekeys(self):
         # D788: a private projection reached through an imported generic's instance is not in
         # api's interface text; editing it must still change what main runs (never a stale inline).
@@ -22035,6 +22049,11 @@ fn main(): i32 {
                 ('return n + G;','','E0901',"non-constant 'G'"),
                 ('return (n as f64 * 1e300 * 1e300) as i32;','','E0835',"overflows i32"),
                 ('var a: i32[2] = [n, 2]; return a[n as usize + 1];','','E0835','out of bounds for length 2'),
+                # L-7 s4b review: nested repeats charge every cell before allocating; copying
+                # an aggregate local charges its cells (a loop of big copies stays bounded).
+                ('let a: u8[1000][1000] = [[0; 1000]; 1000]; return n + a[0][0] as i32;','','E0835','budget of 1000000 steps'),
+                ('let a: u8[1000][1000][1000] = [[[0; 1000]; 1000]; 1000]; return n;','','E0002','at most 1 MiB'),
+                ('let a: u8[500000] = [0; 500000]; var i = 0; while (i < 10) { let b = a; i += 1; } return n;','','E0835','budget of 1000000 steps'),
                 ('return f(n + 1);','','E0835','deeper than 256 calls'),
                 ('return plain(n);','','E0901','not a `const fn`'),
                 ('unsafe { return n; }','','E0901','`unsafe` block')):

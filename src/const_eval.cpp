@@ -76,18 +76,42 @@ struct Machine {
     uint64_t steps = 0;
     int depth = 0;
     std::unordered_map<int, Value>* locals = nullptr;
-    std::optional<Value> place_value = std::nullopt;
+    const Value* place_value = nullptr; // `x op= v`: x, read in place while v runs
     Value returned{};
 
     [[noreturn]] void fail(std::string why, Span at) {
         throw Failure{std::move(why), at};
     }
-    void tick(Span at) {
-        if (++steps > step_budget) {
+    // Charges `n` steps at once: an aggregate built or copied costs one step per scalar cell,
+    // so the step budget bounds memory and per-step work too.
+    void charge(uint64_t n, Span at) {
+        if (n > step_budget - steps) {
             fail("const fn evaluation ran over its budget of " + std::to_string(step_budget) +
                      " steps (an endless loop?)",
                  at);
         }
+        steps += n;
+    }
+    void tick(Span at) {
+        charge(1, at);
+    }
+    static uint64_t cells(const Value& v) {
+        if (v.parts.empty()) {
+            return 1;
+        }
+        uint64_t n = 0;
+        for (const Value& part : v.parts) {
+            n += cells(part);
+        }
+        return n;
+    }
+    // A copy of a local / place: an aggregate is charged by its scalar cells (a scalar's copy
+    // is in the read's own step).
+    Value copied(const Value& v, Span at) {
+        if (!v.parts.empty()) {
+            charge(cells(v), at);
+        }
+        return v;
     }
     Wide checked(Wide v, const Type& t, const std::string& op, Span at) {
         if (v < low_of(t) || v > high_of(t)) {
@@ -225,10 +249,14 @@ struct Machine {
         Value out;
         if (e.kind == Expr::ArrayRepeat) {
             const Value element = eval(*e.args[0]);
-            // Each element counts against the budget (bounds the memory too).
-            for (uint64_t i = 0; i < e.type.length; ++i) {
-                tick(e.span);
+            // Every scalar cell of the result counts against the budget before anything is
+            // allocated: nested repeats multiply, so `[[[0u8; 1000]; 1000]; 1000]` fails here
+            // instead of allocating 1e9 cells.
+            const uint64_t each = cells(element);
+            if (e.type.length != 0 && each > step_budget / e.type.length) {
+                charge(step_budget + 1, e.span); // the product alone is over the budget
             }
+            charge(each * e.type.length, e.span);
             out.parts.assign(static_cast<size_t>(e.type.length), element);
             return out;
         }
@@ -255,7 +283,7 @@ struct Machine {
             return e.text == "true";
         case Expr::PlaceValue:
             if (e.args.empty() && place_value) {
-                return *place_value;
+                return copied(*place_value, e.span);
             }
             if (e.args.size() == 1) {
                 return eval(*e.args[0]);
@@ -263,7 +291,7 @@ struct Machine {
             break;
         case Expr::Name:
             if (const Value* local = place(e)) {
-                return *local;
+                return copied(*local, e.span);
             }
             break;
         case Expr::Move:
@@ -280,10 +308,10 @@ struct Machine {
             // A local's field / element reads in place; any other base (a call result, a
             // literal) is evaluated first.
             if (const Value* at = place(e)) {
-                return *at;
+                return copied(*at, e.span);
             } else {
                 Value base = eval(*e.args[0]);
-                return part(base, e);
+                return std::move(part(base, e));
             }
         case Expr::Initializer:
         case Expr::ArrayLiteral:
@@ -340,7 +368,7 @@ struct Machine {
                 for (const auto& arg : e.args) {
                     args.push_back(eval(*arg));
                 }
-                return invoke(*f, args, e.span);
+                return invoke(*f, std::move(args), e.span);
             }
             break;
         default:
@@ -348,7 +376,7 @@ struct Machine {
         }
         fail("this expression is not a compile-time value", e.span);
     }
-    Value invoke(const Function& f, const std::vector<Value>& args, Span at) {
+    Value invoke(const Function& f, std::vector<Value> args, Span at) {
         if (++depth > depth_budget) {
             fail("const fn evaluation nested deeper than " + std::to_string(depth_budget) +
                      " calls (endless recursion?)",
@@ -356,7 +384,7 @@ struct Machine {
         }
         std::unordered_map<int, Value> frame;
         for (size_t i = 0; i < f.parameters.size() && i < args.size(); ++i) {
-            frame[f.parameters[i].symbol] = args[i];
+            frame[f.parameters[i].symbol] = std::move(args[i]);
         }
         auto* saved = std::exchange(locals, &frame);
         const Flow flow = f.body ? statement(*f.body) : Flow::Normal;
@@ -365,7 +393,7 @@ struct Machine {
         if (flow != Flow::Return) {
             fail("const fn '" + f.name + "' ended without returning a value", f.span);
         }
-        return returned;
+        return std::move(returned);
     }
     Flow statements(const std::vector<std::unique_ptr<Stmt>>& list) {
         for (const auto& st : list) {
@@ -396,9 +424,9 @@ struct Machine {
                 fail("assignment target is not a local in const fn evaluation", st.place->span);
             }
             // `x op= v` checked into `x = PlaceValue op v` (the empty PlaceValue = x's value).
-            auto saved = std::exchange(place_value, *target);
+            const Value* saved = std::exchange(place_value, target);
             Value v = eval(*st.expr);
-            place_value = std::move(saved);
+            place_value = saved;
             *target = std::move(v);
             return Flow::Normal;
         }
