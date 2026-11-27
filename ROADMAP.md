@@ -2013,10 +2013,13 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [ ] Generators `gen fn` + `yield` (core-ergonomics.md D652): reuse the async state-machine transform, no allocation
 - [ ] Async I/O design (draft `rf2e-a`: `docs/architecture/async.md`, D1057-D1064, awaits gate review) BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
+  - [x] async.md steps 1-3 (`r9-1`): std::task core, reactor hook + OsReactor (Win WaitForMultipleObjects, Linux
+        epoll) + Sleep, `async fn` / `await` / `try await` check (E0920 / E0921, D1083; build E0901)
+  - [ ] async.md steps 4-8: transform, borrows across await, cancellation per state, LocalExecutor, `gen fn`
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
-- [ ] Rhift need R9-2: awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
-- [ ] Rhift need R9-3: safe cancel on drop of a pending leaf operation (synchronous destructor, no async drop) (rhift-design.md §7)
+- [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
+- [x] Rhift need R9-3 (`r9-1` step 2: Registration drop deregisters; async-fn states = step 6): safe cancel on drop of a pending leaf operation (synchronous destructor, no async drop) (rhift-design.md §7)
 
 ## N Rename Crux -> Corax (backlog, user 2026-11-22: name 'Crux' is taken; not urgent)
 
