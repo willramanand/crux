@@ -144,6 +144,9 @@ class EndToEnd(unittest.TestCase):
         # One CGU per module at O0 (P1c D33): the 10k project has 20 units + main.
         self.assertEqual((cold["cgus_built"], cold["cgus_reused"], noop["cgus_built"], noop["cgus_reused"]),
                          (21, 0, 0, 21))
+        # P2 b5 early cutoff: the public edit rebuilds the hub + its one direct importer (deep hash: 7).
+        public = entry["counters"]["public"]
+        self.assertEqual((public["cgus_built"], public["cgus_reused"]), (2, 19))
         self.assertEqual((cold["processes_spawned"], noop["processes_spawned"], edit["processes_spawned"]),
                          (1, 0, 1))  # link (in-process codegen, runtime embedded); nothing; link
         self.assertGreater(cold["functions_lowered"], 0)

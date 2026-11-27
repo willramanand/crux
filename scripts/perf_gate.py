@@ -9,6 +9,8 @@ Counter gate (default; .githooks/pre-push via the `perf-gate` ctest):
     cold      no .crux state (fresh compiler + runtime cache)
     noop      nothing changed since cold
     one-body  gen_project `--edit body --salt 1` (runtime cache warm)
+    public    gen_project `--edit public --salt 1` from the restored base (P2 b5: `cgus_built` =
+              the hub + its direct importers only, early cutoff)
   Each built program must exit with the evaluator's expected exit. Counters are deterministic (same
   inputs + cache state -> same values on every run, checkout directory and cruxc build type), so any
   difference is a real change in work done: fail, or re-record with a reason.
@@ -56,7 +58,7 @@ import gen_project  # noqa: E402
 SCHEMA = "crux-perf-gate/1"
 TIMINGS_SCHEMA = "0.2"
 SIZE, SEED = "10k", 1
-SCENARIOS = ("cold", "noop", "one-body")
+SCENARIOS = ("cold", "noop", "one-body", "public")
 TIMED_SCENARIOS = "noop,one-body,cold"
 # D194: exact CPU time (Windows cycle time, Linux rusage) + 15 interleaved pairs keep the A/A median ratio within
 # benchmark_builds.CPU_NOISE (0.05) even under full-core or bursty load, so the limit sits at 1 + that noise and a
@@ -129,14 +131,15 @@ def measure(crux, work):
     check_exit(app, info["expected_exit"], "cold")
     results["noop"] = build(crux, app, timings)
     check_exit(app, info["expected_exit"], "noop")
-    edited, edit_info = gen_project.generate(SEED, SIZE, edit="body", salt=1)
-    changed = {p: d for p, d in edited.items() if base.get(p) != d}
-    try:
-        benchmark_builds.write_files(project, changed, "crux")
-        results["one-body"] = build(crux, app, timings)
-        check_exit(app, edit_info["expected_exit"], "one-body")
-    finally:  # leave the base tree, so the next run starts from the same bytes
-        benchmark_builds.write_files(project, {p: base[p] for p in changed if p in base}, "crux")
+    for scenario, op in (("one-body", "body"), ("public", "public")):
+        edited, edit_info = gen_project.generate(SEED, SIZE, edit=op, salt=1)
+        changed = {p: d for p, d in edited.items() if base.get(p) != d}
+        try:
+            benchmark_builds.write_files(project, changed, "crux")
+            results[scenario] = build(crux, app, timings)
+            check_exit(app, edit_info["expected_exit"], scenario)
+        finally:  # leave the base tree, so the next run starts from the same bytes
+            benchmark_builds.write_files(project, {p: base[p] for p in changed if p in base}, "crux")
     return results, project_identity(base)
 
 

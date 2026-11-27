@@ -13663,6 +13663,33 @@ fn main():i32{
         self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
+    def test_early_cutoff_interface_surface(self):
+        # P2 b5 (D-P2.3): an importer keys on its direct imports' interface surfaces, not deep
+        # hashes. leaf is mid's implementation-only import: its interface edit rebuilds leaf + mid
+        # and stops there (deep hash: main too). box is named by mid's interface (R's field), so
+        # its layout edit still reaches main, which holds an R.
+        source = self.module_fixture({
+            "main.cx": "module app; import mid; fn main(): i32 { let r = mid::make(); return r.v + mid::g(); }",
+            "mid.cx": "module mid; import leaf; import box; pub struct R { pub v: i32; pub b: box::B; }"
+                      " pub fn make(): R { return R { v: 1, b: box::B { w: 2 } }; }"
+                      " pub fn g(): i32 { return leaf::f(3); }",
+            "leaf.cx": "module leaf; pub fn f(x: i32): i32 { return x * 2; }",
+            "box.cx": "module box; pub struct B { pub w: i32; }"})
+        executable = source.parent / "cutoff.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 7)
+            counters = json.loads(timing.read_text())["counters"]
+            return counters["cgus_built"], counters["cgus_reused"]
+        self.assertEqual(build(), (4, 0))
+        leaf = source.parent / "leaf.cx"
+        leaf.write_text(leaf.read_text() + " pub fn extra(): i32 { return 0; }")
+        self.assertEqual(build(), (2, 2))
+        box = source.parent / "box.cx"
+        box.write_text(box.read_text().replace("pub w: i32", "pub w: i64"))
+        self.assertEqual(build(), (3, 1))
+
     def test_generic_types(self):
         # R4c c5 slice 1 (D471-D473): generic structs / enums check once with opaque fields;
         # each `Pair<u8, u64>` is its own nominal instance (fields re-resolved with the args):

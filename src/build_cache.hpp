@@ -64,14 +64,14 @@ struct CguKeyContext {
     // empty = executable and keyed exactly as before.
     std::string library = {};
 };
-// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-5", the
+// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-7", the
 // context, and per unit the CGU lowers (one, or every unit for the whole-program CGU) its source
 // path, package id, runtime path, module name, source bytes, condition inputs (H5.3a) plus the
-// module name, package id and deep interface hash of each direct import; for a unit CGU the
-// same for each provider unit and the transitive layout of its instances' type arguments
+// module name, package id and interface surface hash (P2 b5) of each direct import; for a unit CGU
+// the same for each provider unit and the transitive layout of its instances' type arguments
 // (PF1.a); then the entry flag, bucket and bucket count.
-// Fields are length-prefixed, so no two inputs share an encoding. Calls deep_interface_hash
-// (single thread). `source_bytes_hashed` (optional) grows by the source bytes hashed.
+// Fields are length-prefixed, so no two inputs share an encoding. Calls
+// interface_surface_hash (single thread). `source_bytes_hashed` (optional) grows by the source bytes hashed.
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              uint64_t* source_bytes_hashed = nullptr);

@@ -23350,6 +23350,7 @@ void forget_root_checking(Program& program) {
     program.result_position_memo.reset();
     program.type_facts.reset();
     program.deep_interface_hashes.reset();
+    program.interface_surfaces.reset();
     program.alias_result_positions -=
         std::min(program.alias_result_positions, program.root_result_positions);
     program.root_result_positions = 0;
@@ -23882,6 +23883,120 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
                 throw std::logic_error("deep_interface_hash: import cycle");
             }
             hasher.update(memo[import]);
+        }
+        memo[at] = hasher.hex_digest();
+    }
+    return memo[unit];
+}
+namespace {
+// interface_surface_hash: the units whose module name is a dot prefix of a `[A-Za-z0-9_.]` run
+// of `text` (a superset of the units it names: a false match only folds one more surface).
+// `::` reads as `.` (display_type spells `a::b::C` for module a.b's C in constant text).
+void named_units(const Program::InterfaceSurfaces& surfaces, std::string_view spelled,
+                 std::vector<size_t>& out) {
+    std::string text;
+    text.reserve(spelled.size());
+    for (size_t i = 0; i < spelled.size(); ++i) {
+        if (spelled[i] == ':' && i + 1 < spelled.size() && spelled[i + 1] == ':') {
+            text += '.';
+            ++i;
+        } else {
+            text += spelled[i];
+        }
+    }
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '.';
+    };
+    std::string prefix;
+    for (size_t i = 0; i < text.size();) {
+        if (!word(text[i])) {
+            ++i;
+            continue;
+        }
+        size_t end = i;
+        while (end < text.size() && word(text[end])) {
+            ++end;
+        }
+        const auto run = std::string_view(text).substr(i, end - i);
+        // Each dot prefix, then the whole run (a re-export line spells `:module:`).
+        for (size_t dot = run.find('.');; dot = run.find('.', dot + 1)) {
+            prefix.assign(run.substr(0, dot));
+            if (const auto it = surfaces.units_by_module.find(prefix);
+                it != surfaces.units_by_module.end()) {
+                out.insert(out.end(), it->second.begin(), it->second.end());
+            }
+            if (dot == std::string_view::npos) {
+                break;
+            }
+        }
+        i = end;
+    }
+}
+} // namespace
+const std::string& interface_surface_hash(const Program& program, size_t unit) {
+    if (unit >= program.units.size()) {
+        throw std::logic_error("interface_surface_hash: unit index out of range");
+    }
+    if (!program.interface_surfaces ||
+        program.interface_surfaces->hashes.size() != program.units.size()) {
+        auto surfaces = std::make_unique<Program::InterfaceSurfaces>();
+        surfaces->hashes.resize(program.units.size());
+        for (size_t i = 0; i < program.units.size(); ++i) {
+            surfaces->units_by_module[program.units[i]->module.name].push_back(i);
+        }
+        program.interface_surfaces = std::move(surfaces);
+    }
+    auto& surfaces = *program.interface_surfaces;
+    auto& memo = surfaces.hashes;
+    // The deep hash's iterative post-order walk over deep_import_order (no recursion limit).
+    std::vector<bool> open(program.units.size(), false);
+    std::vector<std::pair<size_t, bool>> pending{{unit, false}};
+    std::vector<size_t> named;
+    std::vector<std::string_view> folded;
+    while (!pending.empty()) {
+        const auto [at, imports_done] = pending.back();
+        pending.pop_back();
+        if (!memo[at].empty()) {
+            continue;
+        }
+        const auto imports = deep_import_order(program, at);
+        if (!imports_done) {
+            if (open[at]) {
+                throw std::logic_error("interface_surface_hash: import cycle");
+            }
+            open[at] = true;
+            pending.emplace_back(at, true);
+            for (auto import : imports) {
+                if (memo[import].empty()) {
+                    if (open[import]) {
+                        throw std::logic_error("interface_surface_hash: import cycle");
+                    }
+                    pending.emplace_back(import, false);
+                }
+            }
+            continue;
+        }
+        const auto& module = program.units[at]->module;
+        const auto text =
+            interface_text(module) + "reexports\n" + imported_symbol_identities(program, at, true);
+        named.clear();
+        named_units(surfaces, text, named);
+        if (std::ranges::any_of(module.functions, [](const Function& f) { return f.const_fn; })) {
+            named.insert(named.end(), imports.begin(), imports.end());
+        }
+        folded.clear();
+        for (auto index : named) {
+            if (index != at && !memo[index].empty()) {
+                folded.emplace_back(memo[index]);
+            }
+        }
+        // Sorted digests, not unit order: independent of unit indices and of how a unit is named.
+        std::ranges::sort(folded);
+        folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
+        Hasher hasher;
+        hasher.update("crux-iface-1\n").update(std::to_string(text.size()) + '\n').update(text);
+        for (const auto digest : folded) {
+            hasher.update(digest);
         }
         memo[at] = hasher.hex_digest();
     }

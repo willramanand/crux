@@ -226,7 +226,8 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              uint64_t* source_bytes_hashed) {
     // Per unit: plain BLAKE3 of its source (hashed once, shared by its bucket CGUs) and the
-    // module name, package id and deep hash of each direct import in deep_import_order.
+    // module name, package id and interface surface hash of each direct import in
+    // deep_import_order (P2 b5: an import's own imports enter only through what it names).
     std::vector<std::optional<std::string>> unit_inputs(program.units.size());
     const auto unit_input = [&](size_t index) -> const std::string& {
         auto& slot = unit_inputs.at(index);
@@ -237,7 +238,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 *source_bytes_hashed += text.size();
             }
             Hasher hasher;
-            hasher.update("crux-cgu-unit-3\n"); // 3: resolved symbol imports (R5.3d)
+            hasher.update("crux-cgu-unit-4\n"); // 4: import surfaces (P2 b5), 3: R5.3d
             field(hasher, unit.source->path);
             field(hasher, unit.package_id);
             field(hasher, unit.runtime_path);
@@ -272,7 +273,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 const auto& imported = *program.units[import];
                 field(hasher, imported.module.name);
                 field(hasher, imported.package_id);
-                field(hasher, deep_interface_hash(program, import));
+                field(hasher, interface_surface_hash(program, import));
             }
             const auto digest = hasher.digest();
             slot.emplace(reinterpret_cast<const char*>(digest.data()), digest.size());
@@ -280,7 +281,8 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         return *slot;
     };
     Hasher base(secret);
-    base.update("crux-cgu-5\n"); // 5: instance type-argument layouts (PF1.a)
+    // 7: early cutoff (P2 b5; 6 is a3's, fast-builds-p2.md Format-bump plan), 5: PF1.a layouts.
+    base.update("crux-cgu-7\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);

@@ -2287,6 +2287,13 @@ struct Program {
     // deep_interface_hash memo by unit index ("" = not yet computed); filled through
     // const Program&, so call it on one thread (before any worker pool starts).
     mutable std::unique_ptr<std::vector<std::string>> deep_interface_hashes;
+    // interface_surface_hash memo by unit index ("" = not yet computed) and the units of each
+    // module name; same single-thread rule as deep_interface_hashes.
+    struct InterfaceSurfaces {
+        std::vector<std::string> hashes;
+        std::unordered_map<std::string, std::vector<size_t>> units_by_module;
+    };
+    mutable std::unique_ptr<InterfaceSurfaces> interface_surfaces;
     // Optional editor output: when set, checking records use-site -> declaration links.
     ResolutionIndex* resolutions = nullptr;
 };
@@ -2528,6 +2535,17 @@ std::string projection_text(const Function& f, const Expr& body);
 // Valid after check(); memoized in program.deep_interface_hashes (not thread-safe). An import
 // cycle (load_program rejects them first) throws std::logic_error.
 const std::string& deep_interface_hash(const Program& program, size_t unit);
+// P2 b5 early cutoff (D-P2.3): the part of the program a direct importer of `unit` can observe
+// through it. BLAKE3("crux-iface-1\n" + <text byte count> + "\n" + text) + the sorted surface
+// hashes of every unit the text names, 64 hex digits; text = interface_text + "reexports\n" +
+// the `pub import` identities. A unit is named when a `module.Item` spelling (types, re-export
+// lines) has its module name as a dot prefix; only already-hashed units count, and the walk
+// hashes every import (deep_import_order) first, so each named import ancestor is folded. A
+// unit with a `const fn` folds all its direct imports (bodies run for importers). Unlike the deep
+// hash, an import the interface never names stays out: an implementation-only dependency's
+// edit stops at its direct importers. Memoized in program.interface_surfaces (not thread-safe);
+// an import cycle throws std::logic_error.
+const std::string& interface_surface_hash(const Program& program, size_t unit);
 // The unit's distinct direct imports (unit indices) in a stable order: module name, then package
 // id, then source path, never unit index. Build-cache keys fold import deep hashes in this order.
 std::vector<size_t> deep_import_order(const Program& program, size_t unit);

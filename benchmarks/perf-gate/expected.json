@@ -25,7 +25,10 @@
      "processes_spawned": 1,
      "bytes_hashed": 1084690,
      "borrow_work": 384429,
-     "instances": 0
+     "instances": 0,
+     "modules_checked": 21,
+     "object_bytes_rehashed": 0,
+     "link_input_bytes": 2083635
     },
     "noop": {
      "functions_lowered": 0,
@@ -35,7 +38,10 @@
      "processes_spawned": 0,
      "bytes_hashed": 354733,
      "borrow_work": 0,
-     "instances": 0
+     "instances": 0,
+     "modules_checked": 0,
+     "object_bytes_rehashed": 0,
+     "link_input_bytes": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -45,11 +51,27 @@
      "processes_spawned": 1,
      "bytes_hashed": 1084702,
      "borrow_work": 384441,
-     "instances": 0
+     "instances": 0,
+     "modules_checked": 21,
+     "object_bytes_rehashed": 1240371,
+     "link_input_bytes": 2083717
+    },
+    "public": {
+     "functions_lowered": 36,
+     "ir_instructions": 10170,
+     "cgus_built": 2,
+     "cgus_reused": 19,
+     "processes_spawned": 1,
+     "bytes_hashed": 1084911,
+     "borrow_work": 384498,
+     "instances": 0,
+     "modules_checked": 21,
+     "object_bytes_rehashed": 1175404,
+     "link_input_bytes": 2083980
     }
    },
-   "recorded_utc": "2026-11-26T07:10:43+00:00",
-   "reason": "R8 phase end: Linux counters were left at R4-5 3a; catch up with the Windows records (R4-5 3a-3d std arena, PF1.b borrowed-element arrays; borrow_work +100, bytes_hashed +868)",
+   "recorded_utc": "2026-11-27T17:47:38+00:00",
+   "reason": "P2 a0 + b5: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -96,10 +118,23 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 1240371,
      "link_input_bytes": 2083717
+    },
+    "public": {
+     "functions_lowered": 36,
+     "ir_instructions": 10170,
+     "cgus_built": 2,
+     "cgus_reused": 19,
+     "processes_spawned": 1,
+     "bytes_hashed": 1084911,
+     "borrow_work": 384498,
+     "instances": 0,
+     "modules_checked": 21,
+     "object_bytes_rehashed": 1175404,
+     "link_input_bytes": 2083980
     }
    },
-   "recorded_utc": "2026-11-27T13:03:19+00:00",
-   "reason": "P2 a0: timings gain counters modules_checked, object_bytes_rehashed, link_input_bytes (additive); older counters unchanged",
+   "recorded_utc": "2026-11-27T17:47:38+00:00",
+   "reason": "P2 a0 + b5: all scenarios carry modules_checked, object_bytes_rehashed, link_input_bytes; new public scenario (early cutoff, hub + 1 direct importer rebuilt); cold / noop / one-body unchanged",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -313,6 +348,16 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-27T13:03:19+00:00",
    "reason": "P2 a0: timings gain counters modules_checked, object_bytes_rehashed, link_input_bytes (additive); older counters unchanged"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-27T17:47:38+00:00",
+   "reason": "P2 a0 + b5: all scenarios carry modules_checked, object_bytes_rehashed, link_input_bytes; new public scenario (early cutoff, hub + 1 direct importer rebuilt); cold / noop / one-body unchanged"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-27T17:47:38+00:00",
+   "reason": "P2 a0 + b5: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
   }
  ]
 }
