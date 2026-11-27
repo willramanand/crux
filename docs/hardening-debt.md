@@ -2633,3 +2633,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: final sign-off timing (smoke run only, CONTENDED; user quiet window) | scripts/p2_signoff.py.
 - skipped: security review of summaries / lld argv (b8 design text) not done in fast mode | docs/architecture/fast-builds-p2.md b8.
 - skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run | scripts/gates.ps1.
+## RF2.d.6 adoption round 2 (`rf2e`, fast mode, slice 1)
+- gap: `reproject_instance_fields` covers struct instances only; enumeration instances with `B.Device` payloads made before conformances keep the projection | src/checker.cpp.
+- gap: unbounded `type PassFn<T> = &Fn(&mut Pass<T>)` over a bounded target is accepted at the alias definition (each use still checks bounds) | src/checker.cpp declare_type_generics.
+- gap: awaiting a parametric operation leaf inside a still-generic body (`async fn f<B>()` awaiting `FenceWait<B>`) stays E0901; only concrete instances await | src/checker.cpp await check.
+- gap: `FeatureSet.empty()` in a module importing neither the alias template nor `std::flags::Flags` -> E0100 "unknown function 'FeatureSet::empty'" (importing `Flags` fixes it) | src/checker.cpp alias_owner_call.
+- pre-existing: `size_of<T>()` / `cast<T>` with a generic type argument in a generic body = E0901 | src/checker.cpp.
+- skipped: fail-on-old shown through scratch repros on the pre-fix binary, not by re-running the committed tests on old code | tests/test_compiler.py.
+- skipped: reviewer pass (fast mode).

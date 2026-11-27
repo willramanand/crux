@@ -97,6 +97,21 @@ reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_
   (optional). Keep `core::timers` / `src/behavior/overlay.cx:189-265` tooltip deadlines on the `App` clock
   (deterministic tests); async is for host waits, not the UI timer wheel.
 
+## Round 2 (2026-11-27)
+RF2.d.6 slice 1 (`rf2e`). Rows from the Rhift friction file (2026-11-27); each -> drop the `TEMP WORKAROUND` marker.
+| Row | Fixed in Crux | Workaround to drop (rhift file:line) |
+|---|---|---|
+| F-030 `B.Device` in generic struct fields across modules | `a97fc7f1` instance fields re-projected once conformances register | `src/hal/backend.cx` `RawInstance` / `RawDevice` / `RawQueue` / `RawSwapchain` / `RawCommandPool` / `RawCommandList` + `box_raw<T>` / `unbox_raw<T>` -> fields typed `B.Device` .. |
+| F-035 bounded generic alias `type PassFn<B: Backend> = &Fn(&mut Pass<B>)`, Fn-leaf instances | `71dfcb39` (alias bounds checked at each use, spec section 4) | `src/graph.cx` non-generic `GraphRenderPass` / `GraphComputePass` / `GraphCommandPass` + `PassOps` thunks -> generic `FrameGraph<B>` with `ArenaList<PassFn<B>>` |
+| F-046 `await` an instance of a generic operation (`FenceWait<B>`) | `e3c7c398` concrete instances await (debug + release) | `src/async_wait.cx` 5 type-erased fn pointers in `fence_wait<B>` -> Rhift may make `FenceWait` / `PresentWait` generic again (`FenceWait<B>` with `B.Device` fields). Awaiting inside a still-generic body (`async fn f<B>()`) stays E0901: await from the concrete entry point |
+| F-045 `type W.T = B.T;` forwarding, `<B.T>` in expression type args | `95b92411` | `struct Fwd<B: I> { inner: B.T; }` 1-field wrappers -> `type Decor.Assoc = B.Assoc;`; `ArrayList<B.T?>.new()` written directly |
+| F-031 3+ flag chains, `Alias.empty()` from a module importing only the alias | `f0c42cfb` | `src/types.cx` `feature_set_t0` + `src/hal/null_backend.cx` `let base: FeatureSet = .a \| .b; base \| .c` -> `.a \| .b \| .c`; `FeatureSet.empty()` |
+
+Still open (slice 2): F-044 (linear values in `Mutex<ArrayList<T>>` with a `drop fn`; keep `Raw*Parts` in
+`capi/src/generic_state.cx`), F-043 (deny-panic-from friction; keep `tools/check-capi-panic.py`), small quirks
+(`if let _ = opt`, `static_assert` on const struct fields, enum variant in const fn, `///` before inline unsafe
+impl list).
+
 ## Report back
 Per repo: rows dropped (marker gone, tests green), rows kept + why, new friction rows (F-043+ / P-012+) with a
 <= 15-line repro. Cairn lead files each new row as RF2.d.N.
