@@ -2381,8 +2381,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
 void settle_pending_instances(Program& program);
 Type expand_generic_alias(Program& program, Unit& owner, const TypeAlias& alias,
                           std::vector<Type> args, const Type& use);
-TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& name,
-                              Module** owner);
+TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& name, Module** owner,
+                              bool any = false);
 // Poisons the queued instances without laying them out (their group failed to resolve).
 void discard_pending_instances(Program& program) {
     for (const auto& name : program.unsettled_instances) {
@@ -2606,8 +2606,9 @@ Type expand_generic_alias(Program& program, Unit& owner, const TypeAlias& alias,
     return expanded;
 }
 // The generic alias a type path names (no reports; null when it names something else).
-TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& name,
-                              Module** owner) {
+// `any`: a non-generic alias too (RF2.d.2, F-031).
+TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& name, Module** owner,
+                              bool any) {
     Module* target = &unit.module;
     std::string member = name;
     if (auto selected = module_member(program, unit, member)) {
@@ -2617,7 +2618,7 @@ TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& n
         return nullptr;
     }
     auto* found = find_alias(*target, member);
-    if (!found || found->generics.empty()) {
+    if (!found || (found->generics.empty() && !any)) {
         return nullptr;
     }
     *owner = target;
@@ -5904,21 +5905,85 @@ class Checker {
     // c5 slice 6 (D483): `Twin<u8>.make()` through a generic alias calls the target template's
     // method on the expanded instance (`Pair<u8, u8>.make()`). An alias whose target template
     // lives in another module keeps E0901.
+    // The text naming `name` of module `module_name` from this unit (own module, an imported
+    // symbol, or an imported module's alias), or "" when it has none.
+    std::string spelling_from_unit(const std::string& module_name, const std::string& name) {
+        if (module_name == module.name) {
+            return name;
+        }
+        if (const auto* symbol = imported_symbol(unit, name);
+            symbol && symbol->name == name &&
+            program.units[symbol->unit]->module.name == module_name) {
+            return name;
+        }
+        for (const auto& [alias, index] : unit.imports) {
+            if (program.units[index]->module.name == module_name) {
+                return alias + "." + name;
+            }
+        }
+        return {};
+    }
+    // D476 + RF2.d.2 (F-031): `Alias<A>.m()` / `Alias.m()` through a type alias calls the
+    // target's method: the text becomes the target's template (`Flags.empty`) and its args
+    // move onto the type, as if written `Flags<Feature>.empty()`.
     void alias_owner_call(const E& e) {
-        if (e->kind != Expr::Call || !e->type_args || !e->type_args_on_type) {
+        if (e->kind != Expr::Call || (e->type_args && !e->type_args_on_type)) {
             return;
         }
         const auto dot = e->text.find_last_of('.');
         if (dot == std::string::npos || dot == 0) {
             return;
         }
+        const auto head = e->text.substr(0, e->text.find('.'));
+        for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
+            if (i->contains(head)) {
+                return; // a local value, not a type
+            }
+        }
         Module* owner = nullptr;
-        if (!find_generic_alias(program, unit, e->text.substr(0, dot), &owner) || !owner) {
+        TypeAlias* alias =
+            find_generic_alias(program, unit, e->text.substr(0, dot), &owner, !e->type_args);
+        if (!alias || !owner || (alias->generics.empty() != !e->type_args)) {
             return;
         }
         Type written{e->text.substr(0, dot)};
         written.args = e->type_args;
         const Type instance = resolve_local(written, e->span);
+        if (!e->type_args) {
+            const std::string* name = nullptr;
+            const std::string* module_name = nullptr;
+            const std::vector<Type>* args = nullptr;
+            if (auto st = program.structures->find(instance.name);
+                st != program.structures->end()) {
+                const auto* own = st->second->instance_of ? st->second->instance_of : st->second;
+                name = &own->name;
+                module_name = &own->module_name;
+                args = st->second->instance_of ? &st->second->instance_args : nullptr;
+            } else if (auto en = program.enumerations->find(instance.name);
+                       en != program.enumerations->end()) {
+                const auto* own = en->second->instance_of ? en->second->instance_of : en->second;
+                name = &own->name;
+                module_name = &own->module_name;
+                args = en->second->instance_of ? &en->second->instance_args : nullptr;
+            }
+            if (!name) {
+                return;
+            }
+            const auto spelled = spelling_from_unit(*module_name, *name);
+            if (spelled.empty()) {
+                return;
+            }
+            e->text = spelled + e->text.substr(dot);
+            if (args) {
+                auto rewritten = std::make_shared<TypeArguments>();
+                for (const auto& a : *args) {
+                    rewritten->push_back(TypeArgument{a, nullptr, e->span});
+                }
+                e->type_args = std::move(rewritten);
+                e->type_args_on_type = true;
+            }
+            return;
+        }
         const std::string* name = nullptr;
         const std::string* module_name = nullptr;
         const std::vector<Type>* args = nullptr;

@@ -186,7 +186,7 @@ Arithmetic rules:
 
 ### Transparent type aliases
 
-`type Name = Type;` (optionally `pub`) declares a synonym: `Name` and `Type` are the same type in every check, including identity, traits and diagnostics, which show both spellings. Aliases are items: they follow `pub`, explicit-import and collision rules, and can be imported like other declarations. Cyclic aliases are errors. Aliases do not create distinct types; use a wrapper struct for that. Generic aliases (`type Bytes<T> = ...`) wait for general generics.
+`type Name = Type;` (optionally `pub`) declares a synonym: `Name` and `Type` are the same type in every check, including identity, traits and diagnostics, which show both spellings; a static call through an alias (`FeatureSet.empty()` for `type FeatureSet = Flags<Feature>;`) calls the target's method, the alias's args on the type (RF2.d.2). Aliases are items: they follow `pub`, explicit-import and collision rules, and can be imported like other declarations. Cyclic aliases are errors. Aliases do not create distinct types; use a wrapper struct for that. Generic aliases (`type Bytes<T> = ...`) wait for general generics.
 
 ### Copy and move
 

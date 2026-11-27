@@ -32,6 +32,8 @@ fn main(): i32 {
 ```
 
 `type Name = Other;` declares an alias: another name for the same type, interchangeable with it.
+Static calls go through it too: with `type FeatureSet = Flags<Feature>;`, `FeatureSet.empty()` is
+`Flags<Feature>.empty()` and `let s: FeatureSet = .depth | .compute;` builds the flag set.
 
 ```crux run expect-exit=12
 module types::alias;

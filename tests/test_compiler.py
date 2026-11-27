@@ -10507,6 +10507,22 @@ fn main():i32{
                 self.native(source, exit_code=5, mode=mode)
         self.reject("module main;\nconst X: i32 = null;\nfn main(): i32 { return 0; }\n", "E0102")
 
+    def test_static_call_through_type_alias(self):
+        # RF2.d.2 (Rhift F-031): `FeatureSet.empty()` for `type FeatureSet = Flags<Feature>`
+        # was E0110 "unknown module alias 'FeatureSet'"; a non-generic struct alias too. A local
+        # named like the alias stays a value.
+        source = ("module main;\nimport std::flags::Flags;\nenum Feature { depth, compute, blend }\n"
+                  "pub type FeatureSet = Flags<Feature>;\nstruct P { x: i32; }\n"
+                  "fn P.make(x: i32): P { return P { x: x }; }\ntype Q = P;\n"
+                  "fn take(s: FeatureSet): i32 { if (s.contains(.compute)) { return 16; } return 0; }\n"
+                  "fn main(): i32 {\n    let a: FeatureSet = .depth | .blend;\n"
+                  "    var b = FeatureSet.empty();\n    b.insert(.compute);\n    var n = 0;\n"
+                  "    if (a.contains(.blend)) { n = n + 1; }\n"
+                  "    if (!a.contains(.compute)) { n = n + 2; }\n"
+                  "    if (b.contains(.compute)) { n = n + 4; }\n"
+                  "    return n + Q.make(8).x + take(.depth | .compute);\n}\n")
+        self.native(source, exit_code=31)
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through
