@@ -10,6 +10,7 @@ namespace crux {
 // Lists are comma-joined; `body` is clang's -O1 IR, one instruction per line, `%0..` = the
 // parameters in order (the subset lowering/arch.cpp replays).
 struct ArchIntrinsic {
+    std::string_view arch; // the vendor module: "x86_64", "aarch64"
     std::string_view name;
     std::string_view features;  // `__target__` names: "sse2", "avx512f,avx512vl"
     std::string_view result;    // Crux spelling: "M128", "i32", "void"

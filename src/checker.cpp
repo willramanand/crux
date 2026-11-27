@@ -5318,9 +5318,9 @@ class Checker {
         }
         return nullptr;
     }
-    // The vendor module a row belongs to (`x86_64` / `aarch64`).
+    // The vendor module a row belongs to (`x86_64` / `aarch64`), set per table.
     static std::string vendor_arch(const ArchIntrinsic& row) {
-        return find_arch_intrinsic("x86_64", row.name) == &row ? "x86_64" : "aarch64";
+        return std::string(row.arch);
     }
     // A row's Crux spelling (`M128`, `const f32*`, `u32`, NEON `f32x4`) as a type.
     static Type vendor_type(std::string_view spelled) {
