@@ -33,6 +33,19 @@ int main() {
             immediates += row->imm >= 0 ? 1 : 0;
             const auto problem = crux::arch_row_problem(*row);
             expect(problem.empty(), std::string(arch) + " " + problem);
+            // H7 phase-end nit: every accepted immediate gives a whole body (no hole left,
+            // ends in one `ret`); the generator window is 256 values.
+            for (long long value = row->imm_lo; row->imm >= 0 && value < row->imm_lo + 256;
+                 ++value) {
+                const auto body = crux::arch_immediate_body(*row, value);
+                if (body) {
+                    const auto last = body->rfind('\n');
+                    const auto tail = last == std::string::npos ? *body : body->substr(last + 1);
+                    expect(body->find('$') == std::string::npos && tail.starts_with("ret"),
+                           std::string(arch) + " " + std::string(row->name) + " value " +
+                               std::to_string(value) + ": body shape");
+                }
+            }
         }
         expect(rows > 2000 && immediates > 500,
                std::string(arch) + ": table too small: " + std::to_string(rows) + " rows, " +

@@ -5237,7 +5237,9 @@ class Checker {
         }
         return have;
     }
-    // H7.4 slice 2: a closure literal checked here inherits what this context enables.
+    // H7.4 slice 2: a closure literal checked here inherits what this context enables. Sound
+    // only because its body is checked right here at the literal (not when called), inside the
+    // same guards, so the set it records is the one the body was checked under.
     void inherit_target_features(Function& closure) const {
         if (closure.closure) {
             closure.inherited_target_features = enabled_target_features();
