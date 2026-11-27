@@ -1,0 +1,1195 @@
+{
+ "host": "windows",
+ "build": "Release",
+ "edit": "body",
+ "debug": "none",
+ "method": "measure.py: interleaved seeded order, each label on its own commit's gen_project.py, one-body salts 1..N; cpu_ms = process tree CPU; timings ms are wall",
+ "host_state": "CONTENDED (another lane busy): compare CPU medians within one run only",
+ "runs": [
+  {
+   "title": "releases 0.3.13..tip, 1M",
+   "size": "1M",
+   "commits": {
+    "tip": "5ec00ca6361929f351e706d7ad85118a7de5cab5",
+    "v0313": "0.3.13 (cached baseline)",
+    "v0316": "45940a60c9cc5ea24304241d7d151892c0826938",
+    "v0317": "5a3d3e00129d5ef0f4533e0de1aba4b92338c39c",
+    "v0318": "507dbc8b47cdcb98586f085625af8784ac567beb",
+    "v0319": "21462874ac717c416f1db098485d550d32df2708",
+    "v0320": "3667c2222606d498bbbce20a28d9bac3fadf889b",
+    "v0321": "2c10f4038a8243311466ff330a04311491301838",
+    "v0322": "542d97d757bc0cb57cd4907ff338db427df210e0",
+    "v040": "dab9f9427be89bff3f8ce8c34c2fe9add8122b34"
+   },
+   "samples": [
+    {
+     "label": "v040",
+     "sample": 1,
+     "wall_ms": 26835.513800033368,
+     "cpu_ms": 25602.284539232052,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 2476.56,
+       "cgu_codegen": 37.8278,
+       "input_manifest": 51.0347,
+       "lex": 0.9387,
+       "link": 484.362,
+       "llvm_ir": 14.8887,
+       "load_modules": 4875.72,
+       "object_generation": 22.6938,
+       "parse": 2.643,
+       "read": 0,
+       "reference_loans": 4152.44,
+       "resolve_and_typecheck": 11875.7
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111374381,
+       "borrow_work": 39074659,
+       "instances": 0
+      }
+     }
+    },
+    {
+     "label": "v0318",
+     "sample": 1,
+     "wall_ms": 13800.372899975628,
+     "cpu_ms": 14115.590915525876,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 813.442,
+       "cgu_codegen": 22.3118,
+       "input_manifest": 48.1421,
+       "lex": 0.4458,
+       "link": 296.722,
+       "llvm_ir": 6.4227,
+       "load_modules": 3759.7,
+       "object_generation": 15.8756,
+       "parse": 0.7982,
+       "read": 0,
+       "reference_loans": 3715.81,
+       "resolve_and_typecheck": 2337.85
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0316",
+     "sample": 1,
+     "wall_ms": 12962.384299957193,
+     "cpu_ms": 13193.921801335558,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 843.386,
+       "cgu_codegen": 24.2314,
+       "input_manifest": 47.6472,
+       "lex": 0.4485,
+       "link": 275.802,
+       "llvm_ir": 6.9163,
+       "load_modules": 3680.02,
+       "object_generation": 17.2994,
+       "parse": 0.7941,
+       "read": 0.0001,
+       "reference_loans": 2849.22,
+       "resolve_and_typecheck": 2409.2
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 9983145
+      }
+     }
+    },
+    {
+     "label": "v0319",
+     "sample": 1,
+     "wall_ms": 40529.553999891505,
+     "cpu_ms": 16035.488969282136,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 1506.55,
+       "cgu_codegen": 52.6239,
+       "input_manifest": 83.4089,
+       "lex": 0.3784,
+       "link": 927.848,
+       "llvm_ir": 12.5925,
+       "load_modules": 8002.78,
+       "object_generation": 40.0147,
+       "parse": 0.7178,
+       "read": 0,
+       "reference_loans": 11366.4,
+       "resolve_and_typecheck": 10247
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0322",
+     "sample": 1,
+     "wall_ms": 20840.909100021236,
+     "cpu_ms": 21355.111536227047,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 906.752,
+       "cgu_codegen": 30.122,
+       "input_manifest": 60.4681,
+       "lex": 0.4861,
+       "link": 483.452,
+       "llvm_ir": 8.9633,
+       "load_modules": 3906.88,
+       "object_generation": 21.1482,
+       "parse": 0.7938,
+       "read": 0,
+       "reference_loans": 5264.84,
+       "resolve_and_typecheck": 7331.45
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 53260986
+      }
+     }
+    },
+    {
+     "label": "v0313",
+     "sample": 1,
+     "wall_ms": 15698.075699969195,
+     "cpu_ms": 14460.785877796327,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 2836.68,
+       "cgu_codegen": 23.676,
+       "input_manifest": 46.5306,
+       "lex": 0.7342,
+       "link": 277.178,
+       "llvm_ir": 7.6734,
+       "load_modules": 4661.24,
+       "object_generation": 15.9895,
+       "parse": 1.4451,
+       "read": 0.0003,
+       "reference_loans": 2635.95,
+       "resolve_and_typecheck": 2344.46
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381
+      }
+     }
+    },
+    {
+     "label": "tip",
+     "sample": 1,
+     "wall_ms": 33326.11949997954,
+     "cpu_ms": 28113.751492487478,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": false,
+      "milliseconds": {
+       "artifact_validation": 4864.7,
+       "driver": 92.0591,
+       "exe_record": 495.978,
+       "input_manifest": 48.8748,
+       "lex": 0.6862,
+       "link": 560.556,
+       "load_modules": 6631.72,
+       "load_modules.lex": 1153.42,
+       "load_modules.parse": 2975.7,
+       "load_modules.read": 269.93,
+       "metadata": 1077.45,
+       "output_guard": 1976.97,
+       "parse": 2.7667,
+       "partition": 28.1757,
+       "publish": 68.8823,
+       "read": 0.0002,
+       "reference_loans": 4457.55,
+       "resolve_and_typecheck": 12544.2,
+       "resolve_and_typecheck.bodies": 12385,
+       "resolve_and_typecheck.constants": 19.2922,
+       "resolve_and_typecheck.declare": 30.0217,
+       "resolve_and_typecheck.layout_constants": 0.3744,
+       "resolve_and_typecheck.layouts": 12.7573,
+       "resolve_and_typecheck.prepare": 0.0198,
+       "resolve_and_typecheck.propagate": 0.3862,
+       "resolve_and_typecheck.signatures": 82.926,
+       "resolve_and_typecheck.traits": 2.855,
+       "runtime_stage": 37.6007
+      },
+      "nested_stages": [
+       "load_modules.lex",
+       "load_modules.parse",
+       "load_modules.read",
+       "resolve_and_typecheck.bodies",
+       "resolve_and_typecheck.constants",
+       "resolve_and_typecheck.declare",
+       "resolve_and_typecheck.layout_constants",
+       "resolve_and_typecheck.layouts",
+       "resolve_and_typecheck.prepare",
+       "resolve_and_typecheck.propagate",
+       "resolve_and_typecheck.signatures",
+       "resolve_and_typecheck.traits"
+      ],
+      "total_ms": 33026.1,
+      "untimed_ms": 137.922,
+      "counters": {
+       "functions_lowered": 0,
+       "ir_instructions": 0,
+       "cgus_built": 0,
+       "cgus_reused": 2001,
+       "processes_spawned": 1,
+       "bytes_hashed": 110949031,
+       "borrow_work": 39084659,
+       "instances": 0,
+       "modules_checked": 2001,
+       "object_bytes_rehashed": 175899389,
+       "link_input_bytes": 176677040
+      }
+     }
+    },
+    {
+     "label": "v0321",
+     "sample": 1,
+     "wall_ms": 52083.4399999585,
+     "cpu_ms": 21190.397648414022,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 925.074,
+       "cgu_codegen": 30.2741,
+       "input_manifest": 91.5561,
+       "lex": 0.5328,
+       "link": 488.899,
+       "llvm_ir": 9.3987,
+       "load_modules": 10345.6,
+       "object_generation": 20.8649,
+       "parse": 0.897,
+       "read": 0.0041,
+       "reference_loans": 3955.16,
+       "resolve_and_typecheck": 28534.4
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0317",
+     "sample": 1,
+     "wall_ms": 13301.734999986365,
+     "cpu_ms": 13835.7125245409,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 848.501,
+       "cgu_codegen": 25.3345,
+       "input_manifest": 46.8531,
+       "lex": 0.4309,
+       "link": 285.97,
+       "llvm_ir": 7.8882,
+       "load_modules": 3946.8,
+       "object_generation": 17.4329,
+       "parse": 0.7942,
+       "read": 0.0001,
+       "reference_loans": 2895.19,
+       "resolve_and_typecheck": 2457.36
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 9983145
+      }
+     }
+    },
+    {
+     "label": "v0320",
+     "sample": 1,
+     "wall_ms": 16417.578599997796,
+     "cpu_ms": 16380.317796327212,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": false,
+      "milliseconds": {
+       "artifact_validation": 2516.35,
+       "input_manifest": 63.6644,
+       "lex": 0.5999,
+       "link": 448.176,
+       "load_modules": 4155.86,
+       "parse": 1.7717,
+       "read": 0.0001,
+       "reference_loans": 3835.33,
+       "resolve_and_typecheck": 2545.48
+      },
+      "counters": {
+       "functions_lowered": 0,
+       "ir_instructions": 0,
+       "cgus_built": 0,
+       "cgus_reused": 2001,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0316",
+     "sample": 2,
+     "wall_ms": 14571.718099992722,
+     "cpu_ms": 15136.234283472455,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 961.406,
+       "cgu_codegen": 25.1911,
+       "input_manifest": 62.3995,
+       "lex": 0.4536,
+       "link": 329.859,
+       "llvm_ir": 7.5812,
+       "load_modules": 4400.39,
+       "object_generation": 17.5974,
+       "parse": 0.8171,
+       "read": 0.0001,
+       "reference_loans": 3035.75,
+       "resolve_and_typecheck": 2651.78
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 9983145
+      }
+     }
+    },
+    {
+     "label": "v0317",
+     "sample": 2,
+     "wall_ms": 14317.238499992527,
+     "cpu_ms": 14849.534133889816,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 811.825,
+       "cgu_codegen": 25.6396,
+       "input_manifest": 58.5249,
+       "lex": 0.4587,
+       "link": 314.042,
+       "llvm_ir": 7.3539,
+       "load_modules": 4356.08,
+       "object_generation": 18.2716,
+       "parse": 0.7956,
+       "read": 0.0001,
+       "reference_loans": 3028.81,
+       "resolve_and_typecheck": 2655.59
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 9983145
+      }
+     }
+    },
+    {
+     "label": "v0319",
+     "sample": 2,
+     "wall_ms": 14090.18359996844,
+     "cpu_ms": 14683.76941502504,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 777.31,
+       "cgu_codegen": 24.0753,
+       "input_manifest": 61.1405,
+       "lex": 0.4631,
+       "link": 286.086,
+       "llvm_ir": 7.4273,
+       "load_modules": 4044.14,
+       "object_generation": 16.6335,
+       "parse": 0.9044,
+       "read": 0,
+       "reference_loans": 3576.72,
+       "resolve_and_typecheck": 2433.8
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0321",
+     "sample": 2,
+     "wall_ms": 20793.84439997375,
+     "cpu_ms": 21715.709951919867,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 982.895,
+       "cgu_codegen": 35.6838,
+       "input_manifest": 78.4864,
+       "lex": 0.6271,
+       "link": 464.118,
+       "llvm_ir": 9.7258,
+       "load_modules": 4620.38,
+       "object_generation": 25.9467,
+       "parse": 0.8476,
+       "read": 0.0047,
+       "reference_loans": 4111.84,
+       "resolve_and_typecheck": 7345.72
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0320",
+     "sample": 2,
+     "wall_ms": 14072.00919999741,
+     "cpu_ms": 14877.76812954925,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 876.186,
+       "cgu_codegen": 35.0012,
+       "input_manifest": 49.8462,
+       "lex": 0.4176,
+       "link": 431.491,
+       "llvm_ir": 12.6209,
+       "load_modules": 3654.6,
+       "object_generation": 22.3712,
+       "parse": 0.6871,
+       "read": 0.0001,
+       "reference_loans": 3828.52,
+       "resolve_and_typecheck": 2415.97
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "tip",
+     "sample": 2,
+     "wall_ms": 26628.647599951364,
+     "cpu_ms": 26511.60187011686,
+     "contended": false,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 917.961,
+       "cgu_codegen": 52.0589,
+       "driver": 134.029,
+       "exe_record": 118.222,
+       "input_manifest": 97.8812,
+       "lex": 0.9305,
+       "link": 498.751,
+       "llvm_ir": 30.8737,
+       "load_modules": 5230.67,
+       "load_modules.lex": 953.861,
+       "load_modules.parse": 2517.1,
+       "load_modules.read": 182.363,
+       "lowering_setup": 12.1983,
+       "metadata": 279.258,
+       "object_generation": 20.8749,
+       "output_guard": 1975.57,
+       "parse": 1.2498,
+       "partition": 30.4854,
+       "publish": 19.2778,
+       "read": 0.0001,
+       "reference_loans": 4311.05,
+       "resolve_and_typecheck": 12637.9,
+       "resolve_and_typecheck.bodies": 12490,
+       "resolve_and_typecheck.constants": 19.8697,
+       "resolve_and_typecheck.declare": 26.4479,
+       "resolve_and_typecheck.layout_constants": 0.4311,
+       "resolve_and_typecheck.layouts": 12.7503,
+       "resolve_and_typecheck.prepare": 0.0133,
+       "resolve_and_typecheck.propagate": 0.0034,
+       "resolve_and_typecheck.signatures": 74.9655,
+       "resolve_and_typecheck.traits": 2.4558,
+       "runtime_stage": 6.0703
+      },
+      "nested_stages": [
+       "llvm_ir",
+       "load_modules.lex",
+       "load_modules.parse",
+       "load_modules.read",
+       "object_generation",
+       "resolve_and_typecheck.bodies",
+       "resolve_and_typecheck.constants",
+       "resolve_and_typecheck.declare",
+       "resolve_and_typecheck.layout_constants",
+       "resolve_and_typecheck.layouts",
+       "resolve_and_typecheck.prepare",
+       "resolve_and_typecheck.propagate",
+       "resolve_and_typecheck.signatures",
+       "resolve_and_typecheck.traits"
+      ],
+      "total_ms": 26371.9,
+      "untimed_ms": 48.3188,
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 110949031,
+       "borrow_work": 39084659,
+       "instances": 0,
+       "modules_checked": 2001,
+       "object_bytes_rehashed": 175810004,
+       "link_input_bytes": 176677040
+      }
+     }
+    },
+    {
+     "label": "v0322",
+     "sample": 2,
+     "wall_ms": 20874.047699966468,
+     "cpu_ms": 21051.278573622705,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 899.71,
+       "cgu_codegen": 31.7679,
+       "input_manifest": 43.4066,
+       "lex": 0.4835,
+       "link": 505.801,
+       "llvm_ir": 9.2554,
+       "load_modules": 4046.73,
+       "object_generation": 22.5021,
+       "parse": 0.7701,
+       "read": 0.0001,
+       "reference_loans": 5339.36,
+       "resolve_and_typecheck": 7265.84
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 53260986
+      }
+     }
+    },
+    {
+     "label": "v0313",
+     "sample": 2,
+     "wall_ms": 12724.412299925461,
+     "cpu_ms": 12944.739816026711,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 869.702,
+       "cgu_codegen": 23.1984,
+       "input_manifest": 44.7769,
+       "lex": 0.498,
+       "link": 265.983,
+       "llvm_ir": 7.0463,
+       "load_modules": 3615.36,
+       "object_generation": 16.1419,
+       "parse": 0.8183,
+       "read": 0.0001,
+       "reference_loans": 2773.98,
+       "resolve_and_typecheck": 2358.28
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381
+      }
+     }
+    },
+    {
+     "label": "v0318",
+     "sample": 2,
+     "wall_ms": 13811.484200065024,
+     "cpu_ms": 14061.850014023372,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 830.654,
+       "cgu_codegen": 23.4819,
+       "input_manifest": 42.438,
+       "lex": 0.3602,
+       "link": 282.71,
+       "llvm_ir": 6.3212,
+       "load_modules": 3790.61,
+       "object_generation": 17.1426,
+       "parse": 0.6878,
+       "read": 0.0001,
+       "reference_loans": 3639.52,
+       "resolve_and_typecheck": 2465.23
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v040",
+     "sample": 2,
+     "wall_ms": 25040.31379998196,
+     "cpu_ms": 25151.791462771285,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 933.822,
+       "cgu_codegen": 31.1299,
+       "input_manifest": 43.5245,
+       "lex": 0.4558,
+       "link": 489.02,
+       "llvm_ir": 9.4223,
+       "load_modules": 4583.41,
+       "object_generation": 21.6984,
+       "parse": 0.9366,
+       "read": 0,
+       "reference_loans": 4125.51,
+       "resolve_and_typecheck": 11966.5
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111374381,
+       "borrow_work": 39074659,
+       "instances": 0
+      }
+     }
+    },
+    {
+     "label": "v0318",
+     "sample": 3,
+     "wall_ms": 13605.064400006086,
+     "cpu_ms": 13770.629414357261,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 753.576,
+       "cgu_codegen": 23.7076,
+       "input_manifest": 42.2566,
+       "lex": 0.5013,
+       "link": 293.894,
+       "llvm_ir": 7.4461,
+       "load_modules": 3473,
+       "object_generation": 16.2466,
+       "parse": 0.725,
+       "read": 0,
+       "reference_loans": 3640.09,
+       "resolve_and_typecheck": 2460.85
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0320",
+     "sample": 3,
+     "wall_ms": 14148.875799961388,
+     "cpu_ms": 14528.846701502503,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 844.229,
+       "cgu_codegen": 31.4589,
+       "input_manifest": 46.5399,
+       "lex": 0.4813,
+       "link": 419.498,
+       "llvm_ir": 9.4559,
+       "load_modules": 3629.63,
+       "object_generation": 21.9956,
+       "parse": 0.8607,
+       "read": 0.0002,
+       "reference_loans": 3950.47,
+       "resolve_and_typecheck": 2430.02
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v0317",
+     "sample": 3,
+     "wall_ms": 13193.965900107287,
+     "cpu_ms": 12946.58663405676,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 812.281,
+       "cgu_codegen": 26.2544,
+       "input_manifest": 42.832,
+       "lex": 0.4802,
+       "link": 281.279,
+       "llvm_ir": 7.2513,
+       "load_modules": 3568.55,
+       "object_generation": 18.9916,
+       "parse": 0.7937,
+       "read": 0.0001,
+       "reference_loans": 2990.38,
+       "resolve_and_typecheck": 2590.36
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 9983145
+      }
+     }
+    },
+    {
+     "label": "v0316",
+     "sample": 3,
+     "wall_ms": 12859.38499995973,
+     "cpu_ms": 13214.061751585976,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 748.504,
+       "cgu_codegen": 24.52,
+       "input_manifest": 44.1935,
+       "lex": 0.4625,
+       "link": 276.946,
+       "llvm_ir": 7.1532,
+       "load_modules": 3616.37,
+       "object_generation": 17.3538,
+       "parse": 0.8077,
+       "read": 0,
+       "reference_loans": 2929.48,
+       "resolve_and_typecheck": 2451.81
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 9983145
+      }
+     }
+    },
+    {
+     "label": "v0322",
+     "sample": 3,
+     "wall_ms": 11740.414900006726,
+     "cpu_ms": 12677.515084808014,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 398.999,
+       "cgu_codegen": 21.1433,
+       "input_manifest": 52.6468,
+       "lex": 0.5237,
+       "link": 494.393,
+       "llvm_ir": 7.5737,
+       "load_modules": 3802.79,
+       "object_generation": 13.561,
+       "parse": 0.8254,
+       "read": 0,
+       "reference_loans": 3235.18,
+       "resolve_and_typecheck": 2318.52
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 53260986
+      }
+     }
+    },
+    {
+     "label": "v0319",
+     "sample": 3,
+     "wall_ms": 8928.567999973893,
+     "cpu_ms": 9508.738117863106,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 338.594,
+       "cgu_codegen": 12.5074,
+       "input_manifest": 50.7808,
+       "lex": 0.4282,
+       "link": 272.826,
+       "llvm_ir": 3.6327,
+       "load_modules": 3510.06,
+       "object_generation": 8.8647,
+       "parse": 0.7971,
+       "read": 0.0001,
+       "reference_loans": 2019.87,
+       "resolve_and_typecheck": 1391.99
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "tip",
+     "sample": 3,
+     "wall_ms": 14658.911500009708,
+     "cpu_ms": 15416.646065442405,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 454.841,
+       "cgu_codegen": 19.2012,
+       "driver": 88.5723,
+       "exe_record": 63.9484,
+       "input_manifest": 47.4489,
+       "lex": 0.5023,
+       "link": 526.53,
+       "llvm_ir": 5.7175,
+       "load_modules": 4154.62,
+       "load_modules.lex": 794.201,
+       "load_modules.parse": 2143.5,
+       "load_modules.read": 134.696,
+       "lowering_setup": 7.5878,
+       "metadata": 164.209,
+       "object_generation": 13.4643,
+       "output_guard": 644.101,
+       "parse": 1.0699,
+       "partition": 14.2377,
+       "publish": 8.3666,
+       "read": 0.0001,
+       "reference_loans": 2478.3,
+       "resolve_and_typecheck": 5672.57,
+       "resolve_and_typecheck.bodies": 5594.39,
+       "resolve_and_typecheck.constants": 11.9559,
+       "resolve_and_typecheck.declare": 14.6528,
+       "resolve_and_typecheck.layout_constants": 0.2064,
+       "resolve_and_typecheck.layouts": 7.6312,
+       "resolve_and_typecheck.prepare": 0.0108,
+       "resolve_and_typecheck.propagate": 0.0026,
+       "resolve_and_typecheck.signatures": 38.6694,
+       "resolve_and_typecheck.traits": 1.1306,
+       "runtime_stage": 3.0783
+      },
+      "nested_stages": [
+       "llvm_ir",
+       "load_modules.lex",
+       "load_modules.parse",
+       "load_modules.read",
+       "object_generation",
+       "resolve_and_typecheck.bodies",
+       "resolve_and_typecheck.constants",
+       "resolve_and_typecheck.declare",
+       "resolve_and_typecheck.layout_constants",
+       "resolve_and_typecheck.layouts",
+       "resolve_and_typecheck.prepare",
+       "resolve_and_typecheck.propagate",
+       "resolve_and_typecheck.signatures",
+       "resolve_and_typecheck.traits"
+      ],
+      "total_ms": 14378.1,
+      "untimed_ms": 28.9292,
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 110949031,
+       "borrow_work": 39084659,
+       "instances": 0,
+       "modules_checked": 2001,
+       "object_bytes_rehashed": 175810004,
+       "link_input_bytes": 176677040
+      }
+     }
+    },
+    {
+     "label": "v0313",
+     "sample": 3,
+     "wall_ms": 8271.333699929528,
+     "cpu_ms": 8884.429496494156,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 313.385,
+       "cgu_codegen": 12.8022,
+       "input_manifest": 50.1474,
+       "lex": 0.3774,
+       "link": 277.538,
+       "llvm_ir": 3.8611,
+       "load_modules": 3497.16,
+       "object_generation": 8.9307,
+       "parse": 0.7013,
+       "read": 0,
+       "reference_loans": 1383.92,
+       "resolve_and_typecheck": 1446.4
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381
+      }
+     }
+    },
+    {
+     "label": "v0321",
+     "sample": 3,
+     "wall_ms": 18566.63729995489,
+     "cpu_ms": 19152.544578297162,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 790.79,
+       "cgu_codegen": 28.1479,
+       "input_manifest": 49.6539,
+       "lex": 0.4079,
+       "link": 428.692,
+       "llvm_ir": 8.47,
+       "load_modules": 3881.69,
+       "object_generation": 19.6698,
+       "parse": 0.6897,
+       "read": 0.0034,
+       "reference_loans": 3756.64,
+       "resolve_and_typecheck": 6839.77
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111358381,
+       "borrow_work": 38264469
+      }
+     }
+    },
+    {
+     "label": "v040",
+     "sample": 3,
+     "wall_ms": 32745.102300075814,
+     "cpu_ms": 28333.751541903173,
+     "contended": true,
+     "timings": {
+      "schema_version": "0.2",
+      "cache_hit": false,
+      "llvm_loaded": true,
+      "milliseconds": {
+       "artifact_validation": 1416.92,
+       "cgu_codegen": 31.5755,
+       "input_manifest": 72.2622,
+       "lex": 0.5449,
+       "link": 533.843,
+       "llvm_ir": 9.5805,
+       "load_modules": 6738.79,
+       "object_generation": 21.9765,
+       "parse": 1.0432,
+       "read": 0,
+       "reference_loans": 5109.73,
+       "resolve_and_typecheck": 15597.7
+      },
+      "counters": {
+       "functions_lowered": 17,
+       "ir_instructions": 5266,
+       "cgus_built": 1,
+       "cgus_reused": 2000,
+       "processes_spawned": 1,
+       "bytes_hashed": 111374381,
+       "borrow_work": 39074659,
+       "instances": 0
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

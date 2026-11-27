@@ -1017,7 +1017,12 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       0.3.13 (fast-builds-p2.md Notes `### a0`; contended, WPR skipped: debt `## P2 a0 + a1`)
 - [x] P2 a1 [lane 1] Vortex shape `gen_project.py --shape vortex` + C++ twin, bench `--shape` / `--command test` /
       `test-body`, `crux test` argv batching; T1 Win rows (Notes `### a1`; contended, quiet rerun owed; D-P2.10-13)
-- [ ] P2 a2 creep bisect + fix (fast-builds-p2.md a2), quiet window; then a3 O2 A/B
+- [x] P2 a2 [lane 1] creep bisect + fix: `_BitInt(256)` literal divide (0.3.21), per-operator `ops_interface`
+      unit scan (0.3.23), scalar map lookups, segment heap; 1M one-body CPU ~0.69x, typecheck ~0.43x (Notes `### a2`).
+      Gate `frontend-scaling` still FAIL ~16x (tip 19.4x; 0.3.13 13.2x) -> a2b (D-P2.14)
+- [ ] P2 a2b [lane 1] structural frontend scaling: hashed program maps / per-unit caches, operator `hint` memo,
+      allocator A/B, `output_guard` per unit. Gate: `frontend-scaling` <= 11x (D-P2.14)
+- [ ] P2 a3 / a4 O2 A/B whole / per-module / ThinLTO + O2 incremental (fast-builds-p2.md a3, a4)
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel

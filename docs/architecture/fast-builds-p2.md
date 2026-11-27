@@ -142,6 +142,10 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   hit, false win). `--shape vortex` default size `vortex`, scenarios default all 6 under test, 5 under build.
 - D-P2.13 `crux test` launches batch indices under 16 KiB argv (Windows 32 KiB cap): 5073 tests hit PKG0002
   before. Fix in a1 (`src/project_main.cpp` run_unit_tests), guard `test_unit_test_count_is_not_capped`.
+- D-P2.14 a2 gate kept at <= 11x (not loosened) though the a2 fixes reach only ~16x: 0.3.13 already scaled
+  13x, so the rest is structural. New step a2b (before b4 sizing): hashed program-wide maps (`structures`,
+  `enumerations`, `functions`) or per-unit caches, operator `hint` memo, allocator A/B (mimalloc vs segment
+  heap), `output_guard` per-unit cost; gate = `frontend-scaling` green. Alt: gate on typecheck ratio only.
 - D-P2.20 (b5) Surface names units textually (module-name prefixes of interface text, superset = safe).
   Alt: typed walk of interface Types -> defining units (exact, more code). Lane 2 calls use D-P2.20+.
 - D-P2.21 (b4) Summaries predict, then verify: a unit's summary is keyed (keyed BLAKE3) on compile context +
@@ -277,6 +281,42 @@ syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios
 - Read: cold already beats C++ 3.5x (C++: 1501 TUs, each re-parsing its headers); every incremental row is the
   whole-frontend floor (~8-10 s: re-check all 1517 modules + ~350k test lines) vs C++'s one-TU rebuild -> b4
   summaries + b5 cutoff own the D-P2.6 gate. Bench `rebuilt` for crux = cache entries touched, not CGUs.
+
+### a2 creep bisect + fix (2026-11-27, Win, Release, `--debug=none`, CONTENDED host)
+
+Data: `benchmarks/performance/2026-11-27/p2-a2-{bisect,fix-ab}-windows.json` (interleaved seeded order, each
+release on its own generator, process-tree CPU; host busy with another lane -> compare within one run only).
+Profiles: cdb non-invasive stack sampler on a `-O2 -g` cruxc (WPR needs elevation), 6-22 builds per binary.
+
+| 1M one-body (median of 3) | 0.3.13 | 0.3.16 | 0.3.17 | 0.3.18 | 0.3.19 | 0.3.20 | 0.3.21 | 0.3.22 | 0.4.0 | tip |
+|---------------------------|-------:|-------:|-------:|-------:|-------:|-------:|-------:|-------:|------:|----:|
+| CPU ms                    |  12945 |  13214 |  13836 |  14062 |  14684 |  14878 |  21190 |  21051 | 25602 | 26512 |
+| resolve_and_typecheck ms  |   2344 |   2452 |   2590 |   2461 |   2434 |   2430 |   7346 |   7266 | 11966 | 12544 |
+| reference_loans ms        |   2636 |   2929 |   2990 |   3640 |   3577 |   3835 |   3955 |   5265 |  4152 |  4311 |
+
+Causes (typecheck flat to 0.3.20, two steps after):
+- 0.3.20 -> 0.3.21 (+4.9 s): 8652c6d0 `Wide = _BitInt(256)` (R1d). `Checker::integer`'s per-digit range check
+  divided 256 bits (compiler-rt loop): 28% exclusive of the tip bodies phase. Fix e82a4d28: multiply, then compare.
+- 0.3.22 -> 0.4.0 (+4.7 s; 74b313d5 R4c c7, in 0.3.23 by ancestry, release not timed): `ops_interface` scanned every unit per operator expression
+  (modules x operators): 16% of tip bodies. Fix d42702b1: std module units found once per unit count.
+- Next in the fixed profile: `user_operand` / `distinct_structure` walked `program.structures` +
+  `enumerations` (program-wide string-keyed std::map) for every scalar operator. Fix 71f9c16a: scalar names
+  are reserved (E0101) -> early out.
+- Heap: ~31% of `reference_loans` + 7% of bodies in the NT heap. Fix 20dd3026: cruxc manifest `SegmentHeap`.
+
+| A/B, 1M one-body (paired run)           | CPU ms | ratio | resolve_and_typecheck | load | loans |
+|-----------------------------------------|-------:|------:|----------------------:|-----:|------:|
+| tip 5ec00ca6 / fix1 (integer + ops)     | 26569 / 20486 | 0.77x | 12801 / 6974 | 5199 / 5265 | 4444 / 4339 |
+| fix1 / fix2 (+ scalar early out)        | 20486 / 19415 | 0.95x |  6974 / 5435 | flat | flat |
+| fix2 / + segment heap (5 samples)       | 19304 / 18411 | 0.95x |  flat        | 0.82x | 0.92x |
+| fix2 / + segment heap, 100k (9 samples) | 1686 / 1659   | 0.98x (noise) | | | |
+
+Tip -> a2: 1M one-body CPU ~0.69x, typecheck ~0.43x. Gate `frontend-scaling` (slow): tip 19.4x FAIL (100k
+1430 ms, 1M 27706 ms); a2 tip 15.6-17.9x, still FAIL (D-P2.14). Not superlinear by creep alone: 0.3.13 is
+already 13.2x (100k 978 ms; typecheck 18.6x), and local-only phases scale > 10x too (parse 12x, loans 20x)
+-> program-wide std::map lookups (`structures`, `functions`, scopes) + heap growth + cache misses at 1M,
+plus `output_guard` (~2.3 s at 1M, b1). Typecheck vs 0.3.20 still ~2.2x (diffuse: c7 operator `hint`
+re-walks each operand subtree, Type / shared_ptr copies, `local_root` substr).
 
 ### b2 (wrap, `p2-b2`, user order 2026-11-27: incremental wins first)
 

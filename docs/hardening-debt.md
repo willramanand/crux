@@ -2551,3 +2551,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - debt: b5 nits kept (D-P2.25): interface_text source spellings, textual-prefix false match | checker.cpp `interface_surface_hash`.
 - gap: surface fn line audited for free fns / methods only; callee flags on interface requirements, pub statics / consts and struct members (unsafe / feature on a requirement) not audited against the importer check surface; fuzz `flag` op covers free fns only | checker.cpp `interface_surface_hash`, scripts/incremental_fuzz.py.
 - flake: lsp-0 test_completion_prewarm_backoff_holds_the_workspace_build failed once under G2 load (-j 4, 434 s), passed alone 13.6 s; not touched by the lazy-body fix | tests/test_lsp.py.
+## P2 a2 (`p2-a2`, fast mode)
+- gap: `frontend-scaling` (slow) still fails, ~16x vs <= 11x; structural causes listed for a2b (D-P2.14) | tests/test_frontend_scaling.py.
+- skipped: all a2 timings on a contended host (another lane); releases 0.3.23 / 0.3.24 / 0.4.1 built but not timed; no commit-level bisect inside 0.3.20..0.3.21 / 0.3.22..0.4.0 (profile + ancestry name the commits) | benchmarks/performance/2026-11-27/p2-a2-*.
+- skipped: segment heap measured on Windows only; Linux allocator unchanged and not A/B'd | src/cruxc.manifest.
+- skipped: reviewer pass (fast mode); profiles via cdb stack sampler, not WPR (needs elevation) | fast-builds-p2.md Notes `### a2`.
