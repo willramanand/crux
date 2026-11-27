@@ -16659,11 +16659,108 @@ class Checker {
         }
         f.const_ready = true;
     }
-    void check_call_constants() {
-        for (Constant* c : std::exchange(call_constants, {})) {
-            const Unwind restore(*this);
-            check_constant(*c);
+    // Source names a tree calls / reads (unchecked: by spelling, shadowing over-approximates).
+    static void spelled(const Expr& e, std::vector<std::string>& calls,
+                        std::vector<std::string>& names) {
+        (e.kind == Expr::Call ? calls : names).push_back(e.text);
+        for (const auto& arg : e.args) {
+            if (arg) {
+                spelled(*arg, calls, names);
+            }
         }
+    }
+    static void spelled(const Stmt& st, std::vector<std::string>& calls,
+                        std::vector<std::string>& names) {
+        for (const E* e : {&st.expr, &st.condition, &st.place}) {
+            if (*e) {
+                spelled(**e, calls, names);
+            }
+        }
+        for (const auto& child : st.statements) {
+            spelled(*child, calls, names);
+        }
+        for (const S* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
+            if (*child) {
+                spelled(**child, calls, names);
+            }
+        }
+    }
+    // L-7 slice 3 review: a const fn body may read a const item that itself calls a const fn
+    // (`const S = sq(3); const fn g(x) { return x + S; }`), so bodies and call constants go in
+    // dependency order: a body after the call constants it names, a constant after every
+    // const fn its calls reach. What a cycle leaves keeps the old order (fns, then items).
+    std::vector<std::pair<Function*, Constant*>> const_order(const std::vector<Function*>& fns) {
+        struct Uses {
+            std::vector<std::string> calls, names;
+        };
+        std::unordered_map<std::string, Function*> by_name;
+        std::unordered_map<const Function*, Uses> fn_uses;
+        for (Function* f : fns) {
+            by_name[f->name] = f;
+            if (f->body) {
+                spelled(*f->body, fn_uses[f].calls, fn_uses[f].names);
+            }
+        }
+        std::vector<Constant*> constants = std::exchange(call_constants, {});
+        std::unordered_map<const Constant*, Uses> constant_uses;
+        for (Constant* c : constants) {
+            spelled(*c->expr, constant_uses[c].calls, constant_uses[c].names);
+        }
+        std::unordered_set<std::string> waiting(call_names.begin(), call_names.end());
+        std::unordered_set<const Function*> placed_fns;
+        std::unordered_set<const Constant*> placed_constants;
+        const auto names_ready = [&](const Uses& uses) {
+            return std::none_of(uses.names.begin(), uses.names.end(),
+                                [&](const std::string& n) { return waiting.contains(n); });
+        };
+        const auto calls_ready = [&](const Uses& uses) {
+            std::vector<std::string> stack = uses.calls;
+            std::unordered_set<const Function*> seen;
+            while (!stack.empty()) {
+                const auto found = by_name.find(stack.back());
+                stack.pop_back();
+                if (found == by_name.end() || !seen.insert(found->second).second) {
+                    continue;
+                }
+                if (!placed_fns.contains(found->second)) {
+                    return false;
+                }
+                const Uses& inner = fn_uses[found->second];
+                stack.insert(stack.end(), inner.calls.begin(), inner.calls.end());
+            }
+            return true;
+        };
+        std::vector<std::pair<Function*, Constant*>> out;
+        for (bool progress = true; progress;) {
+            progress = false;
+            for (Function* f : fns) {
+                if (!placed_fns.contains(f) && names_ready(fn_uses[f])) {
+                    out.emplace_back(f, nullptr);
+                    placed_fns.insert(f);
+                    progress = true;
+                }
+            }
+            for (Constant* c : constants) {
+                const Uses& uses = constant_uses[c];
+                if (!placed_constants.contains(c) && names_ready(uses) && calls_ready(uses)) {
+                    out.emplace_back(nullptr, c);
+                    placed_constants.insert(c);
+                    waiting.erase(c->name);
+                    progress = true;
+                }
+            }
+        }
+        for (Function* f : fns) {
+            if (!placed_fns.contains(f)) {
+                out.emplace_back(f, nullptr);
+            }
+        }
+        for (Constant* c : constants) {
+            if (!placed_constants.contains(c)) {
+                out.emplace_back(nullptr, c);
+            }
+        }
+        return out;
     }
     // D671: const items whose initializer holds memory::size_of / align_of / offset_of, checked
     // once struct fields and instances resolve (array lengths and signatures cannot name them).
@@ -17212,31 +17309,31 @@ class Checker {
         auto* index = program.resolutions;
         const bool focused = index && index->probing && index->probe_focus &&
                              !program.units.empty() && &unit == program.units[0].get();
-        // L-7 slice 3: const fn bodies first (registered program-wide by link name), then the
-        // const items calling them, then every other body (which may use those items).
-        std::vector<Function*> order;
+        // L-7 slice 3: const fn bodies (registered program-wide by link name) and the const
+        // items calling them in dependency order (const_order), then every other body (which
+        // may use those items). An entry is a body or (Function = nullptr) a const item.
+        std::vector<Function*> const_fns;
         for (auto& f : module.functions) {
             if (f.const_fn) {
-                order.push_back(&f);
+                const_fns.push_back(&f);
                 if (!f.link_name.empty()) {
                     program.const_functions[f.link_name] = &f;
                 }
             }
         }
-        const size_t const_count = order.size();
+        std::vector<std::pair<Function*, Constant*>> order = const_order(const_fns);
         for (auto& f : module.functions) {
             if (!f.const_fn) {
-                order.push_back(&f);
+                order.emplace_back(&f, nullptr);
             }
         }
-        for (size_t at = 0; at <= order.size(); ++at) {
-            if (at == const_count) {
-                check_call_constants();
+        for (const auto& [next, constant] : order) {
+            if (!next) {
+                const Unwind restore(*this);
+                check_constant(*constant);
+                continue;
             }
-            if (at == order.size()) {
-                break;
-            }
-            Function& f = *order[at];
+            Function& f = *next;
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
             if (f.builtin && !unit.shipped_std) {
@@ -17260,8 +17357,10 @@ class Checker {
             if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
                 continue; // R6a.1: an `extern C fn` (or a builtin) has no body to check
             }
-            if (focused && !(f.body && f.body->span.start <= *index->probe_focus &&
-                             *index->probe_focus <= f.body->span.end)) {
+            // const fn bodies always check: constants outside the focus run them.
+            if (focused && !f.const_fn &&
+                !(f.body && f.body->span.start <= *index->probe_focus &&
+                  *index->probe_focus <= f.body->span.end)) {
                 ++index->probe_bodies_skipped;
                 continue;
             }

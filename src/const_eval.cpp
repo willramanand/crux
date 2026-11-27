@@ -2,6 +2,7 @@
 #include "const_eval.hpp"
 
 #include <unordered_map>
+#include <unordered_set>
 
 namespace crux::const_eval {
 namespace {
@@ -273,6 +274,8 @@ struct Machine {
 struct Subset {
     const Resolve& resolve;
     std::optional<std::pair<Span, std::string>> found;
+    // Parameter and `let` / `var` symbols seen so far (bindings precede their uses).
+    std::unordered_set<int> locals;
     void refuse(Span at, std::string what) {
         if (!found) {
             found.emplace(at, std::move(what));
@@ -331,6 +334,12 @@ struct Subset {
             refuse(e.span, "a non-scalar value (const fn v1 runs integers and bools)");
             return;
         }
+        // Folded constants returned above; any other name must be a parameter or local
+        // (the Machine reads only those), not a `static` / global.
+        if (e.kind == Expr::Name && !locals.contains(e.symbol)) {
+            refuse(e.span, "a read of non-constant '" + e.text + "'");
+            return;
+        }
         for (const auto& arg : e.args) {
             if (arg) {
                 expression(*arg);
@@ -349,6 +358,8 @@ struct Subset {
             }
             break;
         case Stmt::Binding:
+            locals.insert(st.symbol);
+            break;
         case Stmt::Expression:
         case Stmt::If:
         case Stmt::While:
@@ -420,6 +431,7 @@ std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
         if (!scalar(p.type)) {
             subset.refuse(f.span, "a non-scalar parameter (const fn v1 takes integers and bools)");
         }
+        subset.locals.insert(p.symbol);
     }
     if (f.body) {
         subset.statement(*f.body);

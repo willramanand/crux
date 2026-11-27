@@ -21880,9 +21880,22 @@ fn main(): i32 {
     return buf.len() as i32 + pick(11) - 120;
 }'''
         self.native(program,9)
-        head='module app;\nfn plain(x: i32): i32 { return x; }\n'
+        # Slice 3 review BUG: a const fn body reads a const item built from a const fn call
+        # (bodies and call constants check in dependency order); `+%` wraps.
+        self.native('''module app;
+const fn sq(x: i32): i32 { return x * x; }
+const S: i32 = sq(3);
+const fn plus_s(x: i32): i32 { return x + S; }
+const T: i32 = plus_s(1);
+const fn wrap(x: u8): u8 { return x +% 200; }
+const W: u8 = wrap(100);
+fn main(): i32 { return T + W as i32; }''',54)
+        head='module app;\nfn plain(x: i32): i32 { return x; }\nstatic G: i32 = 4;\n'
         for body,const,code,text in (
                 ('var i = 0; while (true) { i += 0; } return n;','','E0835','budget of 1000000 steps'),
+                ('return n / (n - 1);','','E0835','division by zero'),
+                ('return n << 40;','','E0835','shift by 40'),
+                ('return n + G;','','E0901',"non-constant 'G'"),
                 ('return f(n + 1);','','E0835','deeper than 256 calls'),
                 ('return plain(n);','','E0901','not a `const fn`'),
                 ('unsafe { return n; }','','E0901','`unsafe` block')):
