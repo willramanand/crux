@@ -999,6 +999,11 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       Quat / Mat4, float64 reference vectors, std430 GPU rows). Slice 2 done (`h7-9b`, D-C396): Vec3A / Mat3,
       generated f64 / int twins, `@layout::vec Vec3`, glm twin (7 bit-exact + 10 tol rows), O0 0.28x / O2 0.88x
       glm time (D-H7.13: no alwaysinline), common tasks. Left -> hardening-debt.md `## H7.9 slice 2`.
+- [x] H7.8 [O] Fast tier `std::math::fast` (13 fns, f32 / `Simd<f32, N>`, inline Cephes IR, no FMA; 1-8 ulp
+      table in fast.cx) + per-lane CR Simd methods (`h7-8`, D-C397). Left -> hardening-debt.md `## H7.8`.
+- [x] H7.10 [O] Phase end H7m (`h7-8`): H7 review fixes (feature closures vs clang -m<f>, like-for-like C twin),
+      bands vs UCRT libm + glm (`docs/PERFORMANCE.md` `## H7m`), vendored-math security review (simd.md
+      Security), Rhift G2 readiness (simd.md Notes "H7.10"). Left -> hardening-debt.md `## H7.10`.
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 
@@ -1744,7 +1749,7 @@ Readiness check at every milestone end -> tell user when met:
   host veneers. Ptah renderer waits for Rhift G2 core. Ptah friction = P-0NN rows (RF1-style, cairn-side owned by
   lead; one lane from 11-26 -> Rhift rows first). RF2.a library output + RF2.b C header emit now serve Ptah's C ABI
   as well as Rhift G4 -> top of lane C after the G2 items.
-- [ ] (-> H7m H7.7-H7.10, `docs/architecture/simd.md`) Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
+- [x] (-> H7m H7.7-H7.10, `docs/architecture/simd.md`) Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
 (push its unpushed commits / tag `c3-final`), move C3 tree to `reference/c3/`, new Crux project layout + design doc.
