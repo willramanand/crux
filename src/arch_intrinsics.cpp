@@ -8,7 +8,7 @@ namespace crux {
 namespace {
 
 #define CRUX_ARCH_ROW(name, features, result, params, ir_result, ir_params, body)                  \
-    {"x86_64", name, features, result, params, ir_result, ir_params, body},
+    {"x86_64", name, features, result, params, ir_result, ir_params, body, -1, 0, {}},
 #define CRUX_ARCH_IMM_ROW(name, features, result, params, ir_result, ir_params, body, imm, lo,     \
                           values)                                                                  \
     {"x86_64", name, features, result, params, ir_result, ir_params, body, imm, lo, values},
@@ -19,7 +19,7 @@ constexpr ArchIntrinsic x86_64_rows[] = {
 #undef CRUX_ARCH_IMM_ROW
 // H7.5 slice 3 (D-C394): `std::arch::aarch64` NEON rows, vectors as plain Simd spellings.
 #define CRUX_ARCH_ROW(name, features, result, params, ir_result, ir_params, body)                  \
-    {"aarch64", name, features, result, params, ir_result, ir_params, body},
+    {"aarch64", name, features, result, params, ir_result, ir_params, body, -1, 0, {}},
 #define CRUX_ARCH_IMM_ROW(name, features, result, params, ir_result, ir_params, body, imm, lo,     \
                           values)                                                                  \
     {"aarch64", name, features, result, params, ir_result, ir_params, body, imm, lo, values},

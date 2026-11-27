@@ -81,7 +81,7 @@ struct Machine {
     // L-7 slice 6: the generic const fn running now (nullptr = none) and its type arguments.
     const Generics* generics = nullptr;
     const Function* instance_of = nullptr;
-    std::vector<Type> instance_args;
+    std::vector<Type> instance_args{};
 
     Type concrete(const Type& t) const {
         return instance_of ? generics->substitute(*instance_of, instance_args, t) : t;
