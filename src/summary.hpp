@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -128,6 +129,8 @@ struct BodySummaries final : BodySkips {
     std::unordered_map<std::string, bool> taken;
     uint64_t lazy_parsed = 0; // lazy bodies a non-skipped unit had to parse
     mutable std::unordered_map<const Source*, Digest> source_keys; // computed once per source
+    // P2 b3: the loader's prefetch workers ask skips() from several threads at once.
+    mutable std::mutex source_keys_lock;
     BodySummaries() = default;
     BodySummaries(const BodySummaries&) = delete;
     BodySummaries& operator=(const BodySummaries&) = delete;
@@ -136,6 +139,7 @@ struct BodySummaries final : BodySkips {
     void index();
     void begin(const Program& program);
     std::vector<Span> skips(const Source& source) const override;
+    void forget(const Source& source) const override;
     const Digest& source_key(const Source& source) const;
     // Before unit `index`'s bodies: computes its prediction and takes a matching summary, or
     // parses the unit's lazy bodies.

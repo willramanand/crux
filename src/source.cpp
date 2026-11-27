@@ -207,6 +207,14 @@ std::string display_name(std::string_view internal) {
 FailureMark last_failure() {
     return failures;
 }
+void adopt_failures(Source& source, size_t first) {
+    for (size_t i = first; i < source.diagnostics.size(); ++i) {
+        if (source.diagnostics[i].sequence != 0) {
+            source.diagnostics[i].sequence = ++failures.count;
+            failures.source = &source;
+        }
+    }
+}
 void merge_diagnostics(Source& root, size_t root_start,
                        const std::vector<std::pair<const Source*, size_t>>& others) {
     for (const auto& [source, start] : others) {

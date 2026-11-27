@@ -14020,6 +14020,49 @@ fn main():i32{
         main.write_text(main.read_text().replace("a + 4", "a + 5"))
         self.assertEqual(build(11)[:2], (2, 4))
 
+    def test_parallel_frontend_matches_serial(self):
+        # P2 b3 (D-P2.40): the loader prefetches and parses imports on the pool; every
+        # diagnostic, its order and the exit code equal the 1-thread serial run
+        # (CRUX_FRONTEND_THREADS=1, the same as -j 1). Cases: parse + lex errors in several
+        # imports (only the first in walk order may report), a diamond with an item import,
+        # semantic errors in several units, and a clean build.
+        cases = {
+            "parse": {
+                "main.cx": "module app; import a; import b; fn main(): i32 { return a::f() + b::g(); }",
+                "a.cx": "module a; pub fn f(): i32 { return 1 + ; } fn h( { }",
+                "b.cx": "module b; pub fn g(): i32 { return 2 $ 3; }"},
+            "semantic": {
+                "main.cx": "module app; import a; import b; fn main(): i32 { return a::f() + b::g(); }",
+                "a.cx": "module a; import c::k; pub fn f(): i32 { let x: bool = 1; return k(); }",
+                "b.cx": "module b; import c; pub fn g(): i32 { return c::k() + missing(); }",
+                "c.cx": "module c; pub fn k(): i32 { return 3; }"},
+            "clean": {
+                "main.cx": "module app; import a; import b; fn main(): i32 { return a::f() + b::g(); }",
+                "a.cx": "module a; import c::k; pub fn f(): i32 { return k(); }",
+                "b.cx": "module b; import c; import d; pub fn g(): i32 { return c::k() + d::m(); }",
+                "c.cx": "module c; import d; pub fn k(): i32 { return d::m() * 2; }",
+                "d.cx": "module d; pub fn m(): i32 { return 5; }"}}
+        for name, files in cases.items():
+            with self.subTest(name):
+                source = self.module_fixture(files)
+                timing = source.parent / "t.json"
+                def run(threads):
+                    timing.unlink(missing_ok=True)
+                    result = self.invoke("build", source, "-o", source.parent / "par.exe",
+                                         "--timings", timing, "--format", "json",
+                                         "--cache-root", source.parent / f"cache-{threads}",
+                                         env={"CRUX_FRONTEND_THREADS": threads})
+                    # A failed build writes no timings; the clean case proves the path ran.
+                    stages = json.loads(timing.read_text())["milliseconds"] if timing.exists() else {}
+                    return (result.returncode, self.envelope(result)["diagnostics"],
+                            result.stderr), "load_modules.prefetch" in stages
+                serial, serial_prefetched = run("1")
+                parallel, parallel_prefetched = run("8")
+                self.assertEqual(parallel, serial)
+                self.assertEqual(serial[0] == 0, name == "clean", serial)
+                self.assertFalse(serial_prefetched)
+                self.assertEqual(parallel_prefetched, name == "clean")
+
     def test_module_summaries_lazy_bodies_literals(self):
         # P2 b4 slice 2 (fix round 1): a lazy body using a string literal an earlier fn in the
         # same file already used still counts as portable; its later parse must not flip a flag

@@ -325,11 +325,23 @@ void BodySummaries::begin(const Program& program) {
 }
 
 const Digest& BodySummaries::source_key(const Source& source) const {
-    const auto found = source_keys.find(&source);
-    if (found != source_keys.end()) {
-        return found->second;
+    {
+        const std::lock_guard guard(source_keys_lock);
+        const auto found = source_keys.find(&source);
+        if (found != source_keys.end()) {
+            return found->second;
+        }
     }
-    return source_keys.emplace(&source, summary_source_key(secret, context, source)).first->second;
+    // Hashed outside the lock (the whole text): prefetch workers hash their files in parallel.
+    // Node-based map: the returned reference survives later inserts.
+    const Digest key = summary_source_key(secret, context, source);
+    const std::lock_guard guard(source_keys_lock);
+    return source_keys.emplace(&source, key).first->second;
+}
+
+void BodySummaries::forget(const Source& source) const {
+    const std::lock_guard guard(source_keys_lock);
+    source_keys.erase(&source);
 }
 
 std::vector<Span> BodySummaries::skips(const Source& source) const {

@@ -712,6 +712,7 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", "-j takes a positive decimal thread count", {0, 0});
                 }
                 jobs = *count;
+                set_frontend_jobs(jobs); // P2 b3: the loader's prefetch too
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {

@@ -1,4 +1,5 @@
 #include "codegen/link.hpp"
+#include "codegen/pool.hpp"
 #include "config.hpp"
 #include "crux.hpp"
 #include "memory_ops.hpp"
@@ -42,8 +43,9 @@ class Loader {
     const BodySkips* body_skips = nullptr;
     // Lexes + parses an imported file, its summarized bodies left lazy when it can; any
     // surprise there (a diagnostic, an unconsumed skip) falls back to the full parse.
-    void lex_and_parse(Unit& target) {
-        auto& source = *target.source;
+    // Touches only `source` and `module` (and body_skips' locked key cache): the prefetch
+    // workers run it in parallel.
+    void lex_and_parse(Source& source, Module& module) const {
         if (body_skips) {
             const auto spans = body_skips->skips(source);
             if (!spans.empty()) {
@@ -56,10 +58,10 @@ class Loader {
                     lex_scope.stop();
                     if (tokens) {
                         StageScope parse_scope("load_modules.parse");
-                        target.module = parse(source, *tokens);
+                        module = parse(source, *tokens);
                         parse_scope.stop();
                         const auto lazy =
-                            std::ranges::count_if(target.module.functions, [](const Function& f) {
+                            std::ranges::count_if(module.functions, [](const Function& f) {
                                 return f.lazy_body.end != 0;
                             });
                         taken = source.diagnostics.size() == diagnostics &&
@@ -74,19 +76,294 @@ class Loader {
                 }
                 source.diagnostics.resize(diagnostics);
                 source.warnings.resize(warnings);
-                target.module = Module{};
+                module = Module{};
             }
         }
         StageScope lex_scope("load_modules.lex");
         auto tokens = lex(source);
         lex_scope.stop();
         StageScope parse_scope("load_modules.parse");
-        target.module = parse(source, tokens);
+        module = parse(source, tokens);
         parse_scope.stop();
     }
     // load_program_partial (D245): an import that stops in the module it loads (a syntax error
     // there, an error reported in that unit) is dropped like any failed import, not fatal.
     bool partial = false;
+    // P2 b3 (D-P2.40): parallel load. Before the import walk, waves of frontend worker threads
+    // read, validate, lex and parse every file the imports may name (paths guessed without
+    // probing or logging), and answer the walk's filesystem probes for those paths. The walk
+    // stays serial and unchanged: where it resolved a path a worker already answered it takes
+    // that answer (or that parse) instead of asking the filesystem (or parsing) itself, so the
+    // diagnostics, the inputs log and the unit order are exactly the serial load's. A guess the
+    // walk never resolves is dropped unused. Overlays (LSP) and partial loads stay serial.
+    struct Candidate {
+        fs::path path;
+        std::string package; // package whose module root resolves the file's own imports
+    };
+    struct Fetched {
+        Candidate candidate;
+        std::error_code exists_error, regular_error, canonical_error, weak_error;
+        bool exists = false, regular = false, parsed = false, stopped = false;
+        bool answered = false; // fetch() returned: a task that threw or never ran stays false
+        fs::path canonical, weak;
+        std::optional<bool> entry_equivalent; // canonical vs the package's entry file
+        std::unique_ptr<Source> source;
+        Module module;
+    };
+    template <typename T> struct Answer {
+        T value{};
+        std::error_code error;
+    };
+    std::map<fs::path, Answer<bool>> exists_memo, regular_memo;
+    std::map<fs::path, Answer<fs::path>> canonical_memo, weak_memo;
+    std::map<std::pair<fs::path, fs::path>, bool> equivalent_memo;
+    struct Parsed {
+        std::unique_ptr<Source> source;
+        Module module;
+        bool stopped = false; // validate / lex / parse threw Stop (diagnostics in source)
+    };
+    std::map<std::string, Parsed> prefetched; // by canonical path, until the walk takes it
+    std::map<std::string, FileIdentity> entry_identities; // package id -> its entry file's
+    // The paths request() + load() may resolve `name` to from a unit of `package` (local file,
+    // dependency file or entry, std file); extra guesses only cost a probe.
+    void guess(const std::string& package, const std::string& name,
+               std::vector<Candidate>& out) const {
+        const auto relative = [](std::string logical) {
+            std::replace(logical.begin(), logical.end(), '.', '/');
+            return logical + ".cx";
+        };
+        if (!source_plan) {
+            out.push_back({root / relative(name), package});
+        } else {
+            const auto& owner = source_plan->packages.at(package);
+            out.push_back({owner.source_root / relative(name), package});
+            const auto dot = name.find('.');
+            if (auto found = owner.dependencies.find(name.substr(0, dot));
+                found != owner.dependencies.end()) {
+                const auto& target = source_plan->packages.at(found->second);
+                if (dot == std::string::npos) {
+                    if (!target.entry.empty()) {
+                        out.push_back({target.entry, found->second});
+                    }
+                } else {
+                    out.push_back(
+                        {target.source_root / relative(name.substr(dot + 1)), found->second});
+                }
+            }
+        }
+        if ((name == "std" || name.starts_with("std.")) && !std_root().empty()) {
+            out.push_back({std_root() / relative(name), package});
+        }
+    }
+    void guess_imports(const Module& module, const std::string& package,
+                       std::vector<Candidate>& out) const {
+        for (const auto& import : module.imports) {
+            if (import.path == Type::string_view_path || import.path == Type::cstr_path ||
+                import.path == Type::wstr_path) {
+                continue;
+            }
+            guess(package, import.path, out);
+            if (const auto dot = import.path.find_last_of('.'); dot != std::string::npos) {
+                guess(package, import.path.substr(0, dot), out); // `import m::Item;`
+            }
+        }
+    }
+    // One guess, on a worker: only `fetched` and the file's own Source / Module are written.
+    // The filesystem calls serialize on Windows (4 threads ran a 1M wave as fast as 32), so each
+    // answer costs one call where it can: one status for exists + regular, the canonical path's
+    // weakly_canonical is itself (canonical is idempotent), the entry's identity is read once.
+    void fetch(Fetched& fetched) const {
+        const auto& path = fetched.candidate.path;
+        const auto status = fs::status(path, fetched.exists_error);
+        fetched.exists = fs::exists(status);
+        if (fs::status_known(status)) {
+            fetched.exists_error.clear(); // as fs::exists(path, error): a missing file is no error
+        }
+        if (fetched.exists_error || !fetched.exists) {
+            return;
+        }
+        fetched.regular = fs::is_regular_file(status);
+        if (!fetched.regular) {
+            return;
+        }
+        fetched.canonical = fs::canonical(path, fetched.canonical_error);
+        if (fetched.canonical_error) {
+            return;
+        }
+        fetched.weak = fetched.canonical;
+        if (const auto entry = entry_identities.find(fetched.candidate.package);
+            entry != entry_identities.end()) {
+            if (const auto identity = file_identity(fetched.canonical)) {
+                fetched.entry_equivalent = *identity == entry->second;
+            }
+        }
+        auto read = read_bounded(fetched.canonical, source_size_limit());
+        if (read.status != BoundedRead::Ok) {
+            return; // the walk reads it again and reports
+        }
+        fetched.source =
+            std::make_unique<Source>(Source{fetched.canonical.string(), std::move(read.text), {}});
+        try {
+            fetched.source->validate();
+            lex_and_parse(*fetched.source, fetched.module);
+        } catch (const Stop&) {
+            fetched.stopped = true;
+        }
+        fetched.parsed = true;
+    }
+    // Main thread, after a wave: the answers into the memos, the parses into `prefetched`.
+    void keep(Fetched& fetched) {
+        const auto& path = fetched.candidate.path;
+        exists_memo.try_emplace(path, Answer<bool>{fetched.exists, fetched.exists_error});
+        if (fetched.exists_error || !fetched.exists) {
+            return;
+        }
+        regular_memo.try_emplace(path, Answer<bool>{fetched.regular, fetched.regular_error});
+        if (fetched.regular_error || !fetched.regular) {
+            return;
+        }
+        canonical_memo.try_emplace(path,
+                                   Answer<fs::path>{fetched.canonical, fetched.canonical_error});
+        if (fetched.canonical_error) {
+            return;
+        }
+        weak_memo.try_emplace(fetched.canonical,
+                              Answer<fs::path>{fetched.weak, fetched.weak_error});
+        if (fetched.entry_equivalent) {
+            equivalent_memo.try_emplace(
+                {fetched.canonical, source_plan->packages.at(fetched.candidate.package).entry},
+                *fetched.entry_equivalent);
+        }
+        if (!fetched.parsed) {
+            if (fetched.source) {
+                release(*fetched.source); // the worker threw mid-parse
+            }
+            return;
+        }
+        if (prefetched.contains(fetched.source->path)) {
+            release(*fetched.source); // a second guess of one file (case variant)
+            return;
+        }
+        auto key = fetched.source->path;
+        prefetched.emplace(std::move(key), Parsed{std::move(fetched.source),
+                                                  std::move(fetched.module), fetched.stopped});
+    }
+    void release(const Source& source) const {
+        if (body_skips) {
+            body_skips->forget(source);
+        }
+    }
+    void prefetch() {
+        if (sources || partial) {
+            return;
+        }
+        size_t workers = frontend_workers(SIZE_MAX);
+        if (workers <= 1) {
+            return;
+        }
+        StageScope scope("load_modules.prefetch");
+        (void)std_root(); // its one-time init on this thread, not raced by the workers
+        if (source_plan) {
+            for (const auto& [id, package] : source_plan->packages) {
+                std::error_code error;
+                if (!package.entry.empty() && fs::is_regular_file(package.entry, error)) {
+                    if (const auto identity = file_identity(package.entry)) {
+                        entry_identities.emplace(id, *identity);
+                    }
+                }
+            }
+        }
+        std::set<fs::path> seen;
+        std::vector<Candidate> wave;
+        const auto queue = [&](const Module& module, const std::string& package) {
+            std::vector<Candidate> found;
+            guess_imports(module, package, found);
+            for (auto& candidate : found) {
+                if (seen.insert(candidate.path).second) {
+                    wave.push_back(std::move(candidate));
+                }
+            }
+        };
+        queue(program.units[0]->module, program.units[0]->package_id);
+        while (!wave.empty()) {
+            poll_cancellation();
+            std::vector<Fetched> fetched(wave.size());
+            for (size_t i = 0; i < wave.size(); ++i) {
+                fetched[i].candidate = std::move(wave[i]);
+            }
+            wave.clear();
+            // A task that throws (out of memory) leaves its guess unanswered, and run_pool skips
+            // the indexes after it: `answered` marks the guesses that really finished, and keep()
+            // memoizes only those, so the walk asks the filesystem about the rest.
+            (void)run_pool(std::min(workers, fetched.size()), fetched.size(), [&](size_t i) {
+                fetch(fetched[i]);
+                fetched[i].answered = true;
+                return true;
+            });
+            for (auto& item : fetched) {
+                if (!item.answered) {
+                    if (item.source) {
+                        release(*item.source); // the worker threw mid-parse
+                    }
+                    continue;
+                }
+                if (item.parsed && !item.stopped) {
+                    queue(item.module, item.candidate.package);
+                }
+                keep(item);
+            }
+        }
+    }
+    std::optional<Parsed> take_prefetched(const fs::path& path) {
+        const auto found = prefetched.find(path.string());
+        if (found == prefetched.end()) {
+            return std::nullopt;
+        }
+        Parsed parsed = std::move(found->second);
+        prefetched.erase(found);
+        return parsed;
+    }
+    // The walk's filesystem questions, answered from the memos the prefetch filled.
+    bool exists_of(const fs::path& path, std::error_code& error) {
+        if (const auto found = exists_memo.find(path); found != exists_memo.end()) {
+            error = found->second.error;
+            return found->second.value;
+        }
+        return fs::exists(path, error);
+    }
+    bool regular_of(const fs::path& path, std::error_code& error) {
+        if (const auto found = regular_memo.find(path); found != regular_memo.end()) {
+            error = found->second.error;
+            return found->second.value;
+        }
+        return fs::is_regular_file(path, error);
+    }
+    bool equivalent_of(const fs::path& a, const fs::path& b) {
+        if (const auto found = equivalent_memo.find({a, b}); found != equivalent_memo.end()) {
+            return found->second;
+        }
+        return fs::equivalent(a, b); // throws, like before, on failure
+    }
+    fs::path canonical_of(const fs::path& path, std::error_code& error) {
+        if (const auto found = canonical_memo.find(path); found != canonical_memo.end()) {
+            error = found->second.error;
+            return found->second.value;
+        }
+        return fs::canonical(path, error);
+    }
+
+  public:
+    ~Loader() {
+        for (const auto& [path, parsed] : prefetched) {
+            release(*parsed.source);
+        }
+    }
+    Loader(const Loader&) = delete;
+    Loader& operator=(const Loader&) = delete;
+    Loader(Loader&&) = delete;
+    Loader& operator=(Loader&&) = delete;
+
+  private:
     // Open editor documents take precedence over disk; without a provider only disk is used.
     const std::string* overlay(const fs::path& path) const {
         return sources ? sources->text(path) : nullptr;
@@ -371,7 +648,16 @@ class Loader {
     // Logged is_regular_file / equivalent (they throw on failure, like the unlogged calls did).
     // An open editor document counts as a regular file even before it is saved.
     bool entry_file(const fs::path& path) {
-        const bool result = overlay(path) || fs::is_regular_file(path);
+        bool result = overlay(path) != nullptr;
+        if (!result) {
+            // P2 b3: one answer per package entry (asked once per load), not one per call.
+            if (const auto found = regular_memo.find(path); found != regular_memo.end()) {
+                result = found->second.value;
+            } else {
+                result = fs::is_regular_file(path); // throws, like before, on failure
+                regular_memo.emplace(path, Answer<bool>{result, {}});
+            }
+        }
         note(InputProbe::Regular, path, result);
         return result;
     }
@@ -379,7 +665,7 @@ class Loader {
         // Unsaved documents have no file identity: compare their resolved paths instead.
         const bool result = sources && !(fs::exists(a) && fs::exists(b))
                                 ? fs::weakly_canonical(a) == fs::weakly_canonical(b)
-                                : fs::equivalent(a, b);
+                                : equivalent_of(a, b);
         note(InputProbe::Equivalent, a, result, b);
         return result;
     }
@@ -449,7 +735,7 @@ class Loader {
     }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
-        bool found = overlay(path) || fs::exists(path, error);
+        bool found = overlay(path) || exists_of(path, error);
         if (error) {
             unusable(unit, import, error);
         }
@@ -476,8 +762,7 @@ class Loader {
         }
         std::error_code error;
         const auto* open = overlay(path);
-        const bool regular =
-            open || (probe(unit, import, path) && fs::is_regular_file(path, error));
+        const bool regular = open || (probe(unit, import, path) && regular_of(path, error));
         if (!error) {
             note(InputProbe::Regular, path, regular);
         }
@@ -494,7 +779,7 @@ class Loader {
         const auto requested_path = path;
         // An open document need not exist on disk yet: it resolves lexically.
         path = open && !fs::exists(path, error) ? fs::weakly_canonical(path, error)
-                                                : fs::canonical(path, error);
+                                                : canonical_of(path, error);
         if (error) {
             unusable(unit, import, error);
         }
@@ -507,12 +792,16 @@ class Loader {
         if (const auto* resolved = overlay(path)) {
             open = resolved;
         }
+        // P2 b3: a file the prefetch parsed is taken as is (the same read, validate, lex and
+        // parse ran on a worker); anything else is read and parsed here.
+        auto hit = open ? std::nullopt : take_prefetched(path);
         StageScope read_scope("load_modules.read");
         const auto before = !open && sources ? disk_stamp(path) : std::nullopt;
         auto read =
-            open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
-                                                       : BoundedRead{BoundedRead::Ok, *open})
-                 : read_bounded(path, source_size_limit());
+            hit    ? BoundedRead{BoundedRead::Ok, {}}
+            : open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
+                                                         : BoundedRead{BoundedRead::Ok, *open})
+                   : read_bounded(path, source_size_limit());
         const auto after = before ? disk_stamp(path) : std::nullopt;
         read_scope.stop();
         if (read.status == BoundedRead::TooLarge) {
@@ -532,7 +821,9 @@ class Loader {
         }
         auto loaded = std::make_unique<Unit>();
         loaded->shipped_std = requested.key.starts_with("std#");
-        loaded->storage = std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
+        loaded->storage =
+            hit ? std::move(hit->source)
+                : std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
         loaded->source = loaded->storage.get();
         if (before && after && before->size == after->size && before->time == after->time &&
             after->size == loaded->source->text.size()) {
@@ -541,8 +832,16 @@ class Loader {
         const size_t dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];
-        target.source->validate();
-        lex_and_parse(target);
+        if (hit) {
+            target.module = std::move(hit->module);
+            adopt_failures(*target.source); // numbered on the worker; renumber in walk order
+            if (hit->stopped) {
+                throw Stop{};
+            }
+        } else {
+            target.source->validate();
+            lex_and_parse(*target.source, target.module);
+        }
         if (!target.source->diagnostics.empty()) {
             throw Stop{};
         }
@@ -869,7 +1168,14 @@ class Loader {
     // `<package label>/<path>` (name, name@version or identity). A source outside its root (a
     // package entry file) keeps its name.
     fs::path weakly_canonical(const fs::path& path, std::error_code& error) {
-        auto result = fs::weakly_canonical(path, error);
+        fs::path result;
+        if (const auto found = weak_memo.find(path); found != weak_memo.end()) {
+            result = found->second.value;
+            error = found->second.error;
+        } else {
+            result = fs::weakly_canonical(path, error);
+            weak_memo.emplace(path, Answer<fs::path>{result, error}); // package roots repeat
+        }
         note(InputProbe::WeaklyCanonical, path,
              error ? std::string("!") : probe_path_bytes(result));
         return result;
@@ -926,6 +1232,7 @@ class Loader {
         partial = keep_partial;
         const size_t entry_start = entry.diagnostics.size();
         try {
+            prefetch();
             visit(0);
             for (auto& unit : program.units) {
                 unit->runtime_path = runtime_path(*unit);

@@ -166,6 +166,11 @@ template <typename Body> bool recover(Source& source, Body&& body) {
 // to `root` are skipped.
 void merge_diagnostics(Source& root, size_t root_start,
                        const std::vector<std::pair<const Source*, size_t>>& others);
+// P2 b3: re-numbers `source`'s reported diagnostics (sequence != 0) from `first` on in this
+// thread's report order, as if this thread had reported them now. Work done on a pool worker
+// numbers them on the worker's counter; the thread that adopts the result calls this, so the
+// merge order (and last_failure) equals the serial run's.
+void adopt_failures(Source& source, size_t first = 0);
 // Runs `work`, then moves what it reported into `units`' sources over to `root`
 // (merge_diagnostics) whether it returns or stops; a Stop is rethrown after the merge. A pass
 // that reports into several units' sources (instance placement, the borrow check) goes through
@@ -222,6 +227,15 @@ struct BoundedRead {
 // (no FIFOs, devices or directories) and at most limit + 1 bytes are ever read, so neither a
 // huge nor a growing/swapped file can force an unbounded allocation.
 BoundedRead read_bounded(const std::filesystem::path& path, size_t limit);
+// P2 b3: what std::filesystem::equivalent compares, from one open (Windows: volume serial +
+// file id; POSIX: st_dev + st_ino of the followed path); nothing when it cannot be read. Two
+// identities are equal exactly when equivalent() of their paths is true.
+struct FileIdentity {
+    uint64_t volume = 0;
+    std::array<unsigned char, 16> id{};
+    bool operator==(const FileIdentity&) const = default;
+};
+std::optional<FileIdentity> file_identity(const std::filesystem::path& path);
 // HX1.7 (L1346 / L1348): read_bounded of a file checked to lie under the canonical `root`,
 // re-checked on the opened handle: its final path (GetFinalPathNameByHandle, /proc/self/fd,
 // F_GETPATH; unreadable = refused) must still be under `root` (Outside: a component swapped
@@ -2377,7 +2391,10 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 // disjoint byte spans; empty = lex the whole file). src/summary.hpp BodySummaries answers from
 // the module summaries.
 struct BodySkips {
+    // Thread-safe: the loader's prefetch (P2 b3) asks from several worker threads at once.
     virtual std::vector<Span> skips(const Source& source) const = 0;
+    // source is about to be destroyed (a prefetched file the import walk never took).
+    virtual void forget(const Source& source) const = 0;
 
   protected:
     ~BodySkips() = default;

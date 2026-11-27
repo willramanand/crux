@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -233,6 +234,49 @@ BoundedRead read_bounded_in(const std::filesystem::path& path, size_t limit,
 } // namespace
 BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
     return read_bounded_in(path, limit, nullptr);
+}
+std::optional<FileIdentity> file_identity(const std::filesystem::path& path) {
+    FileIdentity identity;
+#ifdef _WIN32
+    // As the MSVC STL's equivalent(): attributes-only open that follows links, FILE_ID_INFO,
+    // else the volume serial + 64-bit index of BY_HANDLE_FILE_INFORMATION.
+    HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+    FILE_ID_INFO id_info{};
+    bool known = false;
+    if (GetFileInformationByHandleEx(file, FileIdInfo, &id_info, sizeof id_info)) {
+        identity.volume = id_info.VolumeSerialNumber;
+        static_assert(sizeof id_info.FileId.Identifier == sizeof identity.id);
+        std::memcpy(identity.id.data(), id_info.FileId.Identifier, identity.id.size());
+        known = true;
+    } else if (GetLastError() == ERROR_INVALID_PARAMETER) {
+        BY_HANDLE_FILE_INFORMATION information{};
+        if (GetFileInformationByHandle(file, &information)) {
+            identity.volume = information.dwVolumeSerialNumber;
+            const uint64_t index = (static_cast<uint64_t>(information.nFileIndexHigh) << 32U) |
+                                   information.nFileIndexLow;
+            std::memcpy(identity.id.data(), &index, sizeof index);
+            known = true;
+        }
+    }
+    CloseHandle(file);
+    if (!known) {
+        return std::nullopt;
+    }
+#else
+    struct stat information{};
+    if (::stat(path.c_str(), &information) != 0) {
+        return std::nullopt;
+    }
+    identity.volume = static_cast<uint64_t>(information.st_dev);
+    const auto inode = static_cast<uint64_t>(information.st_ino);
+    std::memcpy(identity.id.data(), &inode, sizeof inode);
+#endif
+    return identity;
 }
 BoundedRead read_bounded_confined(const std::filesystem::path& path, size_t limit,
                                   const std::filesystem::path& root) {

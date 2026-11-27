@@ -22,4 +22,9 @@ std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
 size_t available_cpus();
 // Worker count when the user gives none: one per available CPU (at least 1), at most `count`.
 size_t default_workers(size_t count);
+// P2 b3: worker count for the parallel frontend (the loader's prefetch waves) for count items.
+// cruxc `-j N` sets the cap (set_frontend_jobs; 0 = one per available CPU);
+// CRUX_FRONTEND_THREADS=N overrides it, so CRUX_FRONTEND_THREADS=1 runs the serial frontend.
+void set_frontend_jobs(size_t jobs);
+size_t frontend_workers(size_t count);
 } // namespace crux

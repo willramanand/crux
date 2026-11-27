@@ -1,6 +1,7 @@
 #include "codegen/pool.hpp"
 
 #include "crash.hpp"
+#include "crux.hpp"
 #include "stack.hpp"
 
 #include <algorithm>
@@ -94,5 +95,20 @@ size_t available_cpus() {
 }
 size_t default_workers(size_t count) {
     return std::max<size_t>(1, std::min(available_cpus(), count));
+}
+namespace {
+std::atomic<size_t> frontend_jobs{0};
+}
+void set_frontend_jobs(size_t jobs) {
+    frontend_jobs.store(jobs);
+}
+size_t frontend_workers(size_t count) {
+    size_t jobs = frontend_jobs.load();
+    if (const auto forced = environment_value("CRUX_FRONTEND_THREADS")) {
+        if (const auto parsed = parse_count(*forced); parsed && *parsed > 0) {
+            jobs = *parsed;
+        }
+    }
+    return jobs ? std::max<size_t>(1, std::min(jobs, count)) : default_workers(count);
 }
 } // namespace crux
