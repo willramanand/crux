@@ -6,7 +6,9 @@
 /// nothing is linked by a program that does not import `std::task` (rule 11 (b)).
 module std::task;
 
+import std::io;
 import std::memory;
+import std::os::wait;
 
 /// One poll's outcome.
 pub enum Poll<T> {
@@ -107,19 +109,68 @@ fn noop_clone(data: usize): usize {
 fn noop_release(data: usize) {}
 
 
-/// What one `poll` sees: the waker of the task being polled.
+/// What one `poll` sees: the waker of the task being polled and, under a reactor executor, the
+/// reactor native wake sources register with (D1059: reached through the context, never a
+/// global; leaves never name a backend).
 pub ref struct Context {
     current: &Waker;
+    hook: (&mut Reactor)?;
 }
 
-/// A context lending `waker` for one poll.
+/// A context lending `waker` for one poll, with no reactor.
 pub fn Context.from_waker(waker: &Waker): Context from waker {
-    return Context { current: waker };
+    return Context { current: waker, hook: null };
+}
+
+/// A context lending `waker` and `reactor` for one poll.
+pub fn Context.with_reactor(waker: &Waker, reactor: &mut Reactor): Context from waker, reactor {
+    return Context { current: waker, hook: move reactor };
 }
 
 /// The waker of the task being polled; a pending leaf clones it into its wake source.
 pub fn Context.waker(self: &Context): &Waker from self {
     return self.current;
+}
+
+/// Registers `source` with the polling executor's reactor, to wake `cx.waker()` once it is
+/// signalled: the registration (dropping it deregisters), or null when the executor has no
+/// reactor (the leaf then waits in place or reports that it cannot).
+pub fn Context.register(self: &mut Context, source: &wait::WaitHandle): Registration? fails io::Error {
+    if let reactor = &mut self.hook {
+        let registration = try reactor.register(source, self.current.clone());
+        return ok(move registration);
+    }
+    return ok(null);
+}
+
+/// Native wake sources for leaves (docs/architecture/async.md 2.3): a backend watches each
+/// registered handle / descriptor and wakes its waker once when it is signalled.
+pub interface Reactor {
+    /// Watches `source` until it is signalled, then wakes `waker` (once; a leaf still pending
+    /// registers again). The registration deregisters when dropped.
+    fn register(self: &mut Self, source: &wait::WaitHandle, waker: Waker): Registration fails io::Error;
+}
+
+/// One reactor watch; dropping it deregisters (a no-op once it fired). Cancelling a leaf =
+/// dropping it = dropping its registration: no wake after drop (D1061).
+pub struct Registration {
+    owner: usize;
+    id: u64;
+    release: fn(usize, u64);
+}
+
+/// A registration that runs `release(owner, id)` when dropped.
+///
+/// SAFETY: `release` tolerates an `id` that already fired, and `owner` stays valid until the
+/// registration drops (a reactor outlives the operations it drives).
+pub unsafe fn Registration.from_raw(owner: usize, id: u64, release: fn(usize, u64)): Registration {
+    return Registration { owner: owner, id: id, release: release };
+}
+
+drop fn Registration(self: &mut Registration) {
+    unsafe {
+        (self.release)(self.owner, self.id);
+    }
 }
 
 /// A value that finishes by being polled (a hand-written leaf, or the state machine of an

@@ -1420,3 +1420,187 @@ pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
 pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
     return err(0);
 }
+
+// R9 step 2: the std::task reactor's Linux backend (epoll + eventfd / timerfd, D1060).
+@target::os("linux")
+extern C fn epoll_create1(flags: c_int): c_int;
+@target::os("linux")
+extern C fn epoll_ctl(epoll: c_int, op: c_int, fd: c_int, event: u32*): c_int;
+@target::os("linux")
+extern C fn epoll_wait(epoll: c_int, events: u32*, count: c_int, millis: c_int): c_int;
+@target::os("linux")
+extern C fn eventfd(initial: c_uint, flags: c_int): c_int;
+@target::os("linux")
+extern C fn timerfd_create(clock: c_int, flags: c_int): c_int;
+@target::os("linux")
+extern C fn timerfd_settime(fd: c_int, flags: c_int, value: const i64*, old: c_size): c_int;
+
+const EPOLL_CLOEXEC: c_int = 524288;
+const EPOLL_CTL_ADD: c_int = 1;
+const EPOLL_CTL_DEL: c_int = 2;
+const EPOLLIN: u32 = 1;
+const EPOLLONESHOT: u32 = 1073741824;
+const EFD_CLOEXEC: c_int = 524288;
+const EFD_NONBLOCK: c_int = 2048;
+const TFD_CLOEXEC: c_int = 524288;
+const CLOCK_MONOTONIC: c_int = 1;
+
+/// The u32 words of one `struct epoll_event` (x86_64 packs it: events + u64 data = 3 words).
+/// D1081: aarch64 (4 words, unpacked) waits for the Linux arm64 target.
+pub(std) const EPOLL_EVENT_WORDS: usize = 3;
+
+/// A new epoll instance (close-on-exec).
+pub(std) fn epoll_new(): usize fails i32 {
+    var fd: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: no pointers.
+        unsafe {
+            fd = epoll_create1(EPOLL_CLOEXEC);
+        }
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    return ok(fd as usize);
+}
+
+/// Watches `fd` for readability, reporting `token` when it fires: once (EPOLLONESHOT) unless
+/// `level` (reported on every wait while readable).
+pub(std) fn epoll_add(epoll: usize, fd: usize, token: u64, level: bool) fails i32 {
+    var events = EPOLLIN | EPOLLONESHOT;
+    if (level) {
+        events = EPOLLIN;
+    }
+    var event: u32[3] = [events, token as u32, (token >> 32) as u32];
+    var status: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: `event` is a live epoll_event (x86_64 layout) for the call.
+        unsafe {
+            status = epoll_ctl(epoll as c_int, EPOLL_CTL_ADD, fd as c_int, &raw mut event[0]);
+        }
+    }
+    if (status < 0) {
+        return err(errno());
+    }
+    return ok();
+}
+
+/// Stops watching `fd` (a descriptor never added, or already closed, is ignored).
+pub(std) fn epoll_remove(epoll: usize, fd: usize) {
+    var event: u32[3] = [0, 0, 0];
+    @target::os("linux") {
+        // SAFETY: `event` is live for the call (kernels before 2.6.9 read it).
+        unsafe {
+            epoll_ctl(epoll as c_int, EPOLL_CTL_DEL, fd as c_int, &raw mut event[0]);
+        }
+    }
+}
+
+/// Waits for watched descriptors: their tokens written to `tokens` (at most its length), the
+/// count, 0 when `millis` ran out (no limit at or past i32::MAX). EINTR counts as 0.
+pub(std) fn epoll_wait_tokens(epoll: usize, tokens: SliceMut<u64>, millis: u64): usize fails i32 {
+    var limit: c_int = -1;
+    if (millis < MAX_POLL_MILLIS) {
+        limit = millis as c_int;
+    }
+    var events: u32[48] = [0; 48];
+    var max = tokens.len();
+    if (max > 16) {
+        max = 16;
+    }
+    var ready: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: `events` holds 16 x86_64 epoll_events, at least `max`.
+        unsafe {
+            ready = epoll_wait(epoll as c_int, &raw mut events[0], max as c_int, limit);
+        }
+    }
+    if (ready < 0) {
+        let code = errno();
+        if (code == EINTR) {
+            return ok(0);
+        }
+        return err(code);
+    }
+    let n = ready as usize;
+    for (var i: usize = 0; i < n; i += 1) {
+        let low = events[i * 3 + 1] as u64;
+        let high = events[i * 3 + 2] as u64;
+        tokens[i] = low | (high << 32);
+    }
+    return ok(n);
+}
+
+/// A new nonblocking eventfd (the reactor's cross-thread wake).
+pub(std) fn eventfd_new(): usize fails i32 {
+    var fd: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: no pointers.
+        unsafe {
+            fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        }
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    return ok(fd as usize);
+}
+
+/// Adds one to eventfd `fd` (any thread; failures are ignored: a full counter is still
+/// readable, so the waiter wakes).
+pub(std) fn eventfd_signal(fd: usize) {
+    var one: u64 = 1;
+    // SAFETY: `one` is 8 live bytes for the call.
+    unsafe {
+        write(fd as c_int, (&raw one).cast<u8>(), 8);
+    }
+}
+
+/// Resets eventfd or timerfd `fd` to unsignalled (reads its counter; nonblocking).
+pub(std) fn counter_drain(fd: usize) {
+    var value: u64 = 0;
+    // SAFETY: `value` is 8 live bytes for the call.
+    unsafe {
+        read(fd as c_int, (&raw mut value).cast<u8>(), 8);
+    }
+}
+
+/// A new nonblocking monotonic timerfd, unarmed.
+pub(std) fn timerfd_new(): usize fails i32 {
+    var fd: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: no pointers.
+        unsafe {
+            fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | EFD_NONBLOCK);
+        }
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    return ok(fd as usize);
+}
+
+/// Arms timerfd `fd` once, `secs` + `nanos` from now (a zero span fires at once: 1 ns).
+pub(std) fn timerfd_arm(fd: usize, secs: u64, nanos: u32) fails i32 {
+    var s = secs;
+    if (s > 9223372036854775807) {
+        s = 9223372036854775807;
+    }
+    var n = nanos as i64;
+    if (s == 0 && n == 0) {
+        n = 1;
+    }
+    // struct itimerspec { it_interval, it_value }: zero interval = one shot.
+    let spec: i64[4] = [0, 0, s as i64, n];
+    var status: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: `spec` is a live itimerspec for the call; no old value.
+        unsafe {
+            status = timerfd_settime(fd as c_int, 0, &raw spec[0], 0);
+        }
+    }
+    if (status < 0) {
+        return err(errno());
+    }
+    return ok();
+}

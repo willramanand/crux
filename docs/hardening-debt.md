@@ -2399,3 +2399,10 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   test_vendor_intrinsics_differential.
 - gap: aarch64 NEON, immediate / macro intrinsics (E0852), skipped row classes, per-row IR diff vs clang still
   open (slice 1 lines above).
+- R9 s2 reactor: Linux backend type-checked only (`check --target linux-x64`); no Linux runtime run yet, no
+  aarch64 epoll layout (D1081), macOS (kqueue) absent: `OsReactor.new` fails there (stdlib/std/task/reactor.cx).
+  Re-poll of a pending Sleep (EEXIST on a double EPOLL_CTL_ADD; fixed by dropping the old registration first)
+  is untested on Linux until test_std_task_reactor runs there (stdlib/std/task/timer.cx Sleep.poll).
+- R9 s2 reactor: `Registration` holds the reactor's address (raw); a registration moved out past the reactor's
+  life dangles (no lifetime tie, unsafe contract only); the OS waker's handle word goes stale after the reactor drops.
+- R9 s2 reactor: no cross-thread wake test (TSan), no 64-handle cap test, no stale-id release test.

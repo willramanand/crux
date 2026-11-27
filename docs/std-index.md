@@ -63,7 +63,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
 - `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
-- `std::task` (14 items, `stdlib/std/task.cx`)
+- `std::task` (19 items, `stdlib/std/task.cx`)
+- `std::task::reactor` (7 items, `stdlib/std/task/reactor.cx`)
+- `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (1 items, `stdlib/std/test.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (1 items, `stdlib/std/time.cx`)
@@ -1353,11 +1355,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Waker.wake` | fn | `pub fn Waker.wake(self: &Self)` | Schedules the task for another poll. |
 | `Waker.clone` | fn | `pub fn Waker.clone(self: &Self): Waker` | A second waker for the same task. |
 | `Waker.will_wake` | fn | `pub fn Waker.will_wake(self: &Self, other: &Waker): bool` | True when both wakers wake the same task the same way (a leaf keeps its registered waker when the next poll brings an equal one). |
-| `Context` | ref struct | `pub ref struct Context` | What one `poll` sees: the waker of the task being polled. |
-| `Context.from_waker` | fn | `pub fn Context.from_waker(waker: &Waker): Context from waker` | A context lending `waker` for one poll. |
+| `Context` | ref struct | `pub ref struct Context` | What one `poll` sees: the waker of the task being polled and, under a reactor executor, the reactor native wake sources register with (D1059: reached through the context, never a global; leaves nev... |
+| `Context.from_waker` | fn | `pub fn Context.from_waker(waker: &Waker): Context from waker` | A context lending `waker` for one poll, with no reactor. |
+| `Context.with_reactor` | fn | `pub fn Context.with_reactor(waker: &Waker, reactor: &mut Reactor): Context from waker, reactor` | A context lending `waker` and `reactor` for one poll. |
 | `Context.waker` | fn | `pub fn Context.waker(self: &Context): &Waker from self` | The waker of the task being polled; a pending leaf clones it into its wake source. |
+| `Context.register` | fn | `pub fn Context.register(self: &mut Context, source: &wait::WaitHandle): Registration? fails io::Error` | Registers `source` with the polling executor's reactor, to wake `cx.waker()` once it is signalled: the registration (dropping it deregisters), or null when the executor has no reactor (the leaf the... |
+| `Reactor` | interface | `pub interface Reactor` | Native wake sources for leaves (docs/architecture/async.md 2.3): a backend watches each registered handle / descriptor and wakes its waker once when it is signalled. |
+| `Registration` | struct | `pub struct Registration` | One reactor watch; dropping it deregisters (a no-op once it fired). |
+| `Registration.from_raw` | fn | `pub unsafe fn Registration.from_raw(owner: usize, id: u64, release: fn(usize, u64)): Registration` | A registration that runs `release(owner, id)` when dropped. |
 | `Operation` | interface | `pub interface Operation` | A value that finishes by being polled (a hand-written leaf, or the state machine of an `async fn` call). |
 | `block_on` | fn | `pub fn block_on<O: Operation>(var op: O): O.Output` | Runs `op` to completion on this thread, polling until it is ready (R9 step 1: a busy-poll with a no-op waker; leaves that need a wake source use a reactor executor). |
+
+## `std::task::reactor`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OsReactor` | struct | `pub struct OsReactor impl task::Reactor` | Registered wake sources and the wakers they fire. |
+| `OsReactor.new` | fn | `pub fn OsReactor.new(): OsReactor fails io::Error` | A reactor with no registrations. |
+| `OsReactor.len` | fn | `pub fn OsReactor.len(self: &Self): usize` | The live registrations (a dropped leaf's is gone at once, a fired one after its wake). |
+| `OsReactor.waker` | fn | `pub fn OsReactor.waker(self: &Self): task::Waker` | A waker that interrupts `wait` from any thread (it signals the wake source; the task it names is the one `block_on` drives). |
+| `OsReactor.register` | fn | `pub fn OsReactor.register(self: &mut Self, source: &wait::WaitHandle, waker: task::Waker ): task::Registration fails io::Error` |  |
+| `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a registered source is signalled (its waker fires once, its registration ends), `wake` is signalled, or `timeout` runs out (null: no limit). |
+| `OsReactor.block_on` | fn | `pub fn OsReactor.block_on<O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error` | Runs `op` to completion on this thread: polls it with this reactor in its context, and sleeps in `wait` while it is pending. |
+
+## `std::task::timer`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Sleep` | struct | `pub struct Sleep impl task::Operation` | The leaf `sleep` returns: an OS timer armed on its first poll. |
+| `sleep` | fn | `pub fn sleep(span: Duration): Sleep` | An operation that finishes `span` after its first poll. |
+| `Sleep.poll` | fn | `pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` |  |
 
 ## `std::test`
 

@@ -15166,6 +15166,20 @@ class Checker {
                                                                         : std::optional<Type>{});
             } else if (instance) {
                 expression(e->args[0]);
+                // R9: a reference to an interface reference (`if let r = &mut self.hook` over
+                // `(&mut I)?`) calls through the inner one: read it in place, no move.
+                while (e->args[0]->type.reference() && e->args[0]->type.element &&
+                       e->args[0]->type.element->interface_reference()) {
+                    auto deref = std::make_unique<Expr>();
+                    deref->kind = Expr::Dereference;
+                    deref->span = e->args[0]->span;
+                    deref->type = *e->args[0]->type.element;
+                    deref->is_place = true;
+                    deref->mutable_place = e->args[0]->type.form == Type::MutableReference &&
+                                           !through_shared(*e->args[0]);
+                    deref->args.push_back(std::move(e->args[0]));
+                    e->args[0] = std::move(deref);
+                }
                 function = any_method(e->args[0]->type, e->text, e->span);
                 if (function && !function->receiver) {
                     s.fail("E0102", "a factory/static method requires a type-qualified call",

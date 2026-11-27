@@ -1,0 +1,282 @@
+/// The OS reactor (R9 step 2, docs/architecture/async.md section 2.3): a `task::Reactor` over
+/// native wake sources plus a one-thread executor that sleeps in it between polls. Windows:
+/// `WaitForMultipleObjectsEx` over the registered handles and a wake event (at most 63
+/// registrations; IOCP joins with sockets). Linux: epoll + eventfd (D1060). Opt-in: nothing
+/// here is linked unless a program imports `std::task::reactor` (D1064).
+module std::task::reactor;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::collection::ArrayList;
+import std::io;
+import std::memory;
+import std::os::wait;
+import std::task;
+import std::time::Duration;
+
+/// Registered wake sources and the wakers they fire. Not moved while registrations of it live
+/// (it drives the operations holding them: `block_on` borrows it for their whole life).
+pub struct OsReactor impl task::Reactor {
+    // The cross-thread wake: a Win32 auto-reset event / a Linux eventfd; also `handles[0]`.
+    wake: usize;
+    // The epoll instance (Linux; 0 on Windows).
+    poller: usize;
+    // Watched raw handles / descriptors: `handles[i + 1]` belongs to `ids[i]` and `wakers[i]`.
+    handles: ArrayList<usize>;
+    ids: ArrayList<u64>;
+    wakers: ArrayList<task::Waker>;
+    next: u64;
+}
+
+type ReactorPtr = OsReactor*;
+
+// Past every OS cap: the sys layer waits with no limit.
+const FOREVER: u64 = 18446744073709551615;
+
+/// A reactor with no registrations.
+pub fn OsReactor.new(): OsReactor fails io::Error {
+    var reactor = OsReactor {
+        wake: 0,
+        poller: 0,
+        handles: ArrayList<usize>.new(),
+        ids: ArrayList<u64>.new(),
+        wakers: ArrayList<task::Waker>.new(),
+        next: 1,
+    };
+    try open(&mut reactor);
+    return ok(move reactor);
+}
+
+/// The live registrations (a dropped leaf's is gone at once, a fired one after its wake).
+pub fn OsReactor.len(self: &Self): usize {
+    return self.ids.len();
+}
+
+/// A waker that interrupts `wait` from any thread (it signals the wake source; the task it
+/// names is the one `block_on` drives).
+pub fn OsReactor.waker(self: &Self): task::Waker {
+    // SAFETY: the vtable entry points are thread-safe OS calls on a plain handle word;
+    // `release` has nothing to balance.
+    unsafe {
+        return task::Waker.from_raw(
+            self.wake, task::WakerVtable { wake: signal, clone: same, release: nothing });
+    }
+}
+
+pub fn OsReactor.register(
+    self: &mut Self,
+    source: &wait::WaitHandle,
+    waker: task::Waker
+): task::Registration fails io::Error {
+    let id = self.next;
+    self.next += 1;
+    try watch(self, source.as_raw() as usize, id);
+    self.ids.push(id);
+    self.wakers.push(move waker);
+    // SAFETY: `release` ignores ids no longer registered; the reactor outlives (and does not
+    // move under) the operations it drives.
+    unsafe {
+        let owner = (&raw mut *self).expose_provenance();
+        return ok(task::Registration.from_raw(owner, id, release));
+    }
+}
+
+/// Sleeps until a registered source is signalled (its waker fires once, its registration
+/// ends), `wake` is signalled, or `timeout` runs out (null: no limit).
+pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error {
+    var millis = FOREVER;
+    if let limit = timeout {
+        millis = limit.as_millis();
+        if (limit.subsec_nanos() % 1000000 != 0 && millis < FOREVER) {
+            millis += 1;
+        }
+    }
+    try wait_backend(self, millis);
+    return ok();
+}
+
+/// Runs `op` to completion on this thread: polls it with this reactor in its context, and
+/// sleeps in `wait` while it is pending. `op` is dropped (deregistering what it holds) before
+/// this returns.
+pub fn OsReactor.block_on<O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error {
+    let waker = self.waker();
+    while (true) {
+        var cx = task::Context.with_reactor(&waker, &mut *self);
+        match op.poll(&mut cx) {
+            .ready { value } => {
+                return ok(move value);
+            }
+            .pending => {}
+        }
+        try self.wait(null);
+    }
+}
+
+drop fn OsReactor(self: &mut OsReactor) {
+    if (self.poller != 0) {
+        sys::close_handle(self.poller);
+    }
+    if (self.wake != 0) {
+        sys::close_handle(self.wake);
+    }
+}
+
+@target::os("windows")
+fn open(reactor: &mut OsReactor) fails io::Error {
+    match sys::event_create() {
+        ok(event) => {
+            reactor.wake = event;
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    reactor.handles.push(reactor.wake);
+    return ok();
+}
+
+@target::family("posix")
+fn open(reactor: &mut OsReactor) fails io::Error {
+    match sys::epoll_new() {
+        ok(fd) => {
+            reactor.poller = fd;
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    match sys::eventfd_new() {
+        ok(fd) => {
+            reactor.wake = fd;
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    // Token 0 = the wake fd, level-triggered (drained on each report).
+    match sys::epoll_add(reactor.poller, reactor.wake, 0, true) {
+        ok() => {},
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    reactor.handles.push(reactor.wake);
+    return ok();
+}
+
+@target::os("windows")
+fn watch(reactor: &mut OsReactor, raw: usize, id: u64) fails io::Error {
+    if (reactor.handles.len() >= sys::MAX_WAIT_HANDLES) {
+        // ERROR_TOO_MANY_OPEN_FILES: one wait call takes at most 64 handles (D1082).
+        return err(io::Error.from_os(4));
+    }
+    reactor.handles.push(raw);
+    return ok();
+}
+
+@target::family("posix")
+fn watch(reactor: &mut OsReactor, raw: usize, id: u64) fails io::Error {
+    match sys::epoll_add(reactor.poller, raw, id, false) {
+        ok() => {},
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    reactor.handles.push(raw);
+    return ok();
+}
+
+@target::os("windows")
+fn wait_backend(reactor: &mut OsReactor, millis: u64) fails io::Error {
+    var fired: usize? = null;
+    match sys::handles_wait(reactor.handles.as_slice(), millis) {
+        ok(index) => {
+            fired = index;
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    // Index 0 is the auto-reset wake event: the wait consumed it.
+    if let index = fired {
+        if (index > 0) {
+            fire(reactor, index - 1);
+        }
+    }
+    return ok();
+}
+
+@target::family("posix")
+fn wait_backend(reactor: &mut OsReactor, millis: u64) fails io::Error {
+    var tokens: u64[16] = [0; 16];
+    var count: usize = 0;
+    match sys::epoll_wait_tokens(reactor.poller, &mut tokens, millis) {
+        ok(n) => {
+            count = n;
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+    for (var i: usize = 0; i < count; i += 1) {
+        if (tokens[i] == 0) {
+            sys::counter_drain(reactor.wake);
+        } else if let at = position(&*reactor, tokens[i]) {
+            fire(reactor, at);
+        }
+    }
+    return ok();
+}
+
+// Ends registration `at` and wakes its task.
+fn fire(reactor: &mut OsReactor, at: usize) {
+    let waker = unwatch(reactor, at);
+    waker.wake();
+}
+
+fn position(reactor: &OsReactor, id: u64): usize? {
+    for (var i: usize = 0; i < reactor.ids.len(); i += 1) {
+        if (reactor.ids[i] == id) {
+            return i;
+        }
+    }
+    return null;
+}
+
+// Drops registration `at` from the watch lists, handing back its waker.
+fn unwatch(reactor: &mut OsReactor, at: usize): task::Waker {
+    let raw = reactor.handles.remove(at + 1);
+    @target::family("posix") {
+        sys::epoll_remove(reactor.poller, raw);
+    }
+    discard reactor.ids.remove(at);
+    return reactor.wakers.remove(at);
+}
+
+// A `Registration`'s release: deregisters `id` from the reactor at `owner` (fired: no-op).
+fn release(owner: usize, id: u64) {
+    // SAFETY: `owner` is the live reactor that issued the registration (Registration.from_raw).
+    unsafe {
+        let reactor: OsReactor* = memory::transmute<ReactorPtr>(owner);
+        if let at = position(&*reactor, id) {
+            discard unwatch(&mut *reactor, at);
+        }
+    }
+}
+
+fn signal(data: usize) {
+    @target::os("windows") {
+        sys::event_set(data);
+    }
+    @target::family("posix") {
+        sys::eventfd_signal(data);
+    }
+}
+
+fn same(data: usize): usize {
+    return data;
+}
+
+fn nothing(data: usize) {}

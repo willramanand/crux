@@ -18811,6 +18811,106 @@ fn main(): i32 { return run(C { n: 0 }) as i32 + 2; }'''
         self.native(program % "u32", 42)
         self.reject(program % "i32", "E0413")
 
+    def test_std_task_reactor(self):
+        # R9 step 2 (docs/architecture/async.md 2.3): the OS reactor drives a parent leaf over
+        # two Sleep leaves (5 polls: 2 pending, 1 rearm, 1 spurious wake, 1 ready), a Sleep
+        # with no reactor blocks in place, dropping a pending Sleep deregisters (len 0), and the
+        # reactor's own waker ends a wait. The Linux backend (epoll / eventfd / timerfd) checks.
+        program = '''module main;
+
+import std::io;
+import std::task;
+import std::task::reactor::OsReactor;
+import std::task::timer;
+import std::time::Duration;
+
+// Ready only after its child sleep finished twice; counts its polls.
+struct Twice impl task::Operation {
+    sleep: timer::Sleep;
+    done: u32;
+    polls: u32;
+}
+type Twice.Output = u32;
+fn Twice.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    self.polls += 1;
+    match self.sleep.poll(cx) {
+        .ready { value } => {
+            if (value != null) {
+                return task::Poll<u32>.ready { value: 100 };
+            }
+            self.done += 1;
+            if (self.done == 2) {
+                return task::Poll<u32>.ready { value: self.polls };
+            }
+            self.sleep = timer::sleep(Duration.from_millis(10));
+            return self.poll(cx);
+        }
+        .pending => {
+            return task::Poll<u32>.pending;
+        }
+    }
+}
+
+fn run(): i32 fails io::Error {
+    // No reactor in the context: the leaf blocks in place.
+    if (task::block_on(timer::sleep(Duration.from_millis(5))) != null) {
+        return ok(1);
+    }
+    var reactor = try OsReactor.new();
+    let polls = try reactor.block_on(Twice { sleep: timer::sleep(Duration.from_millis(10)), done: 0, polls: 0 });
+    if (reactor.len() != 0) {
+        return ok(2);
+    }
+    // Cancelling = dropping: a pending sleep's registration goes with it.
+    {
+        var sleep = timer::sleep(Duration.from_secs(60));
+        let waker = reactor.waker();
+        var cx = task::Context.with_reactor(&waker, &mut reactor);
+        if (sleep.poll(&mut cx).is_ready()) {
+            return ok(3);
+        }
+    }
+    if (reactor.len() != 0) {
+        return ok(4);
+    }
+    // A wake from the reactor's waker ends a wait with nothing registered.
+    reactor.waker().wake();
+    try reactor.wait(null);
+    // polls: first poll (pending), wake -> ready + rearm pending, wake -> ready = 3.
+    return ok(39 + polls as i32);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(code) => {
+            return code;
+        },
+        err(e) => {
+            return 99;
+        },
+    }
+}'''
+        self.native(program, 44)
+        other = self.invoke("check", self.fixture(program), "--target", "linux-x64", "--format", "json")
+        self.assertEqual(other.returncode, 0, self.envelope(other))
+        # A method call through a reference to an optional interface reference's payload
+        # (`if let r = &mut self.hook`) reborrows the inner reference (was E0102 / E0205).
+        self.native('''module main;
+interface Count { fn bump(self: &mut Self): i32; }
+struct N impl Count { n: i32; }
+fn N.bump(self: &mut N): i32 { self.n += 1; return self.n; }
+ref struct Holder { hook: (&mut Count)?; }
+fn Holder.bump(self: &mut Holder): i32 {
+    if let r = &mut self.hook { return r.bump(); }
+    return 0;
+}
+fn main(): i32 {
+    var n = N { n: 40 };
+    var h = Holder { hook: &mut n };
+    discard h.bump();
+    return h.bump();
+}''', 42)
+
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
         # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed

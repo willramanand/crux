@@ -117,3 +117,11 @@ pub struct Context { .. }   // borrows the Waker for one poll
 - D1062: `Waker` is `Share + Transfer` (wake from any thread); `Context` is neither.
 - D1063: `gen fn` shares the transform but not `Operation` (iterators have no waker).
 - D1064: executors (`block_on`, `LocalExecutor`) live in std but are opt-in modules; multi-thread executor later.
+- D1080 (R9 s1): `Waker` holds its vtable by value (data word + 3 fn pointers, 4 words), not a pointer: a
+  `static` cannot hold fn addresses yet (E0862). Revisit when statics take fn addresses.
+- D1081 (R9 s2): Linux epoll_event is the x86_64 packed layout (3 u32 words); aarch64 (unpacked, 4 words) waits
+  for the Linux arm64 target.
+- D1082 (R9 s2): Windows v1 reactor = `WaitForMultipleObjectsEx` over the registered handles + one wake event
+  (at most 63 registrations, then `register` fails); IOCP joins when std has sockets. A registration fires once
+  (a pending leaf registers again on each pending poll; dropping it deregisters). The reactor's own waker
+  signals the wake source, so a fired source also costs one spurious poll.

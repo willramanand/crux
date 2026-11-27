@@ -1671,3 +1671,116 @@ pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
     }
     return ok();
 }
+
+// R9 step 2: the std::task reactor's wake sources (docs/architecture/async.md section 2.3).
+extern C fn CreateEventW(attributes: c_size, manual: c_int, initial: c_int, name: c_size): c_size;
+extern C fn SetEvent(event: c_size): c_int;
+extern C fn WaitForMultipleObjectsEx(
+    count: u32,
+    handles: const c_size*,
+    all: c_int,
+    millis: u32,
+    alertable: c_int
+): u32;
+
+/// Most handles one WaitForMultipleObjectsEx call takes (MAXIMUM_WAIT_OBJECTS).
+pub(std) const MAX_WAIT_HANDLES: usize = 64;
+
+/// A new auto-reset, unsignalled event (the reactor's cross-thread wake).
+pub(std) fn event_create(): usize fails i32 {
+    var event: c_size = 0;
+    var code: u32 = 0;
+    // SAFETY: no attributes, no name.
+    unsafe {
+        event = CreateEventW(0, 0, 0, 0);
+        if (event == 0) {
+            code = GetLastError();
+        }
+    }
+    if (event == 0) {
+        return err(win32_code(code));
+    }
+    return ok(event);
+}
+
+/// Signals `event` (any thread; a closed handle is a failed call, ignored).
+pub(std) fn event_set(event: usize) {
+    // SAFETY: SetEvent reads no caller memory.
+    unsafe {
+        SetEvent(event);
+    }
+}
+
+/// Waits until one of `handles` is signalled or `millis` runs out (INFINITE past the cap):
+/// the lowest signalled index, or null on the timeout.
+pub(std) fn handles_wait(handles: Slice<usize>, millis: u64): usize? fails i32 {
+    var limit = INFINITE;
+    if (millis < INFINITE as u64) {
+        limit = millis as u32;
+    }
+    let count = handles.len() as u32;
+    var status: u32 = 0;
+    var code: u32 = 0;
+    // SAFETY: `handles` is a live slice of `count` (at most MAX_WAIT_HANDLES, the caller's
+    // bound) handles for the whole call; usize and c_size share one layout.
+    unsafe {
+        status = WaitForMultipleObjectsEx(count, handles.as_ptr().cast<c_size>(), 0, limit, 0);
+        if (status == WAIT_FAILED) {
+            code = GetLastError();
+        }
+    }
+    if (status == WAIT_TIMEOUT) {
+        return ok(null);
+    }
+    if (status < count) {
+        return ok(status as usize);
+    }
+    if (status >= WAIT_ABANDONED && status < WAIT_ABANDONED + count) {
+        return ok((status - WAIT_ABANDONED) as usize);
+    }
+    return err(win32_code(code));
+}
+
+const WAIT_FAILED: u32 = 4294967295;
+
+/// A new unarmed high-resolution waitable timer (a manual-reset handle `timer_arm` sets).
+pub(std) fn timer_create(): usize fails i32 {
+    var timer: c_size = 0;
+    var code: u32 = 0;
+    // SAFETY: no attributes, no name; flags / access are documented constants.
+    unsafe {
+        timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION | 1,
+                                       TIMER_ALL_ACCESS);
+        if (timer == 0) {
+            code = GetLastError();
+        }
+    }
+    if (timer == 0) {
+        return err(win32_code(code));
+    }
+    return ok(timer);
+}
+
+/// Arms `timer` to signal once `secs` + `nanos` from now (100 ns units, rounded up).
+pub(std) fn timer_arm(timer: usize, secs: u64, nanos: u32) fails i32 {
+    let limit: u64 = 922337203685;
+    var ticks: i64 = 9223372036854775807;
+    if (secs < limit) {
+        ticks = (secs * 10000000 + ((nanos as u64) + 99) / 100) as i64;
+    }
+    // Negative = relative to now; zero would mean an absolute time in 1601 (already due).
+    let due: i64 = 0 - ticks;
+    var set: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `due` is a live local for the call; no completion routine.
+    unsafe {
+        set = SetWaitableTimer(timer, &raw due, 0, 0, 0, 0);
+        if (set == 0) {
+            code = GetLastError();
+        }
+    }
+    if (set == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
