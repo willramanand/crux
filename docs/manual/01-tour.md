@@ -204,7 +204,8 @@ fn main(): i32 {
 ```
 
 A constant can also be an array or struct literal whose elements are constants (`[0.0; 4]`,
-`Vec2 { x: 1.0, y: HALF }`), and so can a field default. Each use is a fresh copy of the value, so
+`Vec2 { x: 1.0, y: HALF }`) or the `null` of an optional type (`target: Key? = null`), and so can
+a field default. Each use is a fresh copy of the value, so
 a constant can be named before its declaration and cannot be written to:
 
 ```crux run expect-exit=7

@@ -1552,12 +1552,14 @@ inline const Expr* static_view_literal(const Constant& c) {
     return x.kind == Expr::Integer && view ? &x : nullptr;
 }
 // PF1.c (P-007): a composite constant (`const ZERO: f32[4] = [0.0; 4]`, a struct literal of
-// constants): no global; each use is a copy of its checked literal tree.
+// constants): no global; each use is a copy of its checked literal tree. RF2.d.2 (F-041): a
+// `null` of an optional type (`target: Key? = null`) is one too.
 inline bool composite_constant(const Constant& c) {
     const Expr& x = *c.expr;
     return !x.constant && !x.floating_constant &&
            (x.kind == Expr::ArrayLiteral || x.kind == Expr::ArrayRepeat ||
-            x.kind == Expr::Initializer || x.kind == Expr::Variant);
+            x.kind == Expr::Initializer || x.kind == Expr::Variant ||
+            (x.kind == Expr::Null && c.type.form == Type::Optional));
 }
 struct Import {
     std::string path, alias;

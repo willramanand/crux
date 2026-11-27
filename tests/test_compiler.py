@@ -10492,6 +10492,21 @@ fn main():i32{
                   " + f(100);\n}\n")
         self.native(source, exit_code=152)
 
+    def test_optional_null_field_default_and_constant(self):
+        # RF2.d.2 (Rhift F-041): `target: Key? = null` with a struct Key was E0901 "composite
+        # constants are not implemented"; a `null` of an optional type is a composite constant.
+        source = ("module main;\nstruct Key { id: u64; slot: u32; }\nconst NONE: Key? = null;\n"
+                  "struct Desc { target: Key? = null; p: i32? = null; n: i32 = 3; }\n"
+                  "fn main(): i32 {\n    let d = Desc { .. };\n"
+                  "    if let k = d.target { return 1; }\n    if let q = d.p { return 2; }\n"
+                  "    if let k = NONE { return 4; }\n"
+                  "    let e = Desc { target: Key { id: 1, slot: 2 }, .. };\n"
+                  "    if let k = e.target { return d.n + k.slot as i32; }\n    return 9;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, exit_code=5, mode=mode)
+        self.reject("module main;\nconst X: i32 = null;\nfn main(): i32 { return 0; }\n", "E0102")
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through

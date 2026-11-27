@@ -16824,7 +16824,8 @@ class Checker {
         // PF1.c (P-007): an array / struct literal of constants, checked late (struct fields
         // resolved); each use is a copy of the checked tree (composite_use).
         if (c.late && (composite_constant(c) || c.expr->kind == Expr::Name) &&
-            (c.type.form == Type::Array || (c.type.form == Type::Named && c.type.bits() == 0))) {
+            (c.type.form == Type::Array || c.type.form == Type::Optional ||
+             (c.type.form == Type::Named && c.type.bits() == 0))) {
             constant_initializer = true;
             expression(c.expr, c.type);
             constant_initializer = false;
