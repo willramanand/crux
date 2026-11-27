@@ -512,6 +512,11 @@ def unsound_legs(crux, work):
     for method in ("Write", "View", "Jump", "Slot", "Token", "GetHandle"):
         expect(f"address-like value keeps IHole.{method} unsafe", unsafe(method),
                wrapper_line(text, f"IHole.{method}"))
+    expect("F-029: an anonymous inner union / struct holding an address or raw pointer keeps "
+           "the wrapper unsafe; a pointer-free one stays safe",
+           unsafe("Prebuild") and unsafe("SetRange") and
+           wrapper_line(text, "IHole.SetPlain") ==
+           "pub fn IHole.SetPlain(self: &IHole, pDesc: &HOLE_PLAIN_DESC) {", text)
     expect("non-const character pointers stay raw in every direction",
            unsafe("Rename") and unsafe("Fill") and unsafe("Mark") and
            "&mut WCHAR" not in text and "&mut c_char" not in text, text)
@@ -551,7 +556,7 @@ def unsound_legs(crux, work):
                "SetSized", "GetCounted", "SetOne", "SetAt", "Write", "View", "Jump", "Slot",
                "Token", "GetHandle", "Rename", "Fill", "Mark", "Make", "MakeCall", "MakeLic",
                "Aggregate", "Control", "Controlled", "Wrap", "WrapOuter", "Keep", "KeepOpt",
-               "Use", "Advise")), text)
+               "Use", "Advise", "Prebuild", "SetRange", "SetPlain")), text)
     typo = work / "unsound" / "typo.toml"
     typo.write_text('schema = 1\n[[single]]\ninterface = "IHole"\nmethod = "SetOne"\n'
                     'param = "pTargte"\n[[address]]\ntype = "HOLE_TOKNE"\n'

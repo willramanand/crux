@@ -2588,7 +2588,12 @@ class Generator {
             definition,
             [](CXCursor child, CXCursor, CXClientData data) {
                 auto& w = *static_cast<Walk*>(data);
-                if (child.kind == CXCursor_FieldDecl) {
+                // F-029: a C11 anonymous member (`union { .. };`, RF1.e `Outer_N`) has no
+                // FieldDecl, so its record is walked here (a union is never pointer-free).
+                const bool anonymous =
+                    (child.kind == CXCursor_StructDecl || child.kind == CXCursor_UnionDecl) &&
+                    w.self->clang_.clang_Cursor_isAnonymousRecordDecl(child);
+                if (child.kind == CXCursor_FieldDecl || anonymous) {
                     w.ok = w.ok && w.self->pointer_free(w.self->clang_.clang_getCursorType(child),
                                                         w.depth + 1);
                 }

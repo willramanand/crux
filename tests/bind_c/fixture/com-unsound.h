@@ -52,6 +52,29 @@ typedef struct HOLE_POINT {
     int x;
     int y;
 } HOLE_POINT;
+/* F-029: an anonymous inner union / struct (RF1.e `Outer_N`) has no FieldDecl; its members taint
+   the record like named fields (d3d12.h D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS). */
+typedef struct HOLE_INPUTS {
+    UINT Type;
+    union {
+        HOLE_GPU_VIRTUAL_ADDRESS InstanceDescs;
+        const HOLE_POINT* const* ppGeometryDescs;
+    };
+} HOLE_INPUTS;
+typedef struct HOLE_RANGE_DESC {
+    UINT Kind;
+    struct {
+        HOLE_GPU_VIRTUAL_ADDRESS StartAddress;
+        UINT64 SizeInBytes;
+    };
+} HOLE_RANGE_DESC;
+typedef struct HOLE_PLAIN_DESC {
+    UINT Kind;
+    struct {
+        UINT Width;
+        UINT Height;
+    };
+} HOLE_PLAIN_DESC;
 
 DEFINE_GUID(IID_IHole, 0x11121314, 0x1516, 0x1718, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20);
 
@@ -88,6 +111,9 @@ typedef struct IHoleVtbl {
     void(STDMETHODCALLTYPE* Slot)(IHole* This, HOLE_SLOT Where);
     void(STDMETHODCALLTYPE* Token)(IHole* This, HOLE_TOKEN Where);
     void(STDMETHODCALLTYPE* GetHandle)(IHole* This, _Out_ HOLE_CPU_DESCRIPTOR_HANDLE* pOut);
+    void(STDMETHODCALLTYPE* Prebuild)(IHole* This, _In_ const HOLE_INPUTS* pDesc);
+    void(STDMETHODCALLTYPE* SetRange)(IHole* This, _In_ const HOLE_RANGE_DESC* pDesc);
+    void(STDMETHODCALLTYPE* SetPlain)(IHole* This, _In_ const HOLE_PLAIN_DESC* pDesc);
     /* 4. A non-const character pointer is a string buffer in every direction. */
     HRESULT(STDMETHODCALLTYPE* Rename)(IHole* This, __RPC__inout LPWSTR name);
     HRESULT(STDMETHODCALLTYPE* Fill)(IHole* This, _Out_ WCHAR* text);
