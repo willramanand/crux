@@ -71,7 +71,8 @@ struct CguKeyContext {
 // the same for each provider unit and the transitive layout of its instances' type arguments
 // (PF1.a); then the entry flag, bucket and bucket count.
 // Fields are length-prefixed, so no two inputs share an encoding. Calls
-// interface_surface_hash (single thread). `source_bytes_hashed` (optional) grows by the source bytes hashed.
+// interface_surface_hash (single thread). `source_bytes_hashed` (optional) grows by the source
+// bytes hashed.
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              uint64_t* source_bytes_hashed = nullptr);
