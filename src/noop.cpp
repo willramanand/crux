@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cstdlib>
 #include <sstream>
 #include <string_view>
 #include <system_error>
@@ -53,14 +54,19 @@ std::string Timings::json(bool llvm_loaded) const {
     out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
         << ",\"llvm_loaded\":" << (llvm_loaded ? "true" : "false") << ",\"milliseconds\":{";
     size_t i = 0;
+    std::string nested;
     for (const auto& [name, ms] : stages) {
         out << (i++ ? "," : "") << json_string(name) << ':' << ms;
-        if (!nested_stage(name)) {
+        if (nested_stage(name)) {
+            // Listed so readers sum the top-level stages without copying nested_stage().
+            nested += (nested.empty() ? "" : ",") + json_string(name);
+        } else {
             timed += ms;
         }
     }
     const auto& c = counters;
-    out << "},\"total_ms\":" << total << ",\"untimed_ms\":" << std::max(0.0, total - timed)
+    out << "},\"nested_stages\":[" << nested << "],\"total_ms\":" << total
+        << ",\"untimed_ms\":" << std::max(0.0, total - timed)
         << ",\"counters\":{\"functions_lowered\":" << c.functions_lowered
         << ",\"ir_instructions\":" << c.ir_instructions << ",\"cgus_built\":" << c.cgus_built
         << ",\"cgus_reused\":" << c.cgus_reused << ",\"processes_spawned\":" << c.processes_spawned
@@ -91,6 +97,12 @@ void Timings::adopt_driver_origin() {
     if (!value) {
         return;
     }
+    // The origin is for this cruxc only: drop it so linkers / tools it spawns never inherit it.
+#ifdef _WIN32
+    _putenv_s("CRUX_INTERNAL_TIMINGS_ORIGIN", ""); // an empty value removes it
+#else
+    ::unsetenv("CRUX_INTERNAL_TIMINGS_ORIGIN");
+#endif
     // steady_clock is one system-wide monotonic clock on both hosts (QPC, CLOCK_MONOTONIC), so a
     // parent's reading is comparable here. Malformed or future values are ignored.
     const auto colon = value->find(':');

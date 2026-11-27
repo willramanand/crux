@@ -21580,8 +21580,10 @@ fn main(): i32 {
                      "metadata"):
             self.assertIn(name,stages,name)
         self.assertNotIn("driver",stages)  # cruxc alone: no driver origin
-        top=sum(ms for name,ms in stages.items()
-                if "." not in name and name not in ("llvm_ir","object_generation","sink_check"))
+        nested=set(cold["nested_stages"])  # cruxc names its nested stages (one source)
+        self.assertIn("load_modules.read",nested); self.assertIn("llvm_ir",nested)
+        self.assertNotIn("link",nested)
+        top=sum(ms for name,ms in stages.items() if name not in nested)
         self.assertGreaterEqual(cold["total_ms"],top)
         self.assertAlmostEqual(cold["untimed_ms"],cold["total_ms"]-top,delta=0.01)
         counters=cold["counters"]
