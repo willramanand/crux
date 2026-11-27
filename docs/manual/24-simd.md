@@ -140,6 +140,41 @@ fn main(): i32 {
 }
 ```
 
+## Vendor intrinsics
+
+`std::arch::x86_64` has Intel's intrinsics under their exact names (`_mm_add_ps`,
+`_mm256_fmadd_ps`, `_mm_crc32_u32`), SSE through AVX-512, lowered to the same IR clang's
+headers produce. The table is generated from the pinned clang, so a program naming none pays
+nothing. The vector types are `distinct` over `Simd`: `M128.from_repr(v)` wraps a `f32x4`,
+`m.repr()` unwraps, and integer vectors (`M128i`, `M256i`, `M512i`) keep clang's `i64` lanes
+while the intrinsic picks the lane width. Each intrinsic carries its features, checked the same
+way as a `@codegen::target_feature` call (E0851 outside a guard, a matching function, the
+profile or `unsafe`). Pointer-taking intrinsics (`_mm_loadu_ps`) need `unsafe` (E0830), and
+naming one on another target is E0802. Intrinsics that take an immediate (`_mm_shuffle_ps`) and
+`std::arch::aarch64` are not available yet.
+
+```crux run expect-exit=0
+module main;
+import std::arch;
+import std::arch::x86_64;
+import std::arch::x86_64::M128;
+
+fn main(): i32 {
+    let a = M128.from_repr(f32x4.splat(1.5));
+    let sum = x86_64::_mm_add_ps(a, a).repr();
+    if (sum.reduce_add() != 12.0) {
+        return 1;
+    }
+    if (arch::has_feature("avx")) {
+        let two = x86_64::_mm256_set1_ps(2.0);
+        if (x86_64::_mm256_mul_ps(two, two).repr().reduce_add() != 32.0) {
+            return 2;
+        }
+    }
+    return 0;
+}
+```
+
 ## Linear algebra
 
 `std::math::linalg` holds the graphics types built on these vectors: `Vec2` / `Vec4` / `Quat`

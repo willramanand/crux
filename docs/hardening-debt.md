@@ -2359,3 +2359,16 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   crux panic flags / [lib] fields, allowlist `@target::os` / `name?`) | docs/manual.
 - gap: no cross-target `--emit-header` (build of a foreign target is E0901 before the header is written) |
   src/main.cpp header emit.
+
+## H7.5 slice 1 (`h7-5`, fast mode)
+- gap: aarch64 NEON (`arm_neon.h` rows, `std::arch::aarch64`) not generated | scripts/gen_arch_intrinsics.py.
+- gap: immediate / macro intrinsics (`_mm_shuffle_ps`, `_mm_extract_epi32`, E0852 ranges) absent | generator + checker.
+- gap: skipped row classes (fp16 / bf16 / MMX / `long` types, multi-block, freeze, gep, masked memory, fcmp beyond 7
+  predicates; 1489 rows) | scripts/gen_arch_intrinsics.py skip counts.
+- skipped: differential vs clang twins on random inputs (roadmap check) + per-row IR text diff vs clang (equal by
+  construction; isel build of every row only) | tests/test_compiler.py test_vendor_intrinsics_every_row.
+- skipped: hello world time / size not re-measured with the 1.17 MB table linked into cruxc (table lazy, no program
+  cost) | src/arch_intrinsics.cpp.
+- skipped: std-index ignores `distinct` decls -> M128.. not listed | scripts/gen_std_index.py.
+- carry (H7.4 slice 2 guard forms `let ok = has_feature(..)`, while, match) still open: not cheap (needs flow facts
+  on bools) | src/checker.cpp target_feature_need.

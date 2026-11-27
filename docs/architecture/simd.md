@@ -259,6 +259,17 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   until the D-H7.3 hidden-pointer ABI lands: LLVM passes `<8 x float>` in YMM only with AVX, so a caller
   without the feature passes it differently (measured: segfault at O0). Alt: implement D-H7.3 now (abi.cpp,
   parallel lane) or pass by pointer only for feature fns (two ABIs).
+- D-C391 (H7.5) A vendor call lowers to an internal `alwaysinline` thunk `@crux.arch.<name>` per CGU carrying the
+  row's `target-features`; vectors over 16 bytes cross it by pointer (params = ptr + pointee slot, result = sret),
+  so a caller without AVX never passes YMM / ZMM in registers. LLVM inlines it only where the caller has the
+  features; elsewhere (under `unsafe`) it stays a real call = still correct. Alt: inline body in caller (wrong
+  ISA selection without caller features) or by-value thunk (ABI mismatch across feature sets).
+- D-C392 (H7.5) Bodies come from one `-O1 -S -emit-llvm` compile of every intrinsic's address with all features
+  on (`-mavx512f` + `-target-feature +f` each); rows outside the replayable IR subset (multi-block, freeze, gep,
+  masked memory, other fcmp predicates) are skipped with a counted reason, not hand-written. Alt: clang AST
+  builtin lowering table (re-implements clang CodeGen).
+- D-C393 (H7.5) Integer vendor types keep clang's `i64` lanes (`M128i: i64x2`); the intrinsic picks the lane
+  width. Alt: per-width `M128i8..` types (not Intel's surface, rule 9 exact names).
 - D-C385 (H7.4) `arch::has_feature` takes a text literal only (E0102 otherwise) and the guard recognises
   only an `&&` chain of such calls as the whole `if` condition (no `let` flags, no `!`, no early-return form).
   Detection word lives in the panic runtime object (runtime/cpu.c `crux_cpu_features`, bit 63 = filled,
@@ -460,3 +471,14 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   else pushes the names for the rest of the block (Stmt::Block, `exit_guard`). Left: freestanding
   E0813 (no freestanding target in the table yet), D-H7.8 generated list (pinned `llc`), aarch64
   run-time tests (no host; 5 triples syntax-checked), `let ok = has_feature(..)` bindings.
+- H7.5 slice 1 (`h7-5`, fast mode): `scripts/gen_arch_intrinsics.py` (pinned clang check, text `-ast-dump`
+  of `immintrin.h` -> names, C signatures, `TargetAttr` features; all-features `-O1` IR -> bodies, normalized;
+  `--check` regenerates + diffs) -> `src/codegen/arch_intrinsics.inc` (3449 rows; skipped 1489: C type outside
+  slice 1149, call form 74, call operand 64, line form 121, memory intrinsic 36, freeze 9, gep 4, fcmp 10, cast 9,
+  select 4, no signature 9; macro / immediate intrinsics absent). Table `src/arch_intrinsics.*` (lazy map).
+  `stdlib/std/arch/x86_64.cx` = `distinct` M128..M512i. Checker `vendor_intrinsic`: arch E0802, arity E0102,
+  pointer args outside `unsafe` E0830, features via `target_feature_need` E0851 (same guards as H7.4).
+  Lowering `src/lowering/arch.cpp` replays row IR (new `CastOp::Bitcast`, `Attribute::AlwaysInline`), D-C391.
+  Tests `test_vendor_intrinsics_{run,contexts,every_row}` (every row builds `--emit-obj` debug + release,
+  ~2.5 s each; generator `--check` when the pinned clang is present). Left: aarch64 NEON, immediate intrinsics,
+  skipped row classes, differential vs clang twins (debt `## H7.5 slice 1`).

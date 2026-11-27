@@ -964,6 +964,8 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       Slice 1 done (`h7-4`, x86-64); slice 2 done (`h7-4b`: review shoulds, aarch64 detection, closures, early-exit guards; simd.md Notes "H7.4 slice 2"). Left -> hardening-debt.md `## H7.4 slice 2` (freestanding E0813, D-H7.8 list).
 - [ ] H7.5 [O] Generated `std::arch::x86_64` (SSE-AVX-512) + `aarch64` (NEON). Check: differential vs clang
       `immintrin.h` / `arm_neon.h` twins on random inputs (aarch64 analysis-only until an ARM host)
+      Slice 1 done (`h7-5`: x86_64 generator + table + thunk lowering, 3449 rows; simd.md Notes "H7.5 slice 1").
+      Left -> hardening-debt.md `## H7.5 slice 1` (aarch64, immediates, skipped rows, differential).
 - [ ] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
       (`docs/PERFORMANCE.md` "H7"); gates
 - [x] H7.7 [O] (H7m) CR scalar math f32 / f64: vendored LLVM libc in builtins.a, compiler-known methods,
