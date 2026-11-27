@@ -619,7 +619,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.text == "uninit_value") {
             return; // H2.3c: Uninit.new leaves the slot unwritten (no store at all)
         }
-        if (e.text == "link_table" || e.text == "reflect_descriptor") {
+        if (e.text == "reflect_descriptor") {
             // H9.2b: the StringView holds the static text's {ptr, len} as field 0 (D780).
             fn.store(pointer_method(e, nullptr), fn.field(dest, 0));
             return;
@@ -1487,15 +1487,6 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         }
         consume(value);
         return {};
-    }
-    // H9.2b (D-C69): `std::dylib`'s symbol-table descriptor of this instance's table type.
-    if (op == "link_table") {
-        std::string why;
-        const auto text = link_table_descriptor(program, e.cast_type, why);
-        if (!text) {
-            source->fail("E0872", why + " ('link_table')", e.span);
-        }
-        return text_view(*text);
     }
     // L-7 slice 1: std::reflect's descriptor text / FieldKind code of this instance's type.
     if (op == "reflect_descriptor") {

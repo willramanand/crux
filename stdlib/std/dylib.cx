@@ -28,6 +28,7 @@ module std::dylib;
 import std::collection::ArrayList;
 import std::collection;
 import std::memory;
+import std::reflect;
 import std::path::PathLike;
 import std::path::PathView;
 import std::string::String;
@@ -274,46 +275,34 @@ pub struct Loaded<T> {
     library: Library;
 }
 
-// The compiler-built descriptor of table type `T`: per field `r` (required) or `o` (optional),
-// its C symbol (the field name or `@link::name`), NUL. E0872 holds every field of `T` to one
-// pointer word, so field i is word i.
-@runtime::builtin fn link_table<T>(): StringView;
-
-// The index of the NUL that ends the symbol starting at `at` in a descriptor.
-fn symbol_end(spec: Slice<u8>, at: usize): usize {
-    var end = at;
-    while (spec[end] != 0) {
-        end += 1;
-    }
-    return end;
-}
-
-/// Resolves every field of the `c struct` table `T` (each an `extern C fn(..)` pointer, a raw
-/// pointer or an optional of either; E0872 names any other field) from this library and keeps
-/// both together. A field's symbol is its name or its `@link::name("sym")`. A missing optional
-/// field is null; a missing required one fails with `missing` naming the symbol. Unsafe: nothing
-/// checks that a symbol has its field's type.
+/// Resolves every field of the `reflect c struct` table `T` (each `pub` and an `extern C fn(..)`
+/// pointer, a raw pointer or an optional of either; E0872 names any other field) from this
+/// library and keeps both together. The fields come from `T`'s std::reflect descriptor; a
+/// field's symbol is its name or its `@link::name("sym")`. A missing optional field is null; a
+/// missing required one fails with `missing` naming the symbol. Unsafe: nothing checks that a
+/// symbol has its field's type.
 pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError {
-    let spec = link_table<T>().bytes();
     var slot = memory::Uninit<T>.new();
-    let words = slot.as_mut_ptr().cast<u8*?>();
-    var at: usize = 0;
-    var index: usize = 0;
-    while (at < spec.len()) {
-        let end = symbol_end(spec, at);
-        var message = ArrayList<u8>.new();
-        let found = sys::dylib_symbol(self.handle, spec[at + 1..end + 1], &mut message);
-        if (found == null && spec[at] == 114) {
-            return err(
-                fail(DylibErrorKind.missing, spec[at + 1..end], message.as_slice())
-            );
+    let base = slot.as_mut_ptr().cast<u8>();
+    var fields = reflect::fields<T>();
+    while (true) {
+        if let f = fields.next() {
+            let symbol = f.link_name_c();
+            var message = ArrayList<u8>.new();
+            let found = sys::dylib_symbol(self.handle, symbol, &mut message);
+            if (found == null && !f.is_optional()) {
+                return err(fail(
+                    DylibErrorKind.missing, symbol[0..symbol.len() - 1], message.as_slice()
+                ));
+            }
+            // SAFETY: E0872 makes every field of T one pub pointer word at its descriptor
+            // offset inside `slot`.
+            unsafe {
+                base.add(f.offset).cast<u8*?>().write(found);
+            }
+        } else {
+            break;
         }
-        // SAFETY: word `index` lies inside `slot` (one pointer word per field of T).
-        unsafe {
-            words.add(index).write(found);
-        }
-        index += 1;
-        at = end + 1;
     }
     // SAFETY: the loop wrote every word: each field of T.
     unsafe {
@@ -332,24 +321,25 @@ pub fn Loaded.fns(self: &Self): &T from self {
 /// types, and keeping whatever owns the addresses (instance, device, context) alive while the
 /// table is used is the caller's obligation.
 pub unsafe fn resolve_table<T>(lookup: &mut FnMut(const c_char*): void*?): T fails DylibError {
-    let spec = link_table<T>().bytes();
     var slot = memory::Uninit<T>.new();
-    let words = slot.as_mut_ptr().cast<void*?>();
-    var at: usize = 0;
-    var index: usize = 0;
-    while (at < spec.len()) {
-        let end = symbol_end(spec, at);
-        let name = spec[at + 1..end + 1].as_ptr().cast<c_char>();
-        let found = lookup(name);
-        if (found == null && spec[at] == 114) {
-            return err(fail(DylibErrorKind.missing, spec[at + 1..end], "".bytes()));
+    let base = slot.as_mut_ptr().cast<u8>();
+    var fields = reflect::fields<T>();
+    while (true) {
+        if let f = fields.next() {
+            let symbol = f.link_name_c();
+            let found = lookup(symbol.as_ptr().cast<c_char>());
+            if (found == null && !f.is_optional()) {
+                return err(
+                    fail(DylibErrorKind.missing, symbol[0..symbol.len() - 1], "".bytes())
+                );
+            }
+            // SAFETY: as `load_table`: one pub pointer word per field at its descriptor offset.
+            unsafe {
+                base.add(f.offset).cast<void*?>().write(found);
+            }
+        } else {
+            break;
         }
-        // SAFETY: word `index` lies inside `slot` (one pointer word per field of T).
-        unsafe {
-            words.add(index).write(found);
-        }
-        index += 1;
-        at = end + 1;
     }
     // SAFETY: the loop wrote every word: each field of T.
     unsafe {

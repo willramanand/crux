@@ -947,6 +947,15 @@ class Instantiator {
             for (const auto& argument : e.instance_call->args) {
                 call->args.push_back(substitute(argument));
             }
+            // L-7 slice 2: a table loader called from a generic body checks its table type
+            // here, once the instance makes it concrete (the checker skipped a parameter).
+            if (call->generic->foreign_table && !call->args.empty() &&
+                !mentions_parameter(call->args[0])) {
+                std::string why;
+                if (!symbol_table_shape(program, call->args[0], why)) {
+                    fail(current_unit, "E0872", why + " ('" + call->generic->name + "')", e.span);
+                }
+            }
             c->link_name = instance_link_name(call->generic->link_name, call->args);
             c->instance_call = call;
             pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});

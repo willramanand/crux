@@ -138,9 +138,31 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
   (views of linear elements are staged), so their out-of-range panic is now an assert (P0009, same text).
   Std `Store<T>` does not exist yet (R5): its handle tables get the same rule when it lands.
 
+- D1072 (L-7 s2): a dylib table is a `reflect c struct` whose fields are all `pub` (E0872 names a private
+  one): std::reflect lists only pub fields, and a field std skips would stay uninitialized. Tables
+  written before this slice add `reflect` + `pub` (no compat path, early stage).
+- D1073 (L-7 s2): the descriptor grows two entries per field, `optional` (1 for an `X?` field) and the
+  `@link::name` text (empty without one); std::reflect exposes them as `FieldInfo.is_optional()`,
+  `link_name()` and `link_name_c()` (the bytes plus their NUL, a C string), all public: a serializer or
+  binder may want the C name too.
+- D1074 (L-7 s2): with `link_table` gone, a loader called from a generic body checks its table type
+  per instance (src/codegen/instances.cpp clone, E0872 at the call), like D665; `@layout::..`
+  directives now attach to `reflect struct` / `reflect c struct` (they were E0801).
+
 ### Implementation notes (L-7 slice 1, `l7-r9`)
 - Parser: `reflect struct` / `reflect c struct` set `Structure::reflect` (src/parser.cpp); a generic one is
   E0901. Checker: std::reflect's `@runtime::builtin` `reflect_descriptor<T>()` (static StringView, the
   `link_table` pattern) and `reflect_kind<V>()` (u32); `info<T>` / `fields<T>` are sealed by path
   (`Function::reflect_query`) so a concrete non-reflect T is E0102 at the call. Text built by
   `crux::reflect_descriptor` (src/checker.cpp, laid_out + field_offset); lowering answers per instance.
+
+### Implementation notes (L-7 slice 2, `l7-s2`)
+- `crux::symbol_table_shape` (src/checker.cpp, was `link_table_descriptor`) only checks the shape now
+  (reflect + c struct + pub + one pointer word per field); the `link_table` builtin, its checker query
+  and its PointerMethod lowering are gone. `Function::foreign_table` calls check a concrete T in the
+  checker and a generic-body T in the instance clone (D1074).
+- stdlib/std/dylib.cx `load_table` / `resolve_table` walk `reflect::fields<T>()` and write each found
+  address at `FieldInfo.offset` (no word-index arithmetic); the symbol is `link_name_c()`.
+- Tests: test_compiler `test_std_dylib` (tables `reflect c struct` + pub; new rows: plain `c struct`,
+  private field, generic wrapper accept / E0872 per instance); ctest `std-dylib` twins (tables gained
+  `reflect` + `pub`, behaviour unchanged); manual ch. 17 example.

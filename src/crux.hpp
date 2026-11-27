@@ -1411,7 +1411,8 @@ struct Function {
     // `extern C fn` pointer type or a raw pointer at each call (E0872).
     bool foreign_symbol = false;
     // H9.2b (D-C69): `Library.load_table<T>` / `dylib::resolve_table<T>` (sealed by path): T
-    // must be a `c struct` of C code / raw pointers at each call (E0872 names the bad field).
+    // must be a `reflect c struct` of pub C code / raw pointers at each call, also per generic
+    // instance (E0872 names the bad field).
     bool foreign_table = false;
     // L-7 slice 1: std::reflect `info<T>` / `fields<T>` (sealed by path): T must be a
     // `reflect struct` at each call (E0102).
@@ -2556,10 +2557,9 @@ struct ResolutionIndex {
     size_t probe_bodies_skipped = 0;
 };
 std::string display_type(const Type& type);
-// H9.2b (D-C69, checker.cpp): the `std::dylib` symbol-table descriptor of `t`, else nullopt with
-// the E0872 reason in `why`.
-std::optional<std::string> link_table_descriptor(const Program& program, const Type& t,
-                                                 std::string& why);
+// H9.2b (D-C69), L-7 slice 2 (checker.cpp): true when `t` can be a `std::dylib` symbol table (a
+// `reflect c struct` of pub pointer-word fields), else false with the E0872 reason in `why`.
+bool symbol_table_shape(const Program& program, const Type& t, std::string& why);
 // L-7 slice 1 (checker.cpp): the std::reflect descriptor text of `reflect struct` `t`, else
 // nullopt with the E0102 reason in `why`; reflect_kind = `t`'s FieldKind code.
 std::optional<std::string> reflect_descriptor(const Program& program, const Type& t,

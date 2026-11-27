@@ -11361,13 +11361,15 @@ fn main():i32{
                     "        let s = try lib.symbol<extern C fn(): c_int>(\"x\");\n"
                     "        let gone = move lib;\n        let g = s.get();\n"
                     "    }\n    return ok();\n}\nfn main() {}\n", "E0202")
-        # H9.2b (D-C69): `load_table<T>` / `resolve_table<T>` take a c struct of C code / raw
-        # pointers (or their optionals); E0872 names the bad field (N19). `@link::name` renames a
-        # c struct field's symbol, nowhere else on a field. The table borrows its Loaded (N20).
+        # H9.2b (D-C69), L-7 slice 2: `load_table<T>` / `resolve_table<T>` take a `reflect c
+        # struct` of pub C code / raw pointers (or their optionals), read through std::reflect;
+        # E0872 names the bad field (N19), also from a generic wrapper's instance. `@link::name`
+        # renames a c struct field's symbol, nowhere else on a field. The table borrows its
+        # Loaded (N20).
         head += "import std::dylib::Loaded;\nimport std::dylib;\n"
-        table = ("c struct Table {\n    add: extern C fn(c_int, c_int): c_int;\n"
-                 "    @link::name(\"dl_counter\")\n    counter: c_int*;\n"
-                 "    opt: (extern C fn(): void)?;\n    data: (const u8*)?;\n}\n")
+        table = ("reflect c struct Table {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
+                 "    @link::name(\"dl_counter\")\n    pub counter: c_int*;\n"
+                 "    pub opt: (extern C fn(): void)?;\n    pub data: (const u8*)?;\n}\n")
         load = ("fn f(p: PathView): i32 fails DylibError {\n    unsafe {\n"
                 "        let lib = try Library.open(p);\n"
                 "        let loaded = try (move lib).load_table<T>();\n"
@@ -11379,19 +11381,23 @@ fn main():i32{
         self.accept(head + table + load.replace("<T>", "<Table>") +
                     resolve.replace("<T>", "<Table>") + "fn main() {}\n")
         for bad, words in (
-                ("c struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n    n: u32;\n}\n",
-                 "field 'n' of symbol table main::Bad has type u32"),
-                ("c struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n"
-                 "    buf: u8[8];\n}\n", "field 'buf' of symbol table main::Bad"),
-                ("struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n}\n",
-                 "must be a `c struct`"),
-                ("c struct Bad {\n}\nc struct Pad {\n    add: extern C fn(c_int, c_int): c_int;\n}\n",
-                 "has no fields"),
-                ("c struct Bad {\n    add: extern C fn(c_int, c_int): c_int;\n"
-                 "    @layout::align(16)\n    p: void*;\n}\n",
+                ("reflect c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
+                 "    pub n: u32;\n}\n", "field 'n' of symbol table main::Bad has type u32"),
+                ("reflect c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
+                 "    pub buf: u8[8];\n}\n", "field 'buf' of symbol table main::Bad"),
+                ("reflect struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n}\n",
+                 "must be a `reflect c struct`"),
+                ("c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n}\n",
+                 "must be a `reflect c struct`"),
+                ("reflect c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
+                 "    p: void*;\n}\n", "field 'p' of symbol table main::Bad is not `pub`"),
+                ("reflect c struct Bad {\n}\nc struct Pad {\n"
+                 "    add: extern C fn(c_int, c_int): c_int;\n}\n", "has no fields"),
+                ("reflect c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
+                 "    @layout::align(16)\n    pub p: void*;\n}\n",
                  "field 'p' of symbol table main::Bad carries `@layout::align`"),
-                ("@layout::packed(1)\nc struct Bad {\n"
-                 "    add: extern C fn(c_int, c_int): c_int;\n    p: void*;\n}\n",
+                ("@layout::packed(1)\nreflect c struct Bad {\n"
+                 "    pub add: extern C fn(c_int, c_int): c_int;\n    pub p: void*;\n}\n",
                  "packed below one pointer word")):
             for call in (load, resolve):
                 with self.subTest(bad=bad, call=call[:5]):
@@ -11400,6 +11406,25 @@ fn main():i32{
                         "loaded.fns().add", "loaded.fns()" if "no fields" in words
                         else "loaded.fns().add") + "fn main() {}\n", "E0872")
                     self.assertIn(words, data["diagnostics"][0]["message"])
+        # L-7 slice 2: a generic wrapper's T is checked per instance (was the link_table op).
+        wrap = ("fn w<T>(look: &mut FnMut(const c_char*): void*?): T fails DylibError {\n"
+                "    unsafe {\n        return ok(try dylib::resolve_table<T>(look));\n    }\n}\n"
+                "fn g(look: &mut FnMut(const c_char*): void*?): i32 fails DylibError {\n"
+                "    let t = try w<X>(look);\n    let add = t.add;\n"
+                "    unsafe {\n        return ok(add(1, 2));\n    }\n}\n"
+                "fn main() {}\n")
+        for text, code in ((table + wrap.replace("<X>", "<Table>"), None),
+                           ("reflect c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
+                            "    pub n: u32;\n}\n" + wrap.replace("<X>", "<Bad>"), "E0872")):
+            with self.subTest(wrapper=code):
+                source = self.fixture(head + text)
+                data = self.envelope(self.invoke("build", source, "-o", source.parent / "w.exe",
+                                                 "--format", "json"))
+                self.assertEqual([d["code"] for d in data["diagnostics"]][:1],
+                                 [code] if code else [], data)
+                if code:
+                    self.assertIn("field 'n' of symbol table main::Bad has type u32",
+                                  data["diagnostics"][0]["message"])
         self.reject(head + "struct S {\n    @link::name(\"x\")\n    a: i32;\n}\nfn main() {}\n",
                     "E0801")
         # N20: the table reference cannot outlive its Loaded.

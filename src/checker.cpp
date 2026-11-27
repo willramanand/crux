@@ -1774,25 +1774,25 @@ std::string crux::instance_link_name(const std::string& base, const std::vector<
     }
     return base + "$g" + to_hex(hash_bytes(text)).substr(0, 32);
 }
-// H9.2b (D-C69): the fields of a `load_table` / `resolve_table` table type `t` as a static
-// descriptor: per field 'r' (required) or 'o' (optional), its C symbol (the field name or
-// `@link::name`), NUL. Every field is one pointer word (an `extern C fn` pointer, a raw pointer
-// or the null-niche optional of either), so field i sits at i * pointer size. Else nullopt and
-// `why` says which field (E0872 text).
-std::optional<std::string> crux::link_table_descriptor(const Program& program, const Type& t,
-                                                       std::string& why) {
+// H9.2b (D-C69), L-7 slice 2: true when `t` can be a `load_table` / `resolve_table` table: a
+// `reflect c struct` whose fields are all `pub` (std::dylib walks its std::reflect descriptor,
+// which lists only pub fields) and each one pointer word (an `extern C fn` pointer, a raw
+// pointer or the null-niche optional of either) at its natural place. Else false and `why`
+// says which field (E0872 text).
+bool crux::symbol_table_shape(const Program& program, const Type& t, std::string& why) {
     const auto found =
         t.form == Type::Named ? program.structures->find(t.name) : program.structures->end();
-    if (found == program.structures->end() || !found->second->c_layout || found->second->c_union) {
+    if (found == program.structures->end() || !found->second->c_layout || found->second->c_union ||
+        !found->second->reflect) {
         why = "type " + display_type(t) +
-              " cannot be a symbol table: it must be a `c struct` of `extern C fn(..)` pointers "
-              "and raw pointers";
-        return std::nullopt;
+              " cannot be a symbol table: it must be a `reflect c struct` of `pub` "
+              "`extern C fn(..)` pointers and raw pointers";
+        return false;
     }
     const auto& structure = *found->second;
     if (structure.fields.empty()) {
         why = "symbol table " + display_type(t) + " has no fields to resolve";
-        return std::nullopt;
+        return false;
     }
     // Word i must sit at i * pointer size: a `@layout::packed` cap below one word or a field's
     // `@layout::align` / `@layout::bits` would move it.
@@ -1800,9 +1800,8 @@ std::optional<std::string> crux::link_table_descriptor(const Program& program, c
     if (const auto cap = layout::packed_cap(structure.annotations); cap != 0 && cap < word) {
         why = "symbol table " + display_type(t) +
               " is packed below one pointer word: its fields would not sit at one pointer each";
-        return std::nullopt;
+        return false;
     }
-    std::string text;
     for (const auto& field : structure.fields) {
         const Type& type = field.type;
         for (const auto& a : field.annotations) {
@@ -1810,7 +1809,7 @@ std::optional<std::string> crux::link_table_descriptor(const Program& program, c
                 why = "field '" + field.name + "' of symbol table " + display_type(t) +
                       " carries `@layout::" + a.name +
                       "`: a table field is exactly one pointer word at its natural place";
-                return std::nullopt;
+                return false;
             }
         }
         const bool optional = type.form == Type::Optional && type.element &&
@@ -1820,19 +1819,16 @@ std::optional<std::string> crux::link_table_descriptor(const Program& program, c
                   display_type(type) +
                   ": a table holds only `extern C fn(..)` pointers, raw pointers (`T*` / "
                   "`const T*`) and their optionals";
-            return std::nullopt;
+            return false;
         }
-        text += optional ? 'o' : 'r';
-        std::string symbol = field.name;
-        for (const auto& a : field.annotations) {
-            if (a.space == "link" && a.name == "name" && a.text) {
-                symbol = *a.text;
-            }
+        if (!field.public_symbol) {
+            why = "field '" + field.name + "' of symbol table " + display_type(t) +
+                  " is not `pub`: the table is filled from its reflect descriptor, which lists "
+                  "only pub fields";
+            return false;
         }
-        text += symbol;
-        text += '\0';
     }
-    return text;
+    return true;
 }
 // L-7 slice 1 (D1052, D1053): std::reflect's closed FieldKind code of `t` (FieldKind order in
 // stdlib/std/reflect.cx); isize / usize are the fixed-width kind of the target pointer width.
@@ -1870,7 +1866,8 @@ uint32_t crux::reflect_kind(const Program& program, const Type& t) {
 }
 // L-7 slice 1 (D1053): the runtime descriptor of `reflect struct` `t` as static text walked by
 // std::reflect: `name NUL size NUL align NUL`, then per `pub` field `name NUL offset NUL size
-// NUL kind NUL` (decimal numbers, FieldKind codes). Private fields are absent (spec 13). Else
+// NUL kind NUL optional NUL link NUL` (decimal numbers, FieldKind codes; optional = 1 for an
+// `X?` field; link = its `@link::name` or empty). Private fields are absent (spec 13). Else
 // nullopt with the E0102 reason in `why`.
 std::optional<std::string> crux::reflect_descriptor(const Program& program, const Type& t,
                                                     std::string& why) {
@@ -1908,6 +1905,16 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
         text += std::to_string(lowering::field_offset(types, *laid, {i})) + '\0';
         text += std::to_string(shape ? types.alloc_size(*shape) : 0) + '\0';
         text += std::to_string(reflect_kind(program, field.type)) + '\0';
+        // L-7 slice 2: `1` when the field is an optional `X?`, then its `@link::name` text
+        // (empty without one), for std::dylib's symbol tables.
+        text += field.type.form == Type::Optional ? "1" : "0";
+        text += '\0';
+        for (const auto& a : field.annotations) {
+            if (a.space == "link" && a.name == "name" && a.text) {
+                text += *a.text;
+            }
+        }
+        text += '\0';
     }
     return text;
 }
@@ -11698,32 +11705,13 @@ class Checker {
     std::optional<lowering::IrType> layout_type(const Type& t, std::set<std::string>& open) {
         return laid_out(layout_types, program, t, open);
     }
-    // H9.2b (D-C69): E0872 unless `t` is a table type (link_table_descriptor); `call` names
+    // H9.2b (D-C69): E0872 unless `t` is a table type (symbol_table_shape); `call` names
     // the call in the message.
     void link_table_check(const Type& t, Span span, const std::string& call) {
         std::string why;
-        if (!link_table_descriptor(program, t, why)) {
+        if (!symbol_table_shape(program, t, why)) {
             s.fail("E0872", why + " ('" + call + "')", span);
         }
-    }
-    // `dylib::link_table<T>()` (std::dylib's builtin): T's descriptor as static ASCII text. The
-    // PointerMethod lowering builds it per instance (cast_type = T, a parameter in a generic
-    // body); a concrete T is checked here.
-    void link_table_query(E& e) {
-        if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
-            (*e->type_args)[0].value) {
-            s.fail("E0102", "link_table<T>() takes one type argument", e->span);
-        }
-        const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
-        if (t.form != Type::Parameter) {
-            link_table_check(t, e->span, "link_table");
-        }
-        e->kind = Expr::PointerMethod;
-        e->text = "link_table";
-        e->type = string_view_type(program);
-        e->cast_type = t;
-        e->type_args.reset();
-        e->is_place = false;
     }
     // L-7 slice 1: E0102 unless `t` is a reflect struct (reflect_descriptor).
     void reflect_check(const Type& t, Span span) {
@@ -12112,10 +12100,6 @@ class Checker {
         }
         if (byte_operation_name(name)) {
             byte_operation(e, name);
-            return true;
-        }
-        if (name == "link_table") {
-            link_table_query(e);
             return true;
         }
         if (name == "has_feature") {

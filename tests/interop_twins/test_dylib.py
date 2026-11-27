@@ -202,33 +202,34 @@ fn main_mode(path: Slice<u8>, copy: Slice<u8>) {
     try_open("empty-name", "".bytes());
 }
 
-// H9.2b: symbol tables. A field resolves by its name or `@link::name`.
-c struct Table {
-    dl_add: extern C fn(c_int, c_int): c_int;
+// H9.2b, L-7 slice 2: symbol tables (`reflect c struct`, pub fields). A field resolves by its
+// name or `@link::name`.
+reflect c struct Table {
+    pub dl_add: extern C fn(c_int, c_int): c_int;
     @link::name("dl_counter")
-    counter: c_int*;
-    dl_absent: (extern C fn(): c_int)?;
+    pub counter: c_int*;
+    pub dl_absent: (extern C fn(): c_int)?;
 }
 
-c struct Broken {
-    dl_add: extern C fn(c_int, c_int): c_int;
-    dl_absent: extern C fn(): c_int;
+reflect c struct Broken {
+    pub dl_add: extern C fn(c_int, c_int): c_int;
+    pub dl_absent: extern C fn(): c_int;
 }
 
-c struct VkLoader {
-    vkGetInstanceProcAddr: extern C fn(void*?, const c_char*): void*?;
+reflect c struct VkLoader {
+    pub vkGetInstanceProcAddr: extern C fn(void*?, const c_char*): void*?;
 }
 
-c struct VkTable {
+reflect c struct VkTable {
     @link::name("vkCreateThing")
-    create: extern C fn(c_int): c_int;
-    vkDestroyThing: extern C fn(c_int): c_int;
-    vkOptional: (extern C fn(): void)?;
+    pub create: extern C fn(c_int): c_int;
+    pub vkDestroyThing: extern C fn(c_int): c_int;
+    pub vkOptional: (extern C fn(): void)?;
 }
 
-c struct VkBroken {
-    vkCreateThing: extern C fn(c_int): c_int;
-    vkNope: extern C fn(): void;
+reflect c struct VkBroken {
+    pub vkCreateThing: extern C fn(c_int): c_int;
+    pub vkNope: extern C fn(): void;
 }
 
 fn table_mode(path: Slice<u8>) {

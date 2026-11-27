@@ -2300,3 +2300,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] std | D1071: destroy_empty is a run-time emptiness check; a drain-style consumer (`into_iter` of linear elements) not built; Store<T> (R5) absent so F-037 Store part open | stdlib/std/collection/array_list.cx destroy_empty
 - [ ] checker | D1070: bare-T result keeps the expected optional only when a T / &T / &mut T argument hint says optional; arguments with no hint (method-call results) keep old peel | src/checker.cpp returns_bare_parameter
 - [ ] tests | D1071: bare re-spell narrowing tested on ArrayList only; enum owners, multi-param owners, re-spelled `linear` kept (`fn S<linear T>.m`) untested; insert / remove / reserve with linear T untested | tests/test_compiler.py test_linear_std_replace_swap_array_list
+
+## L-7 slice 2 dylib onto reflect (l7-s2)
+- reflect: an optional pointer field (`(extern C fn())?`, `T*?`) reports `FieldKind.other`, not `pointer`
+  (src/checker.cpp `reflect_kind`); dylib reads `is_optional` instead. Decide the kind with a typed descriptor.
+- fmt-cx: `@layout::packed` before `reflect c struct` and `reflect` tables not run through tools/fmt-cx
+  (tests/test_fmt_cx.py has no `reflect` case).
+- dylib: no test that a table with a field order differing from pointer-word order (impossible today:
+  every field is one word) writes by offset; covered only by shape rules (src/checker.cpp symbol_table_shape).

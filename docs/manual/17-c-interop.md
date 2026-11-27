@@ -618,12 +618,14 @@ empty name or one holding a NUL, `missing`, `out_of_memory`), the `name` asked f
 
 ### Symbol tables
 
-A library with many entry points fills a whole table at once. The table is a `c struct` whose
-fields are `extern C fn(..)` pointers, raw pointers, or optionals of either; each field resolves
+A library with many entry points fills a whole table at once. The table is a `reflect c struct`
+whose fields are all `pub` and each an `extern C fn(..)` pointer, a raw pointer, or an optional of
+either; std reads the field list from the type's `std::reflect` descriptor. Each field resolves
 the symbol of its name, or the one `@link::name("sym")` names. `(move lib).load_table<T>()` keeps
 the library and the table together in a `Loaded<T>`; `fns()` borrows it, so the table cannot
 outlive the library. A missing optional field is null; a missing required one fails with
-`missing` naming the symbol. Any other field type is `E0872`, naming the field.
+`missing` naming the symbol. Any other field type, a private field or a table that is not a
+`reflect c struct` is `E0872`, naming the field.
 
 ```crux
 module interop::table;
@@ -632,10 +634,10 @@ import std::dylib::DylibError;
 import std::dylib::Library;
 import std::path::PathView;
 
-c struct Plugin {
+reflect c struct Plugin {
     @link::name("plugin_add")
-    add: extern C fn(c_int, c_int): c_int;
-    plugin_trace: (extern C fn(const c_char*): void)?;
+    pub add: extern C fn(c_int, c_int): c_int;
+    pub plugin_trace: (extern C fn(const c_char*): void)?;
 }
 
 fn add_with(path: PathView): i32 fails DylibError {

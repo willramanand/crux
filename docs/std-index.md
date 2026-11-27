@@ -48,7 +48,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
-- `std::reflect` (14 items, `stdlib/std/reflect.cx`)
+- `std::reflect` (17 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (28 items, `stdlib/std/slice.cx`)
 - `std::string` (45 items, `stdlib/std/string.cx`)
@@ -266,7 +266,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Library.symbol` | fn | `pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self` | The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw pointer (E0872 otherwise). |
 | `Symbol.get` | fn | `pub fn Symbol.get(self: &Self): F` | The symbol's value: the function pointer (or data pointer) itself. |
 | `Loaded` | struct | `pub struct Loaded<T>` | A library and the symbol table `T` resolved from it (`Library.load_table`). |
-| `Library.load_table` | fn | `pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError` | Resolves every field of the `c struct` table `T` (each an `extern C fn(..)` pointer, a raw pointer or an optional of either; E0872 names any other field) from this library and keeps both together. |
+| `Library.load_table` | fn | `pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError` | Resolves every field of the `reflect c struct` table `T` (each `pub` and an `extern C fn(..)` pointer, a raw pointer or an optional of either; E0872 names any other field) from this library and kee... |
 | `Loaded.fns` | fn | `pub fn Loaded.fns(self: &Self): &T from self` | The resolved table; it borrows this `Loaded`, so the library stays loaded while it is used. |
 | `resolve_table` | fn | `pub unsafe fn resolve_table<T>(lookup: &mut FnMut(const c_char*): void*?): T fails DylibError` | Fills the table `T` (same shape and rules as `Library.load_table`) from any resolver, such as Vulkan's `vkGetInstanceProcAddr` or GL's `wglGetProcAddress`: `lookup` gets each symbol as a NUL-termin... |
 
@@ -1058,6 +1058,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Fields.next` | fn | `pub fn Fields.next(self: &mut Self): FieldInfo<T>?` | The next public field, or null after the last. |
 | `FieldInfo.name` | fn | `pub fn FieldInfo.name(self: &Self): StringView` | The field's declared name. |
 | `FieldInfo.kind` | fn | `pub fn FieldInfo.kind(self: &Self): FieldKind` | The field's kind. |
+| `FieldInfo.is_optional` | fn | `pub fn FieldInfo.is_optional(self: &Self): bool` | True when the field's type is an optional `X?`. |
+| `FieldInfo.link_name` | fn | `pub fn FieldInfo.link_name(self: &Self): StringView` | The field's C symbol: its `@link::name("sym")` text, else its declared name. |
+| `FieldInfo.link_name_c` | fn | `pub fn FieldInfo.link_name_c(self: &Self): Slice<u8>` | The bytes of `link_name` followed by their terminating NUL (a C string; std::dylib's symbol tables, L-7 slice 2). |
 | `FieldInfo.get` | fn | `pub fn FieldInfo.get<V>(self: &Self, value: &T): V?` | The field's value in `value` when `V` is its kind, else null (D1054). |
 | `FieldInfo.set` | fn | `pub fn FieldInfo.set<V>(self: &Self, value: &mut T, v: V): bool` | Stores `v` into the field of `value` when `V` is its kind and answers true, else false and `value` is unchanged (D1054). |
 

@@ -27,8 +27,9 @@ import std::ops;
 import std::string::StringView;
 
 // The descriptor text of reflect struct `T` (E0102 for any other type): `name NUL size NUL
-// align NUL`, then per pub field `name NUL offset NUL size NUL kind NUL` (decimal numbers,
-// FieldKind codes in declaration order below).
+// align NUL`, then per pub field `name NUL offset NUL size NUL kind NUL optional NUL link NUL`
+// (decimal numbers, FieldKind codes in declaration order below; optional = 1 for an `X?` field;
+// link = its `@link::name` text or empty).
 @runtime::builtin fn reflect_descriptor<T>(): StringView;
 // The FieldKind code of `V`.
 @runtime::builtin fn reflect_kind<V>(): u32;
@@ -209,8 +210,11 @@ pub struct FieldInfo<T> {
     /// The field's size in bytes.
     pub size: usize;
     code: u32;
+    optional: bool;
     name_at: usize;
     name_end: usize;
+    link_at: usize;
+    link_end: usize;
 }
 
 /// The public fields of reflect struct `T` in declaration order (`reflect::fields<T>()`).
@@ -259,13 +263,18 @@ pub fn Fields.next(self: &mut Self): FieldInfo<T>? {
     let offset_end = entry_end(spec, name_end + 1);
     let size_end = entry_end(spec, offset_end + 1);
     let kind_end = entry_end(spec, size_end + 1);
-    self.at = kind_end + 1;
+    let optional_end = entry_end(spec, kind_end + 1);
+    let link_end = entry_end(spec, optional_end + 1);
+    self.at = link_end + 1;
     return FieldInfo<T> {
         offset: entry_number(spec, name_end + 1),
         size: entry_number(spec, offset_end + 1),
         code: entry_number(spec, size_end + 1) as u32,
+        optional: entry_number(spec, kind_end + 1) == 1,
         name_at: name_at,
         name_end: name_end,
+        link_at: optional_end + 1,
+        link_end: link_end,
     };
 }
 
@@ -277,6 +286,29 @@ pub fn FieldInfo.name(self: &Self): StringView {
 /// The field's kind.
 pub fn FieldInfo.kind(self: &Self): FieldKind {
     return kind_of(self.code);
+}
+
+/// True when the field's type is an optional `X?`.
+pub fn FieldInfo.is_optional(self: &Self): bool {
+    return self.optional;
+}
+
+/// The field's C symbol: its `@link::name("sym")` text, else its declared name.
+pub fn FieldInfo.link_name(self: &Self): StringView {
+    if (self.link_end > self.link_at) {
+        return entry_text<T>(self.link_at, self.link_end);
+    }
+    return self.name();
+}
+
+/// The bytes of `link_name` followed by their terminating NUL (a C string; std::dylib's
+/// symbol tables, L-7 slice 2).
+pub fn FieldInfo.link_name_c(self: &Self): Slice<u8> {
+    let spec = reflect_descriptor<T>().bytes();
+    if (self.link_end > self.link_at) {
+        return spec[self.link_at..self.link_end + 1];
+    }
+    return spec[self.name_at..self.name_end + 1];
 }
 
 // True when `V` is exactly this field's scalar kind (v1 access covers bool, integers and

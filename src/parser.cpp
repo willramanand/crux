@@ -1227,6 +1227,11 @@ class Parser {
         if (at_token < ts.size() && ts[at_token].text == "pub") {
             ++at_token;
         }
+        // L-7 slice 2: `@layout::..` on a `reflect struct` / `reflect c struct` (dylib tables).
+        if (at_token + 1 < ts.size() && ts[at_token].text == "reflect" &&
+            (ts[at_token + 1].text == "struct" || ts[at_token + 1].text == "c")) {
+            ++at_token;
+        }
         if (at_token >= ts.size()) {
             return false;
         }
