@@ -19222,7 +19222,7 @@ class Phases {
                                                field.span);
                         }
                         check_bitfield(*unit->source, structure, field);
-                        layout::gpu_field_check(*unit->source, structure, field);
+                        layout::gpu_field_check(program, *unit->source, structure, field);
                         if (structure.c_layout && !c_compatible(program, field.type)) {
                             unit->source->fail(
                                 "E0609",

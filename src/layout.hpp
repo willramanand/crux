@@ -72,7 +72,9 @@ RecordPlaces c_struct_places(const Structure& record, const std::vector<StorageL
 // Needs every nominal layout of `program` measured.
 void gpu_check(const Program& program, Source& source, const Structure& record);
 // H3.4a: per field of a `@layout::gpu` record, before the c struct field checks (E0609):
-// `@layout::vec` on anything but a scalar `T[2..4]` -> E0802 (L23c), `bool` -> E0841 (L25).
-void gpu_field_check(Source& source, const Structure& record, const Field& field);
+// `@layout::vec` on anything but a scalar `T[2..4]` or a c struct of 2..4 fields of one scalar
+// (std `Vec3`, H7.9 slice 2) -> E0802 (L23c), `bool` -> E0841 (L25).
+void gpu_field_check(const Program& program, Source& source, const Structure& record,
+                     const Field& field);
 
 } // namespace crux::layout

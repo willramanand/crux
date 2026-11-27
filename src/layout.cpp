@@ -179,6 +179,36 @@ std::uint64_t gpu_scalar(const Type& t) {
     return 0;
 }
 
+// The lane type and count `@layout::vec` maps to a GPU vecN: a scalar `T[2..4]`, or (H7.9
+// slice 2, D-H7.12) a c struct of 2..4 fields of one GPU scalar (std `Vec3` = `vec3`); null
+// otherwise.
+const Type* vec_lanes(const Program* program, const Type& t, std::uint64_t& lanes) {
+    if (t.form == Type::Array && t.length >= 2 && t.length <= 4 && gpu_scalar(*t.element)) {
+        lanes = t.length;
+        return t.element.get();
+    }
+    if (t.form != Type::Named || !program || !program->structures) {
+        return nullptr;
+    }
+    const auto found = program->structures->find(t.name.str());
+    if (found == program->structures->end()) {
+        return nullptr;
+    }
+    const auto& inner = *found->second;
+    const auto& fields = inner.fields;
+    if (!inner.c_layout || inner.c_union || inner.distinct || fields.size() < 2 ||
+        fields.size() > 4 || !gpu_scalar(fields.front().type) || has_bitfields(inner)) {
+        return nullptr;
+    }
+    for (const auto& field : fields) {
+        if (field.type.form != Type::Named || field.type.name != fields.front().type.name) {
+            return nullptr;
+        }
+    }
+    lanes = fields.size();
+    return &fields.front().type;
+}
+
 // D815: a `_`-named field of unsigned integers (`_pad: u32[3]`, `_a: u32`) is CPU-only padding with
 // no shader member. Any other `_`-named field (`_w: f32[4]`) is a real member and gets every check.
 // Arrays unwrap at every level (`_pad: u32[3][2]`) and a `distinct` of an unsigned integer counts
@@ -260,13 +290,21 @@ struct GpuChecker {
 
     GpuType describe(const Type& t, bool vec, const Field& field) {
         if (vec) {
-            const auto s = t.form == Type::Array ? gpu_scalar(*t.element) : 0;
-            const auto n = s ? t.length : 0;
+            std::uint64_t n = 0;
+            const auto* lane = vec_lanes(&program, t, n);
+            const auto s = lane ? gpu_scalar(*lane) : 0;
+            if (lane && storage_layout(program, t).size != n * s) {
+                fail("field '" + field.name + "' is " + display_type(t) + ": " +
+                         std::to_string(storage_layout(program, t).size) +
+                         " bytes on the CPU, a GPU vec" + std::to_string(n) + " is " +
+                         std::to_string(n * s) + "; drop its padding / @layout::align",
+                     field.span);
+            }
             GpuType out;
             out.vector = true;
             out.size = n * s;
             out.align = rule == "scalar" ? s : (n == 3 ? 4 * s : n * s);
-            out.what = "vec" + std::to_string(n) + " of " + display_type(*t.element);
+            out.what = "vec" + std::to_string(n) + " of " + (lane ? display_type(*lane) : "?");
             return out;
         }
         if (t.simd()) {
@@ -295,6 +333,18 @@ struct GpuChecker {
             if (found != program.structures->end() && found->second->c_layout &&
                 !found->second->c_union && !found->second->distinct) {
                 const auto& inner = *found->second;
+                // H7.9 slice 2 (D-H7.12): the std SIMD-padded linalg types are CPU-only.
+                if (inner.module_name == "std.math.linalg" &&
+                    (inner.name.ends_with("Vec3A") || inner.name.ends_with("Mat3"))) {
+                    const bool mat = inner.name.ends_with("Mat3");
+                    fail("field '" + field.name + "' is " + display_type(t) + ": " +
+                             (mat ? "48 bytes (three 16-byte Vec3A columns), no GPU mat3 "
+                                    "layout matches it; use Mat4, or three "
+                                    "`@layout::vec Vec3` columns with padding"
+                                  : "16 bytes (a SIMD f32x3 + pad), a GPU vec3 is 12; write "
+                                    "`@layout::vec Vec3` (Vec3A.to_vec3()) or use Vec4"),
+                         field.span);
+                }
                 const auto [end, align] = walk(inner);
                 GpuType out;
                 out.aggregate = true;
@@ -414,20 +464,23 @@ void gpu_check(const Program& program, Source& source, const Structure& record) 
     GpuChecker{program, source, *at->text, record.name}.walk(record);
 }
 
-void gpu_field_check(Source& source, const Structure& record, const Field& field) {
+void gpu_field_check(const Program& program, Source& source, const Structure& record,
+                     const Field& field) {
     if (!has_directive(record.annotations, "gpu")) {
         return;
     }
-    // L23c: `@layout::vec` needs a scalar `T[2..4]` (D-C60).
+    // L23c: `@layout::vec` needs a scalar `T[2..4]` (D-C60), or (H7.9 slice 2) a c struct of
+    // 2..4 fields of one scalar (std `Vec3`).
     const auto& t = field.type;
     const auto vec =
         std::find_if(field.annotations.begin(), field.annotations.end(),
                      [](const auto& a) { return a.space == "layout" && a.name == "vec"; });
-    if (vec != field.annotations.end() &&
-        (t.form != Type::Array || t.length < 2 || t.length > 4 || !gpu_scalar(*t.element))) {
+    std::uint64_t lanes = 0;
+    if (vec != field.annotations.end() && !vec_lanes(&program, t, lanes)) {
         source.fail("E0802",
-                    "@layout::vec needs a scalar array T[2..4] (T = i16 u16 i32 u32 f16 bf16 f32 "
-                    "i64 u64 f64); field '" +
+                    "@layout::vec needs a scalar array T[2..4] or a c struct of 2..4 fields of "
+                    "one scalar (T = i16 u16 i32 u32 f16 bf16 f32 i64 u64 f64, std Vec3); "
+                    "field '" +
                         field.name + "' has type " + display_type(t),
                     vec->span);
     }

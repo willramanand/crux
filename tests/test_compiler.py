@@ -18452,6 +18452,114 @@ fn main(): i32 {
                     "@layout::gpu(\"std140\")\nc struct U { a: Vec2; b: Vec2; }\nfn main() {}\n",
                     "E0841")
 
+    def test_h7m_linalg_gpu_vec3_and_cpu_only(self):
+        # H7.9 slice 2 (D-H7.12): `@layout::vec Vec3` = a GPU vec3 (align 16, 12 bytes, the
+        # next scalar packs at +12); Vec3A / Mat3 are CPU-only (E0841 + fix); `@layout::vec`
+        # on a struct that is not 2..4 fields of one scalar stays E0802.
+        self.native(textwrap.dedent("""\
+            module main;
+            import std::memory;
+            import std::math::linalg::Vec3;
+            import std::math::linalg::Quat;
+            import std::math::linalg::Mat4;
+
+            @layout::gpu("std430")
+            c struct Light {
+                @layout::vec
+                position: Vec3;
+                radius: f32;
+                @layout::vec
+                color: Vec3;
+                intensity: f32;
+                rotation: Quat;
+                world: Mat4;
+            }
+
+            fn main(): i32 {
+                if (memory::size_of<Light>() != 112) {
+                    return 1;
+                }
+                return 0;
+            }
+            """), exit_code=0)
+        head = "module main;\nimport std::math::linalg::%s;\n@layout::gpu(\"std430\")\n"
+        for name, fix in (("Mat3", "use Mat4"), ("Vec3A", "`@layout::vec Vec3`")):
+            with self.subTest(name=name):
+                data = self.reject(head % name + "c struct U { m: %s; }\nfn main() {}\n" % name,
+                                   "E0841")
+                self.assertTrue(any(fix in d["message"] for d in data["diagnostics"]), data)
+        self.reject(head % "Vec3" + "c struct U { a: f32; @layout::vec p: Vec3; }\n"
+                    "fn main() {}\n", "E0841")  # vec3 at offset 4
+        self.reject(head % "Quat" + "c struct U { @layout::vec q: Quat; }\nfn main() {}\n",
+                    "E0802")
+
+    def test_h7m_linalg_twins(self):
+        # H7.9 slice 2 (D-C396): Vec3A / Mat3 (f32, SIMD) and the generated f64 / i32 / u32
+        # twins (scripts/gen_linalg.py; the file is current).
+        check = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'gen_linalg.py'),
+                                '--check'], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.native(textwrap.dedent("""\
+            module main;
+            import std::math::linalg::Vec3;
+            import std::math::linalg::Vec3A;
+            import std::math::linalg::Mat3;
+            import std::math::linalg::Quat;
+            import std::math::linalg::DVec3;
+            import std::math::linalg::DQuat;
+            import std::math::linalg::DMat4;
+            import std::math::linalg::IVec2;
+            import std::math::linalg::IVec3;
+            import std::math::linalg::IVec4;
+            import std::math::linalg::UVec2;
+            import std::math::linalg::UVec3;
+
+            fn main(): i32 {
+                let a = Vec3A.new(1.0, 2.0, 3.0);
+                let b = Vec3A.new(4.0, 5.0, 6.0);
+                if (a.cross(b).to_vec3() != Vec3.new(1.0, 2.0, 3.0).cross(Vec3.new(4.0, 5.0, 6.0))) {
+                    return 1;
+                }
+                let m = Mat3.from_cols(Vec3A.new(2.0, 0.0, 0.0), Vec3A.new(0.0, 4.0, 0.0), Vec3A.new(1.0, 0.0, 8.0));
+                if (m.determinant() != 64.0 || m.transpose().transpose() != m) {
+                    return 2;
+                }
+                if let inv = m.inverse() {
+                    if (!(m * inv).abs_diff_eq(Mat3.identity(), 0.000001)) {
+                        return 3;
+                    }
+                } else {
+                    return 4;
+                }
+                if (Mat3.from_scale(Vec3.new(1.0, 0.0, 1.0)).inverse() != null) {
+                    return 5;
+                }
+                let r = Mat3.from_quat(Quat.from_rotation_z(1.5707963)) * Vec3.new(1.0, 0.0, 0.0);
+                if (!Vec3A.from_vec3(r).abs_diff_eq(Vec3A.new(0.0, 1.0, 0.0), 0.000001)) {
+                    return 6;
+                }
+                let q = DQuat.from_rotation_z(1.5707963267948966);
+                let w = DMat4.from_scale_rotation_translation(DVec3.splat(2.0), q, DVec3.new(1.0, 0.0, 0.0));
+                if (!w.transform_point3(DVec3.new(1.0, 0.0, 0.0)).abs_diff_eq(DVec3.new(1.0, 2.0, 0.0), 0.000000000001)) {
+                    return 7;
+                }
+                let i = IVec3.new(1, -2, 3);
+                if (i.cross(IVec3.new(4, 5, 6)) != IVec3.new(-27, 6, 13) || i.dot(i) != 14) {
+                    return 8;
+                }
+                if (-IVec2.new(1, 2) != IVec2.new(-1, -2) || IVec3.unit_y().extend(5) != IVec4.new(0, 1, 0, 5)) {
+                    return 9;
+                }
+                if (UVec3.new(1, 2, 3) + UVec3.splat(1) != UVec3.new(2, 3, 4) || UVec2.new(7, 9).min(UVec2.new(8, 1)) != UVec2.new(7, 1)) {
+                    return 10;
+                }
+                return 0;
+            }
+            """), exit_code=0)
+        # Unsigned twins have no negation.
+        self.reject("module main;\nimport std::math::linalg::UVec2;\n"
+                    "fn main() { let v = -UVec2.splat(1); }\n", "E0102")
+
     def test_impl_unsafe_marker_rules(self):
         # H4.1 E0863: `impl unsafe Share` needs a `///` invariant above the declaration; the
         # safe spelling is refused (inferred property); the statement form is E0901 (D-H4.2).

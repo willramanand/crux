@@ -255,3 +255,40 @@ fn main(): i32 {
     return 3;
 }
 ```
+
+`Vec3A` is the SIMD 3-vector (`Simd<f32, 3>`, 16 bytes) and `Mat3` is three `Vec3A` columns;
+both are CPU-only, so a `@layout::gpu` field of either is E0841 with the fix. A GPU `vec3` member
+is a plain `Vec3` marked `@layout::vec` (align 16, 12 bytes: the next scalar packs into the 4
+bytes after it). The f64 twins `DVec2` / `DVec3` / `DVec4` / `DQuat` / `DMat4` have every f32
+operation; `IVec2..4` (i32) and `UVec2..4` (u32, no negation) have the integer subset
+(construction, lanes, `+ - * /`, `dot`, `cross`, `min` / `max`) with checked arithmetic.
+
+```crux run expect-exit=0
+module main;
+
+import std::math::linalg::IVec2;
+import std::math::linalg::Mat3;
+import std::math::linalg::Vec3;
+import std::math::linalg::Vec3A;
+
+@layout::gpu("std430")
+c struct Light {
+    @layout::vec
+    position: Vec3;
+    radius: f32; // packs at offset 12
+}
+
+fn main(): i32 {
+    let basis = Mat3.from_scale(Vec3.new(2.0, 2.0, 2.0));
+    let v = basis * Vec3A.new(1.0, 2.0, 3.0);
+    if (v != Vec3A.new(2.0, 4.0, 6.0)) {
+        return 1;
+    }
+    let light = Light { position: v.to_vec3(), radius: 1.0 };
+    let cell = IVec2.new(3, 4) * 2;
+    if (cell != IVec2.new(6, 8) || light.radius != 1.0) {
+        return 2;
+    }
+    return 0;
+}
+```

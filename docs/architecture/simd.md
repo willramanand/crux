@@ -164,6 +164,14 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   nlerp when dot > 0.9995. Projections = glam `*_rh` formulas (depth 0..1) + `perspective_infinite_reverse_rh`.
   Reference = float64 Python (Rodrigues, Hamilton, Gauss-Jordan) + projection properties, 2e-5 rel tol;
   glm C++ twin + bit-exact rows = slice 2.
+- D-C396 (H7.9 slice 2) Twins generated, not hand-kept: `scripts/gen_linalg.py` rewrites
+  linalg.cx below its marker from the f32 types above (f64 `D*` = every item; `IVec2-4` /
+  `UVec2-4` = integer subset: construct / lanes / `+ - * /` / dot / cross / min / max, u32 no
+  `Neg`; checked integer ops). `Vec3A` = `c struct { v: Simd<f32, 3> }` (16 B), `Mat3` = 3 x
+  `Vec3A`, f32 only (no `DVec3A` / `DMat3` yet), glam `Mat3` inverse / determinant order.
+  `@layout::vec` also takes a c struct of 2..4 fields of one GPU scalar (std `Vec3` -> vec3,
+  CPU size must equal n x scalar); std `Vec3A` / `Mat3` in a GPU record = E0841 with fix text.
+  Alt: one generic `Vec<T, N>` (needs const generic params, not in the language yet).
 - D-H7.13 O0 game perf: measure math lib O0 vs C++ glm -O0 twin (H7.9); over band -> std math leaves `alwaysinline`
   at O0 (A/B compile time). Measure first.
 - D896 Lane trap message names the first failing lane (`cttz` of the i1 mask bitcast to iN, cold block only -> no
