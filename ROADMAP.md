@@ -2033,7 +2033,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
   - [x] async.md steps 5, 7, 8 (+ step 6 stale-wake / TSan) (`r9-3`, D1088-D1090): borrows across await,
         LocalExecutor + Task slots, cross-thread / stale wake, `gen fn`; generic `async fn<B>` + Linux TSan run
         left (debt `R9 s5` / `R9 s6` rows)
-  - [ ] async.md step 9: Rhift FenceWait / PresentWait + Ptah timers as adoption notes
+  - [x] async.md step 9 (`r9-9`, D1091): Rhift FenceWait / PresentWait + Ptah timers as worked examples
+        (`examples/async/frame_loop.cx`, async.md `## Worked examples (step 9)`); adoption guide
+        `docs/adoption/rhift-ptah-2026-11.md`
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
 - [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)

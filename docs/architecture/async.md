@@ -163,6 +163,12 @@ pub struct Context { .. }   // borrows the Waker for one poll
   type (void -> E0102), returns only `return;` (E0102), and cannot `await` (E0920; async generators later).
   Borrowed parameters work as for async fn (ref struct `$gen`, D1088).
 
+- D1091 (R9 s9): `FenceWait` / `PresentWait` stay in Rhift (they wrap its fence / swapchain objects); std ships
+  only the leaf pattern (`## Worked examples (step 9)`) and the runnable sample `examples/async/frame_loop.cx`
+  (built + run debug / release by `test_async_frame_loop_example`). Leaf rule: readiness = the GPU counter, never
+  the event state (reset -> re-check -> register), so auto-reset events and a reactor that consumes the signal
+  both stay correct. No std `GpuWait` type until a second engine needs the same shape.
+
 ## Implementation notes (R9 slice 2, `r9-2`: steps 4 + 6)
 - Pipeline: checker -> borrows -> `async_transform` (src/async_transform.cpp, main.cpp) -> partition -> lowering.
   The checker makes `<mod>.<f>$op` conform to `std::task::Operation` (Output = R) with method `poll`
@@ -194,3 +200,41 @@ pub struct Context { .. }   // borrows the Waker for one poll
 - Tooling: fmt-cx parses `async fn` / `await` / `gen fn` / `yield` (tests/debugger/async.cx out of GAP_FILES);
   tree-sitter + TextMate know `gen` / `yield`.
 - Left: step 9 (adoption notes), generic async fn, Linux TSan; debt rows `R9 s5` / `R9 s6` / `R9 s7` / `R9 s8`.
+
+## Worked examples (step 9)
+Runnable: `examples/async/frame_loop.cx` (test_async_frame_loop_example, debug + release, exit 0). Adoption
+list per repo: `docs/adoption/rhift-ptah-2026-11.md`.
+
+### Rhift `FenceWait` / `PresentWait` (D1091)
+- Shape: `ref struct FenceWait impl task::Operation` borrowing the fence (completed counter) + its event
+  `&wait::WaitHandle`, plus `target: u64` and `registration: task::Registration?`. `Output = io::Error?` (Rhift:
+  `GpuError?` with device-lost).
+- `poll`: counter >= target -> drop registration, `ready`. Else reset the event, re-check the counter (a signal
+  after the reset is never lost), drop the spent registration, `cx.register(event)`; null (no reactor) -> wake
+  self (spin) or block; `pending`. Cancel = drop -> registration drop deregisters (D1061).
+- D3D12: counter = `ID3D12Fence.GetCompletedValue()`, arm with `SetEventOnCompletion(target, event)` instead of the
+  sample's thread; `UINT64_MAX` = device removed -> `ready { error }`. Vulkan: timeline semaphore exported as a
+  Win32 event / sync fd (or a waiter thread over `vkWaitSemaphores` that signals an eventfd).
+- `PresentWait`: same body over the present counter; D3D12 = `GetFrameLatencyWaitableObject` handle (it is a
+  semaphore: readiness = the handle, so `wait(0)` once, not a counter), Vulkan = `VK_KHR_present_wait` waiter.
+- Frame loop = one `async fn` (sample `frame_loop`): `await fence_wait(..)` -> reuse frame-in-flight resources ->
+  `await present_wait(..)`; loop state lives in the frame, no callback state machine.
+- Driver: `OsReactor.block_on(frame_loop(..))` (sleeps in the OS wait between polls). `LocalExecutor` has no
+  reactor (D1089): its leaves take the null-registration path (spin) -> use it only for CPU tasks polled once per
+  frame (`run_until_stalled`), OS waits under `OsReactor`.
+- Limits today: generic `async fn<B: Backend>` = E0901 (debt `R9 s5`): write the loop per backend or keep generic
+  code sync and await only in a concrete `async fn`. Linux TSan run owed (debt `R9 s6`).
+
+### Ptah timers / dialogs
+- Timer: `await timer::sleep(Duration.from_millis(n))` (`Output = io::Error?`), same reactor; drop = cancel.
+  Sample: three caret-blink sleeps after the frames.
+- Dialog / asset decode on an OS thread: leaf saves `cx.waker().clone()` in shared state, the thread stores the
+  result then `wake()`s (Waker is Share + Transfer, D1062; test_async_local_executor_cross_thread_wake).
+- Keep Ptah's deterministic `App` clock timers (tests inject time); async fits host-driven waits (present, fence,
+  dialogs, file watch), not the UI timer wheel.
+
+### Implementation notes (`r9-9`)
+- Sample OS glue: manual-reset event (Windows `CreateEventW` / `SetEvent` / `ResetEvent`), eventfd (Linux,
+  write / read 8 bytes); a GPU thread bumps `Atomic<u64>` counters in `AtomicShared<Timeline>` and signals.
+- Language notes hit while writing it: `&mut T?` parses as `(&mut T)?` (sample groups the leaf state in a
+  `CounterWait` ref struct instead); a `thread::start` closure needs `move` on copyable captures too (E0204).
