@@ -1074,9 +1074,10 @@ if(BUILD_TESTING)
     add_test(NAME project-tool-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work-${shard}")
     # TIMEOUT = fixed outer bound for a true hang; inner waits scale with host load (tests/host_timing.py).
     # CRUX_TEST_SANITIZERS: the sets the link capture configured (capabilities must match).
+    # CRUX_CLANG: vendor_c.find_tool finds llvm-nm next to it (Linux ships only llvm-nm-23 on PATH).
     list(JOIN CRUX_HOST_SANITIZERS " " crux_test_sanitizers)
     set_tests_properties(project-tool-${shard} PROPERTIES TIMEOUT 600
-      ENVIRONMENT "CRUX_TEST_SHARD=${shard}/3;CRUX_TEST_SANITIZERS=${crux_test_sanitizers}")
+      ENVIRONMENT "CRUX_TEST_SHARD=${shard}/3;CRUX_TEST_SANITIZERS=${crux_test_sanitizers};CRUX_CLANG=${CRUX_CLANG}")
     list(APPEND CRUX_FAST_SHARDS project-tool-${shard})
   endforeach()
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
