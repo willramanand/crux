@@ -22801,6 +22801,70 @@ static std::string constant_value_text(const Constant& c) {
     out << c.type.name << '=' << digits;
     return out.str();
 }
+// L-7 slice 5 (D1079): a const fn's checked body as interface text. Importers run it at
+// compile time (constants, array lengths, static_assert), so editing it must rekey them. Locals
+// spell their first-use order, not their checker symbol (an unrelated edit renumbers those).
+struct ConstFnSpeller {
+    std::ostringstream& out;
+    std::unordered_map<int, int> locals;
+    void symbol(int s) {
+        if (s >= 0) {
+            out << " $" << locals.try_emplace(s, static_cast<int>(locals.size())).first->second;
+        }
+    }
+    void expr(const Expr& e) {
+        out << '(' << static_cast<int>(e.kind) << ' ' << e.text << ' ' << display_type(e.type);
+        if (e.constant) {
+            const Wide value = *e.constant;
+            for (int word = 0; word < 4; ++word) {
+                out << ' ' << static_cast<uint64_t>(value >> (64 * word));
+            }
+        } else if (e.floating_constant) {
+            out << " f" << floating_bits(*e.floating_constant);
+        } else {
+            if (e.kind == Expr::Cast) {
+                out << " as " << display_type(e.cast_type);
+            }
+            if (!e.link_name.empty()) {
+                out << " @" << e.link_name;
+            }
+            if (e.kind == Expr::Name) {
+                symbol(e.symbol);
+            }
+            for (const auto index : e.field_indices) {
+                out << " #" << index;
+            }
+            for (const auto& arg : e.args) {
+                if (arg) {
+                    expr(*arg);
+                }
+            }
+        }
+        out << ')';
+    }
+    void stmt(const Stmt& st) {
+        out << '{' << static_cast<int>(st.kind) << ' ' << st.label;
+        if (st.kind == Stmt::Binding) {
+            symbol(st.symbol);
+        }
+        for (const auto* e : {&st.expr, &st.condition, &st.place}) {
+            out << (*e ? "" : " -");
+            if (*e) {
+                expr(**e);
+            }
+        }
+        for (const auto& child : st.statements) {
+            stmt(*child);
+        }
+        for (const auto* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
+            out << (*child ? "" : " -");
+            if (*child) {
+                stmt(**child);
+            }
+        }
+        out << '}';
+    }
+};
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
@@ -22955,6 +23019,17 @@ std::string interface_text(const Module& module) {
         out << d.name << '=' << (d.resolved ? d.resolved->name.str() : "?") << '\n';
     }
     for (const auto& f : module.functions) {
+        // L-7 slice 5 (D1079): every const fn body, private ones too (a pub const fn reaches
+        // them, and the interpreter runs them for importers).
+        if (f.const_fn && f.body) {
+            ConstFnSpeller speller{out, {}};
+            out << "const fn " << f.link_name << ' ';
+            for (const auto& p : f.parameters) {
+                speller.symbol(p.symbol);
+            }
+            speller.stmt(*f.body);
+            out << '\n';
+        }
         if (f.public_symbol) {
             // IS1 A6: a qualified member under its key (its link name changes with it).
             out << "fn " << (f.conformance_qualifier ? qualified_member_name(f) : f.name)

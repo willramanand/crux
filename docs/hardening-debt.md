@@ -2343,6 +2343,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   without initializer, nested Member/Index writes three deep, c union literal (src/const_eval.cpp aggregate / part).
 - const fn (s4b): Machine copies a whole aggregate per by-value read / call argument (fine for layouts; a
   1M-element array budget = 1M Value nodes, src/const_eval.cpp aggregate).
+- const fn (s5): interface text spells every const fn body, private unreachable ones too (over-rekeys);
+  no test for a body-only edit of a pub const fn used by an importer's array length (src/checker.cpp interface_text).
 - const fn: no user manual section yet (docs/manual; spec section 13 text still says const fn is future).
 
 ## RF2.d.4 bind-c / FFI (`rf2d-4`, fast mode)

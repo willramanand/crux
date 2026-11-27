@@ -149,6 +149,18 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
 - D1078 (L-7 s4a): const fn floats follow run-time IEEE semantics: f64 ops in double, f32 rounds to
   float after each op (exact for `+ - * /`), float `%` = fmod; float -> integer `as` truncates then
   E0835 on NaN / infinity / out of range (spec section 5 trap). Aggregates stay E0901 until slice 4b.
+- D1079 (L-7 s5): every const fn body enters its module's interface text, private ones too (a
+  `pub const fn` calls them and importers run them), spelled from the checked tree with locals
+  by first-use order. Editing any const fn rekeys importers; tighter (reachable-from-pub only)
+  = later if rebuilds show up.
+
+### L-7 slice 5 implementation notes (l7-s4b)
+- `interface_text` (src/checker.cpp) adds `const fn <link> <tree>` per const fn via
+  `ConstFnSpeller` (kind, text, type, folded values, link names, field indices, local order).
+  Test `test_const_fn_body_rekeys_importer`: editing a private helper a pub const fn calls
+  changes the importer's constant (shown [3, 3] without the line).
+- Left after L-7: generic const fn (`VertexLayout.of<T>()`), R4-12 `fields_of`, per-(fn, args)
+  cache, struct-field / signature array lengths calling a const fn (D1076).
 
 ### L-7 slice 4b implementation notes (l7-s4b)
 - s4a review BUG: the Subset returns early on a folded float constant too (a float const item

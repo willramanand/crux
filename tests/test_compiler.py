@@ -12637,6 +12637,24 @@ fn main():i32{
             codes.append(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode)
         self.assertEqual(codes, [3, 9])
 
+    def test_const_fn_body_rekeys_importer(self):
+        # L-7 slice 5 (D1079): importers run a const fn body at compile time, so editing it (or a
+        # private const fn it calls) rebuilds the importer (a stale CGU keeps the old constant).
+        api = ("module api;pub struct L{pub n:i32;}const fn h():i32{return VALUE;}"
+               "pub const fn k():L{return L{n:h()+1};}\n")
+        source = self.module_fixture({
+            "main.cx": "module main;import api;const K:api::L=api::k();fn main():i32{return K.n;}",
+            "api.cx": api.replace("VALUE", "2"),
+        })
+        output = source.parent / ("const-fn-hash.exe" if os.name == "nt" else "const-fn-hash")
+        codes = []
+        for value in ("2", "6"):
+            (source.parent / "api.cx").write_text(api.replace("VALUE", value))
+            result = self.invoke("build", source, "-o", output, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            codes.append(subprocess.run([str(output)], timeout=60 * CPU_FACTOR).returncode)
+        self.assertEqual(codes, [3, 7])
+
     def test_projection_inline_private_helper_rekeys(self):
         # D788: a private projection reached through an imported generic's instance is not in
         # api's interface text; editing it must still change what main runs (never a stale inline).
