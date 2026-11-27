@@ -2271,3 +2271,16 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] checker | F-042 (cross-package `pub const f32[4]` E9000 "initializer: expected an integer type") did not reproduce on main cd4220f1 (package dep, `crux test`, `pub import` re-export, rhift e8fa46e as path dep, debug + release); guard = tests/test_project.py test_cross_package_defaults_and_composite_constants, passes on old code too; no RED. If Rhift sees it again: repro with exact compiler sha | src/lowering/types.cpp declare_constants
 - [ ] lowering | F-033: c union records are Passing::Indirect in the Crux ABI (correct, not the cheapest); C ABI (`extern C` / `export C`) by-value union records not re-tested here (RF2.d.4 follow-up row) | src/checker.cpp nominal_contains_array
 - [ ] checker | F-034: composite_use copies `symbol` only for Variant; other kinds keep their resolved data in copied fields (field_indices, link_name); a cloned tree kind that needs `symbol` would drop it again | src/checker.cpp composite_use
+
+## H7.4 slice 1 (review, lead 2026-11-26)
+- SHOULD (soundness, first commits of lane 2 next step): src/checker.cpp:14726 target_feature_use accepts an
+  interface impl method `@codegen::target_feature("avx512f")` called via `&dyn I` / bound generic outside a guard.
+- SHOULD: src/target.cpp:642 runtime_feature_bit + src/lowering/expressions.cpp:529: a feature name in the target
+  table but not in the 31-entry x86 detection list (avx512vbmi, avx512bf16, avxvnni) folds instead of refusing.
+- nit: src/parser.cpp:588 name-count bound off by one (refuses 256, message says at most 256).
+- nit: src/checker.cpp:283 Simd > 16 B by-value refusal skipped for generic fn instantiated with f32x8.
+- nit: runtime/cpu.c:144 `CRUX_CPU_FEATURES=-avx` leaves avx2 / fma set (impossible CPU state); clear dependents.
+
+## RF2.d.1 (review nits, lead 2026-11-26)
+- nit: src/checker.cpp:1750 canonical_type_text hashes FnPointer params twice (name already spells signature);
+  changes existing fn-pointer instance symbols for no gain.
