@@ -10197,7 +10197,7 @@ class Checker {
                e->span);
     }
     Wide integer(const Expr& e, const Type& t, bool negative = false) {
-        std::string digits = e.text;
+        const std::string& digits = e.text;
         unsigned base = 10;
         size_t i = 0;
         if (digits.starts_with("0x")) {
@@ -10228,7 +10228,9 @@ class Checker {
             if (d >= base) {
                 s.fail("E0003", "invalid digit in integer literal", e.span);
             }
-            if (value > (limit - static_cast<Wide>(d)) / base || static_cast<Wide>(d) > limit) {
+            // P2 b2: no _BitInt(256) division per digit (4% of the 100k frontend); value <=
+            // limit < 2^129, so the product cannot overflow Wide.
+            if (value * base + static_cast<Wide>(d) > limit) {
                 s.fail("E0501", "integer literal is outside the range of " + t.name, e.span);
             }
             value = value * base + d;
