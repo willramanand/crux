@@ -29471,6 +29471,26 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         lines.append('    return 0; }')
         self.accept('\n'.join(lines) + '\n')
 
+    def test_cpu_feature_bit_order(self):
+        # H7.5 review nit: the bit has_feature loads = the index in src/target.cpp
+        # runtime_feature_bit, which runtime/cpu.c fills by crux_cpu_feature_names + its enum:
+        # all three lists must agree per arch, or a guard tests the wrong cpuid bit.
+        target = (ROOT / 'src' / 'target.cpp').read_text()
+        cpu = (ROOT / 'runtime' / 'cpu.c').read_text()
+
+        def strings(text):
+            return re.findall(r'"([^"]+)"', re.sub(r'//[^\n]*', '', text))
+        compiler = {arch: strings(re.search(r'%s_detected\[\] = \{(.*?)\};' % arch, target,
+                                            re.S).group(1)) for arch in ('x86', 'aarch64')}
+        runtime = [strings(m) for m in re.findall(
+            r'crux_cpu_feature_names\[\] = \{(.*?)\};', cpu, re.S)]
+        enums = [re.findall(r'(CRUX_\w+)', m) for m in re.findall(
+            r'crux_cpu_feature_names\[\] = \{.*?\};\s*enum \{(.*?)\}', cpu, re.S)]
+        self.assertEqual(runtime, [compiler['x86'], compiler['aarch64']])
+        self.assertEqual([e[-1] for e in enums], ['CRUX_FEATURE_COUNT'] * 2)
+        self.assertEqual([len(e) - 1 for e in enums], [len(r) for r in runtime])
+        self.assertLess(len(compiler['x86']), 63)  # bit 63 = the filled flag
+
     def test_vendor_intrinsics_differential(self):
         # H7.5 slice 2 (roadmap check): every generated row the host can run (SSE..AVX2, FMA,
         # crc32; no pointer params, no float scalar result) on seeded random inputs gives the
@@ -29480,10 +29500,13 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         if os.name == 'nt':
             import ctypes
             host = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))  # AVX2
+            # No PF_ flag names FMA: a CPUID probe below (leaf 1 ECX bit 12), since the
+            # generated main returns -1 without FMA and the -mfma twin would fault.
         else:
-            host = ' avx2' in Path('/proc/cpuinfo').read_text()
+            flags = Path('/proc/cpuinfo').read_text()
+            host = ' avx2' in flags and ' fma' in flags
         if not host:
-            self.skipTest('host lacks AVX2')
+            self.skipTest('host lacks AVX2 or FMA')
         sys.path.insert(0, str(ROOT / 'scripts'))
         import benchmark_compile
         clang = benchmark_compile.cache_values(COMPILER.parent).get('CRUX_CLANG')
@@ -29562,6 +29585,14 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         if os.name == 'nt':  # the build's MSVC / SDK paths (CMake cache), not a dev prompt
             env['INCLUDE'] = cache.get('CRUX_HOST_INCLUDE', env.get('INCLUDE', ''))
             env['LIB'] = cache.get('CRUX_HOST_LIB', env.get('LIB', ''))
+            probe = folder / 'fma_probe.c'
+            probe.write_text('#include <intrin.h>\nint main(void) { int r[4]; __cpuid(r, 1);'
+                             ' return (r[2] >> 12) & 1 ? 0 : 3; }\n')
+            probed = subprocess.run([clang, str(probe), '-o', str(folder / 'fma_probe.exe')],
+                                    capture_output=True, text=True, env=env, timeout=120 * SCALE)
+            self.assertEqual(probed.returncode, 0, probed.stderr[-2000:])
+            if subprocess.run([str(folder / 'fma_probe.exe')], timeout=60 * SCALE).returncode:
+                self.skipTest('host lacks FMA')
         built = subprocess.run([clang, '-O0', '-mavx2', '-mfma', '-mcrc32', str(c_source), '-o',
                                 str(twin)], capture_output=True, text=True, env=env,
                                timeout=300 * SCALE)
