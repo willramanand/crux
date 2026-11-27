@@ -2556,3 +2556,4 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: all a2 timings on a contended host (another lane); releases 0.3.23 / 0.3.24 / 0.4.1 built but not timed; no commit-level bisect inside 0.3.20..0.3.21 / 0.3.22..0.4.0 (profile + ancestry name the commits) | benchmarks/performance/2026-11-27/p2-a2-*.
 - skipped: segment heap measured on Windows only; Linux allocator unchanged and not A/B'd | src/cruxc.manifest.
 - skipped: reviewer pass (fast mode); profiles via cdb stack sampler, not WPR (needs elevation) | fast-builds-p2.md Notes `### a2`.
+- skipped: clang-tidy clean run; local tidy lacks std headers (`'cstdint'` / `'array'` not found) -> parse artifacts; no hit on a2 lines in checker.cpp; noop.cpp:51 std-namespace + stage_timer.hpp:30 empty-catch (catch has a body) = artifacts, recheck on CI toolchain | src/noop.cpp, src/stage_timer.hpp.
