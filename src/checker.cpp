@@ -16563,6 +16563,11 @@ class Checker {
         }
         c->kind = e.kind;
         c->text = e.text;
+        // RF2.d.1 (F-034): a Variant's tag lives in `symbol` (lowering stores it as the tag);
+        // a copy without it wrote tag -1 for `f: E = E.a` defaults and `const C: E = E.a`.
+        if (e.kind == Expr::Variant) {
+            c->symbol = e.symbol;
+        }
         c->cast_type = e.cast_type;
         c->literal = e.literal;
         c->count = e.count;
@@ -21900,6 +21905,9 @@ static void composite_constant_text(const Expr& e, std::ostringstream& out) {
         }
     } else if (e.floating_constant) {
         out << " f" << floating_bits(*e.floating_constant);
+    }
+    if (e.kind == Expr::Variant) {
+        out << " v" << e.symbol; // RF2.d.1 (F-034): the tag; an importer copies it
     }
     for (const auto index : e.field_indices) {
         out << " #" << index;

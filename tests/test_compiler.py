@@ -10433,6 +10433,28 @@ fn main():i32{
         }
         self.import_program(files, exit_code=7)
 
+    def test_enum_field_defaults_keep_their_tag(self):
+        # RF2.d.1 (Rhift F-034): composite_use dropped a Variant's tag (`symbol`), so an
+        # omitted `format: Format = Format.unknown` field (and an enum composite constant) stored
+        # tag -1; `--release` then took the wrong match arm. Old code: exit 2 under --release.
+        files = {
+            "main.cx": "module main;\nimport geo;\n"
+                       "fn main(): i32 {\n    let d = geo::ViewDesc { .. };\n"
+                       "    let e = geo::ViewDesc { mip: 4, .. };\n"
+                       "    let k = geo::KIND;\n"
+                       "    if (geo::check(d.format) != 2 || geo::check(e.format) != 2) { return 1; }\n"
+                       "    if (geo::check(k) != 3 || geo::check(d.kinds[1]) != 3) { return 2; }\n"
+                       "    if (geo::check(d.kinds[0]) != 1 || e.mip != 4) { return 3; }\n"
+                       "    return 40 + d.mip as i32;\n}\n",
+            "geo.cx": "module geo;\npub enum Format { unknown, rgba8, bgra8 }\n"
+                      "pub const KIND: Format = Format.bgra8;\n"
+                      "pub struct ViewDesc { pub format: Format = Format.rgba8; pub mip: u32 = 1;"
+                      " pub kinds: Format[2] = [Format.unknown, .bgra8]; }\n"
+                      "pub fn check(f: Format): i32 {\n"
+                      "    return match f { .unknown => 1, .rgba8 => 2, .bgra8 => 3, };\n}\n",
+        }
+        self.import_program(files, exit_code=41)
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through

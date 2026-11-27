@@ -1444,6 +1444,37 @@ class ProjectTests(unittest.TestCase):
         failed=self.invoke('test','--manifest-path',package/'crux.toml','--offline',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0010')
 
+    def test_cross_package_defaults_and_composite_constants(self):
+        # RF2.d.1 (Rhift F-034, F-042): a downstream package's `Struct { .. }` stores the
+        # library's enum field default with its tag (old code: tag -1, the release match took
+        # the wrong arm), and composite constants re-exported by `pub import` (f32[4], f64[2],
+        # nested arrays, structs, enums) are used by value. F-042 did not reproduce on the tip.
+        package=self.library_fixture()
+        (package/'src/lib.cx').write_text('module lib;\nimport geometry;\n'
+            'pub import types::Format;\npub import types::ViewDesc;\npub import types::check;\n'
+            'pub import types::CLEAR;\npub import types::PAIR;\npub import types::GRID;\n'
+            'pub import types::ORIGIN;\npub import types::KIND;\n'
+            'pub fn area(): i32 { return geometry::side() * geometry::side(); }\n')
+        (package/'src/types.cx').write_text('module types;\n'
+            'pub enum Format { unknown, rgba8, bgra8 }\npub struct P { pub x: f32; pub y: f32; }\n'
+            'pub const CLEAR: f32[4] = [-1.0, -1.0, -1.0, -1.0];\npub const PAIR: f64[2] = [0.5, 2.5];\n'
+            'pub const GRID: f32[2][2] = [[1.0, 2.0], [3.0, 4.0]];\n'
+            'pub const ORIGIN: P = P { x: 1.5, y: -2.0 };\npub const KIND: Format = Format.bgra8;\n'
+            'pub struct ViewDesc { pub format: Format = Format.rgba8; pub mip: u32 = 1;'
+            ' pub clear: f32[4] = CLEAR; pub at: P = ORIGIN; }\n'
+            'pub fn check(f: Format): i32 { return match f { .unknown => 1, .rgba8 => 2, .bgra8 => 3, }; }\n')
+        (package/'tests/smoke.cx').write_text('module smoke;\nimport shapes;\nimport shapes::CLEAR;\n'
+            'fn main(): i32 {\n    let d = shapes::ViewDesc { .. };\n    let e = shapes::ViewDesc { mip: 3, .. };\n'
+            '    if (shapes::check(d.format) != 2 || shapes::check(e.format) != 2) { return 1; }\n'
+            '    if (shapes::check(shapes::KIND) != 3) { return 2; }\n'
+            '    let c = CLEAR;\n    let p = shapes::PAIR;\n    let g = shapes::GRID;\n    let o = shapes::ORIGIN;\n'
+            '    if (c[3] != -1.0 || p[1] != 2.5 || g[1][0] != 3.0 || o.y != -2.0) { return 3; }\n'
+            '    if (d.clear[0] != -1.0 || d.at.x != 1.5 || e.mip != 3) { return 4; }\n'
+            '    return 0;\n}\n')
+        for mode in ([],['--release']):
+            report=self.invoke('test','--manifest-path',package/'crux.toml','--offline',*mode)
+            self.assertEqual([(t['path'],t['exit_code']) for t in report['tests']],[('tests/smoke.cx',0)])
+
     def test_library_tests_import_a_hyphenated_package_by_alias(self):
         # RF1.h fix round: package `my-shapes` is imported as `my_shapes` (old: no alias, E0110).
         package=self.library_fixture()

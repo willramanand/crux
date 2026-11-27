@@ -570,6 +570,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         return;
     case Expr::Variant:
         // Inactive payload bytes stay uninitialised: drops and matches switch on the tag first.
+        if (e.symbol < 0) { // RF2.d.1 (F-034): never store an unresolved tag as -1
+            throw std::logic_error("internal error: variant '" + e.text + "' has no resolved tag");
+        }
         fn.store(fn.integer(types.i32(), std::to_string(e.symbol)), fn.field(dest, 0));
         for (size_t i = 0; i < e.args.size(); ++i) {
             into(*e.args[i], fn.field(dest, static_cast<size_t>(e.symbol) + 1, e.field_indices[i]));
