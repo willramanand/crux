@@ -23,6 +23,8 @@ third_party/llvm/** -text
 third_party/blake3/** -text
 # Manifest fuzz seeds (P1c 14c): MAC'd bytes, CR / CRLF cases included; never rewrite them.
 tests/fuzz/manifest/** -text
+# Module summary fuzz seeds (P2 b4 slice 2): same rule (MAC'd bytes, a CRLF case).
+tests/fuzz/summary/** -text
 docs/hardening-debt.md merge=union
 # Vendored compiler-rt builtins (R1d step 2): bytes must match MANIFEST.
 third_party/compiler-rt/** -text
