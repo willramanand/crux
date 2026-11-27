@@ -148,6 +148,9 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   heap), `output_guard` per-unit cost; gate = `frontend-scaling` green. Alt: gate on typecheck ratio only.
 - D-P2.20 (b5) Surface names units textually (module-name prefixes of interface text, superset = safe).
   Alt: typed walk of interface Types -> defining units (exact, more code). Lane 2 calls use D-P2.20+.
+  b5 fix: `pub import` names `symbol.unit` directly (the identity line's empty loose-build package id hid the
+  module), a run's first segment also maps through the unit's import aliases; canonical type names stay textual
+  (`Type` has no unit id). Key `crux-iface-1` -> 2.
 - D-P2.21 (b4) Summaries predict, then verify: a unit's summary is keyed (keyed BLAKE3) on compile context +
   `unit_input_digest` before its bodies run; after borrow + async every skipped unit's input is recomputed and must
   equal the recorded one, else `SummaryStale` -> one rerun without reading summaries. Alt: key on imports' summaries

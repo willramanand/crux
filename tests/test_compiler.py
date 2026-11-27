@@ -13690,6 +13690,39 @@ fn main():i32{
         box.write_text(box.read_text().replace("pub w: i32", "pub w: i64"))
         self.assertEqual(build(), (3, 1))
 
+    def test_early_cutoff_reexport_names_defining_unit(self):
+        # P2 b5 fix: a `pub import` folds its defining unit's surface structurally. A loose build
+        # has an empty package id, so the old textual match read the re-export line
+        # `mk=3::a:mk` as the run `3.a` and never named a: b's surface stayed put after a's
+        # layout edit and main (which reads a Foo through b) was reused with the old offsets.
+        foo = "pub struct Foo { pub x: i32; pub y: i32; }"
+        mk = " pub fn mk(): Foo { return Foo { x: 10, y: 20 }; }"
+        get = " pub fn get(f: Foo): i32 { return f.x; }"
+        cases = {
+            "fn": ({"a.cx": "module a; " + foo + mk, "b.cx": "module b; pub import a::mk;"},
+                   "return b::mk().x;", "a.cx"),
+            "type": ({"a.cx": "module a; " + foo + get,
+                      "b.cx": "module b; pub import a::Foo; pub import a::get;"},
+                     "return b::get(b::Foo { x: 10, y: 20 });", "a.cx"),
+            "nested": ({"sub/a.cx": "module sub::a; " + foo + mk,
+                        "b.cx": "module b; pub import sub::a::mk;"},
+                       "return b::mk().x;", "sub/a.cx"),
+        }
+        for name, (files, body, edited) in cases.items():
+            with self.subTest(name):
+                source = self.module_fixture(
+                    {"main.cx": "module app; import b; fn main(): i32 { " + body + " }", **files})
+                executable = source.parent / "reexport.exe"
+                def build(*extra):
+                    result = self.invoke("build", source, "-o", executable, *extra)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return subprocess.run([str(executable)]).returncode
+                self.assertEqual(build(), 10)
+                path = source.parent / edited
+                path.write_text(path.read_text().replace(
+                    "pub x: i32; pub y: i32;", "pub y: i32; pub x: i32;"))
+                self.assertEqual(build(), 10)  # incremental: main must rebuild (stale main: 20)
+
     def test_module_summaries(self):
         # P2 b4: an unchanged unit's plain bodies skip check + borrow check via its keyed
         # summary; the build matches CRUX_INTERNAL_SUMMARIES=off. A planted, forged or truncated

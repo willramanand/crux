@@ -23949,11 +23949,14 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
     return memo[unit];
 }
 namespace {
-// interface_surface_hash: the units whose module name is a dot prefix of a `[A-Za-z0-9_.]` run
-// of `text` (a superset of the units it names: a false match only folds one more surface).
-// `::` reads as `.` (display_type spells `a::b::C` for module a.b's C in constant text).
-void named_units(const Program::InterfaceSurfaces& surfaces, std::string_view spelled,
-                 std::vector<size_t>& out) {
+// interface_surface_hash: the units a `[A-Za-z0-9_.]` run of interface text names (a superset:
+// a false match only folds one more surface). Canonical type names spell their module, so every
+// module whose name is a dot prefix of a run counts; `::` reads as `.` (display_type spells
+// `a::b::C` for module a.b's C in constant text). Source spellings (interface requirements,
+// bounds) may go through `unit`'s own bindings instead, so a run's first segment is also looked
+// up structurally: a module alias names its unit, a symbol alias its defining unit.
+void named_units(const Program::InterfaceSurfaces& surfaces, const Unit& unit,
+                 std::string_view spelled, std::vector<size_t>& out) {
     std::string text;
     text.reserve(spelled.size());
     for (size_t i = 0; i < spelled.size(); ++i) {
@@ -23978,7 +23981,14 @@ void named_units(const Program::InterfaceSurfaces& surfaces, std::string_view sp
             ++end;
         }
         const auto run = std::string_view(text).substr(i, end - i);
-        // Each dot prefix, then the whole run (a re-export line spells `:module:`).
+        prefix.assign(run.substr(0, run.find('.')));
+        if (const auto it = unit.imports.find(prefix); it != unit.imports.end()) {
+            out.push_back(it->second);
+        }
+        if (const auto it = unit.imported_symbols.find(prefix); it != unit.imported_symbols.end()) {
+            out.push_back(it->second.unit);
+        }
+        // Each dot prefix, then the whole run.
         for (size_t dot = run.find('.');; dot = run.find('.', dot + 1)) {
             prefix.assign(run.substr(0, dot));
             if (const auto it = surfaces.units_by_module.find(prefix);
@@ -24036,11 +24046,20 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
             }
             continue;
         }
-        const auto& module = program.units[at]->module;
-        const auto text =
-            interface_text(module) + "reexports\n" + imported_symbol_identities(program, at, true);
+        const auto& here = *program.units[at];
+        const auto& module = here.module;
+        const auto surface = interface_text(module);
+        const auto text = surface + "reexports\n" + imported_symbol_identities(program, at, true);
         named.clear();
-        named_units(surfaces, text, named);
+        named_units(surfaces, here, surface, named);
+        // A `pub import` names its defining unit by index, not by spelling: the identity line
+        // spells `alias=kind:package:module:name`, and with an empty package id (loose build)
+        // `::module` read as a `.` run hid the module from the textual match.
+        for (const auto& binding : here.imported_symbols) {
+            if (binding.second.reexported) {
+                named.push_back(binding.second.unit);
+            }
+        }
         if (std::ranges::any_of(module.functions, [](const Function& f) { return f.const_fn; })) {
             named.insert(named.end(), imports.begin(), imports.end());
         }
@@ -24054,7 +24073,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         std::ranges::sort(folded);
         folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
         Hasher hasher;
-        hasher.update("crux-iface-1\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-iface-2\n").update(std::to_string(text.size()) + '\n').update(text);
         for (const auto digest : folded) {
             hasher.update(digest);
         }

@@ -2526,8 +2526,9 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: b2 frontend 4.0-4.2 MB/s/thread on 100k (gate >= 20); rest of b2 after b3 / b5 per user order | fast-builds-p2.md `### b2`.
 - skipped: surface index-independence + cycle unit tests (deep hash has them) | tests/hash.cpp `index_independent`.
 - skipped: example where a type is named only through display_type `a::b::C` (constant text) | checker.cpp `named_units`.
-- gap: surface naming is textual (D-P2.20, module-name dot prefixes): sound only while every cross-module reference in interface_text is a qualified spelling; audit at HX | checker.cpp `interface_surface_hash`.
-- gap: gen fuzz never makes an interface name another module's type (only own `RecordN`); transitive path covered by one test | scripts/incremental_fuzz.py ops.
+- gap (narrowed, b5 fix): surface naming is structural for `pub import` (defining unit by index) and for source spellings through the unit's own import aliases (module alias -> unit, symbol alias -> defining unit); still textual for canonical type names (`module.Name` in `Type::name`, dot prefixes, `::` read as `.`): `Type` carries no unit id, so a type whose canonical name does not start with its module name would be missed; audit at HX | checker.cpp `named_units`.
+- fixed (b5 fix): loose-build re-export hole (empty package id spelled `alias=3::a:mk`, read as run `3.a`: a never named, importers of the facade reused stale); `test_early_cutoff_reexport_names_defining_unit` (fn / type / nested `sub::a`) fails on df4c3964 | checker.cpp `interface_surface_hash`.
+- gap: gen fuzz never makes an interface name another module's type (only own `RecordN`); re-export path covered by the `--reexport` overlay (smoke runs it), transitive type path by one test | scripts/incremental_fuzz.py ops.
 - skipped: Linux perf-gate `public` counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.
 - skipped: clean-host 1M A/B (lane 1 on host; contended rows flagged) | fast-builds-p2.md `### b5`.
 
@@ -2548,7 +2549,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - flake: lsp-incremental `shapes root qualified` (units_rechecked +0) failed once in contended G2, passed alone; LSP never sets body_summaries | tests/test_lsp_incremental.py:238.
 - skipped: Linux perf-gate counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.
 - skipped: quiet-host 1M rerun (host contended: lane 1 a2 bisect) | fast-builds-p2.md `### b4`.
-- debt: b5 nits kept (D-P2.25): interface_text source spellings, textual-prefix false match | checker.cpp `interface_surface_hash`.
+- debt: b5 nits (D-P2.25): interface_text source spellings fixed (b5 fix: first segment looked up in the unit's import aliases); textual-prefix false match kept (superset, only folds one more surface) | checker.cpp `named_units`.
 - gap: surface fn line audited for free fns / methods only; callee flags on interface requirements, pub statics / consts and struct members (unsafe / feature on a requirement) not audited against the importer check surface; fuzz `flag` op covers free fns only | checker.cpp `interface_surface_hash`, scripts/incremental_fuzz.py.
 - flake: lsp-0 test_completion_prewarm_backoff_holds_the_workspace_build failed once under G2 load (-j 4, 434 s), passed alone 13.6 s; not touched by the lazy-body fix | tests/test_lsp.py.
 ## P2 a2 (`p2-a2`, fast mode)

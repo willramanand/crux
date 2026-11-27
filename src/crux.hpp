@@ -2569,10 +2569,12 @@ std::string projection_text(const Function& f, const Expr& body);
 // cycle (load_program rejects them first) throws std::logic_error.
 const std::string& deep_interface_hash(const Program& program, size_t unit);
 // P2 b5 early cutoff (D-P2.3): the part of the program a direct importer of `unit` can observe
-// through it. BLAKE3("crux-iface-1\n" + <text byte count> + "\n" + text) + the sorted surface
+// through it. BLAKE3("crux-iface-2\n" + <text byte count> + "\n" + text) + the sorted surface
 // hashes of every unit the text names, 64 hex digits; text = interface_text + "reexports\n" +
-// the `pub import` identities. A unit is named when a `module.Item` spelling (types, re-export
-// lines) has its module name as a dot prefix; only already-hashed units count, and the walk
+// the `pub import` identities. A unit is named when a `module.Item` spelling in interface_text
+// has its module name as a dot prefix or its first segment is one of the unit's import aliases
+// (module or symbol), and every `pub import` names its defining unit by index (structural, not
+// spelled); only already-hashed units count, and the walk
 // hashes every import (deep_import_order) first, so each named import ancestor is folded. A
 // unit with a `const fn` folds all its direct imports (bodies run for importers). Unlike the deep
 // hash, an import the interface never names stays out: an implementation-only dependency's
