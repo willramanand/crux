@@ -959,9 +959,9 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       conversions, slice load / store; Plain iff T Plain and no tail padding (raw-memory.md D691; decide padded non-power-of-two N here, update spec section 15 rule 7). Check: per-op vs scalar reference, N incl. non-power-of-two, O0 + O2
 - [x] H7.3g [O] GPU layout rows `Simd` / `f16` / `bf16` (Rhift H3-2, G1 gate; simd.md "GPU layout of `Simd` / `f16` / `bf16`").
       Check: gpu fixtures accept vec2 / vec4 / f16 / bf16, E0841 + fix for `f32x3`, N = 1 / > 4, hlsl `bf16`
-- [ ] H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), runtime detection (lazy atomic cache).
+- [x] H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), runtime detection (lazy atomic cache).
       Check: dispatch takes fast path on host and fallback under test override; rejection tests
-      Slice 1 done (`h7-4`, x86-64; simd.md Notes "H7.4 slice 1"); slice 2 = aarch64 detection, methods / closures, guard forms.
+      Slice 1 done (`h7-4`, x86-64); slice 2 done (`h7-4b`: review shoulds, aarch64 detection, closures, early-exit guards; simd.md Notes "H7.4 slice 2"). Left -> hardening-debt.md `## H7.4 slice 2` (freestanding E0813, D-H7.8 list).
 - [ ] H7.5 [O] Generated `std::arch::x86_64` (SSE-AVX-512) + `aarch64` (NEON). Check: differential vs clang
       `immintrin.h` / `arm_neon.h` twins on random inputs (aarch64 analysis-only until an ARM host)
 - [ ] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
