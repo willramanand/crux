@@ -2509,6 +2509,30 @@ fn main(): i32 {
         self.assertEqual(phases(report)[-2:],['input_manifest','execution'])
         self.assertEqual(report['tests'][0]['exit_code'],0)
 
+    def test_noop_miss_hint_skips_cruxc_check(self):
+        """P2 b1: crux's in-process no-op miss tells the cruxc it spawns
+        (CRUX_INTERNAL_NOOP_CHECKED=miss), which then skips its own repeat of the check (no stage
+        `input_manifest`). Without crux's check (CRUX_INTERNAL_NOOP=spawn) cruxc checks itself. A
+        wrong hint only costs the rebuild path: on an unchanged state the build still succeeds,
+        reuses every object and the program is right."""
+        app=self.new('hint-app')
+        (app/'src/main.cx').write_text('module main; fn main():i32{return 9;}')
+        timings=self.root/'timings.json'
+        def build(env=None,command='build',expected=0):
+            timings.unlink(missing_ok=True)
+            report=self.invoke(command,'--manifest-path',app/'crux.toml','--offline','--timings',timings,
+                               env=env,expected=expected)
+            return report,json.loads(timings.read_text())
+        _,data=build()
+        self.assertNotIn('input_manifest',data['milliseconds'])
+        (app/'src/main.cx').write_text('module main; fn main():i32{return 8;}')
+        _,data=build(env={**os.environ,'CRUX_INTERNAL_NOOP':'spawn'})
+        self.assertIn('input_manifest',data['milliseconds'])
+        _,data=build(env={**os.environ,'CRUX_INTERNAL_NOOP':'spawn','CRUX_INTERNAL_NOOP_CHECKED':'miss'})
+        self.assertNotIn('input_manifest',data['milliseconds'])
+        self.assertEqual(data['counters'].get('cgus_built',0),0)
+        build(command='run',expected=8)
+
     def test_build_timings_cannot_overwrite_metadata(self):
         app=self.new('app')
         self.invoke('build','--manifest-path',app/'crux.toml','--offline')

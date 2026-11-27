@@ -704,7 +704,8 @@ std::optional<InProcessHit> noop_in_process(
     const fs::path& cache_root, const fs::path& destination, const fs::path& timings_path,
     const std::string& option, const std::string& debug, const std::string& sanitize,
     const std::string& jobs, const std::string& borrow_scale, const crux::TargetDescription& target,
-    bool json, const std::string& library, const std::string& header) {
+    bool json, const std::string& library, const std::string& header, bool& checked_miss) {
+    checked_miss = false;
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
             return std::nullopt;
@@ -743,6 +744,7 @@ std::optional<InProcessHit> noop_in_process(
         std::optional<crux::BoundedRead> entry_read;
         const auto hit = crux::check_noop(request, timings, secret, entry_read);
         if (!hit) {
+            checked_miss = true;
             return std::nullopt;
         }
         if (!timings_path.empty()) {
@@ -1390,11 +1392,13 @@ int run_project(int argc, char** argv) {
                 !unit_tests && !fuzz &&
                 !(deny_panic_from.empty() ? entry.lib_deny_panic_from : deny_panic_from).empty();
             start = std::chrono::steady_clock::now();
+            bool noop_missed = false;
             if (!checking && !panic_gated) {
                 if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
                                                destination, report_path, crux::opt_option(opt),
                                                debug_level, sanitize_key, jobs, borrow_scale,
-                                               *selected, report.json, library_kind, header)) {
+                                               *selected, report.json, library_kind, header,
+                                               noop_missed)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -1495,6 +1499,11 @@ int run_project(int argc, char** argv) {
                 if (!report_path.empty()) {
                     origin.emplace_back("CRUX_INTERNAL_TIMINGS_ORIGIN",
                                         crux::Timings::driver_origin(driver_start));
+                }
+                // P2 b1: the no-op check above ran to a miss on these inputs; cruxc skips its
+                // own copy of it (a wrong hint only costs a rebuild, never a stale hit).
+                if (noop_missed) {
+                    origin.emplace_back("CRUX_INTERNAL_NOOP_CHECKED", "miss");
                 }
                 report.compiler =
                     crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr,

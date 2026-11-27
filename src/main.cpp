@@ -1076,10 +1076,21 @@ static int run_compiler(int argc, char** argv) {
         // by kind (library_products_missing).
         request.library = library_kind;
         request.header = header_path.string();
-        const bool input_fast_path = command != "check" && !emit_llvm && !emit_obj &&
-                                     layout_path.empty() && panic_gate.entries.empty() &&
-                                     panic_gate.allowlist_path.empty() && fault == IrFault::None &&
-                                     noop_allowed(request);
+        // P2 b1: `crux build` ran this same check in its own process to a miss just before
+        // spawning cruxc: not repeated here. Removed, so nothing cruxc spawns inherits it.
+        const bool noop_checked =
+            environment_value("CRUX_INTERNAL_NOOP_CHECKED") == std::optional<std::string>("miss");
+        if (noop_checked) {
+#ifdef _WIN32
+            _putenv_s("CRUX_INTERNAL_NOOP_CHECKED", "");
+#else
+            ::unsetenv("CRUX_INTERNAL_NOOP_CHECKED");
+#endif
+        }
+        const bool input_fast_path =
+            !noop_checked && command != "check" && !emit_llvm && !emit_obj && layout_path.empty() &&
+            panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+            fault == IrFault::None && noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
