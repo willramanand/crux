@@ -1,0 +1,1330 @@
+{
+ "schema_version": "crux-build-benchmark/1",
+ "label": "baseline",
+ "invocation": [
+  "C:/repos/cairn/.claude/worktrees/p2-a4b/scripts/benchmark_builds.py",
+  "--crux",
+  "C:/repos/cairn/.claude/worktrees/p2-a4b/build-release/crux.exe",
+  "--baseline-crux",
+  "C:/repos/cairn/.claude/worktrees/p2-a4/build-release/crux.exe",
+  "--work",
+  "C:/repos/tmp/a4b/bench",
+  "--sizes",
+  "100k",
+  "--opts",
+  "O0,O2",
+  "--scenarios",
+  "one-body,public",
+  "--tools",
+  "crux,cpp",
+  "--samples",
+  "5",
+  "--clock",
+  "cpu",
+  "--wait-idle",
+  "30",
+  "--out",
+  "C:/repos/cairn/.claude/worktrees/p2-a4b/benchmarks/performance/2026-11-27/p2-a4b-ab-windows.json"
+ ],
+ "started_utc": "2026-11-27T23:39:13+00:00",
+ "finished_utc": "2026-11-27T23:40:57+00:00",
+ "harness_sha256": "cdec56f6b72623556d1e48582d663cefd90be5ae2a812d5d1b8b4547b03e0d1b",
+ "host": {
+  "os": "windows",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "machine": "AMD64",
+  "logical_cpus": 32,
+  "python": "3.13.14",
+  "wsl": false,
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "memory_bytes": 68387885056
+ },
+ "load": [
+  {
+   "when": "2026-11-27T23:39:17+00:00",
+   "size": "100k",
+   "opt": "O0",
+   "cpu_percent": 1.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "when": "2026-11-27T23:39:58+00:00",
+   "size": "100k",
+   "opt": "O2",
+   "cpu_percent": 0.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "when": "end",
+   "cpu_percent": 6.0,
+   "busy_processes": {}
+  }
+ ],
+ "settings": {
+  "seed": 1,
+  "sizes": [
+   "100k"
+  ],
+  "opts": [
+   "O0",
+   "O2"
+  ],
+  "opts_1m": [
+   "O0"
+  ],
+  "shape": "classic",
+  "command": "build",
+  "jobs": 32,
+  "scenarios": [
+   "one-body",
+   "public"
+  ],
+  "samples": 5,
+  "samples_1m": 1,
+  "order_seed": 1729,
+  "timeout_s": null,
+  "wait_idle": 30.0,
+  "max_wait_s": null,
+  "quiet_cpu": 25.0,
+  "lease": null,
+  "measure_version": 1,
+  "baseline_cache": null,
+  "baseline_version": null,
+  "budgets": null,
+  "near_budget": null,
+  "clock": "cpu",
+  "max_cpu_ratio": null,
+  "cpu_floor_ms": null,
+  "cpu_method": "windows-process-cycle-time"
+ },
+ "lease_events": [],
+ "contended": [
+  [
+   "100k",
+   "O2",
+   "one-body",
+   "crux"
+  ],
+  [
+   "100k",
+   "O2",
+   "one-body",
+   "crux-baseline"
+  ],
+  [
+   "100k",
+   "O2",
+   "one-body",
+   "cpp"
+  ]
+ ],
+ "generator": {
+  "format_version": 3,
+  "100k": {
+   "lines": 103293,
+   "bytes": 3610347,
+   "modules": 200,
+   "packages": 4,
+   "functions": 2954,
+   "expected_exit": 30
+  }
+ },
+ "tools": {
+  "crux": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.4.1-prototype",
+   "paths": {
+    "crux": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a4b\\build-release\\crux.exe",
+    "cruxc": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a4b\\build-release\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "ec513c2114bfc17935ab66358f4f7d1d44ac1f3cf1d8438c838c6784988bddd2",
+    "cruxc": "5405b1cbecb24c603d4d54682e6f54f305e946543435b51b45b98ea5f7bbbc2a"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  },
+  "crux-baseline": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.4.1-prototype",
+   "paths": {
+    "crux": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a4\\build-release\\crux.exe",
+    "cruxc": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a4\\build-release\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "b58c999e39c057dea87c4226916eb5962ddb8d790f448756b0999e00b6d77f81",
+    "cruxc": "fde94a04f2c4f5d2c70980b0fd59ecac8d4e2cd36455d87df7176d282c55958c"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  },
+  "cpp": {
+   "status": "ok",
+   "reason": null,
+   "version": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689); ninja 1.13.2",
+   "command_template": "ninja -j 32: clang++.exe -MD -O0|-O2 -std=c++20 -w -c; link clang++.exe -fuse-ld=lld",
+   "paths": {
+    "compiler": "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+    "ninja": "C:\\Users\\willr\\AppData\\Local\\Microsoft\\WinGet\\Links\\ninja.EXE"
+   },
+   "jobs": 32
+  }
+ },
+ "results": [
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    292.245,
+    301.031,
+    322.136,
+    299.128,
+    304.586
+   ],
+   "cpu_ms": [
+    345.251,
+    347.324,
+    348.018,
+    343.025,
+    353.885
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 301.031,
+   "min_ms": 292.245,
+   "max_ms": 322.136,
+   "cpu_median_ms": 347.324,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    305.318,
+    296.84,
+    308.793,
+    293.308,
+    297.164
+   ],
+   "cpu_ms": [
+    360.39,
+    351.612,
+    349.225,
+    343.524,
+    350.181
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 297.164,
+   "min_ms": 293.308,
+   "max_ms": 308.793,
+   "cpu_median_ms": 350.181,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "cpp",
+   "status": "skipped",
+   "samples_ms": [],
+   "cpu_ms": [],
+   "rebuilt": [],
+   "salts": [],
+   "exits": [],
+   "errors": [
+    "earlier failure in this block: cpp 100k O0 warm-up: exit 1 (log C:\\repos\\tmp\\a4b\\bench\\logs\\0001-cpp.log):\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[31/202] CC obj/pkg0/unit30.o\nFAILED: [code=1] obj/pkg0/unit30.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit30.o.d -O0 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp -o obj/pkg0/unit30.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit30.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[32/202] CC obj/pkg0/unit31.o\nFAILED: [code=1] obj/pkg0/unit31.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit31.o.d -O0 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp -o obj/pkg0/unit31.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit31.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\nninja: build stopped: subcommand failed."
+   ],
+   "load": [
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": null,
+   "min_ms": null,
+   "max_ms": null,
+   "cpu_median_ms": null,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    348.736,
+    347.185,
+    343.629,
+    342.45,
+    350.822
+   ],
+   "cpu_ms": [
+    511.979,
+    529.281,
+    521.385,
+    491.15,
+    502.791
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 347.185,
+   "min_ms": 342.45,
+   "max_ms": 350.822,
+   "cpu_median_ms": 511.979,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    355.88,
+    341.259,
+    344.026,
+    347.315,
+    349.771
+   ],
+   "cpu_ms": [
+    516.694,
+    513.74,
+    510.146,
+    515.0,
+    515.158
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 347.315,
+   "min_ms": 341.259,
+   "max_ms": 355.88,
+   "cpu_median_ms": 515.0,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "cpp",
+   "status": "skipped",
+   "samples_ms": [],
+   "cpu_ms": [],
+   "rebuilt": [],
+   "salts": [],
+   "exits": [],
+   "errors": [
+    "earlier failure in this block: cpp 100k O0 warm-up: exit 1 (log C:\\repos\\tmp\\a4b\\bench\\logs\\0001-cpp.log):\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[31/202] CC obj/pkg0/unit30.o\nFAILED: [code=1] obj/pkg0/unit30.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit30.o.d -O0 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp -o obj/pkg0/unit30.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit30.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[32/202] CC obj/pkg0/unit31.o\nFAILED: [code=1] obj/pkg0/unit31.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit31.o.d -O0 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp -o obj/pkg0/unit31.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit31.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\nninja: build stopped: subcommand failed."
+   ],
+   "load": [
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": null,
+   "min_ms": null,
+   "max_ms": null,
+   "cpu_median_ms": null,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    435.443,
+    420.321,
+    422.999,
+    437.951,
+    419.905
+   ],
+   "cpu_ms": [
+    551.801,
+    541.548,
+    544.738,
+    555.915,
+    538.533
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 29.0,
+     "busy_processes": {},
+     "contended": true,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 422.999,
+   "min_ms": 419.905,
+   "max_ms": 437.951,
+   "cpu_median_ms": 544.738,
+   "sample_contended": [
+    false,
+    false,
+    true,
+    true,
+    false
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    1020.008,
+    1009.598,
+    1031.872,
+    1050.105,
+    1037.017
+   ],
+   "cpu_ms": [
+    1143.489,
+    1127.687,
+    1149.568,
+    1172.933,
+    1148.623
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 29.0,
+     "busy_processes": {},
+     "contended": true,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1031.872,
+   "min_ms": 1009.598,
+   "max_ms": 1050.105,
+   "cpu_median_ms": 1148.623,
+   "sample_contended": [
+    false,
+    false,
+    true,
+    true,
+    false
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "cpp",
+   "status": "skipped",
+   "samples_ms": [],
+   "cpu_ms": [],
+   "rebuilt": [],
+   "salts": [],
+   "exits": [],
+   "errors": [
+    "earlier failure in this block: cpp 100k O2 warm-up: exit 1 (log C:\\repos\\tmp\\a4b\\bench\\logs\\0002-cpp.log):\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[31/202] CC obj/pkg0/unit30.o\nFAILED: [code=1] obj/pkg0/unit30.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit30.o.d -O2 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp -o obj/pkg0/unit30.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit30.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[32/202] CC obj/pkg0/unit31.o\nFAILED: [code=1] obj/pkg0/unit31.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit31.o.d -O2 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp -o obj/pkg0/unit31.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit31.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\nninja: build stopped: subcommand failed."
+   ],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 29.0,
+     "busy_processes": {},
+     "contended": true,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": null,
+   "min_ms": null,
+   "max_ms": null,
+   "cpu_median_ms": null,
+   "sample_contended": [
+    false,
+    false,
+    true,
+    true,
+    false
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    548.516,
+    548.85,
+    544.944,
+    549.933,
+    541.941
+   ],
+   "cpu_ms": [
+    2517.201,
+    2470.762,
+    2403.436,
+    2444.172,
+    2465.644
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 548.516,
+   "min_ms": 541.941,
+   "max_ms": 549.933,
+   "cpu_median_ms": 2465.644,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    1092.147,
+    1074.978,
+    1097.86,
+    1086.198,
+    1077.316
+   ],
+   "cpu_ms": [
+    2923.329,
+    3056.082,
+    2867.348,
+    3113.686,
+    2988.858
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1086.198,
+   "min_ms": 1074.978,
+   "max_ms": 1097.86,
+   "cpu_median_ms": 2988.858,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "cpp",
+   "status": "skipped",
+   "samples_ms": [],
+   "cpu_ms": [],
+   "rebuilt": [],
+   "salts": [],
+   "exits": [],
+   "errors": [
+    "earlier failure in this block: cpp 100k O2 warm-up: exit 1 (log C:\\repos\\tmp\\a4b\\bench\\logs\\0002-cpp.log):\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[31/202] CC obj/pkg0/unit30.o\nFAILED: [code=1] obj/pkg0/unit30.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit30.o.d -O2 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp -o obj/pkg0/unit30.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit30.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit30.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\n[32/202] CC obj/pkg0/unit31.o\nFAILED: [code=1] obj/pkg0/unit31.o \n\"C:\\Program Files\\LLVM\\bin\\clang++.exe\" -MD -MF obj/pkg0/unit31.o.d -O2 -std=c++20 -w -c C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp -o obj/pkg0/unit31.o\nIn file included from C:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0/unit31.cpp:1:\nC:/repos/tmp/a4b/bench/100k/cpp/cpp/pkg0\\unit31.hpp:4:10: fatal error: 'cstdint' file not found\n    4 | #include <cstdint>\n      |          ^~~~~~~~~\n1 error generated.\nninja: build stopped: subcommand failed."
+   ],
+   "load": [
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": null,
+   "min_ms": null,
+   "max_ms": null,
+   "cpu_median_ms": null,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  }
+ ],
+ "ab": [
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 1.0198,
+   "cpu_ratio_median": 0.9965,
+   "cpu_pairs": 5,
+   "a_median_ms": 301.031,
+   "b_median_ms": 297.164,
+   "a_cpu_median_ms": 347.324,
+   "b_cpu_median_ms": 350.181
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.9988,
+   "cpu_ratio_median": 0.9909,
+   "cpu_pairs": 5,
+   "a_median_ms": 347.185,
+   "b_median_ms": 347.315,
+   "a_cpu_median_ms": 511.979,
+   "b_cpu_median_ms": 515.0
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.4163,
+   "cpu_ratio_median": 0.474,
+   "cpu_pairs": 5,
+   "a_median_ms": 422.999,
+   "b_median_ms": 1031.872,
+   "a_cpu_median_ms": 544.738,
+   "b_cpu_median_ms": 1148.623
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.503,
+   "cpu_ratio_median": 0.8249,
+   "cpu_pairs": 5,
+   "a_median_ms": 548.516,
+   "b_median_ms": 1086.198,
+   "a_cpu_median_ms": 2465.644,
+   "b_cpu_median_ms": 2988.858
+  }
+ ],
+ "cached_ab": []
+}

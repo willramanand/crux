@@ -1028,8 +1028,10 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       kernels = whole machine code, O2 fuzz 40 seq green; G12 linux-compile push gate
 - [x] P2 a4 O2 incremental (fast-builds-p2.md a4; done `p2-a4`): copy keys (D-P2.31, `<slot>/copies` MAC'd),
       exact `cgus_built`, O2 fuzz 240 seq green, 100k O2 public CPU 0.18x / one-body 0.57x vs a3; time gate missed
-      (O2-O0 one-body 720 ms vs C++ 392 ms = frontend, Notes `### a4`) -> a4b
-- [ ] P2 a4b summaries at --release keeping copyable bodies (fast-builds-p2.md a4b)
+      (O2-O0 one-body 720 ms vs C++ 392 ms = frontend, Notes `### a4`) -> a4b; gate met by a4b
+- [x] P2 a4b summaries at --release keeping copyable bodies (fast-builds-p2.md a4b; done `p2-a4b`): D-P2.32 keeps
+      the bodies last build copied + per-unit copy deps (`crux-summary-3`), new copy -> SummaryStale rerun; 100k
+      O2-O0 one-body 122 ms (C++ 392), public 202 (525); O2 fuzz on/off 240 seq green; kernels unchanged
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel

@@ -2571,7 +2571,14 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 
 ## P2 a4 O2 incremental (`p2-a4`, fast mode)
 - gap: gate missed: 100k O2 one-body - O0 one-body 720 ms > C++ O2 one-body 392 ms (public 753 > 525); codegen 100 ms, rest = frontend without summaries at --release (D-P2.24) -> a4b | fast-builds-p2.md Notes `### a4`.
-- gap: fuzz "summaries on vs off" at O2 runs the same path (summaries never at --release) until a4b | scripts/incremental_fuzz.py.
+- closed (a4b): fuzz "summaries on vs off" at O2 now differs in path (summaries at --release, D-P2.32) | scripts/incremental_fuzz.py.
 - gap: copy reach per unit, not per body: any body edit in a unit rebuilds every CGU that copied anything from it | src/build_cache.cpp copy_key.
 - skipped: main.cpp "copy records over the bound" branch (file removed + note) tested only through next_copies in tests/hash.cpp, no project-level hook | src/main.cpp.
 - skipped: perf-gate O2 `cgus_built` row (exactness proven by test_release_copy_keys_* only); Linux O2 one-body not measured; reviewer pass (fast mode) | benchmarks/perf-gate/expected.json.
+
+## P2 a4b summaries at --release (`p2-a4b`, fast mode)
+- gap: a new cross-unit copy of a summary-skipped body (edit makes a callee copyable / adds a call) -> SummaryStale -> whole build reruns once (~2x that build); no partial re-check | src/lowering/module.cpp import_body.
+- gap: copy deps are per unit, not per body: any body edit in A makes every unit that copied anything from A check all its bodies next build | src/summary.cpp take_summary.
+- gap: deps only honoured in check order (a dep on a later unit = not taken yet -> no skip); fine for the import DAG, cycles lose the skip | src/summary.cpp take_summary.
+- gap: `CRUX_INTERNAL_O2_CGUS=whole` keeps summaries off (whole CGU copies every body) | src/main.cpp summary gate.
+- skipped: Linux O2 one-body / public not measured; RED proofs + oracles (fast mode); reviewer pass | benchmarks/performance.

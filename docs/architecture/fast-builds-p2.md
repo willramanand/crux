@@ -91,7 +91,9 @@ P2a (measure, creep, O2):
   one-body (public same); `cgus_built` exact; `incremental_fuzz.py` at O2; cache security tests. Done (D-P2.31,
   Notes `### a4`): exact + fuzz + security met; time gate missed (720 vs 392 ms) = frontend -> a4b.
 - a4b [O] Summaries at --release (D-P2.24 lift): skipped units keep parsing / checking copyable bodies (<= 1 KB or
-  `inline`) for O2 copies. Gate: a4's time gate; O2 fuzz summaries on vs off differ in path, 0 failed.
+  `inline`) for O2 copies. Gate: a4's time gate; O2 fuzz summaries on vs off differ in path, 0 failed. Done
+  (D-P2.32, Notes `### a4b`): keeps exactly the bodies last build copied + per-unit copy deps; O2-O0 one-body
+  122 ms (public 202), fuzz 240 seq green, kernels unchanged.
 - a5 [O] Linux ~2x Win at O2 (1M 565 vs 302 s): perf vs WPA, same commit. Gate: named cause with data; ours ->
   Linux / Win <= 1.25x, else recorded.
 - a6 [O] Fast-dev O1 profile (old 20b). Gate: 100k one-body 1-2 s; kernels <= 2x O2; budgets row.
@@ -196,6 +198,13 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   unit's unit input (+ instance type-arg layouts), call -> callee unit's interface surface hash. No record ->
   rebuild. Copy reach = per unit (edit any body of a unit -> every CGU that copied anything from it rebuilds).
   Alt: per-function body hashes (exact, but private reach + spans; later if the 100k gate needs it).
+- D-P2.32 (a4b) Summaries at --release (per-module O2 CGUs; `whole` stays off) keep exactly the bodies the last
+  build copied: `summary_copies` (CGU callees x `copied_from`) -> those plain fns left out of the unit's summary
+  record (checked + borrow-checked + parsed every build) + per-unit `dep` lines = predictions of the units its
+  CGUs copied from; a summary is taken only if every dep unit took one too (a body edit in A rebuilds copier B,
+  so B must not skip). Lowering meeting a skipped body (new copy) -> `SummaryStale` -> one rerun with summaries
+  recorded, not read. Format `crux-summary-3` (dep lines ascending, <= unit limit, MAC'd). Context adds
+  `release=<o2 mode>`. Alt: static rule (keep every <= 1 KB / `inline` body) = ~72% of 100k bodies kept, slower.
 
 ## Format-bump plan
 
@@ -206,7 +215,8 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
 - New `crux-summary-1`: versioned header, keyed MAC, bounded sizes; any field change bumps. b4: one file
   `<slot>/summaries` (no directory), so slot stays `crux-cache-5` until a4 / a3 adds `thinlto/`. b4 slice 2:
-  `crux-summary-2` (source key + body spans) + sidecar `<slot>/summaries.size` (`crux-summary-size-1`).
+  `crux-summary-2` (source key + body spans) + sidecar `<slot>/summaries.size` (`crux-summary-size-1`). a4b:
+  `crux-summary-3` (per-unit `dep` lines; MAC domain `crux-summary-mac-3`; old files refused -> rebuilt).
 - Timings JSON stays 0.2 (additive, D15). Bench JSON `/1` additive (`shape`, `command`); MEASURE_VERSION only on a
   method change. `budgets.json` `/1` + `vortex` block. `gen_project.py` FORMAT_VERSION stays 3 (old shapes
   byte-identical); vortex `vortex_format: 1`. Compiler minor bump per phase end.
@@ -220,6 +230,10 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   `test_release_copy_keys_rebuild_exactly_the_copying_cgus` (forged file -> full rebuild, correct exit).
 - b4: summaries parsed every build, may ship in a cloned tree: MAC before parse, size / count bounds, depth guards,
   reader fuzz target, one test per mitigation.
+- a4b: `dep` lines under the summary MAC; count <= summary_unit_limit, 64 lowercase hex, strictly ascending,
+  after fn lines only (tests/hash.cpp summary_format 25 grammar cases + fuzz seeds `refuse-dep-order`,
+  `refuse-v2-header`). A forged dep can only make a unit check its bodies (never skip more): verify + copy
+  check still throw SummaryStale.
 - b6: in-process lld argv never from cache records.
 
 ## File map
@@ -520,3 +534,29 @@ Data: `benchmarks/performance/2026-11-27/p2-a4-ab-windows.json` (`benchmark_buil
   call-only -> callee only, callee turning copyable -> caller, forged `copies` -> full rebuild then reuse);
   `tests/hash.cpp` copies_format (round trip, foreign secret, every flipped byte, 14 grammar cases, bounds,
   writer drops malformed / repeated bases). a3 nit (providers hashed twice) gone with the fold.
+
+### a4b summaries at --release (2026-11-27, Win, Release, `--debug=none`; 2 of 20 samples contended)
+
+Data: `benchmarks/performance/2026-11-27/p2-a4b-ab-windows.json` (`benchmark_builds.py --clock cpu --wait-idle 30`,
+5 paired samples, candidate = a4b tip, baseline = a4 tip `dac105b2`). Design D-P2.32. C++ = a4 Notes twin numbers.
+
+| 100k (median ms)      | a4b wall | a4b CPU | a4 wall | a4 CPU | A/B CPU | C++ wall |
+|-----------------------|---------:|--------:|--------:|-------:|--------:|---------:|
+| O0 one-body           | 301      | 347     | 297     | 350    | 1.02x   | 338      |
+| O0 public             | 347      | 512     | 347     | 515    | 1.00x   | 440      |
+| O2 one-body (2 cont.) | 423      | 545     | 1032    | 1149   | 0.42x   | 392      |
+| O2 public             | 549      | 2466    | 1086    | 2989   | 0.50x   | 525      |
+
+- Gate MET: O2 one-body - O0 one-body = 122 ms <= C++ O2 one-body 392 ms; public 202 <= 525. The 2 contended
+  samples (host 29% / 12%, lane 2 link) sit in both arms; margin 3x.
+- Mechanism (probe, 100k, salt 3): one-body takes 199 of 201 unit summaries, 3204 bodies unparsed; public 178 /
+  2867. Kept bodies = exactly what last build copied (static <= 1 KB rule would keep ~72%: 1872 of 3558 fns <= 1
+  KB). `cgus_built` exact, summaries on = off (fresh cache: one-body 2, public 18).
+- O2 fuzz (`incremental_fuzz.py --release --generic --flags --reexport`, 10k, seed 1): summaries on 120 seq /
+  446 ops, `CRUX_INTERNAL_SUMMARIES=off` 120 seq / 446 ops, 0 failed (paths now differ).
+- Kernels: 5 aggregate kernels O2 `.text` (llvm-objdump, addresses stripped) same for a4 cold, a4b cold, a4b
+  comment-edit rebuild (summaries taken).
+- Guards: `test_release_summaries_keep_the_copied_bodies` (on vs off apps: warm build skips units + bodies;
+  copied body edit -> copier unit checked, `cgus_built` 2 both arms, same exit; new copy of a skipped body ->
+  SummaryStale rerun, same exit); `tests/hash.cpp` summary_format (dep round trip, 25 grammar cases); fuzz seeds
+  `refuse-dep-order`, `refuse-v2-header` (21 replayed).
