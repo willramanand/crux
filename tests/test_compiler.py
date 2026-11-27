@@ -21955,6 +21955,16 @@ fn main(): i32 {
     if (third() != R) { return 3; }
     return Z as i32 + K;
 }''',17)
+        # s4a review BUG: a const fn body reads float (and bool) const items.
+        self.native('''module app;
+const SCALE: f32 = 2.5;
+const BIAS: f64 = 0.5;
+const ON: bool = true;
+const fn scaled(x: f32): f32 { if (!ON) { return 0.0; } return x * SCALE; }
+const fn biased(): i32 { return (BIAS * 8.0) as i32; }
+const S: f32 = scaled(4.0);
+const B: i32 = biased();
+fn main(): i32 { return S as i32 + B; }''',14)
         head='module app;\nfn plain(x: i32): i32 { return x; }\nstatic G: i32 = 4;\n'
         for body,const,code,text in (
                 ('var i = 0; while (true) { i += 0; } return n;','','E0835','budget of 1000000 steps'),

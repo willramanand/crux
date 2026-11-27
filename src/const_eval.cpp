@@ -354,7 +354,9 @@ struct Subset {
         }
     }
     void expression(const Expr& e) {
-        if (found || e.constant) {
+        // Folded scalar constants (integer / bool `constant`, float `floating_constant`) run as
+        // values, whatever their spelling (a const item read in the body).
+        if (found || e.constant || e.floating_constant) {
             return;
         }
         switch (e.kind) {
