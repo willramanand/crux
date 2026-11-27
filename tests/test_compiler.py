@@ -10676,6 +10676,28 @@ fn main():i32{
         self.reject("module main;\nstruct Core { raw: gfx.Device; }\nfn main(): i32 { return 0; }\n",
                     "E0003")
 
+    def test_signature_instance_projects_after_conformances(self):
+        # RF2.d.6 (Rhift F-030 reopened): `fn inspect(c: &Core<Null>)` made Core<Null> before
+        # `type Null.Device` registered, so its field `raw: B.Device` stayed a projection and hit
+        # E9000 "unsupported type reached LLVM lowering". Same in one module and across modules.
+        core = ("pub interface Backend { type Device; fn make(): Self.Device; }\n"
+                "pub struct NullDevice { pub x: u32; }\npub struct Null impl Backend {}\n"
+                "type Null.Device = NullDevice;\n"
+                "pub fn Null.make(): NullDevice { return NullDevice { x: 42 }; }\n"
+                "pub struct Hold<X> { pub v: X; }\n"
+                "pub struct Core<B: Backend> { raw: B.Device; held: Hold<B.Device>; }\n"
+                "pub struct Dev<B: Backend> { pub core: Core<B>; }\n"
+                "pub fn Dev.open(): Dev<B> { return Dev<B> { core: Core<B> { raw: B.make(),\n"
+                "    held: Hold<B.Device> { v: B.make() } } }; }\n")
+        # A generic instance in the field (`held: Hold<B.Device>`) is re-made over the projection.
+        use = ("fn inspect(c: &Core<Null>): u32 { return c.raw.x + c.held.v.x - 42; }\n"
+               "fn main(): i32 { let d = Dev<Null>.open(); return inspect(&d.core) as i32; }\n")
+        self.native("module main;\n" + use + core, exit_code=42)
+        self.import_program({
+            "main.cx": "module main;\nimport core::Null; import core::Dev; import core::Core;\n" +
+                       use.replace("return c.raw.x + c.held.v.x - 42", "discard c; return 42"),
+            "core.cx": "module core;\n" + core})
+
     def test_value_match_leaving_block_arms(self):
         # RF2.d.2 (Ptah P-011, D1068): `err(e) => { discard retire(move tex); return err(e); }`
         # in a value-producing match was E0901. A block arm must leave (`return` / panic; blocks

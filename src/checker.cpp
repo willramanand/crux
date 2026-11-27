@@ -4365,6 +4365,68 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
     }
     return projection;
 }
+// RF2.d.6 (Rhift F-030 reopened): an instance a signature spells (`&Core<Null>`) is made before
+// its unit's conformances register, so a field `raw: B.Device` keeps the projection `B.Device`
+// (project_associated finds no `Null.Device` yet) and reaches lowering unresolved (E9000). Once
+// every conformance is known, project such fields through the instance's arguments.
+static void reproject_instance_fields(Program& program) {
+    for (auto& [name, structure] : *program.structures) {
+        const Structure* generic = structure->instance_of;
+        if (!generic) {
+            continue;
+        }
+        std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
+            if (const auto parts = projection_parts(t)) {
+                for (size_t i = 0;
+                     i < generic->generics.size() && i < structure->instance_args.size(); ++i) {
+                    const auto& arg = structure->instance_args[i];
+                    if (generic->generics[i].name == parts->first && arg.form != Type::Parameter) {
+                        return project_associated(program, generic->generics[i], arg, t);
+                    }
+                }
+                return t;
+            }
+            if (t.form == Type::Named && type_mentions_parameter(t)) {
+                // A generic instance in the field (`raw: Hold<B.Device>`) was made with the
+                // projection as its argument: re-make it over the projected arguments, only
+                // when one changes (making an instance counts a body effect, which the LSP
+                // probe reads: an untouched instance must not).
+                const std::vector<Type>* args = nullptr;
+                if (const auto s = program.structures->find(t.name.str());
+                    s != program.structures->end()) {
+                    args = &s->second->instance_args;
+                } else if (const auto e = program.enumerations->find(t.name.str());
+                           e != program.enumerations->end()) {
+                    args = &e->second->instance_args;
+                }
+                if (args && std::ranges::any_of(
+                                *args, [&](const Type& a) { return map(a).name != a.name; })) {
+                    return substitute_instance_type(program, t, map);
+                }
+                return t;
+            }
+            if (t.form == Type::Parameter || t.form == Type::Named || !t.element) {
+                return t;
+            }
+            if (t.signature_leaf()) {
+                return t.map_signature(map);
+            }
+            auto element = map(*t.element);
+            if (t.form == Type::Result) {
+                return Type::result(std::move(element), map(*t.error));
+            }
+            if (t.form == Type::Array) {
+                return Type::array(std::move(element), t.length, t.length_text);
+            }
+            return Type::compose(t.form, std::move(element));
+        };
+        for (auto& field : structure->fields) {
+            if (type_mentions_parameter(field.type)) {
+                field.type = map(field.type);
+            }
+        }
+    }
+}
 std::string associated_bound_miss(const Program& program, const GenericParam& parameter,
                                   const Type& argument, const std::string& name,
                                   const Type& projected) {
@@ -20222,6 +20284,7 @@ class Phases {
                 }
             }
         }
+        reproject_instance_fields(program);
         // D478: every conformance is known now; instances written before it check their bounds.
         program.instance_bounds_ready = true;
         auto pending = std::move(program.instance_bound_checks);
