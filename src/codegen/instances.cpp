@@ -1084,6 +1084,24 @@ void place_instances(const Program& program, Partition& result) {
 }
 
 namespace {
+// PF1.a (P-008): the nominal types `t` names, so a key folds their transitive layout (a private
+// struct in `ArrayList<S>` changes the clone's code).
+void named_types(const Type& t, std::set<std::string>& out) {
+    if (t.form == Type::Named) {
+        out.insert(t.name.str());
+    }
+    if (t.element) {
+        named_types(*t.element, out);
+    }
+    if (t.error) {
+        named_types(*t.error, out);
+    }
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            named_types(p, out);
+        }
+    }
+}
 void place_instances_in(const Program& program, Partition& result) {
     bool any = false;
     for (size_t u = 0; u < program.units.size(); ++u) {
@@ -1199,22 +1217,6 @@ void place_instances_in(const Program& program, Partition& result) {
         // PF1.a (P-008): the nominal types the instances' arguments name, so the CGU's key folds
         // their transitive layout (a private struct in `ArrayList<S>` changes the clone's code).
         std::set<std::string> layout_types;
-        const auto named = [&](const auto& self, const Type& t) -> void {
-            if (t.form == Type::Named) {
-                layout_types.insert(t.name.str());
-            }
-            if (t.element) {
-                self(self, *t.element);
-            }
-            if (t.error) {
-                self(self, *t.error);
-            }
-            if (t.params) {
-                for (const auto& p : *t.params) {
-                    self(self, p);
-                }
-            }
-        };
         for (size_t at = 0; at < roots.size(); ++at) {
             const size_t index = roots[at];
             if (placed[index]) {
@@ -1224,7 +1226,7 @@ void place_instances_in(const Program& program, Partition& result) {
             order.push_back(index);
             providers.insert(instantiator.owners[index]);
             for (const auto& argument : instantiator.args_of[index]) {
-                named(named, argument);
+                named_types(argument, layout_types);
             }
             providers.insert(instantiator.callee_units[index].begin(),
                              instantiator.callee_units[index].end());
@@ -1241,6 +1243,15 @@ void place_instances_in(const Program& program, Partition& result) {
             }
         }
         cgu.layout_types.assign(layout_types.begin(), layout_types.end());
+    }
+    // P2 a4: each instance's own layout roots, for a CGU that imports it (copy_key).
+    result.instance_layout_types.resize(result.instances.size());
+    for (size_t i = 0; i < result.instances.size() && i < instantiator.args_of.size(); ++i) {
+        std::set<std::string> names;
+        for (const auto& argument : instantiator.args_of[i]) {
+            named_types(argument, names);
+        }
+        result.instance_layout_types[i].assign(names.begin(), names.end());
     }
     for (const auto& f : result.instances) {
         result.functions.emplace(f->link_name, f.get());

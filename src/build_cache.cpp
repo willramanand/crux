@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -270,36 +271,28 @@ std::string unit_input_digest(const Program& program, size_t index, uint64_t* so
     return {reinterpret_cast<const char*>(digest.data()), digest.size()};
 }
 
+UnitInputs::UnitInputs(const Program& program, uint64_t* source_bytes_hashed,
+                       const std::vector<std::string>* precomputed)
+    : program(program), source_bytes_hashed(source_bytes_hashed), precomputed(precomputed),
+      inputs(program.units.size()) {}
+const std::string& UnitInputs::operator()(size_t unit) {
+    auto& slot = inputs.at(unit);
+    if (!slot) {
+        if (precomputed && unit < precomputed->size()) {
+            slot.emplace((*precomputed)[unit]);
+        } else {
+            slot.emplace(unit_input_digest(program, unit, source_bytes_hashed));
+        }
+    }
+    return *slot;
+}
+
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
-                             uint64_t* source_bytes_hashed,
-                             const std::vector<std::string>* precomputed) {
-    // Per unit: unit_input_digest, hashed once and shared by its bucket CGUs (P2 b4: or taken
-    // from `precomputed`, the summary check's digests of this same program state).
-    std::vector<std::optional<std::string>> unit_inputs(program.units.size());
-    const auto unit_input = [&](size_t index) -> const std::string& {
-        auto& slot = unit_inputs.at(index);
-        if (!slot) {
-            if (precomputed && index < precomputed->size()) {
-                slot.emplace((*precomputed)[index]);
-            } else {
-                slot.emplace(unit_input_digest(program, index, source_bytes_hashed));
-            }
-        }
-        return *slot;
-    };
-    // A unit's direct imports (deep_import_order sorts, so cache them for the closure walks).
-    std::vector<std::optional<std::vector<size_t>>> direct_cache(program.units.size());
-    const auto direct_imports = [&](size_t index) -> const std::vector<size_t>& {
-        auto& slot = direct_cache.at(index);
-        if (!slot) {
-            slot = deep_import_order(program, index);
-        }
-        return *slot;
-    };
+                             UnitInputs& unit_input) {
     Hasher base(secret);
-    // 8: O2 CGU strategy + import-closure bodies (P2 a3, on top of b5), 7: early cutoff (P2 b5),
-    // 5: PF1.a layouts.
+    // 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by copy_key), 7: early cutoff
+    // (P2 b5), 5: PF1.a layouts.
     base.update("crux-cgu-8\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
@@ -342,35 +335,11 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             for (auto index : cgu.providers) {
                 field(hasher, unit_input(index));
             }
-            if (context.optimize && context.cgus == "module") {
-                // P2 a3 (D-P2.30): the CGU may lower (and inline) a small body of any unit its
-                // own unit or a provider imports, directly or through another copied body
-                // (Backend::import_body copies transitively), so the source of every unit in the
-                // import closure is an input.
-                std::set<size_t> bodies;
-                std::vector<size_t> work(cgu.providers.begin(), cgu.providers.end());
-                work.push_back(cgu.unit);
-                while (!work.empty()) {
-                    const size_t from = work.back();
-                    work.pop_back();
-                    if (!bodies.insert(from).second) {
-                        continue;
-                    }
-                    for (const size_t next : direct_imports(from)) {
-                        work.push_back(next);
-                    }
-                }
-                bodies.erase(cgu.unit);
-                field(hasher, "bodies=" + std::to_string(bodies.size()));
-                for (const size_t index : bodies) {
-                    field(hasher, unit_input(index));
-                }
-            }
             // PF1.a (P-008): the transitive layout of the instances' type arguments.
             if (!cgu.layout_types.empty()) {
                 const auto layouts = layout_text(program, cgu.layout_types);
-                if (source_bytes_hashed) {
-                    *source_bytes_hashed += layouts.size();
+                if (auto* counter = unit_input.bytes_hashed()) {
+                    *counter += layouts.size();
                 }
                 field(hasher, "layouts");
                 field(hasher, hash_bytes(layouts));
@@ -381,6 +350,51 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         keys.push_back(hasher.digest());
     }
     return keys;
+}
+
+Digest copy_key(const Digest& secret, const Digest& base, const Program& program,
+                const Partition& cgus, const std::vector<std::string>& callees,
+                UnitInputs& inputs) {
+    Hasher hasher(secret);
+    hasher.update("crux-cgu-copy-1\n");
+    field(hasher, base);
+    field(hasher, std::to_string(callees.size()));
+    for (const auto& name : callees) {
+        field(hasher, name);
+        const auto found = cgus.functions.find(name);
+        const auto unit = found == cgus.functions.end() ? cgus.function_units.end()
+                                                        : cgus.function_units.find(found->second);
+        if (unit == cgus.function_units.end()) {
+            field(hasher, "unknown"); // the program no longer has it: never a recorded answer
+            continue;
+        }
+        const Function& f = *found->second;
+        const auto from = copied_from(cgus, f);
+        if (!from) {
+            // A call to the external symbol: only its signature (and the callee's flags the
+            // call reads) is lowered here, all on the unit's interface surface.
+            field(hasher, "call");
+            field(hasher, interface_surface_hash(program, unit->second));
+            continue;
+        }
+        // A copy lowers the body with its unit's context (private items, imports' surfaces).
+        field(hasher, "copy");
+        field(hasher, inputs(*from));
+        if (f.instance) {
+            // PF1.a: the clone's code depends on its type arguments' layouts.
+            const auto index = cgus.instance_indices.find(&f);
+            const auto layouts =
+                index != cgus.instance_indices.end() &&
+                        index->second < cgus.instance_layout_types.size()
+                    ? layout_text(program, cgus.instance_layout_types[index->second])
+                    : std::string();
+            if (auto* counter = inputs.bytes_hashed()) {
+                *counter += layouts.size();
+            }
+            field(hasher, hash_bytes(layouts));
+        }
+    }
+    return hasher.digest();
 }
 
 Digest product_digest(const Digest& secret, std::string_view bytes) {
@@ -526,6 +540,164 @@ std::optional<Manifest> read_manifest(const Digest& secret, const fs::path& file
             return std::nullopt;
         }
         return parse_manifest(secret, read.text, max_entries);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+namespace {
+constexpr std::string_view copies_header = "crux-cgu-copies 1\n";
+Digest copies_mac(const Digest& secret, std::string_view body) {
+    Hasher hasher(secret);
+    hasher.update("crux-cgu-copies-mac-1\n").update(body);
+    return hasher.digest();
+}
+// "base " + hex + ' ' + count + '\n', then "fn " + name + '\n' per callee.
+size_t copy_record_size(const CopyRecord& record) {
+    size_t size = 5 + hex_size + 1 + std::to_string(record.callees.size()).size() + 1;
+    for (const auto& name : record.callees) {
+        size += 3 + name.size() + 1;
+    }
+    return size;
+}
+// A record format_copies can write and parse_copies reads back: names strictly ascending,
+// non-empty, no '\n'.
+bool well_formed(const CopyRecord& record) {
+    for (size_t i = 0; i < record.callees.size(); ++i) {
+        const auto& name = record.callees[i];
+        if (name.empty() || name.find('\n') != std::string::npos ||
+            (i > 0 && !(record.callees[i - 1] < name))) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+size_t copies_size_bound(size_t cgus) {
+    constexpr size_t floor = size_t{16} << 20, per_cgu = size_t{64} << 10;
+    const size_t limit = std::numeric_limits<size_t>::max() / per_cgu;
+    return std::max(floor, (cgus > limit ? limit : cgus) * per_cgu);
+}
+std::string format_copies(const Digest& secret, const std::vector<CopyRecord>& records) {
+    std::string body;
+    for (const auto& record : records) {
+        body += "base " + to_hex(record.base) + ' ' + std::to_string(record.callees.size()) + '\n';
+        for (const auto& name : record.callees) {
+            body += "fn ";
+            body += name;
+            body += '\n';
+        }
+    }
+    return std::string(copies_header) + "mac " + to_hex(copies_mac(secret, body)) + '\n' + body;
+}
+std::optional<std::vector<CopyRecord>> next_copies(const std::vector<CopyRecord>& current,
+                                                   const std::vector<CopyRecord>* previous,
+                                                   size_t cgus) {
+    const size_t bound = copies_size_bound(cgus);
+    size_t size = copies_header.size() + 4 + hex_size + 1;
+    std::vector<CopyRecord> next;
+    std::set<Digest> kept;
+    for (const auto& record : current) {
+        // A repeated base (never: the unit path is keyed) or a name the grammar cannot hold
+        // would make the file unreadable, so neither is written.
+        if (!well_formed(record) || !kept.insert(record.base).second) {
+            continue;
+        }
+        size += copy_record_size(record);
+        next.push_back(record);
+    }
+    if (size > bound) {
+        return std::nullopt;
+    }
+    if (previous) {
+        const size_t retention = manifest_retention(cgus);
+        for (const auto& record : *previous) {
+            if (next.size() >= retention) {
+                break;
+            }
+            const size_t more = copy_record_size(record);
+            if (size + more > bound) {
+                break;
+            }
+            if (well_formed(record) && kept.insert(record.base).second) {
+                size += more;
+                next.push_back(record);
+            }
+        }
+    }
+    return next;
+}
+std::optional<std::vector<CopyRecord>> parse_copies(const Digest& secret, std::string_view bytes,
+                                                    size_t max_bytes) {
+    if (bytes.size() > max_bytes || !bytes.starts_with(copies_header)) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(copies_header.size());
+    constexpr std::string_view mac_tag = "mac ";
+    if (bytes.size() < mac_tag.size() + hex_size + 1 || !bytes.starts_with(mac_tag) ||
+        bytes[mac_tag.size() + hex_size] != '\n') {
+        return std::nullopt;
+    }
+    const auto recorded = parse_hex(bytes.substr(mac_tag.size(), hex_size));
+    if (!recorded) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(mac_tag.size() + hex_size + 1);
+    // Authenticate before parsing: an unauthenticated body is never interpreted.
+    if (!digest_equal(*recorded, copies_mac(secret, bytes))) {
+        return std::nullopt;
+    }
+    std::vector<CopyRecord> records;
+    std::set<Digest> seen;
+    const auto next_line = [&]() -> std::optional<std::string_view> {
+        const auto end = bytes.find('\n');
+        if (end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const auto line = bytes.substr(0, end);
+        bytes.remove_prefix(end + 1);
+        return line;
+    };
+    while (!bytes.empty()) {
+        // "base " + key + ' ' + count
+        const auto line = next_line();
+        constexpr size_t fixed = 5 + hex_size + 1;
+        if (!line || !line->starts_with("base ") || line->size() <= fixed ||
+            (*line)[fixed - 1] != ' ') {
+            return std::nullopt;
+        }
+        const auto base = parse_hex(line->substr(5, hex_size));
+        // A count is bounded by the bytes left (each name line takes >= 5), so a forged count
+        // never reserves or loops past the file.
+        const auto count = parse_size(line->substr(fixed));
+        if (!base || !count || *count > bytes.size() / 5 || !seen.insert(*base).second) {
+            return std::nullopt;
+        }
+        CopyRecord record{*base, {}};
+        record.callees.reserve(static_cast<size_t>(*count));
+        for (uint64_t i = 0; i < *count; ++i) {
+            const auto name = next_line();
+            if (!name || !name->starts_with("fn ") || name->size() == 3) {
+                return std::nullopt;
+            }
+            const auto text = name->substr(3);
+            if (!record.callees.empty() && !(record.callees.back() < text)) {
+                return std::nullopt;
+            }
+            record.callees.emplace_back(text);
+        }
+        records.push_back(std::move(record));
+    }
+    return records;
+}
+std::optional<std::vector<CopyRecord>> read_copies(const Digest& secret, const fs::path& file,
+                                                   size_t max_bytes) {
+    try {
+        const auto read = read_bounded(file, max_bytes);
+        if (read.status != BoundedRead::Ok) {
+            return std::nullopt;
+        }
+        return parse_copies(secret, read.text, max_bytes);
     } catch (const std::exception&) {
         return std::nullopt;
     }

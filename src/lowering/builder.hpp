@@ -24,6 +24,9 @@ namespace crux::lowering {
 struct IrCounts {
     uint64_t functions = 0;
     uint64_t instructions = 0;
+    // P2 a4 (lower() only): the sorted link names of the other units' functions the CGU
+    // referenced (Backend::cross_unit_callees); empty without Partition::cross_unit_inline.
+    std::vector<std::string> cross_unit_callees;
 };
 // R6a.3 (D982 / D844): runtime/args.c hooks the entry shim calls before `main`. Set only for
 // POSIX programs importing std::env (args) / std::io (sigpipe); with neither the shim stays

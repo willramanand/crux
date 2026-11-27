@@ -1537,6 +1537,16 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
         }
+        UnitInputs unit_input(program, &timings.counters.bytes_hashed,
+                              summaries ? &unit_inputs : nullptr);
+        // P2 a4 (D-P2.31): O2 per-module CGUs copy bodies of the units they call, so each is
+        // keyed by copy_key of its cgu_keys key (`base_keys`) and the callees its last build
+        // referenced (`<slot>/copies`); a CGU without a record always rebuilds.
+        const bool copying = cgus.cross_unit_inline;
+        const auto copies_file = cache / "copies";
+        std::vector<Digest> base_keys;
+        std::vector<std::optional<std::vector<std::string>>> callees(copying ? cgu_count : 0);
+        std::optional<std::vector<CopyRecord>> copy_records;
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(
                 secret,
@@ -1545,9 +1555,28 @@ static int run_compiler(int argc, char** argv) {
                  unsafe_checks_key,
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
                  o2_cgus_name(o2_cgus())},
-                program, cgus, &timings.counters.bytes_hashed, summaries ? &unit_inputs : nullptr);
+                program, cgus, unit_input);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
+            }
+            if (copying) {
+                base_keys = keys;
+                if (use_store) {
+                    copy_records = read_copies(secret, copies_file, copies_size_bound(cgu_count));
+                }
+                std::map<Digest, const CopyRecord*> by_base;
+                if (copy_records) {
+                    for (const auto& record : *copy_records) {
+                        by_base.emplace(record.base, &record);
+                    }
+                }
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    if (const auto found = by_base.find(base_keys[i]); found != by_base.end()) {
+                        callees[i] = found->second->callees;
+                        keys[i] =
+                            copy_key(secret, base_keys[i], program, cgus, *callees[i], unit_input);
+                    }
+                }
             }
             std::map<Digest, const ManifestEntry*> recorded;
             if (manifest) {
@@ -1558,7 +1587,7 @@ static int run_compiler(int argc, char** argv) {
             // Every reused object is re-hashed against its MAC'd record (no mtime trust).
             for (size_t i = 0; i < cgu_count; ++i) {
                 const auto found = recorded.find(keys[i]);
-                if (found != recorded.end() &&
+                if (found != recorded.end() && (!copying || callees[i]) &&
                     store.get(keys[i], found->second->digest, found->second->size)) {
                     timings.counters.object_bytes_rehashed += found->second->size;
                     reused[i] = true;
@@ -1895,6 +1924,12 @@ static int run_compiler(int argc, char** argv) {
                     sizes[cgu] = outcome.size;
                     objects[cgu] = staging.path / object_name(cgu);
                     ++timings.counters.cgus_built;
+                    if (copying) {
+                        // What this lowering referenced, answered against this program state.
+                        callees[cgu] = outcome.counts.cross_unit_callees;
+                        keys[cgu] = copy_key(secret, base_keys[cgu], program, cgus, *callees[cgu],
+                                             unit_input);
+                    }
                 }
             }
             fatal_scope.reset();
@@ -2216,6 +2251,29 @@ static int run_compiler(int argc, char** argv) {
             if (environment_value("CRUX_INTERNAL_CACHE_FAULT") == "before-manifest") {
                 std::fflush(nullptr);
                 std::_Exit(75);
+            }
+            if (copying) {
+                // P2 a4: before the manifest whose copy_key entries it steers to (a build cut off
+                // between the two only misses: a record never vouches for an object).
+                std::vector<CopyRecord> current;
+                current.reserve(cgu_count);
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    if (callees[i]) {
+                        current.push_back({base_keys[i], *callees[i]});
+                    }
+                }
+                const auto next =
+                    next_copies(current, copy_records ? &*copy_records : nullptr, cgu_count);
+                if (next) {
+                    replace_file(copies_file, format_copies(secret, *next));
+                } else {
+                    std::error_code ignored;
+                    fs::remove(copies_file, ignored);
+                    std::fprintf(stderr,
+                                 "cruxc: note: the build cache copy records of %zu code generation "
+                                 "units exceed %zu bytes; their objects are not reused\n",
+                                 cgu_count, copies_size_bound(cgu_count));
+                }
             }
             std::vector<ManifestEntry> current;
             current.reserve(cgu_count);

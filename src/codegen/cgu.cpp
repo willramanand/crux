@@ -138,6 +138,7 @@ Partition partition(const Program& program, bool optimize) {
         result.cross_unit_inline = true;
         for (size_t i = 0; i < result.instances.size(); ++i) {
             result.function_units.emplace(result.instances[i].get(), result.instance_units[i]);
+            result.instance_indices.emplace(result.instances[i].get(), i);
         }
     }
     // R4d d1: a vtable (emitted in whichever CGU coerces `&T` to `&I`) points at T's

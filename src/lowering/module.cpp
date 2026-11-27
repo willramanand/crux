@@ -399,49 +399,31 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
 Backend::~Backend() {
     types.on_named = nullptr;
 }
-namespace {
-// P2 a3 (D-P2.30): a body another CGU can lower as its own `internal` copy (import_body).
-bool copyable(const Function& f) {
-    return f.body && !f.builtin && !f.test && f.c_abi == Function::CAbi::None && !f.async_op &&
-           !f.async_body && !f.async_poll;
-}
-// Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes
-// (hash_map's probe helpers, SipHash, Layout, utf8::validate), so a CGU never re-lowers a large
-// slice of its imports. A/B (fast-builds-p2.md a3): 1 KB keeps the map twin at 0.98x whole-program
-// and 100k O2 cold at 2.2 s; 4 KB copies transitively until 100k takes 48 s (whole: 33 s).
-constexpr size_t import_bytes = 1024;
-bool small(const Function& f) {
-    return f.inline_hint == "inline" ||
-           (f.inline_hint != "noinline" && f.span.end - f.span.start <= import_bytes);
-}
-// Whether `f`'s own unit CGU defines it `hidden` (other CGUs may call it) rather than `internal`.
-// A bucketed unit's functions call across its own buckets (D36); a unit declaring generics has
-// its functions called by instances other CGUs place (D116); L3: the entry CGU's test table
-// names every test of the package. P2 a3: a private function no copy can stand in for.
-bool visible(const Partition& partition, const Function& f, size_t buckets) {
-    return buckets > 1 || f.public_symbol || f.test || !f.destructor_target.empty() ||
-           partition.exported.contains(&f) || (partition.cross_unit_inline && !copyable(f));
-}
-} // namespace
 bool Backend::import_body(const Function& f) {
     const auto unit = partition.function_units.find(&f);
     if (unit == partition.function_units.end()) {
         return false;
     }
+    if (unit->second != cgu.unit) {
+        cross_unit_callees.push_back(f.link_name);
+    }
+    const auto from = copied_from(partition, f);
+    if (!from) {
+        return false;
+    }
     if (!f.instance) {
-        // An `internal` function of another unit (reached from a copy): copied whatever its size,
-        // so private functions keep their internal linkage (IPSCCP, dead-argument elimination
-        // and specialization in their own CGU). A visible one: copied only when small.
-        if (visible(partition, f, partition.unit_buckets[unit->second]) &&
-            !(copyable(f) && small(f))) {
-            return false;
-        }
         copies.insert(&f);
     }
     module.declare(signature(f));
     lower_queue.push_back(cgu.fns.size() + imports.size());
-    imports.push_back({unit->second, &f});
+    imports.push_back({*from, &f});
     return true;
+}
+std::vector<std::string> Backend::take_cross_unit_callees() {
+    auto names = std::move(cross_unit_callees);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
 }
 std::string Backend::linkage(const Function& f) const {
     if (copies.contains(&f)) {
@@ -463,7 +445,7 @@ std::string Backend::linkage(const Function& f) const {
         // D116: every CGU using a generic instance holds its own copy; the linker keeps one.
         return cgu.whole_program ? "internal" : "linkonce_odr hidden";
     }
-    return !cgu.whole_program && visible(partition, f, cgu.buckets) ? "hidden" : "internal";
+    return !cgu.whole_program && cgu_visible(partition, f, cgu.buckets) ? "hidden" : "internal";
 }
 void Backend::run() {
     // The CGU's own signatures first, so calls and drop helpers find their callee before its
@@ -640,11 +622,54 @@ IrCounts lower(const Program& program, const Partition& partition, size_t cgu,
                const LoweringOptions& options, IrTypes& types, Sink& sink) {
     Backend backend(program, partition, cgu, options, types, sink);
     backend.run();
-    return backend.counts();
+    auto counts = backend.counts();
+    counts.cross_unit_callees = backend.take_cross_unit_callees();
+    return counts;
 }
 } // namespace crux::lowering
 
 namespace crux {
+namespace {
+// P2 a3 (D-P2.30): a body another CGU can lower as its own `internal` copy (import_body).
+bool copyable(const Function& f) {
+    return f.body && !f.builtin && !f.test && f.c_abi == Function::CAbi::None && !f.async_op &&
+           !f.async_body && !f.async_poll;
+}
+// Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes
+// (hash_map's probe helpers, SipHash, Layout, utf8::validate), so a CGU never re-lowers a large
+// slice of its imports. A/B (fast-builds-p2.md a3): 1 KB keeps the map twin at 0.98x whole-program
+// and 100k O2 cold at 2.2 s; 4 KB copies transitively until 100k takes 48 s (whole: 33 s).
+constexpr size_t import_bytes = 1024;
+bool small(const Function& f) {
+    return f.inline_hint == "inline" ||
+           (f.inline_hint != "noinline" && f.span.end - f.span.start <= import_bytes);
+}
+} // namespace
+// A bucketed unit's functions call across its own buckets (D36); a unit declaring generics has
+// its functions called by instances other CGUs place (D116); L3: the entry CGU's test table
+// names every test of the package. P2 a3: a private function no copy can stand in for.
+bool cgu_visible(const Partition& partition, const Function& f, size_t buckets) {
+    return buckets > 1 || f.public_symbol || f.test || !f.destructor_target.empty() ||
+           partition.exported.contains(&f) || (partition.cross_unit_inline && !copyable(f));
+}
+std::optional<size_t> copied_from(const Partition& partition, const Function& f) {
+    if (!partition.cross_unit_inline) {
+        return std::nullopt;
+    }
+    const auto unit = partition.function_units.find(&f);
+    if (unit == partition.function_units.end()) {
+        return std::nullopt;
+    }
+    // An instance no own function placed: always its own copy. An `internal` function of
+    // another unit (reached from a copy): copied whatever its size, so private functions keep
+    // their internal linkage (IPSCCP, dead-argument elimination and specialization in their own
+    // CGU). A visible one: copied only when small.
+    if (!f.instance && cgu_visible(partition, f, partition.unit_buckets[unit->second]) &&
+        !(copyable(f) && small(f))) {
+        return std::nullopt;
+    }
+    return unit->second;
+}
 std::string remap_path(const std::string& path,
                        const std::vector<std::pair<std::string, std::string>>& remap) {
     // GCC / Clang semantics (D294): the last matching flag wins; a prefix matches on a path

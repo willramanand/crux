@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -77,12 +78,27 @@ struct Partition {
     // and instance, and each unit's bucket count (D36).
     std::unordered_map<const Function*, size_t> function_units;
     std::vector<size_t> unit_buckets;
+    // P2 a4: per instance (index of `instances`) the nominal types its type arguments name
+    // (PF1.a layout roots; build_cache.cpp copy_key keys an imported instance on their layout),
+    // and with cross_unit_inline each instance's index.
+    std::vector<std::vector<std::string>> instance_layout_types;
+    std::unordered_map<const Function*, size_t> instance_indices;
 };
 // D33 / D-P2.30: O0 and O2 (default `O2Cgus::module`) -> one CGU per unit, in program.order (a
 // unit without functions still gets one, so the CGU count is the module count), or per bucket of a
 // unit over 64 KB (D36); order = (program.order position, bucket). `optimize` with
 // `O2Cgus::whole` -> one whole-program CGU.
 Partition partition(const Program& program, bool optimize);
+// Whether `f`'s own unit CGU (of `buckets` buckets) defines it `hidden` (other CGUs may call it)
+// rather than `internal`.
+bool cgu_visible(const Partition& partition, const Function& f, size_t buckets);
+// P2 a3 / a4 (D-P2.30): with cross_unit_inline, the unit whose body a CGU calling `f` from
+// another unit lowers as its own copy (lowering/module.cpp import_body): an instance no own
+// function placed, a private function reached from a copy, or a small (<= 1 KB source or
+// `inline`, not `noinline`) copyable one. Nothing = a call to the external symbol. The build
+// cache keys each CGU on these answers (build_cache.hpp copy_key), so this is the one place
+// that decides.
+std::optional<size_t> copied_from(const Partition& partition, const Function& f);
 // P2 a3 (D-P2.30): the O2 CGU strategy. `module` (default) = the O0 CGUs, each optimized alone
 // on the codegen pool; `whole` = one whole-program CGU (D33 / D55: cross-module inlining, serial).
 // A/B hook: CRUX_INTERNAL_O2_CGUS=whole. The build cache keys the name (o2_cgus_name).

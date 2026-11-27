@@ -142,6 +142,42 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(build(3),0)
         self.assertEqual(build(4),1)
 
+    def test_release_copy_keys_rebuild_exactly_the_copying_cgus(self):
+        # P2 a4 (D-P2.31): copier's CGU copies the small engine::small, caller's only calls the
+        # noinline heavy::big. A body edit rebuilds its unit + exactly the CGUs that copied from
+        # it (copy reach is per unit); a callee turning copyable rebuilds its callers.
+        app=self.new('copy-app')
+        (app/'src/main.cx').write_text('module main;\nimport copier;\nimport caller;\n'
+            'fn main(): i32 {\n    return copier::a() + caller::b() - 3;\n}\n')
+        (app/'src/copier.cx').write_text('module copier;\nimport engine;\n'
+            'pub noinline fn a(): i32 {\n    return engine::small();\n}\n')
+        (app/'src/caller.cx').write_text('module caller;\nimport heavy;\n'
+            'pub noinline fn b(): i32 {\n    return heavy::big();\n}\n')
+        timings=self.root/'copy-timings.json'
+        def build(small,big,hint='noinline '):
+            (app/'src/engine.cx').write_text(f'module engine;\npub fn small(): i32 {{\n    return {small};\n}}\n')
+            (app/'src/heavy.cx').write_text(f'module heavy;\npub {hint}fn big(): i32 {{\n    return {big};\n}}\n')
+            self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release','--timings',timings)
+            exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'copy-app'))
+            built=json.loads(timings.read_text())['counters']['cgus_built']
+            return subprocess.run([str(exe)],timeout=30*SLOW).returncode,built
+        self.assertEqual(build(1,2)[0],0)
+        self.assertEqual(build(2,2),(1,2)) # engine + copier
+        self.assertEqual(build(2,3),(2,1)) # heavy only: caller calls big out of line
+        self.assertEqual(build(2,4,''),(3,2)) # heavy + caller: big is now copied there
+        self.assertEqual(build(2,5,''),(4,2)) # heavy + caller (copy reach)
+        self.assertEqual(build(2,5,''),(4,0)) # nothing changed: every object reused
+        # A forged copies file (unauthenticated) only misses: every CGU rebuilds, still correct;
+        # the rewritten file then serves the next build (a comment edit rebuilds main only).
+        copies=list(app.glob('.crux/**/copies'))
+        self.assertEqual(len(copies),1,copies)
+        copies[0].write_bytes(b'crux-cgu-copies 1\nmac '+b'0'*64+b'\nbase '+b'1'*64+b' 0\n')
+        main=app/'src/main.cx'
+        main.write_text(main.read_text()+'// forged\n')
+        self.assertEqual(build(2,5,''),(4,5))
+        main.write_text(main.read_text()+'// again\n')
+        self.assertEqual(build(2,5,''),(4,1))
+
     # RF2.c PK.1 (packages.md `## PK.1 Git dependencies`): git deps from a local file:// repository.
     def git(self,cwd,*args,env=None):
         run=subprocess.run(['git','-c','user.name=crux','-c','user.email=crux@example.invalid',

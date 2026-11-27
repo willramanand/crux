@@ -116,6 +116,10 @@ class Backend {
     std::vector<CguFunction> imports;
     std::unordered_set<const Function*> copies;
     bool import_body(const Function& f);
+    // P2 a4: the link name of each function of another unit a reference resolved to (copied or
+    // called), in first-use order. The build cache keys the CGU on what codegen/cgu.hpp
+    // copied_from answers for each (build_cache.hpp copy_key).
+    std::vector<std::string> cross_unit_callees;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<IrType, std::vector<Addr>> spare_scratch;
@@ -548,5 +552,7 @@ class Backend {
     const IrCounts& counts() const {
         return module.counts();
     }
+    // P2 a4: every function of another unit this CGU referenced (cross_unit_callees), sorted.
+    std::vector<std::string> take_cross_unit_callees();
 };
 } // namespace crux::lowering

@@ -26,6 +26,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -659,6 +660,88 @@ void manifest_format(const Digest& secret) {
     std::cout << "ok manifest format: " << text.size() << " bytes, " << grammar.size()
               << " grammar cases\n";
 }
+// A copies body MAC'd under `secret` exactly as format_copies does.
+std::string signed_copies(const Digest& secret, const std::string& body) {
+    Hasher mac(secret);
+    mac.update("crux-cgu-copies-mac-1\n").update(body);
+    return "crux-cgu-copies 1\nmac " + mac.hex_digest() + '\n' + body;
+}
+// P2 a4 (D-P2.31): copy records only steer which key a build tries; still MAC'd + bounded.
+void copies_format(const Digest& secret, const fs::path& directory) {
+    const std::vector<CopyRecord> written{
+        {test_key(1), {"engine.big", "engine.small"}}, {test_key(2), {}}, {test_key(3), {"x"}}};
+    const auto text = format_copies(secret, written);
+    const auto bound = copies_size_bound(3);
+    const auto read = parse_copies(secret, text, bound);
+    require(read && read->size() == written.size(), "copies round trip");
+    for (size_t i = 0; i < written.size(); ++i) {
+        require((*read)[i].base == written[i].base && (*read)[i].callees == written[i].callees,
+                "copies record round trip");
+    }
+    require(parse_copies(secret, signed_copies(secret, ""), bound).has_value(),
+            "no records is valid");
+    require(!parse_copies(test_key(77), text, bound), "another secret's copies must be refused");
+    for (size_t at = 0; at < text.size(); ++at) {
+        auto damaged = text;
+        damaged[at] = static_cast<char>(damaged[at] ^ 0x01);
+        require(!parse_copies(secret, damaged, bound), "copies flipped byte " + std::to_string(at));
+    }
+    require(!parse_copies(secret, text + "x", bound), "copies trailing byte");
+    require(!parse_copies(secret, text.substr(0, text.size() - 1), bound), "copies truncated");
+    require(!parse_copies(secret, "", bound), "copies empty");
+    require(!parse_copies(secret, text, text.size() - 1), "copies over the read bound");
+    const auto base = [](unsigned char seed, const std::string& count) {
+        return "base " + to_hex(test_key(seed)) + ' ' + count + '\n';
+    };
+    std::string upper = base(1, "0");
+    upper[5] = 'A';
+    const std::vector<std::pair<std::string, std::string>> grammar{
+        {"duplicate base", base(1, "0") + base(1, "0")},
+        {"unsorted names", base(1, "2") + "fn b\nfn a\n"},
+        {"repeated name", base(1, "2") + "fn a\nfn a\n"},
+        {"empty name", base(1, "1") + "fn \n"},
+        {"count past the file", base(1, "3") + "fn a\n"},
+        {"huge count", base(1, "18446744073709551615") + "fn a\n"},
+        {"leading zero", base(1, "01") + "fn a\n"},
+        {"empty count", base(1, "")},
+        {"upper-case hex", upper},
+        {"short base", "base " + to_hex(test_key(1)).substr(1) + " 0\n"},
+        {"unknown record", "obj " + to_hex(test_key(1)) + " 0\n"},
+        {"fn outside a record", "fn a\n"},
+        {"no final newline", base(1, "1") + "fn a"},
+        {"carriage return", base(1, "1\r") + "fn a\n"},
+    };
+    for (const auto& [name, body] : grammar) {
+        require(!parse_copies(secret, signed_copies(secret, body), bound),
+                "copies grammar: " + name);
+    }
+    require(copies_size_bound(0) == size_t{16} << 20 &&
+                copies_size_bound(1000) == size_t{1000} << 16 &&
+                copies_size_bound(std::numeric_limits<size_t>::max()) > (size_t{16} << 20),
+            "copies bound: max(16 MiB, 64 KiB x CGUs), no overflow");
+    // The writer keeps current records first, skips ones the grammar cannot hold, and retains
+    // previous records of other bases only.
+    const std::vector<CopyRecord> current{{test_key(1), {"a"}},
+                                          {test_key(2), {"b", "a"}}, // unsorted: dropped
+                                          {test_key(1), {"c"}}};     // repeated base: dropped
+    const std::vector<CopyRecord> previous{{test_key(1), {"old"}}, {test_key(4), {"kept"}}};
+    const auto next = next_copies(current, &previous, 3).value();
+    require(next.size() == 2 && next[0].base == test_key(1) && next[0].callees[0] == "a" &&
+                next[1].base == test_key(4),
+            "next copies: current first, malformed dropped, previous of other bases kept");
+    const std::vector<CopyRecord> oversized{{test_key(1), {std::string(size_t{17} << 20, 'n')}}};
+    require(!next_copies(oversized, nullptr, 1), "copies over the bound are not written");
+    // read_copies: a file round trips; missing, directory and oversized files are nothing.
+    fs::create_directories(directory);
+    const auto file = directory / "copies";
+    write_bytes(file, text);
+    require(read_copies(secret, file, bound).has_value(), "copies file round trip");
+    require(!read_copies(secret, file, text.size() - 1), "copies file over the bound");
+    require(!read_copies(secret, directory / "missing", bound), "missing copies file");
+    require(!read_copies(secret, directory, bound), "copies path is a directory");
+    std::cout << "ok copies format: " << text.size() << " bytes, " << grammar.size()
+              << " grammar cases\n";
+}
 void manifest_retention_order() {
     Manifest previous;
     for (unsigned char i = 0; i < 6; ++i) {
@@ -1015,6 +1098,7 @@ int manifest(const fs::path& directory) {
     summary_format(secret);
     summary_size_format(secret, directory / "summary-size");
     manifest_format(secret);
+    copies_format(secret, directory / "copies");
     manifest_retention_order();
     input_manifest_format(secret, directory / "input");
     object_store(directory, secret);
