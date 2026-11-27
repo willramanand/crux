@@ -5046,6 +5046,21 @@ class Checker {
                 }
             }
         }
+        // A method meeting an interface requirement is reachable through `&dyn I` and bound
+        // generics, whose calls name the requirement (no features): no guard could see it.
+        // Refused like Rust's safe trait methods; the method calls a feature fn in a guard.
+        const bool meets =
+            f.conformance_statement || f.conformance_qualifier || !f.also_implements.empty() ||
+            std::ranges::any_of(program.conformance_methods,
+                                [&](const auto& entry) { return entry.second.first == &f; });
+        if (meets) {
+            s.fail("E0851",
+                   "@codegen::target_feature on '" + f.name +
+                       "', which meets an interface requirement: `&dyn` and bound-generic "
+                       "calls cannot be guarded; note: keep the method plain and call a "
+                       "@codegen::target_feature fn from it inside an `arch::has_feature` guard",
+                   f.span);
+        }
         // A Simd over 16 bytes travels in YMM / ZMM registers only with the callee's features,
         // so a caller without them passes it differently (crash). Refused until the Crux ABI
         // passes it by hidden pointer (D-H7.3, hardening-debt H7.3 abi row).
@@ -5124,6 +5139,14 @@ class Checker {
                    "arch::has_feature: unknown feature '" + name + "' for target " +
                        std::string(program.target->name) +
                        " (names are LLVM's: `avx2`, `fma`, `neon`, ..)",
+                   e->args[0]->span);
+        }
+        // A name the profile lacks and the runtime cannot detect would fold to false: refuse.
+        if (!program.build.target_feature(name) && runtime_feature_bit(*program.target, name) < 0) {
+            s.fail("E0802",
+                   "arch::has_feature: feature '" + name + "' cannot be detected at run time on " +
+                       std::string(program.target->name) +
+                       "; note: enable it in the profile's `cpu` / `features` instead",
                    e->args[0]->span);
         }
         expression(e->args[0], string_view_type(program));

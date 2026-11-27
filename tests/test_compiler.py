@@ -28796,6 +28796,13 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         source = self.fixture(base + 'fn main(): i32 {' + a + ' let r = dot8(&a, &a); return 0; }')
         self.assertEqual(self.invoke('check', source, '--cpu=x86-64-v3').returncode, 0)
         self.assertNotEqual(self.invoke('check', source).returncode, 0)
+        # A name the profile removed and the runtime cannot detect is refused, not folded.
+        undetected = self.fixture('module main; import std::arch; fn main(): i32 {'
+                                  ' if (arch::has_feature("cmov")) { return 1; } return 0; }')
+        self.assertEqual(self.invoke('check', undetected).returncode, 0)
+        result = self.envelope(self.invoke('check', undetected, '--target-feature=-cmov',
+                                           '--format', 'json'))
+        self.assertEqual(result['diagnostics'][0]['code'], 'E0802', result)
         rejects = [
             ('fn main(): i32 {' + a + ' let r = dot8(&a, &a); return 0; }', 'E0851'),
             ('fn main(): i32 {' + a + ' if (arch::has_feature("avx2")) { let r = dot8(&a, &a); }'
@@ -28812,6 +28819,24 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
              'E0102'),
             ('@codegen::target_feature("avx2") fn f(v: f32x8): f32x8 { return v; }'
              ' fn main(): i32 { return 0; }', 'E0901'),
+            ('fn main(): i32 {' + a + ' if (!arch::has_feature("avx2") || !arch::has_feature("fma"))'
+             ' { } let r = dot8(&a, &a); return 1; }', 'E0851'),
+            ('fn main(): i32 {' + a + ' if (!arch::has_feature("avx2")) { return 0; }'
+             ' let r = dot8(&a, &a); return 1; }', 'E0851'),
+            ('fn main(): i32 {' + a + ' if (!arch::has_feature("avx2") && !arch::has_feature("fma"))'
+             ' { return 0; } let r = dot8(&a, &a); return 1; }', 'E0851'),
+            ('fn main(): i32 {' + a + ' let s: Slice<f32> = &a;'
+             ' let c = fn(): f32 => dot8(s, s); let r = c(); return 0; }', 'E0851'),
+            # H7.4 slice 2 review: `&dyn I` / bound-generic calls name the requirement, so a
+            # feature method meeting one would run unguarded.
+            ('interface Sum { fn sum(self: &Self): i32; } struct W impl Sum { v: i32; }'
+             ' @codegen::target_feature("avx512f") fn W.sum(self: &W): i32 { return self.v; }'
+             ' fn total(s: &Sum): i32 { return s.sum(); }'
+             ' fn main(): i32 { let w: W = { v: 1 }; return total(&w); }', 'E0851'),
+            ('interface Sum { fn sum(self: &Self): i32; } struct W impl Sum { v: i32; }'
+             ' @codegen::target_feature("avx2") fn W.sum(self: &W): i32 { return self.v; }'
+             ' fn total<T: Sum>(s: &T): i32 { return s.sum(); }'
+             ' fn main(): i32 { let w: W = { v: 1 }; return total(&w); }', 'E0851'),
         ]
         for body, code in rejects:
             with self.subTest(body=body):

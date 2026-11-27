@@ -1095,7 +1095,7 @@ class Parser {
                                more.span);
                     }
                     a.more_texts.push_back(decode_text(s, more));
-                    if (a.more_texts.size() >= 255) { // + the first = 256 (feature list bound)
+                    if (a.more_texts.size() > 255) { // + the first > 256 (feature list bound)
                         s.fail("E0802", directive_name(a) + " takes at most 256 features",
                                more.span);
                     }
