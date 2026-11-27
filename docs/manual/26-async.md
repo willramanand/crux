@@ -143,6 +143,68 @@ An operation may move after it suspends, so a borrow of its own frame (a local, 
 parameter, a `for` loop's view) must end before the next `await`; one still live across it is
 E0209 at `build`. Borrows reached through a borrowed parameter (`&mut s.frames`) are fine.
 
+## A frame-loop executor: `std::task::local`
+
+`LocalExecutor` polls tasks that live in the caller's storage. Its entry table is allocated
+once (`LocalExecutor.new(capacity)` or `.using(capacity, allocator)`); spawning, waking and
+polling never allocate, so a frame loop that respawns into the same `Task` slots keeps a flat
+allocation count. `run_until_stalled` polls each woken task once and returns how many it polled
+(0: nothing ready, the frame moves on); `run` repeats it until no task is spawned.
+
+```crux
+module manual::local_executor;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+
+struct Yield impl task::Operation {
+    left: u32;
+}
+
+type Yield.Output = u32;
+
+fn Yield.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    if (self.left == 0) {
+        return task::Poll<u32>.ready { value: 1 };
+    }
+    self.left = self.left - 1;
+    cx.waker().wake();
+    return task::Poll<u32>.pending;
+}
+
+async fn frame_work(n: u32): u32 {
+    let one = await Yield { left: 2 };
+    return n + one;
+}
+
+fn main() {
+    var executor = LocalExecutor.new(4);
+    var slot = Task.new(frame_work(1));
+    var total: u32 = 0;
+    var frame: u32 = 0;
+    while (frame < 10) {
+        if (!slot.is_spawned()) {
+            slot = Task.new(frame_work(frame));
+            // SAFETY: neither `executor` nor `slot` moves while `slot` is spawned.
+            unsafe {
+                discard executor.spawn_in(&mut slot);
+            }
+        }
+        discard executor.run_until_stalled();
+        if let n = slot.take() {
+            total = total + n;
+        }
+        frame = frame + 1;
+    }
+}
+```
+
+`spawn_in` is `unsafe`: neither the executor nor the slot may move while the task is spawned
+(dropping either one first is fine; each unlinks the other). A waker names its entry and the
+entry's generation, so a wake for a finished or dropped task is a no-op, even once a new task
+holds the entry. A leaf wakes its waker before it returns `pending`, or the task is never polled
+again; wakers must not outlive the executor.
+
 A program with an `async fn` imports `std::task` (its operations implement `task::Operation`;
 E0901 otherwise). Not yet (E0901): an `async fn main` (write `fn main()` that runs an executor),
 an `async fn` returning a borrow, recursive `async fn`s, and an `await` inside `&&`/`||`, a

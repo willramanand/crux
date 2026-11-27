@@ -1,0 +1,267 @@
+/// A single-threaded executor over tasks that live in the caller's storage (R9 step 7, D1089).
+///
+/// The executor owns one fixed table of entries, sized once (`new` / `using`), so spawning,
+/// waking and polling never allocate: a frame loop that spawns into reused `Task` slots runs
+/// with a flat allocation count. Each `Task<O>` holds its operation and output in place; the
+/// executor keeps only its address and a type-erased poll thunk. A waker names one entry and
+/// the entry's generation, so a wake for a task that finished (or was dropped) is a no-op even
+/// after its entry holds a new task.
+///
+/// Polls happen on the thread that calls `run_until_stalled` / `run`; `wake` is safe from any
+/// thread (atomic flag). Leaves must wake their waker before returning `pending`, or the task
+/// is never polled again. Wakers must not outlive the executor (they hold its entry address).
+module std::task::local;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::memory;
+import std::memory::AllocRef;
+import std::task;
+
+/// One spawned operation, in caller storage: the operation, its output once ready, and the
+/// link to the executor entry driving it. Dropping a spawned task removes it from its
+/// executor; moving one while spawned is undefined (`spawn_in` contract).
+pub struct Task<O: task::Operation> {
+    op: O;
+    output: O.Output?;
+    link: Link;
+}
+
+// Where a spawned task sits: its executor's address (0 when not spawned) and entry index.
+struct Link {
+    owner: usize;
+    index: usize;
+}
+
+// One executor slot: the task address (0 when free), its poll thunk and link address, the
+// generation wakers compare against, and the woken flag `wake` sets.
+struct Entry {
+    task: usize;
+    link: usize;
+    poll: fn(usize, &mut task::Context): bool;
+    generation: Atomic<u32>;
+    woken: Atomic<u32>;
+}
+
+/// The executor: a fixed table of entries. Not moved while tasks are spawned on it (their
+/// links and wakers hold its address).
+pub struct LocalExecutor {
+    entries: ArrayList<Entry>;
+    live: usize;
+}
+
+// A waker's data word: the entry address in the low 48 bits (user-space addresses on x86-64
+// and AArch64), the low 16 bits of the entry's generation above it.
+const ADDRESS_BITS: usize = 48;
+const ADDRESS_MASK: usize = 281474976710655;
+const GENERATION_MASK: u32 = 65535;
+
+/// A task over `op`, not yet spawned.
+pub fn Task.new(op: O): Self {
+    return Task { op: move op, output: null, link: Link { owner: 0, index: 0 } };
+}
+
+/// True while an executor drives this task.
+pub fn Task.is_spawned(self: &Self): bool {
+    return self.link.owner != 0;
+}
+
+/// The operation (finished or not).
+pub fn Task.operation(self: &Self): &O from self {
+    return &self.op;
+}
+
+/// The output once the operation finished, moved out (null before, and after a take).
+pub fn Task.take(self: &mut Self): O.Output? {
+    return memory::replace(&mut self.output, null);
+}
+
+drop fn Task(self: &mut Self) {
+    if (self.link.owner != 0) {
+        // SAFETY: a spawned task's owner is the live, unmoved executor (spawn_in contract).
+        unsafe {
+            let executor = memory::with_exposed_provenance<LocalExecutor>(self.link.owner);
+            release_entry(&mut *executor, self.link.index);
+        }
+    }
+}
+
+/// An executor with room for `capacity` tasks, its table from the heap.
+pub fn LocalExecutor.new(capacity: usize): Self {
+    return LocalExecutor.using(capacity, AllocRef.heap());
+}
+
+/// An executor with room for `capacity` tasks, its table from `allocator` (allocated here,
+/// once; nothing else allocates).
+pub fn LocalExecutor.using(capacity: usize, allocator: AllocRef): Self {
+    var entries = ArrayList<Entry>.using(move allocator);
+    entries.reserve(capacity);
+    var i: usize = 0;
+    while (i < capacity) {
+        entries.push_within_capacity(
+            Entry {
+                task: 0,
+                link: 0,
+                poll: poll_none,
+                generation: Atomic.new(0 as u32),
+                woken: Atomic.new(0 as u32),
+            }
+        );
+        i += 1;
+    }
+    return LocalExecutor { entries: move entries, live: 0 };
+}
+
+/// The most tasks spawned at once.
+pub fn LocalExecutor.capacity(self: &Self): usize {
+    return self.entries.len();
+}
+
+/// The tasks spawned and not yet finished.
+pub fn LocalExecutor.len(self: &Self): usize {
+    return self.live;
+}
+
+/// Spawns `slot` and schedules its first poll. False when the table is full or `slot` is
+/// already spawned (nothing changes then).
+///
+/// SAFETY: neither the executor nor `slot` moves until `slot` finishes or is dropped
+/// (dropping either one first is fine: each unlinks the other).
+pub unsafe fn LocalExecutor.spawn_in<O: task::Operation>(
+    self: &mut Self,
+    slot: &mut Task<O>
+): bool {
+    if (slot.link.owner != 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < self.entries.len()) {
+        let entry = &mut self.entries[i];
+        if (entry.task == 0) {
+            entry.task = (&raw mut *slot).expose_provenance();
+            entry.link = (&raw mut slot.link).expose_provenance();
+            entry.poll = poll_task<O>;
+            entry.woken.store(1);
+            slot.link = Link { owner: (&raw mut *self).expose_provenance(), index: i };
+            self.live += 1;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Polls every woken task once (a task woken during its own poll waits for the next call).
+/// Returns the polls made: 0 means nothing is ready, so a frame loop moves on.
+pub fn LocalExecutor.run_until_stalled(self: &mut Self): usize {
+    var polls: usize = 0;
+    var i: usize = 0;
+    while (i < self.entries.len()) {
+        let entry = &self.entries[i];
+        if (entry.task != 0 && entry.woken.swap(0) != 0) {
+            let generation = (entry.generation.load() & GENERATION_MASK) as usize;
+            let data = (&raw *entry).expose_provenance() | generation << ADDRESS_BITS;
+            let task_address = entry.task;
+            let poll = entry.poll;
+            var done = false;
+            // SAFETY: the entry outlives the waker's wakes it can see (generation check);
+            // its vtable entry points are atomic flag stores, thread-safe. `task_address` is a
+            // spawned, unmoved `Task` (spawn_in contract), and `poll` is its operation's thunk.
+            unsafe {
+                let waker = task::Waker.from_raw(
+                    data,
+                    task::WakerVtable { wake: wake, clone: same, release: nothing }
+                );
+                var cx = task::Context.from_waker(&waker);
+                done = poll(task_address, &mut cx);
+            }
+            polls += 1;
+            if (done) {
+                release_entry(self, i);
+            }
+        }
+        i += 1;
+    }
+    return polls;
+}
+
+/// Polls woken tasks until none is spawned (spinning while all are pending: leaves that wait
+/// on the OS belong under a reactor executor).
+pub fn LocalExecutor.run(self: &mut Self) {
+    while (self.live > 0) {
+        discard self.run_until_stalled();
+    }
+}
+
+drop fn LocalExecutor(self: &mut LocalExecutor) {
+    var i: usize = 0;
+    while (i < self.entries.len()) {
+        let entry = &self.entries[i];
+        if (entry.task != 0) {
+            // SAFETY: the link of a spawned task is in its live, unmoved slot.
+            unsafe {
+                let link = memory::with_exposed_provenance<Link>(entry.link);
+                (*link).owner = 0;
+            }
+        }
+        i += 1;
+    }
+}
+
+// Frees entry `i`: new generation (stale wakers stop matching), no task, not woken.
+fn release_entry(executor: &mut LocalExecutor, i: usize) {
+    let entry = &mut executor.entries[i];
+    if (entry.task == 0) {
+        return;
+    }
+    // SAFETY: the link of a spawned task is in its live, unmoved slot.
+    unsafe {
+        let link = memory::with_exposed_provenance<Link>(entry.link);
+        (*link).owner = 0;
+    }
+    entry.task = 0;
+    entry.link = 0;
+    entry.poll = poll_none;
+    entry.woken.store(0);
+    entry.generation.store(entry.generation.load() + 1);
+    executor.live -= 1;
+}
+
+// The poll thunk for `Task<O>`: true once the operation finished (its output stored).
+fn poll_task<O: task::Operation>(address: usize, cx: &mut task::Context): bool {
+    // SAFETY: `address` is a spawned, unmoved `Task<O>` (spawn_in contract).
+    unsafe {
+        let slot = memory::with_exposed_provenance<Task<O>>(address);
+        match (*slot).op.poll(cx) {
+            .ready { value } => {
+                (*slot).output = move value;
+                return true;
+            }
+            .pending => {
+                return false;
+            }
+        }
+    }
+}
+
+fn poll_none(address: usize, cx: &mut task::Context): bool {
+    return true;
+}
+
+// Sets the woken flag of the entry `data` names, if its generation still matches.
+fn wake(data: usize) {
+    // SAFETY: the executor (and so the entry) outlives its wakers (module contract).
+    unsafe {
+        let entry = memory::with_exposed_provenance<Entry>(data & ADDRESS_MASK);
+        let generation = (data >> ADDRESS_BITS) as u32;
+        if (((*entry).generation.load() & GENERATION_MASK) == generation) {
+            (*entry).woken.store(1);
+        }
+    }
+}
+
+fn same(data: usize): usize {
+    return data;
+}
+
+fn nothing(data: usize) {}

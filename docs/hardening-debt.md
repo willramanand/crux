@@ -2480,10 +2480,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   is measured after checking, so a struct field holding an op type measured earlier may see a stale layout.
 - R9 s4 frame: no slot overlap (D1085; frame = sum of all locals); debug replay at resume ignores lexical scope
   (out-of-scope locals stay visible); fast mode: no RED proofs, no fuzz of await placement.
-- R9 s4 check: a program with an `async fn` must `import std::task` (E0901 otherwise; no implicit std::task load);
-  fmt-cx refuses async sources, so tests/debugger/async.cx sits in test_fmt_cx.py GAP_FILES until it parses async.
+- R9 s4 check: a program with an `async fn` must `import std::task` (E0901 otherwise; no implicit std::task load).
 - R9 s6 cancel: ASan run by hand only (no ctest ASan async row); TSan / cross-thread wake and stale-wake no-op
   untested until the step 7 executor; drop-at-every-state covered by one 3-await sample, not generated.
+- R9 s7 LocalExecutor (D1089): waker tag packs 48-bit address + 16-bit generation (64-bit targets only, ABA
+  after 65536 reuses of one entry); `run` busy-spins while all tasks pend (no reactor integration); owned
+  operations only (`spawn_in<O>`, no `ref O` tasks); spawn scans the table linearly. stdlib/std/task/local.cx.
 - R9 s5 borrows across await (D1088): frame-loan check is syntactic (src/async_transform.cpp frame_loans):
   positional liveness (an `if` with the await in one branch and the use in the other still refuses), a
   loan passed through a call that stores into a local (`ArenaList.push`, store plans) is not traced, a

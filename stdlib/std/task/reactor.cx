@@ -101,7 +101,7 @@ pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error {
 /// Runs `op` to completion on this thread: polls it with this reactor in its context, and
 /// sleeps in `wait` while it is pending. `op` is dropped (deregistering what it holds) before
 /// this returns.
-pub fn OsReactor.block_on<O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error {
+pub fn OsReactor.block_on<ref O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error {
     let waker = self.waker();
     while (true) {
         var cx = task::Context.with_reactor(&waker, &mut *self);

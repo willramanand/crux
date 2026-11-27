@@ -147,6 +147,14 @@ pub struct Context { .. }   // borrows the Waker for one poll
   loan on the frame itself: E0209 at `build` (positional liveness over the lifted body, loops whole);
   loans reached through a borrowed parameter are fine. An `async fn` returning a borrow stays E0901.
 
+- D1089 (R9 s7): `std::task::local::LocalExecutor` = fixed entry table allocated once (`new(capacity)` /
+  `using(capacity, AllocRef)`; full -> `spawn_in` false, no growth); tasks live in caller `Task<O>` slots (op +
+  output + link), executor keeps address + type-erased poll thunk `poll_task<O>`. `spawn_in` is `unsafe` (no
+  move of executor / slot while spawned); drop of either unlinks the other. Waker data word = entry address (low
+  48 bits) | generation low 16 bits (64-bit targets; 16-bit generation wraps after 65536 reuses of one entry);
+  wake = atomic flag store, any thread; stale generation -> no-op. Polls only woken tasks (`run_until_stalled`
+  once each; `run` spins until empty): leaves must wake before `pending`.
+
 ## Implementation notes (R9 slice 2, `r9-2`: steps 4 + 6)
 - Pipeline: checker -> borrows -> `async_transform` (src/async_transform.cpp, main.cpp) -> partition -> lowering.
   The checker makes `<mod>.<f>$op` conform to `std::task::Operation` (Output = R) with method `poll`

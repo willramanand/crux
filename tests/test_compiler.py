@@ -19499,6 +19499,91 @@ fn main(): i32 { let op = total(); return 0; }'''
                 self.assertEqual(diagnostics[0]["code"], code, built)
                 self.assertIn(needle, diagnostics[0]["message"])
 
+    def test_async_local_executor(self):
+        # R9 step 7 (docs/architecture/async.md, D1089): LocalExecutor over tasks in caller
+        # storage. A 100-frame loop that respawns async fn tasks into reused slots keeps the
+        # allocation count flat (the table is allocated once); a dropped task's stale waker
+        # is a no-op after a new task reuses its entry (R9-3, step 6 rest).
+        src = (
+                "module main;\n"
+                "import std::task;\n"
+                "import std::task::local::LocalExecutor;\n"
+                "import std::task::local::Task;\n"
+                "import std::memory::AllocRef;\n"
+                "import std::memory::Heap;\n"
+                "import std::memory::testing::Counting;\n"
+                "import std::sync::AtomicShared;\n"
+                "\n"
+                "// A leaf that yields `left` times (waking itself) before finishing with `value`.\n"
+                "struct Yield impl task::Operation { left: u32; value: u32; }\n"
+                "type Yield.Output = u32;\n"
+                "fn Yield.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+                "    if (self.left == 0) { return task::Poll<u32>.ready { value: self.value }; }\n"
+                "    self.left = self.left - 1;\n"
+                "    cx.waker().wake();\n"
+                "    return task::Poll<u32>.pending;\n"
+                "}\n"
+                "\n"
+                "// A leaf that keeps its waker and is ready on its second poll (it never wakes itself).\n"
+                "struct Park impl task::Operation { saved: task::Waker; polls: u32; }\n"
+                "type Park.Output = u32;\n"
+                "fn Park.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+                "    self.saved = cx.waker().clone();\n"
+                "    self.polls = self.polls + 1;\n"
+                "    if (self.polls < 2) { return task::Poll<u32>.pending; }\n"
+                "    return task::Poll<u32>.ready { value: self.polls };\n"
+                "}\n"
+                "\n"
+                "async fn frame_work(n: u32): u32 {\n"
+                "    let a = await Yield { left: 2, value: n };\n"
+                "    let b = await Yield { left: 1, value: 1 };\n"
+                "    return a + b;\n"
+                "}\n"
+                "\n"
+                "fn main(): i32 {\n"
+                "    let h = AtomicShared.new(Counting.new(Heap {}));\n"
+                "    var ex = LocalExecutor.using(4, AllocRef.shared(h.clone()));\n"
+                "    let warm = h.get().allocations();\n"
+                "    var a = Task.new(frame_work(1));\n"
+                "    var b = Task.new(frame_work(2));\n"
+                "    var total: u32 = 0;\n"
+                "    var frame: u32 = 0;\n"
+                "    while (frame < 100) {\n"
+                "        unsafe {\n"
+                "            if (!a.is_spawned()) { a = Task.new(frame_work(1)); discard ex.spawn_in(&mut a); }\n"
+                "            if (!b.is_spawned()) { b = Task.new(frame_work(2)); discard ex.spawn_in(&mut b); }\n"
+                "        }\n"
+                "        discard ex.run_until_stalled();\n"
+                "        if let v = a.take() { total = total + v; }\n"
+                "        if let v = b.take() { total = total + v; }\n"
+                "        frame = frame + 1;\n"
+                "    }\n"
+                "    if (h.get().allocations() != warm) { return 1; }\n"
+                "    // Four polls per task, one per frame: 25 finish per slot.\n"
+                "    if (total != 25 * 2 + 25 * 3) { return 2; }\n"
+                "    ex.run();\n"
+                "    // Stale wake: c is dropped while pending, d reuses its entry; the old waker is a no-op.\n"
+                "    var c = Task.new(Park { saved: task::Waker.noop(), polls: 0 });\n"
+                "    unsafe { discard ex.spawn_in(&mut c); }\n"
+                "    if (ex.run_until_stalled() != 1) { return 3; }\n"
+                "    let stale = c.operation().saved.clone();\n"
+                "    c = Task.new(Park { saved: task::Waker.noop(), polls: 0 });\n"
+                "    var d = Task.new(Park { saved: task::Waker.noop(), polls: 0 });\n"
+                "    unsafe { discard ex.spawn_in(&mut d); }\n"
+                "    if (ex.run_until_stalled() != 1) { return 4; }\n"
+                "    stale.wake();\n"
+                "    if (ex.run_until_stalled() != 0) { return 5; }\n"
+                "    d.operation().saved.wake();\n"
+                "    if (ex.run_until_stalled() != 1) { return 6; }\n"
+                "    if let v = d.take() { if (v != 2) { return 7; } } else { return 8; }\n"
+                "    if (ex.len() != 0) { return 9; }\n"
+                "    return 0;\n"
+                "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, 0, mode=mode)
+
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
         # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed
