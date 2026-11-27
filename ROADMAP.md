@@ -1029,6 +1029,10 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
 - [ ] Function-level incremental (query-based frontend, per-function objects, hot relink)
 - [ ] Frontend scale (old P1d, fast-builds.md steps 17-19): throughput >= 20 MB/s/thread, parallel frontend, body
       skip only on budget miss; measured on real generic-heavy code
+  - [~] b2 wrap (`p2-b2`, user order incremental first): 3 perf fixes, 100k frontend 4.0-4.2 MB/s/thread (gate 20
+        missed); rest after b3 (fast-builds-p2.md Notes `### b2`)
+  - [x] b5 early cutoff (`p2-b2`): import interface surfaces (`crux-iface-1`), perf-gate `public` scenario
+        (fast-builds-p2.md Notes `### b5`); b4 module summaries not started
 - [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project

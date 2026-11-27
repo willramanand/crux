@@ -2521,3 +2521,13 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: fmt-cx `--check` refuses files with `test` blocks (FMT0003); Vortex sources checked with `crux fmt --check` only | tools/fmt-cx.
 - gap: cold 1M untimed_ms ~2.1 s (12%) outside named stages (codegen pool / store publish); gate is one-body only | src/main.cpp.
 - skipped: reviewer pass (fast mode); 0.3.13 floor rows use the 0.3.13 generator (old syntax, same seed / shape), not byte-identical sources | fast-builds-p2.md Notes.
+
+## P2 b2 wrap + b5 early cutoff (`p2-b2`, fast mode)
+- gap: b2 frontend 4.0-4.2 MB/s/thread on 100k (gate >= 20); rest of b2 after b3 / b5 per user order | fast-builds-p2.md `### b2`.
+- skipped: b4 module summaries (user "do 1 and 3" this run) | fast-builds-p2.md `## Steps` b4.
+- skipped: surface index-independence + cycle unit tests (deep hash has them) | tests/hash.cpp `index_independent`.
+- skipped: example where a type is named only through display_type `a::b::C` (constant text) | checker.cpp `named_units`.
+- gap: surface naming is textual (module-name dot prefixes): sound only while every cross-module reference in interface_text is a qualified spelling; audit at HX | checker.cpp `interface_surface_hash`.
+- gap: gen fuzz never makes an interface name another module's type (only own `RecordN`); transitive path covered by one test | scripts/incremental_fuzz.py ops.
+- skipped: Linux perf-gate `public` counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.
+- skipped: clean-host 1M A/B (lane 1 on host; contended rows flagged) | fast-builds-p2.md `### b5`.

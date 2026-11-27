@@ -142,6 +142,8 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   hit, false win). `--shape vortex` default size `vortex`, scenarios default all 6 under test, 5 under build.
 - D-P2.13 `crux test` launches batch indices under 16 KiB argv (Windows 32 KiB cap): 5073 tests hit PKG0002
   before. Fix in a1 (`src/project_main.cpp` run_unit_tests), guard `test_unit_test_count_is_not_capped`.
+- D-P2.20 (b5) Surface names units textually (module-name prefixes of interface text, superset = safe) and
+  b4 skipped this run (user "do 1 and 3"). Alt: typed walk of interface Types -> defining units (exact, more code).
 
 ## Format-bump plan
 
@@ -243,3 +245,35 @@ syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios
 - Read: cold already beats C++ 3.5x (C++: 1501 TUs, each re-parsing its headers); every incremental row is the
   whole-frontend floor (~8-10 s: re-check all 1517 modules + ~350k test lines) vs C++'s one-TU rebuild -> b4
   summaries + b5 cutoff own the D-P2.6 gate. Bench `rebuilt` for crux = cache entries touched, not CGUs.
+
+### b2 (wrap, `p2-b2`, user order 2026-11-27: incremental wins first)
+
+- Kept: `same_path` skipped for units whose size cannot match the output (100k CPU 0.904x paired), loader lists
+  each directory once per load (100k load_modules 378 -> 365 ms), integer literal range check without 256-bit
+  division (0.922x paired). No further win started (rest = b2 slice 2, after b3 / b5).
+- Reached: 100k frontend stages (load + check + borrow) 853 ms quiet-ish / 905 ms contended on 3.61 MB user source
+  = 4.0-4.2 MB/s/thread (gate >= 20 missed). Profile split in `C:\repos\tmp\p2b2` was scratch, not kept.
+
+### b5 early cutoff (`p2-b2`)
+
+- Key change: `cgu_keys` folds `interface_surface_hash` (`crux-iface-1`, `src/checker.cpp`) of each direct import
+  instead of `deep_interface_hash`. Surface = interface_text + re-exports + sorted surfaces of the units that text
+  names (module-name dot prefix of any `module.Item` run, `::` read as `.`; whole run for re-export lines; a unit
+  with a `const fn` names all its direct imports). Post-order walk over deep_import_order hashes every import
+  ancestor first, so a named ancestor is always folded; a false textual match only adds a surface. Generic bodies
+  stay on `providers` (their unit_input folds the provider's import surfaces), instance layouts on `layout_text`.
+- Bumps: `crux-cgu-unit-3` -> 4, `crux-cgu-5` -> 7 (6 left for a3), new `crux-iface-1`; deep hash kept (tests,
+  LSP-free). Conformance methods need the conformance module imported (E0102), so a method reached through a
+  named type never comes from an unnamed unit.
+- Counters (cgus_built, base -> b5): 10k public 7 -> 2, layout 9 -> 3; 100k public 115 -> 11, layout 26 -> 7;
+  1M public 934 -> 102 (wall 17.6 -> 11.3 s, one sample each, contended), layout 1M 11. perf-gate `public`
+  scenario pinned (10k: 2 built / 19 reused, Windows measured, Linux copied).
+- Paired CPU A/B (benchmark_builds `--clock cpu`, contended: lane 1 builds, `--wait-idle` blocked 300 s/sample
+  so dropped): 100k one-body 0.991x, public 0.953x; 1M one-body 1.015x, public 0.990x (3 pairs). The bench's
+  baseline public rows cost only ~1.7 s CPU over one-body at 1M (cnt.py base rebuilt 934 CGUs, +6 s wall): its
+  salted public samples rebuild far fewer CGUs than salt 1; not chased (Left).
+- Gate: 1M public < 2 s missed: floor = frontend (1M one-body ~11 s contended), needs b3 / b4. Fuzz 10k: 80 plain
+  + 40 `--generic` sequences, 0 failed. Example test `test_early_cutoff_interface_surface` (implementation-only
+  import stops at mid; a type named by mid's struct field still reaches main).
+- Left: quiet-host 1M rerun (`benchmark_builds.py --sizes 1M --scenarios public,one-body --wait-idle 25`),
+  bench public-salt discrepancy, b4 summaries, debt `## P2 b2 wrap + b5 early cutoff`.
