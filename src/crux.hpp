@@ -1394,6 +1394,8 @@ struct Function {
     // H6.1: the calling convention of an `extern` / `export` / body-form fn (`c_abi` below);
     // here, not next to `c_abi`, so it fills padding (clang-analyzer Padding).
     Abi abi = Abi::C;
+    // R4d d1: the slot of a `&I` call (see dyn_interface); here so it fills padding.
+    int dyn_slot = -1;
     std::optional<size_t> borrow_source;
     // R4-14 (D949): `from a, b, ..` names after the first (borrow_from) and their parameter
     // indices; the result carries the union of every listed input's loans.
@@ -1440,17 +1442,6 @@ struct Function {
     // L-7 slice 3: `const fn`; const_ready once its checked body passed the v1 subset
     // (const_eval::refused_construct), so constant contexts may run it.
     bool const_fn = false;
-    // R9 step 3: `async fn`: a call returns an operation (Structure::async_fn), `await` inside.
-    bool async_function = false;
-    // R9 step 8 (D652): `gen fn f(): T`: also `async_function` (same frame transform), but a
-    // call returns an iterator (`next(): T?`, std::iter::Iterator) and the body `yield`s.
-    bool generator = false;
-    // R9 step 4 (docs/architecture/async.md 2.1): an `async fn`'s operation type (the frame
-    // struct a call returns) and its synthesized `poll` method (Program::async_polls); on that
-    // poll fn, `async_body` = the async fn whose body it lowers as a state machine.
-    Structure* async_op = nullptr;
-    Function* async_poll = nullptr;
-    const Function* async_body = nullptr;
     bool const_ready = false;
     // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
     // E0802 by the checker); a call outside a context enabling them is E0851.
@@ -1470,6 +1461,11 @@ struct Function {
     bool never_result = false;
     // R4c c4 (D116): a monomorphized clone of a generic fn (codegen::partition owns it).
     bool instance = false;
+    // R9 step 3: `async fn`: a call returns an operation (Structure::async_fn), `await` inside.
+    bool async_function = false;
+    // R9 step 8 (D652): `gen fn f(): T`: also `async_function` (same frame transform), but a
+    // call returns an iterator (`next(): T?`, std::iter::Iterator) and the body `yield`s.
+    bool generator = false;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     // R5c.1 (D-R5c.11): a bounded member `fn Owner<T: B>.m` re-spells the owner's params (all,
     // in order, same names) to add bounds; adopt_owner_generics merges them (else E0419).
@@ -1498,7 +1494,12 @@ struct Function {
     const Interface* bound_interface = nullptr;
     // R4d d1: the checker's synthetic callee of a `&I` call (Expr::dyn_interface / dyn_slot).
     const Interface* dyn_interface = nullptr;
-    int dyn_slot = -1;
+    // R9 step 4 (docs/architecture/async.md 2.1): an `async fn`'s operation type (the frame
+    // struct a call returns) and its synthesized `poll` method (Program::async_polls); on that
+    // poll fn, `async_body` = the async fn whose body it lowers as a state machine.
+    Structure* async_op = nullptr;
+    Function* async_poll = nullptr;
+    const Function* async_body = nullptr;
     // c7 slice 5 (D737): that bound's written interface args (`T: ops::Mul<f32>`), else null.
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     Type result;

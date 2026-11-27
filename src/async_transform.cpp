@@ -441,9 +441,9 @@ class Transform {
             return false; // a temporary lives on the poll's stack: never across a suspension
         }
     }
-    // What a binding of `source` stores: its own loans, or a borrow of its place.
-    bool binding_external(const Expr& source) const {
-        return stores_borrow(source.type) ? external(source) : place_external(source);
+    // What a binding of `value` stores: its own loans, or a borrow of its place.
+    bool binding_external(const Expr& value) const {
+        return stores_borrow(value.type) ? external(value) : place_external(value);
     }
     void define(int symbol, const Expr* value) {
         if (symbol >= 0 && value) {
