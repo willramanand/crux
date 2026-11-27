@@ -4510,8 +4510,9 @@ bool nominal_contains_array(const Program& program, const std::string& name, boo
         // H3.2a: a packed body holds `[S x i8]` stand-ins, so it moves through memory
         // (Passing::Indirect), never leaf by leaf.
         // H3.3a: so does a bitfield record (engine bytes `{iA, [n x i8]}`).
+        // RF2.d.1 (F-033): a `c union` body is its `[N x i8]` bytes, which have no leaves.
         found_array = layout::packed_cap(found->second->annotations) != 0 ||
-                      (!found->second->c_union && layout::has_bitfields(*found->second));
+                      found->second->c_union || layout::has_bitfields(*found->second);
         for (const auto& field : found->second->fields) {
             found_array = found_array || contains_array(program, field.type);
         }

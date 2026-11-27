@@ -10455,6 +10455,22 @@ fn main():i32{
         }
         self.import_program(files, exit_code=41)
 
+    def test_c_union_record_passed_by_value(self):
+        # RF2.d.1 (Rhift F-033): a record holding a `c union` (its `[N x i8]` bytes) was passed
+        # Direct, leaf by leaf; the bytes have no leaves. Old code: E9000 "no leaves for [8 x i8]".
+        source = ("module main;\nimport std::memory;\nimport std::collection::ArrayList;\n"
+                  "c struct T2 { p: u64; q: u32; r: u32; }\nc union Inner { a: T2; b: u64; }\n"
+                  "c struct Outer { kind: u32; flags: u32; inner: Inner; }\n"
+                  "fn q(x: &Outer): u32 { unsafe { return x.inner.a.q; } }\n"
+                  "fn take(x: Outer): u32 { return x.kind + q(&x); }\n"
+                  "fn make(k: u32): Outer {\n    var x: Outer = memory::c_zeroed<Outer>();\n"
+                  "    x.kind = k;\n    unsafe { x.inner.a.q = 2; }\n    return x;\n}\n"
+                  "fn main(): i32 {\n    let x = make(3);\n    var xs = ArrayList<Outer>.new();\n"
+                  "    xs.push(x);\n    return (take(x) + xs[0].kind + q(&xs[0])) as i32;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, exit_code=10, mode=mode)
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through
