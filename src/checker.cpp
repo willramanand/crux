@@ -23620,10 +23620,12 @@ std::string interface_text(const Module& module) {
             << " cleanup=" << enumeration.type.needs_cleanup()
             << " results=" << enumeration.type.contains_result();
         // D-P2.20 audit: `linear` (E0208) / `ref` (E0207) decide an importer's check.
-        out << (enumeration.linear ? " linear" : "") << (enumeration.ref_enum ? " ref" : "") << " {";
+        out << (enumeration.linear ? " linear" : "") << (enumeration.ref_enum ? " ref" : "")
+            << " {";
         for (const auto& variant : enumeration.variants) {
             // An inactive (gated off) variant keeps its tag but no importer may name it.
-            out << variant.name << (variant.inactive ? " off" : "") << (variant.wraps ? " wraps{" : "{");
+            out << variant.name << (variant.inactive ? " off" : "")
+                << (variant.wraps ? " wraps{" : "{");
             for (const auto& field : variant.fields) {
                 out << field.name << ':' << field.type.name << " public=" << field.public_symbol
                     << ';';
@@ -23698,8 +23700,7 @@ std::string interface_text(const Module& module) {
             continue;
         }
         out << (g.c_extern ? "extern " : "static ") << g.name << ':' << g.type.name
-            << " link=" << g.link_name << " var=" << g.mutable_binding
-            << " tls=" << g.per_thread;
+            << " link=" << g.link_name << " var=" << g.mutable_binding << " tls=" << g.per_thread;
         directives(g.annotations);
         out << '\n';
     }
