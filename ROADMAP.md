@@ -1822,7 +1822,8 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [x] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row, `r8-end` + nits 924ffd0e)
   - [ ] RF2.d Rhift G2-G4 friction (Rhift `docs/crux-friction.md` F-029..F-042 filed by 2026-11-26; each row: RED
         repro from the entry -> fix -> Rhift drops its `TEMP WORKAROUND (F-0NN)`). One lane, this order:
-    - [ ] RF2.d.1 [blockers: miscompile / ICE] F-034 cross-package `Struct { .. }` lowers enum field default to -1
+    - [x] RF2.d.1 [blockers: miscompile / ICE] (`rf2d-1`: F-034 fbbaf097, F-033 f53d83d4, F-036 0317434e; F-042 no
+          repro on tip, guard test + debt row) F-034 cross-package `Struct { .. }` lowers enum field default to -1
           (default metadata must carry resolved discriminant; never lower unresolved default); F-033 ICE `no leaves
           for [N x i8]` passing c struct holding `c union` by value (abi.cpp classifier on union bytes); F-036
           generic mangling hash collision `ArenaList<&Fn(&mut A)>` vs `<&Fn(&mut B)>` (hash full Fn param/return
