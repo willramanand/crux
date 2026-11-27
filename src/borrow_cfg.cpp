@@ -138,14 +138,32 @@ class Builder {
                 referent_sources(*child, out);
             }
         }
-        // Arm bodies of a top-level `match` only: a match nested in an expression cannot hold
-        // statements that bind or assign a local, because a value-producing block arm is E0901.
-        // Walk nested arms here if E0901 is lifted.
-        if (st.expr) {
-            for (auto& arm : st.expr->arms) {
-                if (arm && arm->body) {
-                    referent_sources(*arm->body, out);
-                }
+        // Arm bodies of every `match` in the statement's expressions (RF2.d.2, D1068: a value
+        // match's leaving block arm may bind or assign a local too).
+        for (Expr* e : {st.expr.get(), st.condition.get(), st.place.get()}) {
+            if (e) {
+                arm_sources(*e, out);
+            }
+        }
+    }
+    static void arm_sources(Expr& e, std::vector<std::pair<int, const Expr*>>& out) {
+        for (auto& arg : e.args) {
+            if (arg) {
+                arm_sources(*arg, out);
+            }
+        }
+        for (auto& arm : e.arms) {
+            if (!arm) {
+                continue;
+            }
+            if (arm->body) {
+                referent_sources(*arm->body, out);
+            }
+            if (arm->guard) {
+                arm_sources(*arm->guard, out);
+            }
+            if (arm->expr) {
+                arm_sources(*arm->expr, out);
             }
         }
     }
@@ -296,7 +314,13 @@ class Builder {
                 address_root(*e.args[0]);
             }
             expression(*e.args[0], false);
-            arms(e.arms, false, [&](MatchArm& arm) { expression(*arm.expr, false); });
+            arms(e.arms, false, [&](MatchArm& arm) {
+                if (arm.body) { // RF2.d.2 (D1068): a leaving block arm
+                    statement(*arm.body);
+                } else {
+                    expression(*arm.expr, false);
+                }
+            });
             emit({Instruction::Evaluate, -1, &e});
             return;
         }
@@ -576,6 +600,20 @@ class ForwardBuilder {
             }
             if (arm->expr) {
                 temporaries(*arm->expr);
+            }
+            // RF2.d.2 (D1068): a leaving block arm of a value match (straight-line statements
+            // ending in `return` / panic): its bindings and temporaries join this scope.
+            if (arm->body) {
+                for (const auto& st : arm->body->statements) {
+                    if (!st) {
+                        continue;
+                    }
+                    temporaries(st->place);
+                    temporaries(st->expr);
+                    if (st->kind == Stmt::Binding) {
+                        declare(st->symbol);
+                    }
+                }
             }
         }
         if (e.kind == Expr::Temporary) {

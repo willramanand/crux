@@ -121,6 +121,10 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
 - D1067 (L-7 s1): `StructInfo<T>`, `Fields<T>`, `FieldInfo<T>` carry `T` (phantom), so `get(&value)` is typed
   to the reflected struct and a descriptor cannot be applied to another type; `FieldKind` names `structure`
   / `enumeration` (`struct` / `enum` are reserved) and `isize` / `usize` map to the pointer-width kind.
+- D1068 (RF2.d.2 s2, Ptah P-011): a block arm of a value-producing `match` must leave (`return` / `never`
+  call); blocks keep yielding no value (explicit-return rule), a falling-through block arm is E0102. v1 takes
+  straight-line statements ending in the exit only; `break` / `continue` / nested control flow there stay
+  E0901 (the borrow checker walks the arm inside the expression, like `try`'s early exit).
 
 ### Implementation notes (L-7 slice 1, `l7-r9`)
 - Parser: `reflect struct` / `reflect c struct` set `Structure::reflect` (src/parser.cpp); a generic one is

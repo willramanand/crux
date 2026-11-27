@@ -1360,6 +1360,21 @@ class MayDefs {
             if (arm->expr) {
                 named(*arm->expr, out);
             }
+            if (arm->body) { // RF2.d.2 (D1068): a value match's leaving block arm
+                for (const auto& st : arm->body->statements) {
+                    if (!st) {
+                        continue;
+                    }
+                    if (st->symbol >= 0) {
+                        out.push_back(st->symbol);
+                    }
+                    for (const E* inner : {&st->place, &st->expr, &st->condition}) {
+                        if (*inner) {
+                            named(**inner, out);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1745,6 +1760,21 @@ class StaticDefs {
             }
             if (arm->expr) {
                 calls(classes, *arm->expr, row);
+            }
+            if (arm->body) { // RF2.d.2 (D1068): a value match's leaving block arm
+                for (const auto& st : arm->body->statements) {
+                    if (!st) {
+                        continue;
+                    }
+                    for (const E* inner : {&st->place, &st->expr, &st->condition}) {
+                        if (*inner) {
+                            calls(classes, **inner, row);
+                        }
+                    }
+                    if (st->kind == Stmt::Assign) {
+                        classes.slot_members(*st, row);
+                    }
+                }
             }
         }
     }
@@ -5340,6 +5370,37 @@ class BorrowChecker {
             holes.erase(first, last);
         }
     }
+    // RF2.d.2 (D1068): a value match's leaving block arm. The checker admits straight-line
+    // statements ending in `return` or a `never` call only, so this walks them in place (like
+    // `?`'s early exit) and runs the `return` checks of the Return step; the branch then ends.
+    void leaving_arm(const Stmt& body, State& branch) {
+        for (const auto& st : body.statements) {
+            if (!st || !branch.reachable()) {
+                continue;
+            }
+            if (st->kind != Stmt::Return) {
+                simple(*st, branch);
+                if (st->kind == Stmt::Expression && st->expr && st->expr->kind == Expr::Call &&
+                    st->expr->terminates) {
+                    branch.set_reachable(false);
+                }
+                continue;
+            }
+            if (st->expr) {
+                auto value = expression(*st->expr, branch);
+                if (!branch.reachable()) {
+                    continue;
+                }
+                check_holes(branch, st->span);
+                verify_return(value, st->span);
+            }
+            branch.set_held_results(0);
+            check_results(branch, st->span,
+                          st->expr && st->expr->result_constructor && st->expr->text == ".err");
+            branch.set_reachable(false);
+        }
+        branch.set_reachable(false);
+    }
     // K16a: an exit with a field still moved out of a `&mut` parameter's referent.
     void check_holes(const State& state, Span span) {
         for (const auto& parameter : function.parameters) {
@@ -5504,6 +5565,15 @@ class BorrowChecker {
                 prune(branch, liveness->arm(arm.get()));
                 if (arm->guard) { // D649: reads / borrows only (E0313 refuses moves)
                     guard_expression(*arm, branch);
+                }
+                if (arm->body) { // RF2.d.2 (D1068): a leaving block arm (never joins)
+                    leaving_arm(*arm->body, branch);
+                    close(branch, scope, arm->symbols.data(), arm->symbols.size());
+                    --scope;
+                    branch.set_held(held);
+                    branch.set_held_results(held_results);
+                    joined = joined ? unite(std::move(*joined), branch) : std::move(branch);
+                    continue;
                 }
                 auto result = expression(*arm->expr, branch);
                 // sp6f2: under the sparse engine the escape summary decides; a hit replays the

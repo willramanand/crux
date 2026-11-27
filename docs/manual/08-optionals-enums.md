@@ -124,7 +124,11 @@ fn main(): i32 {
 A non-copyable enum must be matched with `match move value`: the whole value is consumed and each arm owns
 the fields it binds.
 
-Not yet: methods and destructors on enums; block-bodied arms that produce a value; matching through a
+A block arm of a value-producing `match` yields no value, so it must leave with `return` or a panic:
+`err(e) => { discard retire(move tex); return err(e); },`. `break` / `continue` there are not yet supported
+(use a `match` statement).
+
+Not yet: methods and destructors on enums; matching through a
 reference (`E0902`).
 
 ## Matching values

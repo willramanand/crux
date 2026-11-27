@@ -5485,16 +5485,62 @@ class Checker {
                    moved->span);
         }
     }
+    // RF2.d.2 (P-011, D1068): a block yields no value (no implicit tail, explicit `return`), so
+    // a block arm of a value-producing match must leave: it ends in `return` or a `never` call
+    // (panic) on its one straight-line path. `break` / `continue` and nested control flow in
+    // such an arm stay E0901 for now (the borrow checker walks the arm inside the expression).
+    void value_match_block_arm(const MatchArm& arm) {
+        const Stmt& body = *arm.body;
+        bool straight = body.kind == Stmt::Block;
+        bool loop_exit = false;
+        if (straight) {
+            for (const auto& st : body.statements) {
+                if (!st) {
+                    continue;
+                }
+                switch (st->kind) {
+                case Stmt::Binding:
+                case Stmt::Assign:
+                case Stmt::Expression:
+                case Stmt::Discard:
+                case Stmt::Return:
+                    break;
+                case Stmt::Break:
+                case Stmt::Continue:
+                    loop_exit = true;
+                    straight = false;
+                    break;
+                default:
+                    straight = false;
+                    break;
+                }
+            }
+        }
+        if (arm.terminates && straight) {
+            return;
+        }
+        if (!arm.terminates && !loop_exit) {
+            s.fail("E0102",
+                   "a block arm of a value-producing match must leave with `return` or a panic "
+                   "(blocks yield no value); give the value as an expression arm "
+                   "`pattern => value,`",
+                   arm.span);
+            return;
+        }
+        s.fail("E0901",
+               "a block arm of a value-producing match supports only straight-line statements "
+               "ending in `return` or a panic for now (`break` / `continue` / nested control "
+               "flow: use a match statement)",
+               arm.span);
+    }
     void match_arm_body(MatchArm& arm, std::optional<Type>& common, bool statement_context,
                         bool& all_return) {
         Type arm_type;
         if (arm.body) {
-            if (!statement_context) {
-                s.fail("E0901",
-                       "block arms in value-producing match expressions are not implemented",
-                       arm.span);
-            }
             arm.terminates = statement(*arm.body, false);
+            if (!statement_context) {
+                value_match_block_arm(arm);
+            }
         } else {
             expression(arm.expr, common);
             arm_type = arm.expr->type;

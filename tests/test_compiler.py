@@ -979,7 +979,8 @@ class CompilerTests(unittest.TestCase):
             ("enum E{a,} fn main(){let c=E.a;let n=match c{.unknown=>1,};}","E0100","error"),
             ("enum E{a,} fn main(){let c=E.a;let n=match c{.a=>true,};let x:i32=n;}","E0102","error"),
             ("enum E{a,b,} fn main(){let c=E.a;let n=match c{.a=>1,.b=>true,};}","E0102","error"),
-            ("enum E{a,} fn main(){let c=E.a;let n=match c{.a=>{return;}};}","E0901","unsupported"),
+            # RF2.d.2 (D1068): a leaving block arm is fine; every arm leaving leaves no value type.
+            ("enum E{a,} fn main(){let c=E.a;let n=match c{.a=>{return;}};}","E0102","error"),
             ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let n=match e{.a{item}=>item.n,};}","E0205","error"),
             ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let n=match move e{.a{item}=>item.n,};let copy=move e;}","E0201","error"),
             ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let r=match move e{.a{item}=>&item.n,};let n=*r;}","E0204","error"),
@@ -10522,6 +10523,7 @@ fn main():i32{
                   "    if (b.contains(.compute)) { n = n + 4; }\n"
                   "    return n + Q.make(8).x + take(.depth | .compute);\n}\n")
         self.native(source, exit_code=31)
+        self.native(source, exit_code=31, mode="release")
 
     def test_generic_struct_fields_and_methods_project_params(self):
         # RF2.d.2 (Rhift F-030): `raw: B.Device` in `struct DeviceCore<B: Backend>` and
@@ -10537,10 +10539,53 @@ fn main():i32{
                   "fn main(): i32 {\n    let c = DeviceCore<Null>.new();\n"
                   "    return c.get().id * c.n;\n}\n")
         self.native(source, exit_code=14)
+        self.native(source, exit_code=14, mode="release")
         self.reject("module main;\nstruct Core<B> { raw: B.Device; }\nfn main(): i32 { return 0; }\n",
                     "E0100")
         self.reject("module main;\nstruct Core { raw: gfx.Device; }\nfn main(): i32 { return 0; }\n",
                     "E0003")
+
+    def test_value_match_leaving_block_arms(self):
+        # RF2.d.2 (Ptah P-011, D1068): `err(e) => { discard retire(move tex); return err(e); }`
+        # in a value-producing match was E0901. A block arm must leave (`return` / panic; blocks
+        # yield no value); the borrow checker walks it as an early exit, like `try`.
+        head = ("module main;\nstruct Item { n: i32; }\nstruct Tex { p: own Item; }\n"
+                "linear struct Tok { id: i32; }\n"
+                "fn retire(t: Tex): i32 { return t.p.n; }\n"
+                "fn close(t: Tok): i32 { let Tok { id } = move t; return id; }\n"
+                "fn make(good: bool): i32 fails i32 {\n"
+                "    if (good) { return ok(5); }\n    return err(3);\n}\n")
+        source = head + (
+            "fn view(tex: Tex, good: bool): i32 fails i32 {\n"
+            "    let v = match make(good) {\n        ok(v) => v,\n"
+            "        err(e) => { discard retire(move tex); return err(e); },\n    };\n"
+            "    return ok(v + retire(move tex));\n}\n"
+            "fn add(a: i32, b: i32): i32 { return a + b; }\n"
+            "fn nested(good: bool, it: own Item): i32 {\n"
+            "    return add(it.n, match make(good) { ok(v) => v, "
+            "err(e) => { let k = e * 2; discard move it; return k; }, });\n}\n"
+            "fn tex(n: i32): Tex { return Tex { p: new Item { n: n } }; }\n"
+            "fn main(): i32 {\n"
+            "    let a = match view(tex(20), true) { ok(v) => v, err(e) => { return 1; }, };\n"
+            "    let b = match view(tex(20), false) { ok(v) => v, err(e) => e, };\n"
+            "    return a + b + nested(true, new Item { n: 1 }) + nested(false, new Item { n: 0 }) + 2;\n}\n")
+        self.native(source, exit_code=42)  # 25 + 3 + 6 + 6 + 2
+        self.native(source, exit_code=42, mode="release")
+        bad = head + "fn f(tex: Tex, t: Tok): i32 {\n    let v = match make(true) {\n        ok(v) => v,\n"
+        tail = "    };\n    discard close(move t);\n    return v + retire(move tex);\n}\nfn main(): i32 { return 0; }\n"
+        for arm, code in (
+                ("err(e) => { discard retire(move tex); return retire(move tex); },", "E0201"),
+                ("err(e) => { let r = &tex; discard retire(move tex); return r.p.n; },", "E0202"),
+                ("err(e) => { discard retire(move tex); return e; },", "E0208"),  # t leaks
+                ("err(e) => { let x = e; },", "E0102"),  # falls through: no value
+        ):
+            with self.subTest(arm=arm):
+                self.reject(bad + "        " + arm + "\n" + tail, code)
+        loop = ("module main;\nfn make(): i32 fails i32 { return ok(1); }\nfn main(): i32 {\n"
+                "    var n = 0;\n    while (n < 3) {\n"
+                "        let v = match make() { ok(v) => v, err(e) => { break; }, };\n"
+                "        n += v;\n    }\n    return n;\n}\n")
+        self.reject(loop, "E0901", status="unsupported")
 
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
