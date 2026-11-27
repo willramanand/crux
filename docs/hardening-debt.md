@@ -2457,3 +2457,18 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: one generic `Vec<T, N>` impossible (no const generic params); twins generated text instead | D-C396.
 - skipped: glm twin = one fixed input set (17 rows), no random sweep; perf = one-off scratch loop, best of 5, not a committed workload / phase record row | test_h7m_linalg_vs_glm, docs/PERFORMANCE.md `## H7.9`.
 - skipped: perf vs glm with `GLM_FORCE_INTRINSICS` (SSE path) not measured | -.
+
+## H7.8 (`h7-8`, fast mode)
+- skipped: max ulp from a stride-61 sweep (every 61st f32 in domain), not exhaustive 2^32 per function; atan2 / pow sampled with an LCG second operand | scratch probe, stdlib/std/math/fast.cx table.
+- skipped: speed vs a C twin of the same polynomial not built; compared vs CR methods + UCRT sinf / expf / logf only, on a contended host | docs/PERFORMANCE.md `## H7.8`.
+- gap: scalar `fast::ln` / `log2` ~2x slower than CR `ln` (more instructions than libc's table path); the fast tier pays off on Simd only | src/lowering/math_fast.cpp log_reduce.
+- gap: `pow` in plain f32 (exp2(y log2 x)): 122 ulp at the f32 range ends; no double-f32 log | D-C397.
+- gap: sin / cos / tan meaningless past abs(x) = 2^22 (shifter reduction), no Payne-Hanek fallback | D-C397.
+- gap: no fast f64 tier, no fast asin / acos / sinh / tanh / cbrt; Simd has no CR `powi` / `sin_cos` / f16 lanes | src/checker.cpp simd_lane_math.
+- gap: Simd CR methods = one scalar call per lane (no vector libm) | Backend::simd_lane_math.
+
+## H7.10 phase end H7m (`h7-8`, fast mode)
+- skipped: reviewer high pass (fast mode), Linux / glibc libm bands (Windows UCRT only) | docs/PERFORMANCE.md `## H7m`.
+- skipped: AVX / AVX-512 / NEON kernels in benchmark_runtime.py simd (SSE only) | scripts/benchmark_runtime.py.
+- gap: utf8 kernel 0.69x of the like-for-like C twin (code, not storage); not profiled | docs/PERFORMANCE.md `## H7`.
+- skipped: quiet-host rerun again impossible (84 / 84 samples contended by other lanes) | --wait-idle.

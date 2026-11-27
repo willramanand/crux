@@ -283,6 +283,16 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   wrapper adds only `from_repr` / `repr` noise (rule 11). Rows whose tags are not all run-time
   detectable (`runtime_feature_bit` aarch64 list) are skipped, not generated unguardable. Alt:
   `distinct Int8x16: i8x16` per C type (Rust `core::arch` shape).
+- D-C397 (H7.8) `std::math::fast` = compiler builtin (checker `fast.<op>` PointerMethod, one IR
+  sequence in src/lowering/math_fast.cpp over a scalar or `<N x float>`), not a std `.cx` body:
+  generic over f32 / `Simd<f32, N>` without a `Float` trait, and Simd lane i == scalar bit for
+  bit by construction. Cephes f32 polynomials + Cody-Waite (sin / cos / tan reduce by pi/2 in
+  three parts, documented domain abs(x) <= 8192, tan 3 ulp only to 100), plain fadd / fmul, no
+  FMA, no table, fixed Estrin order for the >= 6-term polynomials (Horner made scalar ln
+  latency bound). `pow` = exp2(y log2 x) in f32: 8 ulp for results in [2^-8, 2^8], worse at the
+  range ends (documented, no double-f32 log). NaN sign / payload unspecified (O2 folds to
+  +qNaN). Simd CR methods = scalar `crux_math_*` per lane (f32 + f64 lanes, not f16).
+  Alt: vector libm (SLEEF, more ulp classes, big vendored dep) or a std `.cx` body per width.
 - D-C395 (H7.5 slice 4) An immediate operand is an ordinary argument that must be a constant
   expression (E0852 otherwise, message lists the accepted values); lowering emits one thunk per
   (row, value). Clang is the oracle for which argument is the immediate ("must be a constant
@@ -355,7 +365,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   constants, determinism contract in spec + manual. `powi` = CR pow (not `llvm.powi`). Check: exhaustive f32 per
   function (slow label) 0 ulp; f64 hard cases + 10^7 random; special values; Win == Linux output hash; hello world links
   no math member; `llvm-nm -u` on math.a: no libc. Stop if a function needs errno / TLS / libc++ runtime.
-- H7.8 [O] Fast tier + Simd lane math (D-H7.11): `std::math::fast` (sin, cos, sin_cos, tan, atan, atan2, exp, exp2,
+- H7.8 [O] [x] (`h7-8`, D-C397) Fast tier + Simd lane math (D-H7.11): `std::math::fast` (sin, cos, sin_cos, tan, atan, atan2, exp, exp2,
   ln, log2, pow, rsqrt, recip) generic over `f32` / `Simd<f32, N>`; Simd CR methods = per-lane CR. Check: exhaustive
   f32 max ulp <= documented; Simd fast == scalar fast bit-exact per lane; speed vs CR + vs C twin of same polynomial.
 - H7.9 [O] `std::math` linear algebra (D-H7.12, D-H7.13). Check: identities + random vs C++ glm twin (bit-exact where
@@ -392,6 +402,13 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   lookup (out of range / negative -> E0852), value enters IR via `std::to_string` only (no text splice); table is
   trusted build input (`holes.at` throws on corrupt row). H7.2 compiler-rt helpers pinned by
   `third_party/compiler-rt/MANIFEST` sha256 (tests). No finding.
+- H7.10 review (2026-11-27, vendored math): `third_party/llvm-libc` (pinned source, MANIFEST sha256 per
+  file, ctest `llvm-libc-vendor` --check) and `third_party/core-math` (MANIFEST sha256 + upstream hash per
+  file, ctest `core-math-vendor`) build into builtins.a; `llvm-nm -u builtins.a` = `__clzti2`,
+  `__udivmodti4`, `_fltused` only (no libc, no errno / TLS). Inputs are plain floats (no pointers but
+  sincos outputs the compiler passes). `std::math::fast` vendors no code: Cephes coefficients are
+  constants emitted through `floating_bits` (no text splice); no table reads -> no index from input.
+  No finding.
 
 ## Dependencies
 - Done: R4c const generics + `std::ops` (c7). Start now: H7.0b-H7.3, H7.7. H7.4 waits H4.2 / H4.3 / H5.2 / H6.3;
@@ -547,3 +564,18 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   --workload simd`): Crux 0.72-1.02x of C; O0 thunk calls inlined (0 `crux.arch.*` left). Compile A/B vs main:
   hello + 100k O0 flat, cruxc.exe +2 MB (tables). `PERFORMANCE.md` `## H7`; phase record 2026-11-27. Left:
   AVX kernels, Linux run, quiet-host rerun (debt `## H7.6`).
+- H7.8 (`h7-8`, D-C397): `std::math::fast` 13 functions over f32 / `Simd<f32, N>` (src/lowering/
+  math_fast.cpp, stdlib/std/math/fast.cx error table) + per-lane CR Simd methods. Max ulp vs CR f32
+  (every 61st f32 in domain): sin / cos / sin_cos 2, tan 3 (abs(x) <= 100), atan / atan2 3, exp 1,
+  exp2 2, ln / log2 1, pow 8 (result in [2^-8, 2^8]), rsqrt 1, recip 0. Tests test_fast_math_values
+  (bounds + IEEE specials, O0 == O2 bits), test_fast_math_simd_lanes (lane == scalar, CR lanes,
+  E0102). Speed: PERFORMANCE.md `## H7.8`. Manual 03 "Floating point". Debt `## H7.8`.
+- H7.10 phase end H7m (`h7-8`): review fixes first (sse4.2 -> crc32 / popcnt, avx -> xsave, vaes -> avx2,
+  avx10.1 -> bf16 / vpopcntdq in target.cpp + runtime/cpu.c; test_cpu_feature_closure_vs_clang diffs every
+  closure vs `clang -m<f>` macros + the runtime requires table, red on the old rows; macOS lazy AVX-512
+  state; arch_immediate_body every value; C twin locals + size_t). Bands: PERFORMANCE.md `## H7m`.
+  Rhift G2 readiness: vec / mat / quat (`std::math::linalg`, glm-checked, std430 rows), f32 SIMD
+  (`Simd`, `std::arch` both arches, target_feature + has_feature), fast transcendentals (`std::math::fast`),
+  deterministic mode (CR methods + fast tier same bits on every target, no FMA contraction) all on the
+  branch -> H7m needs met once `h7-5d` .. `h7-8` merge. Open for G2: no f64 fast tier, no Simd CR
+  `sin_cos` / `powi`, SSE-only kernel benches (debt `## H7.8`, `## H7.10`).

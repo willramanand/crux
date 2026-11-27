@@ -224,6 +224,26 @@ fn main(): i32 {
 }
 ```
 
+When a few ulp of error buy speed (graphics, audio, physics), `std::math::fast` has `sin`, `cos`,
+`sin_cos`, `tan`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `pow`, `rsqrt` and `recip` for `f32` and
+`Simd<f32, N>`. They are inline polynomials with no FMA and no library call, so they still give the same
+bits everywhere, and lane `i` of `fast::sin(v)` equals `fast::sin(v[i])`. The error table (1-8 ulp, with
+domains such as `abs(x) <= 8192` for `sin`) is in `stdlib/std/math/fast.cx`. A float `Simd` also has the
+correctly rounded methods (`v.sin()`, `v.powf(w)`), one scalar call per lane.
+
+```crux run expect-exit=1
+module types::fast_math;
+
+import std::math::fast;
+
+fn main(): i32 {
+    let angles: f32x4 = [0.0, 0.5, 1.0, 1.5];
+    let waves = fast::sin_cos(angles);
+    let unit = waves[0] * waves[0] + waves[1] * waves[1];
+    return (unit.reduce_add() / 4.0).round() as i32;
+}
+```
+
 ```crux run expect-exit=0
 module types::halves;
 

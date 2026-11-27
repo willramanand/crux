@@ -277,6 +277,13 @@ Band: Crux at 0.72-1.02x of the C twin. utf8 / matmul run faster in Crux; one vi
 is storage (the C twin's buffers are `static`, Crux's are locals), cause not profiled
 (measure-only phase end, no tuning).
 
+H7.10 rerun (like-for-like twin: C buffers now locals, `size_t` indices; `--wait-idle 25 --max-wait 30`,
+all 84 samples flagged contended: other lanes' `crux` / `cruxc` processes never left the host). Crux /
+C median: dot 0.996x, saxpy 0.934x, utf8 0.693x, matmul 1.004x (vs the `-O2` checked twin; the
+`c_ordinary` column: 0.52x / 0.87x / 0.71x / 0.99x). Storage explained matmul (0.83x -> 1.00x); utf8
+stays 0.69x, so its gap is code, not buffers (Crux's ASCII fast path; not profiled, debt
+`## H7.10`).
+
 Rule 11 inlining cost: every row is an `alwaysinline` thunk carrying its target features, so even
 O0 leaves no thunk: `cruxc build` (O0) matmul IR has 0 `crux.arch.*` calls / definitions. O0
 run time vs `clang -O0` C twin: dot 1.01x, saxpy 0.92x, matmul 0.68x, utf8 1.99x (the scalar half:
@@ -306,6 +313,31 @@ D-H7.13 decided by the data: Crux O0 is 3.5x faster than glm O0 (glm's O0 cost i
 layers: constructor / `operator[]` / `compute_*` calls per lane; Crux std math is plain
 `Simd` lane ops). No `alwaysinline` on std math leaves. Correctness twin:
 `test_h7m_linalg_vs_glm` (7 bit-exact rows with glm's op order, 10 rows within 1e-5).
+
+## H7.8: std::math::fast vs CR methods vs UCRT (2026-11-27)
+
+Scratch loop, 2 * 10^7 elements, `s += f(x)` with `x` stepping by 3e-8 from 0.001 (in domain), Crux
+`--release`, C `clang -O2` UCRT `sinf` / `expf` / `logf`, best of 5, ns per element, Windows
+i9-13900K, host contended (other lanes building; three runs agree within 10 %).
+
+| fn | CR `x.f()` | `fast::f(x)` | CR `f32x8` (per lane) | `fast::f(f32x8)` | UCRT C |
+|---|---|---|---|---|---|
+| sin | 3.45 | 3.33 | 2.10 | 1.11 | 2.10 |
+| exp | 3.32 | 3.18 | 3.30 | 1.03 | 2.68 |
+| ln | 2.49 | 4.81 | 2.60 | 1.63 | 3.64 |
+
+Fast pays on `Simd`: 1.6-3.2x the CR per-lane methods, 1.9-2.6x UCRT scalar. Scalar fast ~= CR for
+sin / exp and 1.9x slower for ln (log reduction + edge selects > libc's table path; debt `## H7.8`).
+Before Estrin ordering scalar ln was 5.4 ns (Horner latency chain).
+
+## H7m phase end bands (H7.10, 2026-11-27)
+
+- CR math (H7.7): 0 ulp everywhere (vectors), same bits Win / Linux; scalar speed vs UCRT 0.7-1.6x
+  time on this loop (sin 3.45 vs 2.10, exp 3.32 vs 2.68, ln 2.49 vs 3.64 ns).
+- Fast tier (H7.8): 1-8 ulp, f32x8 0.4-0.5x UCRT scalar time per element.
+- Linear algebra (H7.9): O0 0.28x / O2 0.88x glm time (`## H7.9`).
+- Kernels (H7.6 / H7.10): 0.69-1.00x C intrinsics twin (`## H7`).
+No glibc band (Windows only; debt `## H7.10`).
 
 ## Reproduce
 
