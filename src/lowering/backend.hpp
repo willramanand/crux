@@ -494,7 +494,10 @@ class Backend {
     std::optional<Value> byte_operation(const Expr& e);
     // Producers return the value with the IR type of the instruction that made it; expression()
     // checks it against the Crux type (void: no value).
-    Value cast(const Value& value, const Type& from, const Type& to, Span span);
+    // `bound`: the operand is known to lie in [0, bound] (known_bound); a target holding
+    // that range needs no P0004 check.
+    Value cast(const Value& value, const Type& from, const Type& to, Span span,
+               std::optional<Wide> bound = std::nullopt);
     // R4d d1: `&T` -> `&I` (a Cast with dyn_interface): {data pointer, this module's vtable}.
     Value interface_reference(const Expr& coercion);
     // R4d d4 slice 3 (D753): frees an `own Fn(..)` {env, vtable}: the vtable drop slot (null =

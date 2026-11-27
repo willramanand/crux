@@ -152,7 +152,37 @@ Addr Backend::box_label(const Type& payload) {
     }
     return type_label(payload);
 }
-Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span) {
+// RF2.d.6 (F-043): a range [0, bound] an integer operand cannot leave, from its shape:
+// `x & C` (C >= 0: the result keeps only C's bits), `x % C` (unsigned, C > 0) and `x >> k`
+// (unsigned, constant k). nullopt = unknown. Lets `((raw >> 60) & 0xF) as u8` drop its P0004
+// check, so --deny-panic-from sees no panic there.
+static std::optional<Wide> known_bound(const Expr& e) {
+    if (e.constant) {
+        return *e.constant >= 0 ? std::optional<Wide>(*e.constant) : std::nullopt;
+    }
+    if (e.kind != Expr::Binary || e.args.size() != 2 || !e.type.integer()) {
+        return std::nullopt;
+    }
+    const auto& left = *e.args[0];
+    const auto& right = *e.args[1];
+    if (e.text == "&") {
+        const auto a = known_bound(left), b = known_bound(right);
+        if (a && b) {
+            return std::min(*a, *b);
+        }
+        return a ? a : b;
+    }
+    if (e.text == "%" && !e.type.signed_int() && right.constant && *right.constant > 0) {
+        return *right.constant - 1;
+    }
+    if (e.text == ">>" && !e.type.signed_int() && right.constant && *right.constant >= 0 &&
+        *right.constant < e.type.bits()) {
+        return known_bound(left).value_or(maximum(left.type)) >> static_cast<int>(*right.constant);
+    }
+    return std::nullopt;
+}
+Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span,
+                    std::optional<Wide> bound) {
     if (from == to) {
         return v;
     }
@@ -258,8 +288,9 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     }
     // Check in the source type before truncation or sign change. A bound is only checked when it
     // lies inside the source range, so it is representable there (no i128: FastISel misses it).
-    const bool check_low = minimum(to) > minimum(from);
-    const bool check_high = maximum(to) < maximum(from);
+    const bool contained = bound && *bound <= maximum(to); // [0, bound] fits `to`
+    const bool check_low = !contained && minimum(to) > minimum(from);
+    const bool check_high = !contained && maximum(to) < maximum(from);
     if (check_low || check_high) {
         const auto& source_type = v.type;
         const bool sign = from.signed_int();
@@ -947,7 +978,8 @@ Value Backend::expression_value(const Expr& e) {
             // (text slicing reads the bytes this way).
             return fn.load(fn.field(view(*e.args[0]), 0));
         }
-        return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
+        return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span,
+                    e.args[0]->type.integer() ? known_bound(*e.args[0]) : std::nullopt);
     case Expr::Unary: {
         auto a = expression(*e.args[0]);
         if (e.text == "+") {

@@ -789,6 +789,36 @@ class ProjectTests(unittest.TestCase):
         failed=self.invoke('check','--manifest-path',manifest,'--offline','--panic-allowlist=x.txt',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
 
+    def test_lib_panic_gate_project_names_and_dev_unsafe(self):
+        # RF2.d.6 F-043 (D1094-D1096): a dev `crux check` gated every `export C unsafe fn` on
+        # P0008; allowlist names `types::f` / `pkg::types::f` were E0005 in a project build
+        # (modules are stored `p_<id>.types`); `((raw >> 60) & 0xF) as u8` kept a P0004 check;
+        # `crux check --profile release` was PKG0001.
+        library=self.new('gatecapi',True)
+        (library/'src/lib.cx').write_text('module lib;\nimport types;\n'
+            'fn h(x: u64): u8 { return (x & 0xF) as u8; }\n'
+            'export C unsafe fn f(p: u32*?, x: u64): u8 {\n'
+            '    unsafe { if let q = p { *q = 1; } }\n'
+            '    return h(x) | types::decode_handle(x) | types::wide(x);\n}\n')
+        (library/'src/types.cx').write_text('module types;\n'
+            'pub fn decode_handle(raw: u64): u8 { return ((raw >> 60) & 0xF) as u8; }\n'
+            'pub fn wide(raw: u64): u8 { return raw as u8; }\n')
+        manifest=library/'crux.toml'
+        manifest.write_text(manifest.read_text()+'\n[lib]\nkind = "shared"\nname = "gatecapi"\n'
+            'deny-panic-from = ["f"]\npanic-allowlist = "allow.txt"\n')
+        codes=lambda data: [d['code'] for d in json.loads(data['compiler_report_json'])['diagnostics']]
+        allow=library/'allow.txt'
+        allow.write_text('lib::missing?: absent on this target\n')
+        failed=self.invoke('check','--manifest-path',manifest,'--offline',expected=1)
+        self.assertIn('E0613',codes(failed),failed)
+        self.assertIn('types::wide',json.dumps(failed))
+        self.assertNotIn('P0008',json.dumps(failed))
+        for name in ('types::wide','gatecapi::types::wide'):
+            allow.write_text(f'{name}: C callers pass small handles\n')
+            self.invoke('check','--manifest-path',manifest,'--offline')
+            self.invoke('check','--manifest-path',manifest,'--offline','--profile','release')
+            self.invoke('build','--manifest-path',manifest,'--offline','--release')
+
     def test_type_argument_field_default_edit_rebuilds_its_reader(self):
         # PF1.a nit (audit row 29 addendum): field defaults stay out of layout_text; the literal
         # that omits the field reads the hidden default constant, so a default edit must still

@@ -118,6 +118,15 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
   `[lib] deny-panic-from = [..]` / `panic-allowlist = "file"`: the flags replace the fields (no
   merge); test / fuzz runners never gate. Bounds: 4096 entries, C identifiers <= 255 bytes,
   contained allowlist path. Alt: merge flags + fields.
+- D1094 (RF2.d.6 F-043) the panic gate lowers without the P0008 unsafe-precondition checks (dev
+  debugging aid, off in release): dev `crux check` judges the panics the release library keeps;
+  the dev binary still has them. Alt: `--unsafe-checks` CLI + `[profile] unsafe-checks` switch.
+- D1095 (F-043) gate names in project builds: a root-package module by its source path
+  (`types::decode_handle`, also `<package>::types::decode_handle`), a dependency's as
+  `<package>::<module>::name` (module names are stored `p_<identity>.<module>`; old: E0005).
+- D1096 (F-043) `crux check --release` / `--profile release` checks as the release build lowers
+  (cruxc check --release); `x & C`, unsigned `x % C` / `x >> k` bound the operand of an `as` so a
+  cast whose target holds `[0, bound]` has no P0004 guard (`((raw >> 60) & 0xF) as u8`).
 
 ## Steps
 
@@ -233,3 +242,10 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
   project.cpp `[lib]`). Tests: test_compiler.py
   `test_deny_panic_from_constant_shift_and_guarded_allowlist`, the test_project.py test above.
   `(x & 0xF) as u8` still has a P0004 cast guard (mask range not folded; debt).
+
+### RF2.d.6 slice 2 (branch rf2e2)
+
+- F-043: D1094 (codegen/panic_gate.cpp `lowering.unsafe_checks = false`), D1095 (`display_name`
+  of the unit's module + `aliases` for `<package>::` spellings), D1096 (project_main.cpp option
+  gate; lowering/expressions.cpp `known_bound` -> `Backend::cast(.., bound)`). Test:
+  test_project.py `test_lib_panic_gate_project_names_and_dev_unsafe` (fails on the old pair).

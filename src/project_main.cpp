@@ -1071,8 +1071,12 @@ int run_project(int argc, char** argv) {
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
-            ((release || !debug.empty() || !sanitize.empty() || !opt_level.empty()) &&
-             !executable_command && report.command != "test" && !fuzz) ||
+            // RF2.d.6 (F-043): `crux check --release` / `--profile release` checks as the
+            // release build does (cruxc check --release; the panic gate sees release lowering).
+            ((release && report.command != "check" && !executable_command &&
+              report.command != "test" && !fuzz) ||
+             ((!debug.empty() || !sanitize.empty() || !opt_level.empty()) && !executable_command &&
+              report.command != "test" && !fuzz)) ||
             (passthrough && !fuzz) ||
             ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");

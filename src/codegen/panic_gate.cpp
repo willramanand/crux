@@ -167,12 +167,21 @@ void check_panic_reachability(const Program& program, Source& report,
     // generic instances (`<link>$g<hash>`) show their generic's name.
     std::unordered_map<std::string, std::string> display;
     std::map<std::string, std::pair<const Unit*, const Function*>> exports;
+    std::unordered_map<std::string, std::string> aliases; // `pkg::lib::f` -> `lib::f`
     for (const auto& unit : program.units) {
         const auto prefix = "crux_fn_" + unit->module.name + '$';
-        // The source spelling of the module path (`rhift::hash`; stored dotted).
-        std::string module;
-        for (const char c : unit->module.name) {
-            module += c == '.' ? std::string("::") : std::string(1, c);
+        // The source spelling of the module path (`rhift::hash`; stored dotted). RF2.d.6
+        // (F-043): a project build stores `p_<identity>.lib`; display_name spells the root
+        // package's modules bare (`lib`) and a dependency's under its name (`rhift::core`).
+        const std::string module = display_name(unit->module.name);
+        // The root package's modules also answer to `<package>::<module>::name`.
+        std::string qualified;
+        if (const auto dot = unit->module.name.find('.');
+            unit->module.name.starts_with("p_") && dot != std::string::npos) {
+            const auto label = user_text(std::string_view(unit->module.name).substr(0, dot));
+            if (!label.starts_with("p_") && !module.starts_with(label + "::")) {
+                qualified = label + "::" + module;
+            }
         }
         for (const auto& f : unit->module.functions) {
             if (f.link_name.empty()) {
@@ -184,7 +193,11 @@ void check_panic_reachability(const Program& program, Source& report,
                     exports.emplace(f.link_name, std::pair{unit.get(), &f});
                 }
             } else if (f.link_name.starts_with(prefix)) {
-                display.emplace(f.link_name, module + "::" + f.link_name.substr(prefix.size()));
+                const auto item = f.link_name.substr(prefix.size());
+                display.emplace(f.link_name, module + "::" + item);
+                if (!qualified.empty()) {
+                    aliases.emplace(qualified + "::" + item, module + "::" + item);
+                }
             }
         }
     }
@@ -268,6 +281,9 @@ void check_panic_reachability(const Program& program, Source& report,
             if (optional) {
                 name.pop_back();
             }
+            if (const auto alias = aliases.find(name); alias != aliases.end()) {
+                name = alias->second;
+            }
             if (colon == std::string::npos ||
                 trim(std::string_view(line).substr(colon + 2)).empty()) {
                 where += "allowlist entry '";
@@ -290,7 +306,10 @@ void check_panic_reachability(const Program& program, Source& report,
     }
     // The build's own lowering: the same partition and checks give the same calls.
     LoweringOptions lowering;
-    lowering.unsafe_checks = options.unsafe_checks;
+    // RF2.d.6 (F-043, D1094): the gate leaves out the P0008 unsafe-precondition checks: they
+    // are a dev-build debugging aid (off in release, `--unsafe-checks`), so a dev `crux check`
+    // judges the same panics as the release library ships with. The dev binary keeps them.
+    lowering.unsafe_checks = false;
     const auto cgus = partition(program, options.release);
     Graph graph;
     for (size_t i = 0; i < cgus.cgus.size(); ++i) {
