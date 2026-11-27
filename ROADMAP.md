@@ -1839,9 +1839,10 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
     - [x] RF2.d.3 [linear] F-037 `<linear T>` on `memory::replace` / `swap`, `ArrayList` queries + indexing,
           `Store<T>` (spec §6) (`rf2d-3`: D1069-D1071; `Store<T>` not in std yet (R5), same rule when it
           lands; debt: hardening-debt.md `## RF2.d.3`)
-    - [ ] RF2.d.4 [bind-c / FFI] F-029 D-C360 taint through synthesized `c union`s; F-032 COM `HRESULT` positive
-          status codes (overlay `status = true` -> `Result<HResult, HResult>`); F-033 follow-up `ArrayList` of
-          union structs test
+    - [x] RF2.d.4 [bind-c / FFI] (`rf2d-4`: F-029 e1cd1f8b, F-033 c6782901, F-032 74b2ef4c; D-C386) F-029 D-C360
+          taint through synthesized `c union`s; F-032 COM `HRESULT` positive status codes (existing `[[status]]`
+          D-C72 now inherited by derived interfaces); F-033 follow-up union-holding structs through extern C /
+          export C (clang twins)
     - [ ] RF2.d.5 [library output] F-038 only root `[lib]` package's `pub export C fn` exported + in header;
           dependency C callbacks = non-exported C-ABI fns (`extern C fn` body, no export); F-039 header import
           macro `#if defined(_WIN32)` guard, byte-identical across OS; F-040 `crux check/build`

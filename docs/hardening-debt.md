@@ -2269,7 +2269,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [ ] tooling | SO.2 s3: editor grammars do not know `pub(std)` (editors/tree-sitter-crux/grammar.js)
 ## RF2.d.1 Rhift friction blockers (rf2d-1, one lane)
 - [ ] checker | F-042 (cross-package `pub const f32[4]` E9000 "initializer: expected an integer type") did not reproduce on main cd4220f1 (package dep, `crux test`, `pub import` re-export, rhift e8fa46e as path dep, debug + release); guard = tests/test_project.py test_cross_package_defaults_and_composite_constants, passes on old code too; no RED. If Rhift sees it again: repro with exact compiler sha | src/lowering/types.cpp declare_constants
-- [ ] lowering | F-033: c union records are Passing::Indirect in the Crux ABI (correct, not the cheapest); C ABI (`extern C` / `export C`) by-value union records not re-tested here (RF2.d.4 follow-up row) | src/checker.cpp nominal_contains_array
+- [x] (C ABI half: RF2.d.4 c-struct-twins SUL / SBr) lowering | F-033: c union records are Passing::Indirect in the Crux ABI (correct, not the cheapest); C ABI (`extern C` / `export C`) by-value union records not re-tested here (RF2.d.4 follow-up row) | src/checker.cpp nominal_contains_array
 - [ ] checker | F-034: composite_use copies `symbol` only for Variant; other kinds keep their resolved data in copied fields (field_indices, link_name); a cloned tree kind that needs `symbol` would drop it again | src/checker.cpp composite_use
 
 ## H7.4 slice 1 (review, lead 2026-11-26)
@@ -2336,3 +2336,14 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - const fn (s4a): const_order scans names by spelling; a qualified `a::C` call constant read in a body
   is not ordered (cross-module, src/checker.cpp const_order).
 - const fn: no user manual section yet (docs/manual; spec section 13 text still says const fn is future).
+
+## RF2.d.4 bind-c / FFI (`rf2d-4`, fast mode)
+- DONE: RF2.d.1 row "C ABI by-value union records not re-tested" -> c-struct-twins SUL / SBr (Win64 run + 6-target IR);
+  SysV run leg only under G4 (not run this step).
+- gap: bind-c pointer_free returns false on a union before walking it, so an `[[address]]` type reached only
+  inside a union is never marked seen -> reported "no COM wrapper parameter reaches" (stale) though the wrapper
+  is unsafe anyway | src/bind_c/bind_c.cpp pointer_free / overlay_unused.
+- skipped: D-C386 inheritance test is generation-only (com-status.h); runtime of the Status shape stays the
+  ICounter.Poll twin. No real dxgi1_4.h leg in bind-c-com-sdk | tests/bind_c/test_bind_com.py status_legs.
+- gap: `[[status]]` on a method with a trailing out slot (`Com<U>` / `Bstr` shapes) wins over the out form
+  (Status shape checked first): no `(Com<U>, HResult)` result | src/bind_c/bind_c.cpp com_wrapper shape select.
