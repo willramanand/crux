@@ -968,7 +968,7 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
 - [x] H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), runtime detection (lazy atomic cache).
       Check: dispatch takes fast path on host and fallback under test override; rejection tests
       Slice 1 done (`h7-4`, x86-64); slice 2 done (`h7-4b`: review shoulds, aarch64 detection, closures, early-exit guards; simd.md Notes "H7.4 slice 2"). Left -> hardening-debt.md `## H7.4 slice 2` (freestanding E0813, D-H7.8 list).
-- [ ] H7.5 [O] Generated `std::arch::x86_64` (SSE-AVX-512) + `aarch64` (NEON). Check: differential vs clang
+- [x] H7.5 [O] Generated `std::arch::x86_64` (SSE-AVX-512) + `aarch64` (NEON). Check: differential vs clang
       `immintrin.h` / `arm_neon.h` twins on random inputs (aarch64 analysis-only until an ARM host)
       Slice 1 done (`h7-5`: x86_64 generator + table + thunk lowering, 3449 rows; simd.md Notes "H7.5 slice 1").
       Left -> hardening-debt.md `## H7.5 slice 1` (aarch64, immediates, skipped rows, differential).
@@ -977,8 +977,13 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       skipped row classes).
       Slice 3 done (`h7-5c`: review nits; aarch64 NEON 1817 rows, plain Simd types D-C394; simd.md Notes
       "H7.5 slice 3"). Left -> `## H7.5 slice 3` (immediates E0852, skipped rows, per-row IR diff) + H7.6.
-- [ ] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
+      Slice 4 done (`h7-5d`: nits; immediate / macro rows E0852 both arches, x86 4809 / aarch64 2531 rows;
+      simd.md Notes "H7.5 slice 4"). Left -> `## H7.5 slice 4` (two-immediate macros, NEON poly / f16 / bf16 /
+      tuple rows, per-row IR diff).
+- [x] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
       (`docs/PERFORMANCE.md` "H7"); gates
+      Done (`h7-5d`: Crux 0.72-1.02x of C twin, security review, compile A/B flat; simd.md Notes "H7.6").
+      Left -> hardening-debt.md `## H7.6 phase end` (AVX / NEON kernels, quiet-host rerun, reviewer high).
 - [x] H7.7 [O] (H7m) CR scalar math f32 / f64: vendored LLVM libc in builtins.a, compiler-known methods,
       `std::math` constants, 0 ulp vectors (`h7-0b`, D920-D926; debt rows `H7.7`)
 - [x] H7.7f [O] user overrules 2026-11-25 (lane B; done h7-7f, D928-D930): D909 -> `Simd` x scalar broadcast (`v * 2.0`,
