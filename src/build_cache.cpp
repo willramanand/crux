@@ -288,14 +288,28 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         }
         return *slot;
     };
+    // A unit's direct imports (deep_import_order sorts, so cache them for the closure walks).
+    std::vector<std::optional<std::vector<size_t>>> direct_cache(program.units.size());
+    const auto direct_imports = [&](size_t index) -> const std::vector<size_t>& {
+        auto& slot = direct_cache.at(index);
+        if (!slot) {
+            slot = deep_import_order(program, index);
+        }
+        return *slot;
+    };
     Hasher base(secret);
-    // 7: early cutoff (P2 b5; 6 is a3's, fast-builds-p2.md Format-bump plan), 5: PF1.a layouts.
-    base.update("crux-cgu-7\n");
+    // 8: O2 CGU strategy + import-closure bodies (P2 a3, on top of b5), 7: early cutoff (P2 b5),
+    // 5: PF1.a layouts.
+    base.update("crux-cgu-8\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
     field(base, context.triple);
     field(base, context.optimize ? "O2" : "O0");
+    if (context.optimize) {
+        // P2 a3: one whole-program CGU, or unit CGUs importing small callee bodies.
+        field(base, "cgus=" + context.cgus);
+    }
     field(base, context.trace_resources ? "trace=1" : "trace=0");
     field(base, context.emit_llvm ? "emit_llvm=1" : "emit_llvm=0");
     field(base, "debug=" + context.debug);
@@ -327,6 +341,30 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             field(hasher, "providers=" + std::to_string(cgu.providers.size()));
             for (auto index : cgu.providers) {
                 field(hasher, unit_input(index));
+            }
+            if (context.optimize && context.cgus == "module") {
+                // P2 a3 (D-P2.30): the CGU may lower (and inline) a small body of any unit its
+                // own unit or a provider imports, directly or through another copied body
+                // (Backend::import_body copies transitively), so the source of every unit in the
+                // import closure is an input.
+                std::set<size_t> bodies;
+                std::vector<size_t> work(cgu.providers.begin(), cgu.providers.end());
+                work.push_back(cgu.unit);
+                while (!work.empty()) {
+                    const size_t from = work.back();
+                    work.pop_back();
+                    if (!bodies.insert(from).second) {
+                        continue;
+                    }
+                    for (const size_t next : direct_imports(from)) {
+                        work.push_back(next);
+                    }
+                }
+                bodies.erase(cgu.unit);
+                field(hasher, "bodies=" + std::to_string(bodies.size()));
+                for (const size_t index : bodies) {
+                    field(hasher, unit_input(index));
+                }
             }
             // PF1.a (P-008): the transitive layout of the instances' type arguments.
             if (!cgu.layout_types.empty()) {

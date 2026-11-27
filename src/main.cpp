@@ -1543,7 +1543,8 @@ static int run_compiler(int argc, char** argv) {
                 {compiler_identity, llvm_identity, target_description_json(*selected), triple,
                  release, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
                  unsafe_checks_key,
-                 header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol},
+                 header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
+                 o2_cgus_name(o2_cgus())},
                 program, cgus, &timings.counters.bytes_hashed, summaries ? &unit_inputs : nullptr);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));

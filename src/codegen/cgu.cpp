@@ -10,14 +10,30 @@ namespace {
 // D36: the source size one bucket covers.
 constexpr size_t bucket_bytes = 65536;
 } // namespace
+O2Cgus o2_cgus() {
+    // D-P2.30: per-module CGUs by default; read once (a build partitions twice: emit + build).
+    static const O2Cgus value = [] {
+        const auto raw = environment_value("CRUX_INTERNAL_O2_CGUS");
+        return raw && *raw == "whole" ? O2Cgus::whole : O2Cgus::module;
+    }();
+    return value;
+}
+const char* o2_cgus_name(O2Cgus strategy) {
+    return strategy == O2Cgus::whole ? "whole" : "module";
+}
 Partition partition(const Program& program, bool optimize) {
     Partition result;
-    for (const auto& unit : program.units) {
+    const bool cross_unit = optimize && o2_cgus() == O2Cgus::module;
+    for (size_t index = 0; index < program.units.size(); ++index) {
+        const auto& unit = program.units[index];
         for (const auto& f : unit->module.functions) {
             if (!f.generics.empty()) {
                 continue; // D115: generic bodies lower per instance (R4c c4)
             }
             result.functions.emplace(f.link_name, &f);
+            if (cross_unit) {
+                result.function_units.emplace(&f, index);
+            }
             if (f.async_poll) {
                 // R9 step 4: an async fn's state-machine poll lowers beside it.
                 result.functions.emplace(f.async_poll->link_name, f.async_poll);
@@ -35,7 +51,7 @@ Partition partition(const Program& program, bool optimize) {
             }
         }
     }
-    if (optimize) {
+    if (optimize && o2_cgus() == O2Cgus::whole) {
         Cgu whole;
         whole.whole_program = true;
         whole.entry = true;
@@ -56,6 +72,9 @@ Partition partition(const Program& program, bool optimize) {
         return result;
     }
     result.cgus.reserve(program.order.size());
+    if (cross_unit) {
+        result.unit_buckets.assign(program.units.size(), 1);
+    }
     for (size_t index : program.order) {
         const auto& unit = *program.units[index];
         const auto& functions = unit.module.functions;
@@ -66,6 +85,9 @@ Partition partition(const Program& program, bool optimize) {
         // to the analyzer, which cannot bound the division.
         const size_t buckets = std::max<size_t>(1, bytes == 0 ? 0 : (bytes - 1) / bucket_bytes + 1);
         const size_t first = result.cgus.size();
+        if (cross_unit) {
+            result.unit_buckets[index] = buckets;
+        }
         for (size_t bucket = 0; bucket < buckets; ++bucket) {
             Cgu cgu;
             cgu.unit = index;
@@ -112,6 +134,12 @@ Partition partition(const Program& program, bool optimize) {
         }
     }
     place_instances(program, result);
+    if (cross_unit) {
+        result.cross_unit_inline = true;
+        for (size_t i = 0; i < result.instances.size(); ++i) {
+            result.function_units.emplace(result.instances[i].get(), result.instance_units[i]);
+        }
+    }
     // R4d d1: a vtable (emitted in whichever CGU coerces `&T` to `&I`) points at T's
     // conformance methods, so they are `hidden`. The set depends only on the conformance's own
     // unit, so a cached object of that unit stays valid.

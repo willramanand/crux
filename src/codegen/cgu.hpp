@@ -1,6 +1,6 @@
 // Codegen units (fast-builds P1c step 12a, D33): the slices of a program lowered, verified and
-// emitted as one LLVM module and one object each. At O0 a CGU is one module (unit) of the program;
-// at O2 the whole program stays one CGU, so cross-module inlining and the kernels keep their shape.
+// emitted as one LLVM module and one object each. A CGU is one module (unit) of the program, at O0
+// and (P2 a3, D-P2.30) at O2; CRUX_INTERNAL_O2_CGUS=whole keeps the old whole-program O2 CGU.
 // Lowering (src/lowering) reads these records; partition() lives with the driver's codegen.
 #pragma once
 
@@ -69,9 +69,24 @@ struct Partition {
     // Non-generic functions of units declaring a generic fn: `hidden`, since an instance placed
     // in another CGU may call them (D116).
     std::unordered_set<const Function*> exported;
+    // P2 a3 (D-P2.30): O2 per-module CGUs. A call into another unit lowers a small callee's body
+    // as an `internal` copy beside it (cross-module inlining without one whole-program CGU), and
+    // with it every private function that body reaches (lowering/module.cpp import_body).
+    bool cross_unit_inline = false;
+    // With cross_unit_inline: the unit (program.units index) declaring each non-generic function
+    // and instance, and each unit's bucket count (D36).
+    std::unordered_map<const Function*, size_t> function_units;
+    std::vector<size_t> unit_buckets;
 };
-// D33: `optimize` (O2) -> one whole-program CGU; O0 -> one CGU per unit, in program.order (a unit
-// without functions still gets one, so the CGU count is the module count), or per bucket of a
-// unit over 64 KB (D36); order = (program.order position, bucket).
+// D33 / D-P2.30: O0 and O2 (default `O2Cgus::module`) -> one CGU per unit, in program.order (a
+// unit without functions still gets one, so the CGU count is the module count), or per bucket of a
+// unit over 64 KB (D36); order = (program.order position, bucket). `optimize` with
+// `O2Cgus::whole` -> one whole-program CGU.
 Partition partition(const Program& program, bool optimize);
+// P2 a3 (D-P2.30): the O2 CGU strategy. `module` (default) = the O0 CGUs, each optimized alone
+// on the codegen pool; `whole` = one whole-program CGU (D33 / D55: cross-module inlining, serial).
+// A/B hook: CRUX_INTERNAL_O2_CGUS=whole. The build cache keys the name (o2_cgus_name).
+enum class O2Cgus { whole, module };
+O2Cgus o2_cgus();
+const char* o2_cgus_name(O2Cgus strategy);
 } // namespace crux

@@ -11316,6 +11316,7 @@ fn main():i32{
         # RF1.i (D-C376): the whole-program (O2) CGU lowers a function only once main, a call,
         # a vtable slot (Sq.area), a fn pointer (twice) or drop glue (D) reaches it; 40 unused
         # fns (a C binding's unused wrappers) are never lowered. Old code lowered all at O2.
+        # D-P2.30: O2 defaults to per-module CGUs (lowered eagerly); CRUX_INTERNAL_O2_CGUS=whole.
         unused = "".join(f"fn unused_{i}(x: i32): i32 {{ return x + {i}; }}\n" for i in range(40))
         source = self.fixture(
             "module main;\ninterface Shape { fn area(self: &Self): i32; }\n"
@@ -11332,7 +11333,8 @@ fn main():i32{
                 exe = source.parent / f"{mode}{'.exe' if os.name == 'nt' else ''}"
                 timing = source.parent / f"{mode}.json"
                 args = ["build", source, "-o", exe, "--format", "json", "--timings", timing]
-                result = self.invoke(*(args + (["--release"] if mode == "release" else [])))
+                result = self.invoke(*(args + (["--release"] if mode == "release" else [])),
+                                     env={"CRUX_INTERNAL_O2_CGUS": "whole"})
                 self.assertEqual(result.returncode, 0, self.envelope(result))
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
                 self.assertEqual(run.returncode, 21, run.stderr)
@@ -17596,7 +17598,7 @@ fn main(): i32 {
     def test_static_atomic_counter_modules(self):
         # H4.3 (memory-model.md F): one global per static, defined once (the owning unit's first
         # CGU) and shared across CGUs: two modules bump one counter. O0 = a CGU per unit
-        # (external hidden declaration in main's), O2 = the whole-program CGU.
+        # (external hidden declaration in main's), at O2 too (D-P2.30).
         source=self.module_fixture({
             "main.cx":'module app; import std::atomic::Atomic; import counter;'
                       ' static TICKS: Atomic<u64> = Atomic.new(5); static LIMIT: u32 = 40 + 2;'
@@ -23196,7 +23198,7 @@ fn main(): i32 {
     def test_buckets_large_module(self):
         """fast-builds P1c 12b (D36): a 200 KB module (> 64 KB) is lowered as K = ceil(bytes / 65536)
         = 4 buckets, each its own object; its private functions call across buckets (all external
-        hidden) and the exit code equals the O2 whole-program build."""
+        hidden) and the exit code equals the O2 build (per-module CGUs too, D-P2.30)."""
         count=3000
         # g_i(x) = x + bit_length(i): private, so calls between buckets need the hidden linkage.
         body="module big;\npub fn g0(x:i32):i32{return x;}\n"+"".join(
@@ -23215,8 +23217,8 @@ fn main(): i32 {
                                       "--cache-root",source.parent/("cache%d"%len(flags))))
             self.assertEqual(subprocess.run([str(executable)],timeout=10 * SCALE).returncode,expected,flags)
             counts.append(json.loads(timing.read_text())["counters"]["cgus_built"])
-        # O0: main + 4 buckets of `big` = modules (2) + 3; O2: the one whole-program CGU.
-        self.assertEqual(counts,[5,1])
+        # main + 4 buckets of `big` = modules (2) + 3, at O0 and (D-P2.30) at O2.
+        self.assertEqual(counts,[5,5])
         # P1c 13: the buckets built serially and on 8 threads are byte-identical.
         objects={}
         for jobs in ("1","8"):

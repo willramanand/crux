@@ -107,7 +107,15 @@ class Backend {
     // it. Not yet reached: link name -> cgu.fns index; the first reference (a ModuleBuilder::callee
     // miss) declares it and appends it to lower_queue, which run() drains to a fixed point.
     std::unordered_map<std::string_view, size_t> lazy_pending;
+    // lower_queue indexes cgu.fns, then imports (at cgu.fns.size() + i).
     std::vector<size_t> lower_queue;
+    // P2 a3 (D-P2.30, Partition::cross_unit_inline): bodies of other CGUs this one lowers too, on
+    // first reference: a small callee as an `internal` copy (`copies`; LLVM drops it once
+    // inlined), a generic instance no own function placed as its own `linkonce_odr` copy (its
+    // owner may have inlined and dropped it).
+    std::vector<CguFunction> imports;
+    std::unordered_set<const Function*> copies;
+    bool import_body(const Function& f);
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<IrType, std::vector<Addr>> spare_scratch;

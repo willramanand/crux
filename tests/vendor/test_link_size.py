@@ -218,7 +218,9 @@ def main():
 
     # 4. Slice 2 (D-C40): a program calling one std function (utf8::validate) and one of two own
     # helpers keeps only the reachable set: one section per function, so the CGU's unused std /
-    # Crux functions are dropped even at O0 with debug info (O2 inlines all into `main`).
+    # Crux functions are dropped even at O0 with debug info. O2 inlines the rest into `main`:
+    # D-P2.30 per-module CGUs copy small callee bodies (validate) into main's CGU, and with them
+    # every private function they reach (step, 2.5 KB), so all of it inlines as whole-program did.
     (work / "multi.cx").write_text(
         "module multi;\nimport std::string::utf8;\n\n"
         "fn used_helper(x: i32): i32 {\n    return x + 1;\n}\n\n"

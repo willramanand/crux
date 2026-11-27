@@ -65,8 +65,8 @@ class ProjectTests(unittest.TestCase):
         # P1c 14b: objects live in the shared store, named by CGU key; an edit adds a new key.
         objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/objects').glob('*.o')}
         initial_objects=objects()
-        # Two modules: the debug build has one CGU per module, the release build one (P1c D33).
-        self.assertEqual(len(initial_objects),3)
+        # Two modules: one CGU per module in both builds (release: D-P2.30 per-module CGUs).
+        self.assertEqual(len(initial_objects),4)
         noop=self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertTrue(noop['phases'][0]['cache_hit'])
         self.assertEqual(objects(),initial_objects,'no-op must reuse compiler objects')
@@ -105,6 +105,42 @@ class ProjectTests(unittest.TestCase):
         write('    b: u64;\n    d: ArrayList<i32>;\n',', b: 1, d: ArrayList<i32>.new()',a=8)
         counters=run()
         self.assertEqual(counters['cgus_built'],1,counters)
+
+    def test_release_body_edit_rebuilds_the_callers_copy(self):
+        # P2 a3 (D-P2.30): at O2 main's CGU holds an internal copy of the small `engine::value`
+        # (inlined). A body-only edit keeps engine's interface, so main's key must fold engine's
+        # source, else the stale copy links: exit 0 again instead of 1.
+        app=self.new('body-app')
+        (app/'src/main.cx').write_text('module main;\nimport engine;\n'
+            'fn main(): i32 {\n    return engine::value() - 3;\n}\n')
+        engine=app/'src/engine.cx'
+        timings=self.root/'body-timings.json'
+        def build(value):
+            engine.write_text(f'module engine;\npub fn value(): i32 {{\n    return {value};\n}}\n')
+            self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release','--timings',timings)
+            exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'body-app'))
+            return subprocess.run([str(exe)],timeout=30*SLOW).returncode
+        self.assertEqual(build(3),0)
+        self.assertEqual(build(4),1)
+        self.assertEqual(json.loads(timings.read_text())['counters']['cgus_built'],2) # engine + main
+
+    def test_release_body_edit_reaches_a_transitive_copy(self):
+        # P2 a3 (D-P2.30): main's CGU copies mid::get, whose copy pulls in leaf::value (two
+        # imports away). Editing leaf's body must rebuild main's CGU, else the stale inlined
+        # copy links: exit 0 again instead of 1.
+        app=self.new('chain-app')
+        (app/'src/main.cx').write_text('module main;\nimport mid;\n'
+            'fn main(): i32 {\n    return mid::get() - 3;\n}\n')
+        (app/'src/mid.cx').write_text('module mid;\nimport leaf;\n'
+            'pub fn get(): i32 {\n    return leaf::value();\n}\n')
+        leaf=app/'src/leaf.cx'
+        def build(value):
+            leaf.write_text(f'module leaf;\npub fn value(): i32 {{\n    return {value};\n}}\n')
+            self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release')
+            exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'chain-app'))
+            return subprocess.run([str(exe)],timeout=30*SLOW).returncode
+        self.assertEqual(build(3),0)
+        self.assertEqual(build(4),1)
 
     # RF2.c PK.1 (packages.md `## PK.1 Git dependencies`): git deps from a local file:// repository.
     def git(self,cwd,*args,env=None):

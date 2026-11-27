@@ -136,7 +136,7 @@ class LiveTests(unittest.TestCase):
         bench.execute([binary], WORK, self.env)  # output oracle: the run did all the rounds
         metadata = next(path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
                         if json.loads(path.read_text())["output"] == str(binary))
-        # --release: one whole-program CGU (P1c D33), whose store object (P1c 14b) holds the kernel.
+        # --release: per-module CGUs (D-P2.30); cgus[0] = unit 0, whose store object holds the kernel.
         key = json.loads(metadata.read_text())["cgus"][0]["key"]
         bench.retained_kernel(self.objdump, metadata.parent.parent.parent / "objects" / (key + ".o"), folder, self.env)
         return (folder / "assembly.txt").read_text(encoding="utf-8")

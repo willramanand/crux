@@ -685,7 +685,7 @@ def main():
                 logs = [execute(command, work, env) for command in commands]
                 if language == "crux":
                     metadata = next(path for path in (work / ".crux/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
-                    # --release: one whole-program CGU (P1c D33).
+                    # --release: per-module CGUs (D-P2.30); cgus[0] = unit 0, the kernel source.
                     cgu = json.loads(metadata.read_text())["cgus"][0]
                     shutil.copyfile(metadata.parent.parent.parent / "objects" / (cgu["key"] + ".o"), obj)
                 evidence = retained_kernel(objdump, obj, folder, env)

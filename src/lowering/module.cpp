@@ -384,6 +384,9 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
             // intrinsic calls (E9000-class guard so a stray call never reaches the linker).
             throw std::logic_error("internal error: call to @runtime::builtin fn '" + name + "'");
         }
+        if (this->partition.cross_unit_inline && import_body(*found->second)) {
+            return std::nullopt; // registered here, so ModuleBuilder::callee finds it
+        }
         return signature(*found->second);
     };
     // The runtime (runtime/panic.c); run() prints these declarations.
@@ -396,7 +399,58 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
 Backend::~Backend() {
     types.on_named = nullptr;
 }
+namespace {
+// P2 a3 (D-P2.30): a body another CGU can lower as its own `internal` copy (import_body).
+bool copyable(const Function& f) {
+    return f.body && !f.builtin && !f.test && f.c_abi == Function::CAbi::None && !f.async_op &&
+           !f.async_body && !f.async_poll;
+}
+// Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes
+// (hash_map's probe helpers, SipHash, Layout, utf8::validate), so a CGU never re-lowers a large
+// slice of its imports. A/B (fast-builds-p2.md a3): 1 KB keeps the map twin at 0.98x whole-program
+// and 100k O2 cold at 2.2 s; 4 KB copies transitively until 100k takes 48 s (whole: 33 s).
+constexpr size_t import_bytes = 1024;
+bool small(const Function& f) {
+    return f.inline_hint == "inline" ||
+           (f.inline_hint != "noinline" && f.span.end - f.span.start <= import_bytes);
+}
+// Whether `f`'s own unit CGU defines it `hidden` (other CGUs may call it) rather than `internal`.
+// A bucketed unit's functions call across its own buckets (D36); a unit declaring generics has
+// its functions called by instances other CGUs place (D116); L3: the entry CGU's test table
+// names every test of the package. P2 a3: a private function no copy can stand in for.
+bool visible(const Partition& partition, const Function& f, size_t buckets) {
+    return buckets > 1 || f.public_symbol || f.test || !f.destructor_target.empty() ||
+           partition.exported.contains(&f) || (partition.cross_unit_inline && !copyable(f));
+}
+} // namespace
+bool Backend::import_body(const Function& f) {
+    const auto unit = partition.function_units.find(&f);
+    if (unit == partition.function_units.end()) {
+        return false;
+    }
+    if (!f.instance) {
+        // An `internal` function of another unit (reached from a copy): copied whatever its size,
+        // so private functions keep their internal linkage (IPSCCP, dead-argument elimination
+        // and specialization in their own CGU). A visible one: copied only when small.
+        if (visible(partition, f, partition.unit_buckets[unit->second]) &&
+            !(copyable(f) && small(f))) {
+            return false;
+        }
+        copies.insert(&f);
+    }
+    module.declare(signature(f));
+    lower_queue.push_back(cgu.fns.size() + imports.size());
+    imports.push_back({unit->second, &f});
+    return true;
+}
 std::string Backend::linkage(const Function& f) const {
+    if (copies.contains(&f)) {
+        // P2 a3 (D-P2.30): a private copy, like an `available_externally` body but with the
+        // local-linkage inlining bonus (a single-call helper inlines whatever its size), so the
+        // map twin runs at whole-program speed (AE: 1.10-1.19x). Fn pointer equality is not a
+        // language guarantee (hardening-debt R4d d2), and `export C fn`s are never copied.
+        return "internal";
+    }
     if (f.c_abi == Function::CAbi::Export) {
         // R6a.1: a C caller links to it by its plain name; RF2.a1: a DLL exports it, F-038
         // (D-C387): only the root package's.
@@ -409,13 +463,7 @@ std::string Backend::linkage(const Function& f) const {
         // D116: every CGU using a generic instance holds its own copy; the linker keeps one.
         return cgu.whole_program ? "internal" : "linkonce_odr hidden";
     }
-    // A bucketed unit's functions call across its own buckets, so all are external (D36); so
-    // are those of a unit declaring generics, whose instances other CGUs place (D116).
-    // L3: the entry CGU's test table names every test of the package.
-    return !cgu.whole_program && (cgu.buckets > 1 || f.public_symbol || f.test ||
-                                  !f.destructor_target.empty() || partition.exported.contains(&f))
-               ? "hidden"
-               : "internal";
+    return !cgu.whole_program && visible(partition, f, cgu.buckets) ? "hidden" : "internal";
 }
 void Backend::run() {
     // The CGU's own signatures first, so calls and drop helpers find their callee before its
@@ -454,7 +502,9 @@ void Backend::run() {
     // L3 (D637): a test is lowered only by `--test`; R6a.1: an extern / builtin is defined by
     // the C side (or the compiler, SA.6): neither is ever queued above.
     const auto lower_one = [&](size_t i) {
-        const auto& [index, function] = cgu.fns[i];
+        // A copy: lowering may import more bodies, growing `imports`.
+        const CguFunction queued = i < cgu.fns.size() ? cgu.fns[i] : imports[i - cgu.fns.size()];
+        const auto [index, function] = queued;
         const auto& f = *function;
         if (index != lowered_unit) {
             lowered_unit = index;
@@ -473,7 +523,7 @@ void Backend::run() {
             }
             // One unit per CGU (O0): `@.source`, whatever the unit's index in this program; an
             // instance from another unit (R4c c4) names its provider's path by index.
-            auto& known = unit_sources.at(index);
+            auto& known = unit_sources[index]; // an imported body's unit is new here (P2 a3)
             if (!known) {
                 known = module.global(cgu.whole_program || index != cgu.unit
                                           ? "@.source." + std::to_string(index)
