@@ -6,6 +6,7 @@
 #include <exception>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace crux::const_eval {
 
