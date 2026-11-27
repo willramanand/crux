@@ -29491,6 +29491,85 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         self.assertEqual([len(e) - 1 for e in enums], [len(r) for r in runtime])
         self.assertLess(len(compiler['x86']), 63)  # bit 63 = the filled flag
 
+    def test_vendor_intrinsics_aarch64_contexts(self):
+        # H7.5 slice 3 (D-C394): `std::arch::aarch64` NEON rows take and return plain Simd
+        # values; `neon` is the hosted baseline (no guard), `dotprod` needs one (E0851); an
+        # x86-64 target refuses the module's rows (E0802); arity E0102.
+        head = 'module main; import std::arch; import std::arch::aarch64; '
+        ok = ('fn main(): i32 { let a = f32x4.splat(1.5);'
+              ' let b: f32x4 = aarch64::vaddq_f32(a, a);'
+              ' let s: u32 = aarch64::vaddvq_u32(u32x4.splat(3));'
+              ' if (arch::has_feature("dotprod")) {'
+              ' let d = aarch64::vdotq_s32(i32x4.splat(0), i8x16.splat(2), i8x16.splat(3)); }'
+              ' return s as i32; }')
+        for target in ('linux-arm64', 'macos-arm64', 'windows-arm64'):
+            with self.subTest(target=target):
+                data = self.envelope(self.invoke('check', self.fixture(head + ok), '--target',
+                                                 target, '--format', 'json'))
+                self.assertEqual(data['diagnostics'], [])
+        rejects = [
+            ('fn main(): i32 { let d = aarch64::vdotq_s32(i32x4.splat(0), i8x16.splat(2),'
+             ' i8x16.splat(3)); return 0; }', 'E0851', 'linux-arm64'),
+            ('fn main(): i32 { let a = aarch64::vaddq_f32(f32x4.splat(1.0)); return 0; }',
+             'E0102', 'linux-arm64'),
+            ('fn main(): i32 { let a = aarch64::vaddq_f32(i32x4.splat(1), i32x4.splat(1));'
+             ' return 0; }', 'E0102', 'linux-arm64'),
+            ('fn main(): i32 { let a = aarch64::vaddq_f32(f32x4.splat(1.0), f32x4.splat(1.0));'
+             ' return 0; }', 'E0802', 'linux-x64'),
+        ]
+        for body, code, target in rejects:
+            with self.subTest(body=body):
+                data = self.envelope(self.invoke('check', self.fixture(head + body), '--target',
+                                                 target, '--format', 'json'))
+                self.assertIn(code, [d['code'] for d in data['diagnostics']])
+
+    def test_vendor_intrinsics_aarch64_every_row(self):
+        # H7.5 slice 3 (D-H7.7: aarch64 = no run on this host): every generated NEON row
+        # checks, replays and passes AArch64 instruction selection (linux-arm64 objects, debug
+        # + release); each distinct tag set is guardable (one has_feature-guarded call).
+        table = ROOT / 'src' / 'codegen' / 'arch_intrinsics_aarch64.inc'
+        rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"',
+                          table.read_text(), re.M)
+        self.assertGreater(len(rows), 1500)
+
+        def arg(t):
+            if t.endswith('*'):
+                return 'memory::without_provenance<%s>(64)' % t.replace('const ', '')[:-1]
+            if 'x' in t:
+                return '%s.splat(%s)' % (t, '1.0' if t.startswith('f') else '1')
+            return '1.0' if t.startswith('f') else '1'
+
+        def call(name, result, params):
+            text = 'aarch64::%s(%s)' % (name, ', '.join(arg(p) for p in params.split(',') if p))
+            return '%s;' % text if result == 'void' else 'let r_%s = %s;' % (name, text)
+        lines = ['module main;', 'import std::arch;', 'import std::arch::aarch64;',
+                 'import std::memory;']
+        chunks = range(0, len(rows), 100)
+        for c in chunks:
+            lines.append('fn chunk%d() { unsafe {' % (c // 100))
+            lines += ['    ' + call(name, result, params) for name, _, result, params in rows[c:c + 100]]
+            lines.append('} }')
+        by_tags = {}
+        for name, tags, result, params in rows:
+            if '*' not in params:
+                by_tags.setdefault(tags, (name, result, params))
+        lines.append('fn guarded() {')
+        for tags, row in sorted(by_tags.items()):
+            guard = ' && '.join('arch::has_feature("%s")' % t for t in tags.split(','))
+            lines.append('    if (%s) { %s }' % (guard, call(*row)))
+        lines.append('}')
+        lines.append('fn main(): i32 {')
+        lines += ['    chunk%d();' % (c // 100) for c in chunks]
+        lines.append('    guarded();')
+        lines.append('    return 0; }')
+        source = self.fixture('\n'.join(lines) + '\n')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                out = source.parent / ('a64-rows-' + mode)
+                result = self.invoke('build', source, '--target', 'linux-arm64', '--emit-obj',
+                                     '-o', out, *(['--release'] if mode == 'release' else []))
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+
     def test_vendor_intrinsics_differential(self):
         # H7.5 slice 2 (roadmap check): every generated row the host can run (SSE..AVX2, FMA,
         # crc32; no pointer params, no float scalar result) on seeded random inputs gives the

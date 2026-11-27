@@ -5305,13 +5305,24 @@ class Checker {
             return nullptr;
         }
         const auto selected = module_member(program, unit, e.text);
-        if (!selected || selected->first->name != "std.arch.x86_64" ||
-            selected->second.find('.') != std::string::npos) {
+        if (!selected || selected->second.find('.') != std::string::npos) {
             return nullptr;
         }
-        return find_arch_intrinsic("x86_64", selected->second);
+        // H7.5 slice 3: `aarch64::vaddq_f32(a, b)` through `std::arch::aarch64` (NEON).
+        const auto& module_name = selected->first->name;
+        if (module_name == "std.arch.x86_64") {
+            return find_arch_intrinsic("x86_64", selected->second);
+        }
+        if (module_name == "std.arch.aarch64") {
+            return find_arch_intrinsic("aarch64", selected->second);
+        }
+        return nullptr;
     }
-    // A row's Crux spelling (`M128`, `const f32*`, `u32`) as a type.
+    // The vendor module a row belongs to (`x86_64` / `aarch64`).
+    static std::string vendor_arch(const ArchIntrinsic& row) {
+        return find_arch_intrinsic("x86_64", row.name) == &row ? "x86_64" : "aarch64";
+    }
+    // A row's Crux spelling (`M128`, `const f32*`, `u32`, NEON `f32x4`) as a type.
     static Type vendor_type(std::string_view spelled) {
         bool is_const = false;
         if (spelled.starts_with("const ")) {
@@ -5324,6 +5335,9 @@ class Checker {
         }
         Type t = spelled.starts_with('M') ? Type{"std.arch.x86_64." + std::string(spelled)}
                                           : Type{std::string(spelled)};
+        if (const auto alias = simd_alias(std::string(spelled))) {
+            t = Type::simd_of(canonical_type(alias->first), alias->second); // D-C394
+        }
         return pointer ? Type::compose(is_const ? Type::ConstPointer : Type::Pointer, t) : t;
     }
     bool vendor_intrinsic(E& e) {
@@ -5331,10 +5345,12 @@ class Checker {
         if (!row) {
             return false;
         }
-        const std::string name(row->name);
-        if (std::string_view{program.target->arch} != "x86_64") {
+        const std::string arch = vendor_arch(*row);
+        const std::string name = arch + "::" + std::string(row->name);
+        if (std::string_view{program.target->arch} != arch) {
             s.fail("E0802",
-                   "std::arch::x86_64::" + name + " needs an x86-64 target (this is " +
+                   "std::arch::" + name + " needs " +
+                       (arch == "x86_64" ? "an x86-64" : "an AArch64") + " target (this is " +
                        std::string(program.target->name) +
                        "); note: guard the module use with "
                        "a target condition",
@@ -5344,8 +5360,8 @@ class Checker {
         const auto params = split_arch_list(row->params);
         if (e->args.size() != params.size()) {
             s.fail("E0102",
-                   "x86_64::" + name + " takes " + std::to_string(params.size()) +
-                       " argument(s) (" + std::string(row->params) + ")",
+                   name + " takes " + std::to_string(params.size()) + " argument(s) (" +
+                       std::string(row->params) + ")",
                    e->span);
         }
         bool pointer_taking = false;
@@ -5356,7 +5372,7 @@ class Checker {
         }
         if (pointer_taking && unsafe_depth == 0) {
             s.fail("E0830",
-                   "call to pointer-taking vendor intrinsic 'x86_64::" + name +
+                   "call to pointer-taking vendor intrinsic '" + name +
                        "' requires an `unsafe { }` block (the pointer must cover the bytes it "
                        "reads or writes)",
                    e->span);
@@ -5365,9 +5381,9 @@ class Checker {
         for (const auto feature : split_arch_list(row->features)) {
             features.emplace_back(feature);
         }
-        target_feature_need(features, "x86_64::" + name, e->span, "call to");
+        target_feature_need(features, name, e->span, "call to");
         e->kind = Expr::PointerMethod;
-        e->text = "arch.vendor." + name;
+        e->text = "arch.vendor." + std::string(row->name);
         e->type = vendor_type(row->result);
         e->is_place = false;
         return true;

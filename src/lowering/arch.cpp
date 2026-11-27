@@ -377,7 +377,9 @@ void Backend::emit_vendor_thunk(const ArchIntrinsic& row) {
 }
 
 Value Backend::vendor_call(const Expr& e) {
-    const auto* row = find_arch_intrinsic("x86_64", std::string_view(e.text).substr(12));
+    // The checker refused (E0802) a row of another arch's module, so the target's table has it.
+    const auto* row =
+        find_arch_intrinsic(program.target->arch, std::string_view(e.text).substr(12));
     if (!row) {
         recipe_error(e.text, "no table row");
     }

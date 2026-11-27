@@ -1,0 +1,11 @@
+/// AArch64 NEON vendor intrinsics (spec section 15 "SIMD and numeric hardware", rule 9).
+///
+/// Exact Arm ACLE names and semantics (`vaddq_f32`, `vqaddq_u8`, `vdotq_s32`), lowered straight
+/// to the IR clang's own `<arm_neon.h>` produces. The intrinsics live in a compiler table
+/// generated from the pinned clang (scripts/gen_arch_intrinsics.py, D-H7.7): a program that
+/// names none pays nothing. NEON vector types are the plain `Simd` spellings (D-C394):
+/// `int8x16_t` = `i8x16`, `uint32x4_t` = `u32x4`, `float64x1_t` = `f64x1`, so no conversion is
+/// needed. Each intrinsic is tagged with its `__target__` features (`neon`, the hosted
+/// baseline; `dotprod`, `aes`, `sha2`, ..): a call needs them enabled (a
+/// `@codegen::target_feature` fn, an `arch::has_feature` guard, the profile, or `unsafe`; E0851).
+module std::arch::aarch64;

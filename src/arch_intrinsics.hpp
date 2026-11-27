@@ -19,7 +19,7 @@ struct ArchIntrinsic {
     std::string_view body;
 };
 
-// The row named `name` of the vendor module `arch` ("x86_64"), else null.
+// The row named `name` of the vendor module `arch` ("x86_64", "aarch64"), else null.
 const ArchIntrinsic* find_arch_intrinsic(std::string_view arch, std::string_view name);
 // Every row of `arch` (doc / LSP listing, tests).
 const std::vector<const ArchIntrinsic*>& arch_intrinsics(std::string_view arch);

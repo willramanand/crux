@@ -8,8 +8,10 @@ intrinsic's address taken, so clang keeps one optimized definition per intrinsic
 body uses IR outside the replayable subset (see `normalize_line`) is skipped and counted by
 reason in the output header; the compiler replays the kept bodies verbatim (lowering/arch.cpp).
 
-Usage: python scripts/gen_arch_intrinsics.py [--clang PATH] [--out FILE] [--check]
-  --check: regenerate into memory and fail when FILE differs (stale table / input change).
+H7.5 slice 3: the same pipeline over arm_neon.h (aarch64) -> arch_intrinsics_aarch64.inc (ARCHES).
+
+Usage: python scripts/gen_arch_intrinsics.py [--clang PATH] [--out-dir DIR] [--check]
+  --check: regenerate into memory and fail when a table differs (stale table / input change).
 """
 import argparse
 import collections
@@ -23,7 +25,6 @@ import sys
 import tempfile
 
 PINNED = "6dfe1677ab8dffbc6ec13d53a1e0215d75147689"
-TRIPLE = "x86_64-unknown-linux-gnu"
 
 # C vendor vector type -> (Crux distinct name, its Simd representation).
 VECTORS = {
@@ -41,8 +42,42 @@ SCALARS = {
     "__mmask8": "u8", "__mmask16": "u16", "__mmask32": "u32", "__mmask64": "u64",
 }
 
+# H7.5 slice 3 (D-C394): NEON vector types are plain Simd (the lane type is in the C name), so
+# `int8x16_t` = `i8x16` and the Crux spelling is the Simd alias itself. poly / mfloat8 / f16 /
+# bf16 lanes and the `x2..x4` tuple structs are outside this slice (counted skips).
+NEON_VECTORS = {}
+for _lane, _crux in (("int8", "i8"), ("int16", "i16"), ("int32", "i32"), ("int64", "i64"),
+                     ("uint8", "u8"), ("uint16", "u16"), ("uint32", "u32"), ("uint64", "u64"),
+                     ("float32", "f32"), ("float64", "f64")):
+    _bits = int(re.sub(r"\D", "", _lane))
+    for _total in (64, 128):
+        _n = _total // _bits
+        NEON_VECTORS["%sx%d_t" % (_lane, _n)] = ("%sx%d" % (_crux, _n), "%sx%d" % (_crux, _n))
+NEON_SCALARS = {
+    "int8_t": "i8", "int16_t": "i16", "int32_t": "i32", "int64_t": "i64", "uint8_t": "u8",
+    "uint16_t": "u16", "uint32_t": "u32", "uint64_t": "u64", "float32_t": "f32",
+    "float64_t": "f64", "int": "i32", "unsigned int": "u32", "long": "i64",
+    "unsigned long": "u64", "long long": "i64", "unsigned long long": "u64", "float": "f32",
+    "double": "f64",
+}
 
-def crux_type(c, position):
+# One generated table per vendor module. `features`: when set, a row whose tags are not all in
+# it is skipped (every tag must be guardable: feature_rows + runtime/cpu.c bit, H7.5 rule).
+ARCHES = {
+    "x86_64": {"header": "immintrin.h", "triple": "x86_64-unknown-linux-gnu",
+               "names": r"_mm(?:256|512)?_\w+", "vectors": VECTORS, "scalars": SCALARS,
+               "flags": ["-mavx512f"],  # 512-bit vectors by value (SysV level follows -m)
+               "out": "arch_intrinsics.inc", "features": None},
+    "aarch64": {"header": "arm_neon.h", "triple": "aarch64-unknown-linux-gnu",
+                "names": r"v\w+", "vectors": NEON_VECTORS, "scalars": NEON_SCALARS, "flags": [],
+                "out": "arch_intrinsics_aarch64.inc",
+                # src/target.cpp runtime_feature_bit aarch64_detected
+                "features": {"fp-armv8", "neon", "crc", "aes", "sha2", "lse", "rdm", "dotprod",
+                             "fullfp16", "rcpc"}},
+}
+
+
+def crux_type(c, position, vectors=VECTORS, scalars=SCALARS):
     """The Crux spelling of C type `c` (None = not in this slice)."""
     c = re.sub(r"\s+", " ", c.strip())
     if c == "void":
@@ -59,17 +94,17 @@ def crux_type(c, position):
         inner = UNALIGNED.get(inner, inner)
         if inner == "void":
             pointee = "u8"
-        elif inner in VECTORS:
-            pointee = VECTORS[inner][0]
-        elif inner in SCALARS:
-            pointee = SCALARS[inner]
+        elif inner in vectors:
+            pointee = vectors[inner][0]
+        elif inner in scalars:
+            pointee = scalars[inner]
         else:
             return None
         return ("const " if const else "") + pointee + "*"
     c = re.sub(r"\bconst\b", "", c).strip()
-    if c in VECTORS:
-        return VECTORS[c][0]
-    return SCALARS.get(c)
+    if c in vectors:
+        return vectors[c][0]
+    return scalars.get(c)
 
 
 def find_clang(explicit):
@@ -87,21 +122,26 @@ def run(cmd, **kw):
     return done.stdout
 
 
-DECL = re.compile(r"^[|`]-FunctionDecl 0x\w+ (?:prev 0x\w+ )?<[^>]*> \S+(?: used)? "
-                  r"(_mm(?:256|512)?_\w+) '([^']*)'")
+def decl_pattern(names):
+    return re.compile(r"^[|`]-FunctionDecl 0x\w+ (?:prev 0x\w+ )?<[^>]*> \S+(?: used)? "
+                      r"(" + names + r") '([^']*)'")
+
+
 TARGET = re.compile(r"^[| ] [|`]-TargetAttr 0x\w+ <[^>]*> \"([^\"]*)\"")
 
 
-def surface(clang, work):
+def surface(clang, work, arch):
     source = os.path.join(work, "surface.c")
     with open(source, "w") as out:
-        out.write("#include <immintrin.h>\n")
-    text = run([clang, "--target=" + TRIPLE, "-ffreestanding", "-fsyntax-only", "-Xclang",
+        out.write("#include <%s>\n" % arch["header"])
+    triple = "--target=" + arch["triple"]
+    text = run([clang, triple, "-ffreestanding", "-fsyntax-only", "-Xclang",
                 "-ast-dump", "-fno-color-diagnostics", source])
     found = collections.OrderedDict()
     current = None
+    decl = decl_pattern(arch["names"])
     for line in text.splitlines():
-        m = DECL.match(line)
+        m = decl.match(line)
         if m:
             current = m.group(1)
             found.setdefault(current, {"type": m.group(2), "features": None})
@@ -112,7 +152,7 @@ def surface(clang, work):
         t = TARGET.match(line)
         if t and current:
             found[current]["features"] = t.group(1)
-    preprocessed = run([clang, "--target=" + TRIPLE, "-ffreestanding", "-E", "-P", source])
+    preprocessed = run([clang, triple, "-ffreestanding", "-E", "-P", source])
     return found, hashlib.sha256(preprocessed.encode()).hexdigest()
 
 
@@ -279,21 +319,21 @@ def normalize_line(line):
     return None, "opcode " + op
 
 
-DEFINE = re.compile(r"^define internal (.*?)(" + TYPE + r"|void) @(_mm\w+)\((.*)\) #(\d+) \{$")
+DEFINE = re.compile(r"^define internal (.*?)(" + TYPE + r"|void) @([A-Za-z_]\w*)\((.*)\) #(\d+) \{$")
 
 
-def recipes(clang, names, features, work):
+def recipes(clang, names, features, work, arch):
     source = os.path.join(work, "bodies.c")
     with open(source, "w") as out:
-        out.write("#include <immintrin.h>\nvoid *const crux_arch_table[] = {\n")
+        out.write("#include <%s>\nvoid *const crux_arch_table[] = {\n" % arch["header"])
         for name in names:
             out.write("    (void *)%s,\n" % name)
         out.write("};\n")
-    flags = ["-mavx512f"]  # 512-bit vectors by value (the SysV ABI level follows -m flags)
+    flags = list(arch["flags"])
     for f in sorted(features):
         flags += ["-Xclang", "-target-feature", "-Xclang", "+" + f]
-    ir = run([clang, "--target=" + TRIPLE, "-ffreestanding", "-O1", "-S", "-emit-llvm", "-o", "-",
-              source] + flags)
+    ir = run([clang, "--target=" + arch["triple"], "-ffreestanding", "-O1", "-S", "-emit-llvm",
+              "-o", "-", source] + flags)
     bodies = {}
     lines = ir.splitlines()
     i = 0
@@ -332,13 +372,13 @@ def c_string(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
-def generate(clang):
+def generate(clang, arch):
     version = run([clang, "--version"]).splitlines()[0]
     if PINNED not in version:
         sys.exit("gen_arch_intrinsics: clang is not the pinned %s: %s" % (PINNED, version))
     work = tempfile.mkdtemp(prefix="crux-arch-")
     try:
-        found, input_hash = surface(clang, work)
+        found, input_hash = surface(clang, work, arch)
         skipped = collections.Counter()
         candidates = []
         for name, info in found.items():
@@ -346,8 +386,8 @@ def generate(clang):
             if not sig or info["features"] is None:
                 skipped["no signature / target attr"] += 1
                 continue
-            ret = crux_type(sig[0], "ret")
-            params = [crux_type(p, "param") for p in sig[1]]
+            ret = crux_type(sig[0], "ret", arch["vectors"], arch["scalars"])
+            params = [crux_type(p, "param", arch["vectors"], arch["scalars"]) for p in sig[1]]
             if ret is None or None in params:
                 skipped["C type outside slice"] += 1
                 continue
@@ -355,9 +395,12 @@ def generate(clang):
             if any(f.startswith("no-") for f in feats):
                 skipped["negative feature"] += 1
                 continue
+            if arch["features"] is not None and not set(feats) <= arch["features"]:
+                skipped["feature not detectable"] += 1
+                continue
             candidates.append((name, feats, ret, params))
         union = set(f for c in candidates for f in c[1])
-        bodies = recipes(clang, [c[0] for c in candidates], union, work)
+        bodies = recipes(clang, [c[0] for c in candidates], union, work, arch)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     rows = []
@@ -376,8 +419,9 @@ def generate(clang):
                      "\n".join(body)))
     out = ["// Generated by scripts/gen_arch_intrinsics.py (H7.5, D-H7.7). Do not edit.",
            "// clang: " + version,
-           "// immintrin.h preprocessed sha256: " + input_hash,
-           "// target: " + TRIPLE + "; rows: %d; skipped: %d" % (len(rows), sum(skipped.values()))]
+           "// %s preprocessed sha256: %s" % (arch["header"], input_hash),
+           "// target: " + arch["triple"] + "; rows: %d; skipped: %d" % (len(rows),
+                                                                      sum(skipped.values()))]
     for reason, count in sorted(skipped.items()):
         out.append("//   skipped %-28s %d" % (reason + ":", count))
     out.append("// CRUX_ARCH_ROW(name, features, crux result, crux params, IR result, IR params,")
@@ -390,19 +434,22 @@ def generate(clang):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--clang")
-    parser.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "src",
-                                                      "codegen", "arch_intrinsics.inc"))
+    parser.add_argument("--out-dir", default=os.path.join(os.path.dirname(__file__), "..", "src",
+                                                          "codegen"))
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    text = generate(find_clang(args.clang))
-    if args.check:
-        with open(args.out, newline="") as f:
-            if f.read() != text:
-                sys.exit("gen_arch_intrinsics: %s is stale" % args.out)
-        return
-    with open(args.out, "w", newline="\n") as f:
-        f.write(text)
-    print(text.splitlines()[3])
+    clang = find_clang(args.clang)
+    for arch in ARCHES.values():
+        text = generate(clang, arch)
+        out = os.path.join(args.out_dir, arch["out"])
+        if args.check:
+            with open(out, newline="") as f:
+                if f.read() != text:
+                    sys.exit("gen_arch_intrinsics: %s is stale" % out)
+            continue
+        with open(out, "w", newline="\n") as f:
+            f.write(text)
+        print(text.splitlines()[3])
 
 
 if __name__ == "__main__":
