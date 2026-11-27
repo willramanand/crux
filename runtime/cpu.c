@@ -14,14 +14,15 @@ uint64_t crux_cpu_features;
 
 #if defined(__x86_64__) || defined(_M_X64)
 static const char* const crux_cpu_feature_names[] = {
-    "sse3",         "ssse3",      "sse4.1",     "sse4.2",     "popcnt",      "avx",
-    "avx2",         "fma",        "f16c",       "bmi",        "bmi2",        "lzcnt",
-    "movbe",        "xsave",      "avx512f",    "avx512bw",   "avx512cd",    "avx512dq",
-    "avx512vl",     "avx512vnni", "aes",        "pclmul",     "sha",         "gfni",
-    "vaes",         "vpclmulqdq", "rdrnd",      "rdseed",     "adx",         "cx16",
-    "sahf",         "crc32",      "avx512ifma", "avx512vbmi", "avx512vbmi2", "avx512bitalg",
-    "avx512fp16",   "avx512bmm",  "avx10.1",    "avx10.2",    "avxvnni",     "avxifma",
-    "avxneconvert", "sha512",     "sm3",        "sm4",        "movrs"};
+    "sse3",           "ssse3",      "sse4.1",     "sse4.2",     "popcnt",      "avx",
+    "avx2",           "fma",        "f16c",       "bmi",        "bmi2",        "lzcnt",
+    "movbe",          "xsave",      "avx512f",    "avx512bw",   "avx512cd",    "avx512dq",
+    "avx512vl",       "avx512vnni", "aes",        "pclmul",     "sha",         "gfni",
+    "vaes",           "vpclmulqdq", "rdrnd",      "rdseed",     "adx",         "cx16",
+    "sahf",           "crc32",      "avx512ifma", "avx512vbmi", "avx512vbmi2", "avx512bitalg",
+    "avx512fp16",     "avx512bmm",  "avx10.1",    "avx10.2",    "avxvnni",     "avxifma",
+    "avxneconvert",   "sha512",     "sm3",        "sm4",        "movrs",       "avx512bf16",
+    "avx512vpopcntdq"};
 enum {
     CRUX_SSE3,
     CRUX_SSSE3,
@@ -70,6 +71,8 @@ enum {
     CRUX_SM3,
     CRUX_SM4,
     CRUX_MOVRS,
+    CRUX_AVX512BF16,
+    CRUX_AVX512VPOPCNTDQ,
     CRUX_FEATURE_COUNT
 };
 
@@ -108,7 +111,13 @@ static uint64_t crux_cpu_probe(void) {
         xcr0 = ((uint64_t)hi << 32) | lo;
     }
     const int avx_os = (xcr0 & 0x6) == 0x6;
+#if defined(__APPLE__)
+    // Darwin turns AVX-512 state on lazily at the first use, so XCR0 bits 5-7 read clear
+    // until then (LLVM Host.cpp getAvailableFeatures trusts the OS here too).
+    const int avx512_os = avx_os;
+#else
     const int avx512_os = avx_os && (xcr0 & 0xe0) == 0xe0;
+#endif
     CRUX_SET(avx_os && (ecx1 & (1u << 28)), CRUX_AVX);
     CRUX_SET(avx_os && (ecx1 & (1u << 12)), CRUX_FMA);
     CRUX_SET(avx_os && (ecx1 & (1u << 29)), CRUX_F16C);
@@ -130,6 +139,7 @@ static uint64_t crux_cpu_probe(void) {
         CRUX_SET(avx_os && (ecx7 & (1u << 9)), CRUX_VAES);
         CRUX_SET(avx_os && (ecx7 & (1u << 10)), CRUX_VPCLMULQDQ);
         CRUX_SET(avx512_os && (ecx7 & (1u << 11)), CRUX_AVX512VNNI);
+        CRUX_SET(avx512_os && (ecx7 & (1u << 14)), CRUX_AVX512VPOPCNTDQ);
         // Bits per clang cpuid.h / LLVM Host.cpp getAvailableFeatures.
         const uint32_t edx7 = r[3];
         const uint32_t max_sub7 = r[0];
@@ -145,6 +155,7 @@ static uint64_t crux_cpu_probe(void) {
             CRUX_SET(avx_os && (eax71 & (1u << 1)), CRUX_SM3);
             CRUX_SET(avx_os && (eax71 & (1u << 2)), CRUX_SM4);
             CRUX_SET(avx_os && (eax71 & (1u << 4)), CRUX_AVXVNNI);
+            CRUX_SET(avx512_os && (eax71 & (1u << 5)), CRUX_AVX512BF16);
             CRUX_SET(avx_os && (eax71 & (1u << 23)), CRUX_AVXIFMA);
             CRUX_SET(eax71 & (1u << 31), CRUX_MOVRS);
             CRUX_SET(avx_os && (edx71 & (1u << 5)), CRUX_AVXNECONVERT);
@@ -178,6 +189,8 @@ static const uint8_t crux_cpu_requires[][2] = {{CRUX_SSSE3, CRUX_SSE3},
                                                {CRUX_SSE41, CRUX_SSSE3},
                                                {CRUX_SSE42, CRUX_SSE41},
                                                {CRUX_AVX, CRUX_SSE42},
+                                               {CRUX_AVX, CRUX_XSAVE},
+                                               {CRUX_SSE42, CRUX_POPCNT},
                                                {CRUX_AVX2, CRUX_AVX},
                                                {CRUX_FMA, CRUX_AVX},
                                                {CRUX_F16C, CRUX_AVX},
@@ -189,7 +202,7 @@ static const uint8_t crux_cpu_requires[][2] = {{CRUX_SSSE3, CRUX_SSE3},
                                                {CRUX_AVX512DQ, CRUX_AVX512F},
                                                {CRUX_AVX512VL, CRUX_AVX512F},
                                                {CRUX_AVX512VNNI, CRUX_AVX512F},
-                                               {CRUX_VAES, CRUX_AVX},
+                                               {CRUX_VAES, CRUX_AVX2},
                                                {CRUX_VAES, CRUX_AES},
                                                {CRUX_VPCLMULQDQ, CRUX_AVX},
                                                {CRUX_VPCLMULQDQ, CRUX_PCLMUL},
@@ -209,6 +222,10 @@ static const uint8_t crux_cpu_requires[][2] = {{CRUX_SSSE3, CRUX_SSE3},
                                                {CRUX_AVX101, CRUX_AVX512FP16},
                                                {CRUX_AVX101, CRUX_AVX512VL},
                                                {CRUX_AVX101, CRUX_AVX512DQ},
+                                               {CRUX_AVX101, CRUX_AVX512BF16},
+                                               {CRUX_AVX101, CRUX_AVX512VPOPCNTDQ},
+                                               {CRUX_AVX512BF16, CRUX_AVX512BW},
+                                               {CRUX_AVX512VPOPCNTDQ, CRUX_AVX512F},
                                                {CRUX_AVX102, CRUX_AVX101},
                                                {CRUX_AVXVNNI, CRUX_AVX2},
                                                {CRUX_AVXIFMA, CRUX_AVX2},

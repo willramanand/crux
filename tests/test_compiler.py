@@ -29732,6 +29732,68 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         self.assertEqual([len(e) - 1 for e in enums], [len(r) for r in runtime])
         self.assertLess(len(compiler['x86']), 63)  # bit 63 = the filled flag
 
+    def test_cpu_feature_closure_vs_clang(self):
+        # H7 phase-end review (soundness): a guard `arch::has_feature(f)` turns on f's
+        # src/target.cpp feature_rows closure for LLVM, so that closure must hold every
+        # feature clang enables for -m<f> (else LLVM emits e.g. AVX2 under a vaes guard), and
+        # runtime/cpu.c crux_cpu_requires must clear f when any of it is gone (env override).
+        target = (ROOT / 'src' / 'target.cpp').read_text()
+        cpu = (ROOT / 'runtime' / 'cpu.c').read_text()
+        body = re.search(r'constexpr FeatureRow feature_rows\[\] = \{(.*?)\n\};', target, re.S)
+        rows = {}
+        for arch, name, implies in re.findall(
+                r'\{"(\w+)",\s*"([^"]+)",\s*\{([^}]*)\}\}', body.group(1)):
+            rows.setdefault(arch, {})[name] = re.findall(r'"([^"]+)"', implies)
+
+        def closure(table, name):
+            seen, work = set(), [name]
+            while work:
+                next_name = work.pop()
+                if next_name not in seen:
+                    seen.add(next_name)
+                    work += table.get(next_name, [])
+            return seen
+        # Requires closure per arch, over the detected names (enum order = name order).
+        for block in re.findall(r'crux_cpu_feature_names\[\] = \{(.*?)\};\s*enum \{(.*?)\}'
+                                r'(.*?)crux_cpu_requires\[\]\[2\] = \{(.*?)\};', cpu, re.S):
+            names = re.findall(r'"([^"]+)"', block[0])
+            enum = re.findall(r'(CRUX_\w+)', block[1])[:-1]
+            by_enum = dict(zip(enum, names))
+            arch = 'x86_64' if 'sse3' in names else 'aarch64'
+            needs = {}
+            for a, b in re.findall(r'\{(CRUX_\w+),\s*(CRUX_\w+)\}', block[3]):
+                needs.setdefault(by_enum[a], []).append(by_enum[b])
+            for name in names:
+                with self.subTest(arch=arch, requires=name):
+                    want = closure(rows[arch], name) & set(names)
+                    self.assertEqual(closure(needs, name), want)
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get('CRUX_CLANG')
+        if not clang:
+            self.skipTest('compiler build has no CMakeCache.txt naming CRUX_CLANG')
+
+        def macros(flag):
+            out = subprocess.run([clang, '--target=x86_64-pc-windows-msvc', '-march=x86-64',
+                                  *flag, '-E', '-dM', '-x', 'c', '-'], input='',
+                                 capture_output=True, text=True, check=True).stdout
+            return set(re.findall(r'#define __([A-Z0-9_]+)__ ', out))
+        base = macros([])
+        # Macro spelling per table name; names with no macro (cx16, x86-64 v1 baseline) skip.
+        spell = {'sahf': 'LAHF_SAHF'}
+        known = {spell.get(n, n.upper().replace('.', '_')): n for n in rows['x86_64']}
+        aliases = {'AVX10_1_512', 'AVX10_2_512'}
+        for name in rows['x86_64']:
+            if name in ('cmov', 'cx8', 'fxsr', 'mmx', 'sse', 'sse2', 'cx16'):
+                continue
+            with self.subTest(feature=name):
+                got = macros(['-m' + name]) - base - aliases
+                self.assertEqual(sorted(m for m in got if m not in known), [],
+                                 'clang -m%s enables features feature_rows lacks' % name)
+                want = {n for n in closure(rows['x86_64'], name)
+                        if n not in ('cmov', 'cx8', 'fxsr', 'mmx', 'sse', 'sse2', 'cx16')}
+                self.assertEqual(sorted(known[m] for m in got), sorted(want))
+
     def test_vendor_intrinsics_aarch64_contexts(self):
         # H7.5 slice 3 (D-C394): `std::arch::aarch64` NEON rows take and return plain Simd
         # values; `neon` is the hosted baseline (no guard), `dotprod` needs one (E0851); an
