@@ -8482,11 +8482,13 @@ class Checker {
         if (type.form == Type::Parameter) {
             return bound_method(type, name, span);
         }
-        if (type.form == Type::Named && name == "poll") {
-            // R9 step 4: an async fn's operation polls by hand too (an executor, a test).
+        if (type.form == Type::Named && (name == "poll" || name == "next")) {
+            // R9 step 4: an async fn's operation polls by hand too (an executor, a test); step
+            // 8: a gen fn's iterator answers `next`.
             if (auto found = program.structures->find(type.name.str());
                 found != program.structures->end() && found->second->async_fn &&
-                found->second->async_fn->async_poll) {
+                found->second->async_fn->async_poll &&
+                found->second->async_fn->generator == (name == "next")) {
                 return found->second->async_fn->async_poll;
             }
         }
@@ -12997,20 +12999,27 @@ class Checker {
     // R9 step 3 (docs/architecture/async.md 2.1): what an `async fn` may declare before the
     // transform handles it; its body checks like a sync body with `result` = the declared one.
     void async_signature(const Function& f) {
+        const std::string form = f.generator ? "`gen fn`" : "`async fn`";
         if (f.name == "main") {
             s.fail("E0901",
-                   "an async entry point is a later extension (spec 2); write `fn main()` that "
-                   "runs `block_on(run())`",
+                   f.generator ? std::string("`main` cannot be a `gen fn`")
+                               : std::string("an async entry point is a later extension (spec "
+                                             "2); write `fn main()` that runs `block_on(run())`"),
                    f.span);
         }
         if (!f.generics.empty()) {
-            s.fail("E0901", "a generic `async fn` is not implemented yet (R9 step 5)", f.span);
+            s.fail("E0901", "a generic " + form + " is not implemented yet (R9 step 5)", f.span);
         }
         if (f.result.contains_borrow()) {
             s.fail("E0901",
-                   "an `async fn` returning a borrow is not implemented yet (R9: return an owned "
-                   "value)",
+                   f.generator ? std::string("a `gen fn` yielding a borrow is not implemented "
+                                             "yet (R9: yield owned values)")
+                               : std::string("an `async fn` returning a borrow is not "
+                                             "implemented yet (R9: return an owned value)"),
                    f.span);
+        }
+        if (f.generator && f.result.name == "void") {
+            s.fail("E0102", "a `gen fn` names the type it yields (`gen fn f(): T`)", f.span);
         }
         async_operation(f); // the transform lays out every async fn's frame, called or not
     }
@@ -13025,13 +13034,14 @@ class Checker {
             home = f.link_name.substr(prefix.size(),
                                       f.link_name.size() - prefix.size() - f.name.size() - 1);
         }
-        const std::string name = home + "." + f.name + "$op";
+        const std::string suffix = f.generator ? "$gen" : "$op";
+        const std::string name = home + "." + f.name + suffix;
         if (auto found = program.structures->find(name); found != program.structures->end()) {
             return found->second->type;
         }
         auto made = std::make_unique<Structure>();
         auto& op = *made;
-        op.name = f.name + "$op";
+        op.name = f.name + suffix;
         op.module_name = home;
         op.span = f.span;
         op.async_fn = &f;
@@ -13070,6 +13080,10 @@ class Checker {
     // std::task::Operation conformance with `Output = R`, so an executor (`block_on`) drives it
     // like a hand-written leaf.
     void async_poll_method(Function& f, Structure& op) {
+        if (f.generator) {
+            generator_next_method(f, op);
+            return;
+        }
         const auto* operation = task_interface("Operation");
         const auto poll = program.enumerations->find("std.task.Poll");
         const auto context = program.structures->find("std.task.Context");
@@ -13107,10 +13121,63 @@ class Checker {
         program.conformances.insert({operation, op.type.name.str()});
         program.associated_types[{operation, op.type.name.str()}]["Output"] = f.result;
     }
+    // R9 step 8 (D652): `fn <f>$gen.next(self: &mut Self): T?`, lowered from f's body like a
+    // poll (Function::async_body), and the std::iter::Iterator conformance with `Item = T`, so
+    // `for (x in f())` and every iterator consumer drive it.
+    void generator_next_method(Function& f, Structure& op) {
+        const Interface* iterator = nullptr;
+        for (const auto& u : program.units) {
+            if (u->module.name == "std.iter") {
+                for (const auto& i : u->module.interfaces) {
+                    if (i.name == "Iterator") {
+                        iterator = &i;
+                    }
+                }
+            }
+        }
+        if (!iterator) {
+            s.fail("E0901",
+                   "a `gen fn` needs std::iter in the program (`import std::iter;`): its "
+                   "iterator implements std::iter::Iterator",
+                   f.span);
+        }
+        auto made = std::make_unique<Function>();
+        auto& p = *made;
+        p.name = f.name + "$next";
+        p.link_name = "crux_fn_" + op.module_name + '$' + op.name + ".next";
+        p.span = f.span;
+        p.public_symbol = f.public_symbol;
+        p.receiver = true;
+        p.method_type = op.type;
+        p.async_body = &f;
+        Parameter self;
+        self.name = "self";
+        self.type = Type::compose(Type::MutableReference, op.type);
+        self.span = f.span;
+        self.mutable_binding = false;
+        p.parameters.push_back(std::move(self));
+        p.result = Type::compose(Type::Optional, f.result);
+        f.async_poll = &p;
+        program.async_polls.push_back(std::move(made));
+        program.conformances.insert({iterator, op.type.name.str()});
+        program.associated_types[{iterator, op.type.name.str()}]["Item"] = f.result;
+    }
     // `await op`: only in an `async fn` (E0920); `op` is an `async fn` call's operation or a
     // value whose type implements std::task::Operation (E0921); the result is the operation's
     // (`R fails E` stays a result: `try await`).
     void await_expression(E& e) {
+        if (e->yield_value) {
+            // R9 step 8 (D652): `yield v;` (only parsed in a `gen fn` body) hands out one item.
+            site_expression(e->args[0], current_function->result);
+            e->type = Type{"void"};
+            return;
+        }
+        if (current_function && current_function->generator) {
+            s.fail("E0920",
+                   "`await` is allowed only in an `async fn`; a `gen fn` yields its items "
+                   "synchronously",
+                   e->span);
+        }
         if (!current_function || !current_function->async_function) {
             s.fail("E0920",
                    "`await` is allowed only in an `async fn`; a sync caller runs the operation "
@@ -13121,7 +13188,8 @@ class Checker {
         const Type& op = e->args[0]->type;
         if (op.form == Type::Named) {
             if (auto found = program.structures->find(op.name);
-                found != program.structures->end() && found->second->async_fn) {
+                found != program.structures->end() && found->second->async_fn &&
+                !found->second->async_fn->generator) {
                 e->type = found->second->async_fn->result;
                 // R9 step 4: the poll the state machine calls (lowering await_binding).
                 if (const auto* poll = found->second->async_fn->async_poll) {
@@ -16149,6 +16217,10 @@ class Checker {
         if (structure == program.structures->end()) {
             return false;
         }
+        if (const auto* body = structure->second->async_fn;
+            body && body->async_poll && body->generator && name == "next") {
+            return true; // R9 step 8: a gen fn's iterator (checker-made `next`)
+        }
         const auto* named =
             structure->second->instance_of ? structure->second->instance_of : structure->second;
         const auto qualified = named->name + '.' + name;
@@ -16274,6 +16346,16 @@ class Checker {
         E place; // `&mut w` over a ref-struct iterator: `w.next()` runs on the place itself
         if (has_method(base, "next")) {
             iterator = std::move(receiver);
+            if (!exclusive && iterator->kind == Expr::Name && iterator->text.starts_with("$a")) {
+                // `for (v in make())`: the call result lives in the hidden `$aN`; the loop's
+                // iterator takes it over (a noncopyable iterator would otherwise be E0205).
+                auto moved = std::make_unique<Expr>();
+                moved->kind = Expr::Move;
+                moved->text = "move";
+                moved->span = iterator->span;
+                moved->args.push_back(std::move(iterator));
+                iterator = std::move(moved);
+            }
             if (exclusive && base.ref_struct()) {
                 // A reference to a ref struct cannot be bound (E0902), so no `$sN = &mut w`;
                 // each step borrows `w` for its `next()` call only.
@@ -16527,6 +16609,12 @@ class Checker {
         case Stmt::Return:
             if (current_function && current_function->never_result) {
                 s.fail("E0815", "a `never` function cannot return", st.span);
+            }
+            if (current_function && current_function->generator && st.expr) {
+                s.fail("E0102",
+                       "a `gen fn` ends with a plain `return;`; it hands out values with "
+                       "`yield v;`",
+                       st.span);
             }
             if (wrap_return(st)) {
                 return statement(st);
@@ -18099,7 +18187,7 @@ class Checker {
         const TypeParameters generic_scope(program, f);
         scope_floor = scopes.size();
         scopes.emplace_back();
-        result = f.result;
+        result = f.generator ? Type{"void"} : f.result; // a `gen fn` yields its result type
         current_function = &f;
         if (f.async_function) {
             async_signature(f);
@@ -18117,7 +18205,7 @@ class Checker {
                    "a `never` function or a literal while (true) without break",
                    f.span);
         }
-        if (f.result.name != "void" && !returns) {
+        if (f.result.name != "void" && !f.generator && !returns) {
             s.fail("E0108",
                    "non-void function must return on every path (only a literal while "
                    "(true) without break never completes)",

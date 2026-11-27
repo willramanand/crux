@@ -1198,6 +1198,8 @@ struct Expr {
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
 
     bool is_place = false, mutable_place = false;
+    // R9 step 8 (D652): an Await that is a `yield e;` statement of a `gen fn` (args[0] = e).
+    bool yield_value = false;
     // SO.2 slice 2: a written `x as T` at a call argument / `return` that expects T where x
     // already is T or widens to it (D935); `cruxc check --lint` reports it (W0921).
     bool redundant_cast = false;
@@ -1440,6 +1442,9 @@ struct Function {
     bool const_fn = false;
     // R9 step 3: `async fn`: a call returns an operation (Structure::async_fn), `await` inside.
     bool async_function = false;
+    // R9 step 8 (D652): `gen fn f(): T`: also `async_function` (same frame transform), but a
+    // call returns an iterator (`next(): T?`, std::iter::Iterator) and the body `yield`s.
+    bool generator = false;
     // R9 step 4 (docs/architecture/async.md 2.1): an `async fn`'s operation type (the frame
     // struct a call returns) and its synthesized `poll` method (Program::async_polls); on that
     // poll fn, `async_body` = the async fn whose body it lowers as a state machine.

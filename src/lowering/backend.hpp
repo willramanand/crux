@@ -408,6 +408,7 @@ class Backend {
     void async_complete();
     void async_return_statement(const Stmt& st);
     void await_binding(const Stmt& st);
+    void yield_binding(size_t k, const Expr& operand);
     void drop_async_frame(const Structure& op, const Addr& object);
 
     // expressions.cpp: places, values, casts, arithmetic, match.

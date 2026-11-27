@@ -19637,6 +19637,67 @@ fn main(): i32 { let op = total(); return 0; }'''
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertNotIn("ThreadSanitizer", run.stderr)
 
+    def test_gen_fn(self):
+        # R9 step 8 (docs/architecture/async.md, D652 / D1090): `gen fn f(): T` returns a
+        # std::iter::Iterator whose `next()` runs to the next `yield v;` (Some(v)) and answers null
+        # once the body ends, also when asked again (fused). Locals live across yields, a
+        # noncopyable item moves out, and a generator dropped half-way drops its live locals.
+        src = ("module main;\nimport std::iter;\n"
+               "struct Note { value: u32; }\ndrop fn Note(self: &mut Note) {}\n"
+               "ref struct Guard { drops: &mut u32; }\n"
+               "drop fn Guard(self: &mut Guard) { *self.drops = *self.drops + 1; }\n"
+               "gen fn numbers(n: u32): u32 {\n    var i: u32 = 0;\n"
+               "    while (i < n) { yield i * 10; i = i + 1; }\n    yield 7;\n}\n"
+               "gen fn notes(): Note {\n    let a = Note { value: 1 };\n"
+               "    yield Note { value: 2 };\n    yield move a;\n}\n"
+               "gen fn guarded(drops: &mut u32): u32 {\n"
+               "    let g = Guard { drops: &mut *drops };\n    yield 5;\n    yield 6;\n}\n"
+               "fn main(): i32 {\n    var it = numbers(3);\n    var total: u32 = 0;\n"
+               "    while (true) { if let v = it.next() { total = total + v; } else { break; } }\n"
+               "    if (total != 37) { return 1; }\n"
+               "    if (it.next() != null) { return 2; }\n"
+               "    var sum: u32 = 0;\n    for (v in numbers(2)) { sum = sum + v; }\n"
+               "    if (sum != 17) { return 3; }\n"
+               "    var got: u32 = 0;\n    for (x in notes()) { got = got * 10 + x.value; }\n"
+               "    if (got != 21) { return 4; }\n"
+               "    var drops: u32 = 0;\n"
+               "    { var half = guarded(&mut drops); discard half.next(); }\n"
+               "    if (drops != 1) { return 5; }\n"
+               "    var all: u32 = 0;\n    for (v in guarded(&mut drops)) { all = all + v; }\n"
+               "    if (all != 11 || drops != 2) { return 6; }\n"
+               "    return 0;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, 0, mode=mode)
+        # A noncopyable iterator returned by a call (not only a gen fn's) feeds a `for`.
+        self.native("module main;\nstruct It { n: u32; }\ndrop fn It(self: &mut It) {}\n"
+                    "fn It.next(self: &mut Self): u32? { if (self.n == 0) { return null; }"
+                    " self.n = self.n - 1; return self.n; }\n"
+                    "fn make(): It { return It { n: 3 }; }\n"
+                    "fn main(): i32 { var sum: u32 = 0; for (v in make()) { sum = sum + v; }"
+                    " return sum as i32; }\n", 3)
+        # `yield` is a statement keyword only inside a gen fn body.
+        self.native("module main;\nfn f(): u32 { var yield: u32 = 4; return yield; }\n"
+                    "fn main(): i32 { return f() as i32; }\n", 4)
+        head = ("module main;\nimport std::iter;\nimport std::task;\n"
+                "async fn one(): u32 { return 1; }\n")
+        for body, code, needle in [
+            ("gen fn g(): u32 { let v = await one(); yield v; }", "E0920", "`gen fn` yields"),
+            ("gen fn g(): u32 { yield 1; return 2; }", "E0102", "plain `return;`"),
+            ("gen fn g() { }", "E0102", "names the type it yields"),
+            ("gen fn g(): u32 { yield true; }", "E0102", "expected u32, found bool"),
+            ("async fn a(): u32 { return await g(); }\ngen fn g(): u32 { yield 1; }", "E0921",
+             "needs an operation"),
+        ]:
+            with self.subTest(body=body):
+                built = self.envelope(self.invoke("build", self.fixture(head + body + "\nfn main() {}\n"),
+                                                  "-o", WORK / "gen_reject.exe", "--format",
+                                                  "json"))
+                diagnostics = built["diagnostics"]
+                self.assertTrue(diagnostics, built)
+                self.assertEqual(diagnostics[0]["code"], code, built)
+                self.assertIn(needle, diagnostics[0]["message"])
+
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of
         # a void value); an FnOnce-bounded `f: F` whose closure mutates a capture is borrowed

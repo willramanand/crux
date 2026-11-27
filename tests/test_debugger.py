@@ -425,8 +425,9 @@ LISTS_TOTAL_LINE = 14
 
 
 ASYNC = HERE / "debugger" / "async.cx"
-# async.cx: `after`'s binding (resumed past the await) and the return in `work`'s poll.
-ASYNC_AFTER_LINE = 16
+# async.cx: `after`'s binding (resumed past the await) and the return in `work`'s poll;
+# `countdown`'s second `yield` (its `next` resumed past the first one).
+ASYNC_AFTER_LINE, ASYNC_YIELD_LINE = 17, 24
 
 
 def check_async(debugger: str, cruxc: str, work: Path) -> int:
@@ -443,6 +444,13 @@ def check_async(debugger: str, cruxc: str, work: Path) -> int:
     if missing:
         return fail(f"lldb async line {ASYNC_AFTER_LINE}: missing {missing} in:\n{output[-4000:]}")
     print(f"lldb async line {ASYNC_AFTER_LINE}: {len(expected)} values")
+    # R9 step 8: a gen fn's frame the same way, in its `next` after the first yield resumed.
+    expected = ["from = 5", "start = 10", "later = 11"]
+    output = lldb_at(debugger, exe, "async.cx", ASYNC_YIELD_LINE, ["from", "start", "later"])
+    missing = [e for e in expected if e not in output]
+    if missing:
+        return fail(f"lldb gen line {ASYNC_YIELD_LINE}: missing {missing} in:\n{output[-4000:]}")
+    print(f"lldb gen line {ASYNC_YIELD_LINE}: {len(expected)} values")
     return 0
 
 

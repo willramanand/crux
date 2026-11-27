@@ -76,6 +76,8 @@ pub struct Layout {
     /// `<..>` list, whose names also project (`fn Core.get(..): &B.Device`); empty = none.
     pub owner_start: usize;
     pub owner_end: usize;
+    /// Inside a `gen fn` body, where `yield e;` is a statement (C++ `generator_body`, D652).
+    pub generator_body: bool;
     /// The last signature ended in a `params` parameter (closures refuse it: C++ E0124).
     pub variadic: bool;
     /// Built-in directive rows (bit n = registry row n) of the `@` stack being parsed.
@@ -114,6 +116,7 @@ pub fn empty(): Layout {
         params_end: 0,
         owner_start: 0,
         owner_end: 0,
+        generator_body: false,
         variadic: false,
         directives: 0,
         targeted: false,
@@ -1876,8 +1879,10 @@ fn declaration(src: StringView, p: &mut Layout) {
     let destructor = eat(src, p, "drop");
     eat(src, p, "unsafe");
     // R9 (C++ parser): `[unsafe] async fn` / `gen fn` (D652) before `fn`.
+    var generator = false;
     if (spells(src, p.tok, "async") || spells(src, p.tok, "gen")) {
         if (spells(src, lex::next(src, p.tok.end), "fn")) {
+            generator = spells(src, p.tok, "gen");
             take(src, p);
         }
     }
@@ -1920,7 +1925,9 @@ fn declaration(src: StringView, p: &mut Layout) {
         expression(src, p, 1, true, false);
         need(src, p, ";");
     } else {
+        p.generator_body = generator;
         block_stmt(src, p);
+        p.generator_body = false;
     }
     p.params_end = 0;
     p.owner_start = 0;
@@ -3131,6 +3138,11 @@ fn statement_body(src: StringView, p: &mut Layout) {
     }
     if (eat(src, p, "discard") || eat(src, p, "defer")) {
         expression(src, p, 1, true, false);
+        need(src, p, ";");
+        return;
+    }
+    if (p.generator_body && eat(src, p, "yield")) {
+        expression(src, p, 1, true, false); // R9 step 8: `yield e;` (C++ Parser::statement)
         need(src, p, ";");
         return;
     }

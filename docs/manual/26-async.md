@@ -210,3 +210,41 @@ E0901 otherwise). Not yet (E0901): an `async fn main` (write `fn main()` that ru
 an `async fn` returning a borrow, recursive `async fn`s, and an `await` inside `&&`/`||`, a
 `match` arm expression, a loop condition, a `defer` or after a call in the same expression (bind
 it with `let` first).
+
+## Generators: `gen fn` and `yield`
+
+A `gen fn` is the same state machine without a waker: calling it returns a
+`std::iter::Iterator` whose `next()` runs the body to the next `yield v;` and returns `v`.
+When the body ends, `next()` returns `null`, and keeps returning `null` if asked again, so a
+`for` loop takes a generator directly. Locals live in the generator between yields; dropping a
+half-consumed generator drops the ones still live.
+
+```crux
+module manual::generators;
+import std::iter;
+
+gen fn countdown(from: u32): u32 {
+    var n = from;
+    while (n > 0) {
+        yield n;
+        n = n - 1;
+    }
+}
+
+fn main(): i32 {
+    var total: u32 = 0;
+    for (n in countdown(4)) {
+        total = total + n;
+    }
+    var steps = countdown(2);
+    discard steps.next();
+    if (total != 10) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+A `gen fn` names the type it yields (`gen fn f(): T`) and ends with a plain `return;` or by
+falling off its body. `yield` is a statement only inside a `gen fn`; elsewhere it is an ordinary
+name. A `gen fn` cannot `await` (E0920): async generators come later.

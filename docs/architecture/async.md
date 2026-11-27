@@ -155,6 +155,14 @@ pub struct Context { .. }   // borrows the Waker for one poll
   wake = atomic flag store, any thread; stale generation -> no-op. Polls only woken tasks (`run_until_stalled`
   once each; `run` spins until empty): leaves must wake before `pending`.
 
+- D1090 (R9 s8): `gen fn f(..): T` = a call returning the checker-made noncopyable `<mod>.<f>$gen`, which
+  conforms to `std::iter::Iterator` (Item = T) with `next(self: &mut Self): T?` (no `Context`, no waker:
+  D1063). `yield e;` is a statement only inside a `gen fn` body (elsewhere `yield` stays an identifier); the
+  transform lifts it like an await (state k, `next` returns Some(v)); the body's end / `return;` answers null and
+  every later `next` answers null again (fused, not P0012: a `for` may ask once more). A `gen fn` names its item
+  type (void -> E0102), returns only `return;` (E0102), and cannot `await` (E0920; async generators later).
+  Borrowed parameters work as for async fn (ref struct `$gen`, D1088).
+
 ## Implementation notes (R9 slice 2, `r9-2`: steps 4 + 6)
 - Pipeline: checker -> borrows -> `async_transform` (src/async_transform.cpp, main.cpp) -> partition -> lowering.
   The checker makes `<mod>.<f>$op` conform to `std::task::Operation` (Output = R) with method `poll`

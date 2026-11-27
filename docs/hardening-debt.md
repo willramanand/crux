@@ -2494,3 +2494,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   ref struct local with a destructor counts only its uses; `f(&local, await op)` refuses though lifting
   is safe. Runs only at build (not `check` / LSP). No moved-after-poll check (D1058), so self-borrows
   across an await stay E0209 instead of allowed.
+- R9 s5 generic `async fn<B>` (async.md step 5) not built in slice 3: still E0901; next async step.
+- R9 s8 gen fn (D1090): ASan run by hand only (gen sample clean, no ctest row); no async generators
+  (await in gen fn E0920), no generic `gen fn<T>` (E0901 path untested), `yield` in a nested closure inside a
+  gen fn not handled (parser flag is per fn body); a `gen fn` op does not show in LSP hover / completion;
+  tree-sitter / TextMate treat `yield` as a keyword everywhere (`var yield` mis-highlights).
+- R9 slice 3 editors: `editor-grammars` ctest fails with 39 FAIL lines on fixtures unrelated to gen / yield
+  (formatter conditions.cx, closures, generic fixtures, TextMate char literal gate_0529); not triaged against
+  main (first local run with npm deps in this worktree) | scripts/check-editor-grammars.py.

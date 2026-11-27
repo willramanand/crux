@@ -692,8 +692,9 @@ class Transform {
             op.async_slots.push_back(entry);
         }
         auto& poll = *f.async_poll;
-        poll.parameters[0].symbol = next++;
-        poll.parameters[1].symbol = next++;
+        for (auto& parameter : poll.parameters) { // poll(self, cx); a gen fn's next(self)
+            parameter.symbol = next++;
+        }
     }
 };
 // A frame holding its own operation by value (directly or through a child's frame) has no

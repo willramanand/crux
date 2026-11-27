@@ -1593,6 +1593,8 @@ class Parser {
         }
         return verdicts[pos] == 1;
     }
+    // R9 step 8: parsing a `gen fn` body (`yield e;` statements).
+    bool generator_body = false;
     // Verdicts per `<` token index: 0 unknown, 1 type arguments, 2 less-than.
     mutable std::vector<int8_t> verdicts;
     // Tokens the scans visited (CRUX_INTERNAL_TYPE_SCAN test hook in parse()).
@@ -3024,6 +3026,17 @@ class Parser {
             st->kind = Stmt::Defer;
             st->expr = expr();
             need(";");
+        } else if (generator_body && at("yield")) {
+            // R9 step 8 (D652): in a `gen fn` body a statement starting with `yield` yields.
+            const auto word = take();
+            st->kind = Stmt::Expression;
+            st->expr = std::make_unique<Expr>();
+            st->expr->kind = Expr::Await;
+            st->expr->yield_value = true;
+            st->expr->span = word.span;
+            st->expr->args.push_back(value_expr());
+            st->expr->span.end = st->expr->args[0]->span.end;
+            need(";");
         } else if (eat("return")) {
             st->kind = Stmt::Return;
             if (!at(";")) {
@@ -3755,6 +3768,11 @@ class Parser {
                 if (at("async") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
                     take();
                     f.async_function = true;
+                } else if (at("gen") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
+                    // R9 step 8 (D652): `gen` is a word only before `fn`.
+                    take();
+                    f.async_function = true;
+                    f.generator = true;
                 }
                 if (!at("fn")) {
                     // SA.11 (D-C305): Rust's `impl I for T` / `unsafe impl` is no item: the plain
@@ -3878,15 +3896,18 @@ class Parser {
                     continue;
                 }
                 const size_t resyncs_before = resyncs;
+                generator_body = f.generator;
                 try {
                     f.body = at("=>") ? expression_body(f) : block();
                 } catch (const Stop&) {
+                    generator_body = false;
                     type_parameter_names.clear();
                     if (f.destructor_target.empty()) {
                         partial = std::move(f);
                     }
                     throw;
                 }
+                generator_body = false;
                 type_parameter_names.clear();
                 f.partial_body = resyncs != resyncs_before;
                 f.span.end = f.body->span.end;
