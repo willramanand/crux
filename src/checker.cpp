@@ -19556,10 +19556,11 @@ class Phases {
                         layout::gpu_field_check(program, *unit->source, structure, field);
                         const bool bare_parameter =
                             generic_c &&
-                            std::ranges::any_of(structure.generics, [&](const GenericParam& g) {
-                                return field.type.form == Type::Parameter ||
-                                       (!field.type.args && field.type.name.str() == g.name);
-                            });
+                            (field.type.form == Type::Parameter ||
+                             (!field.type.args &&
+                              std::ranges::any_of(structure.generics, [&](const GenericParam& g) {
+                                  return field.type.name.str() == g.name;
+                              })));
                         if (structure.c_layout && !bare_parameter &&
                             !c_compatible(program, field.type)) {
                             unit->source->fail(
