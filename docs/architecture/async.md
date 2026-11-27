@@ -203,7 +203,7 @@ pub struct Context { .. }   // borrows the Waker for one poll
 
 ## Worked examples (step 9)
 Runnable: `examples/async/frame_loop.cx` (test_async_frame_loop_example, debug + release, exit 0). Adoption
-list per repo: `docs/adoption/rhift-ptah-2026-11.md`.
+list per repo: `docs/adoption/rhift-veyl-2026-11.md`.
 
 ### Rhift `FenceWait` / `PresentWait` (D1091)
 - Shape: `ref struct FenceWait impl task::Operation` borrowing the fence (completed counter) + its event

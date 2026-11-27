@@ -1,8 +1,10 @@
-# Rhift + Ptah adoption guide (2026-11)
+# Rhift + Veyl adoption guide (2026-11)
 
-For the Rhift agent (`C:\repos\rhift`) and the Ptah agent (`C:\repos\ptah`): what landed in Crux since the last
+(Veyl = the project formerly named Ptah; P-xxx friction ids unchanged.)
+
+For the Rhift agent (`C:\repos\rhift`) and the Veyl agent (`C:\repos\veyl`): what landed in Crux since the last
 friction round, and which workarounds to drop. Rebuild `cruxc` / `crux` from cairn `main` after the R9 + H7
-merges. Hits below are from a read-only grep of each repo on 2026-11-27 (rhift `2628766`, ptah `e8023ca`);
+merges. Hits below are from a read-only grep of each repo on 2026-11-27 (rhift `2628766`, veyl `e8023ca`);
 re-grep before editing. On a new problem: friction row first, never a silent workaround.
 
 ## What landed (feature -> where to read)
@@ -16,7 +18,7 @@ re-grep before editing. On a new problem: friction row first, never a silent wor
 | H7.9 `std::math::linalg`: `Vec2/3/4`, `Vec3A` (16-byte), `Mat3`, `Mat4` (`look_at_rh`, `perspective_rh`, `perspective_infinite_reverse_rh`, `orthographic_rh`), `Quat`, `DVec*` (f64), `IVec*`; `@layout::vec` | camera / transform math (glm twin, perf vs glm measured) | manual `24-simd.md` `## Linear algebra`; std-index `std::math::linalg` |
 | byte helpers `u32.from_le_bytes` / `from_be_bytes` / `to_*_bytes` (all ints) | file formats, caches | std-index `std::math` |
 | R9 async: `async fn`, `await`, `try await`, `std::task` (`Operation`, `Poll`, `Waker`, `Context`, `Registration`), `OsReactor.block_on`, `timer::sleep`, `LocalExecutor` + `Task` slots (0 alloc per frame), cancel = drop, `gen fn` + `yield` | fence / present / timer / dialog waits as straight-line code; iterators without state structs | manual `26-async.md`; `docs/architecture/async.md` `## Worked examples (step 9)`; runnable `examples/async/frame_loop.cx` |
-| H9.3d COM slice 2 `com::Object<T>` (Crux-implemented COM servers) | **pending, not merged**: keep hand vtables until it lands | ROADMAP NEXT B |
+| H9.3d COM slice 2 `com::Object<V, T>` (Crux-implemented COM servers) | `bind-c --com-implement IFoo` emits `IFooImpl` (slot methods, raw C params) + thunks + `IFoo.implement(value)`; refcount / QI / N26 abort built in; `com::new_owner(value)` = IUnknown-only owner | `docs/architecture/native-interop.md` D-C398 + H9.3d notes; test_com_objects, bind-c-com-sdk (WIC decodes PNG via Crux IStream) |
 
 Async limits today: generic `async fn<B>` = E0901 (await only inside concrete `async fn`s); `LocalExecutor` has no
 reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_on(run())`). const fn limits:
@@ -34,20 +36,20 @@ reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_
 | F-034 cross-package `..` enum default = -1 | RF2.d.1 `fbbaf097` | rhift `src/types.cx:203,233,427,506,547,587,684,705` `.defaults()` ctors; `tests/golden_triangle.cx:129,278` -> `Desc { .. }` |
 | F-035 `fn` / `&Fn` over generic params, generic type aliases | RF2.d.2 slice 2 | rhift `src/graph.cx:361` non-generic `GraphPass` thunks -> generic `FrameGraph<B>` with `&Fn(&mut RenderPass<B>, &Resolved)` |
 | F-036 mangling collision `ArenaList<&Fn(..)>` | RF2.d.1 `0317434e` | rhift `src/graph.cx:361` single unified `GraphPassFn` -> separate render / command pass lists |
-| F-037 `<linear T>` in `replace` / `swap` / `ArrayList` | RF2.d.3 (D1069-D1071) | rhift `src/core.cx:619`, `capi/src/generic_state.cx:158` `Raw*Parts` -> `ArrayList<Buffer?>` etc.; ptah `src/render/rhift_cache.cx:1` same |
+| F-037 `<linear T>` in `replace` / `swap` / `ArrayList` | RF2.d.3 (D1069-D1071) | rhift `src/core.cx:619`, `capi/src/generic_state.cx:158` `Raw*Parts` -> `ArrayList<Buffer?>` etc.; veyl `src/render/rhift_cache.cx:1` same |
 | F-038 dep `export C fn` leaked to header / DLL | RF2.d.5 | rhift `src/hal/vulkan.cx:149` `u32` + `(const void*)?` callback -> real Vulkan types (`extern C fn` body, no export) |
 | F-039 unguarded `RHIFT_API` macro | RF2.d.5 (`#if defined(_WIN32)`, byte-identical header) | rhift `.gitignore:14` -> commit `capi/include/rhift.h` |
 | F-040 no `--deny-panic-from` in `crux` | RF2.d.5 (`crux check/build` flags + `[lib]` fields) | rhift `tools/check-capi-panic.py` synthetic source plan -> `[lib] deny-panic-from = [..]` / `panic-allowlist` in `crux.toml` |
 | F-041 `T? = null` field default (struct T) | RF2.d.2 slice 1 | rhift `src/types.cx:820` `OptionalResourceKey` -> `ResourceKey? = null` |
 | F-042 cross-package `pub const f32[4]` ICE | RF2.d.1 (no repro on tip, guard test) | rhift `src/types.cx:523-524` `clear_color_unspecified()` -> `pub const CLEAR_COLOR_UNSPECIFIED: f32[4]`; refile with a repro if it still fails |
-| P-007 composite constants in field defaults | PF1.c (D-C383) | ptah `src/tree/node_store.cx:200,214,227,348,372,434`, `src/layout/engine.cx:121`, `src/render/desktop_host.cx:182` -> `f32[4] = [0.0; 4]` field defaults, drop `.defaults()` / `.empty()` factories that exist only for arrays |
+| P-007 composite constants in field defaults | PF1.c (D-C383) | veyl `src/tree/node_store.cx:200,214,227,348,372,434`, `src/layout/engine.cx:121`, `src/render/desktop_host.cx:182` -> `f32[4] = [0.0; 4]` field defaults, drop `.defaults()` / `.empty()` factories that exist only for arrays |
 | P-008 CGU cache stale layout | PF1.a | none in code; drop any `--clean` / cache-wipe habit in scripts |
-| P-009 `Slice<StringView>` / `StringView[N]` | PF1.b (D1036-D1039) | ptah `src/input/router.cx:96` -> `StringView[N]` literal |
+| P-009 `Slice<StringView>` / `StringView[N]` | PF1.b (D1036-D1039) | veyl `src/input/router.cx:96` -> `StringView[N]` literal |
 | P-010 case-insensitive FS lookup (WSL) | PF1.d | none in code; build on `/mnt/c` works |
 | P-011 block arms in value `match` | RF2.d.2 slice 2 (D1068; diverging `return` arms) | `var x; match .. { ok(v) => { x = v; } err(e) => { return .. } }` pre-declare pattern -> `let x = match .. { ok(v) => v, err(e) => { return ..; } };` (grep a `var` declared just before a `match` that only assigns it) |
-| P-001 borrowing closures in arenas (R4-5 s3) | done `r4-5c` (D1031-D1035) | ptah typed handler ids / `own Fn` kept only for this -> `ArenaList<&Fn(..)>` |
-| P-002 `try new`, `Option.ok_or`, R8 rest | RF1.l + R8.8 | ptah `AllocRef.alloc` + `if let` chains -> `try new T { .. }`, `opt.ok_or(e)`; R8 channels / scoped jobs for `Poster` |
-| P-005 library output + header | RF2.a / RF2.b | already adopted (ptah capi) |
+| P-001 borrowing closures in arenas (R4-5 s3) | done `r4-5c` (D1031-D1035) | veyl typed handler ids / `own Fn` kept only for this -> `ArenaList<&Fn(..)>` |
+| P-002 `try new`, `Option.ok_or`, R8 rest | RF1.l + R8.8 | veyl `AllocRef.alloc` + `if let` chains -> `try new T { .. }`, `opt.ok_or(e)`; R8 channels / scoped jobs for `Poster` |
+| P-005 library output + header | RF2.a / RF2.b | already adopted (veyl capi) |
 
 ## Rhift: feature workarounds to grep + replace
 - **Blocking fence wait -> `FenceWait` leaf.** `src/hal/d3d12.cx:640-705` `wait_fence_slot` (reset event,
@@ -69,7 +71,7 @@ reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_
 - No hand vec / mat math in Rhift today; when samples gain cameras use `linalg.Mat4.perspective_rh` etc.
   (`Vec3A` = `Simd<f32, 3>`, 16 bytes; `Vec3` stays 12 bytes).
 
-## Ptah: feature workarounds to grep + replace
+## Veyl: feature workarounds to grep + replace
 - **Scalar vec math -> `linalg` / `Simd`.** `src/render/path.cx:32` `PathPoint` + `:86` `lerp_pt`, `:843`
   `transform_pt` (scale / rotate / translate by hand) -> `Vec2.lerp`, `Mat3` (affine 2D) or `Simd<f32, 2>`;
   `src/render/motion.cx:90` `lerp_rgba` (unpack 4 channels, lerp, clamp, repack) -> `Simd<f32, 4>` lerp +
@@ -86,7 +88,7 @@ reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_
   -> generated `Com<IFileOpenDialog>` wrappers from `ShObjIdl_core.h` (as Rhift does for d3d12).
 - **Manual COM vtables (server)** `src/platform/win32/uia.cx:298-344` (`VtblSimple` / `VtblFragment` /
   `VtblFragmentRoot` / `VtblInvoke` / `VtblToggle`), `src/platform/win32/dwrite.cx:176,191,1505`
-  (`DWriteRendererVtbl`): keep until H9.3d slice 2 `com::Object<T>` merges (P-006 stays open).
+  (`DWriteRendererVtbl`) -> regenerate bindings with `bind-c --com-implement` for each server interface (IRawElementProviderSimple / Fragment / FragmentRoot, IInvokeProvider, IToggleProvider, IDWriteTextRenderer), implement the `XImpl` slot methods on your state type, hand out `X.implement(value)`; DirectWrite `referenceKey` owner -> `com::new_owner(value)`. Delete hand vtables, refcount and QI code. Closes P-006. State type must be `Share + Transfer` (slots run on any thread).
 - **Async (P-004).** `src/render/rhift_renderer.cx:3648` `swap.wait_for_frame(DEFAULT_WAIT_NS)` -> `await` Rhift's
   `PresentWait` once Rhift ships it; async file dialog = leaf + dialog thread `wake()` (async.md worked examples);
   `src/cli/driver.cx:702` watch loop `thread::sleep` poll -> `await timer::sleep(..)` under `OsReactor.block_on`

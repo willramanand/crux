@@ -2501,7 +2501,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   tree-sitter / TextMate treat `yield` as a keyword everywhere (`var yield` mis-highlights).
 - R9 s9 frame-loop example (D1091): Linux eventfd path of examples/async/frame_loop.cx not run (Windows host,
   next Linux suite); no cancel-while-registered case in the sample (drop path covered by Sleep / R9 s6 tests);
-  adoption hits in docs/adoption/rhift-ptah-2026-11.md are a 2026-11-27 grep snapshot, not a tracked list.
+  adoption hits in docs/adoption/rhift-veyl-2026-11.md are a 2026-11-27 grep snapshot, not a tracked list.
 - R9 slice 3 editors: `editor-grammars` ctest fails with 39 FAIL lines on fixtures unrelated to gen / yield
   (formatter conditions.cx, closures, generic fixtures, TextMate char literal gate_0529); not triaged against
   main (first local run with npm deps in this worktree) | scripts/check-editor-grammars.py.

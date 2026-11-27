@@ -2036,7 +2036,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
         left (debt `R9 s5` / `R9 s6` rows)
   - [x] async.md step 9 (`r9-9`, D1091): Rhift FenceWait / PresentWait + Ptah timers as worked examples
         (`examples/async/frame_loop.cx`, async.md `## Worked examples (step 9)`); adoption guide
-        `docs/adoption/rhift-ptah-2026-11.md`
+        `docs/adoption/rhift-veyl-2026-11.md`
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
 - [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
