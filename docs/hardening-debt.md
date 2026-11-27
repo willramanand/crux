@@ -2641,3 +2641,15 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - pre-existing: `size_of<T>()` / `cast<T>` with a generic type argument in a generic body = E0901 | src/checker.cpp.
 - skipped: fail-on-old shown through scratch repros on the pre-fix binary, not by re-running the committed tests on old code | tests/test_compiler.py.
 - skipped: reviewer pass (fast mode).
+
+## RF2.d.6 adoption round 2 (`rf2e2`, fast mode, slice 2)
+- gap: D1092 covers structs only; an enum with a `drop fn` and an optional linear payload field stays linear | src/checker.cpp drop_fn_releases.
+- gap: the P0009 drop-glue check skips null-niche optionals (`T*?`-like linear payloads) | src/lowering/module.cpp linear_field_check.
+- gap: `Condvar.wait` / `wait_timeout` accept a `MutexGuard<linear T>` by signature only; no test over a linear T | stdlib/std/sync/mutex.cx.
+- gap: `AtomicWeak<linear T>` is linear: every weak handle needs `release()`, `upgrade` users must end both | stdlib/std/sync/arc.cx.
+- gap: a constant nonzero divisor (`raw % 300`) still emits a P0002 guard in the gate's IR | src/lowering/expressions.cpp.
+- gap: `PanicGateOptions.unsafe_checks` is unused after D1094 (gate never lowers P0008) | src/codegen/panic_gate.cpp.
+- gap: const fn v1 has no enum `==` (needs `ops::Eq`), no read of a non-scalar const item inside a body, no whole-value wildcard binding | src/const_eval.cpp.
+- gap: the four quirks had no exact Rhift repro; D1097 (annotation between `///` and head) is the one inline-list E0863 form found | src/checker.cpp doc_comment_above.
+- skipped: fail-on-old shown by running the new tests on the pre-fix binaries (scratch copy) with the new std | tests/.
+- skipped: reviewer pass (fast mode).

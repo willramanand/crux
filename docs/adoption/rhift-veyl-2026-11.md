@@ -98,7 +98,7 @@ reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_
   (deterministic tests); async is for host waits, not the UI timer wheel.
 
 ## Round 2 (2026-11-27)
-RF2.d.6 slice 1 (`rf2e`). Rows from the Rhift friction file (2026-11-27); each -> drop the `TEMP WORKAROUND` marker.
+RF2.d.6 slices 1-2 (`rf2e`, `rf2e2`). Rows from the Rhift friction file (2026-11-27); each -> drop the `TEMP WORKAROUND` marker.
 | Row | Fixed in Crux | Workaround to drop (rhift file:line) |
 |---|---|---|
 | F-030 `B.Device` in generic struct fields across modules | `a97fc7f1` instance fields re-projected once conformances register | `src/hal/backend.cx` `RawInstance` / `RawDevice` / `RawQueue` / `RawSwapchain` / `RawCommandPool` / `RawCommandList` + `box_raw<T>` / `unbox_raw<T>` -> fields typed `B.Device` .. |
@@ -106,11 +106,9 @@ RF2.d.6 slice 1 (`rf2e`). Rows from the Rhift friction file (2026-11-27); each -
 | F-046 `await` an instance of a generic operation (`FenceWait<B>`) | `e3c7c398` concrete instances await (debug + release) | `src/async_wait.cx` 5 type-erased fn pointers in `fence_wait<B>` -> Rhift may make `FenceWait` / `PresentWait` generic again (`FenceWait<B>` with `B.Device` fields). Awaiting inside a still-generic body (`async fn f<B>()`) stays E0901: await from the concrete entry point |
 | F-045 `type W.T = B.T;` forwarding, `<B.T>` in expression type args | `95b92411` | `struct Fwd<B: I> { inner: B.T; }` 1-field wrappers -> `type Decor.Assoc = B.Assoc;`; `ArrayList<B.T?>.new()` written directly |
 | F-031 3+ flag chains, `Alias.empty()` from a module importing only the alias | `f0c42cfb` | `src/types.cx` `feature_set_t0` + `src/hal/null_backend.cx` `let base: FeatureSet = .a \| .b; base \| .c` -> `.a \| .b \| .c`; `FeatureSet.empty()` |
-
-Still open (slice 2): F-044 (linear values in `Mutex<ArrayList<T>>` with a `drop fn`; keep `Raw*Parts` in
-`capi/src/generic_state.cx`), F-043 (deny-panic-from friction; keep `tools/check-capi-panic.py`), small quirks
-(`if let _ = opt`, `static_assert` on const struct fields, enum variant in const fn, `///` before inline unsafe
-impl list).
+| F-044 linear values in `Mutex<ArrayList<CmdSlot>>` with a `drop fn` | `60764643` (D1092: a `drop fn` struct is not linear through optional linear fields, P0009 drop-glue check; `Mutex` / `InteriorMut` / `AtomicShared<linear T>`, `AtomicShared.into_inner`, `AtomicWeak.release`) | `capi/src/generic_state.cx` `Raw*Parts` split -> `CmdSlot { cmd: CommandList<B>?; }` + `drop fn` ending it, tables in `Mutex<ArrayList<..>>` |
+| F-043 deny-panic-from friction | `583f8242` (D1094 gate ignores P0008 unsafe checks; D1095 project names `mod::fn` / `pkg::mod::fn`, `?:` entries match; D1096 `crux check --profile release`, masked / shift / mod cast fold) | `tools/check-capi-panic.py` -> `[lib] deny-panic-from` + `panic-allowlist`, `crux check --profile release` |
+| quirks | `81d4dad7` (D1097 `///` between annotations and an inline `impl unsafe` head; D1098 enum values + `match` in const fn; D1099 `static_assert` on const struct fields / elements; D1100 `if let _ = opt` stays E0102 with a presence-test hint) | `if let _ = opt` -> `if (opt != null)`; enum variants in const fn tables + `static_assert(K.f == ..)` written directly |
 
 ## Report back
 Per repo: rows dropped (marker gone, tests green), rows kept + why, new friction rows (F-043+ / P-012+) with a

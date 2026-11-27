@@ -1968,18 +1968,18 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
           macro `#if defined(_WIN32)` guard, byte-identical across OS; F-040 `crux check/build`
           `--deny-panic-from` / `--panic-allowlist` + `[lib]` fields, fold constant shift-count checks, OS-guarded
           allowlist entries
-    - [ ] RF2.d.6 [adoption round 2] (`rf2e`; docs/adoption/rhift-veyl-2026-11.md `## Round 2 (2026-11-27)`;
+    - [ ] RF2.d.6 [adoption round 2] (`rf2e`, `rf2e2`; docs/adoption/rhift-veyl-2026-11.md `## Round 2 (2026-11-27)`;
           debt hardening-debt.md `## RF2.d.6`)
       - [x] F-030 `B.Device` instance fields across modules `a97fc7f1`
       - [x] F-035 bounded generic aliases + Fn-leaf instances `71dfcb39`
       - [x] F-046 await a generic operation instance `e3c7c398`
       - [x] F-045 associated type forwarding + `<B.T>` type args `95b92411`
       - [x] F-031 3+ flag chains + foreign alias static calls `f0c42cfb`
-      - [ ] F-044 linear optional fields under a `drop fn` (`Mutex<ArrayList<CmdSlot>>`; open call -> D1092)
-      - [ ] F-043 deny-panic-from: `export C unsafe fn` P0008, unsafe-checks switch, `check --profile release`,
-            multi-CGU allowlist names E0005, `?:` entries E0613, masked cast P0004 folding
-      - [ ] quirks: `if let _ = opt` E0102, `static_assert` const struct field, enum variant in const fn E0901,
-            `///` before inline `impl unsafe Share` list E0863
+      - [x] F-044 linear optional fields under a `drop fn` (`Mutex<ArrayList<CmdSlot>>`; D1092 / D1093) `60764643`
+      - [x] F-043 deny-panic-from: `export C unsafe fn` P0008, `check --profile release`, project allowlist
+            names E0005, `?:` entries E0613, masked cast P0004 folding (D1094-D1096) `583f8242`
+      - [x] quirks: `if let _ = opt` E0102 hint, `static_assert` const struct field, enum variant in const fn
+            E0901, `///` before inline `impl unsafe Share` list E0863 (D1097-D1100) `81d4dad7`
         New F / P numbers -> new RF2.d.N rows at each merge; closes when Rhift G4 drops all workarounds
   - [ ] RF2.e (`rf2e-a`: L-6, L-3 done; L-7 done `l7-r9` / `l7-s2` / `l7-s3` / `l7-s4` / `l7-s4b` / `l7-s6`; R9 impl left; R9 design doc `docs/architecture/async.md` D1057-D1064) Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
         L-3 test skip, H9-2 SAL / vk.xml pointer contracts, L-7 `const fn` + `reflect`, R4-12 field iteration,
