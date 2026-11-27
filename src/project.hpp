@@ -55,6 +55,21 @@ inline constexpr size_t max_c_import_includes = 64;
 inline constexpr size_t max_c_import_defines = 256;
 inline constexpr size_t max_c_import_define_bytes = 1024;
 inline constexpr size_t max_c_import_total_bytes = size_t{64} * 1024;
+// RF2.d.5 (F-040): `[lib] deny-panic-from` / `crux --deny-panic-from` entries (untrusted
+// manifest / command line): at most this many, each a C identifier of at most 255 bytes.
+inline constexpr size_t max_panic_entries = 4096;
+inline bool valid_c_symbol(std::string_view name) {
+    if (name.empty() || name.size() > 255 || (name[0] >= '0' && name[0] <= '9')) {
+        return false;
+    }
+    for (const char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
 struct Package {
     std::string id, name, version, declaration;
     // R6a.9e: `[c-import.<name>]` tables of this package, by name (root package only builds them).
@@ -89,6 +104,11 @@ struct Package {
     // resolution input.
     std::string lib_kind, lib_name;
     fs::path lib_header;
+    // RF2.d.5 (F-040): `[lib] deny-panic-from = ["sym", ..]` (C symbols, at most
+    // max_panic_entries) and `panic-allowlist = "file"` (contained path): `crux check|build`
+    // forward them as cruxc --deny-panic-from / --panic-allowlist when no flag is given.
+    std::vector<std::string> lib_deny_panic_from;
+    fs::path lib_panic_allowlist;
     Package() = default;
     Package(const Package&) = default;
     Package& operator=(const Package&) = default;

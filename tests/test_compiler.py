@@ -9051,6 +9051,52 @@ fn main():i32{
             result = self.invoke("build", source, "-o", executable, "--format", "json", *accepted)
             self.assertNotEqual(result.returncode, 0, result.stdout)
 
+    def test_deny_panic_from_constant_shift_and_guarded_allowlist(self):
+        # RF2.d.5 (F-040, D-C389): a constant shift count < bitwidth emits no P0003 guard, so
+        # `raw >> 60` passes the gate (old code: E0613 unpack -> crux_panic (P0003)); a
+        # variable count still traps. Allowlist lines take `@target::os(..)` and a `name?`
+        # optional marker (old code: E0005 on both).
+        source = self.fixture(
+            "module lib;\n"
+            "export C fn unpack(raw: u64): u64 { return (raw >> 60) & 0xF; }\n"
+            "export C fn shl(raw: u32): u32 { return raw << 31; }\n"
+            "export C fn vshift(raw: u64, n: u64): u64 { return raw >> n; }\n"
+            "fn main() {}\n", "deny_shift")
+        folder = source.parent
+
+        def check(*args):
+            return self.envelope(self.invoke("check", source, "--format", "json", *args))
+
+        def allowlist(text):
+            path = folder / "allow.txt"
+            path.write_text(text)
+            return f"--panic-allowlist={path}"
+
+        data = check("--deny-panic-from=unpack,shl")
+        self.assertEqual(data["checks"]["panics"], "passed", data)
+        data = check("--deny-panic-from=vshift")
+        self.assertTrue(any("(P0003)" in d["message"] for d in data["diagnostics"]), data)
+        here = "windows" if os.name == "nt" else "linux"
+        other = "linux" if os.name == "nt" else "windows"
+        with self.subTest("os guard applies on its OS"):
+            data = check("--deny-panic-from=vshift", allowlist(f"@target::os({here}) vshift: test\n"))
+            self.assertEqual(data["checks"]["panics"], "passed", data)
+            data = check("--deny-panic-from=vshift", allowlist(f"@target::os({other}) vshift: test\n"))
+            self.assertEqual(data["checks"]["panics"], "failed", data)
+        with self.subTest("os guard skips names of the other OS"):
+            data = check("--deny-panic-from=unpack",
+                         allowlist(f"@target::os({other}) lib::only_there: other OS\n"))
+            self.assertEqual(data["status"], "success", data)
+        with self.subTest("optional entry"):
+            data = check("--deny-panic-from=unpack", allowlist("lib::gone?: maybe absent\n"))
+            self.assertEqual(data["status"], "success", data)
+            data = check("--deny-panic-from=vshift", allowlist("vshift?: present\n"))
+            self.assertEqual(data["checks"]["panics"], "passed", data)
+        with self.subTest("bad guard"):
+            data = check("--deny-panic-from=unpack", allowlist("@target::os(beos) vshift: x\n"))
+            self.assertTrue(any(d["code"] == "E0005" and "@target::os" in d["message"]
+                                for d in data["diagnostics"]), data)
+
     def test_deny_panic_from_rhift_shape(self):
         # R6a-5: the Rhift use case: a C library surface (handles, wrapping hash math, status
         # codes) proven panic-free with no allowlist, across modules and generics; one checked

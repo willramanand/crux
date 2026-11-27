@@ -579,6 +579,62 @@ class ProjectTests(unittest.TestCase):
         failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
 
+    def test_lib_exports_root_package_only_and_panic_gate(self):
+        # RF2.d.5 F-038 (D-C387): a dependency's `export C fn` (a C callback) stays C-callable
+        # but is no DLL / .so export and stays out of the header with its types (old: both
+        # leaked). F-040 (D-C390): `crux check|build --deny-panic-from / --panic-allowlist` and
+        # `[lib] deny-panic-from / panic-allowlist` (old: PKG0001 unknown option / field).
+        windows=os.name=='nt'
+        dep=self.new('cbdep',True)
+        (dep/'src/lib.cx').write_text('module lib;\nc struct DepRec {\n    a: u32;\n}\n'
+            'export C fn dep_cb(p: const DepRec*): u32 { return 7; }\n'
+            'pub fn twice(a: u32): u32 { return a * 2; }\n')
+        library=self.new('capi',True)
+        self.invoke('add','cbdep','--path',dep,'--manifest-path',library/'crux.toml','--offline')
+        (library/'src/lib.cx').write_text('module lib;\nimport cbdep;\n'
+            'export C fn api_one(): u32 { return 1; }\n'
+            'export C fn api_twice(a: u32): u32 { return cbdep::twice(a); }\n')
+        manifest=library/'crux.toml'
+        base=manifest.read_text()
+        manifest.write_text(base+'\n[lib]\nkind = "shared"\nname = "capi"\nheader = "include/capi.h"\n')
+        self.invoke('build','--manifest-path',manifest,'--offline')
+        header=(library/'include/capi.h').read_text()
+        self.assertIn('api_one',header)
+        self.assertNotIn('dep_cb',header)
+        self.assertNotIn('DepRec',header)
+        product=library/'.crux/build/dev'/('capi.dll' if windows else 'libcapi.so')
+        sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
+        import vendor_c
+        tool=vendor_c.find_tool(None,['llvm-readobj' if windows else 'llvm-nm'])
+        args=[tool,'--coff-exports',product] if windows else [tool,'-D','--defined-only',product]
+        listed=subprocess.run(list(map(str,args)),capture_output=True,text=True).stdout
+        self.assertIn('api_one',listed)
+        self.assertNotIn('dep_cb',listed)
+        # Panic gate: the flags, then the [lib] fields.
+        codes=lambda data: [d['code'] for d in json.loads(data['compiler_report_json'])['diagnostics']]
+        failed=self.invoke('check','--manifest-path',manifest,'--offline','--deny-panic-from=api_twice',expected=1)
+        self.assertIn('E0613',codes(failed),failed)
+        self.invoke('check','--manifest-path',manifest,'--offline','--deny-panic-from=api_one')
+        (library/'allow.txt').write_text('cbdep::lib::twice?: C callers keep a small\napi_twice: C callers keep a small\n')
+        self.invoke('check','--manifest-path',manifest,'--offline','--deny-panic-from=api_twice',
+                    f'--panic-allowlist={library/"allow.txt"}')
+        # The gated build right after the ungated one above, nothing else changed: the no-op
+        # fast path must not hide the gate (old: "(cache hit)" rc 0).
+        failed=self.invoke('build','--manifest-path',manifest,'--offline','--deny-panic-from=api_twice',expected=1)
+        self.assertIn('E0613',codes(failed),failed)
+        lib_head='\n[lib]\nkind = "shared"\nname = "capi"\nheader = "include/capi.h"\n'
+        manifest.write_text(base+lib_head+'deny-panic-from = ["api_one", "api_twice"]\n')
+        failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+        self.assertIn('E0613',codes(failed),failed)
+        manifest.write_text(base+lib_head+'deny-panic-from = ["api_one", "api_twice"]\npanic-allowlist = "allow.txt"\n')
+        self.invoke('check','--manifest-path',manifest,'--offline')
+        for bad in ('deny-panic-from = "api_one"','deny-panic-from = ["a b"]','panic-allowlist = "../x"'):
+            manifest.write_text(base+f'\n[lib]\nkind = "shared"\n{bad}\n')
+            failed=self.invoke('check','--manifest-path',manifest,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        failed=self.invoke('check','--manifest-path',manifest,'--offline','--panic-allowlist=x.txt',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+
     def test_type_argument_field_default_edit_rebuilds_its_reader(self):
         # PF1.a nit (audit row 29 addendum): field defaults stay out of layout_text; the literal
         # that omits the field reads the hidden default constant, so a default edit must still

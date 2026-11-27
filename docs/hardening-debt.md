@@ -2347,3 +2347,15 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   ICounter.Poll twin. No real dxgi1_4.h leg in bind-c-com-sdk | tests/bind_c/test_bind_com.py status_legs.
 - gap: `[[status]]` on a method with a trailing out slot (`Com<U>` / `Bstr` shapes) wins over the out form
   (Status shape checked first): no `(Com<U>, HResult)` result | src/bind_c/bind_c.cpp com_wrapper shape select.
+
+## RF2.d.5 library output friction (`rf2d-5`, fast mode)
+- gap: checked cast after a mask (`((raw >> 60) & 0xF) as u8`) keeps its P0004 guard, so the Rhift F-040
+  repro as written still trips --deny-panic-from (shift part fixed) | src/lowering/expressions.cpp cast guard.
+- skipped: new rows not run on Linux (G4 phase end): c-header portable header bytes, llvm-nm export list,
+  test_project lib export / panic gate | tests/interop_twins/test_c_header.py, tests/test_project.py.
+- skipped: `crux build` input-manifest no-op after an edited `[lib] panic-allowlist` file not tested (cruxc
+  path is: test_deny_panic_from "allowlist edited") | src/project_main.cpp check_noop.
+- skipped: manual not updated (interop chapter "Building a C library": dependency exports, guarded macro,
+  crux panic flags / [lib] fields, allowlist `@target::os` / `name?`) | docs/manual.
+- gap: no cross-target `--emit-header` (build of a foreign target is E0901 before the header is written) |
+  src/main.cpp header emit.

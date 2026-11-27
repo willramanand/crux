@@ -224,7 +224,7 @@ void check_panic_reachability(const Program& program, Source& report,
             if (end == std::string::npos) {
                 end = text.size();
             }
-            const auto line = trim(std::string_view(text).substr(start, end - start));
+            auto line = trim(std::string_view(text).substr(start, end - start));
             start = end + 1;
             ++number;
             if (line.empty() || line.starts_with('#')) {
@@ -234,8 +234,40 @@ void check_panic_reachability(const Program& program, Source& report,
             where += ':';
             where += std::to_string(number);
             where += ": ";
+            // RF2.d.5 (F-040, D-C389): `@target::os(windows, linux) name: reason` applies on
+            // those target OSes only (skipped elsewhere, so a symbol that exists on one OS
+            // needs no per-OS file); `name?: reason` = optional, no error when the program has
+            // no such function.
+            if (line.starts_with("@target::os(")) {
+                const auto close = line.find(')');
+                if (close == std::string::npos) {
+                    where += "`@target::os(` needs `)`: `@target::os(windows) name: reason`";
+                    report.fail("E0005", where, {0, 0});
+                }
+                bool matches = false;
+                const auto list = std::string_view(line).substr(12, close - 12);
+                for (size_t at = 0; at <= list.size();) {
+                    const auto comma = std::min(list.find(',', at), list.size());
+                    const auto os = trim(list.substr(at, comma - at));
+                    at = comma + 1;
+                    if (os != "windows" && os != "linux" && os != "macos" && os != "none" &&
+                        os != "uefi") {
+                        where += "`@target::os(..)` takes windows, linux, macos, none or uefi";
+                        report.fail("E0005", where, {0, 0});
+                    }
+                    matches = matches || os == std::string_view(program.target->os);
+                }
+                line = trim(std::string_view(line).substr(close + 1));
+                if (!matches) {
+                    continue;
+                }
+            }
             const auto colon = line.find(": ");
-            const auto name = trim(std::string_view(line).substr(0, colon));
+            auto name = trim(std::string_view(line).substr(0, colon));
+            const bool optional = name.ends_with('?');
+            if (optional) {
+                name.pop_back();
+            }
             if (colon == std::string::npos ||
                 trim(std::string_view(line).substr(colon + 2)).empty()) {
                 where += "allowlist entry '";
@@ -244,6 +276,9 @@ void check_panic_reachability(const Program& program, Source& report,
                 report.fail("E0005", where, {0, 0});
             }
             if (name != allocate_symbol && !known.contains(name)) {
+                if (optional) {
+                    continue;
+                }
                 where += "allowlist names '";
                 where += name;
                 where += "', which is no function of the program (C functions by symbol, others "

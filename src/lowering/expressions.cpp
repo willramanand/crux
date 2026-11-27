@@ -348,8 +348,14 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
         // `else` below is reached for signed counts only (`Slt count, 0` is the right test).
         const auto& count = e.args[1]->type;
         const Wide width = t.bits();
+        // RF2.d.5 (F-040): a constant count in [0, bits) cannot trap: no guard, so
+        // `raw >> 60` on a u64 reaches no crux_panic (--deny-panic-from stays quiet).
+        const auto& folded = e.args[1]->constant;
+        const bool in_range = folded && *folded >= 0 && *folded < width;
         Value invalid;
-        if (width <= maximum(count)) {
+        if (in_range) {
+            // nothing to check
+        } else if (width <= maximum(count)) {
             invalid = fn.icmp(Pred::Uge, y, fn.integer(y.type, std::to_string(t.bits())));
         } else {
             if (!count.signed_int()) {
@@ -358,7 +364,9 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
             }
             invalid = fn.icmp(Pred::Slt, y, fn.integer(y.type, "0"));
         }
-        guard(invalid, "P0003", e.span);
+        if (!in_range) {
+            guard(invalid, "P0003", e.span);
+        }
         auto narrowed = count.bits() == t.bits()  ? y
                         : count.bits() > t.bits() ? fn.cast(CastOp::Trunc, y, x.type)
                                                   : fn.cast(CastOp::Zext, y, x.type);

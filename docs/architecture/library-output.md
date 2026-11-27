@@ -105,6 +105,19 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
   own hidden runtime. Alt: separate `crux_runtime.lib` the host links once (later, with PK packages).
 - D-C382 The header is generated, never hand-kept, and carries `_Static_assert` layout checks.
   Alt: layout comments only (drift found at run time).
+- D-C387 (RF2.d.5, F-038) Library C API = the root package's `export C fn`s (`pub` not required:
+  `export` is already the C visibility marker; requiring `pub` would break every existing library).
+  A dependency's `export C fn` keeps its C symbol + convention (C code in the program links it) but
+  is no DLL / .so export and is not in the header. A callback with no C linker name at all = the
+  existing body form `extern C fn f(..) {..}` (H6.1). Alt: root `pub export C fn` only.
+- D-C388 (F-039) Shared header `<P>_API` = `#if defined(_WIN32)` dllimport / `#elif __GNUC__`
+  default visibility / `#else` empty: one header for every target. Static = empty macro.
+- D-C389 (F-040) Panic allowlist lines take an `@target::os(windows, linux, ..)` prefix (applies on
+  those OSes, skipped elsewhere) and a `name?` optional marker (absent function = no E0005).
+- D-C390 (F-040) `crux check|build|run --deny-panic-from=.. --panic-allowlist=FILE` and root
+  `[lib] deny-panic-from = [..]` / `panic-allowlist = "file"`: the flags replace the fields (no
+  merge); test / fuzz runners never gate. Bounds: 4096 entries, C identifiers <= 255 bytes,
+  contained allowlist path. Alt: merge flags + fields.
 
 ## Steps
 
@@ -204,3 +217,19 @@ unmangled name, and the O2 CGU keeps every `export C fn` as a root (D-C376), but
   static, Win + WSL). bind-c skips the two variables (round trip ignores them).
 - C++17: covered by RF2.b1's `-x c++ -std=c++17` host compile. Manual: "The generated C header"
   round-trip paragraph + bind-c vector row.
+
+### RF2.d.5 (branch rf2d-5)
+
+- F-038: `library_export()` (src/crux.hpp) = `export C fn` in a unit of units[0]'s package, not
+  shipped std, not an instance. Used by lowering linkage (`dllexport`), the Linux version script
+  (src/main.cpp) and the header writer (src/c_header.cpp). Test: tests/test_project.py
+  `test_lib_exports_root_package_only_and_panic_gate` (header + `llvm-readobj --coff-exports` /
+  `llvm-nm -D`).
+- F-039: `CHeaderOptions::shared` replaces `dll_import`; the `/include:__imp_` pragma stays under
+  `_MSC_VER`. ctest `c-header`: guarded macro rows + an inline copy of a small shared header that
+  Win and WSL both compare byte for byte (cross builds have no native link, so no same-host diff).
+- F-040: constant shift counts in `[0, bits)` emit no P0003 guard (lowering/expressions.cpp);
+  allowlist syntax D-C389 (codegen/panic_gate.cpp); crux forwarding D-C390 (project_main.cpp,
+  project.cpp `[lib]`). Tests: test_compiler.py
+  `test_deny_panic_from_constant_shift_and_guarded_allowlist`, the test_project.py test above.
+  `(x & 0xF) as u8` still has a P0004 cast guard (mask range not folded; debt).

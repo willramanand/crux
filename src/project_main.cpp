@@ -641,6 +641,9 @@ void help() {
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
            "threads)\n"
+           "  crux check|build|run [--deny-panic-from=SYM,..] [--panic-allowlist=FILE]  "
+           "(export C fns that must not panic; default: [lib] deny-panic-from / "
+           "panic-allowlist)\n"
            "  crux check|build|run|test [--profile NAME] [--features A,B] "
            "[--no-default-features] [--all-features]  ([features], [profile.<name>] inherits)\n"
            "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
@@ -825,6 +828,10 @@ int run_project(int argc, char** argv) {
         bool no_default_features = false, all_features = false;
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
+        // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
+        // panic-allowlist.
+        std::vector<std::string> deny_panic_from;
+        fs::path panic_allowlist;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             if (passthrough) {
@@ -899,6 +906,27 @@ int run_project(int argc, char** argv) {
                 sanitize = set ? *set : std::string("none");
             } else if (arg == "--vendor" && report.command == "bind-c" && i == 2) {
                 vendor = true;
+            } else if (arg.starts_with("--deny-panic-from=")) {
+                for (size_t at = 18; at <= arg.size();) {
+                    const auto comma = std::min(arg.find(',', at), arg.size());
+                    auto symbol = arg.substr(at, comma - at);
+                    at = comma + 1;
+                    if (!cp::valid_c_symbol(symbol) ||
+                        deny_panic_from.size() >= cp::max_panic_entries) {
+                        throw cp::Error("PKG0001", "--deny-panic-from takes at most " +
+                                                       std::to_string(cp::max_panic_entries) +
+                                                       " comma-separated `export C fn` symbols");
+                    }
+                    if (std::find(deny_panic_from.begin(), deny_panic_from.end(), symbol) ==
+                        deny_panic_from.end()) {
+                        deny_panic_from.push_back(std::move(symbol));
+                    }
+                }
+            } else if (arg.starts_with("--panic-allowlist=")) {
+                if (arg.size() == 18) {
+                    throw cp::Error("PKG0001", "--panic-allowlist takes a file");
+                }
+                panic_allowlist = fs::absolute(arg.substr(18));
             } else if (arg == "--lib") {
                 library = true;
             } else if (arg == "--target") {
@@ -998,6 +1026,9 @@ int run_project(int argc, char** argv) {
         if ((library && report.command != "new") ||
             ((!path.empty() || !git_url.empty() || !git_rev.empty()) && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
+            ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
+             report.command != "check") ||
+            (!panic_allowlist.empty() && deny_panic_from.empty()) ||
             ((release || !debug.empty() || !sanitize.empty()) && !executable_command &&
              report.command != "test" && !fuzz) ||
             (passthrough && !fuzz) ||
@@ -1321,8 +1352,13 @@ int run_project(int argc, char** argv) {
                     (sanitize_key.empty() ? "" : " ") + crux::library_key(library_kind, header);
             }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
+            // RF2.d.5: a gated build never takes the fast path (cruxc refuses it too): the
+            // previous, ungated build never ran the gate.
+            const bool panic_gated =
+                !unit_tests && !fuzz &&
+                !(deny_panic_from.empty() ? entry.lib_deny_panic_from : deny_panic_from).empty();
             start = std::chrono::steady_clock::now();
-            if (!checking) {
+            if (!checking && !panic_gated) {
                 if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
                                                destination, report_path, release, debug_level,
                                                sanitize_key, jobs, borrow_scale, *selected,
@@ -1367,6 +1403,22 @@ int run_project(int argc, char** argv) {
                 }
                 if (fuzz) {
                     command.push_back("--fuzz-target=" + fuzz_target);
+                }
+                // RF2.d.5 (F-040): the panic gate, flags first, else the root's [lib] fields.
+                if (!unit_tests && !fuzz) {
+                    const bool flags = !deny_panic_from.empty();
+                    const auto& entries = flags ? deny_panic_from : entry.lib_deny_panic_from;
+                    if (!entries.empty()) {
+                        std::string listed;
+                        for (const auto& symbol : entries) {
+                            listed += (listed.empty() ? "" : ",") + symbol;
+                        }
+                        command.push_back("--deny-panic-from=" + listed);
+                        const auto& allowlist = flags ? panic_allowlist : entry.lib_panic_allowlist;
+                        if (!allowlist.empty()) {
+                            command.push_back("--panic-allowlist=" + allowlist.string());
+                        }
+                    }
                 }
                 if (!library_kind.empty()) {
                     command.insert(command.end(), {"--lib", library_kind}); // RF2.a2

@@ -381,8 +381,30 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         }
         for (const auto& [field, value] : *lib) {
             const auto* text = value.as_string();
-            if (field.str() != "kind" && field.str() != "name" && field.str() != "header") {
-                fail("PKG0001", "[lib] takes kind, name and header only");
+            if (field.str() != "kind" && field.str() != "name" && field.str() != "header" &&
+                field.str() != "deny-panic-from" && field.str() != "panic-allowlist") {
+                fail("PKG0001",
+                     "[lib] takes kind, name, header, deny-panic-from and panic-allowlist only");
+            }
+            if (field.str() == "deny-panic-from") {
+                // F-040: untrusted input: bounded count, C identifiers only, never echoed.
+                const auto* list = value.as_array();
+                if (!list || list->size() > max_panic_entries) {
+                    fail("PKG0001", "[lib] deny-panic-from must be an array of at most " +
+                                        std::to_string(max_panic_entries) + " C symbols");
+                }
+                for (const auto& item : *list) {
+                    const auto* symbol = item.as_string();
+                    if (!symbol || !valid_c_symbol(symbol->get())) {
+                        fail("PKG0001", "[lib] deny-panic-from entries are `export C fn` "
+                                        "symbols (C identifiers, at most 255 characters)");
+                    }
+                    auto& entries = package.lib_deny_panic_from;
+                    if (std::find(entries.begin(), entries.end(), symbol->get()) == entries.end()) {
+                        entries.push_back(symbol->get());
+                    }
+                }
+                continue;
             }
             if (!text) {
                 fail("PKG0001", "[lib] " + std::string(field.str()) + " must be a string");
@@ -403,6 +425,11 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     fail("PKG0001", "[lib] name must be 1-64 letters, digits, '_' or '-'");
                 }
                 package.lib_name = v;
+            } else if (field.str() == "panic-allowlist") {
+                if (v.empty() || v.size() > 4096) {
+                    fail("PKG0001", "[lib] panic-allowlist must be a relative file path");
+                }
+                package.lib_panic_allowlist = contained(root, v);
             } else {
                 if (v.size() > 4096 || !v.ends_with(".h")) {
                     fail("PKG0001", "[lib] header must be a relative .h path");
