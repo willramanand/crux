@@ -21,6 +21,12 @@ Ops (a sequence starts from a fresh copy of the base project and one cold build)
   drop     one import added by `import` removed again
   generic  (--generic only) the `gmix<T>` overlay's body salt 1..9: the generic fn lives in the
            first module main imports, its instances (u64, bool) in main's CGU (R4c c4, D462)
+  flag     (--flags only) the callee-flag overlay: the provider module (first module main imports) gets
+           `fflag` (plain / `unsafe` / `@codegen::target_feature("avx2")`) and `fstop` (`: never` /
+           plain), both called from main, whose bytes never change. `unsafe` / target_feature make
+           main's check fail (E0830 / E0851): the build must then fail the same way incremental and
+           clean (same exit, same diagnostic codes); the `never` toggle compiles either way (P2 b4
+           fix round 1: a summary's prediction must cover everything the importer's check reads)
 Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
 replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
 {seed, sequence, size, lines, modules, max_ops, ops, failure}); `--replay FILE` runs those first, then
@@ -37,12 +43,14 @@ Usage:
   python -I scripts/incremental_fuzz.py --crux PATH/crux[.exe] --work DIR [--seed 1]
       [--sequences 500] [--first 0] [--max-ops 6] [--size 10k] [--lines N --modules N]
       [--log FILE] [--regressions FILE] [--replay FILE] [--time-limit S] [--stop-file PATH]
+      [--generic] [--flags]
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -93,16 +101,32 @@ def generic_fn(salt):
             f"    if (i == {salt}) {{\n        return a;\n    }}\n    return b;\n}}\n").encode()
 
 
+FFLAG_STATES = ("plain", "unsafe", "feature")  # fflag; the last two make main's check fail
+FSTOP_STATES = ("never", "plain")
+
+
+def flag_fns(fflag, fstop):
+    """P2 b4 fix 1: the flag overlay's provider fns; every state returns 8 for 7 (fflag) / returns
+    (fstop, never reached at run time), so only the signature flags an importer's check reads change."""
+    prefix = {"plain": "", "unsafe": "unsafe ", "feature": '@codegen::target_feature("avx2") '}[fflag]
+    stop = ("pub fn fstop(a: i32): never {\n    var b: i32 = a;\n    while (true) {\n        b += 1;\n    }\n}\n"
+            if fstop == "never" else
+            "pub fn fstop(a: i32) {\n    let b = a;\n    if (b > 100) {\n        while (true) {\n        }\n    }\n}\n")
+    return (f"\n{prefix}pub fn fflag(a: i32): i32 {{\n    let b = a + 1;\n    return b;\n}}\n\n" + stop).encode()
+
+
 class Project:
     """Desired source state = a generator variant + imports added on top (+ the generic overlay:
-    `gmix<T>` appended to the first module main imports, called from main at u64 and bool)."""
+    `gmix<T>` appended to the first module main imports, called from main at u64 and bool; + the
+    flag overlay: `fflag` / `fstop` appended there, called from main)."""
 
-    def __init__(self, root, variants, generic=False):
+    def __init__(self, root, variants, generic=False, flags=False):
         self.root = root
         self.variants = variants
         self.variant = ("none", 1)
         self.added = []  # [(module file, imported module)]
         self.generic = 1 if generic else 0  # gmix body salt; 0 = no overlay
+        self.flags = ("plain", "never") if flags else None  # (fflag, fstop) states; None = no overlay
         self.history = []
         base, _ = variants.get("none", 1)
         self.leaves = sorted(path for path, data in base.items()
@@ -110,15 +134,19 @@ class Project:
         self.importers = sorted(path for path, data in base.items()
                                 if path.endswith(".cx") and module_imports(data))
         self.main = next((path for path in sorted(base) if path.endswith("/src/main.cx")), None)
-        if generic:
+        if generic or flags:
             if self.main is None:
-                raise SetupError("no main.cx for the generic overlay")
+                raise SetupError("no main.cx for the generic / flag overlay")
             provider = module_imports(base[self.main])[0].split("::")[-1]
             found = [path for path in base if Path(path).stem == provider and path.endswith(".cx")]
             if len(found) != 1:
                 raise SetupError(f"generic overlay: {len(found)} files for module {provider}")
             self.provider = (found[0], provider)
-        self.ops = OPS + (("generic",) if generic else ())
+        self.ops = OPS + (("generic",) if generic else ()) + (("flag",) if flags else ())
+
+    def failing(self):
+        """The flag overlay's current state makes main's check fail (E0830 / E0851)."""
+        return self.flags is not None and self.flags[0] != "plain"
 
     def desired(self):
         files, expected = self.variants.get(*self.variant)
@@ -134,6 +162,14 @@ class Project:
             ret = b"    return (total % 200) as i32;\n"
             if ret not in files[self.main]:
                 raise SetupError("generic overlay: main has no return line")
+            files[self.main] = files[self.main].replace(ret, calls + ret)
+        if self.flags:
+            path, module = self.provider
+            files[path] = files[path] + flag_fns(*self.flags)
+            calls = (f"    if ({module}::fflag(7) != 8) {{\n        {module}::fstop(1);\n    }}\n").encode()
+            ret = b"    return (total % 200) as i32;\n"
+            if ret not in files[self.main]:
+                raise SetupError("flag overlay: main has no return line")
             files[self.main] = files[self.main].replace(ret, calls + ret)
         return files, expected
 
@@ -153,7 +189,7 @@ class Project:
         return changed
 
     def snapshot(self):
-        return (self.variant, list(self.added), self.generic)
+        return (self.variant, list(self.added), self.generic, self.flags)
 
     def apply(self, op, rng):
         """Applies `op`; returns a short description (or None when it does not apply here)."""
@@ -166,8 +202,9 @@ class Project:
             self.variant = (edit, salt)
             return f"gen {edit} {salt} ({len(self.write())} files)"
         if op == "revert":
-            self.variant, self.added, self.generic = (
-                self.history.pop() if self.history else (("none", 1), [], 1 if self.generic else 0))
+            self.variant, self.added, self.generic, self.flags = (
+                self.history.pop() if self.history else
+                (("none", 1), [], 1 if self.generic else 0, ("plain", "never") if self.flags else None))
             return f"revert ({len(self.write())} files)"
         if op == "touch":
             path = rng.pick(sorted(self.desired()[0]))
@@ -213,6 +250,13 @@ class Project:
             self.history.append(self.snapshot())
             self.generic = salt
             return f"generic {salt} ({len(self.write())} files)"
+        if op == "flag":
+            state = (rng.pick(FFLAG_STATES), rng.pick(FSTOP_STATES))
+            if state == self.flags:
+                return None
+            self.history.append(self.snapshot())
+            self.flags = state
+            return f"flag {state[0]} {state[1]} ({len(self.write())} files)"
         raise ValueError(op)
 
 
@@ -224,6 +268,7 @@ def build(crux, app, timings):
     result = {"crux_exit": run.returncode}
     if run.returncode:
         result["error"] = (run.stdout + run.stderr)[-2000:]
+        result["codes"] = sorted(set(re.findall(r"\bE\d{4}\b", run.stdout + run.stderr)))
         return result
     counters = json.loads(timings.read_text()).get("counters", {})
     result["built"] = counters.get("cgus_built")
@@ -241,8 +286,20 @@ def build(crux, app, timings):
     return result
 
 
-def compare(incremental, clean, expected):
+def compare(incremental, clean, expected, failing=False):
+    """`failing`: the project is expected not to build (the flag overlay's unsafe / target_feature
+    callee): both builds must fail with the same diagnostic codes, never an accepted incremental build."""
     problems = []
+    if failing:
+        if not incremental.get("crux_exit"):
+            problems.append("incremental build accepted a project the clean build rejects")
+        if incremental.get("codes") != clean.get("codes"):
+            problems.append(f"diagnostics: incremental {incremental.get('codes')} != clean {clean.get('codes')}")
+        if incremental.get("crux_exit") != clean.get("crux_exit"):
+            problems.append(f"crux_exit: incremental {incremental.get('crux_exit')!r} != clean {clean.get('crux_exit')!r}")
+        if not clean.get("codes"):
+            problems.append("clean build failed without a diagnostic code: " + clean.get("error", ""))
+        return problems
     for key in ("crux_exit", "exit", "stdout", "exe"):
         if incremental.get(key) != clean.get(key):
             problems.append(f"{key}: incremental {incremental.get(key)!r} != clean {clean.get(key)!r}")
@@ -275,9 +332,9 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     if app_root.exists():
         retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
-    project = Project(app_root, variants, args.generic)
-    if args.generic:
-        project.write()  # the overlay on the base copy before the cold build
+    project = Project(app_root, variants, args.generic, args.flags)
+    if args.generic or args.flags:
+        project.write()  # the overlays on the base copy before the cold build
     app = app_root / "app"
     timings = work / "timings.json"
     first = build(crux, app, timings)
@@ -302,7 +359,7 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
                 retried(shutil.rmtree, app / ".crux")
             retried(os.replace, aside, app / ".crux")
         _, expected = project.desired()
-        problems = compare(incremental, clean, expected)
+        problems = compare(incremental, clean, expected, project.failing())
         steps.append(f"{what}: built {incremental.get('built')} reused {incremental.get('reused')}")
         if op == "touch" and not problems and incremental.get("built"):
             problems.append(f"touch rebuilt {incremental.get('built')} CGUs (bytes unchanged)")
@@ -332,6 +389,9 @@ def main(argv=None):
     parser.add_argument("--stop-file")
     parser.add_argument("--generic", action="store_true",
                         help="R4c c4: add the gmix<T> overlay and the `generic` op (body salt 1..9)")
+    parser.add_argument("--flags", action="store_true",
+                        help="P2 b4: add the fflag / fstop callee-flag overlay and the `flag` op "
+                             "(unsafe / target_feature / never toggles)")
     args = parser.parse_args(argv)
     crux = Path(args.crux).resolve()
     if not crux.is_file():
@@ -344,8 +404,9 @@ def main(argv=None):
     if args.replay:
         for entry in json.loads(Path(args.replay).read_text()):
             jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
-                         entry.get("max_ops", args.max_ops), entry.get("ops", []), entry.get("generic", False)))
-    jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None, args.generic)
+                         entry.get("max_ops", args.max_ops), entry.get("ops", []), entry.get("generic", False),
+                         entry.get("flags", False)))
+    jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None, args.generic, args.flags)
              for number in range(args.first, args.first + args.sequences)]
     started = time.monotonic()
     log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
@@ -354,7 +415,7 @@ def main(argv=None):
     failures = done = ops_total = 0
     shapes = {}
     try:
-        for seed, number, size, lines, modules, max_ops, recorded, generic in jobs:
+        for seed, number, size, lines, modules, max_ops, recorded, generic, flags in jobs:
             if args.time_limit and time.monotonic() - started > args.time_limit:
                 log.write("stopped: time limit\n")
                 break
@@ -373,7 +434,7 @@ def main(argv=None):
                 shapes[shape] = (variants, base_dir)
             variants, base_dir = shapes[shape]
             sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops,
-                                                  "generic": generic})
+                                                  "generic": generic, "flags": flags})
             problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
             if recorded is not None and ops_done[:len(recorded)] != recorded:
                 problems.append(f"replay diverged from the recorded ops {recorded}")
@@ -389,7 +450,8 @@ def main(argv=None):
                     saved = json.loads(path.read_text()) if path.exists() else []
                     saved.append({"seed": seed, "sequence": number, "size": size, "lines": lines,
                                   "modules": modules, "max_ops": max_ops, "ops": ops_done, "failure": problems[0][:300],
-                                  **({"generic": True} if generic else {})})
+                                  **({"generic": True} if generic else {}),
+                                  **({"flags": True} if flags else {})})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)

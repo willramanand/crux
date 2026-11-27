@@ -147,7 +147,11 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - D-P2.21 (b4) Summaries predict, then verify: a unit's summary is keyed (keyed BLAKE3) on compile context +
   `unit_input_digest` before its bodies run; after borrow + async every skipped unit's input is recomputed and must
   equal the recorded one, else `SummaryStale` -> one rerun without reading summaries. Alt: key on imports' summaries
-  (needs b3's DAG order).
+  (needs b3's DAG order). Invariant (fix round 1): the prediction sees an import only through
+  `interface_surface_hash`, so that surface must cover the importer's CHECK surface, not just the codegen
+  surface: every callee flag a call check reads (`unsafe`, `never`, `target_features`, async / gen / const,
+  `c_variadic`, abi) is on the `fn` line. A new flag the checker reads off a callee goes on that line too;
+  the incremental fuzz `--flags` op toggles them and compares diagnostics against a clean build.
 - D-P2.22 (b4) Skip only "plain" fns (no generics / owner generics, not const / async / gen / closure / instance,
   not a single-`return` body = inline_projection candidate); a plain check that bumps `body_effects` (instances,
   closures, dyn slots, async ops, registries) or a diagnostic taints the unit = never summarized. Alt: replay effects.
@@ -314,3 +318,9 @@ syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios
   failed.
 - Left: quiet-host 1M rerun (`benchmark_builds.py --sizes 1M --scenarios one-body --clock cpu --wait-idle 25`,
   Release), slice 2, debt `## P2 b4 module summaries`.
+- Fix round 1 (review blocker): `interface_surface_hash` lacked `unsafe` / `never` / `target_features` / async /
+  gen / const, so flipping a callee to `unsafe` silently accepted the unchanged importer (E0830 lost, summaries
+  on; same with summaries off for a `never` drop: stale `unreachable` in the importer's cached CGU, exit 3 not 5).
+  Now on the surface line (D-P2.21 invariant). Tests: `test_module_summaries_callee_flags` (E0830 / E0851 / never
+  vs a fresh summaries-off build; CGU case), fuzz op `flag` (`--flags`, in `incremental-fuzz-smoke`); each shown
+  failing on the old surface. Surface hashes change (cache keys), no format bump (cache miss only).

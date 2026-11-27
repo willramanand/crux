@@ -26,7 +26,7 @@ def stub_build(crux, app, timings):
     return {"crux_exit": 0}
 
 
-def stub_compare(incremental, clean, expected):
+def stub_compare(incremental, clean, expected, failing=False):
     global calls
     calls += 1
     return ["injected fault"] if calls == FAIL_AT else []
