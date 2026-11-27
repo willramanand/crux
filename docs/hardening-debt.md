@@ -2505,3 +2505,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - R9 slice 3 editors: `editor-grammars` ctest fails with 39 FAIL lines on fixtures unrelated to gen / yield
   (formatter conditions.cx, closures, generic fixtures, TextMate char literal gate_0529); not triaged against
   main (first local run with npm deps in this worktree) | scripts/check-editor-grammars.py.
+
+## H9.3d COM slice 2 (`h9-3d2`, fast mode)
+- gap: vtable inline per object (no generic statics); static per-T vtable once generic statics land | std com.cx `Object`.
+- gap: `XImpl` methods get no self interface pointer (Clone / QI-like slots cannot return this) | bind_c.cpp `com_server`.
+- gap: `XImpl` params raw C pointers; SAL-proved safe params (`&T` / Slice) wait H9-2 | bind_c.cpp `com_server`.
+- perf: ~8 ms check per generic thunk (all-interface servers 18.6 s -> 51 s), reason servers are opt-in | checker.
+- gap: QI bases by slot-list prefix (libclang gives no base for C vtables); same-shape unrelated ifaces would match | bind_c.cpp.
+- gap: `--com-implement` on interface with no vtable slots found gives no specific warning | bind_c.cpp `com_finish`.
+- skipped: reviewer high pass (fast mode); COM runs Windows only | test_compiler `test_com_objects`.

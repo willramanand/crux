@@ -164,7 +164,7 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
     GPU-side state).
 - Still `unsafe`: `Com.from_raw` / `adopt_out` / `adopt_ptr`, `this_ptr` / `void_slot` / `out_slot`, direct vtable
   slot calls, raw `extern C` functions (`CreateDXGIFactory2`, `D3D12CreateDevice`), `impl unsafe com::Interface`.
-- Crux-implemented interfaces (D-C73 [L]): `com::Object<T: IStreamImpl>` = `c struct { vtbl: const IStreamVtbl*,
+- Crux-implemented interfaces (D-C73 [L]; as built: D-C398, `com::Object<V, T>` with the vtable inline): `com::Object<T: IStreamImpl>` = `c struct { vtbl: const IStreamVtbl*,
   refs: Atomic<u32>, value: T }`; one static vtable per `T` of `extern C fn` thunks defined inside the generic
   (Codegen rule 2 "local C-ABI-only functions", per-instance, mangled, never exported; spec rule 2 gains this
   sentence when H9.3d lands). QueryInterface answers the interface chain + IUnknown; panics never cross the vtable
@@ -542,6 +542,20 @@ Each row: case — expected — test (step).
   per-method `status = true` flag: the overlay names methods by `interface` + `method` already. F-029 (same step):
   the D-C354 / D-C360 pointer-free walk visits C11 anonymous members (RF1.e `R_N`; a union is never pointer-free).
   `generator_version` 6.
+- D-C398 (H9.3d) Crux-implemented COM objects. Generic `c struct` allowed (field-order C layout of the substituted
+  fields; a bare `T` field = its argument's layout); no generic `c union` / distinct, no layout annotations or
+  bit-fields on one (E0609), and an instance never crosses C by value. `com::Object<V, T>` = `{ lpVtbl: const V*,
+  refs: u32 (atomic), vtbl: V, value: T }`, one allocation, interface pointer = object address; the vtable lives
+  in the object (no generic statics yet; static per-T vtable = debt). `T: Share + Transfer` (slots run on any
+  thread, last Release drops anywhere). Boundary checks abort (no wrap to freed memory): AddRef from 0, count at
+  2^31 - 1, Release at 0 (also from the value's destructor). QI: null `ppv` = E_POINTER, nothing written; null
+  `riid` = null written + E_POINTER; IUnknown + the interface + bases = same pointer AddRef'd; else null +
+  E_NOINTERFACE. Panic in a slot aborts (N26, spec "Panics abort"). bind-c `--com-implement X` (opt-in per
+  interface: all-interface generation measured 2.9 -> 5.7 MB SDK binding, check 18.6 s -> 51 s; IStream alone
+  within noise) emits `XImpl` (slot methods with raw C params), `X_impl_<Slot><T>` thunks, `X.implement(value)`;
+  bases for QI = bound interfaces with own slots whose slot list prefixes X's (never an IUnknown-only marker like
+  IAgileObject: its IID promises behaviour). `com::new_owner(value)` = IUnknown-only owner (Ptah P-006 DirectWrite
+  `referenceKey` owner). `generator_version` 7.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)
@@ -592,9 +606,16 @@ Each row: case — expected — test (step).
   H6.1 (debt row). h6-1b slice 1 done: generic body form (`extern <abi> fn f<T>` / methods of generic types, one
   `linkonce_odr hidden` thunk per instance with its convention, bare `T` in the signature = E0609), named by
   `f<T>` values (codegen-control.md H6.1c, D-C369), spec rule 2 sentence; test_compiler
-  `test_generic_abi_body_form_run`. Left = slice 2: `com::Object<T>` (generic `c struct` is E0609 today:
-  plain struct behind `T*` or lift it), static per-T vtable, QI / AddRef / Release over `Atomic<u32>`, N25, N26,
-  WIC consuming a Crux `IStream`.
+  `test_generic_abi_body_form_run`. Slice 2 (h9-3d2, D-C398) done: generic `c struct` lift, `com::Object` /
+  `new_object` / `new_owner` (std com.cx), bind-c `--com-implement` servers. Tests: test_compiler
+  `test_com_objects` (refcount, QI N25 incl. null riid / ppv, drop on last Release; aborts: overflow, AddRef on 0,
+  Release on 0, panic in a slot N26), `test_c_struct_decls` (generic layout run + rejects),
+  `test_interface_requirement_fn_and_opaque_params` (checker fixes on the way: bound requirement fn-type params
+  lost -> crash; `O*?` opaque pointee -> E0607); bind-c-com (C++ twin drives a Crux ICounter through the MSVC
+  member ABI incl. hidden RetVal; opt-in / skip legs); bind-c-com-sdk (WIC CreateDecoderFromStream decodes the PNG
+  through a Crux IStream; QI IUnknown / ISequentialStream / IStream same pointer, other IID E_NOINTERFACE + null).
+  Left (debt rows): static per-T vtable, `XImpl` methods cannot reach their own interface pointer (Clone / QI-like
+  slots), SAL-proved safe `XImpl` params, generic-thunk check cost (~8 ms each).
 - Pay-for-what-you-use: hello `--release` 156672 bytes before and after.
 
 ### H9.3e safe `Com<X>` calls (h9-6)
