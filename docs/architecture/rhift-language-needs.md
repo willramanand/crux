@@ -137,6 +137,23 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
   `as_mut_slice`; any other owner keeps E0419 (D727). `index` / `index_mut` borrow through the pointer
   (views of linear elements are staged), so their out-of-range panic is now an assert (P0009, same text).
   Std `Store<T>` does not exist yet (R5): its handle tables get the same rule when it lands.
+- D1075 (L-7 s3): const fn v1 runs integer / bool scalars only (params, result, locals); a float, struct /
+  array literal, pointer op, `unsafe`, `defer`, labeled jump or non-const call in the body is E0901 naming
+  the construct (floats + aggregates = slice 4). The fn still compiles and runs as a plain fn.
+- D1076 (L-7 s3): a const item calling a const fn checks in the body pass, after its unit's const fn bodies
+  and before other bodies; so struct-field / signature array lengths cannot call a const fn yet (E0901),
+  body-local array lengths, block / module `static_assert` and const items can.
+- D1077 (L-7 s3): evaluation follows run-time semantics: `+ - * / %` and integer `as` out of range,
+  division by zero and bad shift counts are E0835 (the trap, at compile time); `+% -% *%` wrap.
+
+### L-7 slice 3 implementation notes
+- `src/const_eval.{hpp,cpp}`: `Machine` walks checked trees (locals by symbol, `x op= v` via the empty
+  `PlaceValue` the checker inserts), `Subset` = the v1 check. Program::const_functions maps link name ->
+  fn; `const_ready` set after the body checks and passes the subset (checker `const_fn_subset`).
+- Checker `run()`: const fns first, then `call_constants` (`holds_const_call`), then other bodies.
+  `run_const_calls` runs a non-folded tree holding a const fn call (const items, `static_assert`);
+  array lengths go through `ready_const_fn` + `const_eval::call` in `fold_length_value`.
+- No per-(fn, args) cache yet (doc above): each constant context re-runs (budget bounds it).
 
 - D1072 (L-7 s2): a dylib table is a `reflect c struct` whose fields are all `pub` (E0872 names a private
   one): std::reflect lists only pub fields, and a field std skips would stay uninitialized. Tables

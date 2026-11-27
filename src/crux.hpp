@@ -1432,6 +1432,10 @@ struct Function {
     bool scope_body = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
+    // L-7 slice 3: `const fn`; const_ready once its checked body passed the v1 subset
+    // (const_eval::refused_construct), so constant contexts may run it.
+    bool const_fn = false;
+    bool const_ready = false;
     // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
     // E0802 by the checker); a call outside a context enabling them is E0851.
     std::vector<std::string> target_features = {};
@@ -2101,6 +2105,9 @@ struct Program {
     std::vector<std::unique_ptr<Enumeration>> enumeration_instances;
     // R4d d3: capturing closures' environment structs (`mod.$closure<N>$env`), made in bodies.
     std::vector<std::unique_ptr<Structure>> closure_environments;
+    // L-7 slice 3: every `const fn` by link name (registered when its unit's bodies start),
+    // for the const_eval interpreter's calls; `const_ready` says whether it may run.
+    std::unordered_map<std::string, Function*> const_functions;
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;

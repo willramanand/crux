@@ -484,7 +484,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0832` | byte-level operation or `T: Plain` bound on a non-`Plain` type | [14](14-unsafe-raw-memory.md) |
 | `E0833` | reference (`&`, `&mut`, method `self`) to a `@layout::packed` field below its type's alignment, or a packed field / struct that needs cleanup (copy the field out: `let v = s.f;`, or `&raw`); any `&` / `&mut` / `&raw` of a `@layout::bits` field | [14](14-unsafe-raw-memory.md) |
 | `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [14](14-unsafe-raw-memory.md) |
-| `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
+| `E0835` | `static_assert` failed or its condition is not a constant; a `const fn` evaluation failed (step / depth budget, overflow) | [14](14-unsafe-raw-memory.md) |
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
 | `E0841` | a `@layout::gpu` field whose CPU offset, array stride or type breaks the GPU rule (std140 / std430 / scalar): misaligned offset, std140 array stride 4 vs 16, a member inside the padding after a struct / array, `bool`, a pointer or bitfield; the text names the CPU and GPU values and the fix | [14](14-unsafe-raw-memory.md) |
 | `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits | [14](14-unsafe-raw-memory.md) |

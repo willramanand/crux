@@ -1,0 +1,430 @@
+// L-7 slice 3: the `const fn` interpreter (const_eval.hpp).
+#include "const_eval.hpp"
+
+#include <unordered_map>
+
+namespace crux::const_eval {
+namespace {
+
+Wide low_of(const Type& t) {
+    if (t.name == "bool" || !t.signed_int()) {
+        return 0;
+    }
+    return -(Wide{1} << (t.bits() - 1));
+}
+Wide high_of(const Type& t) {
+    if (t.name == "bool") {
+        return 1;
+    }
+    return t.signed_int() ? (Wide{1} << (t.bits() - 1)) - 1 : (Wide{1} << t.bits()) - 1;
+}
+// Two's complement truncation to t's width (wrapping operators, `<<`, `~`).
+Wide wrap(Wide v, const Type& t) {
+    using Bits = unsigned _BitInt(256);
+    const Bits r = static_cast<Bits>(v) & ((Bits{1} << t.bits()) - 1);
+    return t.signed_int() && r > static_cast<Bits>(high_of(t))
+               ? static_cast<Wide>(r) - (Wide{1} << t.bits())
+               : static_cast<Wide>(r);
+}
+bool scalar(const Type& t) {
+    return t.form == Type::Named && (t.integer() || t.name == "bool");
+}
+
+struct Failure {
+    std::string why;
+    Span at;
+};
+enum class Flow { Normal, Break, Continue, Return };
+
+struct Machine {
+    const Resolve& resolve;
+    uint64_t steps = 0;
+    int depth = 0;
+    std::unordered_map<int, Wide>* locals = nullptr;
+    std::optional<Wide> place_value;
+    Wide returned = 0;
+
+    [[noreturn]] void fail(std::string why, Span at) {
+        throw Failure{std::move(why), at};
+    }
+    void tick(Span at) {
+        if (++steps > step_budget) {
+            fail("const fn evaluation ran over its budget of " + std::to_string(step_budget) +
+                     " steps (an endless loop?)",
+                 at);
+        }
+    }
+    Wide checked(Wide v, const Type& t, const std::string& op, Span at) {
+        if (v < low_of(t) || v > high_of(t)) {
+            fail("'" + op + "' overflows " + t.name.str() + " in const fn evaluation", at);
+        }
+        return v;
+    }
+    Wide binary(const Expr& e) {
+        const std::string& op = e.text;
+        if (op == "&&" || op == "||") {
+            const Wide a = value(*e.args[0]);
+            if ((op == "&&") == (a == 0)) {
+                return a != 0;
+            }
+            return value(*e.args[1]) != 0;
+        }
+        const Wide a = value(*e.args[0]), b = value(*e.args[1]);
+        const Type& t = e.args[0]->type;
+        if (op == "==") {
+            return a == b;
+        }
+        if (op == "!=") {
+            return a != b;
+        }
+        if (op == "<") {
+            return a < b;
+        }
+        if (op == "<=") {
+            return a <= b;
+        }
+        if (op == ">") {
+            return a > b;
+        }
+        if (op == ">=") {
+            return a >= b;
+        }
+        if (op == "+%" || op == "-%" || op == "*%") {
+            return wrap(op == "+%" ? a + b : op == "-%" ? a - b : a * b, t);
+        }
+        if (op == "+") {
+            return checked(a + b, t, op, e.span);
+        }
+        if (op == "-") {
+            return checked(a - b, t, op, e.span);
+        }
+        if (op == "*") {
+            // Operands fit 64 bits, so the 256-bit product is exact.
+            return checked(a * b, t, op, e.span);
+        }
+        if (op == "/" || op == "%") {
+            if (b == 0) {
+                fail("division by zero in const fn evaluation", e.span);
+            }
+            return checked(op == "/" ? a / b : a % b, t, op, e.span);
+        }
+        if (op == "<<" || op == ">>") {
+            if (b < 0 || b >= t.bits()) {
+                fail("shift by " + std::to_string(static_cast<long long>(b)) +
+                         " out of range for " + t.name.str(),
+                     e.span);
+            }
+            return op == "<<" ? wrap(a << static_cast<int>(b), t) : a >> static_cast<int>(b);
+        }
+        if (op == "&") {
+            return a & b;
+        }
+        if (op == "|") {
+            return a | b;
+        }
+        if (op == "^") {
+            return a ^ b;
+        }
+        fail("operator '" + op + "' is not supported in const fn evaluation", e.span);
+    }
+    Wide value(const Expr& e) {
+        tick(e.span);
+        if (e.constant) {
+            return *e.constant;
+        }
+        switch (e.kind) {
+        case Expr::Boolean:
+            return e.text == "true";
+        case Expr::PlaceValue:
+            if (e.args.empty() && place_value) {
+                return *place_value;
+            }
+            if (e.args.size() == 1) {
+                return value(*e.args[0]);
+            }
+            break;
+        case Expr::Name:
+            if (locals) {
+                if (const auto found = locals->find(e.symbol); found != locals->end()) {
+                    return found->second;
+                }
+            }
+            break;
+        case Expr::Unary: {
+            const Wide a = value(*e.args[0]);
+            if (e.text == "!") {
+                return a == 0;
+            }
+            if (e.text == "-") {
+                return checked(-a, e.type, "-", e.span);
+            }
+            if (e.text == "~") {
+                return wrap(~a, e.type);
+            }
+            break;
+        }
+        case Expr::Binary:
+            return binary(e);
+        case Expr::Cast:
+            if (scalar(e.type) && scalar(e.args[0]->type)) {
+                const Wide a = value(*e.args[0]);
+                // Spec section 5: integer `as` is a checked conversion (traps when out of range).
+                return e.type.name == "bool" ? Wide(a != 0) : checked(a, e.type, "as", e.span);
+            }
+            break;
+        case Expr::Call:
+            if (const Function* f = resolve(e)) {
+                std::vector<Wide> args;
+                for (const auto& arg : e.args) {
+                    args.push_back(value(*arg));
+                }
+                return invoke(*f, args, e.span);
+            }
+            break;
+        default:
+            break;
+        }
+        fail("this expression is not a compile-time value", e.span);
+    }
+    Wide invoke(const Function& f, const std::vector<Wide>& args, Span at) {
+        if (++depth > depth_budget) {
+            fail("const fn evaluation nested deeper than " + std::to_string(depth_budget) +
+                     " calls (endless recursion?)",
+                 at);
+        }
+        std::unordered_map<int, Wide> frame;
+        for (size_t i = 0; i < f.parameters.size() && i < args.size(); ++i) {
+            frame[f.parameters[i].symbol] = args[i];
+        }
+        auto* saved = std::exchange(locals, &frame);
+        const Flow flow = f.body ? statement(*f.body) : Flow::Normal;
+        locals = saved;
+        --depth;
+        if (flow != Flow::Return) {
+            fail("const fn '" + f.name + "' ended without returning a value", f.span);
+        }
+        return returned;
+    }
+    Flow statements(const std::vector<std::unique_ptr<Stmt>>& list) {
+        for (const auto& st : list) {
+            if (const Flow flow = statement(*st); flow != Flow::Normal) {
+                return flow;
+            }
+        }
+        return Flow::Normal;
+    }
+    Flow statement(const Stmt& st) {
+        tick(st.span);
+        switch (st.kind) {
+        case Stmt::Block:
+            return statements(st.statements);
+        case Stmt::Binding:
+            (*locals)[st.symbol] = st.expr ? value(*st.expr) : 0;
+            return Flow::Normal;
+        case Stmt::Expression:
+            if (st.expr) {
+                value(*st.expr);
+            }
+            return Flow::Normal;
+        case Stmt::Assign: {
+            const Expr& place = *st.place;
+            auto found = locals->find(place.symbol);
+            if (place.kind != Expr::Name || found == locals->end()) {
+                fail("assignment target is not a local in const fn evaluation", place.span);
+            }
+            // `x op= v` checked into `x = PlaceValue op v` (the empty PlaceValue = x's value).
+            auto saved = std::exchange(place_value, found->second);
+            const Wide v = value(*st.expr);
+            place_value = saved;
+            found->second = v;
+            return Flow::Normal;
+        }
+        case Stmt::If:
+            if (value(*st.condition) != 0) {
+                return st.body ? statement(*st.body) : Flow::Normal;
+            }
+            return st.otherwise ? statement(*st.otherwise) : Flow::Normal;
+        case Stmt::While:
+            while (value(*st.condition) != 0) {
+                const Flow flow = st.body ? statement(*st.body) : Flow::Normal;
+                if (flow == Flow::Break) {
+                    break;
+                }
+                if (flow == Flow::Return) {
+                    return flow;
+                }
+            }
+            return Flow::Normal;
+        case Stmt::Break:
+            return Flow::Break;
+        case Stmt::Continue:
+            return Flow::Continue;
+        case Stmt::Return:
+            returned = st.expr ? value(*st.expr) : 0;
+            return Flow::Return;
+        default:
+            break;
+        }
+        fail("this statement cannot run in const fn evaluation", st.span);
+    }
+};
+
+// The v1 subset check over a checked body: same constructs the Machine runs.
+struct Subset {
+    const Resolve& resolve;
+    std::optional<std::pair<Span, std::string>> found;
+    void refuse(Span at, std::string what) {
+        if (!found) {
+            found.emplace(at, std::move(what));
+        }
+    }
+    void expression(const Expr& e) {
+        if (found || e.constant) {
+            return;
+        }
+        switch (e.kind) {
+        case Expr::Integer:
+        case Expr::Boolean:
+        case Expr::Name:
+            break;
+        case Expr::PlaceValue:
+            if (e.args.size() > 1) {
+                refuse(e.span, "this expression");
+                return;
+            }
+            break;
+        case Expr::Float:
+            refuse(e.span, "a float value (const fn v1 runs integers and bools)");
+            return;
+        case Expr::Unary:
+        case Expr::Binary:
+        case Expr::Cast:
+            if (!scalar(e.type)) {
+                refuse(e.span, "a non-scalar value (const fn v1 runs integers and bools)");
+                return;
+            }
+            break;
+        case Expr::Call:
+            if (!resolve(e)) {
+                refuse(e.span, "a call to a function that is not a `const fn`");
+                return;
+            }
+            break;
+        case Expr::Initializer:
+        case Expr::ArrayLiteral:
+        case Expr::ArrayRepeat:
+            refuse(e.span, "a struct / array literal (const fn aggregates are not implemented)");
+            return;
+        case Expr::RawAddress:
+        case Expr::Dereference:
+        case Expr::PointerMethod:
+            refuse(e.span, "a pointer operation");
+            return;
+        case Expr::New:
+            refuse(e.span, "a heap allocation");
+            return;
+        default:
+            refuse(e.span, "this expression");
+            return;
+        }
+        if (e.kind == Expr::Name && !scalar(e.type)) {
+            refuse(e.span, "a non-scalar value (const fn v1 runs integers and bools)");
+            return;
+        }
+        for (const auto& arg : e.args) {
+            if (arg) {
+                expression(*arg);
+            }
+        }
+    }
+    void statement(const Stmt& st) {
+        if (found) {
+            return;
+        }
+        switch (st.kind) {
+        case Stmt::Block:
+            if (st.unsafe_block) {
+                refuse(st.span, "an `unsafe` block");
+                return;
+            }
+            break;
+        case Stmt::Binding:
+        case Stmt::Expression:
+        case Stmt::If:
+        case Stmt::While:
+        case Stmt::Return:
+            break;
+        case Stmt::Assign:
+            if (!st.place || st.place->kind != Expr::Name) {
+                refuse(st.span, "an assignment to a field or element (const fn v1 writes locals)");
+                return;
+            }
+            break;
+        case Stmt::Break:
+        case Stmt::Continue:
+            if (!st.label.empty()) {
+                refuse(st.span, "a labeled `break` / `continue`");
+                return;
+            }
+            break;
+        case Stmt::Defer:
+            refuse(st.span, "a `defer`");
+            return;
+        default:
+            refuse(st.span, "this statement");
+            return;
+        }
+        for (const E* e : {&st.expr, &st.condition, &st.place}) {
+            if (*e) {
+                expression(**e);
+            }
+        }
+        for (const auto& child : st.statements) {
+            statement(*child);
+        }
+        for (const S* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
+            if (*child) {
+                statement(**child);
+            }
+        }
+    }
+};
+
+} // namespace
+
+Outcome expression(const Expr& e, const Resolve& resolve) {
+    Machine machine{resolve};
+    try {
+        return {machine.value(e), {}, {}};
+    } catch (const Failure& failure) {
+        return {std::nullopt, failure.why, failure.at};
+    }
+}
+
+Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve) {
+    Machine machine{resolve};
+    try {
+        return {machine.invoke(f, args, f.span), {}, {}};
+    } catch (const Failure& failure) {
+        return {std::nullopt, failure.why, failure.at};
+    }
+}
+
+std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
+                                                              const Resolve& resolve) {
+    Subset subset{resolve};
+    if (!scalar(f.result)) {
+        subset.refuse(f.span, "a non-scalar result (const fn v1 returns integers and bools)");
+    }
+    for (const auto& p : f.parameters) {
+        if (!scalar(p.type)) {
+            subset.refuse(f.span, "a non-scalar parameter (const fn v1 takes integers and bools)");
+        }
+    }
+    if (f.body) {
+        subset.statement(*f.body);
+    }
+    return subset.found;
+}
+
+} // namespace crux::const_eval

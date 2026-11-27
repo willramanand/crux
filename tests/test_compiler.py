@@ -21845,6 +21845,54 @@ fn main(): i32 {
         # `reflect` is contextual: a plain name elsewhere; `reflect fn` keeps its E0901.
         self.accept('module app; fn main() { let reflect = 1; }')
 
+    def test_const_fn_interpreter(self):
+        # L-7 slice 3 (D1055, D1075-D1077): `const fn` over integer / bool scalars runs in const
+        # initializers, static_assert (module + block) and body-local array lengths; still a
+        # plain fn at run time. Budget / depth / overflow = E0835, outside the subset = E0901.
+        program='''module app;
+const fn square(x: i32): i32 { return x * x; }
+const fn fib(n: u32): u64 {
+    var a: u64 = 0;
+    var b: u64 = 1;
+    var i: u32 = 0;
+    while (i < n) {
+        let t = a + b;
+        a = b;
+        b = t;
+        i += 1;
+        if (i > 1000) { break; }
+    }
+    return a;
+}
+const fn pick(n: i32): i32 {
+    if (n > 10) { return square(n) - 1; } else { return n + fib(10) as i32; }
+}
+const N: i32 = square(7) + 1;
+const F: u64 = fib(20);
+static_assert(fib(10) == 55, "fib");
+static_assert(pick(3) == 58, "pick");
+fn main(): i32 {
+    static_assert(square(4) == 16, "block");
+    let buf: u8[square(3)] = [0; 9];
+    if (N != 50 || F != 6765) { return 1; }
+    var k: i32 = 5;
+    if (square(k) != 25) { return 2; }
+    return buf.len() as i32 + pick(11) - 120;
+}'''
+        self.native(program,9)
+        head='module app;\nfn plain(x: i32): i32 { return x; }\n'
+        for body,const,code,text in (
+                ('var i = 0; while (true) { i += 0; } return n;','','E0835','budget of 1000000 steps'),
+                ('return f(n + 1);','','E0835','deeper than 256 calls'),
+                ('return plain(n);','','E0901','not a `const fn`'),
+                ('unsafe { return n; }','','E0901','`unsafe` block')):
+            data=self.reject(head+'const fn f(n: i32): i32 { %s }\nconst A: i32 = f(1);\nfn main() {}'%body,code,
+                             status='unsupported' if code=='E0901' else 'error')
+            self.assertTrue(any(text in d['message'] for d in data['diagnostics']),data)
+        data=self.reject('module app;\nconst fn big(n: u8): u8 { return n * 100; }\nstatic_assert(big(3) == 1, "x");\nfn main() {}','E0835')
+        self.assertIn("overflows u8",data['diagnostics'][0]['message'])
+        self.reject('module app;\nconst fn one(): i32 { return 1; }\nstatic_assert(one() == 2, "no");\nfn main() {}','E0835')
+
     def test_target_os_selection_native(self):
         expected=1 if os.name=='nt' else 2
         self.native(f'''module targets;

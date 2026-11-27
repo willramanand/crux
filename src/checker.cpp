@@ -1,4 +1,5 @@
 #include "annotations.hpp"
+#include "const_eval.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 #include "layout.hpp"
@@ -1430,6 +1431,21 @@ struct PlaceholderScope {
         fold_placeholder = saved;
     }
 };
+// L-7 slice 3: the ready const fn (checked body, v1 subset) `name` spells from `unit`.
+const Function* ready_const_fn(Program& program, Unit& unit, const std::string& name) {
+    const Module* owner = &unit.module;
+    std::string member = name;
+    if (const auto selected = module_member(program, unit, name)) {
+        owner = selected->first;
+        member = selected->second;
+    }
+    for (const auto& f : owner->functions) {
+        if (f.name == member && f.const_fn && f.const_ready) {
+            return &f;
+        }
+    }
+    return nullptr;
+}
 Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     auto& source = *unit.source;
     auto invalid = [&](const std::string& what) {
@@ -1644,10 +1660,34 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             }
             return Wide(*query == "size_of" ? types.alloc_size(*laid) : types.alignment(*laid));
         }
+        if (const Function* f = ready_const_fn(program, unit, e.text)) {
+            // L-7 slice 3: a const fn whose body is checked runs here (body-local types).
+            if (e.args.size() != f->parameters.size()) {
+                source.fail("E0102",
+                            "const fn '" + f->name + "' takes " +
+                                std::to_string(f->parameters.size()) + " arguments",
+                            e.span);
+            }
+            std::vector<Wide> values;
+            for (const auto& arg : e.args) {
+                values.push_back(fold_length_value(program, unit, *arg, locals));
+            }
+            const auto outcome = const_eval::call(*f, values, [&](const Expr& call) {
+                const auto found = program.const_functions.find(call.link_name);
+                return found != program.const_functions.end() && found->second->const_ready
+                           ? found->second
+                           : nullptr;
+            });
+            if (!outcome.value) {
+                source.fail("E0835", "array length: " + outcome.error, e.span);
+            }
+            return *outcome.value;
+        }
         [[fallthrough]];
     case Expr::MethodCall:
         source.fail("E0901",
-                    "array lengths cannot call functions; const fn evaluation is not implemented",
+                    "array lengths call only a `const fn` whose body is checked (a body-local "
+                    "type); this call cannot run at compile time",
                     e.span);
     default:
         break;
@@ -11876,6 +11916,7 @@ class Checker {
         }
         expression(e->args[0], Type{"bool"});
         const std::string& message = e->args[1]->text;
+        run_const_calls(e->args[0], "static_assert"); // L-7 slice 3: const fn calls
         if (!e->args[0]->constant) {
             s.fail("E0835", "static_assert condition is not a constant: " + message,
                    e->args[0]->span);
@@ -16516,6 +16557,13 @@ class Checker {
                 c.late = true;
                 continue;
             }
+            // L-7 slice 3: a call to a `const fn` runs once that fn's body is checked: the
+            // constant waits for the body pass (run(), const fns first).
+            if (!c.placeholder && !c.poisoned && holds_const_call(*c.expr)) {
+                call_constants.push_back(&c);
+                call_names.insert(c.name);
+                continue;
+            }
             check_constant(c);
         }
         // Unused aliases still report cycles and bounds; importers find them resolved. A
@@ -16535,6 +16583,86 @@ class Checker {
         constant_initializer = false;
         if (!scopes.back().contains(c.name)) {
             scopes.back()[c.name] = {c.type, -1, false, {}, {}, c.link_name, true};
+        }
+    }
+    // L-7 slice 3: const items calling a `const fn` (or naming such an item), checked in the
+    // body pass after this unit's const fn bodies.
+    std::vector<Constant*> call_constants;
+    std::unordered_set<std::string> call_names;
+    bool holds_const_call(const Expr& e) {
+        if (e.kind == Expr::Call && !local_root(e.text)) {
+            if (const auto found = functions.find(e.text);
+                found != functions.end() && found->second->const_fn) {
+                return true;
+            }
+            if (const auto selected = module_member(program, unit, e.text);
+                selected && selected->first != &module) {
+                for (const auto& f : selected->first->functions) {
+                    if (f.name == selected->second && f.const_fn) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (e.kind == Expr::Name && call_names.contains(e.text)) {
+            return true;
+        }
+        return std::any_of(e.args.begin(), e.args.end(),
+                           [&](const E& arg) { return arg && holds_const_call(*arg); });
+    }
+    // The const_eval resolvers: `any` = every const fn (the v1 subset check of a body), else
+    // only one whose checked body passed it (evaluation).
+    const Function* const_callee(const Expr& call, bool any) const {
+        if (call.kind != Expr::Call || call.link_name.empty()) {
+            return nullptr;
+        }
+        const auto found = program.const_functions.find(call.link_name);
+        if (found == program.const_functions.end() || (!any && !found->second->const_ready)) {
+            return nullptr;
+        }
+        return found->second;
+    }
+    // Runs a checked constant expression that did not fold through `const fn` calls; an
+    // evaluation failure is E0835 naming `what` (the constant context).
+    void run_const_calls(E& e, const std::string& what) {
+        if (e->constant || e->floating_constant || !calls_const_fn(*e)) {
+            return;
+        }
+        const auto outcome =
+            const_eval::expression(*e, [&](const Expr& call) { return const_callee(call, false); });
+        if (!outcome.error.empty()) {
+            s.fail("E0835", what + ": " + outcome.error,
+                   outcome.at.end > outcome.at.start ? outcome.at : e->span);
+        }
+        if (outcome.value && e->type.form == Type::Named &&
+            (e->type.integer() || e->type.name == "bool")) {
+            e->constant = *outcome.value;
+        }
+    }
+    bool calls_const_fn(const Expr& e) const {
+        return const_callee(e, true) ||
+               std::any_of(e.args.begin(), e.args.end(),
+                           [&](const E& arg) { return arg && calls_const_fn(*arg); });
+    }
+    // L-7 slice 3: a const fn's checked body within the v1 subset may run at compile time
+    // (const_ready); anything else is E0901 naming the construct.
+    void const_fn_subset(Function& f) {
+        if (!f.generics.empty()) {
+            s.fail("E0901", "a generic `const fn` is not implemented", f.span);
+        }
+        if (const auto refused = const_eval::refused_construct(
+                f, [&](const Expr& call) { return const_callee(call, true); })) {
+            s.fail("E0901",
+                   "const fn '" + f.name + "' uses " + refused->second +
+                       ", which cannot run at compile time",
+                   refused->first);
+        }
+        f.const_ready = true;
+    }
+    void check_call_constants() {
+        for (Constant* c : std::exchange(call_constants, {})) {
+            const Unwind restore(*this);
+            check_constant(*c);
         }
     }
     // D671: const items whose initializer holds memory::size_of / align_of / offset_of, checked
@@ -17029,9 +17157,15 @@ class Checker {
                    "not implemented",
                    c.span);
         }
-        constant_initializer = true;
+        // L-7 slice 3: an initializer calling a const fn checks as ordinary code (its calls
+        // resolve), then the interpreter runs it.
+        const bool calls = call_names.contains(c.name);
+        constant_initializer = !calls;
         expression(c.expr, c.type);
         constant_initializer = false;
+        if (calls) {
+            run_const_calls(c.expr, "constant '" + c.name + "'");
+        }
         if (!c.expr->constant && !c.expr->floating_constant) {
             s.fail("E0901",
                    "constant requires a scalar constant expression; function evaluation is not "
@@ -17078,7 +17212,31 @@ class Checker {
         auto* index = program.resolutions;
         const bool focused = index && index->probing && index->probe_focus &&
                              !program.units.empty() && &unit == program.units[0].get();
+        // L-7 slice 3: const fn bodies first (registered program-wide by link name), then the
+        // const items calling them, then every other body (which may use those items).
+        std::vector<Function*> order;
         for (auto& f : module.functions) {
+            if (f.const_fn) {
+                order.push_back(&f);
+                if (!f.link_name.empty()) {
+                    program.const_functions[f.link_name] = &f;
+                }
+            }
+        }
+        const size_t const_count = order.size();
+        for (auto& f : module.functions) {
+            if (!f.const_fn) {
+                order.push_back(&f);
+            }
+        }
+        for (size_t at = 0; at <= order.size(); ++at) {
+            if (at == const_count) {
+                check_call_constants();
+            }
+            if (at == order.size()) {
+                break;
+            }
+            Function& f = *order[at];
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
             if (f.builtin && !unit.shipped_std) {
@@ -17108,7 +17266,10 @@ class Checker {
                 continue;
             }
             const Unwind restore(*this);
-            recover(s, [&] { body(f); });
+            const bool checked = recover(s, [&] { body(f); });
+            if (f.const_fn && checked) {
+                recover(s, [&] { const_fn_subset(f); });
+            }
         }
         if (!focused) {
             for (auto& assertion : module.static_asserts) {

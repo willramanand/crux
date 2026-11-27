@@ -1,0 +1,42 @@
+#pragma once
+// L-7 slice 3: the `const fn` interpreter (docs/architecture/rhift-language-needs.md `## L-7`).
+// Walks a const fn's checked body (Expr / Stmt trees after the checker typed them) over
+// integer and bool scalars: locals, arithmetic, comparisons, `if` / `while` / `break` /
+// `continue` / `return`, calls to other checked const fns. Fixed budget (D1055): 1M steps and
+// call depth 256 per top-level evaluation; going over is an error, never a hang.
+#include "crux.hpp"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace crux::const_eval {
+
+constexpr uint64_t step_budget = 1'000'000;
+constexpr int depth_budget = 256;
+
+// The checked const fn a Call names (by its resolved callee), or nullptr when the callee is
+// no const fn whose body is ready to run.
+using Resolve = std::function<const Function*(const Expr& call)>;
+
+struct Outcome {
+    std::optional<Wide> value;
+    // Set when evaluation started but failed (budget, overflow, division by zero): the
+    // reason, reported by the caller as a diagnostic naming its constant context.
+    std::string error;
+    Span at = {};
+};
+
+// Evaluates a checked expression with no locals (a const initializer, a static_assert
+// condition): folded constants, operators, calls to const fns.
+Outcome expression(const Expr& e, const Resolve& resolve);
+// Calls `f` with already folded argument values.
+Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve);
+
+// The first construct of a checked const fn body outside the v1 subset (E0901 names it), as
+// (span, what); nullopt when the whole body can run at compile time.
+std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
+                                                              const Resolve& resolve);
+
+} // namespace crux::const_eval

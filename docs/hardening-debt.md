@@ -2308,3 +2308,15 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   (tests/test_fmt_cx.py has no `reflect` case).
 - dylib: no test that a table with a field order differing from pointer-word order (impossible today:
   every field is one word) writes by offset; covered only by shape rules (src/checker.cpp symbol_table_shape).
+
+## L-7 slice 3 const fn interpreter (l7-s3)
+- const fn: a const item in module B naming a call-constant of module A (`a::N`, N = `f(1)`) is checked in
+  B's constants phase before A's bodies -> not folded (src/checker.cpp `holds_const_call` / `call_constants`).
+- const fn: LSP focused mode (`probe_focus`) skips const fn bodies outside focus -> call-constants then E0901
+  (src/checker.cpp run() order loop).
+- const fn: no per-(fn, args) result cache (doc says cached); repeated constant contexts re-run (const_eval.cpp).
+- const fn: no tests for fmt-cx / LSP hover on `const fn`, `break` / `continue` evaluation, negative array length
+  from a const fn, generic const fn E0901 (src/const_eval.cpp, tests/test_compiler.py test_const_fn_interpreter).
+- const fn: depth 256 recursion is native C++ recursion in Machine::value/invoke (~deep stack per call level;
+  fine at 256, re-check if the budget grows).
+- const fn: no user manual section yet (docs/manual; spec section 13 text still says const fn is future).

@@ -3148,7 +3148,11 @@ class Parser {
                                peek().span);
                     }
                 }
-                if (eat("const")) {
+                // L-7 slice 3: `[pub] const fn f(..)` is a function evaluable at compile time.
+                if (at("const") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
+                    take();
+                    f.const_fn = true;
+                } else if (eat("const")) {
                     auto name = identifier();
                     if (at(".")) {
                         // R4-11 (D1011): `const T.NAME: X = v;` = a conformance's associated

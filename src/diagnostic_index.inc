@@ -246,7 +246,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0832", "byte-level operation or `T: Plain` bound on a non-`Plain` type", 91, 1},
     {"E0833", "reference (`&`, `&mut`, method `self`) to a `@layout::packed` field below its type's alignment, or a packed field / struct that needs cleanup (copy the field out: `let v = s.f;`, or `&raw`); any `&` / `&mut` / `&raw` of a `@layout::bits` field", 92, 1},
     {"E0834", "`offset_of` path names an unknown field or steps through a pointer, view, enum or array", 93, 1},
-    {"E0835", "`static_assert` failed or its condition is not a constant", 94, 1},
+    {"E0835", "`static_assert` failed or its condition is not a constant; a `const fn` evaluation failed (step / depth budget, overflow)", 94, 1},
     {"E0836", "`&raw` operand is not a place", 95, 1},
     {"E0841", "a `@layout::gpu` field whose CPU offset, array stride or type breaks the GPU rule (std140 / std430 / scalar): misaligned offset, std140 array stride 4 vs 16, a member inside the padding after a struct / array, `bool`, a pointer or bitfield; the text names the CPU and GPU values and the fix", 96, 1},
     {"E0842", "`@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits", 97, 1},
