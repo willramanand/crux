@@ -10740,6 +10740,35 @@ fn main():i32{
                 "        n += v;\n    }\n    return n;\n}\n")
         self.reject(loop, "E0901", status="unsupported")
 
+    def test_bounded_fn_alias_and_fn_leaf_instances(self):
+        # RF2.d.6 (Rhift F-035 reopened): `type PassFn<T: Tag> = ..` was E0901 "bounds on
+        # generic alias parameters are not checked yet"; `ArenaList<&Fn(&mut Pass<T>)>` in a
+        # generic body was E9000 IR type mismatch (the instance did not count as parametric
+        # through the Fn leaf, so the clone kept `Pass<T>`).
+        head = ("module main;\ninterface Tag { fn id(): u32; }\nstruct A impl Tag {}\n"
+                "fn A.id(): u32 { return 1; }\nstruct NoTag {}\nstruct Pass<T: Tag> { val: u32; }\n"
+                "type PassFn<T: Tag> = &Fn(&mut Pass<T>);\n")
+        alias = (head + "fn run(f: PassFn<A>): u32 { var p = Pass<A> { val: 5 }; f(&mut p); "
+                 "return p.val; }\nfn main(): i32 {\n"
+                 "    let bump = fn(p: &mut Pass<A>) { p.val = p.val + A.id(); };\n"
+                 "    return run(&bump) as i32;\n}\n")
+        self.native(alias, exit_code=6)
+        self.reject(alias.replace("f: PassFn<A>", "f: PassFn<NoTag>"), "E0414")
+        # A bound the alias adds over an unbounded target is checked at a signature use too.
+        self.reject(head + "struct Box<T> { val: u32; }\ntype B2<T: Tag> = Box<T>;\n"
+                    "fn h(b: B2<NoTag>): u32 { return b.val; }\nfn main(): i32 { return 0; }\n",
+                    "E0414")
+        self.native("module main;\nimport std::memory::AllocRef;\n"
+                    "import std::memory::arena::Arena;\nimport std::memory::arena::ArenaList;\n" +
+                    head.removeprefix("module main;\n") +
+                    "ref struct Graph<T: Tag> { cbs: ArenaList<PassFn<T>>; }\n"
+                    "fn Graph.begin(arena: &Arena): Graph<T> from arena {\n"
+                    "    let cbs: ArenaList<&Fn(&mut Pass<T>)> = ArenaList.new(arena);\n"
+                    "    return Graph<T> { cbs: cbs };\n}\nfn main(): i32 {\n"
+                    "    var arena = Arena.new(AllocRef.heap());\n"
+                    "    let g = Graph<A>.begin(&arena);\n    discard move g;\n    return 7;\n}\n",
+                    exit_code=7)
+
     def test_fn_types_over_generic_params(self):
         # RF2.d.2 (Rhift F-035): `type Callback<T> = &Fn(&mut Boxed<T>);` and `fn(&mut Boxed<T>)`
         # params were E0901 "function pointer types over generic parameters"; substitute / unify

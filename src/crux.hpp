@@ -2224,6 +2224,9 @@ struct Program {
     // before every impl was seen (`instance_bounds_ready` false), wait here (name, use unit,
     // use span) for their bound check.
     std::vector<std::tuple<std::string, Unit*, Span>> instance_bound_checks;
+    // RF2.d.6: the same for a bounded generic alias used with concrete args before then
+    // (alias, args, use unit, use span); its own bounds check at the use, like an instance's.
+    std::vector<std::tuple<const TypeAlias*, std::vector<Type>, Unit*, Span>> alias_bound_checks;
     // R4c c5: > 0 while a generic struct / enum template's own fields resolve (instances over
     // its parameters, `next: Opt<T>`, are check-only shapes there).
     int template_fields = 0;

@@ -37,10 +37,11 @@ uint64_t body_effect_mark(const Program& program, const Source& source) {
             program.associated_consts.size() + program.conformance_methods.size() +
             program.conformance_homes.size() + program.conformance_conditions.size() +
             program.sealed_methods.size() + program.instance_bound_checks.size() +
-            program.deferred_storage.size() + program.unsettled_instances.size() +
-            program.result_shapes.size() + program.closure_environments.size() +
-            program.async_polls.size() + program.structure_instances.size() +
-            program.enumeration_instances.size() + program.const_functions.size();
+            program.alias_bound_checks.size() + program.deferred_storage.size() +
+            program.unsettled_instances.size() + program.result_shapes.size() +
+            program.closure_environments.size() + program.async_polls.size() +
+            program.structure_instances.size() + program.enumeration_instances.size() +
+            program.const_functions.size();
     return mark;
 }
 } // namespace
@@ -2291,9 +2292,14 @@ void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_
     alias.active = false;
 }
 bool type_mentions_parameter(const Type& t) {
+    // RF2.d.6 (F-035): `ArenaList<&Fn(&mut Pass<T>)>` is parametric through the Fn leaf's
+    // params, so a generic body's clone substitutes it.
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
            (t.element && type_mentions_parameter(*t.element)) ||
-           (t.error && type_mentions_parameter(*t.error));
+           (t.error && type_mentions_parameter(*t.error)) ||
+           (t.signature_leaf() && std::ranges::any_of(*t.params, [](const Type& p) {
+                return type_mentions_parameter(p);
+            }));
 }
 // SA.12: whether `text` holds the identifier `name` as a whole token (`Fn(): T`, `T.Item`).
 bool names_token(std::string_view text, std::string_view name) {
@@ -2677,6 +2683,9 @@ const char* foreign_type_note(std::string_view name) {
     source.fail(std::move(diagnostic));
 }
 bool holds_linear_parameter(const Program& program, const Type& type);
+void check_instance_bounds(Program& program, const std::vector<GenericParam>& generics,
+                           const std::vector<Type>& args, const std::string& name, Unit& use,
+                           Span span);
 Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                       const LocalNames* locals) {
     const auto& written = *type.args;
@@ -2766,6 +2775,21 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         args.push_back(std::move(arg));
     }
     if (alias) {
+        // RF2.d.6 (F-035): bounded alias params check their args like an instance's; concrete
+        // args before every conformance is known wait in Program::alias_bound_checks.
+        const bool bounded = std::ranges::any_of(generics, [](const GenericParam& p) {
+            return p.copy_bound || p.plain_bound || p.share_bound || p.transfer_bound ||
+                   !p.interfaces.empty();
+        });
+        const bool concrete =
+            std::ranges::none_of(args, [](const Type& a) { return type_mentions_parameter(a); });
+        if (bounded && !program.navigating) {
+            if (!concrete || program.instance_bounds_ready) {
+                check_instance_bounds(program, generics, args, alias->name, unit, span);
+            } else {
+                program.alias_bound_checks.emplace_back(alias, args, &unit, span);
+            }
+        }
         return expand_generic_alias(program, owner_unit(program, *target), *alias, std::move(args),
                                     type);
     }
@@ -19095,11 +19119,8 @@ class Phases {
                                 p.name + ": usize`)",
                             p.span);
             }
-            // D478: struct / enum param bounds resolve in the signature pass; alias ones wait.
-            if (!bounds && !p.bounds.empty()) {
-                source.fail("E0901", "bounds on generic alias parameters are not checked yet",
-                            p.span);
-            }
+            // D478: struct / enum / alias (RF2.d.6, F-035) param bounds resolve in the
+            // signature pass.
             if (!names.insert(p.name).second) {
                 source.fail("E0101", "duplicate type parameter '" + p.name + "'", p.span);
             }
@@ -19570,6 +19591,7 @@ class Phases {
         program.checking_phase = Program::phase_signatures;
         program.instance_bounds_ready = false;
         program.instance_bound_checks.clear();
+        program.alias_bound_checks.clear();
         // D478: every template's bounds resolve before any field / signature makes an instance.
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
@@ -19584,6 +19606,13 @@ class Phases {
                 if (!enumeration.generics.empty()) {
                     each(*unit->source, enumeration,
                          [&] { resolve_bounds(*unit, enumeration.generics); });
+                }
+            }
+            // RF2.d.6 (F-035): `type PassFn<B: Backend> = &Fn(&mut Pass<B>);` — the target's
+            // instances see B's bounds, and each use checks its arguments (instantiate_type).
+            for (auto& alias : unit->module.aliases) {
+                if (!alias.generics.empty()) {
+                    each(*unit->source, alias, [&] { resolve_bounds(*unit, alias.generics); });
                 }
             }
         }
@@ -20308,6 +20337,13 @@ class Phases {
                                       s ? s->instance_of->generics : e->instance_of->generics,
                                       s ? s->instance_args : e->instance_args,
                                       s ? s->instance_of->name : e->instance_of->name, *use, span);
+            });
+        }
+        auto pending_aliases = std::move(program.alias_bound_checks);
+        program.alias_bound_checks.clear();
+        for (auto& [alias, args, use, span] : pending_aliases) {
+            recover(*use->source, [&] {
+                check_instance_bounds(program, alias->generics, args, alias->name, *use, span);
             });
         }
     }
