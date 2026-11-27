@@ -2514,3 +2514,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: QI bases by slot-list prefix (libclang gives no base for C vtables); same-shape unrelated ifaces would match | bind_c.cpp.
 - gap: `--com-implement` on interface with no vtable slots found gives no specific warning | bind_c.cpp `com_finish`.
 - skipped: reviewer high pass (fast mode); COM runs Windows only | test_compiler `test_com_objects`.
+## P2 a0 + a1 (`p2-a0`, fast mode)
+- skipped: WPR / WPA profiles (wpr.exe needs an elevated shell; agent shell not admin) and Linux `perf`; the `--timings` stage split stands in | fast-builds-p2.md Notes `### a0`.
+- skipped: Linux `benchmarks/perf-gate/expected.json` counters not re-pinned (Windows only, 393f0caf); Vortex T1 not run on Linux ext4 | benchmarks/perf-gate/expected.json.
+- skipped: every timing this step ran on a contended host (lane 2 + ~20 stray `crux fmt --stdin` processes from another worktree); quiet rerun owed for the Vortex T1 rows and the floor table | benchmarks/performance/2026-11-27.
+- gap: Vortex Rust twin not built (D-P2.10; optional, reference only) | scripts/gen_vortex.py.
+- gap: fmt-cx `--check` refuses files with `test` blocks (FMT0003); Vortex sources checked with `crux fmt --check` only | tools/fmt-cx.
+- gap: cold 1M untimed_ms ~2.1 s (12%) outside named stages (codegen pool / store publish); gate is one-body only | src/main.cpp.
+- skipped: reviewer pass (fast mode); 0.3.13 floor rows use the 0.3.13 generator (old syntax, same seed / shape), not byte-identical sources | fast-builds-p2.md Notes.

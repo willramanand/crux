@@ -184,3 +184,62 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 ## Notes
 
 (a0 fills "where the floor goes"; each step adds its measured result.)
+
+### a0 where the floor goes (2026-11-27, Win, Release, `--debug=none`, CONTENDED host)
+
+Data: `benchmarks/performance/2026-11-27/p2-a0-floor-{tip,0.3.13}-windows.json` (3 samples, medians,
+`--timings` per build; tip = a0 before `output_guard`, 0.3.13 on its own generator = same seed / shape, old
+syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios hold, absolutes ~+10-30%.
+
+| 1M O0 stage (ms)          | one-body tip | one-body 0.3.13 | cold tip | public tip | link-only tip |
+|---------------------------|-------------:|----------------:|---------:|-----------:|--------------:|
+| wall                      |        14014 |            8344 |    17570 |      16956 |         14002 |
+| load_modules (read/lex/parse 128/769/2067) | 3993 | 3368 |   4848 |       4927 |          4191 |
+| resolve_and_typecheck (bodies 4689) | 4764 |           1314 |     4590 |       5140 |          4501 |
+| reference_loans           |         2199 |            1393 |     2216 |       2725 |          2120 |
+| output_guard (a1397d25)   |          ~550 |       untimed |     ~550 |       ~550 |          ~550 |
+| artifact_validation       |          324 |             316 |       43 |        192 |           310 |
+| link                      |          386 |             298 |      355 |        429 |           324 |
+| metadata + exe_record + driver + input_manifest | 350 | 55+ | 250 |  340 |           680 |
+| cgu_codegen (wall) / llvm_ir + object_generation (CPU sum) | 15 / 15 | - | 1671 / 53214 | 865 / 27274 | 0 |
+| untimed_ms (before / after output_guard) | 883 / ~25 | - |     2110 |       1168 |          1218 |
+
+- Frontend = 78% of 1M one-body (load 4.0 + check 4.8 + loans 2.2 s): every build re-loads, re-checks and
+  re-borrow-checks all 2001 modules (`modules_checked` 2001 on a one-body edit) -> b4 summaries = the lever.
+- Creep vs 0.3.13 (input for a2): one-body 1.68x; `resolve_and_typecheck` 3.6x (bodies phase), loans 1.6x,
+  load 1.2x; codegen + link flat. `object_bytes_rehashed` 132 MB on one-body / link-only (artifact_validation
+  ~0.32 s) + `output_guard` 0.55 s (one `same_path` per unit, twice) -> b1 cheap residuals.
+- 100k O2 cold: tip 20.1 s vs 0.3.13 18.8 s (1.07x); `cgu_codegen` 18.9 s of it (one O2 CGU) -> a3.
+- noop: tip 321 ms vs 0.3.13 415 ms (input_manifest 276 vs 322).
+- Gates: untimed_ms 1M one-body 23-27 ms of 12.5-13 s wall (0.2%, 6 runs; one 1.1 s outlier = first run of a
+  freshly linked cruxc.exe) <= 5% PASS. Timers A/B (`p2-a0-timers-ab-windows.json`, 100k O0, 9 paired samples,
+  `--clock cpu`, vs c5fa1945): CPU noop 0.950x, one-body 0.990x <= 1.02 PASS (4 rows contended).
+  `expected.json` counters re-pinned Windows (393f0caf); Linux not re-pinned (debt).
+- Cold untimed 2.1 s (12%): codegen pool / store publish outside named stages; not gated (one-body only), split
+  in b1 if it matters there. Profiles (WPR) not taken: needs an elevated shell (debt); stage split stands in.
+
+### a1 Vortex shape (2026-11-27)
+
+- `gen_project.py --shape vortex` seed 1: 1512 files, 411k main + 354k test lines (765k, 20 MB), 60919 test
+  blocks (5073 in the root package = what `crux test` runs, D-P2.11), exit 131, tests exit 0. Digest pinned
+  (`tests/test_gen_project.py` VORTEX_SEED1_DIGEST); classic digests unchanged.
+- `crux test` on Vortex failed PKG0002 at 5073 tests (one launch argv > 32 KiB) -> batched (D-P2.13).
+- T1 Win O0 (`benchmarks/performance/2026-11-27/p2-a1-vortex-{build,test,debug-full}-windows.json`, Release
+  crux a1397d25 vs clang 23.1.1 + ninja C++20 twin; medians; all rows CONTENDED by process count (19 stray
+  `crux` procs, CPU 5-17%) -> quiet rerun owed):
+
+| row (ms)                     |  crux |   C++ | crux / C++ | D-P2.6 cap |
+|------------------------------|------:|------:|-----------:|-----------:|
+| build noop                   |   181 |    26 |       7.0x |            |
+| build link-only              |  8796 |   390 |      22.6x |            |
+| build one-body               | 10180 |   753 |      13.5x |     < 1 s  |
+| build public                 |  8734 |  2527 |       3.5x |     < 2 s  |
+| build cold                   | 10712 | 37711 |      0.28x |            |
+| test noop                    |   251 |    30 |       8.4x |            |
+| test test-body               | 10210 |   472 |      21.6x |            |
+| test cold                    | 10820 | 37429 |      0.29x |            |
+| build one-body `--debug=full` |  8463 |   692 |      12.2x |            |
+
+- Read: cold already beats C++ 3.5x (C++: 1501 TUs, each re-parsing its headers); every incremental row is the
+  whole-frontend floor (~8-10 s: re-check all 1517 modules + ~350k test lines) vs C++'s one-TU rebuild -> b4
+  summaries + b5 cutoff own the D-P2.6 gate. Bench `rebuilt` for crux = cache entries touched, not CGUs.
