@@ -10471,6 +10471,27 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, exit_code=10, mode=mode)
 
+    def test_generic_instances_keep_interface_type_arguments_apart(self):
+        # RF2.d.1 (Rhift F-036): instance mangling dropped an Interface referent's name, so
+        # `ArenaList<&Fn(&mut A)>` / `<&Fn(&mut B)>` (and `<&Shape>` / `<&Named>`) shared one
+        # instance symbol. Old code: E9000 "IR type mismatch: call @..ArenaList.new$g.. sret".
+        source = ("module main;\nimport std::memory::AllocRef;\nimport std::memory::arena::Arena;\n"
+                  "import std::memory::arena::ArenaList;\n"
+                  "interface Shape { fn area(self: &Self): i32; }\n"
+                  "interface Named { fn id(self: &Self): i32; }\n"
+                  "struct A impl Shape, Named { x: u32; }\nstruct B { y: u32; }\n"
+                  "fn A.area(self: &A): i32 { return 2; }\nfn A.id(self: &A): i32 { return 5; }\n"
+                  "fn pick<ref T>(x: T): T { return move x; }\n"
+                  "fn same<T>(x: T): T { return move x; }\n"
+                  "fn main(): i32 {\n    let arena = Arena.new(AllocRef.heap());\n"
+                  "    var la: ArenaList<&Fn(&mut A)> = ArenaList.new(&arena);\n"
+                  "    var lb: ArenaList<&Fn(&mut B)> = ArenaList.new(&arena);\n"
+                  "    let a = A { x: 1 };\n    let s: &Shape = &a;\n    let n: &Named = &a;\n"
+                  "    let f: fn(i32): i32 = same<i32>;\n"
+                  "    return (la.len() + lb.len()) as i32 + pick(s).area() + pick(n).id() * 10"
+                  " + f(100);\n}\n")
+        self.native(source, exit_code=152)
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through

@@ -1740,9 +1740,19 @@ void canonical_type_text(const Type& t, std::string& out) {
     }
     // H9.2: a function pointer's name is its whole signature (ABI, parameters, `...`); its
     // element is only the result, so `fn(): i32` and `fn(i32): i32` would share an instance.
-    if (t.form == Type::FnPointer) {
-        out += 'F' + std::to_string(t.name.size()) + ':';
+    // RF2.d.1 (F-036): an interface referent's name is the interface (`&Shape` vs `&Draw`), and
+    // a `Fn(..)` / `FnMut(..)` / `FnOnce(..)` one spells its signature like a fn pointer; both
+    // dropped it, so `ArenaList<&Fn(&mut A)>` and `<&Fn(&mut B)>` shared one instance.
+    if (t.form == Type::FnPointer || t.form == Type::Interface) {
+        out += (t.form == Type::FnPointer ? 'F' : 'I') + std::to_string(t.name.size()) + ':';
         out.append(t.name);
+    }
+    if (t.params) { // the parameter types themselves, not only their display spelling
+        out += 'P' + std::to_string(t.params->size()) + ':';
+        for (const auto& param : *t.params) {
+            canonical_type_text(param, out);
+            out += ',';
+        }
     }
     if (t.form == Type::Array) {
         out += 'A' + std::to_string(t.length) + ':';
