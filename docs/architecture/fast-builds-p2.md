@@ -142,8 +142,8 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   hit, false win). `--shape vortex` default size `vortex`, scenarios default all 6 under test, 5 under build.
 - D-P2.13 `crux test` launches batch indices under 16 KiB argv (Windows 32 KiB cap): 5073 tests hit PKG0002
   before. Fix in a1 (`src/project_main.cpp` run_unit_tests), guard `test_unit_test_count_is_not_capped`.
-- D-P2.20 (b5) Surface names units textually (module-name prefixes of interface text, superset = safe) and
-  b4 skipped this run (user "do 1 and 3"). Alt: typed walk of interface Types -> defining units (exact, more code).
+- D-P2.20 (b5) Surface names units textually (module-name prefixes of interface text, superset = safe).
+  Alt: typed walk of interface Types -> defining units (exact, more code). Lane 2 calls use D-P2.20+.
 
 ## Format-bump plan
 
@@ -276,4 +276,4 @@ syntax). Host busy all session (lane 2 + ~20 stray `crux fmt` processes): ratios
   + 40 `--generic` sequences, 0 failed. Example test `test_early_cutoff_interface_surface` (implementation-only
   import stops at mid; a type named by mid's struct field still reaches main).
 - Left: quiet-host 1M rerun (`benchmark_builds.py --sizes 1M --scenarios public,one-body --wait-idle 25`),
-  bench public-salt discrepancy, b4 summaries, debt `## P2 b2 wrap + b5 early cutoff`.
+  bench public-salt discrepancy, debt `## P2 b2 wrap + b5 early cutoff`.
