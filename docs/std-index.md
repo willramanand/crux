@@ -1374,7 +1374,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OsReactor.new` | fn | `pub fn OsReactor.new(): OsReactor fails io::Error` | A reactor with no registrations. |
 | `OsReactor.len` | fn | `pub fn OsReactor.len(self: &Self): usize` | The live registrations (a dropped leaf's is gone at once, a fired one after its wake). |
 | `OsReactor.waker` | fn | `pub fn OsReactor.waker(self: &Self): task::Waker` | A waker that interrupts `wait` from any thread (it signals the wake source; the task it names is the one `block_on` drives). |
-| `OsReactor.register` | fn | `pub fn OsReactor.register(self: &mut Self, source: &wait::WaitHandle, waker: task::Waker ): task::Registration fails io::Error` |  |
+| `OsReactor.register` | fn | `pub fn OsReactor.register(self: &mut Self, source: &wait::WaitHandle, waker: task::Waker ): task::Registration fails io::Error` | Watches `source` until it is signalled, then wakes `waker` once (`task::Reactor`). |
 | `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a registered source is signalled (its waker fires once, its registration ends), `wake` is signalled, or `timeout` runs out (null: no limit). |
 | `OsReactor.block_on` | fn | `pub fn OsReactor.block_on<O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error` | Runs `op` to completion on this thread: polls it with this reactor in its context, and sleeps in `wait` while it is pending. |
 
@@ -1384,7 +1384,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Sleep` | struct | `pub struct Sleep impl task::Operation` | The leaf `sleep` returns: an OS timer armed on its first poll. |
 | `sleep` | fn | `pub fn sleep(span: Duration): Sleep` | An operation that finishes `span` after its first poll. |
-| `Sleep.poll` | fn | `pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` |  |
+| `Sleep.poll` | fn | `pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Arms the timer on the first poll; ready once it fired, else pending after registering it with the context's reactor (no reactor: blocks until it fires). |
 
 ## `std::test`
 

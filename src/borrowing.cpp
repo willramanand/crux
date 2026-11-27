@@ -5988,13 +5988,17 @@ class BorrowChecker {
                 if (arg->type.form == Type::MutableReference) {
                     if (arg->kind == Expr::Name) {
                         reborrow_root = arg.get();
-                    } else if ((arg->kind == Expr::Member || arg->kind == Expr::Dereference) &&
-                               arg->is_place) {
+                    } else if (arg->kind == Expr::Dereference && arg->is_place &&
+                               arg->type.interface_reference() &&
+                               arg->args[0]->kind == Expr::Name) {
                         // R9: `*r` of `r: &mut &mut I` (a receiver through an `if let` binding
-                        // of an optional interface reference) reborrows the same way.
+                        // of an optional interface reference) reborrows like `r` itself.
+                        if (arg->args[0]->link_name.empty()) {
+                            reborrow_root = arg->args[0].get();
+                        }
+                    } else if (arg->kind == Expr::Member && arg->is_place) {
                         const Expr* base = arg.get();
-                        while ((base->kind == Expr::Member || base->kind == Expr::Dereference) &&
-                               base->is_place) {
+                        while (base->kind == Expr::Member && base->is_place) {
                             base = base->args[0].get();
                         }
                         if (base->kind == Expr::Name && base->link_name.empty()) {

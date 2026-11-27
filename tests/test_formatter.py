@@ -322,7 +322,7 @@ class FormatterTests(unittest.TestCase):
 
     def test_invalid_or_unsupported_input_never_edits(self):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
-               b'module test;/* unterminated',b'module test;fn f(){let x=await g();}',
+               b'module test;/* unterminated',b'module test;fn f(){let x=spawn g();}',
                b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn[move y](){};}',
                b'module test;\xff',b'module test;\x00',
                # IS1 A5: an `impl` block (E0003, SA.11) refuses like any syntax error, no crash.

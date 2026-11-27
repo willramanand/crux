@@ -28,6 +28,8 @@ pub fn sleep(span: Duration): Sleep {
     return Sleep { span: span, timer: null, registration: null };
 }
 
+/// Arms the timer on the first poll; ready once it fired, else pending after registering it with
+/// the context's reactor (no reactor: blocks until it fires).
 pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
     if (self.timer == null) {
         match arm(self.span) {

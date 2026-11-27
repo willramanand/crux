@@ -65,6 +65,7 @@ pub fn OsReactor.waker(self: &Self): task::Waker {
     }
 }
 
+/// Watches `source` until it is signalled, then wakes `waker` once (`task::Reactor`).
 pub fn OsReactor.register(
     self: &mut Self,
     source: &wait::WaitHandle,
