@@ -17,7 +17,8 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 Finish Crux features (L-7, H7 + H7m, R9 async, H9.3d COM slice 2, every open RF2.d friction row) -> Rhift + Ptah
 adoption prompts -> **P2 compile speed phase** -> only when compile speed is satisfactory (user call): Vortex go
 (checklist in `## V` `### Vortex go`). Vortex runs as its own agent in its own repo; this repo then keeps one lane on
-friction standby.
+friction standby. **P3 = S2 frontend in Crux, data-oriented** (user 2026-11-27) starts after P2 b3 + b4 merge and
+runs in parallel with Vortex; S3-S6 stay backlog.
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
@@ -1048,6 +1049,34 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
 
+## P3 = S2 Frontend in Crux, data-oriented (user 2026-11-27; after P2 b3 + b4, parallel to Vortex)
+
+User 2026-11-27: the frontend data-layout rewrite is done in Crux, not C++ (one rewrite, not two). P3 = roadmap
+`## S` step S2, pulled out of the backlog; S3-S6 stay in `## S` after it. Problem: P2 b2 reached 4.0-4.2 MB/s/thread
+on the 100k bench (853 ms load + check + borrow on 3.61 MB; load_modules ~365 ms, check + borrow ~490 ms), gate
+>= 20. P2 summaries / early cutoff close incremental; P3 targets cold builds, CI, the 150 ms one-body sign-off, R3
+LSP keystroke latency, and dogfoods Crux on a ~100k+ line program (S1 `fmt-cx` precedent: byte-identical, perf >= C++).
+Expected vs C++ frontend: lex + parse 5-10x, check + borrow 2-4x, ~15-25 MB/s/thread.
+
+Approach: new frontend in Crux, data-oriented from day one (SoA tokens, AST arena + u32 ids, one interner, type-table
+ids, dense borrow tables). Feeds the existing C++ lowering / backend through the C ABI (`bind-c` / `--lib`) until S3.
+C++ frontend = stage0 + test oracle: every step differential vs C++ (diagnostics JSON identical, conformance corpus,
+fuzz differential) + A/B vs the C++ stage (T1 bench). C++ frontend stays default until cutover. Until cutover every
+friction fix lands in both frontends (the differential gate catches drift). Design doc first (planner,
+`docs/architecture/frontend-crux.md`: package layout, C ABI seam, bootstrap build, diff harness, churn policy).
+
+- [ ] P3.0 Profile C++ frontend on 100k + Vortex shape per stage + hot functions (committed notes); design doc;
+      `compiler/` Crux package skeleton built by stage0 + linked into `cruxc` behind `--frontend=crux`
+- [ ] P3.1 Lexer: SoA token arrays (kind / offset / len), no per-token allocation; token stream identical vs C++
+- [ ] P3.2 Parser + AST arena (u32 ids, flat child lists); AST dump + parse diagnostics identical vs C++
+- [ ] P3.3 Modules + resolver + interner: one interner, integer ids end to end, flat scope tables; module summaries
+      (P2 b4 format) read / written identically
+- [ ] P3.4 Checker (sliced by spec area): compact type ids, no pointer graphs; diagnostics JSON identical per slice
+- [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
+- [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
+- [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
+      re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)
+
 ## L Core ergonomics (user 2026-11-21; after R4d, before R5) — design: `docs/architecture/core-ergonomics.md` (D627-D652)
 
 Placement (lead D627 note): needs R4c generics + R4d interfaces / closures; before R5 so std is written with them.
@@ -1646,7 +1675,7 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 - [ ] S1.9d fmt A/B harness committed (scripts/, paired interleaved, perturbed-input + big-file rows) so PERFORMANCE.md
       "S1 slice 9" reproduces; S2 frontend design rule from the audit: tokens = spans into source (no per-token
       string), arena / reused buffers, lexer target >> 39 MB/s (C++ today). Lane any, after S1 slice 9b
-- [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
+- [ ] S2 = `## P3` (user 2026-11-27: pulled forward, data-oriented). Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux
 - [ ] S5 Perf: self-hosted compiler meets P1 budgets, faster than C++ compiler on the large-project generator
