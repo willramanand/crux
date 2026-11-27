@@ -75,7 +75,14 @@ struct CguKeyContext {
 // bytes hashed.
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
-                             uint64_t* source_bytes_hashed = nullptr);
+                             uint64_t* source_bytes_hashed = nullptr,
+                             const std::vector<std::string>* precomputed = nullptr);
+// The per-unit part of cgu_keys (raw 32-byte BLAKE3 of "crux-cgu-unit-4" and the unit's source,
+// path, package, runtime path, module name, embeds, condition inputs, symbol import identities
+// and each direct import's name, package and interface_surface_hash). P2 b4 summaries verify a
+// skipped unit against it. Calls interface_surface_hash (single thread).
+std::string unit_input_digest(const Program& program, size_t index,
+                              uint64_t* source_bytes_hashed = nullptr);
 
 // Keyed digest of a build product (object or executable): keyed BLAKE3 of "crux-file-1\n" +
 // `bytes`. The domain prefix keeps a product digest from ever equalling a manifest MAC or key.

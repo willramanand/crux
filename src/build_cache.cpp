@@ -222,61 +222,69 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
 }
 } // namespace
 
+std::string unit_input_digest(const Program& program, size_t index, uint64_t* source_bytes_hashed) {
+    const auto& unit = *program.units.at(index);
+    const auto& text = unit.source->text;
+    if (source_bytes_hashed) {
+        *source_bytes_hashed += text.size();
+    }
+    Hasher hasher;
+    hasher.update("crux-cgu-unit-4\n"); // 4: import surfaces (P2 b5), 3: R5.3d
+    field(hasher, unit.source->path);
+    field(hasher, unit.package_id);
+    field(hasher, unit.runtime_path);
+    field(hasher, unit.module.name);
+    field(hasher, hash_bytes(text));
+    // L4 (D642): each embedded file's path and bytes, so an edit rebuilds the unit. Only
+    // units that embed add fields, so every other key stays as before.
+    if (!unit.embedded.empty()) {
+        field(hasher, "embeds=" + std::to_string(unit.embedded.size()));
+        for (const auto& file : unit.embedded) {
+            if (source_bytes_hashed) {
+                *source_bytes_hashed += file.bytes.size();
+            }
+            field(hasher, file.path);
+            field(hasher, hash_bytes(file.bytes));
+        }
+    }
+    // H5.3a slice 2 (D-H5.8): the build evaluations its selection read, so a profile /
+    // feature toggle misses exactly the units whose selection it can change.
+    if (!unit.module.condition_inputs.empty()) {
+        field(hasher, "conditions=" + std::to_string(unit.module.condition_inputs.size()));
+        for (const auto& input : unit.module.condition_inputs) {
+            field(hasher, input);
+        }
+    }
+    // R5.3d: what each symbol import resolves to (a facade rebinding changes it while
+    // the importer's text and every imported interface stay the same).
+    field(hasher, imported_symbol_identities(program, index, false));
+    const auto imports = deep_import_order(program, index);
+    field(hasher, std::to_string(imports.size()));
+    for (auto import : imports) {
+        const auto& imported = *program.units[import];
+        field(hasher, imported.module.name);
+        field(hasher, imported.package_id);
+        field(hasher, interface_surface_hash(program, import));
+    }
+    const auto digest = hasher.digest();
+    return {reinterpret_cast<const char*>(digest.data()), digest.size()};
+}
+
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
-                             uint64_t* source_bytes_hashed) {
-    // Per unit: plain BLAKE3 of its source (hashed once, shared by its bucket CGUs) and the
-    // module name, package id and interface surface hash of each direct import in
-    // deep_import_order (P2 b5: an import's own imports enter only through what it names).
+                             uint64_t* source_bytes_hashed,
+                             const std::vector<std::string>* precomputed) {
+    // Per unit: unit_input_digest, hashed once and shared by its bucket CGUs (P2 b4: or taken
+    // from `precomputed`, the summary check's digests of this same program state).
     std::vector<std::optional<std::string>> unit_inputs(program.units.size());
     const auto unit_input = [&](size_t index) -> const std::string& {
         auto& slot = unit_inputs.at(index);
         if (!slot) {
-            const auto& unit = *program.units[index];
-            const auto& text = unit.source->text;
-            if (source_bytes_hashed) {
-                *source_bytes_hashed += text.size();
+            if (precomputed && index < precomputed->size()) {
+                slot.emplace((*precomputed)[index]);
+            } else {
+                slot.emplace(unit_input_digest(program, index, source_bytes_hashed));
             }
-            Hasher hasher;
-            hasher.update("crux-cgu-unit-4\n"); // 4: import surfaces (P2 b5), 3: R5.3d
-            field(hasher, unit.source->path);
-            field(hasher, unit.package_id);
-            field(hasher, unit.runtime_path);
-            field(hasher, unit.module.name);
-            field(hasher, hash_bytes(text));
-            // L4 (D642): each embedded file's path and bytes, so an edit rebuilds the unit. Only
-            // units that embed add fields, so every other key stays as before.
-            if (!unit.embedded.empty()) {
-                field(hasher, "embeds=" + std::to_string(unit.embedded.size()));
-                for (const auto& file : unit.embedded) {
-                    if (source_bytes_hashed) {
-                        *source_bytes_hashed += file.bytes.size();
-                    }
-                    field(hasher, file.path);
-                    field(hasher, hash_bytes(file.bytes));
-                }
-            }
-            // H5.3a slice 2 (D-H5.8): the build evaluations its selection read, so a profile /
-            // feature toggle misses exactly the units whose selection it can change.
-            if (!unit.module.condition_inputs.empty()) {
-                field(hasher, "conditions=" + std::to_string(unit.module.condition_inputs.size()));
-                for (const auto& input : unit.module.condition_inputs) {
-                    field(hasher, input);
-                }
-            }
-            // R5.3d: what each symbol import resolves to (a facade rebinding changes it while
-            // the importer's text and every imported interface stay the same).
-            field(hasher, imported_symbol_identities(program, index, false));
-            const auto imports = deep_import_order(program, index);
-            field(hasher, std::to_string(imports.size()));
-            for (auto import : imports) {
-                const auto& imported = *program.units[import];
-                field(hasher, imported.module.name);
-                field(hasher, imported.package_id);
-                field(hasher, interface_surface_hash(program, import));
-            }
-            const auto digest = hasher.digest();
-            slot.emplace(reinterpret_cast<const char*>(digest.data()), digest.size());
         }
         return *slot;
     };
