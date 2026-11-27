@@ -1508,6 +1508,13 @@ struct Function {
     std::vector<Span> replacement_spans;
     std::vector<ReplacementCall> replacement_calls;
     S body;
+    // P2 b4 slice 2 (lazy bodies): `lazy_body` non-empty = the lexer skipped this `{..}` body
+    // (its module summary named it) and `body` is an empty block over the same bytes until
+    // parse_lazy_body() parses it. `body_portable` = the body parses alone exactly as in the
+    // file parse (a free, non-generic fn whose body left no parser or module state behind), so
+    // a summary may record its span.
+    Span lazy_body = {};
+    bool body_portable = false;
     std::vector<TargetPredicate> target_conditions = {};
     // The declaration failed to check (editor-tooling-r3.md D201): a use of it aborts the using
     // declaration silently, so one error never cascades.
@@ -2361,6 +2368,26 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 // H5.1: as above, conditions evaluated against `build` (profile chain, features) too.
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan, const BuildConfig& build);
+// P2 b4 slice 2: the `{..}` fn bodies of an imported file the loader may leave unlexed (sorted,
+// disjoint byte spans; empty = lex the whole file). src/summary.hpp BodySummaries answers from
+// the module summaries.
+struct BodySkips {
+    virtual std::vector<Span> skips(const Source& source) const = 0;
+
+  protected:
+    ~BodySkips() = default;
+};
+Program load_program(Source& entry, Module module, const std::filesystem::path& root,
+                     const SourcePlan* source_plan, const BuildConfig& build,
+                     const BodySkips* skips);
+// The tokens of `source` with each span of `skips` (sorted, disjoint, each a `{..}`) replaced by
+// one lazy_body_text token; nothing when a span is out of order or bounds or does not end the
+// tokens before it exactly (a comment or literal across its start).
+inline constexpr std::string_view lazy_body_text = "\x01{..}";
+std::optional<std::vector<Token>> lex_skipping(Source& source, const std::vector<Span>& skips);
+// Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
+// diagnostics unchanged, unless the body parses alone, cleanly and portably.
+bool parse_lazy_body(Source& source, Function& f);
 void select_target(Source& source, Module& module, const BuildConfig& build,
                    std::vector<Span>& inactive_spans);
 // The default configuration of `target`: profile `dev`, no features, names unchecked.

@@ -27,7 +27,8 @@ static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instanti
 static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
 // H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 step 4: async_op /
 // async_poll / async_body are skipped too (a generic `async fn` is E0901 until step 5).
-static_assert(sizeof(Function) == 2000,
+// P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
+static_assert(sizeof(Function) == 2024,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif

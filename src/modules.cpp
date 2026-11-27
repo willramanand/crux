@@ -38,6 +38,52 @@ class Loader {
     std::map<std::string, size_t> names;
     std::set<size_t> active, complete;
     const SourceProvider* sources = nullptr;
+    // P2 b4 slice 2: bodies an import's module summary lets the loader leave unlexed.
+    const BodySkips* body_skips = nullptr;
+    // Lexes + parses an imported file, its summarized bodies left lazy when it can; any
+    // surprise there (a diagnostic, an unconsumed skip) falls back to the full parse.
+    void lex_and_parse(Unit& target) {
+        auto& source = *target.source;
+        if (body_skips) {
+            const auto spans = body_skips->skips(source);
+            if (!spans.empty()) {
+                const size_t diagnostics = source.diagnostics.size();
+                const size_t warnings = source.warnings.size();
+                bool taken = false;
+                try {
+                    StageScope lex_scope("load_modules.lex");
+                    auto tokens = lex_skipping(source, spans);
+                    lex_scope.stop();
+                    if (tokens) {
+                        StageScope parse_scope("load_modules.parse");
+                        target.module = parse(source, *tokens);
+                        parse_scope.stop();
+                        const auto lazy =
+                            std::ranges::count_if(target.module.functions, [](const Function& f) {
+                                return f.lazy_body.end != 0;
+                            });
+                        taken = source.diagnostics.size() == diagnostics &&
+                                source.warnings.size() == warnings &&
+                                static_cast<size_t>(lazy) == spans.size();
+                    }
+                } catch (const Stop&) {
+                    taken = false; // a syntax error the full parse below reports
+                }
+                if (taken) {
+                    return;
+                }
+                source.diagnostics.resize(diagnostics);
+                source.warnings.resize(warnings);
+                target.module = Module{};
+            }
+        }
+        StageScope lex_scope("load_modules.lex");
+        auto tokens = lex(source);
+        lex_scope.stop();
+        StageScope parse_scope("load_modules.parse");
+        target.module = parse(source, tokens);
+        parse_scope.stop();
+    }
     // load_program_partial (D245): an import that stops in the module it loads (a syntax error
     // there, an error reported in that unit) is dropped like any failed import, not fatal.
     bool partial = false;
@@ -495,13 +541,8 @@ class Loader {
         const size_t dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];
-        StageScope lex_scope("load_modules.lex");
         target.source->validate();
-        auto tokens = lex(*target.source);
-        lex_scope.stop();
-        StageScope parse_scope("load_modules.parse");
-        target.module = parse(*target.source, tokens);
-        parse_scope.stop();
+        lex_and_parse(target);
         if (!target.source->diagnostics.empty()) {
             throw Stop{};
         }
@@ -789,6 +830,9 @@ class Loader {
     }
 
   public:
+    void skip_bodies(const BodySkips* skips) {
+        body_skips = skips;
+    }
     Loader(Source& entry, Module module, const fs::path& root, const SourcePlan* plan,
            const BuildConfig& build, const SourceProvider* provider = nullptr)
         : entry(entry), root(fs::canonical(root)), source_plan(plan), sources(provider) {
@@ -910,6 +954,13 @@ Program load_program(Source& entry, Module module, const fs::path& root,
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const BuildConfig& build) {
     return Loader(entry, std::move(module), root, source_plan, build).run();
+}
+Program load_program(Source& entry, Module module, const fs::path& root,
+                     const SourcePlan* source_plan, const BuildConfig& build,
+                     const BodySkips* skips) {
+    Loader loader(entry, std::move(module), root, source_plan, build);
+    loader.skip_bodies(skips);
+    return loader.run();
 }
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target,

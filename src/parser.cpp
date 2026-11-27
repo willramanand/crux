@@ -413,6 +413,35 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     }
     return lex_range(s, i, s.text.size(), trivia);
 }
+std::optional<std::vector<Token>> lex_skipping(Source& s, const std::vector<Span>& skips) {
+    size_t i = s.text.starts_with("\xef\xbb\xbf") ? 3 : 0;
+    std::vector<Token> out;
+    for (const auto& skip : skips) {
+        if (skip.start < i || skip.end <= skip.start || skip.end > s.text.size() ||
+            s.text[skip.start] != '{' || s.text[skip.end - 1] != '}') {
+            return std::nullopt;
+        }
+        auto part = lex_range(s, i, skip.start, nullptr);
+        // The End token sits where the scan stopped: past the span start means a comment or a
+        // literal ran across it.
+        if (part.back().span.start != skip.start) {
+            return std::nullopt;
+        }
+        part.pop_back();
+        if (out.empty()) {
+            out = std::move(part);
+        } else {
+            out.insert(out.end(), std::make_move_iterator(part.begin()),
+                       std::make_move_iterator(part.end()));
+        }
+        out.push_back({std::string(lazy_body_text), skip, Token::Symbol});
+        i = skip.end;
+    }
+    auto rest = lex_range(s, i, s.text.size(), nullptr);
+    out.insert(out.end(), std::make_move_iterator(rest.begin()),
+               std::make_move_iterator(rest.end()));
+    return out;
+}
 
 class Parser {
     Source& s;
@@ -555,6 +584,60 @@ class Parser {
     bool spelled_const_pointer = false;
     // Statement-level resyncs so far: a function body that needed one is marked partial (D227).
     size_t resyncs = 0;
+    // Parser and module state a body parse may change: a body that changes none of it (and
+    // holds no token a file-wide scan reads) parses alone exactly as inside its file.
+    struct BodyMark {
+        size_t pos, closures, closure_count, hidden_loops, hidden_destructures, embeds, conditions,
+            resyncs, diagnostics, warnings;
+        bool flags[4];
+    };
+    BodyMark body_mark() const {
+        return {pos,
+                closures.size(),
+                closure_count,
+                hidden_loops,
+                hidden_destructures,
+                embeds.size(),
+                condition_blocks.size(),
+                resyncs,
+                s.diagnostics.size(),
+                s.warnings.size(),
+                {range_value_used, inclusive_range_used, text_literals, c_text_literals}};
+    }
+    bool body_unchanged(const BodyMark& mark) const {
+        const BodyMark now = body_mark();
+        if (now.closures != mark.closures || now.closure_count != mark.closure_count ||
+            now.hidden_loops != mark.hidden_loops ||
+            now.hidden_destructures != mark.hidden_destructures || now.embeds != mark.embeds ||
+            now.conditions != mark.conditions || now.resyncs != mark.resyncs ||
+            now.diagnostics != mark.diagnostics || now.warnings != mark.warnings ||
+            !std::equal(std::begin(now.flags), std::end(now.flags), std::begin(mark.flags))) {
+            return false;
+        }
+        // module(): the `StringView` / `CStr` / `WStr` imports scan every token; owner_params()
+        // scans `struct` / `enum` heads.
+        for (size_t k = mark.pos; k < now.pos && k < ts.size(); ++k) {
+            const auto& t = ts[k];
+            if (t.kind == Token::Word &&
+                (t.text == "StringView" || t.text == "CStr" || t.text == "WStr" ||
+                 t.text == "struct" || t.text == "enum")) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // A fn whose body may be lazy: free, non-generic, synchronous, no member / test / main /
+    // foreign ABI (the checker rewrites member bodies before checking them, `Self`).
+    static bool portable_signature(const Function& f) {
+        return f.name.find('.') == std::string::npos && f.name != "main" &&
+               f.destructor_target.empty() && !f.conformance_statement && !f.receiver &&
+               !f.method_type && f.generics.empty() && f.owner_generics == 0 && !f.const_fn &&
+               !f.async_function && !f.generator && !f.closure && !f.test &&
+               f.c_abi == Function::CAbi::None && !f.builtin;
+    }
+    bool at_lazy_body() const {
+        return peek().kind == Token::Symbol && peek().text == lazy_body_text;
+    }
     // The declaration being parsed, from its name on: when it fails, a poisoned placeholder keeps
     // the name, so uses stay silent instead of reporting an unknown name (R3b.2, D227).
     struct Pending {
@@ -3077,6 +3160,26 @@ class Parser {
     uint64_t statement_scan_tokens() const {
         return statement_scanned;
     }
+    // P2 b4 slice 2: the tokens are one fn body `{..}` + End; parses it in the state the file
+    // parse had there (parameters in scope, no type parameters). Null unless the body parsed
+    // to the end and portably.
+    S lazy_body(const Function& f) {
+        local_names.clear();
+        for (const auto& p : f.parameters) {
+            local_names.push_back(p.name);
+        }
+        type_parameter_names.clear();
+        generator_body = false;
+        // The file parse recorded this body as portable when it left each flag alone or found it
+        // already set by an earlier fn; this parser starts with every flag false, so seed them.
+        range_value_used = inclusive_range_used = text_literals = c_text_literals = true;
+        const auto mark = body_mark();
+        auto body = block();
+        if (peek().kind != Token::End || !body_unchanged(mark)) {
+            return nullptr;
+        }
+        return body;
+    }
     Module module() {
         Module m;
         // RF1.b (D1030): `@target::os("windows") module m;` gates the whole module.
@@ -3898,7 +4001,22 @@ class Parser {
                 const size_t resyncs_before = resyncs;
                 generator_body = f.generator;
                 try {
-                    f.body = at("=>") ? expression_body(f) : block();
+                    if (at_lazy_body() && portable_signature(f)) {
+                        // P2 b4 slice 2: a body the lexer skipped (lex_skipping).
+                        const auto skipped = take();
+                        auto empty = std::make_unique<Stmt>();
+                        empty->kind = Stmt::Block;
+                        empty->span = skipped.span;
+                        f.body = std::move(empty);
+                        f.lazy_body = skipped.span;
+                        f.body_portable = true;
+                    } else if (at("=>")) {
+                        f.body = expression_body(f);
+                    } else {
+                        const auto mark = body_mark();
+                        f.body = block();
+                        f.body_portable = portable_signature(f) && body_unchanged(mark);
+                    }
                 } catch (const Stop&) {
                     generator_body = false;
                     type_parameter_names.clear();
@@ -4621,5 +4739,31 @@ Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* lay
         std::cerr << "statement-scan " << parser.statement_scan_tokens() << '\n';
     }
     return result;
+}
+bool parse_lazy_body(Source& source, Function& f) {
+    const Span span = f.lazy_body;
+    if (span.end <= span.start || span.end > source.text.size()) {
+        return false;
+    }
+    const size_t diagnostics = source.diagnostics.size(), warnings = source.warnings.size();
+    S body;
+    try {
+        const auto tokens = lex_range(source, span.start, span.end, nullptr);
+        if (tokens.back().span.start == span.end) {
+            Parser parser(source, tokens, nullptr);
+            body = parser.lazy_body(f);
+        }
+    } catch (const Stop&) {
+        body = nullptr;
+    }
+    if (!body || source.diagnostics.size() != diagnostics || source.warnings.size() != warnings ||
+        body->span.start != span.start || body->span.end != span.end) {
+        source.diagnostics.resize(diagnostics);
+        source.warnings.resize(warnings);
+        return false;
+    }
+    f.body = std::move(body);
+    f.lazy_body = {};
+    return true;
 }
 } // namespace crux
