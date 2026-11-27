@@ -13723,6 +13723,182 @@ fn main():i32{
                     "pub x: i32; pub y: i32;", "pub y: i32; pub x: i32;"))
                 self.assertEqual(build(), 10)  # incremental: main must rebuild (stale main: 20)
 
+    # D-P2.20 completeness audit (fast-builds-p2.md `### b5 surface audit`): one row per pub item
+    # kind an importer reads. (name, {file: text} next to main, main after `import b;`, edit).
+    # Every edit changes what main may see of b (directly, or of a through b's item): the
+    # incremental build must end like a clean one (exit code, or the same diagnostic codes).
+    SURFACE_FOO = "module a; pub struct Foo { pub x: i32; pub y: i32; }"
+    SURFACE_SWAP = ("pub x: i32; pub y: i32;", "pub y: i32; pub x: i32;")
+    SURFACE_CASES = [
+        # Covered before the audit (guards): each kind's surface line.
+        ("fn signature", {"b.cx": "module b; pub fn f(x: i32): i32 { let y = x; return y; }"},
+         "fn main(): i32 { return b::f(3); }", ("b.cx", "): i32 {", "): i64 {")),
+        ("struct fields", {"b.cx": "module b; pub struct Foo { pub x: i32; pub y: i32; }"
+                                   " pub fn mk(): Foo { let f = Foo { x: 10, y: 20 }; return f; }"},
+         "fn main(): i32 { return b::mk().x; }", ("b.cx", *SURFACE_SWAP)),
+        ("enum variants", {"b.cx": "module b; pub enum E { a, c } pub fn mk(): E { let e = E.c; return e; }"},
+         "fn main(): i32 { match (b::mk()) { .a => { return 1; } .c => { return 2; } } }",
+         ("b.cx", "{ a, c }", "{ c, a }")),
+        ("const", {"b.cx": "module b; pub const K: i32 = 3;"},
+         "fn main(): i32 { return b::K; }", ("b.cx", "= 3", "= 4")),
+        ("alias", {"b.cx": "module b; pub type T = i32;"},
+         "fn main(): i32 { let v: b::T = 3; return v; }", ("b.cx", "= i32", "= i64")),
+        ("conformance list", {"b.cx": "module b; pub interface Tag { } pub struct P impl Tag { pub n: i32; }"},
+         "fn need<T: b::Tag>(x: T): i32 { return 1; } fn main(): i32 { return need(b::P { n: 1 }); }",
+         ("b.cx", "P impl Tag {", "P {")),
+        ("field default", {"b.cx": "module b; pub struct P { pub n: i32 = 3; pub m: i32; }"},
+         "fn main(): i32 { let p = b::P { m: 1, .. }; return p.n; }", ("b.cx", "= 3", "= 4")),
+        ("inline projection", {"b.cx": "module b; pub struct P { pub n: i32; pub m: i32; }"
+                                       " pub fn get(p: &P): i32 { return p.n; }"},
+         "fn main(): i32 { let p = b::P { n: 1, m: 2 }; return b::get(&p); }",
+         ("b.cx", "return p.n", "return p.m")),
+        ("const fn", {"b.cx": "module b; pub const fn k(): i32 { return 3; }"},
+         "const K: i32 = b::k(); fn main(): i32 { return K; }", ("b.cx", "return 3", "return 4")),
+        ("pub import", {"a.cx": SURFACE_FOO + " pub fn mk(): Foo { let f = Foo { x: 10, y: 20 }; return f; }",
+                        "b.cx": "module b; pub import a::mk;"},
+         "fn main(): i32 { return b::mk().x; }", ("a.cx", *SURFACE_SWAP)),
+        ("embed const", {"b.cx": 'module b; import std::string::StringView; pub const B: StringView = @build::embed_text("t.txt");',
+                         "t.txt": "abc"},
+         "fn main(): i32 { return b::B.bytes().len() as i32; }", ("t.txt", "abc", "abcde")),
+        ("conformance const", {"b.cx": "module b; pub interface L { const N: usize; }"
+                                       " pub struct S impl L { pub a: u32; } pub const S.N: usize = 4;"},
+         "fn main(): i32 { return b::S.N as i32; }", ("b.cx", "= 4", "= 5")),
+        # Gaps the audit found (stale on 17f59778).
+        ("static type via import", {"a.cx": SURFACE_FOO,
+                                    "b.cx": "module b; import a; pub static S: a::Foo = a::Foo { x: 10, y: 20 };"},
+         "fn main(): i32 { return b::S.x; }", ("a.cx", *SURFACE_SWAP)),
+        ("static type", {"b.cx": "module b; pub struct Foo { pub x: i32; pub y: i32; }"
+                                 " pub struct Bar { pub y: i32; pub x: i32; }"
+                                 " pub static S: Foo = Foo { x: 10, y: 20 };"},
+         "fn main(): i32 { return b::S.x; }", ("b.cx", "S: Foo = Foo", "S: Bar = Bar")),
+        ("params parameter", {"b.cx": "module b; pub fn sum(params xs: Slice<i32>): i32 { var t: i32 = 0;"
+                                      " var i: usize = 0; while (i < xs.len()) { t += xs[i]; i += 1; } return t; }"},
+         "fn main(): i32 { return b::sum(1, 2, 3); }", ("b.cx", "params xs", "xs")),
+        ("from list", {"b.cx": "module b; pub fn pick(a: &i32, c: &i32): &i32 from a { let t = *c; return a; }"},
+         "fn main(): i32 { let x = 1; var r = &x; { let y = 2; r = b::pick(&x, &y); } return *r; }",
+         ("b.cx", "from a {", "from a, c {")),
+        ("gated variant", {"b.cx": "module b; pub enum E { a, c }"},
+         "fn main(): i32 { let e = b::E.c; match (e) { .a => { return 1; } .c => { return 2; } } }",
+         ("b.cx", "a, c", 'a, @build::feature("nope") c')),
+        ("c enum value", {"b.cx": "module b; pub c enum Bits: u32 { A = 1, B = 2 }"},
+         "fn main(): i32 { return b::Bits.A.raw() as i32; }", ("b.cx", "A = 1", "A = 5")),
+        ("extern fn link name", {"b.cx": 'module b; @link::name("abs") pub extern C fn f(x: i32): i32;'},
+         "fn main(): i32 { var r: i32 = 0; unsafe { r = b::f(97); } return r; }",
+         ("b.cx", '"abs"', '"toupper"')),
+        # Printed by the audit too; on 17f59778 these already ended right (main's declaration
+        # check reruns, or another surface field moved), kept so a refactor cannot drop them.
+        ("struct generic bound", {"b.cx": "module b; pub interface Tag { } pub struct Box<T> { pub v: T; }"},
+         "fn main(): i32 { let x = b::Box<i32> { v: 3 }; return x.v; }", ("b.cx", "Box<T>", "Box<T: Tag>")),
+        ("ref struct", {"b.cx": "module b; pub struct H { pub v: i32; }"},
+         "struct W { h: b::H; } fn main(): i32 { let w = W { h: b::H { v: 3 } }; return w.h.v; }",
+         ("b.cx", "pub struct H", "pub ref struct H")),
+        ("linear enum", {"b.cx": "module b; pub enum E { a, c }"},
+         "fn main(): i32 { let e = b::E.a; return 3; }", ("b.cx", "pub enum", "pub linear enum")),
+        ("reflect struct", {"b.cx": "module b; pub reflect struct P { pub n: u64; }"},
+         "import std::reflect; fn main(): i32 { let i = reflect::info<b::P>(); return 0; }",
+         ("b.cx", "pub reflect struct", "pub struct")),
+        ("interface const", {"b.cx": "module b; pub interface L { const N: usize; }"},
+         "struct S impl b::L { a: u32; } const S.N: usize = 4; fn main(): i32 { return S.N as i32; }",
+         ("b.cx", "const N: usize", "const N: u8")),
+        ("interface type bound", {"b.cx": "module b; pub interface Tag { } pub interface K { type Item; }"},
+         "struct S impl b::K { a: u32; } type S.Item = i32; fn main(): i32 { return 1; }",
+         ("b.cx", "type Item;", "type Item: Tag;")),
+    ]
+    SURFACE_LAYOUT = {"struct fields", "enum variants", "pub import", "static type via import", "static type"}
+
+    def surface_outcome(self, result, executable):
+        data = self.envelope(result)
+        if data["status"] != "success":
+            return ("error", sorted(d["code"] for d in data["diagnostics"] if d["severity"] == "error"))
+        return ("ok", subprocess.run([str(executable)], timeout=20 * SCALE).returncode)
+
+    def surface_cases(self, cases):
+        # Every row runs (this file's runner stops at a test's first failing subTest): the
+        # failure lists each stale kind at once.
+        failures = []
+        for name, files, main, (edited, old, new) in cases:
+            for mode in ("loose", "project"):
+                try:
+                    incremental, clean = self.surface_case(mode, files, main, edited, old, new,
+                                                           name in self.SURFACE_LAYOUT)
+                    if incremental != clean:
+                        failures.append(f"{name} ({mode}): incremental {incremental} != clean {clean}")
+                except AssertionError as error:
+                    failures.append(f"{name} ({mode}): {str(error)[:300]}")
+        self.assertFalse(failures, "\n".join(failures))
+
+    def surface_case(self, mode, files, main, edited, old, new, layout):
+        root = self.fixture("").parent
+        # Two statements: a one-`return` body is never summarized (summary_plain_function), so
+        # main's check would rerun and hide a check-only gap.
+        main_text = "module app; import b; " + main.replace("fn main(): i32 { ", "fn main(): i32 { let pad = 0; ")
+        if mode == "loose":
+            source = self.module_fixture({"main.cx": main_text, **files})
+            def where(name):
+                return source.parent / name
+            plan = []
+        else:
+            # One package per module: app -> b -> a (package ids non-empty, D-P2.20 re-export key).
+            def where(name):
+                return root / ("p_" + name.split(".")[0] if name.endswith(".cx") else "p_b") / name
+            for name, text in {"app.cx": main_text, **files}.items():
+                where(name).parent.mkdir(exist_ok=True)
+                where(name).write_text(text, encoding="utf-8")
+            source = where("app.cx")
+            def package(pid, entry, deps):
+                text = (f'[[packages]]\nid="{pid}"\nroot=' + json.dumps(where(entry).parent.as_posix()) +
+                        f'\nsource_root="."\nentry="{entry}"\n')
+                return text + ("[packages.dependencies]\n" + "".join(f'{d}="p_{d}"\n' for d in deps)
+                               if deps else "")
+            text = 'schema_version=2\nentry_package="p_app"\n' + package("p_app", "app.cx", ["b"])
+            text += package("p_b", "b.cx", ["a"] if "a.cx" in files else [])
+            if "a.cx" in files:
+                text += package("p_a", "a.cx", [])
+            (root / "plan.toml").write_text(text)
+            plan = ["--source-plan", root / "plan.toml"]
+        executable = root / "surface.exe"
+        def build(cache):
+            return self.invoke("build", source, *plan, "-o", executable, "--cache-root", cache,
+                               "--format", "json")
+        before = self.surface_outcome(build(root / "cache"), executable)
+        self.assertEqual(before[0], "ok", before)
+        path = where(edited)
+        self.assertIn(old, path.read_text())
+        path.write_text(path.read_text().replace(old, new))
+        incremental = self.surface_outcome(build(root / "cache"), executable)
+        clean = self.surface_outcome(build(root / "cache-clean"), executable)
+        # A row whose edit main cannot observe would pass on any key. A layout edit keeps the
+        # answer (only a stale main reads the old offsets / tags).
+        if not layout:
+            self.assertNotEqual(clean, before, "edit not observable")
+        return incremental, clean
+
+    def test_early_cutoff_surface_completeness(self):
+        self.surface_cases(self.SURFACE_CASES)
+
+    def test_early_cutoff_surface_ignores_docs_and_tests(self):
+        # D-P2.20 audit, the other side: a `///` comment or a `test` block is not surface, so
+        # editing one rebuilds only b, like a body edit (main's CGU is reused).
+        source = self.module_fixture({
+            "main.cx": "module app; import b; fn main(): i32 { let pad = 0; return b::f(3); }",
+            "b.cx": "module b; /// one\npub fn f(x: i32): i32 { let y = x; return y; }\n"
+                    'test "t" { let z = 1; }\n'})
+        b = source.parent / "b.cx"; executable = source.parent / "docs.exe"
+        timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 3)
+            return json.loads(timing.read_text())["counters"]["cgus_built"]
+        build()
+        b.write_text(b.read_text().replace("let y = x;", "let y = x + 0;"))
+        body = build()
+        self.assertEqual(body, 1)  # b only
+        for old, new in (("/// one", "/// two"), ("let z = 1;", "let z = 2;")):
+            with self.subTest(edit=new):
+                b.write_text(b.read_text().replace(old, new))
+                self.assertEqual(build(), body)
+
     def test_module_summaries(self):
         # P2 b4: an unchanged unit's plain bodies skip check + borrow check via its keyed
         # summary; the build matches CRUX_INTERNAL_SUMMARIES=off. A planted, forged or truncated
