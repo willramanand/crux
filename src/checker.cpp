@@ -11555,9 +11555,6 @@ class Checker {
         }
         static const std::set<std::string, std::less<>> lane{
             "reduce_add", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor"};
-        if (same.contains(name)) {
-            return receiver;
-        }
         if (lane.contains(name)) {
             return *receiver.element;
         }
