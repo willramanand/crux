@@ -366,8 +366,11 @@ class GeneratorTests(unittest.TestCase):
 
     def test_cgu_incremental(self):
         # P1c 14b (D40/D41): one CGU per module at O0; an edit rebuilds exactly the CGUs whose key
-        # moves (the edited module, plus every transitive importer when its interface changes), the
-        # rest are reused from the store, and the result equals a clean build's bytes.
+        # moves, the rest are reused from the store, and the result equals a clean build's bytes.
+        # P2 b5 (D-P2.20): a key folds each direct import's interface surface (its interface text
+        # plus the surfaces of the units that text names), so an interface edit rebuilds the edited
+        # module's direct importers and reaches further only through importers whose own interface
+        # names it.
         project = fresh("cgu-incremental")
         generate(project, "--size", "10k", "--seed", "1")
         app = project / "crux" / "app"
@@ -424,6 +427,20 @@ class GeneratorTests(unittest.TestCase):
                 found |= frontier
             return found
 
+        def surface_rebuilds(module):
+            # D-P2.20 model: the surface-changed set grows through importers whose `pub` lines name
+            # a member (`unitK::`); its direct importers rebuild. Sources only, so a compiler bug
+            # cannot move the expectation.
+            texts = {m: (app / "src" / f"{m}.cx").read_text() for m in modules}
+            imports = {m: set(re.findall(r"^import (\w+);", texts[m], re.M)) for m in modules}
+            pub_lines = {m: "\n".join(re.findall(r"^\s*pub\b.*$", texts[m], re.M)) for m in modules}
+            changed, frontier = {module}, {module}
+            while frontier:
+                frontier = {m for m in modules if m not in changed and
+                            any(f"{s}::" in pub_lines[m] for s in imports[m] & frontier)}
+                changed |= frontier
+            return changed | {m for m in modules if imports[m] & changed}
+
         built, _ = build()
         self.assertEqual(len(built), 21)
         base = image()
@@ -433,16 +450,21 @@ class GeneratorTests(unittest.TestCase):
         for op in ("body", "public", "layout"):
             with self.subTest(op=op):
                 target = generate(project, "--size", "10k", "--seed", "1", edit=op)["edit_target"]["module"]
-                built, _ = build()
-                self.assertEqual(image(), clean_image(), f"{op}: incremental image differs from a clean build")
-                if op == "body":
-                    self.assertEqual(built, {target})
-                else:
-                    expected = {target} | importers_of(target)
-                    self.assertGreater(len(expected), 1)
-                    self.assertEqual(built, expected)
+                try:
+                    built, _ = build()
+                    self.assertEqual(image(), clean_image(), f"{op}: incremental image differs from a clean build")
+                    if op == "body":
+                        self.assertEqual(built, {target})
+                    else:
+                        expected = surface_rebuilds(target)
+                        self.assertGreater(len(expected), 1)
+                        self.assertEqual(built, expected)
+                        # The early cutoff bites here: some transitive importer is reused.
+                        self.assertLess(expected, {target} | importers_of(target))
+                finally:
+                    # Revert even after a failed check, so later ops start from the base tree.
+                    generate(project, "--size", "10k", "--seed", "1")
                 # Revert: every object is still in the store (D60 keeps the earlier entries).
-                generate(project, "--size", "10k", "--seed", "1")
                 built, data = build()
                 self.assertEqual(built, set())
                 self.assertEqual(image(), base)
