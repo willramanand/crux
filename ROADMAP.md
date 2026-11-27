@@ -2023,15 +2023,17 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 
 ## R9 Concurrency II: async + networking (own design gate)
 
-- [ ] Generators `gen fn` + `yield` (core-ergonomics.md D652): reuse the async state-machine transform, no allocation
+- [x] Generators `gen fn` + `yield` (core-ergonomics.md D652; `r9-3` step 8, D1090): reuse the async state-machine transform, no allocation
 - [ ] Async I/O design (draft `rf2e-a`: `docs/architecture/async.md`, D1057-D1064, awaits gate review) BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
   - [x] async.md steps 1-3 (`r9-1`): std::task core, reactor hook + OsReactor (Win WaitForMultipleObjects, Linux
         epoll) + Sleep, `async fn` / `await` / `try await` check (E0920 / E0921, D1083; build E0901)
   - [x] async.md steps 4 + 6 (`r9-2`, D1084-D1087): async transform (frame, state switch, poll fn, locals across
         awaits; build works), cancellation = drop at every state, P0012 poll-after-ready, lldb-async debug test
-  - [ ] async.md steps 5, 7, 8 (+ step 6 stale-wake / TSan): borrows across await + generic async fn, LocalExecutor,
-        `gen fn`
+  - [x] async.md steps 5, 7, 8 (+ step 6 stale-wake / TSan) (`r9-3`, D1088-D1090): borrows across await,
+        LocalExecutor + Task slots, cross-thread / stale wake, `gen fn`; generic `async fn<B>` + Linux TSan run
+        left (debt `R9 s5` / `R9 s6` rows)
+  - [ ] async.md step 9: Rhift FenceWait / PresentWait + Ptah timers as adoption notes
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
 - [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)

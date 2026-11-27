@@ -179,3 +179,18 @@ pub struct Context { .. }   // borrows the Waker for one poll
   `cancel`: debug + release; ASan run by hand on the same samples).
 - Debug: frame locals are re-declared at every resume block (lldb-async test, H1 rule).
 - Left: step 5 (borrowed / generic async fn), stale-wake + TSan (needs step 7 executor), steps 7-9; debt rows `R9 s4`.
+
+## Implementation notes (R9 slice 3, `r9-3`: steps 5, 7, 6 rest, 8)
+- Step 5 (D1088): borrowed parameters make `$op` a ref struct; `frame_loans` in src/async_transform.cpp refuses a
+  frame-local loan live across an await (E0209). Generic `async fn<B>` not done (still E0901).
+- Step 7 (D1089): stdlib/std/task/local.cx (`Task<O>`, `LocalExecutor`, `spawn_in`, generation-tagged wakers);
+  `OsReactor.block_on` takes `<ref O>`. test_async_local_executor: 100 frames, allocation count flat.
+- Step 6 rest: test_async_local_executor_cross_thread_wake (thread wakes; Linux adds `--sanitize=thread`).
+- Step 8 (D1090): parser `gen fn` + `generator_body` flag -> `yield e;` = Expr::Await with `yield_value`; checker
+  makes `$gen` (Iterator, `next`), E0102 / E0920 refusals; transform lifts yields like awaits; lowering
+  (`Backend::yield_binding`) writes Some(v) into the poll slot, sets state k, returns; the body end / done state
+  write null (fused). for-in over a noncopyable call result now moves the hidden `$aN` (was E0205 for any
+  noncopyable iterator). lldb-async checks a generator's locals after a resume; test_gen_fn.
+- Tooling: fmt-cx parses `async fn` / `await` / `gen fn` / `yield` (tests/debugger/async.cx out of GAP_FILES);
+  tree-sitter + TextMate know `gen` / `yield`.
+- Left: step 9 (adoption notes), generic async fn, Linux TSan; debt rows `R9 s5` / `R9 s6` / `R9 s7` / `R9 s8`.
