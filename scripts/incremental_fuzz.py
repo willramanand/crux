@@ -369,10 +369,14 @@ class Project:
         raise ValueError(op)
 
 
+PROFILE = "dev"  # --release (P2 a3: O2 per-module CGUs) -> "release"
+
+
 def build(crux, app, timings):
     timings.unlink(missing_ok=True)
     run = subprocess.run([str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
-                          "--timings", str(timings), "--debug=none"],  # D506: exe bytes compared
+                          "--timings", str(timings), "--debug=none",  # D506: exe bytes compared
+                          *(["--release"] if PROFILE == "release" else [])],
                          capture_output=True, text=True, timeout=900)
     result = {"crux_exit": run.returncode}
     if run.returncode:
@@ -382,7 +386,7 @@ def build(crux, app, timings):
     counters = json.loads(timings.read_text()).get("counters", {})
     result["built"] = counters.get("cgus_built")
     result["reused"] = counters.get("cgus_reused")
-    exe = app / ".crux" / "build" / "dev" / ("app" + EXE)
+    exe = app / ".crux" / "build" / PROFILE / ("app" + EXE)
     program = subprocess.run([str(exe)], capture_output=True, timeout=120)
     result["exit"] = program.returncode
     result["stdout"] = hashlib.sha256(program.stdout).hexdigest()[:16]
@@ -510,7 +514,11 @@ def main(argv=None):
     parser.add_argument("--conform", action="store_true",
                         help="b5 verifier: add the private `const Cnfs.N` overlay and the `conform` op "
                              "(value toggles seen only through a generic bound)")
+    parser.add_argument("--release", action="store_true",
+                        help="P2 a3: build every state with --release (O2 CGUs), compare as at O0")
     args = parser.parse_args(argv)
+    global PROFILE
+    PROFILE = "release" if args.release else "dev"
     crux = Path(args.crux).resolve()
     if not crux.is_file():
         print(f"incremental_fuzz: no crux at {crux}", file=sys.stderr)
