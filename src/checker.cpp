@@ -13282,11 +13282,24 @@ class Checker {
                    display(op),
                e->args[0]->span);
     }
-    const Interface* task_interface(std::string_view name) const {
-        for (const auto& u : program.units) {
-            if (u->module.name != "std.task") {
-                continue;
+    // The units of one std module, found once per unit count (P2 a2: ops_interface ran per
+    // operator expression and scanned every unit, so 1M one-body checks grew quadratic).
+    struct ModuleUnits {
+        size_t scanned = SIZE_MAX;
+        std::vector<const Unit*> units;
+    };
+    const Interface* std_interface(const char* module, ModuleUnits& found,
+                                   std::string_view name) const {
+        if (found.scanned != program.units.size()) {
+            found.units.clear();
+            for (const auto& u : program.units) {
+                if (u->module.name == module) {
+                    found.units.push_back(u.get());
+                }
             }
+            found.scanned = program.units.size();
+        }
+        for (const Unit* u : found.units) {
             for (const auto& i : u->module.interfaces) {
                 if (i.name == name) {
                     return &i;
@@ -13295,18 +13308,12 @@ class Checker {
         }
         return nullptr;
     }
+    mutable ModuleUnits task_units, ops_units;
+    const Interface* task_interface(std::string_view name) const {
+        return std_interface("std.task", task_units, name);
+    }
     const Interface* ops_interface(std::string_view name) const {
-        for (const auto& u : program.units) {
-            if (u->module.name != "std.ops") {
-                continue;
-            }
-            for (const auto& i : u->module.interfaces) {
-                if (i.name == name) {
-                    return &i;
-                }
-            }
-        }
-        return nullptr;
+        return std_interface("std.ops", ops_units, name);
     }
     bool user_operand(const Type& t) const {
         // D780: the StringView lang item keeps its built-in text operators (`+` fold, slicing).
