@@ -13715,12 +13715,92 @@ fn main():i32{
         self.assertEqual(len(files), 1, files)
         good = files[0].read_bytes()
         forged = bytearray(good); forged[-3] ^= 1
-        for step, bad in enumerate([bytes(forged), good[:-5], b"crux-summary-1\nmac " + b"0" * 64 + b"\n"]):
+        for step, bad in enumerate([bytes(forged), good[:-5], b"crux-summary-2\nmac " + b"0" * 64 + b"\n"]):
             files[0].write_bytes(bad)
             main.write_text(main.read_text().replace(f"a + {3 + step}", f"a + {4 + step}"))
             self.assertEqual(build(10 + step), 0, step)
         main.write_text(main.read_text().replace("a + 6", "a + 7"))
         self.assertEqual(build(13), 1)
+
+    def test_module_summaries_lazy_bodies(self):
+        # P2 b4 slice 2: a summarized unit's plain bodies are never lexed or parsed (spans in the
+        # summary); a lazy unit whose prediction then misses (an import's surface changed)
+        # parses them before its check; a skipped unit whose CGU misses the store reruns with
+        # summaries off (SummaryStale). Every build matches CRUX_INTERNAL_SUMMARIES=off.
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { let a = lib::twice(3); return a + 1; }",
+            "lib.cx": "module lib; import leaf;"
+                      " pub fn twice(x: i32): i32 { let y = leaf::one(x) * 2; return y; }"
+                      " fn unused(v: i32): i32 { let w = v; if (w > 1) { return w; } return 0; }",
+            "leaf.cx": "module leaf; pub fn one(x: i32): i32 { let z = x; return z; }"})
+        main = source.parent / "main.cx"; leaf = source.parent / "leaf.cx"
+        executable = source.parent / "lazy.exe"; timing = source.parent / "t.json"
+        cache = source.parent / "cache"
+        def build(code, root=cache, env=None):
+            result = self.invoke("build", source, "-o", executable, "--cache-root", root,
+                                 "--timings", timing, "--format", "json", env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, code)
+            counters = json.loads(timing.read_text())["counters"]
+            return counters["units_summarized"], counters["bodies_unparsed"], self.envelope(result)
+        def off(code):
+            truth = build(code, source.parent / "cache-off", {"CRUX_INTERNAL_SUMMARIES": "off"})
+            self.assertEqual(truth[:2], (0, 0))
+            return truth[2]["diagnostics"]
+        self.assertEqual(build(7)[:2], (0, 0))
+        main.write_text(main.read_text().replace("a + 1", "a + 2"))
+        # lib (twice, unused) and leaf (one): three bodies the build never parsed.
+        summarized, unparsed, on = build(8)
+        self.assertEqual((summarized, unparsed), (2, 3))
+        self.assertEqual(on["diagnostics"], off(8))
+        # leaf's surface changes: lib's bytes are unchanged (lexed lazily), its prediction
+        # misses, so its bodies parse before its check.
+        leaf.write_text(leaf.read_text() + " pub fn extra(): i32 { let q = 1; return q; }")
+        summarized, unparsed, on = build(8)
+        self.assertEqual(unparsed, 0)
+        self.assertEqual(on["diagnostics"], off(8))
+        # A skipped unit's CGU gone from the store: SummaryStale, rerun with summaries off.
+        main.write_text(main.read_text().replace("a + 2", "a + 3"))
+        self.assertEqual(build(9)[:2], (2, 4)) # leaf has `extra` now
+        shutil.rmtree(cache / "objects")
+        main.write_text(main.read_text().replace("a + 3", "a + 4"))
+        summarized, unparsed, on = build(10)
+        self.assertEqual((summarized, unparsed), (0, 0))
+        self.assertEqual(on["diagnostics"], off(10))
+        # The rerun recorded fresh summaries: the next edit skips again.
+        main.write_text(main.read_text().replace("a + 4", "a + 5"))
+        self.assertEqual(build(11)[:2], (2, 4))
+
+    def test_module_summaries_lazy_bodies_literals(self):
+        # P2 b4 slice 2 (fix round 1): a lazy body using a string literal an earlier fn in the
+        # same file already used still counts as portable; its later parse must not flip a flag
+        # and force a SummaryStale rerun (units_summarized 0) when an import's surface changes.
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; import other;"
+                       " fn main(): i32 { let a = lib::twice(3); return a + 1; }",
+            "other.cx": "module other; pub fn o(x: i32): i32 { let y = x; return y; }",
+            "lib.cx": "module lib; import leaf;"
+                      ' pub fn twice(x: i32): i32 { let t = "ab"; let y = leaf::one(x) * 2;'
+                      " return y + t.bytes().len() as i32; }"
+                      ' fn unused(v: i32): i32 { let t = "cd"; let w = v; return w + t.bytes().len() as i32; }',
+            "leaf.cx": "module leaf; pub fn one(x: i32): i32 { let z = x; return z; }"})
+        main = source.parent / "main.cx"; leaf = source.parent / "leaf.cx"
+        executable = source.parent / "lit.exe"; timing = source.parent / "t.json"
+        cache = source.parent / "cache"
+        def build(code):
+            result = self.invoke("build", source, "-o", executable, "--cache-root", cache,
+                                 "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, code)
+            counters = json.loads(timing.read_text())["counters"]
+            return counters["units_summarized"], counters["bodies_unparsed"]
+        self.assertEqual(build(9), (0, 0))
+        main.write_text(main.read_text().replace("a + 1", "a + 2"))
+        self.assertGreater(build(10)[0], 0)
+        leaf.write_text(leaf.read_text() + " pub fn extra(): i32 { let q = 1; return q; }")
+        # lib's prediction misses and its literal bodies parse lazily; other stays summarized,
+        # so no SummaryStale rerun with summaries off.
+        self.assertGreater(build(10)[0], 0)
 
     def test_module_summaries_callee_flags(self):
         # P2 b4 (fix round 1): an importer's check reads its callees' `unsafe` / `never` /
@@ -21531,10 +21611,11 @@ fn main(): i32 {
         # Timings schema 0.2: deterministic work counters (scripts/perf_gate.py gates them exactly).
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
-            self.assertEqual(sorted(data["counters"]),["borrow_work","bytes_hashed","cgus_built","cgus_reused",
-                                                       "functions_lowered","instances","ir_instructions",
-                                                       "link_input_bytes","modules_checked","object_bytes_rehashed",
-                                                       "processes_spawned","units_summarized"])
+            self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
+                                                       "cgus_reused","functions_lowered","instances",
+                                                       "ir_instructions","link_input_bytes","modules_checked",
+                                                       "object_bytes_rehashed","processes_spawned",
+                                                       "units_summarized"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
         # Link only: code generation runs in process, the panic runtime is embedded.

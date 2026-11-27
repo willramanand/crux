@@ -9,8 +9,10 @@
 
 namespace crux {
 namespace {
-constexpr std::string_view summary_header = "crux-summary-1\n";
-constexpr std::string_view summary_mac_domain = "crux-summary-mac-1\n";
+constexpr std::string_view summary_header = "crux-summary-2\n";
+constexpr std::string_view summary_mac_domain = "crux-summary-mac-2\n";
+constexpr std::string_view size_header = "crux-summary-size-1 ";
+constexpr std::string_view size_mac_domain = "crux-summary-size-mac-1\n";
 constexpr size_t hex_digits = 2 * hash_size;
 
 Digest summary_mac(const Digest& secret, std::string_view body) {
@@ -76,6 +78,29 @@ std::optional<std::string_view> word(std::string_view& line) {
 std::string digest_bytes(const Digest& digest) {
     return {reinterpret_cast<const char*>(digest.data()), digest.size()};
 }
+Digest size_mac(const Digest& secret, uint64_t size) {
+    Hasher hasher(secret);
+    hasher.update(size_mac_domain).update(std::to_string(size));
+    return hasher.digest();
+}
+// "<start>:<end>" with start < end <= summary_offset_limit, or "-".
+bool parse_body_span(std::string_view text, SummaryFunction& function) {
+    if (text == "-") {
+        return true;
+    }
+    const auto colon = text.find(':');
+    if (colon == std::string_view::npos) {
+        return false;
+    }
+    const auto start = parse_count(text.substr(0, colon), summary_offset_limit);
+    const auto end = parse_count(text.substr(colon + 1), summary_offset_limit);
+    if (!start || !end || *start >= *end) {
+        return false;
+    }
+    function.body_start = static_cast<uint32_t>(*start);
+    function.body_end = static_cast<uint32_t>(*end);
+    return true;
+}
 } // namespace
 
 bool summary_plain_function(const Function& f) {
@@ -92,7 +117,7 @@ std::string format_summaries(const Digest& secret, const SummaryFile& file) {
     std::string body;
     for (const auto& unit : file.units) {
         body += "unit " + to_hex(unit.predict) + ' ' + to_hex(unit.input) + ' ' +
-                std::to_string(unit.functions.size()) + '\n';
+                to_hex(unit.source) + ' ' + std::to_string(unit.functions.size()) + '\n';
         for (const auto& f : unit.functions) {
             body += "fn " + std::to_string(f.index) + ' ';
             if (f.replaces.empty()) {
@@ -100,6 +125,11 @@ std::string format_summaries(const Digest& secret, const SummaryFile& file) {
             }
             for (const bool bit : f.replaces) {
                 body += bit ? '1' : '0';
+            }
+            if (f.body_end != 0) {
+                body += ' ' + std::to_string(f.body_start) + ':' + std::to_string(f.body_end);
+            } else {
+                body += " -";
             }
             body += ' ' + std::to_string(f.name.size()) + ':' + f.name + '\n';
         }
@@ -128,7 +158,7 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
         return std::nullopt;
     }
     SummaryFile file;
-    std::unordered_map<std::string, bool> seen;
+    std::unordered_map<std::string, bool> seen, seen_source;
     while (!bytes.empty()) {
         auto line = next_line(bytes);
         if (!line || !line->starts_with("unit ") || file.units.size() >= summary_unit_limit) {
@@ -137,16 +167,20 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
         line->remove_prefix(5);
         const auto predict_text = word(*line);
         const auto input_text = word(*line);
-        if (!predict_text || !input_text) {
+        const auto source_text = word(*line);
+        if (!predict_text || !input_text || !source_text) {
             return std::nullopt;
         }
         const auto predict = parse_digest(*predict_text);
         const auto input = parse_digest(*input_text);
+        const auto source = parse_digest(*source_text);
         const auto count = parse_count(*line, summary_function_limit);
-        if (!predict || !input || !count || !seen.emplace(digest_bytes(*predict), true).second) {
+        if (!predict || !input || !source || !count ||
+            !seen.emplace(digest_bytes(*predict), true).second ||
+            !seen_source.emplace(digest_bytes(*source), true).second) {
             return std::nullopt;
         }
-        UnitSummary unit{*predict, *input, {}};
+        UnitSummary unit{*predict, *input, *source, {}};
         for (size_t i = 0; i < *count; ++i) {
             auto fn = next_line(bytes);
             if (!fn || !fn->starts_with("fn ")) {
@@ -155,7 +189,8 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
             fn->remove_prefix(3);
             const auto index_text = word(*fn);
             const auto bits = word(*fn);
-            if (!index_text || !bits) {
+            const auto span_text = word(*fn);
+            if (!index_text || !bits || !span_text) {
                 return std::nullopt;
             }
             const auto index = parse_count(*index_text, summary_function_limit - 1);
@@ -164,6 +199,9 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
             }
             SummaryFunction function;
             function.index = static_cast<uint32_t>(*index);
+            if (!parse_body_span(*span_text, function)) {
+                return std::nullopt;
+            }
             if (*bits != "-") {
                 if (bits->size() > summary_parameter_limit) {
                     return std::nullopt;
@@ -191,16 +229,70 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
     return file;
 }
 
+std::string format_summary_size(const Digest& secret, uint64_t size) {
+    return std::string(size_header) + std::to_string(size) + ' ' + to_hex(size_mac(secret, size)) +
+           '\n';
+}
+
+std::optional<uint64_t> parse_summary_size(const Digest& secret, std::string_view bytes) {
+    if (bytes.size() > summary_size_file_bound || !bytes.starts_with(size_header) ||
+        !bytes.ends_with('\n')) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(size_header.size());
+    bytes.remove_suffix(1);
+    const auto size_text = word(bytes);
+    if (!size_text) {
+        return std::nullopt;
+    }
+    const auto size = parse_count(*size_text, summary_size_bound(uint64_t{1} << 41));
+    const auto recorded = parse_digest(bytes);
+    if (!size || !recorded || !digest_equal(*recorded, size_mac(secret, *size))) {
+        return std::nullopt;
+    }
+    return static_cast<uint64_t>(*size);
+}
+
 std::optional<SummaryFile> read_summaries(const Digest& secret, const std::filesystem::path& file,
-                                          size_t max_bytes) {
+                                          const std::filesystem::path& size_file) {
     try {
-        const auto read = read_bounded(file, max_bytes);
-        if (read.status != BoundedRead::Ok) {
+        const auto sized = read_bounded(size_file, summary_size_file_bound);
+        if (sized.status != BoundedRead::Ok) {
             return std::nullopt;
         }
-        return parse_summaries(secret, read.text, max_bytes);
+        const auto size = parse_summary_size(secret, sized.text);
+        if (!size) {
+            return std::nullopt;
+        }
+        const auto bound = static_cast<size_t>(*size);
+        const auto read = read_bounded(file, bound);
+        if (read.status != BoundedRead::Ok || read.text.size() != bound) {
+            return std::nullopt;
+        }
+        return parse_summaries(secret, read.text, bound);
     } catch (const std::exception&) {
         return std::nullopt;
+    }
+}
+
+Digest summary_source_key(const Digest& secret, std::string_view context, const Source& source) {
+    Hasher hasher(secret);
+    hasher.update("crux-summary-source-1\n");
+    hasher.update(std::to_string(context.size()) + "\n").update(context);
+    hasher.update(std::to_string(source.path.size()) + "\n").update(source.path);
+    hasher.update(std::to_string(source.text.size()) + "\n").update(source.text);
+    return hasher.digest();
+}
+
+void BodySummaries::index() {
+    by_predict.clear();
+    by_source.clear();
+    if (!read) {
+        return;
+    }
+    for (const auto& unit : loaded.units) {
+        by_predict.emplace(digest_bytes(unit.predict), &unit);
+        by_source.emplace(digest_bytes(unit.source), &unit);
     }
 }
 
@@ -209,19 +301,62 @@ void BodySummaries::begin(const Program& program) {
     predict.assign(program.units.size(), Digest{});
     tainted.assign(program.units.size(), 0);
     skipped_units = 0;
-    by_predict.clear();
-    if (read) {
-        for (const auto& unit : loaded.units) {
-            by_predict.emplace(digest_bytes(unit.predict), &unit);
+    lazy_parsed = 0;
+}
+
+const Digest& BodySummaries::source_key(const Source& source) const {
+    const auto found = source_keys.find(&source);
+    if (found != source_keys.end()) {
+        return found->second;
+    }
+    return source_keys.emplace(&source, summary_source_key(secret, context, source)).first->second;
+}
+
+std::vector<Span> BodySummaries::skips(const Source& source) const {
+    std::vector<Span> spans;
+    if (!read || by_source.empty()) {
+        return spans;
+    }
+    const auto found = by_source.find(digest_bytes(source_key(source)));
+    if (found == by_source.end()) {
+        return spans;
+    }
+    for (const auto& f : found->second->functions) {
+        if (f.body_end != 0) {
+            spans.push_back({f.body_start, f.body_end});
         }
+    }
+    // Function order need not be source order; overlapping or out-of-file spans make the
+    // loader's lex_skipping refuse them (a full parse follows).
+    std::sort(spans.begin(), spans.end(),
+              [](const Span& a, const Span& b) { return a.start < b.start; });
+    return spans;
+}
+
+void BodySummaries::enter_unit(Program& program, std::size_t index) {
+    current = index;
+    if (index < used.size()) {
+        take_summary(program, index);
+    }
+    if (skips(index) || index >= program.units.size()) {
+        return;
+    }
+    // Not skipped: its lazy bodies run after all. They parsed alone when recorded, from the same
+    // bytes; a refusal now means the summary lied (or the parser changed under one compiler
+    // identity): rerun with summaries off.
+    auto& unit = *program.units[index];
+    for (auto& f : unit.module.functions) {
+        if (f.lazy_body.end == 0) {
+            continue;
+        }
+        if (!parse_lazy_body(*unit.source, f)) {
+            throw SummaryStale();
+        }
+        ++lazy_parsed;
     }
 }
 
-void BodySummaries::enter_unit(const Program& program, std::size_t index) {
-    current = index;
-    if (index >= used.size()) {
-        return;
-    }
+void BodySummaries::take_summary(const Program& program, std::size_t index) {
     Hasher hasher(secret);
     hasher.update("crux-summary-predict-1\n");
     hasher.update(std::to_string(context.size()) + "\n").update(context);
@@ -285,7 +420,7 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
     if (!summaries || inputs.size() != program.units.size()) {
         return file;
     }
-    std::unordered_map<std::string, bool> seen;
+    std::unordered_map<std::string, bool> seen, seen_source;
     for (size_t index = 0; index < program.units.size(); ++index) {
         if (summaries->tainted[index] || inputs[index].size() != hash_size ||
             !seen.emplace(digest_bytes(summaries->predict[index]), true).second) {
@@ -294,6 +429,10 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
         UnitSummary unit;
         unit.predict = summaries->predict[index];
         std::copy(inputs[index].begin(), inputs[index].end(), unit.input.begin());
+        unit.source = summaries->source_key(*program.units[index]->source);
+        if (!seen_source.emplace(digest_bytes(unit.source), true).second) {
+            continue;
+        }
         const auto& functions = program.units[index]->module.functions;
         if (functions.size() > summary_function_limit || file.units.size() >= summary_unit_limit) {
             continue;
@@ -317,6 +456,18 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
             if (std::find(f.replaces_parameters.begin(), f.replaces_parameters.end(), true) !=
                 f.replaces_parameters.end()) {
                 function.replaces = f.replaces_parameters;
+            }
+            // Slice 2: a body still lazy keeps its span; a parsed one records its span when it
+            // parses alone exactly as in the file (Function::body_portable).
+            Span body{};
+            if (f.lazy_body.end != 0) {
+                body = f.lazy_body;
+            } else if (f.body_portable && f.body) {
+                body = f.body->span;
+            }
+            if (body.start < body.end && body.end <= summary_offset_limit) {
+                function.body_start = static_cast<uint32_t>(body.start);
+                function.body_end = static_cast<uint32_t>(body.end);
             }
             unit.functions.push_back(std::move(function));
         }

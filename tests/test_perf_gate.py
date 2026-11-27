@@ -21,7 +21,7 @@ CRUX = WORK = None
 COUNTERS = {"functions_lowered": 10, "ir_instructions": 100, "cgus_built": 1, "cgus_reused": 0,
             "processes_spawned": 3, "bytes_hashed": 1000, "borrow_work": 500, "instances": 0,
             "modules_checked": 2, "object_bytes_rehashed": 0, "link_input_bytes": 4000,
-            "units_summarized": 0}
+            "units_summarized": 0, "bodies_unparsed": 0}
 # Absolute time bounds scale with a sanitizer build's CPU factor (D152 env var, D197); the ratio verdicts do not.
 FACTOR = perf_gate.benchmark_builds.sanitizer_cpu_factor()
 

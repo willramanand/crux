@@ -1110,6 +1110,7 @@ static int run_compiler(int argc, char** argv) {
         // emit-obj / panic gate / borrow facts / O2's whole-program CGU) runs without them.
         std::optional<BodySummaries> summaries;
         const auto summary_file = fs::absolute(cache_root / request_slot / "summaries");
+        const auto summary_size_file = fs::absolute(cache_root / request_slot / "summaries.size");
         if (command != "check" && !release && !emit_obj && !emit_llvm && fault == IrFault::None &&
             !library && header_path.empty() && layout_path.empty() && !lint_check && !doc_check &&
             !doc_command && !fuzzer && panic_gate.entries.empty() &&
@@ -1127,26 +1128,25 @@ static int run_compiler(int argc, char** argv) {
             for (const auto& field : noop_context_fields(request)) {
                 summaries->context += '\n' + std::to_string(field.size()) + ':' + field;
             }
-        }
-        auto program = timings.measure("load_modules", [&] {
-            return load_program(source, std::move(module), module_root,
-                                source_plan ? &*source_plan : nullptr, build);
-        });
-        if (summaries) {
             summaries->secret = secret_value ? *secret_value : cache_secret();
+            // Slice 2: read before the load, so recorded body spans can skip lexing.
             if (summaries->read) {
-                uint64_t source_bytes = 0;
-                for (const auto& unit : program.units) {
-                    source_bytes += unit->source->text.size();
-                }
                 timings.measure("summary_read", [&] {
                     check_cache_links(cache_root, request_slot);
-                    if (auto file = read_summaries(summaries->secret, summary_file,
-                                                   summary_size_bound(source_bytes))) {
+                    if (auto file =
+                            read_summaries(summaries->secret, summary_file, summary_size_file)) {
                         summaries->loaded = std::move(*file);
                     }
                 });
             }
+            summaries->index();
+        }
+        auto program = timings.measure("load_modules", [&] {
+            return load_program(source, std::move(module), module_root,
+                                source_plan ? &*source_plan : nullptr, build,
+                                summaries ? &*summaries : nullptr);
+        });
+        if (summaries) {
             summaries->begin(program);
             program.body_summaries = &*summaries;
         }
@@ -1590,6 +1590,11 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
             timings.counters.units_summarized = summaries->skipped_units;
+            for (const auto& unit : program.units) {
+                for (const auto& f : unit->module.functions) {
+                    timings.counters.bodies_unparsed += f.lazy_body.end != 0 ? 1 : 0;
+                }
+            }
         }
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;
@@ -2258,6 +2263,12 @@ static int run_compiler(int argc, char** argv) {
                 if (current.status != BoundedRead::Ok || current.text != text) {
                     fs::create_directories(summary_file.parent_path());
                     replace_file(summary_file, text);
+                }
+                // The size sidecar bounds the next build's pre-load read (summary.hpp).
+                const auto size_text = format_summary_size(summaries->secret, text.size());
+                const auto sized = read_bounded(summary_size_file, size_text.size() + 1);
+                if (sized.status != BoundedRead::Ok || sized.text != size_text) {
+                    replace_file(summary_size_file, size_text);
                 }
             });
         }

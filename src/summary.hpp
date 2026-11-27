@@ -12,6 +12,7 @@
 // the recorded one) and a skipped unit's CGU must hit the store; otherwise the build restarts
 // with summaries off (SummaryStale), so a stale or wrong summary can cost time, never output.
 
+#include "crux.hpp"
 #include "hash.hpp"
 
 #include <cstddef>
@@ -47,31 +48,48 @@ constexpr size_t summary_size_bound(uint64_t source_bytes) {
     return static_cast<size_t>(scaled);
 }
 
+// A recorded body span must fit 32 bits (a larger source file just records no spans).
+constexpr uint64_t summary_offset_limit = UINT32_MAX;
+// The size sidecar's own read bound (one short line).
+constexpr size_t summary_size_file_bound = 256;
+
 struct SummaryFunction {
     uint32_t index = 0; // position in module.functions
     std::string name;   // link name (checked on use)
     std::vector<bool> replaces;
+    // P2 b4 slice 2: the body's `{..}` bytes when it may be lexed lazily (end 0 = none).
+    uint32_t body_start = 0, body_end = 0;
 };
 struct UnitSummary {
     Digest predict{}; // keyed digest of the check context + the unit's input before its bodies
     Digest input{};   // the unit's CGU input digest after the borrow check (unit_input_digest)
+    Digest source{};  // slice 2: keyed digest of the check context + the unit's path and text
     std::vector<SummaryFunction> functions; // the plain functions, by index
 };
 struct SummaryFile {
     std::vector<UnitSummary> units;
 };
 
-// "crux-summary-1\n" "mac <hex64>\n" then per unit "unit <predict hex64> <input hex64> <count>\n"
-// and `count` lines "fn <index> <bits|-> <name bytes>:<name>\n" (bits = one 0/1 per parameter).
-// MAC = keyed BLAKE3 of "crux-summary-mac-1\n" + the bytes after the mac line.
+// "crux-summary-2\n" "mac <hex64>\n" then per unit
+// "unit <predict hex64> <input hex64> <source hex64> <count>\n" and `count` lines
+// "fn <index> <bits|-> <start>:<end>|- <name bytes>:<name>\n" (bits = one 0/1 per parameter;
+// start < end <= summary_offset_limit). MAC = keyed BLAKE3 of "crux-summary-mac-2\n" + the bytes
+// after the mac line.
 std::string format_summaries(const Digest& secret, const SummaryFile& file);
 // Nothing unless `bytes` is exactly a summary file MAC'd under `secret` (size <= max_bytes, MAC
 // checked in constant time before parsing, strict grammar, bounds above, distinct predictions,
-// increasing function indices). Never throws on content.
+// distinct source keys, increasing function indices). Never throws on content.
 std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_view bytes,
                                            size_t max_bytes);
+// Slice 2: the summary file is read before the sources load (its spans steer the lexer), so its
+// read bound comes from a MAC'd size sidecar ("crux-summary-size-1 <bytes> <mac hex64>\n", MAC =
+// keyed BLAKE3 of "crux-summary-size-mac-1\n<bytes>"), and the file must be exactly that size.
+std::string format_summary_size(const Digest& secret, uint64_t size);
+std::optional<uint64_t> parse_summary_size(const Digest& secret, std::string_view bytes);
 std::optional<SummaryFile> read_summaries(const Digest& secret, const std::filesystem::path& file,
-                                          size_t max_bytes);
+                                          const std::filesystem::path& size_file);
+// The source key a unit's body spans are recorded under (stable across builds with one context).
+Digest summary_source_key(const Digest& secret, std::string_view context, const Source& source);
 
 // Thrown after the frontend when a used summary proves stale (input digest differs, or a skipped
 // unit's CGU must be rebuilt): the driver reruns the build with summaries off.
@@ -82,10 +100,15 @@ struct SummaryStale final : std::exception {
 };
 
 // Per-build summary state the checker and borrow checker consult (Program::body_summaries).
-struct BodySummaries {
+// Slice 2: as the loader's BodySkips, a unit whose source key has a summary lexes its recorded
+// plain bodies as lazy placeholders. A lazy unit that then takes no summary parses them at
+// enter_unit (no pass before a unit's bodies reads a plain free fn's body); one that fails to
+// parse alone throws SummaryStale.
+struct BodySummaries final : BodySkips {
     Digest secret{};
     std::string context; // check context folded into each prediction
     std::unordered_map<std::string, const UnitSummary*> by_predict; // raw digest bytes
+    std::unordered_map<std::string, const UnitSummary*> by_source;  // raw digest bytes
     SummaryFile loaded;
     bool read = true; // false: record only (the retry after SummaryStale)
     // By unit index, sized at begin():
@@ -94,12 +117,26 @@ struct BodySummaries {
     std::vector<uint8_t> tainted;         // a plain body reported or had an effect
     std::size_t current = 0;              // unit whose bodies run (checker run())
     uint64_t skipped_units = 0;
+    uint64_t lazy_parsed = 0; // lazy bodies a non-skipped unit had to parse
+    mutable std::unordered_map<const Source*, Digest> source_keys; // computed once per source
+    BodySummaries() = default;
+    BodySummaries(const BodySummaries&) = delete;
+    BodySummaries& operator=(const BodySummaries&) = delete;
+    ~BodySummaries() = default;
+    // After `loaded` is read (before the load): the lookup tables.
+    void index();
     void begin(const Program& program);
-    // Before unit `index`'s bodies: computes its prediction and takes a matching summary.
-    void enter_unit(const Program& program, std::size_t index);
+    std::vector<Span> skips(const Source& source) const override;
+    const Digest& source_key(const Source& source) const;
+    // Before unit `index`'s bodies: computes its prediction and takes a matching summary, or
+    // parses the unit's lazy bodies.
+    void enter_unit(Program& program, std::size_t index);
     bool skips(std::size_t unit) const {
         return unit < used.size() && used[unit] != nullptr;
     }
+
+  private:
+    void take_summary(const Program& program, std::size_t index);
 };
 // Applies the skipped units' recorded replacement bits (before the borrow check's fixpoint).
 void apply_summary_bits(Program& program);

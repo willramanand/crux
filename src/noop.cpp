@@ -68,7 +68,8 @@ std::string Timings::json(bool llvm_loaded) const {
         << ",\"instances\":" << c.instances << ",\"modules_checked\":" << c.modules_checked
         << ",\"object_bytes_rehashed\":" << c.object_bytes_rehashed
         << ",\"link_input_bytes\":" << c.link_input_bytes
-        << ",\"units_summarized\":" << c.units_summarized;
+        << ",\"units_summarized\":" << c.units_summarized
+        << ",\"bodies_unparsed\":" << c.bodies_unparsed;
     return out.str() + "}}\n";
 }
 

@@ -898,24 +898,65 @@ void input_manifest_format(const Digest& secret, const fs::path& directory) {
 }
 std::string signed_summary(const Digest& secret, const std::string& body) {
     Hasher mac(secret);
-    mac.update("crux-summary-mac-1\n").update(body);
-    return "crux-summary-1\nmac " + mac.hex_digest() + '\n' + body;
+    mac.update("crux-summary-mac-2\n").update(body);
+    return "crux-summary-2\nmac " + mac.hex_digest() + '\n' + body;
+}
+
+// P2 b4 slice 2: the size sidecar bounds the pre-load read; it is MAC'd like the file.
+void summary_size_format(const Digest& secret, const fs::path& directory) {
+    const auto text = format_summary_size(secret, 12345);
+    require(parse_summary_size(secret, text) == uint64_t{12345}, "size round trip");
+    require(!parse_summary_size(test_key(77), text), "foreign secret's size refused");
+    for (size_t at = 0; at < text.size(); ++at) {
+        auto damaged = text;
+        damaged[at] = static_cast<char>(damaged[at] ^ 0x01);
+        require(!parse_summary_size(secret, damaged), "forged size byte " + std::to_string(at));
+    }
+    for (size_t keep = 0; keep < text.size(); ++keep) {
+        require(!parse_summary_size(secret, text.substr(0, keep)),
+                "size truncated to " + std::to_string(keep));
+    }
+    require(!parse_summary_size(secret, format_summary_size(secret, 0) + "x"), "trailing byte");
+    // The file read must be exactly the recorded size (a grown or shrunk file is refused).
+    fs::remove_all(directory);
+    fs::create_directories(directory);
+    SummaryFile one;
+    one.units.push_back({test_key(1), test_key(2), test_key(3), {}});
+    const auto body = format_summaries(secret, one);
+    const auto write = [&](const fs::path& path, const std::string& bytes) {
+        std::ofstream(path, std::ios::binary) << bytes;
+    };
+    write(directory / "s", body);
+    write(directory / "s.size", format_summary_size(secret, body.size()));
+    require(read_summaries(secret, directory / "s", directory / "s.size").has_value(),
+            "sized read");
+    write(directory / "s.size", format_summary_size(secret, body.size() - 1));
+    require(!read_summaries(secret, directory / "s", directory / "s.size"), "file over size");
+    write(directory / "s.size", format_summary_size(secret, body.size() + 1));
+    require(!read_summaries(secret, directory / "s", directory / "s.size"), "file under size");
+    fs::remove(directory / "s.size");
+    require(!read_summaries(secret, directory / "s", directory / "s.size"), "no sidecar");
+    fs::remove_all(directory);
 }
 
 // P2 b4: the module summary file is untrusted input (security review points b4).
 void summary_format(const Digest& secret) {
     SummaryFile written;
-    written.units.push_back(
-        {test_key(1), test_key(2), {{0, "a", {}}, {3, "b c:d", {true, false}}}});
-    written.units.push_back({test_key(3), test_key(4), {}});
+    SummaryFunction lazy{3, "b c:d", {true, false}};
+    lazy.body_start = 7;
+    lazy.body_end = 19;
+    written.units.push_back({test_key(1), test_key(2), test_key(8), {{0, "a", {}}, lazy}});
+    written.units.push_back({test_key(3), test_key(4), test_key(9), {}});
     const auto text = format_summaries(secret, written);
     const auto read = parse_summaries(secret, text, text.size());
     require(read && read->units.size() == 2 && read->units[0].predict == test_key(1) &&
-                read->units[0].input == test_key(2) && read->units[0].functions.size() == 2 &&
+                read->units[0].input == test_key(2) && read->units[0].source == test_key(8) &&
+                read->units[0].functions.size() == 2 && read->units[0].functions[0].body_end == 0 &&
                 read->units[0].functions[1].index == 3 &&
                 read->units[0].functions[1].name == "b c:d" &&
                 read->units[0].functions[1].replaces == std::vector<bool>{true, false} &&
-                read->units[1].functions.empty(),
+                read->units[0].functions[1].body_start == 7 &&
+                read->units[0].functions[1].body_end == 19 && read->units[1].functions.empty(),
             "summary round trip");
     require(!parse_summaries(test_key(77), text, text.size()), "foreign secret's summary refused");
     for (size_t at = 0; at < text.size(); ++at) {
@@ -932,17 +973,33 @@ void summary_format(const Digest& secret) {
     require(parse_summaries(secret, signed_summary(secret, ""), 1024).has_value(),
             "empty body is valid");
     // Authenticated but malformed: the grammar is strict even under a valid MAC.
-    const auto p = to_hex(test_key(5)), i = to_hex(test_key(6));
+    const auto p = to_hex(test_key(5)), i = to_hex(test_key(6)) + ' ' + to_hex(test_key(7));
+    const auto q = to_hex(test_key(10)), j = to_hex(test_key(6)) + ' ' + to_hex(test_key(12));
+    require(parse_summaries(secret,
+                            signed_summary(secret, "unit " + p + ' ' + i +
+                                                       " 1\nfn 0 - 0:4294967295 1:a\nunit " + q +
+                                                       ' ' + j + " 0\n"),
+                            1 << 20)
+                .has_value(),
+            "span at the offset limit, shared input digest");
     const std::map<std::string, std::string> bad = {
         {"unknown line", "junk\n"},
         {"missing newline", "unit " + p + ' ' + i + " 0"},
         {"count over", "unit " + p + ' ' + i + " 1\n"},
-        {"leading zero", "unit " + p + ' ' + i + " 01\nfn 0 - 1:a\n"},
+        {"leading zero", "unit " + p + ' ' + i + " 01\nfn 0 - - 1:a\n"},
         {"upper hex", "unit " + to_hex(test_key(5)).replace(0, 1, "A") + ' ' + i + " 0\n"},
-        {"duplicate predict", "unit " + p + ' ' + i + " 0\nunit " + p + ' ' + i + " 0\n"},
-        {"index order", "unit " + p + ' ' + i + " 2\nfn 1 - 1:a\nfn 1 - 1:b\n"},
-        {"bad bit", "unit " + p + ' ' + i + " 1\nfn 0 012 1:a\n"},
-        {"name length", "unit " + p + ' ' + i + " 1\nfn 0 - 2:a\n"},
+        {"missing source", "unit " + p + ' ' + to_hex(test_key(6)) + " 0\n"},
+        {"duplicate predict", "unit " + p + ' ' + i + " 0\nunit " + p + ' ' + j + " 0\n"},
+        {"duplicate source", "unit " + p + ' ' + i + " 0\nunit " + q + ' ' + i + " 0\n"},
+        {"index order", "unit " + p + ' ' + i + " 2\nfn 1 - - 1:a\nfn 1 - - 1:b\n"},
+        {"bad bit", "unit " + p + ' ' + i + " 1\nfn 0 012 - 1:a\n"},
+        {"name length", "unit " + p + ' ' + i + " 1\nfn 0 - - 2:a\n"},
+        {"missing span", "unit " + p + ' ' + i + " 1\nfn 0 - 1:a\n"},
+        {"empty span", "unit " + p + ' ' + i + " 1\nfn 0 - 4:4 1:a\n"},
+        {"reversed span", "unit " + p + ' ' + i + " 1\nfn 0 - 5:4 1:a\n"},
+        {"span over limit", "unit " + p + ' ' + i + " 1\nfn 0 - 0:4294967296 1:a\n"},
+        {"span leading zero", "unit " + p + ' ' + i + " 1\nfn 0 - 01:4 1:a\n"},
+        {"span no colon", "unit " + p + ' ' + i + " 1\nfn 0 - 14 1:a\n"},
         {"function count bound",
          "unit " + p + ' ' + i + ' ' + std::to_string(summary_function_limit + 1) + "\n"},
     };
@@ -956,6 +1013,7 @@ void summary_format(const Digest& secret) {
 int manifest(const fs::path& directory) {
     const auto secret = test_key(11);
     summary_format(secret);
+    summary_size_format(secret, directory / "summary-size");
     manifest_format(secret);
     manifest_retention_order();
     input_manifest_format(secret, directory / "input");
