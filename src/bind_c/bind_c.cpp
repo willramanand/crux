@@ -61,8 +61,9 @@ struct Options {
     std::string overlay_digest; // set by generate(): part of the cache key
     // H9.3b (D-C71): bind CINTERFACE COM declarations as interfaces + wrappers (Windows only).
     bool com = false;
-    // H9.3d (D-C398): interfaces that also get a Crux implementation (`XImpl`, `X.implement`).
-    std::set<std::string> com_implement;
+    // H9.3d (D-C398): interfaces that also get a Crux implementation (`XImpl`, `X.implement`);
+    // sorted + unique (a vector, so Options stays nothrow-constructible).
+    std::vector<std::string> com_implement;
 };
 
 struct Failure : std::runtime_error {
@@ -189,7 +190,10 @@ Options parse_options(int argc, char** argv) {
             if (!ascii_c_identifier(name)) {
                 throw Failure("--com-implement takes a C interface name");
             }
-            options.com_implement.insert(name);
+            const auto at = std::ranges::lower_bound(options.com_implement, name);
+            if (at == options.com_implement.end() || *at != name) {
+                options.com_implement.insert(at, name);
+            }
         } else if (arg == "--clang-builtins" && !has_value) {
             options.clang_builtins = true;
         } else if (arg == "--out") {
@@ -2460,7 +2464,7 @@ class Generator {
             std::set<std::string> taken{"this_", "self", "T"};
             std::vector<std::string> names{"this_"};
             const bool member = count >= 2 && types[1] == result && !result.empty() &&
-                                result.ends_with("*") && count == slot.params.size() + 1;
+                                result.ends_with('*') && count == slot.params.size() + 1;
             for (size_t i = 1; i < count; ++i) {
                 const size_t c = member && i >= 2 ? i - 1 : i;
                 std::string name = member && i == 1 ? "result" : "";
@@ -3819,7 +3823,8 @@ int generate(const Options& options, const Overlay* overlay) {
         throw Failure("the header has C errors; nothing written");
     }
 
-    Generator generator(*clang, *target, bound, overlay, options.com, options.com_implement);
+    Generator generator(*clang, *target, bound, overlay, options.com,
+                        {options.com_implement.begin(), options.com_implement.end()});
     if (options.com) {
         for (const auto& [root, relative] : inclusions.inside) {
             const BoundedRead bytes = read_bounded(roots[root] / relative, header_max_bytes);
