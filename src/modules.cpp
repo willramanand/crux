@@ -191,10 +191,10 @@ class Loader {
             return;
         }
         fetched.weak = fetched.canonical;
-        if (const auto entry = entry_identities.find(fetched.candidate.package);
-            entry != entry_identities.end()) {
+        if (const auto found = entry_identities.find(fetched.candidate.package);
+            found != entry_identities.end()) {
             if (const auto identity = file_identity(fetched.canonical)) {
-                fetched.entry_equivalent = *identity == entry->second;
+                fetched.entry_equivalent = *identity == found->second;
             }
         }
         auto read = read_bounded(fetched.canonical, source_size_limit());

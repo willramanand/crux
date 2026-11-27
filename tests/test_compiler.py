@@ -14025,7 +14025,8 @@ fn main():i32{
         # diagnostic, its order and the exit code equal the 1-thread serial run
         # (CRUX_FRONTEND_THREADS=1, the same as -j 1). Cases: parse + lex errors in several
         # imports (only the first in walk order may report), a diamond with an item import,
-        # semantic errors in several units, and a clean build.
+        # semantic errors in several units, borrow errors in three units (D-P2.42: units are
+        # borrow-checked on the pool) and a clean build.
         cases = {
             "parse": {
                 "main.cx": "module app; import a; import b; fn main(): i32 { return a::f() + b::g(); }",
@@ -14036,21 +14037,36 @@ fn main():i32{
                 "a.cx": "module a; import c::k; pub fn f(): i32 { let x: bool = 1; return k(); }",
                 "b.cx": "module b; import c; pub fn g(): i32 { return c::k() + missing(); }",
                 "c.cx": "module c; pub fn k(): i32 { return 3; }"},
+            "borrow": {
+                "main.cx": "module app; import a; import b; import c;"
+                           " fn main(): i32 { return a::f() + b::g(); }"
+                           " fn m() { let p = c::pair(1, 2); c::take(move p.a); let q = move p; }",
+                "a.cx": "module a; import c; pub fn f(): i32 { return 1; }"
+                        " fn x() { let p = c::pair(1, 2); c::take(move p.a); c::take(move p.a); }"
+                        " fn y() { let p = c::pair(1, 2); c::take(move p.a); let n = p.a.value; }",
+                "b.cx": "module b; import c; pub fn g(): i32 { return 2; }"
+                        " fn z() { let p = c::pair(1, 2); for (var i = 0; i < 2; i += 1) { c::take(move p.a); } }",
+                "c.cx": "module c; pub struct Item { pub value: i32; } pub struct Pair { pub a: own Item; pub b: own Item; }"
+                        " pub fn take(x: own Item) {}"
+                        " pub fn pair(a: i32, b: i32): Pair { return {a: new Item{value: a}, b: new Item{value: b}}; }"},
             "clean": {
                 "main.cx": "module app; import a; import b; fn main(): i32 { return a::f() + b::g(); }",
                 "a.cx": "module a; import c::k; pub fn f(): i32 { return k(); }",
                 "b.cx": "module b; import c; import d; pub fn g(): i32 { return c::k() + d::m(); }",
                 "c.cx": "module c; import d; pub fn k(): i32 { return d::m() * 2; }",
                 "d.cx": "module d; pub fn m(): i32 { return 5; }"}}
+        # An error limit stops the parallel borrow check: the serial rerun decides.
+        cases["borrow-limit"] = cases["borrow"]
         for name, files in cases.items():
             with self.subTest(name):
                 source = self.module_fixture(files)
+                limit = ["--error-limit", "1"] if name == "borrow-limit" else []
                 timing = source.parent / "t.json"
                 def run(threads):
                     timing.unlink(missing_ok=True)
                     result = self.invoke("build", source, "-o", source.parent / "par.exe",
                                          "--timings", timing, "--format", "json",
-                                         "--cache-root", source.parent / f"cache-{threads}",
+                                         "--cache-root", source.parent / f"cache-{threads}", *limit,
                                          env={"CRUX_FRONTEND_THREADS": threads})
                     # A failed build writes no timings; the clean case proves the path ran.
                     stages = json.loads(timing.read_text())["milliseconds"] if timing.exists() else {}

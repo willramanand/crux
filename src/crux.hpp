@@ -171,6 +171,10 @@ void merge_diagnostics(Source& root, size_t root_start,
 // numbers them on the worker's counter; the thread that adopts the result calls this, so the
 // merge order (and last_failure) equals the serial run's.
 void adopt_failures(Source& source, size_t first = 0);
+// P2 b3: true when this thread has a cancellation flag, a poll observer or bound package
+// spellings (an editor analysis or a test hook). Pool workers see none of them, so work that
+// must honour them stays on this thread.
+bool thread_scopes_bound();
 // Runs `work`, then moves what it reported into `units`' sources over to `root`
 // (merge_diagnostics) whether it returns or stops; a Stop is rethrown after the merge. A pass
 // that reports into several units' sources (instance placement, the borrow check) goes through

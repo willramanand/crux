@@ -4,10 +4,12 @@
 #include "borrow_sparse.hpp"
 #include "borrow_ssa.hpp"
 #include "borrow_view.hpp"
+#include "codegen/pool.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 #include "summary.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -8059,9 +8061,6 @@ class BorrowLog {
 // are final already, and nothing they call is in units[0] (nothing imports the root), so only
 // the root's bits can still change.
 void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
-    const auto add_work = [&] {
-        work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
-    };
     BorrowLog* const log = BorrowLog::instance();
     if (log) {
         log->begin_run();
@@ -8074,7 +8073,11 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     if (summaries) {
         apply_summary_bits(program);
     }
-    for (size_t index : order) {
+    // One unit's bodies in order; `spent` sums their meter readings (saturating).
+    const auto check_unit = [&](size_t index, uint64_t& spent) {
+        const auto add_work = [&] {
+            spent = borrow_work() > UINT64_MAX - spent ? UINT64_MAX : spent + borrow_work();
+        };
         auto& unit = *program.units[index];
         const bool skipped = summaries && summaries->skips(index);
         for (auto& function : unit.module.functions) {
@@ -8113,6 +8116,67 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
             if (log) {
                 log->record(*unit.source, function, first, borrow_work(), replay);
             }
+        }
+    };
+    // P2 b3 (D-P2.42): units on the frontend pool. A body writes only its own Function's
+    // replacement fields and its unit's diagnostics; the engine state is thread_local. Kept
+    // serial for the hooks whose output order is per run (borrow log, facts sink, liveness
+    // report), a forced engine (thread_local) and bound thread scopes (editor cancellation,
+    // spellings). Any escape (error limit Stop, internal error) rolls the units back and the
+    // serial loop reruns them, so the outcome is always the serial one.
+    static const bool liveness_report =
+        environment_value("CRUX_INTERNAL_LIVENESS_WORK").value_or("") == "1";
+    const size_t workers = frontend_workers(order.size());
+    const bool parallel = workers > 1 && !log && !borrow_facts_sink() && !engine_override() &&
+                          !liveness_report && !thread_scopes_bound();
+    bool done = false;
+    if (parallel) {
+        struct Mark {
+            size_t diagnostics, warnings;
+            uint8_t tainted;
+        };
+        std::vector<Mark> marks;
+        marks.reserve(order.size());
+        for (size_t index : order) {
+            const auto& source = *program.units[index]->source;
+            marks.push_back({source.diagnostics.size(), source.warnings.size(),
+                             summaries ? summaries->tainted[index] : uint8_t{0}});
+        }
+        std::vector<uint64_t> spent(order.size(), 0);
+        const auto errors = run_pool(workers, order.size(), [&](size_t i) {
+            check_unit(order[i], spent[i]);
+            return true;
+        });
+        done = std::ranges::none_of(errors, [](const auto& error) { return error != nullptr; });
+        for (size_t i = 0; i < order.size(); ++i) {
+            auto& source = *program.units[order[i]]->source;
+            if (done) {
+                adopt_failures(source, marks[i].diagnostics); // renumbered in unit order
+                work = spent[i] > UINT64_MAX - work ? UINT64_MAX : work + spent[i];
+                continue;
+            }
+            source.diagnostics.erase(source.diagnostics.begin() +
+                                         static_cast<std::ptrdiff_t>(marks[i].diagnostics),
+                                     source.diagnostics.end());
+            source.warnings.erase(source.warnings.begin() +
+                                      static_cast<std::ptrdiff_t>(marks[i].warnings),
+                                  source.warnings.end());
+            if (summaries) {
+                summaries->tainted[order[i]] = marks[i].tainted;
+            }
+        }
+    }
+    if (!done) {
+        for (size_t index : order) {
+            uint64_t spent = 0;
+            struct Add {
+                uint64_t& work;
+                uint64_t& spent;
+                ~Add() {
+                    work = spent > UINT64_MAX - work ? UINT64_MAX : work + spent;
+                }
+            } const add{work, spent};
+            check_unit(index, spent);
         }
     }
     struct Caller {

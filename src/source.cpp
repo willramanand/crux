@@ -207,6 +207,9 @@ std::string display_name(std::string_view internal) {
 FailureMark last_failure() {
     return failures;
 }
+bool thread_scopes_bound() {
+    return cancellation != nullptr || poll_observer || bound_spellings() != nullptr;
+}
 void adopt_failures(Source& source, size_t first) {
     for (size_t i = first; i < source.diagnostics.size(); ++i) {
         if (source.diagnostics[i].sequence != 0) {
