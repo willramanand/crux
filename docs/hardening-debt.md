@@ -2335,6 +2335,14 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   bool / to bool on floats (src/const_eval.cpp float_binary / Cast).
 - const fn (s4a): const_order scans names by spelling; a qualified `a::C` call constant read in a body
   is not ordered (cross-module, src/checker.cpp const_order).
+- const fn (s4b): generic const fn still E0901, so Rhift's `VertexLayout.of<Vertex>()` is the non-generic `VertexLayout.of()`
+  form today (needs per-instance bodies; src/checker.cpp const_fn_subset).
+- const fn (s4b): a composite constant literal reading another composite constant's field
+  (`[VERTEX.attrs[0].format]`) is E0110 (late-constant order vs call constants, src/checker.cpp constant).
+- const fn (s4b): no tests for enum fields in a const fn result (E0901 via non_constant_element), `var s: S;`
+  without initializer, nested Member/Index writes three deep, c union literal (src/const_eval.cpp aggregate / part).
+- const fn (s4b): Machine copies a whole aggregate per by-value read / call argument (fine for layouts; a
+  1M-element array budget = 1M Value nodes, src/const_eval.cpp aggregate).
 - const fn: no user manual section yet (docs/manual; spec section 13 text still says const fn is future).
 
 ## RF2.d.4 bind-c / FFI (`rf2d-4`, fast mode)

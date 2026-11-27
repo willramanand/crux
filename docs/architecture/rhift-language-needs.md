@@ -150,6 +150,22 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
   float after each op (exact for `+ - * /`), float `%` = fmod; float -> integer `as` truncates then
   E0835 on NaN / infinity / out of range (spec section 5 trap). Aggregates stay E0901 until slice 4b.
 
+### L-7 slice 4b implementation notes (l7-s4b)
+- s4a review BUG: the Subset returns early on a folded float constant too (a float const item
+  read in a body ran into the non-local name refusal).
+- `const_eval::Value` = `bits` + `parts` (struct parts by field index, array elements). The
+  Machine runs Initializer / ArrayLiteral / ArrayRepeat (each repeat element ticks the budget),
+  Member / Index reads (in place on a local chain, else on the evaluated base, Temporary / Move
+  pass through), writes through `x.f[i].g` chains rooted at a local, index bounds -> E0835.
+  Subset: params / results / names / literals of `runnable` types (scalars, sized arrays, named
+  structs); operators keep scalar operands.
+- Checker `constant()`: a struct / array const item calling a const fn runs it and stores
+  `constant_tree(Value, type)` (ArrayLiteral / Initializer over folded leaves) as its expr, then
+  binds it as a PF1.c composite (uses copy it, importers read it as interface text). A part no
+  literal holds (an enum, a short value) is E0901 at the constant.
+- `VertexLayout.of()` shape test = the non-generic static method form; generic const fn
+  (`VertexLayout.of<T>()`) stays E0901 (hardening-debt `## L-7 slice 3` rows).
+
 ### L-7 slice 4a implementation notes (l7-s4)
 - Review BUG fix: checker `const_order` places const fn bodies and call constants by dependency
   (body after the call constants it names by spelling, constant after every const fn its calls

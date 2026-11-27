@@ -41,6 +41,17 @@ bool scalar(const Type& t) {
 bool floating(const Type& t) {
     return t.form == Type::Named && t.floating();
 }
+// L-7 slice 4b: what a Machine value may hold: scalars, sized arrays of them and named
+// (struct) types. A struct's fields are not checked here: any value built in a body comes from
+// the constructs the Subset admits, so a field the Machine cannot fill fails evaluation
+// (E0835 at the constant), not the run-time fn.
+bool runnable(const Type& t) {
+    if (t.form == Type::Array) {
+        return t.length != Type::unsized && t.element && runnable(*t.element);
+    }
+    return t.form == Type::Named && t.name != "void" && !t.character() &&
+           (scalar(t) || (!t.integer() && !t.floating()));
+}
 // L-7 slice 4: a float travels as its f64 bit pattern; f32 results round through float
 // after each operation (exact for + - * / from double, so it matches f32 hardware).
 Wide encode(double v, const Type& t) {
@@ -64,9 +75,9 @@ struct Machine {
     const Resolve& resolve;
     uint64_t steps = 0;
     int depth = 0;
-    std::unordered_map<int, Wide>* locals = nullptr;
-    std::optional<Wide> place_value = std::nullopt;
-    Wide returned = 0;
+    std::unordered_map<int, Value>* locals = nullptr;
+    std::optional<Value> place_value = std::nullopt;
+    Value returned{};
 
     [[noreturn]] void fail(std::string why, Span at) {
         throw Failure{std::move(why), at};
@@ -175,6 +186,63 @@ struct Machine {
         fail("operator '" + op + "' is not supported on floats in const fn evaluation", e.span);
     }
     Wide value(const Expr& e) {
+        return eval(e).bits;
+    }
+    // L-7 slice 4b: the local a place chain (`x`, `x.f`, `x[i].g`) names, or nullptr when `e`
+    // is no place rooted at a local. Index operands run (and are bounds-checked) here.
+    Value* place(const Expr& e) {
+        if (e.kind == Expr::Name) {
+            if (locals) {
+                if (const auto found = locals->find(e.symbol); found != locals->end()) {
+                    return &found->second;
+                }
+            }
+            return nullptr;
+        }
+        if ((e.kind == Expr::Member || e.kind == Expr::Index) && !e.args.empty() && e.args[0]) {
+            Value* base = place(*e.args[0]);
+            return base ? &part(*base, e) : nullptr;
+        }
+        return nullptr;
+    }
+    // The field / element of aggregate `base` that Member / Index `e` selects.
+    Value& part(Value& base, const Expr& e) {
+        const Wide at = e.kind == Expr::Member
+                            ? Wide(e.field_indices.empty() ? -1 : Wide(e.field_indices[0]))
+                            : value(*e.args[1]);
+        if (at < 0 || at >= Wide(base.parts.size())) {
+            if (e.kind == Expr::Index) {
+                fail("index " + std::to_string(static_cast<long long>(at)) +
+                         " out of bounds for length " + std::to_string(base.parts.size()) +
+                         " in const fn evaluation",
+                     e.span);
+            }
+            fail("this field has no value in const fn evaluation", e.span);
+        }
+        return base.parts[static_cast<size_t>(at)];
+    }
+    Value aggregate(const Expr& e) {
+        Value out;
+        if (e.kind == Expr::ArrayRepeat) {
+            const Value element = eval(*e.args[0]);
+            // Each element counts against the budget (bounds the memory too).
+            for (uint64_t i = 0; i < e.type.length; ++i) {
+                tick(e.span);
+            }
+            out.parts.assign(static_cast<size_t>(e.type.length), element);
+            return out;
+        }
+        out.parts.resize(e.args.size());
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const size_t at = e.kind == Expr::Initializer ? e.field_indices[i] : i;
+            if (at >= out.parts.size()) {
+                fail("a `c union` value cannot run in const fn evaluation", e.span);
+            }
+            out.parts[at] = eval(*e.args[i]);
+        }
+        return out;
+    }
+    Value eval(const Expr& e) {
         tick(e.span);
         if (e.constant) {
             return *e.constant;
@@ -190,16 +258,37 @@ struct Machine {
                 return *place_value;
             }
             if (e.args.size() == 1) {
-                return value(*e.args[0]);
+                return eval(*e.args[0]);
             }
             break;
         case Expr::Name:
-            if (locals) {
-                if (const auto found = locals->find(e.symbol); found != locals->end()) {
-                    return found->second;
-                }
+            if (const Value* local = place(e)) {
+                return *local;
             }
             break;
+        case Expr::Move:
+        case Expr::Temporary: // the checker's slot for an rvalue base (`f().xs[i]`)
+            if (e.args.size() == 1 && e.args[0]) {
+                return eval(*e.args[0]);
+            }
+            break;
+        case Expr::Member:
+        case Expr::Index:
+            if (e.args.empty() || !e.args[0]) {
+                break;
+            }
+            // A local's field / element reads in place; any other base (a call result, a
+            // literal) is evaluated first.
+            if (const Value* at = place(e)) {
+                return *at;
+            } else {
+                Value base = eval(*e.args[0]);
+                return part(base, e);
+            }
+        case Expr::Initializer:
+        case Expr::ArrayLiteral:
+        case Expr::ArrayRepeat:
+            return aggregate(e);
         case Expr::Unary: {
             const Wide a = value(*e.args[0]);
             if (e.text == "!") {
@@ -246,10 +335,10 @@ struct Machine {
             break;
         case Expr::Call:
             if (const Function* f = resolve(e)) {
-                std::vector<Wide> args;
+                std::vector<Value> args;
                 args.reserve(e.args.size());
                 for (const auto& arg : e.args) {
-                    args.push_back(value(*arg));
+                    args.push_back(eval(*arg));
                 }
                 return invoke(*f, args, e.span);
             }
@@ -259,13 +348,13 @@ struct Machine {
         }
         fail("this expression is not a compile-time value", e.span);
     }
-    Wide invoke(const Function& f, const std::vector<Wide>& args, Span at) {
+    Value invoke(const Function& f, const std::vector<Value>& args, Span at) {
         if (++depth > depth_budget) {
             fail("const fn evaluation nested deeper than " + std::to_string(depth_budget) +
                      " calls (endless recursion?)",
                  at);
         }
-        std::unordered_map<int, Wide> frame;
+        std::unordered_map<int, Value> frame;
         for (size_t i = 0; i < f.parameters.size() && i < args.size(); ++i) {
             frame[f.parameters[i].symbol] = args[i];
         }
@@ -292,7 +381,7 @@ struct Machine {
         case Stmt::Block:
             return statements(st.statements);
         case Stmt::Binding:
-            (*locals)[st.symbol] = st.expr ? value(*st.expr) : 0;
+            (*locals)[st.symbol] = st.expr ? eval(*st.expr) : Value{};
             return Flow::Normal;
         case Stmt::Expression:
             if (st.expr) {
@@ -300,16 +389,17 @@ struct Machine {
             }
             return Flow::Normal;
         case Stmt::Assign: {
-            const Expr& place = *st.place;
-            auto found = locals->find(place.symbol);
-            if (place.kind != Expr::Name || found == locals->end()) {
-                fail("assignment target is not a local in const fn evaluation", place.span);
+            // A local or a field / element chain of one (slice 4b). The target is found
+            // first; the value cannot move it (calls run in their own frames).
+            Value* target = place(*st.place);
+            if (!target) {
+                fail("assignment target is not a local in const fn evaluation", st.place->span);
             }
             // `x op= v` checked into `x = PlaceValue op v` (the empty PlaceValue = x's value).
-            auto saved = std::exchange(place_value, found->second);
-            const Wide v = value(*st.expr);
-            place_value = saved;
-            found->second = v;
+            auto saved = std::exchange(place_value, *target);
+            Value v = eval(*st.expr);
+            place_value = std::move(saved);
+            *target = std::move(v);
             return Flow::Normal;
         }
         case Stmt::If:
@@ -333,7 +423,7 @@ struct Machine {
         case Stmt::Continue:
             return Flow::Continue;
         case Stmt::Return:
-            returned = st.expr ? value(*st.expr) : 0;
+            returned = st.expr ? eval(*st.expr) : Value{};
             return Flow::Return;
         default:
             break;
@@ -375,8 +465,25 @@ struct Subset {
         case Expr::Unary:
         case Expr::Binary:
         case Expr::Cast:
-            if (!scalar(e.type)) {
-                refuse(e.span, "a non-scalar value (const fn v1 runs integers, floats and bools)");
+            if (!scalar(e.type) || (!e.args.empty() && e.args[0] && !scalar(e.args[0]->type))) {
+                refuse(e.span, "a non-scalar operand (const fn v1 operators take integers, "
+                               "floats and bools)");
+                return;
+            }
+            break;
+        case Expr::Move:
+        case Expr::Temporary:
+            break;
+        case Expr::Member:
+            if (e.field_indices.empty() || e.args.empty() || !e.args[0] ||
+                !runnable(e.args[0]->type)) {
+                refuse(e.span, "this field access");
+                return;
+            }
+            break;
+        case Expr::Index:
+            if (e.args.size() != 2 || !e.args[0] || e.args[0]->type.form != Type::Array) {
+                refuse(e.span, "an index of a non-array value");
                 return;
             }
             break;
@@ -389,8 +496,11 @@ struct Subset {
         case Expr::Initializer:
         case Expr::ArrayLiteral:
         case Expr::ArrayRepeat:
-            refuse(e.span, "a struct / array literal (const fn aggregates are not implemented)");
-            return;
+            if (!runnable(e.type)) {
+                refuse(e.span, "a literal of a type const fn v1 cannot hold");
+                return;
+            }
+            break;
         case Expr::RawAddress:
         case Expr::Dereference:
         case Expr::PointerMethod:
@@ -403,8 +513,9 @@ struct Subset {
             refuse(e.span, "this expression");
             return;
         }
-        if (e.kind == Expr::Name && !scalar(e.type)) {
-            refuse(e.span, "a non-scalar value (const fn v1 runs integers, floats and bools)");
+        if (e.kind == Expr::Name && !runnable(e.type)) {
+            refuse(e.span, "a value of a type const fn v1 cannot hold (it runs integers, floats, "
+                           "bools and structs / arrays of them)");
             return;
         }
         // Folded constants returned above; any other name must be a parameter or local
@@ -438,12 +549,20 @@ struct Subset {
         case Stmt::While:
         case Stmt::Return:
             break;
-        case Stmt::Assign:
-            if (!st.place || st.place->kind != Expr::Name) {
-                refuse(st.span, "an assignment to a field or element (const fn v1 writes locals)");
+        case Stmt::Assign: {
+            // A local or a field / element chain rooted at one (slice 4b).
+            const Expr* root = st.place.get();
+            while (root && (root->kind == Expr::Member || root->kind == Expr::Index) &&
+                   !root->args.empty()) {
+                root = root->args[0].get();
+            }
+            if (!root || root->kind != Expr::Name) {
+                refuse(st.span, "an assignment through a non-local place (const fn v1 writes "
+                                "locals and their fields / elements)");
                 return;
             }
             break;
+        }
         case Stmt::Break:
         case Stmt::Continue:
             if (!st.label.empty()) {
@@ -479,32 +598,34 @@ struct Subset {
 Outcome expression(const Expr& e, const Resolve& resolve) {
     Machine machine{resolve};
     try {
-        return {machine.value(e), {}, {}};
+        Value v = machine.eval(e);
+        return {v.bits, std::move(v), {}, {}};
     } catch (const Failure& failure) {
-        return {std::nullopt, failure.why, failure.at};
+        return {std::nullopt, std::nullopt, failure.why, failure.at};
     }
 }
 
 Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve) {
     Machine machine{resolve};
     try {
-        return {machine.invoke(f, args, f.span), {}, {}};
+        Value v = machine.invoke(f, {args.begin(), args.end()}, f.span);
+        return {v.bits, std::move(v), {}, {}};
     } catch (const Failure& failure) {
-        return {std::nullopt, failure.why, failure.at};
+        return {std::nullopt, std::nullopt, failure.why, failure.at};
     }
 }
 
 std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
                                                               const Resolve& resolve) {
     Subset subset{resolve};
-    if (!scalar(f.result)) {
-        subset.refuse(f.span,
-                      "a non-scalar result (const fn v1 returns integers, floats and bools)");
+    if (!runnable(f.result)) {
+        subset.refuse(f.span, "a result type const fn v1 cannot hold (it returns integers, "
+                              "floats, bools and structs / arrays of them)");
     }
     for (const auto& p : f.parameters) {
-        if (!scalar(p.type)) {
-            subset.refuse(f.span,
-                          "a non-scalar parameter (const fn v1 takes integers, floats and bools)");
+        if (!runnable(p.type)) {
+            subset.refuse(f.span, "a parameter type const fn v1 cannot hold (it takes integers, "
+                                  "floats, bools and structs / arrays of them)");
         }
         subset.locals.insert(p.symbol);
     }

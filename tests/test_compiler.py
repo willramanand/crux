@@ -21965,6 +21965,50 @@ const fn biased(): i32 { return (BIAS * 8.0) as i32; }
 const S: f32 = scaled(4.0);
 const B: i32 = biased();
 fn main(): i32 { return S as i32 + B; }''',14)
+        # L-7 slice 4b: aggregates. Rhift's VertexLayout shape: struct / array locals, field
+        # and element writes, a struct result -> composite constant (PF1.c tree).
+        self.native('''module app;
+import std::memory;
+struct Vec3 { pub x: f32; pub y: f32; pub z: f32; }
+struct Vertex { pub pos: Vec3; pub uv: f32[2]; pub color: u32; }
+struct VertexAttr { pub offset: u32; pub format: u32; }
+struct VertexLayout { pub stride: u32; pub count: usize; pub attrs: VertexAttr[4]; }
+const fn attr(offset: usize, format: u32): VertexAttr {
+    return VertexAttr { offset: offset as u32, format: format };
+}
+const fn VertexLayout.of(): VertexLayout {
+    var out = VertexLayout { stride: memory::size_of<Vertex>() as u32, count: 0,
+                             attrs: [VertexAttr { offset: 0, format: 0 }; 4] };
+    out.attrs[out.count] = attr(memory::offset_of<Vertex>(.pos), 3);
+    out.count += 1;
+    out.attrs[out.count] = attr(memory::offset_of<Vertex>(.uv), 2);
+    out.count = out.count + 1;
+    out.attrs[out.count].offset = memory::offset_of<Vertex>(.color) as u32;
+    out.attrs[out.count].format = 1;
+    out.count += 1;
+    return out;
+}
+const fn sum(xs: u32[3]): u32 {
+    var total: u32 = 0;
+    var i: usize = 0;
+    while (i < 3) { total += xs[i]; i += 1; }
+    return total;
+}
+const VERTEX: VertexLayout = VertexLayout.of();
+const STRIDE: u32 = VertexLayout.of().stride;
+const SUM: u32 = sum([1, 2, 3]);
+const FORMATS: u32[2] = formats();
+const fn formats(): u32[2] { let l = VertexLayout.of(); return [l.attrs[0].format, l.attrs[1].format]; }
+static_assert(VertexLayout.of().attrs[2].offset == 20, "color offset");
+fn main(): i32 {
+    if (VERTEX.stride != 24 || STRIDE != 24) { return 1; }
+    if (VERTEX.count != 3) { return 2; }
+    if (VERTEX.attrs[1].offset != 12 || VERTEX.attrs[1].format != 2) { return 3; }
+    if (VertexLayout.of().attrs[2].offset != 20) { return 4; }
+    if (SUM != 6 || FORMATS[0] != 3) { return 5; }
+    let local = VERTEX;
+    return local.attrs[2].format as i32 + VERTEX.attrs[3].format as i32 + 40;
+}''',41)
         head='module app;\nfn plain(x: i32): i32 { return x; }\nstatic G: i32 = 4;\n'
         for body,const,code,text in (
                 ('var i = 0; while (true) { i += 0; } return n;','','E0835','budget of 1000000 steps'),
@@ -21972,6 +22016,7 @@ fn main(): i32 { return S as i32 + B; }''',14)
                 ('return n << 40;','','E0835','shift by 40'),
                 ('return n + G;','','E0901',"non-constant 'G'"),
                 ('return (n as f64 * 1e300 * 1e300) as i32;','','E0835',"overflows i32"),
+                ('var a: i32[2] = [n, 2]; return a[n as usize + 1];','','E0835','out of bounds for length 2'),
                 ('return f(n + 1);','','E0835','deeper than 256 calls'),
                 ('return plain(n);','','E0901','not a `const fn`'),
                 ('unsafe { return n; }','','E0901','`unsafe` block')):

@@ -20,8 +20,19 @@ constexpr int depth_budget = 256;
 // no const fn whose body is ready to run.
 using Resolve = std::function<const Function*(const Expr& call)>;
 
+// L-7 slice 4b: a Machine value. A scalar is `bits` (a float = its f64 bit pattern); a struct
+// is `parts` in field-index order, an array its elements (the static type says which).
+struct Value {
+    Wide bits = 0;
+    std::vector<Value> parts;
+    Value() = default;
+    Value(Wide b) : bits(b) {} // NOLINT(google-explicit-constructor): scalars read as values
+};
+
 struct Outcome {
     std::optional<Wide> value;
+    // The whole result (an aggregate's parts too); set whenever `value` is.
+    std::optional<Value> full;
     // Set when evaluation started but failed (budget, overflow, division by zero): the
     // reason, reported by the caller as a diagnostic naming its constant context.
     std::string error;

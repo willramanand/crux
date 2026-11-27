@@ -17290,6 +17290,58 @@ class Checker {
         }
         return c;
     }
+    // L-7 slice 4b: a const fn's result value of `type` as a checked composite constant tree
+    // (ArrayLiteral / Initializer over folded leaves, the PF1.c form). A part the Machine
+    // cannot express (an enum, a missing field) becomes a bare Name non_constant_element names.
+    E constant_tree(const const_eval::Value& v, const Type& type, Span span) {
+        auto e = std::make_unique<Expr>();
+        e->span = span;
+        e->type = type;
+        const auto leaf_bad = [&] {
+            e->kind = Expr::Name;
+            return std::move(e);
+        };
+        if (type.form == Type::Named && (type.integer() || type.name == "bool")) {
+            e->kind = type.name == "bool" ? Expr::Boolean : Expr::Integer;
+            e->literal = Expr::Literal::Number;
+            e->constant = v.bits;
+            e->text = type.name == "bool" ? (v.bits != 0 ? "true" : "false")
+                                          : std::to_string(static_cast<long long>(v.bits));
+            return e;
+        }
+        if (type.form == Type::Named && type.floating()) {
+            e->kind = Expr::Float;
+            e->literal = Expr::Literal::Number;
+            e->floating_constant = const_eval::float_value(v.bits);
+            e->text = std::to_string(*e->floating_constant);
+            return e;
+        }
+        if (type.form == Type::Array && type.element) {
+            if (v.parts.size() != type.length) {
+                return leaf_bad();
+            }
+            e->kind = Expr::ArrayLiteral;
+            for (const auto& part : v.parts) {
+                e->args.push_back(constant_tree(part, *type.element, span));
+            }
+            return e;
+        }
+        const auto found = type.form == Type::Named ? program.structures->find(type.name)
+                                                    : program.structures->end();
+        if (found == program.structures->end() || found->second->c_union ||
+            v.parts.size() != found->second->fields.size()) {
+            return leaf_bad();
+        }
+        e->kind = Expr::Initializer;
+        e->text = type.name.str();
+        for (size_t i = 0; i < v.parts.size(); ++i) {
+            const Field& f = found->second->fields[i];
+            e->field_names.push_back(f.name);
+            e->field_indices.push_back(i);
+            e->args.push_back(constant_tree(v.parts[i], f.type, span));
+        }
+        return e;
+    }
     // Writes the constant `init` of `type` into `g.image` at `offset`. `Atomic.new(c)` /
     // `InteriorMut.new(c)` are compiler-known constant constructors until `const fn` (D-H4.6):
     // their one field holds `c` at offset 0.
@@ -17410,10 +17462,35 @@ class Checker {
             scopes.back()[c.name].composite = &c;
             return;
         }
+        // L-7 slice 4b: a struct / array constant a const fn computes becomes the same checked
+        // literal tree a PF1.c composite constant holds (each use copies it, importers too).
+        if (call_names.contains(c.name) &&
+            (c.type.form == Type::Array || (c.type.form == Type::Named && c.type.bits() == 0))) {
+            expression(c.expr, c.type);
+            const auto outcome = const_eval::expression(
+                *c.expr, [&](const Expr& call) { return const_callee(call, false); });
+            if (!outcome.error.empty()) {
+                s.fail("E0835", "constant '" + c.name + "': " + outcome.error,
+                       outcome.at.end > outcome.at.start ? outcome.at : c.expr->span);
+            }
+            c.expr = constant_tree(*outcome.full, c.type, c.expr->span);
+            if (const Expr* bad = non_constant_element(*c.expr)) {
+                s.fail("E0901",
+                       "constant '" + c.name +
+                           "': a const fn result holds a value no constant "
+                           "can (scalars, structs and arrays of them)",
+                       bad->span);
+            }
+            c.symbol = bind(c.name, c.type, false, c.span);
+            scopes.back()[c.name].link_name = c.link_name;
+            scopes.back()[c.name].composite = &c;
+            return;
+        }
         // Other composite values (a heap `new`, a literal inside a scalar expression) stay
         // unsupported in constants.
         if (c.type.form != Type::Named || c.type.bits() == 0 ||
-            (composite_value(*c.expr) && !holds_layout_query(*c.expr))) {
+            (composite_value(*c.expr) && !holds_layout_query(*c.expr) &&
+             !call_names.contains(c.name))) { // L-7 s4b: `sum([1, 2])` runs in the Machine
             s.fail("E0901",
                    "constant requires a scalar constant expression; composite constants are "
                    "not implemented",
