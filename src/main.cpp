@@ -1119,8 +1119,16 @@ static int run_compiler(int argc, char** argv) {
                     }
                 }
             }
+            // P2 b2: same_path canonicalizes both sides (~0.5 ms per unit, 9% of the 100k
+            // frontend thread). A unit is a file read whole, so only one whose size equals an
+            // existing destination's can be it (hard links share the size); a missing
+            // destination is no unit (the entry may be unread text: always compared).
+            std::error_code error;
+            const auto size = fs::file_size(destination, error);
             for (const auto& unit : program.units) {
-                if (same_path(destination, unit->source->path)) {
+                const bool candidate =
+                    unit == program.units.front() || (!error && unit->source->text.size() == size);
+                if (candidate && same_path(destination, unit->source->path)) {
                     return true;
                 }
             }
