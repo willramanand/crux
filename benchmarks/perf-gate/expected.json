@@ -23,7 +23,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1084690,
+     "bytes_hashed": 1090146,
      "borrow_work": 384429,
      "instances": 0,
      "modules_checked": 21,
@@ -51,7 +51,7 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1084702,
+     "bytes_hashed": 1090158,
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
@@ -65,7 +65,7 @@
      "cgus_built": 2,
      "cgus_reused": 19,
      "processes_spawned": 1,
-     "bytes_hashed": 1084911,
+     "bytes_hashed": 1090367,
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
@@ -74,8 +74,8 @@
      "units_summarized": 18
     }
    },
-   "recorded_utc": "2026-11-27T17:49:42+00:00",
-   "reason": "P2 b4: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
+   "recorded_utc": "2026-11-27T17:57:42+00:00",
+   "reason": "P2 b4 ccb0c626: linux record copied from the Windows record (G4 re-checks on Linux)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -90,7 +90,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1084690,
+     "bytes_hashed": 1090146,
      "borrow_work": 384429,
      "instances": 0,
      "modules_checked": 21,
@@ -118,7 +118,7 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1084702,
+     "bytes_hashed": 1090158,
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
@@ -132,7 +132,7 @@
      "cgus_built": 2,
      "cgus_reused": 19,
      "processes_spawned": 1,
-     "bytes_hashed": 1084911,
+     "bytes_hashed": 1090367,
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
@@ -141,8 +141,8 @@
      "units_summarized": 18
     }
    },
-   "recorded_utc": "2026-11-27T17:49:42+00:00",
-   "reason": "P2 a0 + b5 + b4: every scenario carries modules_checked, object_bytes_rehashed, link_input_bytes, units_summarized; one-body borrow_work 384441 -> 19223 (module summaries skip unchanged plain bodies), public scenario from b5",
+   "recorded_utc": "2026-11-27T17:57:42+00:00",
+   "reason": "P2 b4 ccb0c626: summary prediction context hashes every input-manifest field; bytes_hashed +5456 in every scenario, other counters unchanged",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -376,6 +376,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-27T17:49:42+00:00",
    "reason": "P2 b4: linux record copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-27T17:57:42+00:00",
+   "reason": "P2 b4 ccb0c626: summary prediction context hashes every input-manifest field; bytes_hashed +5456 in every scenario, other counters unchanged"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-27T17:57:42+00:00",
+   "reason": "P2 b4 ccb0c626: linux record copied from the Windows record (G4 re-checks on Linux)"
   }
  ]
 }
