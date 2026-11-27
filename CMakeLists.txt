@@ -444,6 +444,11 @@ if(WIN32)
   # 8 MiB; the Windows default is 1 MiB): the depth guards of a thread not started by
   # run_on_frontend_stack (test drivers, fuzz harnesses, the thread-start fallback) assume it.
   target_link_options(crux_frontend INTERFACE "LINKER:/STACK:8388608")
+  # P2 a2: cruxc runs on the segment heap (manifest heapType, Windows 10 2004+; older Windows
+  # ignores it): 1M one-body CPU 0.95x (load_modules 0.82x, reference_loans 0.92x), 100k flat.
+  target_link_options(cruxc PRIVATE "LINKER:/MANIFEST:EMBED"
+    "LINKER:/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
+  set_property(TARGET cruxc APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
   execute_process(COMMAND "${CRUX_CLANG}" --print-runtime-dir OUTPUT_VARIABLE CLANG_RUNTIME_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
   find_library(CRUX_BUILTINS NAMES clang_rt.builtins-x86_64 HINTS "${CLANG_RUNTIME_DIR}" "${CLANG_RUNTIME_DIR}/../windows" REQUIRED NO_DEFAULT_PATH)
   target_link_libraries(crux_frontend PUBLIC "${CRUX_BUILTINS}")
