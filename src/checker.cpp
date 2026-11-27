@@ -13288,12 +13288,12 @@ class Checker {
         size_t scanned = SIZE_MAX;
         std::vector<const Unit*> units;
     };
-    const Interface* std_interface(const char* module, ModuleUnits& found,
+    const Interface* std_interface(const char* module_name, ModuleUnits& found,
                                    std::string_view name) const {
         if (found.scanned != program.units.size()) {
             found.units.clear();
             for (const auto& u : program.units) {
-                if (u->module.name == module) {
+                if (u->module.name == module_name) {
                     found.units.push_back(u.get());
                 }
             }
