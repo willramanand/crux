@@ -64,6 +64,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
 - `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
+- `std::task::local` (13 items, `stdlib/std/task/local.cx`)
 - `std::task::reactor` (7 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (1 items, `stdlib/std/test.cx`)
@@ -1649,7 +1650,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Registration` | struct | `pub struct Registration` | One reactor watch; dropping it deregisters (a no-op once it fired). |
 | `Registration.from_raw` | fn | `pub unsafe fn Registration.from_raw(owner: usize, id: u64, release: fn(usize, u64)): Registration` | A registration that runs `release(owner, id)` when dropped. |
 | `Operation` | interface | `pub interface Operation` | A value that finishes by being polled (a hand-written leaf, or the state machine of an `async fn` call). |
-| `block_on` | fn | `pub fn block_on<O: Operation>(var op: O): O.Output` | Runs `op` to completion on this thread, polling until it is ready (R9 step 1: a busy-poll with a no-op waker; leaves that need a wake source use a reactor executor). |
+| `block_on` | fn | `pub fn block_on<ref O: Operation>(var op: O): O.Output` | Runs `op` to completion on this thread, polling until it is ready (R9 step 1: a busy-poll with a no-op waker; leaves that need a wake source use a reactor executor). |
+
+## `std::task::local`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Task` | struct | `pub struct Task<O: task::Operation>` | One spawned operation, in caller storage: the operation, its output once ready, and the link to the executor entry driving it. |
+| `LocalExecutor` | struct | `pub struct LocalExecutor` | The executor: a fixed table of entries. |
+| `Task.new` | fn | `pub fn Task.new(op: O): Self` | A task over `op`, not yet spawned. |
+| `Task.is_spawned` | fn | `pub fn Task.is_spawned(self: &Self): bool` | True while an executor drives this task. |
+| `Task.operation` | fn | `pub fn Task.operation(self: &Self): &O from self` | The operation (finished or not). |
+| `Task.take` | fn | `pub fn Task.take(self: &mut Self): O.Output?` | The output once the operation finished, moved out (null before, and after a take). |
+| `LocalExecutor.new` | fn | `pub fn LocalExecutor.new(capacity: usize): Self` | An executor with room for `capacity` tasks, its table from the heap. |
+| `LocalExecutor.using` | fn | `pub fn LocalExecutor.using(capacity: usize, allocator: AllocRef): Self` | An executor with room for `capacity` tasks, its table from `allocator` (allocated here, once; nothing else allocates). |
+| `LocalExecutor.capacity` | fn | `pub fn LocalExecutor.capacity(self: &Self): usize` | The most tasks spawned at once. |
+| `LocalExecutor.len` | fn | `pub fn LocalExecutor.len(self: &Self): usize` | The tasks spawned and not yet finished. |
+| `LocalExecutor.spawn_in` | fn | `pub unsafe fn LocalExecutor.spawn_in<O: task::Operation>(self: &mut Self, slot: &mut Task<O> ): bool` | Spawns `slot` and schedules its first poll. |
+| `LocalExecutor.run_until_stalled` | fn | `pub fn LocalExecutor.run_until_stalled(self: &mut Self): usize` | Polls every woken task once (a task woken during its own poll waits for the next call). |
+| `LocalExecutor.run` | fn | `pub fn LocalExecutor.run(self: &mut Self)` | Polls woken tasks until none is spawned (spinning while all are pending: leaves that wait on the OS belong under a reactor executor). |
 
 ## `std::task::reactor`
 
@@ -1661,7 +1680,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OsReactor.waker` | fn | `pub fn OsReactor.waker(self: &Self): task::Waker` | A waker that interrupts `wait` from any thread (it signals the wake source; the task it names is the one `block_on` drives). |
 | `OsReactor.register` | fn | `pub fn OsReactor.register(self: &mut Self, source: &wait::WaitHandle, waker: task::Waker ): task::Registration fails io::Error` | Watches `source` until it is signalled, then wakes `waker` once (`task::Reactor`). |
 | `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a registered source is signalled (its waker fires once, its registration ends), `wake` is signalled, or `timeout` runs out (null: no limit). |
-| `OsReactor.block_on` | fn | `pub fn OsReactor.block_on<O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error` | Runs `op` to completion on this thread: polls it with this reactor in its context, and sleeps in `wait` while it is pending. |
+| `OsReactor.block_on` | fn | `pub fn OsReactor.block_on<ref O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error` | Runs `op` to completion on this thread: polls it with this reactor in its context, and sleeps in `wait` while it is pending. |
 
 ## `std::task::timer`
 
