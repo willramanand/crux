@@ -1146,6 +1146,8 @@ if(BUILD_TESTING)
   add_test(NAME gen-project COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gen_project.py" "$<TARGET_FILE:crux>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-gen-work" "include=${CRUX_GEN_TEST_INCLUDE}" "lib=${CRUX_GEN_TEST_LIB}" ${CRUX_BENCH_TOOLS})
   add_test(NAME host-lease COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_lease.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-host-lease-work")
+  # P2 a2: harness children (fmt-cx, crux fmt) die with the harness (orphans from a killed G2).
+  add_test(NAME job-guard COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_job_guard.py")
   add_test(NAME check-cpp-tests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_check_cpp.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-check-cpp-work")
   add_test(NAME bench-units COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_units.py")
@@ -1253,7 +1255,7 @@ if(BUILD_TESTING)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel arch-table hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
-    formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+    formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease job-guard check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.

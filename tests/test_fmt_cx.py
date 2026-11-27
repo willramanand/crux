@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 
+import job_guard
 from git_files import tracked_names  # tests/ is sys.path[0] when run as a script
 
 ROOT =pathlib.Path(__file__).resolve().parents[1]
@@ -1284,6 +1285,7 @@ def cli_or_fuzz(mode, fmt_cx, crux, work):
 
 
 def main():
+    job_guard.die_with_me()  # a killed harness takes its crux fmt / fmt-cx children with it
     args = sys.argv[1:]
     layout = bool(args) and args[0] == "--layout"
     render = bool(args) and args[0] == "--render"
