@@ -1023,7 +1023,10 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       Gate `frontend-scaling` still FAIL ~16x (tip 19.4x; 0.3.13 13.2x) -> a2b (D-P2.14)
 - [ ] P2 a2b [lane 1] structural frontend scaling: hashed program maps / per-unit caches, operator `hint` memo,
       allocator A/B, `output_guard` per unit. Gate: `frontend-scaling` <= 11x (D-P2.14)
-- [ ] P2 a3 / a4 O2 A/B whole / per-module / ThinLTO + O2 incremental (fast-builds-p2.md a3, a4)
+- [x] P2 a3 [lane 1] O2 A/B whole / per-module / ThinLTO -> O2 default = per-module CGUs + internal copies of
+      small cross-unit callees (D-P2.30, Notes `### a3`): 100k O2 cold 0.40x C++ Win / 0.91x Linux (whole 20-29 s),
+      kernels = whole machine code, O2 fuzz 40 seq green; G12 linux-compile push gate
+- [ ] P2 a4 O2 incremental (fast-builds-p2.md a4)
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel

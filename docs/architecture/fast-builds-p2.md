@@ -181,10 +181,16 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   read whole).
 - D-P2.29 (b4 s2) Entry file (root unit) never lazy: main.cpp parses it before the loader. Alt: route the entry
   through the loader's skips.
+- D-P2.30 (a3) O2 default = per-module CGUs (+ D36 buckets) with cross-unit body copies: a call into another
+  unit lowers the callee as an `internal` copy in the caller's CGU when small (<= 1 KB source or `inline`, not
+  `noinline`), plus every private fn that copy reaches (any size) -> private fns stay `internal` in their own
+  CGU (kernels = whole-program machine code). Instances not placed -> own `linkonce_odr` copy. Key folds the import
+  closure's source (`crux-cgu-8`; landed after b5's 7). `CRUX_INTERNAL_O2_CGUS=whole` = A/B hook. ThinLTO rejected (C API writes no
+  summaries; kernels worse); available_externally copies rejected (map 1.10-1.19x). Alt: whole + ThinLTO in a4.
 
 ## Format-bump plan
 
-- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 6 at a3, 7 at b5; `crux-cgu-unit-3` (`:240`) -> 4 at b5;
+- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 7 at b5, 8 at a3 (done: O2 strategy + import-closure bodies; 6 skipped); `crux-cgu-unit-3` (`:240`) -> 4 at b5;
   `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`; surface audit (b4 s2): `crux-iface-2` -> 3,
   `crux-deep-12` -> 13.
 - Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
@@ -440,3 +446,37 @@ re-walks each operand subtree, Type / shared_ptr copies, `local_root` substr).
   --wait-idle 25`, 3 samples, host partly busy: other crux / cruxc waited out) 7046 -> 2316 ms = 0.329x;
   perf-gate one-body `bodies_unparsed` 342. Gate 1M < 1 s still missed: load is now
   file reads + signature lex / parse + source-key hash, serial -> b3 parallel frontend; link -> b6.
+### a3 O2 CGU strategy (2026-11-27, Release, `--debug=none`, CONTENDED host -> paired ratios only)
+
+Data: `benchmarks/performance/2026-11-27/p2-a3-ab-{windows,linux}.json` (`benchmark_builds.py`, candidate =
+`CRUX_INTERNAL_O2_CGUS=whole`, baseline = same binary default; `--wait-idle 30`, every sample flagged
+contended: another lane's ctest / cruxc on the host). Win i9-13900K; Linux = WSL ext4 mirror, same commit.
+
+| 100k O2 cold (median of 3, wall ms) | crux default (module) | crux whole | C++ twin | module / C++ |
+|-------------------------------------|----------------------:|-----------:|---------:|-------------:|
+| Windows                             | 2422                  | 20441      | 6005     | 0.40x        |
+| Linux                               | 2390                  | 29204      | 2631     | 0.91x        |
+
+Earlier quiet Win run (plain per-module, no copies): module 2080 / whole 35278 / C++ 5543 ms.
+
+| Arm (Win, 100k cold wall / map twin runtime vs whole) | 100k s | map    | 100k exe |
+|--------------------------------------------------------|-------:|-------:|---------:|
+| whole (old default)                                    | 33.2   | 1.00x  | 2.60 MB  |
+| per-module, no copies                                  | 2.1    | 1.26x  | 3.20 MB  |
+| + available_externally copies <= 1 KB                  | -      | 1.10-1.19x | -    |
+| + internal copies <= 1 KB (shipped, + forced private)  | 2.2-2.4 | 0.83-0.98x | 3.26 MB |
+| + internal copies <= 4 KB                              | 48.1   | 1.01x  | 2.65 MB  |
+| + internal copies <= 16 KB                             | 47.0   | -      | -        |
+| per-module + ThinLTO (C++ side, no summaries)          | -      | -      | kernels worse (array_param 1.22x) |
+
+- 4 KB+ copies chain transitively (each copy reaches more small fns) -> each CGU re-lowers most of std.
+- First copies cut: a private fn reached from a copy was made `hidden` ("hidden-all") -> kernels lost IPSCCP
+  (`kernel(n)` no longer specialized, out-of-line `step`). Fix: copy every private fn a copy reaches; only
+  non-copyable private fns (test / C ABI / async / builtin) are `hidden`.
+- Kernels (`benchmark_runtime.py --workload aggregates`): all 5 kernels' object code identical to whole
+  (disassembly hash, addresses stripped) -> in band by construction; timings contended, not used.
+- Generated 100k program runtime module / whole: 1.01-1.04x (3 paired runs x 41; ~8 ms run = process start
+  dominated, exe +25%). Map twin (real work): 0.83-0.94x CPU.
+- O2 incremental fuzz (`incremental_fuzz.py --release --generic`): 40 sequences, 148 ops, 0 failed.
+- Guards: `test_release_body_edit_rebuilds_the_callers_copy` (fails with the deep-import fold removed: stale
+  copy links, exit 0 not 1); link-size `multi` O2 pin back to `{main}` (copied private `utf8::step` inlines).

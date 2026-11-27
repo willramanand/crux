@@ -2559,3 +2559,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: reviewer pass (fast mode); profiles via cdb stack sampler, not WPR (needs elevation) | fast-builds-p2.md Notes `### a2`.
 - gap: `frontend-scaling` is registered under ctest label `perf-target`, not `slow` (red until a2b, so out of G3 / G4 / G10: `gates.ps1` G3 + `build-linux.sh` exclude the label; run `ctest -L perf-target`); a2b moves it back to `slow` once it passes | CMakeLists.txt, scripts/gates.ps1, scripts/build-linux.sh.
 - skipped: clang-tidy clean run; local tidy lacks std headers (`'cstdint'` / `'array'` not found) -> parse artifacts; no hit on a2 lines in checker.cpp; noop.cpp:51 std-namespace + stage_timer.hpp:30 empty-catch (catch has a body) = artifacts, recheck on CI toolchain | src/noop.cpp, src/stage_timer.hpp.
+
+## P2 a3 (`p2-a3`, fast mode)
+- skipped: every a3 timing on a contended host (another lane's ctest / cruxc); quiet paired rerun owed for the 100k O2 rows, Linux 0.91x C++ has the least margin | benchmarks/performance/2026-11-27/p2-a3-ab-*.
+- gap: ThinLTO arm not shippable: LLVM C API writes no summaries (needs C++ API shim) -> per-module + body copies instead (D-P2.30); revisit in a4 | src/codegen/cgu.cpp.
+- gap: O2 exe size +25% at 100k (3.26 vs 2.60 MB; map twin +2.4%): private fns reached from copies are lowered again in each caller CGU and not merged; ICF / dedup not tried | src/lowering/module.cpp import_body.
+- gap: copy threshold = source bytes (<= 1 KB), not an IR cost; 4 KB chains transitively (48 s) | src/lowering/module.cpp import_bytes.
+- gap: O2 unit key folds every deep import's whole source (coarse): any body edit in a deep dependency rebuilds every importer's CGU at O2; a4 needs per-body hashes | src/build_cache.cpp.
+- gap: generated-program runtime gate measured on an ~8 ms startup-dominated run (1.01-1.04x); kernels proven by identical object code, timings contended | fast-builds-p2.md Notes `### a3`.
+- skipped: G12 SKIP path (no WSL) checked by hand only; reviewer pass (fast mode); O2 fuzz 40 sequences at default size only | scripts/gates.ps1, scripts/incremental_fuzz.py.

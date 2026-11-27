@@ -1,0 +1,475 @@
+{
+ "schema_version": "crux-build-benchmark/1",
+ "label": "final100k",
+ "invocation": [
+  "C:/repos/cairn/.claude/worktrees/p2-a3/scripts/benchmark_builds.py",
+  "--crux",
+  "C:/repos/cairn/.claude/worktrees/p2-a3/build-release/crux.exe",
+  "--baseline-crux",
+  "C:/repos/cairn/.claude/worktrees/p2-a3/build-release/crux.exe",
+  "--sizes",
+  "100k",
+  "--opts",
+  "O2",
+  "--scenarios",
+  "cold",
+  "--tools",
+  "crux,cpp",
+  "--samples",
+  "3",
+  "--timeout",
+  "1800",
+  "--label",
+  "final100k",
+  "--work",
+  "C:/repos/tmp/p2a3/work-final100k",
+  "--out",
+  "C:/repos/tmp/p2a3/final100k.json",
+  "--clang",
+  "C:/Program Files/LLVM/bin/clang.exe",
+  "--include=C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\include|C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\include|C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt|C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\um|C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\shared",
+  "--lib=C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x64|C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64|C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\um\\x64",
+  "--crux-env",
+  "CRUX_INTERNAL_O2_CGUS=whole",
+  "--wait-idle",
+  "30",
+  "--max-wait",
+  "300"
+ ],
+ "started_utc": "2026-11-27T20:37:55+00:00",
+ "finished_utc": "2026-11-27T21:07:13+00:00",
+ "harness_sha256": "cdec56f6b72623556d1e48582d663cefd90be5ae2a812d5d1b8b4547b03e0d1b",
+ "host": {
+  "os": "windows",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "machine": "AMD64",
+  "logical_cpus": 32,
+  "python": "3.13.14",
+  "wsl": false,
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "memory_bytes": 68387885056
+ },
+ "load": [
+  {
+   "when": "2026-11-27T20:44:45+00:00",
+   "size": "100k",
+   "opt": "O2",
+   "cpu_percent": 100.0,
+   "busy_processes": {
+    "ctest": 1,
+    "cmake": 1,
+    "ninja": 1,
+    "cruxc": 6,
+    "lld-link": 1
+   },
+   "contended": true,
+   "waited_s": 300
+  },
+  {
+   "when": "end",
+   "cpu_percent": 23.0,
+   "busy_processes": {
+    "ctest": 1,
+    "crux": 1
+   }
+  }
+ ],
+ "settings": {
+  "seed": 1,
+  "sizes": [
+   "100k"
+  ],
+  "opts": [
+   "O2"
+  ],
+  "opts_1m": [
+   "O0"
+  ],
+  "shape": "classic",
+  "command": "build",
+  "jobs": 32,
+  "scenarios": [
+   "cold"
+  ],
+  "samples": 3,
+  "samples_1m": 1,
+  "order_seed": 1729,
+  "timeout_s": 1800.0,
+  "wait_idle": 30.0,
+  "max_wait_s": 300.0,
+  "quiet_cpu": 25.0,
+  "lease": null,
+  "measure_version": 1,
+  "baseline_cache": null,
+  "baseline_version": null,
+  "budgets": null,
+  "near_budget": null,
+  "clock": "wall",
+  "max_cpu_ratio": null,
+  "cpu_floor_ms": null,
+  "cpu_method": "windows-process-cycle-time"
+ },
+ "lease_events": [],
+ "contended": [
+  [
+   "100k",
+   "O2",
+   "cold",
+   "crux"
+  ],
+  [
+   "100k",
+   "O2",
+   "cold",
+   "crux-baseline"
+  ],
+  [
+   "100k",
+   "O2",
+   "cold",
+   "cpp"
+  ]
+ ],
+ "generator": {
+  "format_version": 3,
+  "100k": {
+   "lines": 103293,
+   "bytes": 3610347,
+   "modules": 200,
+   "packages": 4,
+   "functions": 2954,
+   "expected_exit": 30
+  }
+ },
+ "tools": {
+  "crux": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.4.1-prototype",
+   "extra_env": {
+    "CRUX_INTERNAL_O2_CGUS": "whole"
+   },
+   "paths": {
+    "crux": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a3\\build-release\\crux.exe",
+    "cruxc": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a3\\build-release\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "db74a31902575efb9f63bc3dd29f6f9c377911b566d2a57e8ddf36b887c43522",
+    "cruxc": "2b4f7e67d5c832e3e301acbcdc05150bcc96e09fb18004e376107e4e887481a5"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  },
+  "crux-baseline": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.4.1-prototype",
+   "paths": {
+    "crux": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a3\\build-release\\crux.exe",
+    "cruxc": "C:\\repos\\cairn\\.claude\\worktrees\\p2-a3\\build-release\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "db74a31902575efb9f63bc3dd29f6f9c377911b566d2a57e8ddf36b887c43522",
+    "cruxc": "2b4f7e67d5c832e3e301acbcdc05150bcc96e09fb18004e376107e4e887481a5"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  },
+  "cpp": {
+   "status": "ok",
+   "reason": null,
+   "version": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689); ninja 1.13.2",
+   "command_template": "ninja -j 32: clang++.exe -MD -O0|-O2 -std=c++20 -w -c; link clang++.exe -fuse-ld=lld",
+   "paths": {
+    "compiler": "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+    "ninja": "C:\\Users\\willr\\AppData\\Local\\Microsoft\\WinGet\\Links\\ninja.EXE"
+   },
+   "jobs": 32
+  }
+ },
+ "results": [
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    37975.242,
+    20440.821,
+    18220.896
+   ],
+   "cpu_ms": [
+    24161.468,
+    19819.439,
+    18067.501
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 46.0,
+     "busy_processes": {
+      "ctest": 2,
+      "crux": 3,
+      "cruxc": 3
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 79.0,
+     "busy_processes": {
+      "ctest": 2,
+      "cruxc": 4,
+      "crux": 2,
+      "lld-link": 1
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {
+      "ctest": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ctest": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false
+   ],
+   "median_ms": 20440.821,
+   "min_ms": 18220.896,
+   "max_ms": 37975.242,
+   "cpu_median_ms": 19819.439,
+   "sample_contended": [
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    2627.92,
+    2421.557,
+    2119.321
+   ],
+   "cpu_ms": [
+    29390.726,
+    28726.908,
+    29707.568
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 46.0,
+     "busy_processes": {
+      "ctest": 2,
+      "crux": 3,
+      "cruxc": 3
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 79.0,
+     "busy_processes": {
+      "ctest": 2,
+      "cruxc": 4,
+      "crux": 2,
+      "lld-link": 1
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {
+      "ctest": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ctest": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false
+   ],
+   "median_ms": 2421.557,
+   "min_ms": 2119.321,
+   "max_ms": 2627.92,
+   "cpu_median_ms": 29390.726,
+   "sample_contended": [
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "cpp",
+   "status": "ok",
+   "samples_ms": [
+    6383.338,
+    6004.743,
+    4915.21
+   ],
+   "cpu_ms": [
+    123449.464,
+    123245.686,
+    123122.864
+   ],
+   "rebuilt": [
+    201,
+    201,
+    201
+   ],
+   "salts": [
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 46.0,
+     "busy_processes": {
+      "ctest": 2,
+      "crux": 3,
+      "cruxc": 3
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 79.0,
+     "busy_processes": {
+      "ctest": 2,
+      "cruxc": 4,
+      "crux": 2,
+      "lld-link": 1
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {
+      "ctest": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 300
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ctest": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false
+   ],
+   "median_ms": 6004.743,
+   "min_ms": 4915.21,
+   "max_ms": 6383.338,
+   "cpu_median_ms": 123245.686,
+   "sample_contended": [
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  }
+ ],
+ "ab": [
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 3,
+   "ratio_median": 8.5975,
+   "cpu_ratio_median": 0.6899,
+   "cpu_pairs": 3,
+   "a_median_ms": 20440.821,
+   "b_median_ms": 2421.557,
+   "a_cpu_median_ms": 19819.439,
+   "b_cpu_median_ms": 29390.726
+  }
+ ],
+ "cached_ab": []
+}
