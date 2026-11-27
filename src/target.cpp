@@ -477,11 +477,16 @@ int runtime_feature_bit(const TargetDescription& target, std::string_view name) 
         "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",   "avx512vnni", "aes",
         "pclmul",  "sha",      "gfni",     "vaes",     "vpclmulqdq", "rdrnd",      "rdseed",
         "adx",     "cx16",     "sahf"};
-    if (std::string_view(target.arch) != "x86_64") {
-        return -1; // aarch64 detection (getauxval / sysctl) is H7.4 slice 2
-    }
-    for (size_t i = 0; i < std::size(x86_detected); ++i) {
-        if (x86_detected[i] == name) {
+    // H7.4 slice 2: getauxval (Linux) / sysctlbyname (macOS) / IsProcessorFeaturePresent.
+    static constexpr std::string_view aarch64_detected[] = {
+        "fp-armv8", "neon", "crc", "aes", "sha2", "lse", "rdm", "dotprod", "fullfp16", "rcpc"};
+    const std::string_view arch = target.arch;
+    const std::span<const std::string_view> detected =
+        arch == "x86_64"    ? std::span<const std::string_view>(x86_detected)
+        : arch == "aarch64" ? std::span<const std::string_view>(aarch64_detected)
+                            : std::span<const std::string_view>();
+    for (size_t i = 0; i < detected.size(); ++i) {
+        if (detected[i] == name) {
             return static_cast<int>(i);
         }
     }

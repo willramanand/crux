@@ -25,7 +25,8 @@ namespace {
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
 static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
 static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
-static_assert(sizeof(Function) == 1952,
+// H7.4 slice 2: inherited_target_features is checker-only (skipped).
+static_assert(sizeof(Function) == 1984,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif

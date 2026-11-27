@@ -2280,6 +2280,20 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - nit: src/parser.cpp:588 name-count bound off by one (refuses 256, message says at most 256).
 - nit: src/checker.cpp:283 Simd > 16 B by-value refusal skipped for generic fn instantiated with f32x8.
 - nit: runtime/cpu.c:144 `CRUX_CPU_FEATURES=-avx` leaves avx2 / fma set (impossible CPU state); clear dependents.
+- DONE `h7-4b`: both shoulds (E0851 on interface-requirement methods, E0802 undetectable name), parser
+  256 bound, cpu.c dependents. Open: Simd > 16 B generic instance nit above.
+
+## H7.4 slice 2 (`h7-4b`, fast mode)
+- skipped: freestanding E0813 for has_feature on aarch64 (spec line 269): no freestanding target in
+  src/target.cpp `targets` yet -> lands with the first one (H8).
+- skipped: D-H7.8 generated feature list (`llc -mattr=help`, pinned) -> hand table stays (src/target.cpp feature_rows).
+- untested: aarch64 detection runs (runtime/cpu.c aarch64 block) -> no arm64 host; only clang
+  -fsyntax-only on 5 triples with stub headers. H8.3 reruns on hardware. Windows arm64 rdm / fullfp16 undetected (no PF_ value).
+- untested: `CRUX_CPU_FEATURES=-avx` clearing avx2 (runtime/cpu.c crux_cpu_requires) has no test (needs avx2 host check).
+- gap: guard forms left: `let ok = arch::has_feature(..); if (ok)`, `while` conditions, `match` -> E0851 (over-strict, sound).
+- gap: LSP focused probe (D270) checks only the cursor's body: a closure body alone misses its
+  inherited features -> false E0851 in the editor (src/checker.cpp inherit_target_features).
+- skipped: the shoulds commit (`fix(simd): refuse unguardable ..`, split by hunk) not built alone; tip builds + tests.
 
 ## RF2.d.1 (review nits, lead 2026-11-26)
 - nit: src/checker.cpp:1750 canonical_type_text hashes FnPointer params twice (name already spells signature);

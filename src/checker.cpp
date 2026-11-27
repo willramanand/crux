@@ -5028,6 +5028,8 @@ class Checker {
     // H7.4 (spec 15 SIMD rule 7): the literal names of each enclosing
     // `if (arch::has_feature("x") && ..)` then-block.
     std::vector<std::vector<std::string>> feature_guards;
+    // H7.4 slice 2: names an exiting `if` just proved for the statements after it.
+    std::vector<std::string> exit_guard;
     // H7.4: E0802 for a `@codegen::target_feature` name the target's table lacks.
     void target_feature_declaration(const Function& f) {
         for (const auto& a : f.annotations) {
@@ -5079,18 +5081,31 @@ class Checker {
     }
     // H7.4: E0851 unless every feature `f` needs is enabled here: an `unsafe { }` block, the
     // enclosing fn's own features (with what they imply), a has_feature guard, or the profile.
-    void target_feature_use(const Function& f, Span span, std::string_view use) {
-        if (f.target_features.empty() || unsafe_depth > 0) {
-            return;
-        }
+    std::vector<std::string> enabled_target_features() const {
         std::vector<std::string> have;
         if (current_function) {
             have = target_feature_closure(*program.target, current_function->target_features);
+            const auto inherited = target_feature_closure(
+                *program.target, current_function->inherited_target_features);
+            have.insert(have.end(), inherited.begin(), inherited.end());
         }
         for (const auto& guard : feature_guards) {
             const auto closure = target_feature_closure(*program.target, guard);
             have.insert(have.end(), closure.begin(), closure.end());
         }
+        return have;
+    }
+    // H7.4 slice 2: a closure literal checked here inherits what this context enables.
+    void inherit_target_features(Function& closure) const {
+        if (closure.closure) {
+            closure.inherited_target_features = enabled_target_features();
+        }
+    }
+    void target_feature_use(const Function& f, Span span, std::string_view use) {
+        if (f.target_features.empty() || unsafe_depth > 0) {
+            return;
+        }
+        const auto have = enabled_target_features();
         std::string missing;
         for (const auto& name : f.target_features) {
             if (std::ranges::find(have, name) == have.end() &&
@@ -5121,6 +5136,16 @@ class Checker {
             feature_guard_names(*e.args[1], names);
         } else if (e.kind == Expr::PointerMethod && e.text == "arch.has_feature") {
             names.push_back(e.args[0]->text);
+        }
+    }
+    // H7.4 slice 2: the names a false condition proves: `!chain` gives the chain's names, and
+    // `a || b` false makes both false (their names joined). Anything else proves nothing.
+    static void feature_exit_names(const Expr& e, std::vector<std::string>& names) {
+        if (e.kind == Expr::Binary && e.text == "||" && e.args.size() == 2) {
+            feature_exit_names(*e.args[0], names);
+            feature_exit_names(*e.args[1], names);
+        } else if (e.kind == Expr::Unary && e.text == "!" && e.args.size() == 1) {
+            feature_guard_names(*e.args[0], names);
         }
     }
     // H7.4 (spec 15 SIMD rule 8): `arch::has_feature("name")`, a literal name the target's table
@@ -14535,6 +14560,7 @@ class Checker {
         case Expr::Name: {
             refuse_capture(e->text, e->span);
             if (auto* closure = capturing_closure(e->text, e->span)) {
+                inherit_target_features(*closure);
                 closure_value(e, *closure, expected);
                 return;
             }
@@ -14548,6 +14574,7 @@ class Checker {
             }
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
+                inherit_target_features(*named);
                 // R4d d2: a named function as a value is its `fn(..)` pointer.
                 if (e->type_args && !e->type_args_on_type && named->generics.empty()) {
                     s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
@@ -15784,6 +15811,15 @@ class Checker {
             }
             // Restored on every exit, a failed check (Stop) included (R2.5 debt row).
             const DepthRestore depth(unsafe_depth, unsafe_depth + (st.unsafe_block ? 1 : 0));
+            // H7.4 slice 2: an early-exit guard (`if (!arch::has_feature("x")) { return ..; }`)
+            // enables x for the rest of this block; dropped at its end, a failed check included.
+            struct GuardRestore {
+                std::vector<std::vector<std::string>>& guards;
+                size_t size;
+                ~GuardRestore() {
+                    guards.resize(size);
+                }
+            } guard_restore{feature_guards, feature_guards.size()};
             bool returned = false;
             for (size_t i = 0; i < st.statements.size(); ++i) {
                 if (st.for_in && i == 0 && !st.statements[0]->name.starts_with("$a")) {
@@ -15792,8 +15828,13 @@ class Checker {
                     for_in_form(st, 1, st.statements[0]->type);
                 }
                 auto& child = st.statements[i];
+                exit_guard.clear();
                 bool r = statement(*child);
                 returned = returned || r;
+                if (child->kind == Stmt::If && !exit_guard.empty()) {
+                    feature_guards.push_back(std::move(exit_guard));
+                    exit_guard.clear();
+                }
                 if (st.range_for && i == 0 && st.statements[1]->kind == Stmt::Binding) {
                     // L1 (D-C264): a range `for` counts in one integer type; the second bound
                     // takes the first one's (the parser puts a literal bound second).
@@ -15974,6 +16015,12 @@ class Checker {
                 feature_guards.pop_back();
             }
             bool b = st.otherwise ? statement(*st.otherwise) : false;
+            // H7.4 slice 2: the then-block never falls through, so the rest of the enclosing
+            // block runs only with the condition false (read by Stmt::Block).
+            exit_guard.clear();
+            if (a && !st.otherwise) {
+                feature_exit_names(*st.condition, exit_guard);
+            }
             return a && b;
         }
         case Stmt::IfLet: {

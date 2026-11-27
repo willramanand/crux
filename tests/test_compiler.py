@@ -28789,6 +28789,17 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             'fn main(): i32 {' + a + ' var r: f32 = 0.0; unsafe { r = dot8(&a, &a); } return 0; }',
             'fn main(): i32 { if (arch::has_feature("avx2") && arch::has_feature("fma")) {'
             ' let p: fn(Slice<f32>, Slice<f32>): f32 = dot8; } return 0; }',
+            # H7.4 slice 2: early-exit guard; closures inherit their literal's features.
+            'fn main(): i32 {' + a + ' if (!arch::has_feature("avx2") || !arch::has_feature("fma"))'
+            ' { return 0; } let r = dot8(&a, &a); return 1; }',
+            'fn main(): i32 {' + a + ' if (!(arch::has_feature("avx2") && arch::has_feature("fma")))'
+            ' { return 0; } let r = dot8(&a, &a); return 1; }',
+            '@codegen::target_feature("avx2", "fma") fn k(x: Slice<f32>): f32 {'
+            ' let c = fn(y: Slice<f32>): f32 => dot8(y, y); return c(x); }'
+            ' fn main(): i32 { return 0; }',
+            'fn main(): i32 {' + a + ' let s: Slice<f32> = &a;'
+            ' if (arch::has_feature("avx2") && arch::has_feature("fma")) {'
+            ' let c = fn(): f32 => dot8(s, s); let r = c(); } return 0; }',
         ]
         for body in accepts:
             with self.subTest(body=body):

@@ -1439,6 +1439,10 @@ struct Function {
     // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
     // E0802 by the checker); a call outside a context enabling them is E0851.
     std::vector<std::string> target_features = {};
+    // H7.4 slice 2: a closure literal's body may call what its literal's context enables (the
+    // enclosing fn's features + has_feature guards): its value exists only once that context
+    // ran on this CPU. Set when the literal checks (closures check after their enclosing fn).
+    std::vector<std::string> inherited_target_features = {};
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled
     // symbol, C calling convention (lowering/c_abi.cpp), C ABI elements only (E0609).
     // H6.1: Local = the body form `extern <abi> fn f(..) {..}`: a Crux fn (mangled, internal,

@@ -98,13 +98,19 @@ lanes have no GPU scalar.
 `@codegen::target_feature("avx2", "fma")` compiles one function with extra LLVM features of the
 target (unknown names are E0802). `std::arch::has_feature("avx2")` asks the running CPU: a
 feature the build profile already has (`--cpu`, `features`) is a constant `true`, any other is
-detected on first use (x86-64 `cpuid` + `xgetbv`) and read with one atomic load after that.
+detected on first use (x86-64 `cpuid` + `xgetbv`; aarch64 `getauxval` on Linux, `sysctlbyname`
+on macOS, `IsProcessorFeaturePresent` on Windows) and read with one atomic load after that. A
+name that is neither in the profile nor detectable on the target is E0802.
 A call to (or the address of) such a function compiles only where its features are known: in
-the then-block of an `if (arch::has_feature(..) && ..)` naming all of them, in a function with
-a superset of them, under a profile that has them, or in `unsafe { }` (you assert CPU
-support); anywhere else it is E0851. The environment variable `CRUX_CPU_FEATURES=-avx2,-fma`
-removes detected features, so tests can force the fallback path. Pass vectors wider than 16
-bytes by slice or reference: a target-feature function taking one by value is E0901 for now.
+the then-block of an `if (arch::has_feature(..) && ..)` naming all of them, after an early exit
+`if (!arch::has_feature("a") || !arch::has_feature("b")) { return ..; }` in the same block, in a
+function with a superset of them, in a closure written in one of those places, under a profile
+that has them, or in `unsafe { }` (you assert CPU support); anywhere else it is E0851. A method
+that meets an interface requirement cannot carry `@codegen::target_feature` (E0851): `&dyn` and
+generic calls could not be guarded, so keep it plain and dispatch inside it. The environment
+variable `CRUX_CPU_FEATURES=-avx2,-fma` removes detected features (and every feature that needs
+them), so tests can force the fallback path. Pass vectors wider than 16 bytes by slice or
+reference: a target-feature function taking one by value is E0901 for now.
 
 ```crux run expect-exit=0
 module main;

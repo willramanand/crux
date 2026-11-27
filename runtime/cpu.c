@@ -120,7 +120,106 @@ static uint64_t crux_cpu_probe(void) {
     return word;
 }
 
+// A feature whose prerequisite is gone is gone too (src/target.cpp feature_rows implies), so
+// `-avx` also clears avx2 / fma / .. and a guard never proves an impossible CPU.
+static const uint8_t crux_cpu_requires[][2] = {
+    {CRUX_SSSE3, CRUX_SSE3},       {CRUX_SSE41, CRUX_SSSE3},      {CRUX_SSE42, CRUX_SSE41},
+    {CRUX_AVX, CRUX_SSE42},        {CRUX_AVX2, CRUX_AVX},         {CRUX_FMA, CRUX_AVX},
+    {CRUX_F16C, CRUX_AVX},         {CRUX_AVX512F, CRUX_AVX2},     {CRUX_AVX512F, CRUX_FMA},
+    {CRUX_AVX512F, CRUX_F16C},     {CRUX_AVX512BW, CRUX_AVX512F}, {CRUX_AVX512CD, CRUX_AVX512F},
+    {CRUX_AVX512DQ, CRUX_AVX512F}, {CRUX_AVX512VL, CRUX_AVX512F}, {CRUX_AVX512VNNI, CRUX_AVX512F},
+    {CRUX_VAES, CRUX_AVX},         {CRUX_VAES, CRUX_AES},         {CRUX_VPCLMULQDQ, CRUX_AVX},
+    {CRUX_VPCLMULQDQ, CRUX_PCLMUL}};
+#define CRUX_CPU_DETECTS 1
+
+#elif defined(__aarch64__) || defined(_M_ARM64)
+// H7.4 slice 2: Linux getauxval(AT_HWCAP), Apple sysctlbyname, Windows
+// IsProcessorFeaturePresent. Freestanding programs never reach here (E0813 in the checker).
+#if defined(__linux__)
+#include <sys/auxv.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+static const char* const crux_cpu_feature_names[] = {
+    "fp-armv8", "neon", "crc", "aes", "sha2", "lse", "rdm", "dotprod", "fullfp16", "rcpc"};
+enum {
+    CRUX_FP,
+    CRUX_NEON,
+    CRUX_CRC,
+    CRUX_AES,
+    CRUX_SHA2,
+    CRUX_LSE,
+    CRUX_RDM,
+    CRUX_DOTPROD,
+    CRUX_FULLFP16,
+    CRUX_RCPC,
+    CRUX_FEATURE_COUNT
+};
+
+#if defined(__APPLE__)
+static int crux_sysctl_flag(const char* name) {
+    int value = 0;
+    size_t size = sizeof value;
+    return sysctlbyname(name, &value, &size, NULL, 0) == 0 && value != 0;
+}
+#endif
+
+static uint64_t crux_cpu_probe(void) {
+    uint64_t word = 0;
+#define CRUX_SET(cond, bit) word |= (cond) ? (UINT64_C(1) << (bit)) : 0
+#if defined(__linux__)
+    // arch/arm64/include/uapi/asm/hwcap.h
+    const unsigned long hw = getauxval(AT_HWCAP);
+    CRUX_SET(hw & (1ul << 0), CRUX_FP);
+    CRUX_SET(hw & (1ul << 1), CRUX_NEON);
+    CRUX_SET((hw & (1ul << 3)) && (hw & (1ul << 4)), CRUX_AES);  // AES + PMULL
+    CRUX_SET((hw & (1ul << 5)) && (hw & (1ul << 6)), CRUX_SHA2); // SHA1 + SHA2
+    CRUX_SET(hw & (1ul << 7), CRUX_CRC);
+    CRUX_SET(hw & (1ul << 8), CRUX_LSE);
+    CRUX_SET((hw & (1ul << 9)) && (hw & (1ul << 10)), CRUX_FULLFP16); // FPHP + ASIMDHP
+    CRUX_SET(hw & (1ul << 12), CRUX_RDM);
+    CRUX_SET(hw & (1ul << 15), CRUX_RCPC);
+    CRUX_SET(hw & (1ul << 20), CRUX_DOTPROD);
+#elif defined(__APPLE__)
+    CRUX_SET(1, CRUX_FP); // every Apple arm64 CPU has FP + AdvSIMD
+    CRUX_SET(1, CRUX_NEON);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_AES") &&
+                 crux_sysctl_flag("hw.optional.arm.FEAT_PMULL"),
+             CRUX_AES);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_SHA1") &&
+                 crux_sysctl_flag("hw.optional.arm.FEAT_SHA256"),
+             CRUX_SHA2);
+    CRUX_SET(crux_sysctl_flag("hw.optional.armv8_crc32"), CRUX_CRC);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_LSE"), CRUX_LSE);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_RDM"), CRUX_RDM);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_DotProd"), CRUX_DOTPROD);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_FP16"), CRUX_FULLFP16);
+    CRUX_SET(crux_sysctl_flag("hw.optional.arm.FEAT_LRCPC"), CRUX_RCPC);
+#elif defined(_WIN32)
+    // winnt.h PF_ARM_* numbers; Windows on Arm requires FP + AdvSIMD. No PF_ value names
+    // RDM / FP16 yet: they stay undetected (false), never guessed.
+    CRUX_SET(1, CRUX_FP);
+    CRUX_SET(1, CRUX_NEON);
+    CRUX_SET(IsProcessorFeaturePresent(30), CRUX_AES);     // PF_ARM_V8_CRYPTO_INSTRUCTIONS
+    CRUX_SET(IsProcessorFeaturePresent(30), CRUX_SHA2);    // (AES, PMULL, SHA1, SHA2)
+    CRUX_SET(IsProcessorFeaturePresent(31), CRUX_CRC);     // PF_ARM_V8_CRC32_INSTRUCTIONS
+    CRUX_SET(IsProcessorFeaturePresent(34), CRUX_LSE);     // PF_ARM_V81_ATOMIC_INSTRUCTIONS
+    CRUX_SET(IsProcessorFeaturePresent(43), CRUX_DOTPROD); // PF_ARM_V82_DP_INSTRUCTIONS
+    CRUX_SET(IsProcessorFeaturePresent(45), CRUX_RCPC);    // PF_ARM_V83_LRCPC_INSTRUCTIONS
+#endif
+#undef CRUX_SET
+    return word;
+}
+
+static const uint8_t crux_cpu_requires[][2] = {{CRUX_NEON, CRUX_FP},      {CRUX_AES, CRUX_NEON},
+                                               {CRUX_SHA2, CRUX_NEON},    {CRUX_RDM, CRUX_NEON},
+                                               {CRUX_DOTPROD, CRUX_NEON}, {CRUX_FULLFP16, CRUX_FP}};
+#define CRUX_CPU_DETECTS 1
+#endif
+
+#ifdef CRUX_CPU_DETECTS
 // D-H7.6: `-name` entries of CRUX_CPU_FEATURES clear their bit; anything else is ignored.
+// Then every feature missing a prerequisite is cleared (to a fixed point).
 static uint64_t crux_cpu_override(uint64_t word) {
     char text[1024];
     const char* env = NULL;
@@ -149,6 +248,16 @@ static uint64_t crux_cpu_override(uint64_t word) {
         }
         env = *end ? end + 1 : end;
     }
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (size_t i = 0; i < sizeof crux_cpu_requires / sizeof crux_cpu_requires[0]; ++i) {
+            const uint64_t bit = UINT64_C(1) << crux_cpu_requires[i][0];
+            if ((word & bit) && !(word & (UINT64_C(1) << crux_cpu_requires[i][1]))) {
+                word &= ~bit;
+                changed = 1;
+            }
+        }
+    }
     return word;
 }
 #endif
@@ -159,7 +268,7 @@ uint64_t crux_cpu_detect(void) {
     if (word != 0) {
         return word;
     }
-#if defined(__x86_64__) || defined(_M_X64)
+#ifdef CRUX_CPU_DETECTS
     word = crux_cpu_override(crux_cpu_probe());
 #endif
     word |= CRUX_CPU_FILLED;

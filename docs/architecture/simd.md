@@ -448,3 +448,15 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   non-profile checks, no global_ctors); manual 24 "CPU features and dispatch". Left (slice 2): aarch64
   detection (getauxval / IsProcessorFeaturePresent / sysctl), freestanding E0813, method calls + closures
   inside feature fns, guard forms beyond `&&`, D-H7.8 generated name list (`llc -mattr=help`).
+- H7.4 slice 2 (`h7-4b`): review shoulds: an interface-requirement method with target_feature =
+  E0851 at its declaration (dyn / bound calls name the requirement; Rust parity), has_feature of a
+  name neither in the profile nor runtime-detectable = E0802 (was folded false). aarch64 detection:
+  runtime/cpu.c Linux `getauxval(AT_HWCAP)`, macOS `sysctlbyname("hw.optional.arm.FEAT_*")`,
+  Windows `IsProcessorFeaturePresent(PF_ARM_*)` (no PF_ for rdm / fullfp16 -> undetected = false);
+  `runtime_feature_bit` aarch64 list (same order). Dependents cleared to a fixed point
+  (`crux_cpu_requires`, mirrors feature_rows implies) after the override. Closures:
+  `Function::inherited_target_features` = the literal's enabled set (closures check after their
+  enclosing fn, parser literal order). Guards: early exit `if (!chain || !x) { <exits> }` with no
+  else pushes the names for the rest of the block (Stmt::Block, `exit_guard`). Left: freestanding
+  E0813 (no freestanding target in the table yet), D-H7.8 generated list (pinned `llc`), aarch64
+  run-time tests (no host; 5 triples syntax-checked), `let ok = has_feature(..)` bindings.
