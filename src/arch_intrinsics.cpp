@@ -1,5 +1,6 @@
 #include "arch_intrinsics.hpp"
 
+#include <cstddef>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -7,11 +8,26 @@
 namespace crux {
 namespace {
 
+// A literal's view with its length taken from the array type: no char_traits::length loop in
+// constant evaluation (libstdc++ walks it per char, and ~6k rows x 9 fields hit clang's constexpr
+// step limit; MSVC's STL uses a builtin). Arrays only: a non-literal argument fails to build.
+template <std::size_t N> consteval std::string_view lit(const char (&text)[N]) {
+    return {text, N - 1};
+}
+
+// clang-format off
+#define CRUX_ARCH_ROW_OF(arch, name, features, result, params, ir_result, ir_params, body, imm,  \
+                         lo, values)                                                             \
+    {lit(arch), lit(name), lit(features), lit(result), lit(params), lit(ir_result),              \
+     lit(ir_params), lit(body), imm, lo, lit(values)},
+// clang-format on
 #define CRUX_ARCH_ROW(name, features, result, params, ir_result, ir_params, body)                  \
-    {"x86_64", name, features, result, params, ir_result, ir_params, body, -1, 0, {}},
+    CRUX_ARCH_ROW_OF("x86_64", name, features, result, params, ir_result, ir_params, body, -1, 0,  \
+                     "")
 #define CRUX_ARCH_IMM_ROW(name, features, result, params, ir_result, ir_params, body, imm, lo,     \
                           values)                                                                  \
-    {"x86_64", name, features, result, params, ir_result, ir_params, body, imm, lo, values},
+    CRUX_ARCH_ROW_OF("x86_64", name, features, result, params, ir_result, ir_params, body, imm,    \
+                     lo, values)
 constexpr ArchIntrinsic x86_64_rows[] = {
 #include "codegen/arch_intrinsics.inc"
 };
@@ -19,15 +35,18 @@ constexpr ArchIntrinsic x86_64_rows[] = {
 #undef CRUX_ARCH_IMM_ROW
 // H7.5 slice 3 (D-C394): `std::arch::aarch64` NEON rows, vectors as plain Simd spellings.
 #define CRUX_ARCH_ROW(name, features, result, params, ir_result, ir_params, body)                  \
-    {"aarch64", name, features, result, params, ir_result, ir_params, body, -1, 0, {}},
+    CRUX_ARCH_ROW_OF("aarch64", name, features, result, params, ir_result, ir_params, body, -1, 0, \
+                     "")
 #define CRUX_ARCH_IMM_ROW(name, features, result, params, ir_result, ir_params, body, imm, lo,     \
                           values)                                                                  \
-    {"aarch64", name, features, result, params, ir_result, ir_params, body, imm, lo, values},
+    CRUX_ARCH_ROW_OF("aarch64", name, features, result, params, ir_result, ir_params, body, imm,   \
+                     lo, values)
 constexpr ArchIntrinsic aarch64_rows[] = {
 #include "codegen/arch_intrinsics_aarch64.inc"
 };
 #undef CRUX_ARCH_ROW
 #undef CRUX_ARCH_IMM_ROW
+#undef CRUX_ARCH_ROW_OF
 
 struct Table {
     std::unordered_map<std::string_view, const ArchIntrinsic*> by_name;
