@@ -10721,6 +10721,79 @@ fn main(): i32 {
 }
 """ % ("slot" if held == "CmdSlot" else "Outer { slot: move slot }"), "E0102")
 
+    def test_rhift_round_two_quirks(self):
+        # RF2.d.6 quirks (D1097-D1100). Enum values run in a const fn (variants, payloads,
+        # match; D1098) and a const fn result of enum / struct-with-enum type folds into a
+        # constant.
+        self.native("""module main;
+enum Format { rgb8, rgb32_float }
+enum Shape { dot, square { side: i32 } }
+struct Attr { loc: u32; format: Format; }
+const fn attr(l: u32, f: Format): Attr { return Attr { loc: l, format: f }; }
+const fn pick(): Format { return Format.rgb32_float; }
+const fn size(f: Format): i32 {
+    match f {
+        .rgb8 => { return 3; }
+        .rgb32_float => { return 12; }
+    }
+}
+const fn area(s: Shape): i32 {
+    return match s { .dot => 1, .square { side } => side * side, };
+}
+const A: Attr = attr(1, .rgb32_float);
+const P: Format = pick();
+const S: i32 = size(Format.rgb32_float);
+const Q: i32 = area(Shape.square { side: 4 });
+const ATTRS: Attr[2] = [attr(0, .rgb8), attr(1, Format.rgb32_float)];
+static_assert(size(Format.rgb8) == 3, "rgb8 is 3 bytes");
+fn main(): i32 {
+    var n: i32 = S + Q;
+    match A.format { .rgb8 => { n += 100; } .rgb32_float => { n += 1; } }
+    match P { .rgb8 => { n += 100; } .rgb32_float => { n += 1; } }
+    match ATTRS[1].format { .rgb8 => { n += 100; } .rgb32_float => { n += 1; } }
+    return n;
+}
+""", exit_code=31)
+        # D1099: static_assert reads fields / elements of composite constants.
+        self.accept("""module main;
+struct P { x: i32; y: i32; }
+const p: P = P { x: 1, y: 2 };
+const ARR: i32[2] = [5, 6];
+static_assert(p.x == 1, "x");
+static_assert(p.y + ARR[0] == 7, "sum");
+fn main(): i32 { return p.y; }
+""")
+        data = self.reject("""module main;
+struct P { x: i32; y: i32; }
+const p: P = P { x: 1, y: 2 };
+static_assert(p.x == 2, "x is two");
+fn main(): i32 { return 0; }
+""", "E0835")
+        self.assertIn("static_assert failed: x is two", data["diagnostics"][0]["message"])
+        # D1097: the `///` invariant may sit between a declaration's annotations and its head.
+        self.accept("""module main;
+@layout::align(8)
+/// The pointer is only read; any thread may hold it.
+pub struct X impl unsafe Share, unsafe Transfer {
+    v: i32;
+}
+fn main(): i32 { let x = X { v: 0 }; return x.v; }
+""")
+        self.reject("""module main;
+@layout::align(8)
+pub struct X impl unsafe Share { v: i32; }
+fn main(): i32 { return 0; }
+""", "E0863")
+        # D1100: `if let _ = opt` matches always; the error says how to test presence.
+        data = self.reject("""module main;
+fn main(): i32 {
+    let o: i32? = 3;
+    if let _ = o { return 0; }
+    return 1;
+}
+""", "E0102")
+        self.assertIn("if (value != null)", data["diagnostics"][0]["message"])
+
     def test_flags_alias_chains_and_foreign_static_calls(self):
         # RF2.d.6 (Rhift F-031 reopened): `.depth | .compute | .timeline` was E0102 (the left
         # `.depth | .compute` had no type), and `FeatureSet.empty()` in a module that imports

@@ -5928,6 +5928,21 @@ class Checker {
             check_value_match(e, repr, std::move(expected), statement_context);
             return;
         }
+        if (type.form == Type::Optional) {
+            // RF2.d.6 (D1100): `if let _ = opt` is the match `{ _ => A, _ => B }` (spec 7,
+            // D-C221): `_` matches always, so it never tests presence. Say what does.
+            const bool if_let_wildcard =
+                e.arms.size() == 2 && e.arms[0]->wildcard && e.arms[1]->wildcard;
+            s.fail(
+                "E0102",
+                if_let_wildcard
+                    ? "`if let _` / `while let _` on an optional never tests presence (`_` is the "
+                      "catch-all pattern); write `if (value != null) { .. }`, or bind the "
+                      "payload with `if let x = value { .. }`"
+                    : "match requires a tagged enum scrutinee; unwrap an optional with `if "
+                      "let x = value { .. } else { .. }` or `value ?? fallback`",
+                e.span);
+        }
         if (!type.traits || !type.traits->enumeration) {
             s.fail("E0102", "match requires a tagged enum scrutinee", e.span);
         }
@@ -12473,6 +12488,16 @@ class Checker {
         const std::string& message = e->args[1]->text;
         run_const_calls(e->args[0], "static_assert"); // L-7 slice 3: const fn calls
         if (!e->args[0]->constant) {
+            // RF2.d.6 (D1099): a field / element of a composite constant (`P.x == 1`, its use a
+            // copied literal tree) folds through the interpreter; anything else stays E0835.
+            const auto hooks = const_generics();
+            const auto outcome = const_eval::expression(
+                *e->args[0], [&](const Expr& call) { return const_callee(call, false); }, &hooks);
+            if (outcome.error.empty() && outcome.value) {
+                e->args[0]->constant = *outcome.value;
+            }
+        }
+        if (!e->args[0]->constant) {
             s.fail("E0835", "static_assert condition is not a constant: " + message,
                    e->args[0]->span);
         }
@@ -18095,6 +18120,29 @@ class Checker {
             }
             return e;
         }
+        // RF2.d.6 (D1098): an enum value (tag in bits, payload fields in parts) is a Variant.
+        if (type.form == Type::Named) {
+            if (const auto enumeration = program.enumerations->find(type.name);
+                enumeration != program.enumerations->end()) {
+                const auto& variants = enumeration->second->variants;
+                if (v.bits < 0 || v.bits >= static_cast<Wide>(variants.size())) {
+                    return leaf_bad();
+                }
+                const Variant& variant = variants[static_cast<size_t>(v.bits)];
+                if (v.parts.size() != variant.fields.size()) {
+                    return leaf_bad();
+                }
+                e->kind = Expr::Variant;
+                e->symbol = static_cast<int>(v.bits);
+                e->text = type.name.str() + "." + variant.name;
+                for (size_t i = 0; i < v.parts.size(); ++i) {
+                    e->field_names.push_back(variant.fields[i].name);
+                    e->field_indices.push_back(i);
+                    e->args.push_back(constant_tree(v.parts[i], variant.fields[i].type, span));
+                }
+                return e;
+            }
+        }
         const auto found = type.form == Type::Named ? program.structures->find(type.name)
                                                     : program.structures->end();
         if (found == program.structures->end() || found->second->c_union ||
@@ -21552,18 +21600,44 @@ class Phases {
         }
     }
     // H4.1 (spec 12 rule 7, memory-model.md E): whether a `///` line sits directly above the
-    // line holding `offset` (the declaration's first token).
-    static bool doc_comment_above(std::string_view text, size_t offset) {
-        const size_t line_start =
-            offset == 0 ? std::string_view::npos : text.rfind('\n', offset - 1);
-        if (line_start == std::string_view::npos || line_start == 0) {
-            return false;
-        }
-        const size_t previous = text.rfind('\n', line_start - 1);
-        const size_t from = previous == std::string_view::npos ? 0 : previous + 1;
-        auto line = text.substr(from, line_start - from);
+    // declaration whose first token is at `offset`. RF2.d.6 (D1097): a declaration's span
+    // starts at its first `@` annotation, so the `///` block may sit above the annotations or
+    // between them and the head (`@layout::align(8)` / `/// invariant` / `struct X impl ..`).
+    static std::string_view trimmed_line(std::string_view text, size_t from, size_t to) {
+        auto line = text.substr(from, to - from);
         const size_t first = line.find_first_not_of(" \t");
-        return first != std::string_view::npos && line.substr(first).starts_with("///");
+        return first == std::string_view::npos ? std::string_view{} : line.substr(first);
+    }
+    static bool doc_comment_above(std::string_view text, size_t offset) {
+        size_t line_from = offset == 0 ? 0 : text.rfind('\n', offset - 1);
+        line_from = line_from == std::string_view::npos || offset == 0 ? 0 : line_from + 1;
+        // Downward from the span start: `@` annotation lines, then any `///` before the head.
+        for (size_t at = line_from; trimmed_line(text, at, text.size()).starts_with('@');) {
+            const size_t end = text.find('\n', at);
+            if (end == std::string_view::npos) {
+                break;
+            }
+            at = end + 1;
+            const size_t next_end = std::min(text.find('\n', at), text.size());
+            if (trimmed_line(text, at, next_end).starts_with("///")) {
+                return true;
+            }
+        }
+        // Upward: the line directly above, skipping annotation lines.
+        while (line_from > 0) {
+            const size_t end = line_from - 1; // the '\n' ending the line above
+            const size_t previous = end == 0 ? std::string_view::npos : text.rfind('\n', end - 1);
+            const size_t from = previous == std::string_view::npos ? 0 : previous + 1;
+            auto line = trimmed_line(text, from, end);
+            if (line.starts_with("///")) {
+                return true;
+            }
+            if (!line.starts_with('@')) {
+                return false;
+            }
+            line_from = from;
+        }
+        return false;
     }
     // H4.1: `struct T impl unsafe Share { .. }` / `impl unsafe Transfer` sets the declaration's
     // override before any bound reads it; the declaration needs a `///` invariant comment

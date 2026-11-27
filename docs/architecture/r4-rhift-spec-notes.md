@@ -818,3 +818,22 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
 - **Calls:** D1093 [S] a `ref struct` / `ref enum` declared `<linear T>` is not made linear by its
   argument alone (it borrows, D869 is an ownership claim): `MutexGuard<T>` over a linear T is a
   plain guard; a by-value linear field still makes it linear.
+
+### F-043 panic gate in project builds
+- Calls D1094-D1096 in `docs/architecture/library-output.md` Decisions (gate drops P0008,
+  source-spelled names in project builds, `crux check --release`, masked-cast fold).
+
+### Quirks
+- **Calls:** D1097 [S] the `///` invariant above `impl unsafe Share` / `Transfer` may sit above a
+  declaration's `@` annotations or between them and its head (`@layout::align(8)` / `/// ..` /
+  `struct X impl unsafe Share`); a blank or plain-comment line still breaks it (E0863).
+- **Calls:** D1098 [S] const fn v1 runs enum values: `Enum.v`, `.v { f: x }` payloads, enum params,
+  results and fields, `match` (statement + expression; enum and integer arms, payload bindings,
+  guards). A const item of enum type (or struct / array holding one) folds from a const fn result.
+  Enum `==` still needs `ops::Eq` (no auto-derive); a whole-value wildcard binding is refused.
+- **Calls:** D1099 [S] `static_assert` folds reads of composite constants (`P.x == 1`,
+  `ARR[1] == 6`) through the interpreter; an unfoldable condition stays E0835.
+- **Calls:** D1100 [S] `if let _ = opt` stays an error: spec 7 / D-C221 desugar it to
+  `match opt { _ => A, _ => B }`, which matches always, so accepting it would hide a presence bug.
+  E0102 now says so and names `if (value != null)` / `if let x = value`. Alt: presence test (no
+  binding), rejected: contradicts the `_` catch-all meaning.

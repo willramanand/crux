@@ -1,6 +1,7 @@
 // L-7 slice 3: the `const fn` interpreter (const_eval.hpp).
 #include "const_eval.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <exception>
@@ -397,10 +398,61 @@ struct Machine {
                 }
             }
             break;
+        case Expr::Variant: {
+            // RF2.d.6 (D1098): an enum value = its tag in `bits`, payload fields in `parts`
+            // (declared field order).
+            if (e.symbol < 0) {
+                break;
+            }
+            Value v(Wide{e.symbol});
+            v.parts.resize(e.args.size());
+            for (size_t i = 0; i < e.args.size() && i < e.field_indices.size(); ++i) {
+                v.parts.at(e.field_indices[i]) = eval(*e.args[i]);
+            }
+            return v;
+        }
+        case Expr::Match:
+            if (const MatchArm* arm = select(e); arm && arm->expr) {
+                return eval(*arm->expr);
+            }
+            fail("this match arm has no value in const fn evaluation", e.span);
         default:
             break;
         }
         fail("this expression is not a compile-time value", e.span);
+    }
+    // RF2.d.6 (D1098): the arm a match over an enum / integer value takes, its bindings set
+    // (payload fields copied into locals) and its guard true.
+    const MatchArm* select(const Expr& e) {
+        if (e.args.empty() || !e.args[0]) {
+            fail("this match cannot run in const fn evaluation", e.span);
+        }
+        const Value scrutinee = eval(*e.args[0]);
+        for (const auto& owned : e.arms) {
+            const MatchArm& arm = *owned;
+            bool hit = arm.wildcard;
+            if (!hit && !arm.values.empty()) {
+                for (const auto& pattern : arm.values) {
+                    hit = hit || (pattern.low && pattern.low->constant &&
+                                  scrutinee.bits >= Wide(*pattern.low->constant) &&
+                                  scrutinee.bits <= pattern.last());
+                }
+            } else if (!hit) {
+                hit = scrutinee.bits == static_cast<Wide>(arm.variant_index);
+                for (size_t i = 0; hit && i < arm.symbols.size(); ++i) {
+                    if (arm.symbols[i] < 0 || i >= arm.field_indices.size() ||
+                        arm.field_indices[i] >= scrutinee.parts.size()) {
+                        continue;
+                    }
+                    (*locals)[arm.symbols[i]] =
+                        copied(scrutinee.parts[arm.field_indices[i]], arm.span);
+                }
+            }
+            if (hit && (!arm.guard || value(*arm.guard) != 0)) {
+                return &arm;
+            }
+        }
+        fail("no match arm takes this value in const fn evaluation", e.span);
     }
     Value invoke(const Function& f, std::vector<Value> args, Span at,
                  std::vector<Type> type_args = {}) {
@@ -486,6 +538,18 @@ struct Machine {
         case Stmt::Return:
             returned = st.expr ? eval(*st.expr) : Value{};
             return Flow::Return;
+        case Stmt::Match:
+            if (st.expr && st.expr->kind == Expr::Match) {
+                const MatchArm* arm = select(*st.expr);
+                if (arm->body) {
+                    return statement(*arm->body);
+                }
+                if (arm->expr) {
+                    eval(*arm->expr);
+                }
+                return Flow::Normal;
+            }
+            break;
         default:
             break;
         }
@@ -579,6 +643,35 @@ struct Subset {
         case Expr::New:
             refuse(e.span, "a heap allocation");
             return;
+        case Expr::Variant: // RF2.d.6 (D1098): payload fields walk below
+            if (!runnable(e.type)) {
+                refuse(e.span, "this enum value");
+                return;
+            }
+            break;
+        case Expr::Match:
+            if (e.args.empty() || !e.args[0] || !runnable(e.args[0]->type)) {
+                refuse(e.span, "a match over a value const fn v1 cannot hold (it matches enums "
+                               "and integers)");
+                return;
+            }
+            for (const auto& arm : e.arms) {
+                if (arm->wildcard && std::any_of(arm->symbols.begin(), arm->symbols.end(),
+                                                 [](int symbol) { return symbol >= 0; })) {
+                    refuse(arm->span, "a binding of the whole match value");
+                    return;
+                }
+                locals.insert(arm->symbols.begin(), arm->symbols.end());
+                for (const E* part : {&arm->guard, &arm->expr}) {
+                    if (*part) {
+                        expression(**part);
+                    }
+                }
+                if (arm->body) {
+                    statement(*arm->body);
+                }
+            }
+            break;
         default:
             refuse(e.span, "this expression");
             return;
@@ -618,6 +711,7 @@ struct Subset {
         case Stmt::If:
         case Stmt::While:
         case Stmt::Return:
+        case Stmt::Match: // RF2.d.6: its Expr::Match walks the arms
             break;
         case Stmt::Assign: {
             // A local or a field / element chain rooted at one (slice 4b).
