@@ -2467,9 +2467,11 @@ class Generator {
                             std::equal(a.begin() + 1, a.end(), b.begin() + 1);
             }
             if (!prefix_of) {
-                reason = "base " + base +
-                         " is no bound COM interface with an IID whose own slots start " + iface +
-                         "'s";
+                reason = "base ";
+                reason += base;
+                reason += " is no bound COM interface with an IID whose own slots start ";
+                reason += iface;
+                reason += "'s";
                 return std::nullopt;
             }
             iids += ", " + base + ".iid()";
