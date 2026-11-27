@@ -176,6 +176,7 @@ def particle_reference(count):
 SIMD_KINDS = ("simd_dot", "simd_saxpy", "simd_utf8", "simd_matmul")
 # H7.6: SSE kernels, Crux `std::arch::x86_64` vs the same `<immintrin.h>` calls in C. Both fill
 # their buffers from one xorshift stream; each rep stores into the buffer so no rep is hoisted.
+# Buffers are locals and indices size_t on both sides (H7 review: like-for-like).
 # The oracle is a scalar C program (-O0, same lane order, no contraction) run once per count.
 CRUX_FILL = ("var s: u32 = 0x12345678;\n"
              "for (var i: usize = 0; i < 4096; i += 1) {{\n"
@@ -193,7 +194,7 @@ def simd_c(kind, scalar):
     c = "#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n#include <emmintrin.h>\n"
     c += C_MIX + C_ROT
     if kind == "simd_dot":
-        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){static float x[4096],y[4096];" + C_FILL
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){float x[4096],y[4096];" + C_FILL
         c += "uint32_t h=0;for(uint32_t r=0;r<n;r++){"
         if scalar:
             c += "float a[4]={0,0,0,0};for(int i=0;i<4096;i+=4)for(int j=0;j<4;j++)a[j]=a[j]+x[i+j]*y[i+j];"
@@ -203,7 +204,7 @@ def simd_c(kind, scalar):
                   "float a[4];_mm_storeu_ps(a,acc);")
         c += "float d=(a[0]+a[1])+(a[2]+a[3]);h=((h<<5)|(h>>27))^bits(d);x[r&4095]+=1.0f;}return h;}\n"
     elif kind == "simd_saxpy":
-        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){static float x[4096],y[4096];" + C_FILL
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){float x[4096],y[4096];" + C_FILL
         c += "uint32_t h=0;for(uint32_t r=0;r<n;r++){"
         if scalar:
             c += "for(int i=0;i<4096;i++)y[i]=0.5f*x[i]+y[i];"
@@ -212,8 +213,7 @@ def simd_c(kind, scalar):
                   "_mm_storeu_ps(y+i,_mm_add_ps(_mm_mul_ps(va,_mm_loadu_ps(x+i)),_mm_loadu_ps(y+i)));")
         c += "h=((h<<5)|(h>>27))^bits(y[r&4095]);x[r&4095]+=1.0f;}return h;}\n"
     elif kind == "simd_utf8":
-        c += "static uint8_t buf[65536];\n"
-        c += ("static int valid(const uint8_t*b,uint32_t len){uint32_t i=0;while(i<len){"
+        c += ("static int valid(const uint8_t*b,size_t len){size_t i=0;while(i<len){"
               + ("" if scalar else
                  "if(i+16<=len&&_mm_movemask_epi8(_mm_loadu_si128((const __m128i*)(b+i)))==0){i+=16;continue;}")
               + "uint8_t b0=b[i];if(b0<0x80){i+=1;}"
@@ -224,14 +224,14 @@ def simd_c(kind, scalar):
               "else if(b0<0xF5){if(i+3>=len||(b[i+1]&0xC0)!=0x80||(b[i+2]&0xC0)!=0x80||(b[i+3]&0xC0)!=0x80)return 0;"
               "if(b0==0xF0&&b[i+1]<0x90)return 0;if(b0==0xF4&&b[i+1]>0x8F)return 0;i+=4;}"
               "else{return 0;}}return 1;}\n")
-        c += ("__attribute__((noinline)) static uint32_t kernel(uint32_t n){for(uint32_t i=0;i<65536;i++)"
-              "buf[i]=(uint8_t)('a'+i%26);for(uint32_t l=0;l<65536;l+=256){buf[l+100]=0xC3;buf[l+101]=0xA9;"
+        c += ("__attribute__((noinline)) static uint32_t kernel(uint32_t n){uint8_t buf[65536];for(size_t i=0;i<65536;i++)"
+              "buf[i]=(uint8_t)('a'+i%26);for(size_t l=0;l<65536;l+=256){buf[l+100]=0xC3;buf[l+101]=0xA9;"
               "buf[l+200]=0xE2;buf[l+201]=0x82;buf[l+202]=0xAC;buf[l+240]=0xF0;buf[l+241]=0x9F;"
               "buf[l+242]=0x98;buf[l+243]=0x80;}uint32_t h=0;for(uint32_t r=0;r<n;r++){"
               "buf[65530]=(r&1)?0xFF:'x';h+=(uint32_t)valid(buf,65536);}return h;}\n")
     else:
-        c += ("__attribute__((noinline)) static uint32_t kernel(uint32_t n){static float a[16],c[16];"
-              "static const float b[16]={" + MATMUL_B + "};uint32_t s=0x12345678;"
+        c += ("__attribute__((noinline)) static uint32_t kernel(uint32_t n){float a[16],c[16];"
+              "const float b[16]={" + MATMUL_B + "};uint32_t s=0x12345678;"
               "for(int i=0;i<16;i++){s=mix(s);a[i]=(float)(s>>8)*(1.0f/16777216.0f);}"
               "uint32_t h=0;for(uint32_t r=0;r<n;r++){")
         if scalar:
@@ -577,6 +577,13 @@ def main():
     parser.add_argument("--particle-iterations", type=int, default=150_000_000)
     parser.add_argument("--aggregate-iterations", type=int, default=100_000_000)
     parser.add_argument("--simd-scale", type=float, default=1.0, help="multiplies each SIMD kernel's rep count")
+    parser.add_argument("--wait-idle", type=float, metavar="PCT",
+                        help="before each sample round wait until no other build tool runs and busy CPU <= PCT %% "
+                             "(scripts/benchmark_builds.py gate); the round's load lands in its trials")
+    parser.add_argument("--max-wait", type=float, metavar="S",
+                        help="with --wait-idle: wait at most S seconds per round, then run it flagged contended")
+    parser.add_argument("--quiet-cpu", type=float, default=25.0, metavar="PCT",
+                        help="CPU load above which a round counts as contended (default 25)")
     parser.add_argument("--callgrind", type=Path, metavar="VALGRIND",
                         help="struct_step: also run each binary once under this valgrind launcher (Linux) and "
                              "record exact step calls + retired instructions per iteration (slow: ~1 min per variant)")
@@ -701,8 +708,14 @@ def main():
         for round_index in range(args.warmup + args.samples):
             order = names[:]
             rng.shuffle(order)
+            load = None
+            if args.wait_idle is not None:
+                import benchmark_builds
+                load = benchmark_builds.gate(args)
             for name in order:
                 measured = trial(Path(data["variants"][name]["binary"]), env)
+                if load is not None:
+                    measured["host_load"] = load
                 if round_index >= args.warmup:
                     data["variants"][name]["trials"].append(measured)
         for variant in data["variants"].values():
