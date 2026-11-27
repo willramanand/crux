@@ -1061,6 +1061,9 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
     - [x] slice 2 (`p2-b4s2`): lazy body lex / parse for summarized units (`crux-summary-2` + size sidecar),
           `crux-fuzz-summary`; 100k one-body 0.63 -> 0.32 s, 1M 2.2 s (gate < 1 s -> b3 load + b6 link)
           (fast-builds-p2.md Notes `### b4 slice 2`)
+  - [x] b3 parallel frontend (`p2-b3`): loader prefetch waves + per-unit borrow check on the pool, diagnostics
+        = serial (differential test); 1M one-body 2.7 -> 1.7 s, cold 13.7 -> 8.3 s wall (contended); checker
+        bodies serial (D-P2.41 -> P3); gate < 1 s -> b1 + b6 (fast-builds-p2.md Notes `### b3`)
 - [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project

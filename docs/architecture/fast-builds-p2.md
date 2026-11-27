@@ -234,6 +234,19 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   (100k + 1M: faults / sys / wall same with `mmap_threshold` = 32 MiB, Notes `### a6`) -> no extra mallopt.
 - D-P2.38 (a6, a5 nit) The lld child gets the same EcoQoS opt-out (`process(.., tool = true)`: spawn no-wait,
   `tune_child`, wait). Never the user's program (`crux run`). Cost: one syscall per link.
+- D-P2.40 (b3) Loader = serial DFS walk (authoritative: order, notes, errors) + speculative prefetch waves on
+  `run_pool` before it: guess each parsed module's import paths, fetch (status, canonical, entry identity, read,
+  lex, parse) on workers, walk consumes results + memoized probes. Worker diagnostics renumbered on adoption
+  (`adopt_failures`). Workers: `-j N` / `CRUX_FRONTEND_THREADS=N` (1 = serial, no prefetch). Alt: parallel walk
+  with ordered merge (rewrites the import resolution; notes order harder).
+- D-P2.41 (b3) Checker bodies stay serial: `bodies()` mutates program-global state (type parameters, nominal
+  memos, current unit). Cold 1M check bodies ~4 s now the top serial stage -> P3 data-oriented checker. Alt:
+  per-unit checker contexts now (deep restructure).
+- D-P2.42 (b3) Borrow check per unit (not per fn) on `run_pool`: engine state thread_local, a body writes only
+  its Function + unit diagnostics; replacement fixpoint serial after. Serial when log / facts sink / liveness
+  report / forced engine / bound thread scopes (editor). Any escape (error-limit Stop, ICE) -> roll back + serial
+  rerun. Alt: per fn (finer, but a unit's diagnostics then need a per-fn merge).
+- D-P2.43 (b3) Signatures by DAG layer: not done; cold 1M signatures < 0.05 s (profile says no). Alt: layer them.
 
 ## Format-bump plan
 
@@ -686,3 +699,30 @@ Compile, 100k (gen_project), ms:
   (-8 %), sys 1.84 / 1.71 s, wall 22.8 / 22.8 s, RSS 4.88 GB both. The pinned 128 KiB threshold costs nothing
   measurable -> no extra mallopt.
 - a5 nit 2 (D-P2.38): lld opted out of EcoQoS like crux / cruxc; untested against the inferred state (as a5).
+
+### b3 parallel frontend (`p2-b3`)
+- Profile first (Release, `--timings`, 32 logical CPUs): 1M one-body load_modules ~970 ms, ~700 of it serial
+  filesystem probes (exists / regular / canonical / equivalent per import candidate), rest read + lex + parse;
+  cold 1M: load 5.6 s, check bodies 4.7 s, reference_loans 3.7 s, signatures < 0.05 s (no DAG layering, D-P2.43).
+- Scheme (P3 copies it): serial authoritative pass + speculative or per-unit work on `run_pool`, results adopted
+  in the serial order. (1) Loader (D-P2.40): waves of import-path guesses (local, dependency, std, parent of
+  `import m::Item`), each fetched on a worker (one `status`, `canonical` reused as weak form, entry `FileIdentity`
+  once per package, bounded read, validate, lex, parse; `Stop` kept as `stopped`); the DFS walk takes them by path
+  and memoizes probes; misses and unused results fall back / are released (`BodySkips::forget`). (2) Borrow
+  (D-P2.42): one task per unit, marks taken first, any escape -> roll back + serial rerun. (3) Both renumber
+  worker diagnostics on adoption (`adopt_failures`, `Diagnostic::sequence` is a thread_local counter), so
+  `merge_diagnostics` order = serial. Workers: `frontend_workers(n)` = `-j` / `CRUX_FRONTEND_THREADS` (1 = serial).
+- Windows filesystem calls serialize across threads (4 / 8 / 16 / 32 workers all ~300 ms prefetch): the win
+  there came from fewer calls per file, not threads.
+- Result (paired A/B vs 01666b19, `benchmark_builds.py --wait-idle 25 --max-wait 60 --clock cpu`, 3 samples,
+  ALL CONTENDED: lane 1 a3 + other lanes' ctest on host): wall 100k one-body 424 -> 301 ms, 100k cold
+  2.80 -> 2.13 s, 1M one-body 2.71 -> 1.73 s, 1M cold 13.7 -> 8.3 s; CPU 1M cold 1.18x, one-body ~1.0x (threads
+  cost CPU, buy wall). O2 rows (one-body 1.35x CPU) = codegen noise: the new vs base stage split shows only
+  `object_generation` moved. Quiet runs: 1M one-body total 1.55 s (load 271 ms), cold 1M 19.2 -> 10.4 s with
+  1 vs default threads (loans 3734 -> 190 ms, load 5568 -> 867 ms).
+- Gate: diagnostics identical + ordered: `test_parallel_frontend_matches_serial` (parse / lex, semantic,
+  borrow in 3 units, borrow under `--error-limit 1`, clean; 1 vs 8 threads: exit, envelope, stderr). TSan (Linux,
+  WSL ext4, `build-linux.sh --tsan`, `halt_on_error=1`): differential + lazy-bodies tests and a 100k cold build at
+  `CRUX_FRONTEND_THREADS=8` clean, 0 reports; full G10 suite not run.
+  Gate 1M one-body < 1 s still missed: artifact_validation ~290 ms (b1) + link ~340 ms (b6) + metadata ~170 ms;
+  cold 1M top serial stage = check bodies ~4 s (D-P2.41 -> P3).

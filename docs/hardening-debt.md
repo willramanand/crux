@@ -2598,3 +2598,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: no test for the `CRUX_INTERNAL_O1_PIPELINE` parser (malformed -> E9001 smoke only) or `benchmark_runtime.py --crux-variant` | src/codegen/emit.cpp opt_recipe.
 - gap: lld EcoQoS opt-out (D-P2.38) untested against the inferred background state (as a5) | src/source.cpp process.
 - skipped: intermediate commits built only as the stack tip (G1 on the tip), not one by one | git log p2-a6.
+## P2 b3 parallel frontend (`p2-b3`, fast mode)
+- gap: checker bodies serial (program-global state: type parameters, nominal memos, current unit); cold 1M ~4 s = top serial stage (D-P2.41) -> P3 | checker.cpp `bodies()`.
+- gap: parallel borrow failure path (error-limit Stop / ICE) rolls back diagnostics, warnings, taint only; Function replacement fields of units past the stop keep parallel values (build fails anyway; serial rerun rewrites the rest) | borrowing.cpp `check_borrow_functions`.
+- gap: editor analyses (cancellation / bound spellings / poll observer) and the borrow log / facts sink / liveness report / forced engine stay serial; prefetch off for overlays (`sources`) and partial loads | borrowing.cpp, modules.cpp `prefetch`.
+- gap: prefetch guesses miss non-literal path shapes (~4500 misses / 1M, cost = one status each); unused results are parsed for nothing (released) | modules.cpp `guess_imports`.
+- skipped: fuzz-seed differential (serial vs parallel over the fuzz corpora); only the 5-case corpus test + G2 | tests/test_compiler.py `test_parallel_frontend_matches_serial`.
+- skipped: all A/B rows contended (lane 1 a3 + other lanes' ctest; `--max-wait 60`); O2 rows = codegen noise | fast-builds-p2.md `### b3`.
+- skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run (TSan = targeted tests + 100k cold under the TSan build) | scripts/gates.ps1.
