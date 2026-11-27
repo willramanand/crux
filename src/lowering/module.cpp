@@ -1,4 +1,5 @@
 #include "lowering/backend.hpp"
+#include "summary.hpp"
 
 #include <cctype>
 
@@ -410,6 +411,11 @@ bool Backend::import_body(const Function& f) {
     const auto from = copied_from(partition, f);
     if (!from) {
         return false;
+    }
+    if (f.summary_skipped) {
+        // P2 a4b: a copy of a body this build never checked (its unit's summary skipped it: no
+        // CGU copied it last build). The build reruns without summaries; nothing is stored.
+        throw SummaryStale{};
     }
     if (!f.instance) {
         copies.insert(&f);

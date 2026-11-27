@@ -18221,8 +18221,8 @@ class Checker {
             // plain body that reports or reaches program-wide state is never summarized.
             auto* const summaries = program.body_summaries;
             const bool plain = summaries && summary_plain_function(f);
-            if (plain && summaries->skips(summaries->current)) {
-                continue;
+            if (plain && f.summary_skipped) {
+                continue; // a4b: a skipped unit's copied bodies still run
             }
             const auto mark = plain ? body_effect_mark(program, s) : 0;
             const Unwind restore(*this);

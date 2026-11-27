@@ -1,16 +1,18 @@
 #include "summary.hpp"
 
 #include "build_cache.hpp"
+#include "codegen/cgu.hpp"
 #include "crux.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <exception>
+#include <functional>
 
 namespace crux {
 namespace {
-constexpr std::string_view summary_header = "crux-summary-2\n";
-constexpr std::string_view summary_mac_domain = "crux-summary-mac-2\n";
+constexpr std::string_view summary_header = "crux-summary-3\n";
+constexpr std::string_view summary_mac_domain = "crux-summary-mac-3\n";
 constexpr std::string_view size_header = "crux-summary-size-1 ";
 constexpr std::string_view size_mac_domain = "crux-summary-size-mac-1\n";
 constexpr size_t hex_digits = 2 * hash_size;
@@ -133,6 +135,9 @@ std::string format_summaries(const Digest& secret, const SummaryFile& file) {
             }
             body += ' ' + std::to_string(f.name.size()) + ':' + f.name + '\n';
         }
+        for (const auto& dep : unit.deps) {
+            body += "dep " + to_hex(dep) + '\n';
+        }
     }
     return std::string(summary_header) + "mac " + to_hex(summary_mac(secret, body)) + '\n' + body;
 }
@@ -180,7 +185,7 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
             !seen_source.emplace(digest_bytes(*source), true).second) {
             return std::nullopt;
         }
-        UnitSummary unit{*predict, *input, *source, {}};
+        UnitSummary unit{*predict, *input, *source, {}, {}};
         for (size_t i = 0; i < *count; ++i) {
             auto fn = next_line(bytes);
             if (!fn || !fn->starts_with("fn ")) {
@@ -223,6 +228,20 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
             }
             function.name = std::string(fn->substr(colon + 1));
             unit.functions.push_back(std::move(function));
+        }
+        // P2 a4b: the unit's copy deps, strictly ascending (hex order = byte order).
+        constexpr std::string_view dep_tag = "dep ";
+        while (bytes.starts_with(dep_tag)) {
+            auto dep = next_line(bytes);
+            if (!dep || unit.deps.size() >= summary_unit_limit) {
+                return std::nullopt;
+            }
+            dep->remove_prefix(dep_tag.size());
+            const auto digest = parse_digest(*dep);
+            if (!digest || (!unit.deps.empty() && !(unit.deps.back() < *digest))) {
+                return std::nullopt;
+            }
+            unit.deps.push_back(*digest);
         }
         file.units.push_back(std::move(unit));
     }
@@ -302,6 +321,7 @@ void BodySummaries::begin(const Program& program) {
     tainted.assign(program.units.size(), 0);
     skipped_units = 0;
     lazy_parsed = 0;
+    taken.clear();
 }
 
 const Digest& BodySummaries::source_key(const Source& source) const {
@@ -338,15 +358,16 @@ void BodySummaries::enter_unit(Program& program, std::size_t index) {
     if (index < used.size()) {
         take_summary(program, index);
     }
-    if (skips(index) || index >= program.units.size()) {
+    if (index >= program.units.size()) {
         return;
     }
-    // Not skipped: its lazy bodies run after all. They parsed alone when recorded, from the same
-    // bytes; a refusal now means the summary lied (or the parser changed under one compiler
-    // identity): rerun with summaries off.
+    // Every lazy body the taken summary (if any) does not skip runs after all (a4b: a skipped
+    // unit's copied functions too). They parsed alone when recorded, from the same bytes; a
+    // refusal now means the summary lied (or the parser changed under one compiler identity):
+    // rerun with summaries off.
     auto& unit = *program.units[index];
     for (auto& f : unit.module.functions) {
-        if (f.lazy_body.end == 0) {
+        if (f.lazy_body.end == 0 || f.summary_skipped) {
             continue;
         }
         if (!parse_lazy_body(*unit.source, f)) {
@@ -356,7 +377,7 @@ void BodySummaries::enter_unit(Program& program, std::size_t index) {
     }
 }
 
-void BodySummaries::take_summary(const Program& program, std::size_t index) {
+void BodySummaries::take_summary(Program& program, std::size_t index) {
     Hasher hasher(secret);
     hasher.update("crux-summary-predict-1\n");
     hasher.update(std::to_string(context.size()) + "\n").update(context);
@@ -369,27 +390,33 @@ void BodySummaries::take_summary(const Program& program, std::size_t index) {
     if (found == by_predict.end()) {
         return;
     }
-    // The recorded plain functions must be exactly this unit's (same index, name, arity).
-    const auto& functions = program.units[index]->module.functions;
-    size_t at = 0;
-    for (size_t i = 0; i < functions.size(); ++i) {
-        if (!summary_plain_function(functions[i])) {
-            continue;
-        }
-        const auto& recorded = found->second->functions;
-        if (at >= recorded.size() || recorded[at].index != i ||
-            recorded[at].name != functions[i].link_name ||
-            (!recorded[at].replaces.empty() &&
-             recorded[at].replaces.size() != functions[i].parameters.size())) {
+    // Each recorded function must be a plain function of this unit (same index, name, arity);
+    // a4b: a plain function the summary leaves out (copied by another CGU) is checked.
+    auto& functions = program.units[index]->module.functions;
+    const auto& recorded = found->second->functions;
+    for (const auto& r : recorded) {
+        if (r.index >= functions.size()) {
             return;
         }
-        ++at;
+        const auto& f = functions[r.index];
+        if (!summary_plain_function(f) || r.name != f.link_name ||
+            (!r.replaces.empty() && r.replaces.size() != f.parameters.size())) {
+            return;
+        }
     }
-    if (at != found->second->functions.size()) {
-        return;
+    // a4b (D-P2.32): every unit this one's CGUs copied from must have taken its summary too,
+    // else a copy key changes, this unit's CGU misses and the build would rerun (SummaryStale).
+    for (const auto& dep : found->second->deps) {
+        if (!taken.contains(digest_bytes(dep))) {
+            return;
+        }
     }
     used[index] = found->second;
     ++skipped_units;
+    taken.emplace(digest_bytes(predict[index]), true);
+    for (const auto& r : recorded) {
+        functions[r.index].summary_skipped = true;
+    }
 }
 
 void apply_summary_bits(Program& program) {
@@ -414,7 +441,49 @@ void apply_summary_bits(Program& program) {
     }
 }
 
-SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs) {
+SummaryCopies summary_copies(const Program& program, const Partition& cgus,
+                             const std::vector<std::optional<std::vector<std::string>>>& callees) {
+    SummaryCopies copies;
+    copies.deps.resize(program.units.size());
+    if (!cgus.cross_unit_inline) {
+        return copies;
+    }
+    for (size_t i = 0; i < callees.size() && i < cgus.cgus.size(); ++i) {
+        if (!callees[i]) {
+            continue;
+        }
+        const size_t unit = cgus.cgus[i].unit;
+        for (const auto& name : *callees[i]) {
+            const auto found = cgus.functions.find(name);
+            if (found == cgus.functions.end()) {
+                continue;
+            }
+            const auto from = copied_from(cgus, *found->second);
+            if (!from || *from == unit || *from >= copies.deps.size()) {
+                continue;
+            }
+            copies.copied.push_back(found->second);
+            if (unit < copies.deps.size()) {
+                copies.deps[unit].push_back(*from);
+            }
+        }
+    }
+    for (auto& deps : copies.deps) {
+        std::sort(deps.begin(), deps.end());
+        deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+    }
+    std::sort(copies.copied.begin(), copies.copied.end(), std::less<>{});
+    copies.copied.erase(std::unique(copies.copied.begin(), copies.copied.end()),
+                        copies.copied.end());
+    return copies;
+}
+
+bool SummaryCopies::has(const Function* f) const {
+    return std::binary_search(copied.begin(), copied.end(), f, std::less<>{});
+}
+
+SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs,
+                              const SummaryCopies* copies) {
     SummaryFile file;
     const auto* summaries = program.body_summaries;
     if (!summaries || inputs.size() != program.units.size()) {
@@ -441,6 +510,10 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
         for (size_t i = 0; i < functions.size(); ++i) {
             const auto& f = functions[i];
             if (!summary_plain_function(f)) {
+                continue;
+            }
+            // a4b: another CGU lowered a copy of this body; the next build checks it again.
+            if (copies && copies->has(&f)) {
                 continue;
             }
             // A record the parser would refuse would refuse the whole file: leave the unit out.
@@ -470,6 +543,15 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
                 function.body_end = static_cast<uint32_t>(body.end);
             }
             unit.functions.push_back(std::move(function));
+        }
+        if (copies && index < copies->deps.size()) {
+            for (const size_t dep : copies->deps[index]) {
+                if (dep < summaries->predict.size()) {
+                    unit.deps.push_back(summaries->predict[dep]);
+                }
+            }
+            std::sort(unit.deps.begin(), unit.deps.end());
+            unit.deps.erase(std::unique(unit.deps.begin(), unit.deps.end()), unit.deps.end());
         }
         if (fits) {
             file.units.push_back(std::move(unit));

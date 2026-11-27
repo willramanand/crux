@@ -1515,6 +1515,9 @@ struct Function {
     // a summary may record its span.
     Span lazy_body = {};
     bool body_portable = false;
+    // P2 a4b: a module summary this build took skips checking this body (summary.hpp); it is
+    // never checked or borrow-checked, so lowering must not copy it into another CGU.
+    bool summary_skipped = false;
     std::vector<TargetPredicate> target_conditions = {};
     // The declaration failed to check (editor-tooling-r3.md D201): a use of it aborts the using
     // declaration silently, so one error never cascades.

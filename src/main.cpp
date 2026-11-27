@@ -1105,24 +1105,26 @@ static int run_compiler(int argc, char** argv) {
             import.alias = "__crux_t" + std::to_string(i);
             module.imports.push_back(std::move(import));
         }
-        // P2 b4 (src/summary.hpp): module summaries on plain debug builds that reach the CGU
-        // store; every mode that reads checked bodies elsewhere (layout / lint / docs / header /
-        // emit-obj / panic gate / borrow facts / O2's whole-program CGU) runs without them.
+        // P2 b4 (src/summary.hpp): module summaries on builds that reach the CGU store; every
+        // mode that reads checked bodies elsewhere (layout / lint / docs / header / emit-obj /
+        // panic gate / borrow facts / O2's whole-program CGU) runs without them. P2 a4b
+        // (D-P2.32): --release too, keeping the bodies O2 per-module CGUs copied checked.
         std::optional<BodySummaries> summaries;
         const auto summary_file = fs::absolute(cache_root / request_slot / "summaries");
         const auto summary_size_file = fs::absolute(cache_root / request_slot / "summaries.size");
-        if (command != "check" && !release && !emit_obj && !emit_llvm && fault == IrFault::None &&
-            !library && header_path.empty() && layout_path.empty() && !lint_check && !doc_check &&
-            !doc_command && !fuzzer && panic_gate.entries.empty() &&
-            panic_gate.allowlist_path.empty() && test_modules_path.empty() &&
-            !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
+        if (command != "check" && !(release && o2_cgus() == O2Cgus::whole) && !emit_obj &&
+            !emit_llvm && fault == IrFault::None && !library && header_path.empty() &&
+            layout_path.empty() && !lint_check && !doc_check && !doc_command && !fuzzer &&
+            panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+            test_modules_path.empty() && !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
             environment_value("CRUX_INTERNAL_SUMMARIES") != "off") {
             summaries.emplace();
             summaries->read = !summaries_retry();
             summaries->context = compiler_identity + "\n" + target_description_json(*selected) +
                                  "\ncommand=" + command + (test_build ? " test" : "") +
                                  "\nconditions=" + build_conditions_key(build) +
-                                 "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key;
+                                 "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
+                                 "\nrelease=" + (release ? o2_cgus_name(o2_cgus()) : "0");
             // Every input-manifest context field too (borrow-work-scale, limits, stack size):
             // what can change a check's outcome must change the prediction.
             for (const auto& field : noop_context_fields(request)) {
@@ -2316,8 +2318,10 @@ static int run_compiler(int argc, char** argv) {
         if (summaries) {
             timings.measure("summary_write", [&] {
                 check_cache_links(cache_root, request_slot);
-                const auto text =
-                    format_summaries(summaries->secret, collect_summaries(program, unit_inputs));
+                // a4b: what this build's O2 CGUs copied (built or recorded) stays checked.
+                const auto copied = summary_copies(program, cgus, callees);
+                const auto text = format_summaries(
+                    summaries->secret, collect_summaries(program, unit_inputs, &copied));
                 const auto current = read_bounded(summary_file, text.size() + 1);
                 if (current.status != BoundedRead::Ok || current.text != text) {
                     fs::create_directories(summary_file.parent_path());

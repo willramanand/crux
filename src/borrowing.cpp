@@ -8085,8 +8085,8 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
                 continue;
             }
             const bool plain = summaries && summary_plain_function(function);
-            if (plain && skipped) {
-                continue;
+            if (plain && skipped && function.summary_skipped) {
+                continue; // a4b: a skipped unit's copied bodies are still walked
             }
             const size_t first = unit.source->diagnostics.size();
             const size_t warned = unit.source->warnings.size();

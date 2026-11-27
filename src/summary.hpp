@@ -28,6 +28,7 @@
 namespace crux {
 struct Program;
 struct Function;
+struct Partition;
 
 // A function whose body a summary may skip: not generic (instances clone checked bodies), not a
 // const fn (constants run it), not async / gen (the frame transform needs it), no closure, and
@@ -64,17 +65,23 @@ struct UnitSummary {
     Digest predict{}; // keyed digest of the check context + the unit's input before its bodies
     Digest input{};   // the unit's CGU input digest after the borrow check (unit_input_digest)
     Digest source{};  // slice 2: keyed digest of the check context + the unit's path and text
-    std::vector<SummaryFunction> functions; // the plain functions, by index
+    // The plain functions it skips, by index. P2 a4b: a plain function left out is checked even
+    // when the unit takes its summary (an O2 CGU of another unit copies its body).
+    std::vector<SummaryFunction> functions;
+    // P2 a4b: the predictions of the units this unit's O2 CGUs copied bodies from; each must be
+    // taken by a skipped unit of this build, else this unit's CGUs would miss (copy keys).
+    std::vector<Digest> deps;
 };
 struct SummaryFile {
     std::vector<UnitSummary> units;
 };
 
-// "crux-summary-2\n" "mac <hex64>\n" then per unit
-// "unit <predict hex64> <input hex64> <source hex64> <count>\n" and `count` lines
+// "crux-summary-3\n" "mac <hex64>\n" then per unit
+// "unit <predict hex64> <input hex64> <source hex64> <count>\n", `count` lines
 // "fn <index> <bits|-> <start>:<end>|- <name bytes>:<name>\n" (bits = one 0/1 per parameter;
-// start < end <= summary_offset_limit). MAC = keyed BLAKE3 of "crux-summary-mac-2\n" + the bytes
-// after the mac line.
+// start < end <= summary_offset_limit), then a4b's "dep <hex64>\n" lines (strictly ascending, at
+// most summary_unit_limit). MAC = keyed BLAKE3 of "crux-summary-mac-3\n" + the bytes after the
+// mac line.
 std::string format_summaries(const Digest& secret, const SummaryFile& file);
 // Nothing unless `bytes` is exactly a summary file MAC'd under `secret` (size <= max_bytes, MAC
 // checked in constant time before parsing, strict grammar, bounds above, distinct predictions,
@@ -117,6 +124,8 @@ struct BodySummaries final : BodySkips {
     std::vector<uint8_t> tainted;         // a plain body reported or had an effect
     std::size_t current = 0;              // unit whose bodies run (checker run())
     uint64_t skipped_units = 0;
+    // P2 a4b: the predictions (raw bytes) of the units that took a summary so far.
+    std::unordered_map<std::string, bool> taken;
     uint64_t lazy_parsed = 0; // lazy bodies a non-skipped unit had to parse
     mutable std::unordered_map<const Source*, Digest> source_keys; // computed once per source
     BodySummaries() = default;
@@ -136,11 +145,24 @@ struct BodySummaries final : BodySkips {
     }
 
   private:
-    void take_summary(const Program& program, std::size_t index);
+    void take_summary(Program& program, std::size_t index);
 };
 // Applies the skipped units' recorded replacement bits (before the borrow check's fixpoint).
 void apply_summary_bits(Program& program);
+// P2 a4b (D-P2.32): what O2 per-module CGUs copied this build (Partition::cross_unit_inline):
+// the copied functions (left out of their unit's summary, so always checked) and per unit the
+// other units its CGUs copied from (recorded as deps).
+struct SummaryCopies {
+    std::vector<const Function*> copied;   // ascending, distinct
+    std::vector<std::vector<size_t>> deps; // by unit index, ascending
+    [[nodiscard]] bool has(const Function* f) const;
+};
+// From each CGU's referenced other-unit functions (IrCounts::cross_unit_callees or its copy
+// record; nothing = unknown, which only a non-copying build has).
+SummaryCopies summary_copies(const Program& program, const Partition& cgus,
+                             const std::vector<std::optional<std::vector<std::string>>>& callees);
 // The summary file this build writes: every unit no plain body tainted, with `inputs` (by unit
 // index) as each one's input digest.
-SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs);
+SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs,
+                              const SummaryCopies* copies = nullptr);
 } // namespace crux

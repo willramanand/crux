@@ -51,8 +51,8 @@ void require(bool condition, const char* what) {
 
 std::string sign(const Digest& key, std::string_view body) {
     crux::Hasher mac(key);
-    mac.update("crux-summary-mac-2\n").update(body);
-    return "crux-summary-2\nmac " + mac.hex_digest() + '\n' + std::string(body);
+    mac.update("crux-summary-mac-3\n").update(body);
+    return "crux-summary-3\nmac " + mac.hex_digest() + '\n' + std::string(body);
 }
 
 // The spans one accepted unit records, lexed against `text`.
@@ -142,8 +142,8 @@ int write_seeds(const std::filesystem::path& directory) {
     lazy.body_start = 3;
     lazy.body_end = 9;
     valid.units.push_back(
-        {make_key(10), make_key(11), make_key(12), {{0, "crux_fn_lib$a", {}}, lazy}});
-    valid.units.push_back({make_key(13), make_key(11), make_key(14), {}});
+        {make_key(10), make_key(11), make_key(12), {{0, "crux_fn_lib$a", {}}, lazy}, {}});
+    valid.units.push_back({make_key(13), make_key(11), make_key(14), {}, {make_key(10)}});
     const auto text = crux::format_summaries(secret, valid);
     const auto p = crux::to_hex(make_key(20)), i = crux::to_hex(make_key(21)),
                s = crux::to_hex(make_key(22));
@@ -168,6 +168,8 @@ int write_seeds(const std::filesystem::path& directory) {
         sign(secret, unit + "0\nunit " + crux::to_hex(make_key(23)) + ' ' + i + ' ' + s + " 0\n"));
     put("refuse-index-order", sign(secret, unit + "2\nfn 1 - - 1:a\nfn 1 - - 1:b\n"));
     put("refuse-crlf", sign(secret, unit + "0\r\n"));
+    put("refuse-v2-header", "crux-summary-2\nmac " + std::string(64, '0') + '\n');
+    put("refuse-dep-order", sign(secret, unit + "0\ndep " + s + "\ndep " + p + '\n'));
     put("accept-size-valid", crux::format_summary_size(secret, 4096));
     put("refuse-size-foreign", crux::format_summary_size(foreign, 4096));
     put("refuse-size-leading-zero", "crux-summary-size-1 04096 " + std::string(64, '0') + '\n');

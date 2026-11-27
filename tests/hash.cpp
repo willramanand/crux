@@ -981,8 +981,8 @@ void input_manifest_format(const Digest& secret, const fs::path& directory) {
 }
 std::string signed_summary(const Digest& secret, const std::string& body) {
     Hasher mac(secret);
-    mac.update("crux-summary-mac-2\n").update(body);
-    return "crux-summary-2\nmac " + mac.hex_digest() + '\n' + body;
+    mac.update("crux-summary-mac-3\n").update(body);
+    return "crux-summary-3\nmac " + mac.hex_digest() + '\n' + body;
 }
 
 // P2 b4 slice 2: the size sidecar bounds the pre-load read; it is MAC'd like the file.
@@ -1004,7 +1004,7 @@ void summary_size_format(const Digest& secret, const fs::path& directory) {
     fs::remove_all(directory);
     fs::create_directories(directory);
     SummaryFile one;
-    one.units.push_back({test_key(1), test_key(2), test_key(3), {}});
+    one.units.push_back({test_key(1), test_key(2), test_key(3), {}, {}});
     const auto body = format_summaries(secret, one);
     const auto write = [&](const fs::path& path, const std::string& bytes) {
         std::ofstream(path, std::ios::binary) << bytes;
@@ -1028,8 +1028,9 @@ void summary_format(const Digest& secret) {
     SummaryFunction lazy{3, "b c:d", {true, false}};
     lazy.body_start = 7;
     lazy.body_end = 19;
-    written.units.push_back({test_key(1), test_key(2), test_key(8), {{0, "a", {}}, lazy}});
-    written.units.push_back({test_key(3), test_key(4), test_key(9), {}});
+    written.units.push_back({test_key(1), test_key(2), test_key(8), {{0, "a", {}}, lazy}, {}});
+    written.units.push_back(
+        {test_key(3), test_key(4), test_key(9), {}, {test_key(1), test_key(5)}});
     const auto text = format_summaries(secret, written);
     const auto read = parse_summaries(secret, text, text.size());
     require(read && read->units.size() == 2 && read->units[0].predict == test_key(1) &&
@@ -1039,7 +1040,9 @@ void summary_format(const Digest& secret) {
                 read->units[0].functions[1].name == "b c:d" &&
                 read->units[0].functions[1].replaces == std::vector<bool>{true, false} &&
                 read->units[0].functions[1].body_start == 7 &&
-                read->units[0].functions[1].body_end == 19 && read->units[1].functions.empty(),
+                read->units[0].functions[1].body_end == 19 && read->units[1].functions.empty() &&
+                read->units[0].deps.empty() &&
+                read->units[1].deps == std::vector<Digest>{test_key(1), test_key(5)},
             "summary round trip");
     require(!parse_summaries(test_key(77), text, text.size()), "foreign secret's summary refused");
     for (size_t at = 0; at < text.size(); ++at) {
@@ -1085,7 +1088,23 @@ void summary_format(const Digest& secret) {
         {"span no colon", "unit " + p + ' ' + i + " 1\nfn 0 - 14 1:a\n"},
         {"function count bound",
          "unit " + p + ' ' + i + ' ' + std::to_string(summary_function_limit + 1) + "\n"},
+        // P2 a4b: copy deps follow the unit's fn lines, strictly ascending, lower-case hex.
+        {"dep before fn", "unit " + p + ' ' + i + " 1\ndep " + q + "\nfn 0 - - 1:a\n"},
+        {"dep repeated", "unit " + p + ' ' + i + " 0\ndep " + p + "\ndep " + p + '\n'},
+        {"dep descending", "unit " + p + ' ' + i + " 0\ndep " + q + "\ndep " + p + '\n'},
+        {"dep short", "unit " + p + ' ' + i + " 0\ndep " + p.substr(1) + '\n'},
+        {"dep upper hex",
+         "unit " + p + ' ' + i + " 0\ndep " + to_hex(test_key(5)).replace(0, 1, "A") + '\n'},
+        {"dep no unit", "dep " + p + '\n'},
+        {"dep missing newline", "unit " + p + ' ' + i + " 0\ndep " + p},
     };
+    require(
+        parse_summaries(secret,
+                        signed_summary(secret, "unit " + p + ' ' + i + " 1\nfn 0 - - 1:a\ndep " +
+                                                   p + "\ndep " + q + '\n'),
+                        1 << 20)
+            .has_value(),
+        "copy deps after the fn lines");
     for (const auto& [name, body] : bad) {
         require(!parse_summaries(secret, signed_summary(secret, body), 1 << 20),
                 "summary grammar: " + name);

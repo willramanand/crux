@@ -178,6 +178,56 @@ class ProjectTests(unittest.TestCase):
         main.write_text(main.read_text()+'// again\n')
         self.assertEqual(build(2,5,''),(4,1))
 
+    def test_release_summaries_keep_the_copied_bodies(self):
+        # P2 a4b (D-P2.32): --release takes module summaries too. copier's CGU copies the small
+        # plain engine::small (so it stays checked in skipped engine), other's big body stays
+        # lazy. Every edit goes to two copies of the project, one built with
+        # CRUX_INTERNAL_SUMMARIES=off: same exit, same cgus_built. Last, main starts copying
+        # engine::fresh, which engine's summary skipped: the build reruns without summaries and
+        # still links the right body.
+        apps={mode:self.new(f'sum-{mode}') for mode in ('off','on')}
+        big='\n'.join(f'    total = (total * 3 + {k}) % 1000003;' for k in range(60))
+        def write(name,text):
+            for app in apps.values():
+                (app/'src'/name).write_text(text)
+        write('other.cx','module other;\npub noinline fn heavy(seed: u64): u64 {\n'
+              '    var total: u64 = seed;\n'+big+'\n    return total % 7;\n}\n')
+        write('copier.cx','module copier;\nimport engine;\n'
+              'pub noinline fn a(): i32 {\n    return engine::small();\n}\n')
+        timings=self.root/'sum-timings.json'
+        def build(mode):
+            app=apps[mode]
+            env=dict(os.environ,CRUX_INTERNAL_SUMMARIES='off') if mode=='off' else None
+            self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release','--timings',timings,env=env)
+            exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else f'sum-{mode}'))
+            counters=json.loads(timings.read_text())['counters']
+            return subprocess.run([str(exe)],timeout=30*SLOW).returncode,counters
+        def step(small,fresh,call_fresh,comment=''):
+            write('engine.cx','module engine;\npub fn small(): i32 {\n    var x: i32 = '+str(small)+
+                  ';\n    return x;\n}\npub fn fresh(): i32 {\n    var y: i32 = '+str(fresh)+
+                  ';\n    return y;\n}\n')
+            extra=' + engine::fresh()' if call_fresh else ''
+            write('main.cx','module main;\nimport copier;\nimport engine;\nimport other;\n'
+                  'fn main(): i32 {\n    if (other::heavy(1) > 7) {\n        return 9;\n    }\n'
+                  f'    return copier::a(){extra} - 3;\n}}\n'+comment)
+            (off_exit,off),(on_exit,on)=build('off'),build('on')
+            self.assertEqual(on_exit,off_exit)
+            self.assertEqual(on['cgus_built'],off['cgus_built'],(on,off))
+            return on_exit,on
+        step(3,5,False)
+        exit_code,on=step(3,5,False,'// warm\n') # main edited only: the rest is skipped
+        self.assertEqual(exit_code,0)
+        self.assertGreaterEqual(on['units_summarized'],3,on)
+        self.assertGreaterEqual(on['bodies_unparsed'],1,on) # other::heavy
+        # engine body (+ main): copier copied from engine, so it is not skipped; other is.
+        exit_code,on=step(4,5,False)
+        self.assertEqual(exit_code,1)
+        self.assertEqual((on['units_summarized'],on['cgus_built']),(1,2),on)
+        step(4,5,False,'// again\n')
+        exit_code,on=step(4,5,True) # main newly copies engine::fresh (skipped last build)
+        self.assertEqual(exit_code,6)
+        self.assertEqual(on['units_summarized'],0,on) # the rerun read no summaries
+
     # RF2.c PK.1 (packages.md `## PK.1 Git dependencies`): git deps from a local file:// repository.
     def git(self,cwd,*args,env=None):
         run=subprocess.run(['git','-c','user.name=crux','-c','user.email=crux@example.invalid',
