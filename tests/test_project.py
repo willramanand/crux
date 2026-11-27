@@ -2295,7 +2295,8 @@ fn main(): i32 {
             # A hit changes nothing: cruxc on the same state hits too, with the same report.
             spawned=build(env={**(env or os.environ),'CRUX_INTERNAL_NOOP':'spawn'})
             self.assertIn('compiler_build_and_link',phases(spawned))
-            self.assertEqual(stages(),{'input_manifest'},'crux hit where cruxc missed')
+            # P2 a0: the spawned cruxc also reports the driver's pre-spawn work as stage `driver`.
+            self.assertEqual(stages(),{'input_manifest','driver'},'crux hit where cruxc missed')
             self.assertEqual(report['compiler_report_json'],spawned['compiler_report_json'])
             self.assertEqual(report['compiler_stderr'],spawned['compiler_stderr'])
             return True
