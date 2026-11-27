@@ -2028,7 +2028,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
   - [x] async.md steps 1-3 (`r9-1`): std::task core, reactor hook + OsReactor (Win WaitForMultipleObjects, Linux
         epoll) + Sleep, `async fn` / `await` / `try await` check (E0920 / E0921, D1083; build E0901)
-  - [ ] async.md steps 4-8: transform, borrows across await, cancellation per state, LocalExecutor, `gen fn`
+  - [x] async.md steps 4 + 6 (`r9-2`, D1084-D1087): async transform (frame, state switch, poll fn, locals across
+        awaits; build works), cancellation = drop at every state, P0012 poll-after-ready, lldb-async debug test
+  - [ ] async.md steps 5, 7, 8 (+ step 6 stale-wake / TSan): borrows across await + generic async fn, LocalExecutor,
+        `gen fn`
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
 - [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)

@@ -130,3 +130,30 @@ pub struct Context { .. }   // borrows the Waker for one poll
   result, so `try await` is plain `try`). `await` of a named operation polls it in place (no move, D1058); of a
   temporary consumes it. `check` accepts async code; `build` refuses it (E0901) until step 4. New codes: E0920 (await
   outside async fn), E0921 (await on a non-operation).
+- D1084 (R9 s4): a poll after `ready` (state = done, 0xFFFFFFFF) or of an unknown state panics P0012, not UB and not
+  a silent `pending` (Rust leaves it unspecified; a loud failure is the safe default).
+- D1085 (R9 s4): frame = one field per body local (not overlapped per state) + a `$live<sym>` drop flag for each
+  local that needs cleanup; layout overlap (locals not live across the same await share bytes) is a later size
+  optimization, measured first.
+- D1086 (R9 s4): the transform normalizes each `await` into `let $awaitN = await op;` before lowering; shapes it
+  cannot lift without changing evaluation order (`&&` / `||`, match arm expressions, loop conditions, `defer`,
+  an await after a call in the same expression) stay E0901 with "bind it with `let` first".
+- D1087 (R9 s4): `void` payloads (`Poll<void>`, void locals) lay out as an empty `{}` record (size 0, align 1),
+  so `async fn f()` and `block_on(f())` need no special case.
+
+## Implementation notes (R9 slice 2, `r9-2`: steps 4 + 6)
+- Pipeline: checker -> borrows -> `async_transform` (src/async_transform.cpp, main.cpp) -> partition -> lowering.
+  The checker makes `<mod>.<f>$op` conform to `std::task::Operation` (Output = R) with method `poll`
+  (`crux_fn_<mod>$<f>$op.poll`, in `Program::async_polls`); `hint()` gives an async call the op type, so
+  `block_on(f())` type-checks.
+- Transform: lifts awaits (D1086), collects frame slots (params, `let` / `if let` / arm bindings, owned child ops;
+  temporaries stay on the poll's stack since none lives across an await after lifting), refuses recursion, then
+  measures the frame (`measure_async_frame`).
+- Lowering (src/lowering/async.cpp): `f` = constructor (zeroed frame, params moved in, flags set); `f$op.poll` =
+  entry block precomputes frame GEPs, switch on `$state` -> start / resume_k / P0012. `await_binding` stores the
+  child in its slot, polls it, on pending stores k and returns `pending`; on ready moves the payload into the
+  binding, drops the child. `return` = cleanup + `ready` + state done. Drop glue = `drop_async_frame` (slots in
+  reverse, guarded by flags) -> cancellation at any state drops exactly what is live (test_async_state_machine
+  `cancel`: debug + release; ASan run by hand on the same samples).
+- Debug: frame locals are re-declared at every resume block (lldb-async test, H1 rule).
+- Left: step 5 (borrowed / generic async fn), stale-wake + TSan (needs step 7 executor), steps 7-9; debt rows `R9 s4`.

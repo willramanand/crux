@@ -48,12 +48,15 @@ fn main(): i32 {
 }
 ```
 
-## `async fn` and `await` (checked; compiling lands with the async transform)
+## `async fn` and `await`
 
 A call of an `async fn` returns a noncopyable operation and runs nothing. `await op` inside an
 `async fn` finishes `op`: an `async fn` call or any `task::Operation` value. A fallible
-operation (`R fails E`) awaits to a result, so `try await f()` propagates its error. `check`
-accepts these programs today; `build` refuses them (E0901) until the transform (R9 step 4).
+operation (`R fails E`) awaits to a result, so `try await f()` propagates its error. `build`
+compiles an `async fn` to a state machine: its locals live in the operation frame, each `await`
+is a resume point. Dropping an operation before it is ready (cancellation) drops exactly the
+locals and pending child operation alive at its last suspension; polling one again after it
+returned `ready` panics (P0012).
 
 ```crux
 module manual::async_fn;
@@ -100,5 +103,7 @@ async fn twice(n: u32): u32 {
 fn main() {}
 ```
 
-Not yet: an `async fn main` (write `fn main()` that runs an executor), generic `async fn`s and
-borrowed parameters (R9 step 5) are E0901.
+Not yet (E0901): an `async fn main` (write `fn main()` that runs an executor), generic `async fn`s
+and borrowed parameters (R9 step 5), recursive `async fn`s, and an `await` inside `&&`/`||`, a
+`match` arm expression, a loop condition, a `defer` or after a call in the same expression (bind
+it with `let` first).
