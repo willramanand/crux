@@ -52,7 +52,7 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Gates never weakened: no golden re-record or counter re-record without a reason in the commit, no skipped /
   loosened tests.
 - Perf A/B (Release, paired, A/A) only on steps that claim a perf change; else counters + `scripts/perf_gate.py`.
-- Phase end gate (pre-push): G1 G8 G2 G7 G3. G4 Linux / G10 TSan / fuzz -> HX (unless the phase is about
+- Phase end gate (pre-push): G1 G8 G2 G7 G12 G3 (G12 = Linux Release compile in WSL; SKIP line without WSL). G4 Linux / G10 TSan / fuzz -> HX (unless the phase is about
   Linux codegen or threading). Main must be pushable at each phase end.
   Never edit `src/config.hpp.in` @...@ lines by formatter.
 - Size: step > 2 commits -> lead splits into one builder per commit. Budget: aim <= 40 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md

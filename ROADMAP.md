@@ -97,7 +97,7 @@ runs in parallel with Vortex; S3-S6 stay backlog.
 - GOAL (user 2026-11-20): keep the current items + order; each step < 1 h (bigger -> slices). "Hardening" = the
   rigorous TDD layer (RED proofs, oracles, fuzz, test matrices, TSan / Linux sweeps), deferred to HX; perf + DX
   steps are features and keep their own measurement. Harden when issues appear + by testing at the end.
-  FAST MODE: steps = build + G2 + few example tests; phase ends = G1 G8 G2 G7 G3 (pushable); Linux / TSan / fuzz /
+  FAST MODE: steps = build + G2 + few example tests; phase ends = G1 G8 G2 G7 G12 G3 (pushable; G12 Linux compile); Linux / TSan / fuzz /
   RED matrices -> `HX`; review blockers only; debt -> `docs/hardening-debt.md`. Bug found in use -> fix + one test
   at once. Cycle (user 2026-11-20): fast features -> hardening phase (clear `docs/hardening-debt.md` + full
   tests) -> milestone prototype -> next features. HX1 after S1 fmt landed (all lanes join; S1 went first), HX2 before G1 Rhift triangle.

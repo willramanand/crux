@@ -23,10 +23,14 @@ Gates (commands as in docs/archive/fast-builds-p1b-plan.md "Gates" and .githooks
                        sources changed since the merge base with <ref> + includers of changed headers (pre-push stays full)
   G10 tsan             wsl bash <mirror>/scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
   G11 debugger         ctest -L debugger-ext (gdb / cdb cases, D292; G3 + G4 exclude the label; a missing debugger FAILS)
-Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 G11 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5 G11;
+  G12 linux-compile    wsl bash <mirror>/scripts/build-linux.sh --skip-tests Release (Linux Release compile only, own
+                       build dir build-linux-release; push gate: Linux broke unseen on main, fc13a02e). No WSL / no
+                       distro -> SKIP line with the reason, not a failure.
+Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 G11 G12 only when asked. Push gate = G1 G8 G2 G7 G12 G3.
+Gates run in the fixed order G1 G8 G2 G7 G12 G3 G6 G4 G10 G5 G11;
 a failed G1 skips the rest. Each command runs in its own process (killed on -TimeoutMin, only the process started
 here); no prompts. Exit code 0 only if every requested gate passed.
-G3 and G4 (heavy suites) start together once the gates before them are done, each with its own timeout and kill;
+G12, G3 and G4 (heavy suites) start together once the gates before them are done, each with its own timeout and kill;
 G10 runs alone after both finished (D132: TSan wall-time-bound tests). Lines still print in the fixed order with
 each gate's own seconds (D89). A failure under concurrency is a FAIL (no retry); for a load flake lower that gate's
 CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after another, as before.
@@ -61,10 +65,10 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 # `-File gates.ps1 -Gates G1,G2` passes one string "G1,G2"; split every element.
 $requested = @($Gates | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
-$order = @('G1', 'G8', 'G2', 'G7', 'G3', 'G6', 'G4', 'G10', 'G5', 'G11')
-$names = @{ G1 = 'build'; G2 = 'fast-ctest'; G3 = 'full-ctest'; G4 = 'linux'; G5 = 'ir-snapshot'; G6 = 'lowering-escapes'; G7 = 'perf-gate'; G8 = 'check-cpp'; G10 = 'tsan'; G11 = 'debugger' }
+$order = @('G1', 'G8', 'G2', 'G7', 'G12', 'G3', 'G6', 'G4', 'G10', 'G5', 'G11')
+$names = @{ G1 = 'build'; G2 = 'fast-ctest'; G3 = 'full-ctest'; G4 = 'linux'; G5 = 'ir-snapshot'; G6 = 'lowering-escapes'; G7 = 'perf-gate'; G8 = 'check-cpp'; G10 = 'tsan'; G11 = 'debugger'; G12 = 'linux-compile' }
 foreach ($gate in $requested) {
-    if ($order -notcontains $gate) { [Console]::Error.WriteLine("gates: unknown gate '$gate' (known: G1..G8, G10, G11)"); exit 2 }
+    if ($order -notcontains $gate) { [Console]::Error.WriteLine("gates: unknown gate '$gate' (known: G1..G8, G10, G11, G12)"); exit 2 }
 }
 if (!$requested) { [Console]::Error.WriteLine('gates: no gates requested'); exit 2 }
 $selected = @($order | Where-Object { $requested -contains $_ })
@@ -206,6 +210,25 @@ function Invoke-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$Wo
     return Wait-Step (Start-Step $Exe $ArgList $Log $WorkDir)
 }
 
+# Ninja output -> "<n> steps" (last [i/n] progress line), "no-op", or rc + last line on failure (G1, G12).
+function Get-BuildCounts($Step) {
+    if ($Step.TimedOut) { return "timeout after $TimeoutMin min" }
+    if ($Step.Rc -ne 0) { return "rc=$($Step.Rc) $(Get-LastLine $Step.Text)" }
+    $steps = [regex]::Matches($Step.Text, '\[(\d+)/(\d+)\]')
+    if ($steps.Count) { return "$($steps[$steps.Count - 1].Groups[2].Value) steps" }
+    if ($Step.Text -match 'no work to do') { return 'no-op' }
+    return ''
+}
+
+# Why WSL cannot run a Linux gate ('' = it can): no wsl.exe, or no default distro that starts (G12 skips on this).
+function Get-WslMissing {
+    $wsl = Get-Command 'wsl' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$wsl) { return 'wsl.exe not on PATH' }
+    $probe = Invoke-Step $wsl.Source @('-e', 'true') (Join-Path $LogDir 'wsl-probe.log') $Worktree
+    if ($probe.Rc -ne 0) { return "wsl -e true rc=$($probe.Rc) (no default distro?)" }
+    return ''
+}
+
 # ctest summary -> counts string; failing test names (max 5) on failure.
 function Get-CtestCounts($Step) {
     $text = $Step.Text
@@ -287,10 +310,17 @@ function Invoke-Mirror {
 # G3 / G4 / G10 (the heavy suites): G3 and G4 start together after the exit-gate block unless -Serial (D89), waited
 # for in the fixed order; G10 runs alone after them (D132: TSan wall-time-bound tests fail beside two heavy suites).
 # Start returns @{ Handle } or, when it cannot start, @{ Result = @{ Ok; Counts } }.
-$heavyGates = @('G3', 'G4', 'G10')
-$concurrentGates = @('G3', 'G4')
+$heavyGates = @('G12', 'G3', 'G4', 'G10')
+$concurrentGates = @('G12', 'G3', 'G4')
 function Start-HeavyGate([string]$Gate, [string]$log) {
-    if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext|perf-target', '--output-on-failure') $log $Worktree) } }
+    if ($Gate -eq 'G3') { return @{ Gate = $Gate; Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext|perf-target', '--output-on-failure') $log $Worktree) } }
+    if ($Gate -eq 'G12') {
+        $missing = Get-WslMissing
+        if ($missing) {
+            [IO.File]::AppendAllText($log, "skip: $missing`n", [Text.UTF8Encoding]::new($false))
+            return @{ Result = @{ Ok = $true; Skip = $true; Counts = "no WSL: $missing"; Seconds = 0 } }
+        }
+    }
     if (!$script:mirror) { $script:mirror = Invoke-Mirror }
     $mirror = $script:mirror
     if (!$mirror.Ok) {
@@ -300,12 +330,14 @@ function Start-HeavyGate([string]$Gate, [string]$log) {
     [IO.File]::AppendAllText($log, "mirror: $($mirror.Dst) ($([int][Math]::Round($mirror.Seconds))s, log=$($mirror.Log))`n", [Text.UTF8Encoding]::new($false))
     $arguments = @('-e', 'bash', "$($mirror.Dst)/scripts/build-linux.sh")
     if ($Gate -eq 'G10') { $arguments += '--tsan' }
-    return @{ Handle = (Start-Step (Get-ToolPath 'wsl') $arguments $log $Worktree) }
+    if ($Gate -eq 'G12') { $arguments += @('--skip-tests', 'Release') }
+    return @{ Gate = $Gate; Handle = (Start-Step (Get-ToolPath 'wsl') $arguments $log $Worktree) }
 }
 function Complete-HeavyGate($Started) {
     if ($Started.Result) { return $Started.Result }
     $step = Wait-Step $Started.Handle
-    return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step); Seconds = $step.Seconds }
+    $counts = if ($Started.Gate -eq 'G12') { Get-BuildCounts $step } else { Get-CtestCounts $step }
+    return @{ Ok = ($step.Rc -eq 0); Counts = $counts; Seconds = $step.Seconds }
 }
 $script:mirror = $null
 
@@ -317,15 +349,7 @@ function Invoke-Gate([string]$Gate, [string]$log) {
             $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts 'build.ps1'), '-SkipTests')
             if ($BuildDir -ne [IO.Path]::GetFullPath($defaultBuild)) { $arguments += @('-BuildDirectory', $BuildDir) }
             $step = Invoke-Step (Get-ToolPath 'powershell') $arguments $log $Worktree
-            $counts = ''
-            if ($step.TimedOut) { $counts = "timeout after $TimeoutMin min" }
-            elseif ($step.Rc -ne 0) { $counts = "rc=$($step.Rc) $(Get-LastLine $step.Text)" }
-            else {
-                $steps = [regex]::Matches($step.Text, '\[(\d+)/(\d+)\]')
-                if ($steps.Count) { $counts = "$($steps[$steps.Count - 1].Groups[2].Value) steps" }
-                elseif ($step.Text -match 'no work to do') { $counts = 'no-op' }
-            }
-            return @{ Ok = ($step.Rc -eq 0); Counts = $counts }
+            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-BuildCounts $step) }
         }
         'G8' {
             $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts 'check-cpp.ps1'), '-RequireCommitted', '-BuildDirectory', $BuildDir)
@@ -470,7 +494,7 @@ try {
         # Heavy gates report their own process wall time (they may have finished while another gate was waited on).
         $elapsed = if ($isHeavy -and $result.Seconds) { $result.Seconds } else { $watch.Elapsed.TotalSeconds }
         $seconds = [int][Math]::Round($elapsed)
-        $verdict = if ($result.Ok) { 'PASS' } else { 'FAIL' }
+        $verdict = if ($result.Skip) { 'SKIP' } elseif ($result.Ok) { 'PASS' } else { 'FAIL' }
         if (!$result.Ok) { $failed += $gate }
         Write-Output ("${label}: $verdict $($result.Counts) (${seconds}s) log=$log").Replace('  ', ' ')
     }
