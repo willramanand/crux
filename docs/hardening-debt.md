@@ -2537,7 +2537,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: effect list (`++program.body_effects`, 7 sites + registry sizes) is hand-kept: a new checker side effect not counted would let a unit skip wrongly; differential fuzz is the only net | checker.cpp `body_effect_mark`.
 - gap: a non-plain fn of a skipped unit sees callee bits applied at borrow start (not in source order); equal by construction, not tested separately | summary.cpp `apply_summary_bits`.
 - skipped: summary reader libFuzzer target (security points b4 ask one); strict parser has flip / truncate / grammar unit tests | tests/hash.cpp `summary_format`.
-- skipped: summaries off for check / release / lint / doc / emit / library (D-P2.24) | main.cpp summaries setup.
+- skipped: summaries off for check / release / lint / doc / emit / library / `--test-modules` (D-P2.24) | main.cpp summaries setup.
+- flake: lsp-incremental `shapes root qualified` (units_rechecked +0) failed once in contended G2, passed alone; LSP never sets body_summaries | tests/test_lsp_incremental.py:238.
 - skipped: Linux perf-gate counters copied from Windows, not measured (G4 re-checks) | benchmarks/perf-gate/expected.json.
 - skipped: quiet-host 1M rerun (host contended: lane 1 a2 bisect) | fast-builds-p2.md `### b4`.
 - debt: b5 nits kept (D-P2.25): interface_text source spellings, textual-prefix false match | checker.cpp `interface_surface_hash`.
