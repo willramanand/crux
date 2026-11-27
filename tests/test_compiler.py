@@ -21835,6 +21835,13 @@ fn main(): i32 {
         data=self.reject(gen%'!= 7','E0102')
         self.assertIn('numeric operands',data['diagnostics'][0]['message'])
         self.accept(gen%'!= null')
+        # L-7 s2 review: a field's `@link::name` text sits between descriptor NULs; a NUL or
+        # other non-C-identifier text would desync Fields.next, so it is E0102.
+        for sym in ('a\\0b','1x','a-b'):
+            data=self.reject(head+'reflect c struct T { @link::name("%s") pub f: i32; pub g: i32; }\nfn main() { let i = reflect::info<T>(); }'%sym,'E0102')
+            self.assertIn('not a plain ASCII C identifier',data['diagnostics'][0]['message'])
+        # Nit: `reflect c union` (even behind `@layout`) stays E0901, never a parse slip.
+        self.reject('module app;\n@layout::packed(1)\nreflect c union U { a: i32; }\nfn main() {}','E0901',status='unsupported')
         # `reflect` is contextual: a plain name elsewhere; `reflect fn` keeps its E0901.
         self.accept('module app; fn main() { let reflect = 1; }')
 

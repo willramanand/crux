@@ -1911,7 +1911,21 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
         text += '\0';
         for (const auto& a : field.annotations) {
             if (a.space == "link" && a.name == "name" && a.text) {
-                text += *a.text;
+                // L-7 s2 review: the text sits between NULs, so a NUL (or any non-C-identifier)
+                // would shift std::reflect's walk; a link name is a C symbol anyway.
+                const std::string& sym = *a.text;
+                const bool identifier = !sym.empty() &&
+                                        !std::isdigit(static_cast<unsigned char>(sym[0])) &&
+                                        std::ranges::all_of(sym, [](char c) {
+                                            const auto u = static_cast<unsigned char>(c);
+                                            return u < 0x80 && (std::isalnum(u) || c == '_');
+                                        });
+                if (!identifier) {
+                    why = "field `" + field.name + "` of reflect struct " + display_type(t) +
+                          " has `@link::name` text that is not a plain ASCII C identifier";
+                    return std::nullopt;
+                }
+                text += sym;
             }
         }
         text += '\0';
