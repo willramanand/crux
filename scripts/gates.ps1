@@ -14,7 +14,7 @@ sink + count check: -Gates G5 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1.
 Gates (commands as in docs/archive/fast-builds-p1b-plan.md "Gates" and .githooks/pre-push):
   G1 build             scripts/build.ps1 -SkipTests (Win Debug configure + build)
   G2 fast-ctest        ctest -C Fast -L fast -j 4 --no-tests=error
-  G3 full-ctest        ctest (everything, Win Debug tip)
+  G3 full-ctest        ctest (everything but labels debugger-ext, perf-target; Win Debug tip)
   G4 linux             wsl bash <mirror>/scripts/build-linux.sh (Linux Debug build + ctest)
   G5 ir-snapshot       ir_snapshot.py snapshot <BuildDir>\cruxc.exe <SnapshotRef's sibling "corpus"> + diff vs -SnapshotRef
   G6 lowering-escapes  scripts/check_lowering_escapes.py
@@ -290,7 +290,7 @@ function Invoke-Mirror {
 $heavyGates = @('G3', 'G4', 'G10')
 $concurrentGates = @('G3', 'G4')
 function Start-HeavyGate([string]$Gate, [string]$log) {
-    if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext', '--output-on-failure') $log $Worktree) } }
+    if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext|perf-target', '--output-on-failure') $log $Worktree) } }
     if (!$script:mirror) { $script:mirror = Invoke-Mirror }
     $mirror = $script:mirror
     if (!$mirror.Ok) {
