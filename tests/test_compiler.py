@@ -17940,6 +17940,130 @@ fn main(): i32 {
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(code, refused.stderr + refused.stdout)
 
+    def test_fast_math_values(self):
+        # H7.8 (D-C397): std::math::fast against Python's math within the fast.cx error table,
+        # IEEE special values exact, and the same bits at O0 and O2 (inline IR, no FMA / libm).
+        def f32(v):
+            return struct.unpack("<f", struct.pack("<f", v))[0]
+
+        def bits(v):
+            return struct.unpack("<I", struct.pack("<f", v))[0]
+
+        def ulps(a, b):
+            order = lambda u: -(u & 0x7FFFFFFF) if u & 0x80000000 else u
+            return abs(order(a) - order(b))
+
+        inf, nan = math.inf, math.nan
+        approx = []  # (crux expression, python value, ulp bound)
+        for x in (0.5, -1.25, 3.0, 100.0, -1000.5, 8000.0):
+            approx += [(f"fast::sin(idf({x}))", math.sin(f32(x)), 2),
+                       (f"fast::cos(idf({x}))", math.cos(f32(x)), 2),
+                       (f"fast::sin_cos(idf({x}))[1]", math.cos(f32(x)), 2)]
+        for x in (0.3, -1.2, 50.0):
+            approx.append((f"fast::tan(idf({x}))", math.tan(f32(x)), 3))
+        for x in (0.1, -0.7, 2.0, -30.0, 1e10):
+            approx.append((f"fast::atan(idf({x}))", math.atan(f32(x)), 3))
+        for y, x in ((1.0, 2.0), (-3.0, -0.5), (0.25, -4.0)):
+            approx.append((f"fast::atan2(idf({y}), {x})", math.atan2(f32(y), f32(x)), 3))
+        for x in (0.0, 1.0, -2.5, 20.0, -80.0, 88.0):
+            approx.append((f"fast::exp(idf({x}))", math.exp(f32(x)), 1))
+        for x in (0.5, -7.25, 100.3, -140.0):
+            approx.append((f"fast::exp2(idf({x}))", 2.0 ** f32(x), 1))
+        for x in (1e-40, 0.1, 1.0, 7.5, 3e38):
+            approx += [(f"fast::ln(idf({x}))", math.log(f32(x)), 1),
+                       (f"fast::log2(idf({x}))", math.log2(f32(x)), 1)]
+        for x, y in ((2.0, 0.5), (10.0, 2.0), (0.3, -3.5), (-2.0, 3.0)):
+            approx.append((f"fast::pow(idf({x}), {y})", math.copysign(abs(f32(x)) ** f32(y), f32(x) if y == 3.0 else 1.0), 8))
+        for x in (4.0, 0.01, 3e30):
+            approx += [(f"fast::rsqrt(idf({x}))", 1 / math.sqrt(f32(x)), 1),
+                       (f"fast::recip(idf({x}))", 1 / f32(x), 0)]
+        exact = [("fast::sin(idf(0.0))", 0.0), ("fast::sin(idf(-0.0))", -0.0),
+                 ("fast::cos(idf(0.0))", 1.0), ("fast::sin(idf(1.0) / 0.0)", nan),
+                 ("fast::atan(idf(-1.0) / 0.0)", f32(-math.pi / 2)),
+                 ("fast::atan2(idf(0.0), -0.0)", f32(math.pi)), ("fast::atan2(idf(-0.0), 1.0)", -0.0),
+                 ("fast::atan2(idf(1.0) / 0.0, 1.0 / 0.0)", f32(math.pi / 4)),
+                 ("fast::exp(idf(-200.0))", 0.0), ("fast::exp(idf(100.0))", inf),
+                 ("fast::exp(idf(0.0) / 0.0)", nan), ("fast::exp2(idf(10.0))", 1024.0),
+                 ("fast::exp2(idf(-149.0))", 2.0 ** -149),
+                 ("fast::ln(idf(1.0))", 0.0), ("fast::ln(idf(0.0))", -inf), ("fast::ln(idf(-1.0))", nan),
+                 ("fast::ln(idf(1.0) / 0.0)", inf), ("fast::log2(idf(8.0))", 3.0),
+                 ("fast::log2(idf(0.0) / 0.0)", nan),
+                 ("fast::pow(idf(-8.0), 0.5)", nan), ("fast::pow(idf(0.0) / 0.0, 0.0)", 1.0),
+                 ("fast::pow(idf(1.0), 0.0 / 0.0)", 1.0), ("fast::pow(idf(-1.0), 1.0 / 0.0)", 1.0),
+                 ("fast::pow(idf(2.0), 10.0)", 1024.0), ("fast::recip(idf(-0.0))", -inf)]
+        lines = ["module fastmath;", "import std::io;", "import std::memory;", "import std::math::fast;",
+                 "fn idf(x: f32): f32 { return x; }", "fn main() fails io::Error {"]
+        for expr, *_ in approx + exact:
+            lines.append(f'    try io::println($"{{memory::bitcast<u32>({expr})}}");')
+        lines += ["    return ok();", "}"]
+        source = self.fixture("\n".join(lines) + "\n")
+        outputs = []
+        for mode in ((), ("--release",)):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", source, *mode)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                got = [int(v) for v in result.stdout.split()]
+                self.assertEqual(len(got), len(approx) + len(exact))
+                # NaN sign / payload is unspecified (LLVM folds to the positive quiet NaN).
+                outputs.append([0x7FC00000 if v & 0x7FFFFFFF > 0x7F800000 else v for v in got])
+                for (expr, want, bound), value in zip(approx, got):
+                    self.assertLessEqual(ulps(value, bits(f32(want))), bound, expr)
+                for (expr, want), value in zip(exact, got[len(approx):]):
+                    if math.isnan(want):
+                        self.assertTrue(value & 0x7F800000 == 0x7F800000 and value & 0x7FFFFF, expr)
+                    else:
+                        self.assertEqual(value, bits(want), expr)
+        self.assertEqual(outputs[0], outputs[1])  # same bits at O0 and O2 (NaN aside)
+
+    def test_fast_math_simd_lanes(self):
+        # H7.8: lane i of fast::f(v) == fast::f(v[i]) bit for bit (one IR sequence over a scalar
+        # or <N x float>); the per-lane CR Simd methods == the scalar CR method on each lane
+        # (f32 and f64); operand errors are E0102.
+        unary = ("sin", "cos", "tan", "atan", "exp", "exp2", "ln", "log2", "rsqrt", "recip")
+        lines = ["module fastlanes;", "import std::io;", "import std::math::fast;",
+                 "import std::memory;",
+                 "fn same(a: f32, b: f32): bool { return memory::bitcast<u32>(a) == memory::bitcast<u32>(b); }",
+                 "fn same64(a: f64, b: f64): bool { return memory::bitcast<u64>(a) == memory::bitcast<u64>(b); }",
+                 "fn idf(x: f32): f32 { return x; }",
+                 "fn main() fails io::Error {",
+                 "    let v: f32x8 = [idf(0.5), -1.25, 3.0, 100.0, -80.0, 1.0e-40, 2.0e5, 0.0];",
+                 "    let w: f32x8 = [idf(2.0), 0.5, -3.0, 0.25, 7.0, -1.0, 1.5, -0.0];",
+                 "    let d: f64x4 = [0.5 as f64, -2.0, 30.0, 1.0e-300];",
+                 "    var bad: u32 = 0;",
+                 "    for (var i: usize = 0; i < 8; i += 1) {"]
+        for name in unary:
+            lines.append(f"        if (!same(fast::{name}(v)[i], fast::{name}(v[i]))) {{ bad += 1; }}")
+        lines += ["        if (!same(fast::atan2(v, w)[i], fast::atan2(v[i], w[i]))) { bad += 1; }",
+                  "        if (!same(fast::pow(v, w)[i], fast::pow(v[i], w[i]))) { bad += 1; }",
+                  "        if (!same(fast::sin_cos(v)[1][i], fast::cos(v[i]))) { bad += 1; }"]
+        for name in ("sin", "exp", "ln", "atan", "cbrt", "tanh"):
+            lines.append(f"        if (!same(v.{name}()[i], v[i].{name}())) {{ bad += 1; }}")
+        lines += ["        if (!same(v.atan2(w)[i], v[i].atan2(w[i]))) { bad += 1; }",
+                  "        if (!same(v.powf(w)[i], v[i].powf(w[i]))) { bad += 1; }",
+                  "        if (!same(v.hypot(w)[i], v[i].hypot(w[i]))) { bad += 1; }",
+                  "    }",
+                  "    for (var i: usize = 0; i < 4; i += 1) {",
+                  "        if (!same64(d.cos()[i], d[i].cos())) { bad += 1; }",
+                  "        if (!same64(d.exp_m1()[i], d[i].exp_m1())) { bad += 1; }",
+                  "        if (!same64(d.powf(d)[i], d[i].powf(d[i]))) { bad += 1; }",
+                  "    }",
+                  '    try io::println($"{bad}");',
+                  "    return ok();", "}"]
+        source = self.fixture("\n".join(lines) + "\n")
+        for mode in ((), ("--release",)):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", source, *mode)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                self.assertEqual(result.stdout.split(), ["0"])
+        head = "module bad;\nimport std::math::fast;\nfn main(): i32 {\n    "
+        for body in ("let y = fast::sin(1.0 as f64);", "let y = fast::pow(1.0 as f32);",
+                     "let v: f64x2 = [1.0, 2.0];\n    let y = fast::exp(v);",
+                     "let v: f32x4 = [1.0, 2.0, 3.0, 4.0];\n    let y = fast::atan2(v, 1.0 as f32);",
+                     "let v: i32x4 = [1, 2, 3, 4];\n    let y = v.sin();",
+                     "let v: f32x4 = [1.0, 2.0, 3.0, 4.0];\n    let y = v.powf(2.0 as f32);"):
+            with self.subTest(body=body):
+                self.reject(head + body + "\n    return 0;\n}\n", "E0102")
+
     def test_atomic_fence_symbol_import(self):
         # H4.2b (D867): `import std::atomic::fence;` binds the compiler-provided fence, so a bare
         # `fence(.acquire)` works like `atomic::fence`; E0861 still checks its order; other

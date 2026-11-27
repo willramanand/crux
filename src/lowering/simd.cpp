@@ -234,6 +234,9 @@ Value Backend::simd_method(const Expr& e) {
         return fn.shuffle(a, b, mask);
     }
     const auto v = expression(*e.args[0]);
+    if (lane.floating() && e.args.size() <= 2 && simd_lane_math_op(op)) {
+        return simd_lane_math(e, op, v);
+    }
     if (op == "store") {
         simd_memory(e, &v);
         return Value{}; // `store` is void

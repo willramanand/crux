@@ -5406,6 +5406,69 @@ class Checker {
         e->is_place = false;
         return true;
     }
+    // H7.8 (simd.md D-H7.11): `fast::sin(x)` through `std::math::fast`, a compiler builtin
+    // over `f32` / `Simd<f32, N>` (lowering/math_fast.cpp: inline polynomial IR, plain IEEE
+    // mul / add, no FMA, so a lane equals the scalar result bit for bit). The operand count;
+    // 0 = not a fast function.
+    size_t fast_math_arity(const Expr& e) {
+        if (e.kind != Expr::Call || e.type_args || local_root(e.text) ||
+            functions.contains(e.text)) {
+            return 0;
+        }
+        const auto selected = module_member(program, unit, e.text);
+        if (!selected || selected->first->name != "std.math.fast") {
+            return 0;
+        }
+        static const std::map<std::string, size_t, std::less<>> table{
+            {"sin", 1},   {"cos", 1},   {"sin_cos", 1}, {"tan", 1}, {"atan", 1},
+            {"atan2", 2}, {"exp", 1},   {"exp2", 1},    {"ln", 1},  {"log2", 1},
+            {"pow", 2},   {"rsqrt", 1}, {"recip", 1}};
+        const auto found = table.find(selected->second);
+        return found == table.end() ? 0 : found->second;
+    }
+    static bool fast_math_operand(const Type& t) {
+        return t == Type{"f32"} || (t.simd() && *t.element == Type{"f32"});
+    }
+    // The operand type a fast call works in: the first argument's Simd<f32, N> hint, else f32
+    // (an unsuffixed literal is f32 here).
+    Type fast_math_type(const E& e) {
+        if (!e->args.empty()) {
+            if (const auto h = hint(e->args[0]); h && fast_math_operand(simd_receiver(*h))) {
+                return simd_receiver(*h);
+            }
+        }
+        return Type{"f32"};
+    }
+    bool fast_math_call(E& e) {
+        const size_t arity = fast_math_arity(*e);
+        if (arity == 0) {
+            return false;
+        }
+        const std::string op = module_member(program, unit, e->text)->second;
+        const Type t = fast_math_type(e);
+        if (e->args.size() != arity) {
+            s.fail("E0102",
+                   "fast::" + op + " takes " + (arity == 1 ? "one" : "two") +
+                       " f32 / Simd<f32, N> argument" + (arity == 1 ? "" : "s of one type"),
+                   e->span);
+        }
+        for (auto& arg : e->args) {
+            expression(arg, t);
+            dereference(arg);
+            if (!fast_math_operand(arg->type) || !(arg->type == t)) {
+                s.fail("E0102",
+                       "fast::" + op + " expects " + display_type(t) +
+                           " (f32 or Simd<f32, N>), found " + display_type(arg->type),
+                       arg->span);
+            }
+        }
+        e->kind = Expr::PointerMethod;
+        e->type = op == "sin_cos" ? Type::array(t, 2) : t; // D921 shape: [sin, cos]
+        e->cast_type = t;
+        e->is_place = false;
+        e->text = "fast." + op;
+        return true;
+    }
     // H7.4 (spec 15 SIMD rule 8): `arch::has_feature("name")`, a literal name the target's table
     // knows (E0802); lowering folds profile features and reads the detected word otherwise.
     void has_feature_call(E& e) {
@@ -11446,6 +11509,17 @@ class Checker {
     static Type simd_mask(const Type& t) {
         return Type::simd_of(Type{TypeName("i" + std::to_string(t.element->bits()))}, t.length);
     }
+    // H7.8: the correctly-rounded `f32` / `f64` math methods a float Simd has per lane (the
+    // operand count: 0 unary, 1 = one more Simd of the same type), else -1.
+    static int simd_lane_math(std::string_view name) {
+        static const std::map<std::string, int, std::less<>> table{
+            {"cbrt", 0},  {"exp", 0},   {"exp2", 0},  {"exp_m1", 0}, {"ln", 0},   {"log2", 0},
+            {"log10", 0}, {"ln_1p", 0}, {"sin", 0},   {"cos", 0},    {"tan", 0},  {"asin", 0},
+            {"acos", 0},  {"atan", 0},  {"sinh", 0},  {"cosh", 0},   {"tanh", 0}, {"asinh", 0},
+            {"acosh", 0}, {"atanh", 0}, {"hypot", 1}, {"powf", 1},   {"atan2", 1}};
+        const auto found = table.find(name);
+        return found == table.end() ? -1 : found->second;
+    }
     // The result of `v.name(..)` on a Simd receiver, nothing for an unknown name (the shuffle
     // result needs its index array, so it is the receiver here and set when checked).
     static std::optional<Type> simd_method_type(Type receiver, std::string_view name) {
@@ -11455,6 +11529,9 @@ class Checker {
         }
         static const std::set<std::string, std::less<>> same{
             "min", "max", "abs", "sqrt", "floor", "ceil", "round", "trunc", "mul_add", "shuffle"};
+        if (same.contains(name) || simd_lane_math(name) >= 0) {
+            return receiver;
+        }
         static const std::set<std::string, std::less<>> lane{
             "reduce_add", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor"};
         if (same.contains(name)) {
@@ -11596,6 +11673,20 @@ class Checker {
         } else if (op == "mul_add") {
             simd_lanes_need(e, t, lane.floating(), "float");
             same_operands(2);
+        } else if (const int extra = simd_lane_math(op); extra >= 0) {
+            // H7.8: per-lane crux_math_* (same bits as the scalar method on each lane).
+            simd_lanes_need(e, t, lane.floating() && !lane.half(), "f32 or f64");
+            if (extra == 0) {
+                simd_arity(e, 0, "no arguments");
+            } else {
+                same_operands(1);
+                if (e->args.size() == 2 && !(e->args[1]->type == t)) {
+                    s.fail("E0102",
+                           op + " expects " + display_type(t) + ", found " +
+                               display_type(e->args[1]->type),
+                           e->args[1]->span);
+                }
+            }
         } else if (op == "sqrt" || op == "floor" || op == "ceil" || op == "round" ||
                    op == "trunc") {
             simd_lanes_need(e, t, lane.floating(), "float");
@@ -13592,6 +13683,11 @@ class Checker {
         if (const auto* row = vendor_row(*e)) {
             return vendor_type(row->result); // H7.5 `x86_64::_mm_add_ps(a, b).repr()`
         }
+        if (fast_math_arity(*e) > 0) {
+            const Type t = fast_math_type(e); // H7.8 `fast::sin(v).reduce_add()`
+            return module_member(program, unit, e->text)->second == "sin_cos" ? Type::array(t, 2)
+                                                                              : t;
+        }
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
         }
@@ -15145,8 +15241,8 @@ class Checker {
                 // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
             }
-            if (e->kind == Expr::Call &&
-                (memory_intrinsic(e) || atomic_fence(e) || vendor_intrinsic(e))) {
+            if (e->kind == Expr::Call && (memory_intrinsic(e) || atomic_fence(e) ||
+                                          vendor_intrinsic(e) || fast_math_call(e))) {
                 break;
             }
             if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text)) {

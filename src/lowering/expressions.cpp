@@ -640,6 +640,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             float_sin_cos(e, dest); // H7.7 `[sin, cos]`
             return;
         }
+        if (e.text == "fast.sin_cos") {
+            fast_sin_cos(e, dest); // H7.8 `[sin, cos]`, one reduction
+            return;
+        }
         if (e.text == "simd.to_array") {
             simd_to_array(e, dest);
             return;
@@ -1424,6 +1428,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op.starts_with("simd.")) {
         return simd_method(e);
+    }
+    if (op.starts_with("fast.")) {
+        return fast_math(e);
     }
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type

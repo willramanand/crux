@@ -411,6 +411,13 @@ class Backend {
     Value int_method(const Expr& e);
     Value float_method(const Expr& e);
     void float_sin_cos(const Expr& e, const Addr& dest);
+    // H7.8 `std::math::fast` (src/lowering/math_fast.cpp; text `fast.<op>`, cast_type f32 or
+    // Simd<f32, N>): inline polynomial IR, no FMA, no libm. `cosine` receives sin_cos's cos.
+    Value fast_math(const Expr& e, Value* cosine = nullptr);
+    void fast_sin_cos(const Expr& e, const Addr& dest);
+    // H7.8 float Simd `v.sin()` ..: the scalar correctly rounded crux_math_* call per lane.
+    Value simd_lane_math(const Expr& e, std::string_view op, const Value& v);
+    static bool simd_lane_math_op(std::string_view op);
     // D931: floor / ceil / trunc / round and fma of an f32 / f64 scalar or `<N x T>` without a
     // libm call (x86-64 below SSE4.1 / FMA lowers the llvm intrinsics to `floor` / `fma`).
     bool target_native(std::string_view feature);

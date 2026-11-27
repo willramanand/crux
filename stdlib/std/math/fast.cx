@@ -1,0 +1,34 @@
+/// Fast `f32` math (spec section 15 "SIMD and numeric hardware", simd.md H7.8).
+///
+/// `fast::sin(x)` .. are compiler builtins over `f32` and `Simd<f32, N>`: one inline sequence
+/// of IEEE adds, multiplies, divides, compares and bit tricks (Cephes polynomials, Cody-Waite
+/// reductions). No FMA, no table, no libm call: the same bits on every target and at every
+/// optimization level, and lane `i` of `fast::sin(v)` equals `fast::sin(v[i])`. A program that
+/// names none pays nothing.
+///
+/// Use them where a few ulp buy speed (graphics, audio, physics). `x.sin()` on `f32` / `f64`
+/// stays correctly rounded (D-H7.10); a `Simd` gets the correctly rounded per-lane methods
+/// (`v.sin()`, `v.exp()` .. one scalar call per lane).
+///
+/// Max error vs the correctly rounded `f32` method (every 61st `f32` bit pattern in the domain,
+/// measured at H7.8; tests/test_compiler.py test_fast_math_* pin values and Simd == scalar):
+///
+/// | function      | domain                  | max error | notes                               |
+/// |---------------|-------------------------|-----------|-------------------------------------|
+/// | `sin`, `cos`  | abs(x) <= 8192          | 2 ulp     | abs error <= 6e-8 near the zeros    |
+/// | `sin_cos`     | abs(x) <= 8192          | 2 ulp     | `[sin(x), cos(x)]`, one reduction   |
+/// | `tan`         | abs(x) <= 100           | 3 ulp     | near poles at larger x: 400+ ulp    |
+/// | `atan`        | all                     | 3 ulp     |                                     |
+/// | `atan2(y, x)` | all                     | 3 ulp     | IEEE signed zero / inf quadrants    |
+/// | `exp`         | [-104, 89]              | 1 ulp     | below: 0, above: inf                |
+/// | `exp2`        | [-151, 129]             | 2 ulp     | below: 0, above: inf                |
+/// | `ln`, `log2`  | x > 0                   | 1 ulp     | 0 -> -inf, < 0 -> NaN, inf -> inf   |
+/// | `pow(x, y)`   | result in [2^-8, 2^8]   | 8 ulp     | grows with abs(y log2 x): 122 ulp   |
+/// |               |                         |           | at the f32 range ends; IEEE cases   |
+/// | `rsqrt`       | all                     | 1 ulp     | `1 / sqrt(x)`, two roundings        |
+/// | `recip`       | all                     | 0 ulp     | `1 / x`, correctly rounded          |
+///
+/// Outside the sin / cos / tan domain the Cody-Waite reduction loses accuracy, and past
+/// abs(x) = 2^22 the result is meaningless (no panic): use `x.sin()` there. inf -> NaN.
+/// NaN in -> NaN out everywhere.
+module std::math::fast;
