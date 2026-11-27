@@ -1,6 +1,6 @@
 #include "annotations.hpp"
-#include "const_eval.hpp"
 #include "arch_intrinsics.hpp"
+#include "const_eval.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 #include "layout.hpp"
