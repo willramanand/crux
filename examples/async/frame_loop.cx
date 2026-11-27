@@ -1,0 +1,287 @@
+/// R9 step 9 worked example (docs/architecture/async.md `## Worked examples (step 9)`): the Rhift
+/// frame loop and a Ptah timer as one `async fn` over hand-written leaves, driven by the OS reactor.
+///
+/// - `FenceWait` (Rhift): ready once the GPU timeline reached `target`; while pending its event is
+///   registered with the reactor (D3D12 `SetEventOnCompletion` event / Vulkan timeline semaphore
+///   exported as an event or fd). `PresentWait` is the same shape over the present counter (DXGI
+///   frame-latency waitable / `VK_KHR_present_wait`).
+/// - `timer::sleep` (Ptah): caret blink / debounce timers on the same reactor.
+/// - A "GPU" thread stands in for the driver: it bumps the counters and signals the events.
+///
+/// Exit code 0 = every frame's fence and present were awaited in order and the timers fired.
+module main;
+
+import std::atomic::Atomic;
+import std::io;
+import std::os::wait;
+import std::sync::AtomicShared;
+import std::task;
+import std::task::reactor::OsReactor;
+import std::task::timer;
+import std::thread;
+import std::time::Duration;
+
+// ---- The OS event a fence / present signals (the driver owns the signalling side) ----
+
+@target::os("windows")
+extern C fn CreateEventW(attributes: c_size, manual: c_int, initial: c_int, name: c_size): c_size;
+@target::os("windows")
+extern C fn SetEvent(event: c_size): c_int;
+@target::os("windows")
+extern C fn ResetEvent(event: c_size): c_int;
+
+@target::family("posix")
+extern C fn eventfd(initial: c_uint, flags: c_int): c_int;
+@target::family("posix")
+extern C fn read(fd: c_int, buffer: u8*, count: c_size): c_ptrdiff;
+@target::family("posix")
+extern C fn write(fd: c_int, buffer: const u8*, count: c_size): c_ptrdiff;
+
+/// A manual-reset event (Windows) / nonblocking eventfd (Linux), unsignalled. 0 on failure.
+@target::os("windows")
+fn event_new(): usize {
+    // SAFETY: no attributes, no name.
+    unsafe {
+        return CreateEventW(0, 1, 0, 0) as usize;
+    }
+}
+
+@target::family("posix")
+fn event_new(): usize {
+    var fd: c_int = -1;
+    // SAFETY: plain syscall; EFD_CLOEXEC | EFD_NONBLOCK.
+    unsafe {
+        fd = eventfd(0, 524288 | 2048);
+    }
+    if (fd < 0) {
+        return 0;
+    }
+    return fd as usize;
+}
+
+/// Takes ownership of event `raw`.
+@target::os("windows")
+fn adopt(raw: usize): wait::WaitHandle {
+    // SAFETY: `raw` is a fresh event only the WaitHandle closes.
+    unsafe {
+        return wait::WaitHandle.from_raw(raw);
+    }
+}
+
+@target::family("posix")
+fn adopt(raw: usize): wait::WaitHandle {
+    // SAFETY: `raw` is a fresh eventfd only the WaitHandle closes.
+    unsafe {
+        return wait::WaitHandle.from_raw(raw as i32);
+    }
+}
+
+/// Signals event `raw` (any thread).
+@target::os("windows")
+fn signal(raw: usize) {
+    // SAFETY: `raw` stays open until the signalling thread is joined.
+    unsafe {
+        discard SetEvent(raw as c_size);
+    }
+}
+
+@target::family("posix")
+fn signal(raw: usize) {
+    var one: u8[8] = [1, 0, 0, 0, 0, 0, 0, 0];
+    // SAFETY: `raw` stays open until the signalling thread is joined; 8-byte counter add.
+    unsafe {
+        discard write(raw as c_int, &raw mut one[0], 8);
+    }
+}
+
+/// Back to unsignalled (the waiting side, before it re-checks the counter).
+@target::os("windows")
+fn reset(event: &wait::WaitHandle) {
+    // SAFETY: the handle is open while `event` lives.
+    unsafe {
+        discard ResetEvent(event.as_raw() as c_size);
+    }
+}
+
+@target::family("posix")
+fn reset(event: &wait::WaitHandle) {
+    var sink: u8[8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    // SAFETY: nonblocking read of the 8-byte counter (EAGAIN when already zero).
+    unsafe {
+        discard read(event.as_raw(), &raw mut sink[0], 8);
+    }
+}
+
+// ---- The leaves ----
+
+/// What the GPU has finished: the fence value and the last presented frame.
+struct Timeline {
+    fence: Atomic<u64>;
+    present: Atomic<u64>;
+}
+
+/// The shared leaf body: waits until `counter >= target`. Reset, re-check, then register: a
+/// signal that lands after the reset is never lost. No reactor in the context -> wake self and
+/// spin (correct, just busy). Dropping it drops the registration = deregisters the event, so a
+/// cancelled wait is never woken.
+ref struct CounterWait {
+    counter: &Atomic<u64>;
+    event: &wait::WaitHandle;
+    target: u64;
+    registration: task::Registration?;
+}
+
+fn CounterWait.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    if (self.counter.load() >= self.target) {
+        self.registration = null;
+        return task::Poll<io::Error?>.ready { value: null };
+    }
+    reset(self.event);
+    if (self.counter.load() >= self.target) {
+        self.registration = null;
+        return task::Poll<io::Error?>.ready { value: null };
+    }
+    // A fired registration is spent; drop it before watching again (epoll refuses a second add).
+    self.registration = null;
+    match cx.register(self.event) {
+        ok(r) => {
+            if (r == null) {
+                cx.waker().wake();
+            }
+            self.registration = move r;
+        },
+        err(error) => {
+            return task::Poll<io::Error?>.ready { value: error };
+        },
+    }
+    return task::Poll<io::Error?>.pending;
+}
+
+/// Rhift `FenceWait`: ready once the GPU finished submission `target`.
+ref struct FenceWait impl task::Operation {
+    wait: CounterWait;
+}
+type FenceWait.Output = io::Error?;
+fn FenceWait.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.wait.poll(cx);
+}
+
+fn fence_wait(timeline: &Timeline, event: &wait::WaitHandle, target: u64): FenceWait from timeline, event {
+    return FenceWait {
+        wait: CounterWait {
+            counter: &timeline.fence,
+            event: event,
+            target: target,
+            registration: null
+        },
+    };
+}
+
+/// Rhift `PresentWait`: ready once frame `target` reached the screen.
+ref struct PresentWait impl task::Operation {
+    wait: CounterWait;
+}
+type PresentWait.Output = io::Error?;
+fn PresentWait.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.wait.poll(cx);
+}
+
+fn present_wait(timeline: &Timeline, event: &wait::WaitHandle, target: u64): PresentWait from timeline, event {
+    return PresentWait {
+        wait: CounterWait {
+            counter: &timeline.present,
+            event: event,
+            target: target,
+            registration: null
+        },
+    };
+}
+
+// ---- The frame loop: straight-line code, no callback state machine ----
+
+/// Runs `frames` frames: wait for the frame's fence, then its present; then three Ptah caret
+/// blinks on the timer. Returns frames + blinks, or 0 on an OS error.
+async fn frame_loop(
+    timeline: &Timeline,
+    fence: &wait::WaitHandle,
+    present: &wait::WaitHandle,
+    frames: u64
+): u64 {
+    var frame: u64 = 1;
+    while (frame <= frames) {
+        // Record + submit frame `frame` here; the GPU thread executes it.
+        let f = await fence_wait(timeline, fence, frame);
+        if (f != null) {
+            return 0;
+        }
+        // Frame-in-flight resources of `frame` are free from here (Rhift retires by epoch).
+        let p = await present_wait(timeline, present, frame);
+        if (p != null) {
+            return 0;
+        }
+        frame = frame + 1;
+    }
+    var blinks: u64 = 0;
+    while (blinks < 3) {
+        let e = await timer::sleep(Duration.from_millis(2));
+        if (e != null) {
+            return 0;
+        }
+        blinks = blinks + 1;
+    }
+    return frames + blinks;
+}
+
+fn main(): i32 {
+    let frames: u64 = 5;
+    let fence_raw = event_new();
+    let present_raw = event_new();
+    if (fence_raw == 0 || present_raw == 0) {
+        return 1;
+    }
+    let fence = adopt(fence_raw);
+    let present = adopt(present_raw);
+    let timeline = AtomicShared.new(
+        Timeline { fence: Atomic.new(0 as u64), present: Atomic.new(0 as u64) }
+    );
+    let gpu_timeline = timeline.clone();
+    let gpu = thread::start(
+        fn [move gpu_timeline, move fence_raw, move present_raw, move frames](): u32 {
+            var i: u64 = 1;
+            while (i <= frames) {
+                thread::sleep(Duration.from_millis(1));
+                gpu_timeline.get().fence.store(i);
+                signal(fence_raw);
+                thread::sleep(Duration.from_millis(1));
+                gpu_timeline.get().present.store(i);
+                signal(present_raw);
+                i = i + 1;
+            }
+            return 0;
+        }
+    );
+    var result: u64 = 0;
+    match OsReactor.new() {
+        ok(reactor) => {
+            var r = move reactor;
+            match r.block_on(frame_loop(timeline.get(), &fence, &present, frames)) {
+                ok(v) => {
+                    result = v;
+                },
+                err(error) => {},
+            }
+            if (r.len() != 0) {
+                result = 0;
+            }
+        },
+        err(error) => {},
+    }
+    discard (move gpu).join();
+    if (result != frames + 3) {
+        return 2;
+    }
+    if (timeline.get().fence.load() != frames || timeline.get().present.load() != frames) {
+        return 3;
+    }
+    return 0;
+}

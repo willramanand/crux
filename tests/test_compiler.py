@@ -19637,6 +19637,16 @@ fn main(): i32 { let op = total(); return 0; }'''
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertNotIn("ThreadSanitizer", run.stderr)
 
+    def test_async_frame_loop_example(self):
+        # R9 step 9 (docs/architecture/async.md `## Worked examples (step 9)`): the Rhift
+        # FenceWait / PresentWait leaves over OS events plus Ptah timer sleeps, one async fn
+        # under OsReactor.block_on, while a thread plays the GPU. Exit 0 = every wait finished
+        # in order and no registration is left behind.
+        src = (ROOT / "examples" / "async" / "frame_loop.cx").read_text(encoding="utf-8")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, 0, mode=mode)
+
     def test_gen_fn(self):
         # R9 step 8 (docs/architecture/async.md, D652 / D1090): `gen fn f(): T` returns a
         # std::iter::Iterator whose `next()` runs to the next `yield v;` (Some(v)) and answers null
