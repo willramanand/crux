@@ -20044,6 +20044,26 @@ fn main(): i32 { let op = total(); return 0; }'''
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertIn(needle, data["diagnostics"][0]["message"])
 
+    def test_async_await_generic_operation_instance(self):
+        # RF2.d.6 (Rhift F-046): `await GenOp<Tag> { .. }` in an async fn was E0901 "awaiting
+        # an instance of a generic operation type is not implemented yet"; it now polls the
+        # template's `poll` instantiated for the instance (bounds reach T's methods).
+        source = ("module main;\nimport std::task;\ninterface Score { fn score(self: &Self): i32; }\n"
+                  "struct Tag impl Score { n: i32; }\n"
+                  "fn Tag.score(self: &Tag): i32 { return self.n * 10; }\n"
+                  "pub ref struct GenOp<T: Score> impl task::Operation { tag: &T; polls: i32; }\n"
+                  "type GenOp.Output = i32;\n"
+                  "pub fn GenOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32> {\n"
+                  "    self.polls = self.polls + 1;\n    if (self.polls < 3) {\n"
+                  "        cx.waker().wake();\n        return task::Poll<i32>.pending;\n    }\n"
+                  "    return task::Poll<i32>.ready { value: self.tag.score() + self.polls };\n}\n"
+                  "async fn run(t: &Tag): i32 {\n"
+                  "    let a = await GenOp<Tag> { tag: t, polls: 0 };\n    return a + t.n;\n}\n"
+                  "fn main(): i32 {\n    let t = Tag { n: 2 };\n"
+                  "    return task::block_on(run(&t));\n}\n")
+        self.native(source, exit_code=25)
+        self.native(source, exit_code=25, mode="release")
+
     def test_async_state_machine(self):
         # R9 steps 4 + 6 (docs/architecture/async.md 2.1, D1057-D1061): an async fn's body runs
         # as `<f>$op.poll` over a frame; locals survive suspension (a leaf pending first), `try

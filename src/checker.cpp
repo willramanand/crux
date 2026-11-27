@@ -13345,7 +13345,30 @@ class Checker {
                         methods && methods->contains("poll")
                             ? methods->at("poll").first->link_name
                             : "crux_fn_" + structure.module_name + '$' + structure.name + ".poll";
-                    if (structure.instance_of || !structure.generics.empty()) {
+                    // RF2.d.6 (Rhift F-046): a concrete instance (`await GenOp<Tag> { .. }`)
+                    // polls its template's `poll` instantiated with the instance's args, like
+                    // a bound call on the instance (D479).
+                    const Function* poll = nullptr;
+                    if (structure.instance_of && !type_mentions_parameter(op)) {
+                        const std::string key = conformance_key(program, op);
+                        if (auto met =
+                                program.conformance_methods.find({operation, key, "", "poll"});
+                            met != program.conformance_methods.end()) {
+                            poll = met->second.first;
+                        }
+                        if (!poll) {
+                            poll = find_method(op, "poll", e->span);
+                        }
+                    }
+                    if (poll && !poll->link_name.empty() &&
+                        poll->generics.size() == structure.instance_args.size()) {
+                        auto call = std::make_shared<InstanceCall>();
+                        call->generic = poll;
+                        call->args = structure.instance_args;
+                        e->link_name = instance_link_name(poll->link_name, call->args);
+                        e->instance_call = std::move(call);
+                        ++program.body_effects; // P2 b4
+                    } else if (structure.instance_of || !structure.generics.empty()) {
                         s.fail("E0901",
                                "awaiting an instance of a generic operation type is not "
                                "implemented yet (R9: bind it in a non-generic leaf)",
