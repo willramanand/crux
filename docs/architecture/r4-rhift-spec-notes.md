@@ -832,7 +832,11 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
   guards). A const item of enum type (or struct / array holding one) folds from a const fn result.
   Enum `==` still needs `ops::Eq` (no auto-derive); a whole-value wildcard binding is refused.
 - **Calls:** D1099 [S] `static_assert` folds reads of composite constants (`P.x == 1`,
-  `ARR[1] == 6`) through the interpreter; an unfoldable condition stays E0835.
+  `ARR[1] == 6`) through the interpreter; an unfoldable condition stays E0835. Only a condition
+  that reads a literal aggregate's field / element runs the interpreter (`096c4767`).
+- **Calls:** D1101 [I] an instance requested with no use site (a generic body spelling its own
+  `Uninit<InteriorMut<T>>`) belongs to the unit being visited, not the root: the F-044 husks
+  had made every LSP root recheck fall back to full ("shape", lsp-1 focused probe) (`f8a1b1e1`).
 - **Calls:** D1100 [S] `if let _ = opt` stays an error: spec 7 / D-C221 desugar it to
   `match opt { _ => A, _ => B }`, which matches always, so accepting it would hide a presence bug.
   E0102 now says so and names `if (value != null)` / `if let x = value`. Alt: presence test (no
