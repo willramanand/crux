@@ -29,7 +29,8 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
      "link_input_bytes": 2083635,
-     "units_summarized": 0
+     "units_summarized": 0,
+     "bodies_unparsed": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -43,7 +44,8 @@
      "modules_checked": 0,
      "object_bytes_rehashed": 0,
      "link_input_bytes": 0,
-     "units_summarized": 0
+     "units_summarized": 0,
+     "bodies_unparsed": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -57,7 +59,8 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 1240371,
      "link_input_bytes": 2083717,
-     "units_summarized": 20
+     "units_summarized": 20,
+     "bodies_unparsed": 342
     },
     "public": {
      "functions_lowered": 36,
@@ -71,11 +74,12 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 1175404,
      "link_input_bytes": 2083980,
-     "units_summarized": 18
+     "units_summarized": 18,
+     "bodies_unparsed": 306
     }
    },
-   "recorded_utc": "2026-11-27T17:57:42+00:00",
-   "reason": "P2 b4 ccb0c626: linux record copied from the Windows record (G4 re-checks on Linux)",
+   "recorded_utc": "2026-11-27T18:55:07+00:00",
+   "reason": "P2 b4 slice 2: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -96,7 +100,8 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
      "link_input_bytes": 2083635,
-     "units_summarized": 0
+     "units_summarized": 0,
+     "bodies_unparsed": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -110,7 +115,8 @@
      "modules_checked": 0,
      "object_bytes_rehashed": 0,
      "link_input_bytes": 0,
-     "units_summarized": 0
+     "units_summarized": 0,
+     "bodies_unparsed": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -124,7 +130,8 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 1240371,
      "link_input_bytes": 2083717,
-     "units_summarized": 20
+     "units_summarized": 20,
+     "bodies_unparsed": 342
     },
     "public": {
      "functions_lowered": 36,
@@ -138,11 +145,12 @@
      "modules_checked": 21,
      "object_bytes_rehashed": 1175404,
      "link_input_bytes": 2083980,
-     "units_summarized": 18
+     "units_summarized": 18,
+     "bodies_unparsed": 306
     }
    },
-   "recorded_utc": "2026-11-27T17:57:42+00:00",
-   "reason": "P2 b4 ccb0c626: summary prediction context hashes every input-manifest field; bytes_hashed +5456 in every scenario, other counters unchanged",
+   "recorded_utc": "2026-11-27T18:55:07+00:00",
+   "reason": "P2 b4 slice 2: lazy body lex / parse for summarized units; new bodies_unparsed counter",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -386,6 +394,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-27T17:57:42+00:00",
    "reason": "P2 b4 ccb0c626: linux record copied from the Windows record (G4 re-checks on Linux)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-27T18:55:07+00:00",
+   "reason": "P2 b4 slice 2: lazy body lex / parse for summarized units; new bodies_unparsed counter"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-27T18:55:07+00:00",
+   "reason": "P2 b4 slice 2: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
   }
  ]
 }
