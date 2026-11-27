@@ -23439,7 +23439,31 @@ std::string generic_names(const std::vector<GenericParam>& generics) {
         text += text.empty() ? "<" : ",";
         text += g.linear ? "linear " : "";
         text += g.ref ? "ref " : "";
+        text += g.const_type ? "const " : "";
         text += g.name;
+        // D-P2.20 audit: everything an importer's check of `S<X>` / `f<X>` / `I<X>` reads: a
+        // const param's type, the bounds (with written interface args and `Fn(A): R`
+        // signatures) and an interface param's default.
+        if (g.const_type) {
+            text += ':' + g.const_type->name.str();
+        }
+        for (size_t i = 0; i < g.bounds.size(); ++i) {
+            text += (i ? '+' : ':') + g.bounds[i];
+            if (i < g.bound_args.size() && g.bound_args[i]) {
+                text += '[';
+                for (const auto& a : *g.bound_args[i]) {
+                    text += a.type.name.str() + ';';
+                }
+                text += ']';
+            }
+        }
+        if (g.fn_bound) {
+            text += std::string(" fn") + (g.fn_bound_mutable ? "mut" : "") +
+                    (g.fn_bound_once ? "once" : "") + '=' + g.fn_bound->name.str();
+        }
+        if (g.default_type) {
+            text += '=' + g.default_type->name.str();
+        }
     }
     return text.empty() ? text : text + ">";
 }
@@ -23578,14 +23602,28 @@ struct ConstFnSpeller {
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
+    // H3.1b (D693, L30): built-in directives change layout, private fields included.
+    const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
+        for (const auto& a : list) {
+            out << " @" << a.space << "::" << a.name;
+            if (a.number) {
+                out << '(' << *a.number << ')';
+            } else if (a.text) {
+                out << "(\"" << a.text->size() << ':' << *a.text << "\")";
+            }
+        }
+    };
     for (const auto& enumeration : module.enumerations) {
         out << "enum " << enumeration.name << generic_names(enumeration.generics)
             << " public=" << enumeration.public_symbol
             << " copyable=" << enumeration.type.copyable()
             << " cleanup=" << enumeration.type.needs_cleanup()
-            << " results=" << enumeration.type.contains_result() << " {";
+            << " results=" << enumeration.type.contains_result();
+        // D-P2.20 audit: `linear` (E0208) / `ref` (E0207) decide an importer's check.
+        out << (enumeration.linear ? " linear" : "") << (enumeration.ref_enum ? " ref" : "") << " {";
         for (const auto& variant : enumeration.variants) {
-            out << variant.name << (variant.wraps ? " wraps{" : "{");
+            // An inactive (gated off) variant keeps its tag but no importer may name it.
+            out << variant.name << (variant.inactive ? " off" : "") << (variant.wraps ? " wraps{" : "{");
             for (const auto& field : variant.fields) {
                 out << field.name << ':' << field.type.name << " public=" << field.public_symbol
                     << ';';
@@ -23607,17 +23645,16 @@ std::string interface_text(const Module& module) {
         if (structure.distinct) {
             out << " distinct"; // H3.1c: D is T's ABI, and no fields / initializer (D705)
         }
-        // H3.1b (D693, L30): built-in directives change layout, private fields included.
-        const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
-            for (const auto& a : list) {
-                out << " @" << a.space << "::" << a.name;
-                if (a.number) {
-                    out << '(' << *a.number << ')';
-                } else if (a.text) {
-                    out << "(\"" << a.text->size() << ':' << *a.text << "\")";
-                }
+        // D-P2.20 audit: kinds an importer's check reads (E0207 ref storage, reflect queries,
+        // opaque use), and a c enum's members, whose values an importer folds (`E.a`).
+        out << (structure.ref_struct ? " ref" : "") << (structure.reflect ? " reflect" : "")
+            << (structure.c_opaque ? " opaque" : "");
+        if (structure.c_enum) {
+            out << " cenum";
+            for (const auto& member : structure.c_enum_members) {
+                out << ' ' << member.name << '=' << member.value;
             }
-        };
+        }
         directives(structure.annotations);
         out << " {";
         for (const auto& field : structure.fields) {
@@ -23651,27 +23688,57 @@ std::string interface_text(const Module& module) {
                 << alias.resolved->name << '\n';
         }
     }
+    // D-P2.20 (b5 audit): a pub static / `extern C let|var` is read in place by importers: its
+    // type (layout, check; size and placement follow from it), the storage an importer's
+    // declaration spells (symbol, thread-local, `@layout::align`, `@link::dllimport`) and `var`
+    // (writes). Signature-phase fields only: a summary prediction reads this text before the
+    // defining unit's bodies run. The initializer image is not here: importers never fold one.
+    for (const auto& g : module.globals) {
+        if (!g.public_symbol || (!g.is_static && !g.c_extern)) {
+            continue;
+        }
+        out << (g.c_extern ? "extern " : "static ") << g.name << ':' << g.type.name
+            << " link=" << g.link_name << " var=" << g.mutable_binding
+            << " tls=" << g.per_thread;
+        directives(g.annotations);
+        out << '\n';
+    }
+    // SO.2 (D939): `pub(std)` names refuse importers outside shipped std (E0111).
+    for (const auto& [name, written] : module.std_only) {
+        (void)written;
+        out << "std_only " << name << '\n';
+    }
     // R4c c2: an impl elsewhere checks against these (unresolved spellings, Self kept); a
     // module without interfaces / impls keeps its text byte for byte (D567).
     for (const auto& interface : module.interfaces) {
         if (!interface.public_symbol) {
             continue;
         }
-        out << (interface.unsafe_interface ? "unsafe " : "") << "interface " << interface.name;
-        for (const auto& g : interface.generics) {
-            out << (&g == &interface.generics.front() ? '<' : ',') << g.name;
-        }
-        out << (interface.generics.empty() ? "" : ">") << " {";
+        // D-P2.20 audit: generics with their bounds / defaults, associated type bounds,
+        // associated consts and every requirement flag an impl or a caller elsewhere checks.
+        out << (interface.unsafe_interface ? "unsafe " : "") << "interface " << interface.name
+            << generic_names(interface.generics) << " {";
         for (const auto& a : interface.types) {
-            out << (a.ref ? "ref type " : "type ") << a.name << ';'; // DF.3b, crux-deep-9
+            out << (a.ref ? "ref type " : "type ") << a.name // DF.3b, crux-deep-9
+                << generic_names(a.bound) << ';';
+        }
+        for (const auto& c : interface.constants) {
+            out << "const " << c.name << ':' << c.type.name << ';';
         }
         for (const auto& r : interface.requirements) {
-            out << "fn " << r.name << '(';
+            out << "fn " << r.name << generic_names(r.generics) << '(';
             for (const auto& p : r.parameters) {
-                out << p.type.name << ',';
+                out << (p.params ? "params " : "") << p.type.name << ',';
             }
-            out << "):" << r.result.name << " from=" << r.borrow_from
-                << " unsafe=" << r.unsafe_function << ';';
+            out << "):" << r.result.name << " from=" << r.borrow_from;
+            for (const auto& more : r.borrow_from_more) {
+                out << ',' << more;
+            }
+            for (const auto& field : r.borrow_from_fields) {
+                out << '.' << field;
+            }
+            out << " unsafe=" << r.unsafe_function << " never=" << r.never_result
+                << " async=" << r.async_function << r.generator << ';';
         }
         out << "}\n";
     }
@@ -23753,7 +23820,8 @@ std::string interface_text(const Module& module) {
             }
             out << '(';
             for (const auto& p : f.parameters) {
-                out << p.type.name << ',';
+                // D-P2.20 audit: a `params` slice packs the caller's trailing arguments.
+                out << (p.params ? "params " : "") << p.type.name << ',';
             }
             if (f.c_variadic) {
                 out << "...,";
@@ -23766,9 +23834,17 @@ std::string interface_text(const Module& module) {
                 for (const size_t field : f.borrow_field) {
                     out << '.' << field;
                 }
+                // D-P2.20 audit (R4-14): `from a, b` -- the caller's borrow check unions
+                // every listed input's loans.
+                if (f.borrow_sources_more) {
+                    for (const size_t more : *f.borrow_sources_more) {
+                        out << ',' << more;
+                    }
+                }
             } else {
                 out << "non_escaping";
             }
+            out << (f.borrow_carried ? " carried" : "");
             out << " replace=";
             for (bool replaces : f.replaces_parameters) {
                 out << replaces;
@@ -23781,6 +23857,12 @@ std::string interface_text(const Module& module) {
                 << " features=";
             for (const auto& feature : f.target_features) {
                 out << feature << ',';
+            }
+            // D-P2.20 audit: an `extern` / `export C fn` is called by its C symbol
+            // (`@link::name`), which no other surface field spells.
+            if (f.c_abi != Function::CAbi::None) {
+                out << " link=" << f.link_name;
+                directives(f.annotations);
             }
             out << '\n';
             // D787 (crux-deep-11): an importer's lowering inlines a projection body, so the
@@ -23936,7 +24018,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-12\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-13\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.
@@ -24073,7 +24155,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         std::ranges::sort(folded);
         folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
         Hasher hasher;
-        hasher.update("crux-iface-2\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-iface-3\n").update(std::to_string(text.size()) + '\n').update(text);
         for (const auto digest : folded) {
             hasher.update(digest);
         }
