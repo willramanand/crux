@@ -13,6 +13,12 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 Systems/hardware rules: folded into `docs/Crux_Language_Spec.md` (phases H1-H9; calls SH1-SH36 = spec Appendix A).
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
+**Order now (user 2026-11-27, supersedes the notes below where they conflict):** self-hosting S2-S6 -> backlog.
+Finish Crux features (L-7, H7 + H7m, R9 async, H9.3d COM slice 2, every open RF2.d friction row) -> Rhift + Ptah
+adoption prompts -> **P2 compile speed phase** -> only when compile speed is satisfactory (user call): Vortex go
+(checklist in `## V` `### Vortex go`). Vortex runs as its own agent in its own repo; this repo then keeps one lane on
+friction standby.
+
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
   H9 Win/Linux part (H9.0-H9.3 + H9.6; done h9-6 2026-11-25, H9.3d carried to after H6.1; H2 + H3 done by lane B meanwhile, see Split 2) -> **HX2** (light: soundness + net / save / untrusted-input lines
@@ -988,6 +994,12 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 
+User 2026-11-27: P2 = compile speed phase, runs after the current feature set, before Vortex. Targets (1M T1 bench,
+Win, vs C++ twin; baseline 11-19 in parentheses): O0 one-body < 1 s (6.7 s; cpp 0.57 s), O0 public edit < 2 s
+(7.8 s; cpp 2.1 s), O2 cold ~ C++ twin (301 s; cpp 40 s), O2 incremental, new Vortex-size gate (~750k generated mix
+incl. ~350k `test` lines, generics-heavy) vs C++ twin. Step 0 = measure where the O0 ~7 s incremental floor goes.
+Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
+
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel
@@ -1890,6 +1902,17 @@ experiments X1-X6). Old module-port plan: doc Appendix A. Position (user 2026-11
 fully during the rewrite (D-V5). Hybrid world (D-V4) + monorepo with `strata` package (D-V1 / D-V3) accepted.
 Engine `kiln` (D-V2), optional `kiln_ecs` (D-V7), UI = Ptah (D-V8). Perf: parity with C++ or better on every
 budget = merge gate (user 2026-11-22, doc §4.2).
+
+### Vortex go (user 2026-11-27: all ticked -> user starts the Vortex agent with the lead's kickoff prompt)
+- [ ] L-7 const fn slices 4b + 5 merged (`VertexLayout.of<T>()` shape)
+- [ ] H7.5 slice 3 -> H7.6, H7.8-H7.10 merged; H7m vec / mat / quat math
+- [ ] R9 async (`docs/architecture/async.md` Steps) merged
+- [ ] H9.3d COM slice 2 (Ptah P-006) merged
+- [ ] Every open Rhift F-0NN / Ptah P-0NN friction row closed (RF2.d.N)
+- [ ] Rhift + Ptah adoption prompts sent; both agents report workarounds dropped
+- [ ] P2 compile speed targets met (user calls "satisfactory")
+- [ ] Main gated (G1, G8, G2, G7, G3) + pushed; `vortex-cc` worktree built at that tip (Release crux.exe / cruxc.exe)
+- [ ] Vortex agent logs build speed per phase vs C++ (kickoff prompt section "Build speed log")
 - [x] V0 Design doc `vortex-rewrite.md` (evidence, layers, world options, strategy, steps, Calls D-V1-D-V12)
 - [x] V0b Next-gen feature matrix + Rhift requirements + DX / robustness plans (doc §2.0 D-V13: game never held
       back by the engine; modern, robust, performant, excellent DX). Docs only; can run before G4. Done 2026-11-22:
