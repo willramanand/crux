@@ -1836,8 +1836,9 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
           type aliases; P-011 (Ptah) block arms incl. diverging `return` in value-producing `match`
           (slice 1 `rf2d-2`: F-041, F-031, F-030; slice 2 `rf2d-2b`: P-011 leaving block arms D1068,
           F-035; break / continue arms + debt: hardening-debt.md `## RF2.d.2 slice 1`)
-    - [ ] RF2.d.3 [linear] F-037 `<linear T>` on `memory::replace` / `swap`, `ArrayList` queries + indexing,
-          `Store<T>` (spec §6)
+    - [x] RF2.d.3 [linear] F-037 `<linear T>` on `memory::replace` / `swap`, `ArrayList` queries + indexing,
+          `Store<T>` (spec §6) (`rf2d-3`: D1069-D1071; `Store<T>` not in std yet (R5), same rule when it
+          lands; debt: hardening-debt.md `## RF2.d.3`)
     - [ ] RF2.d.4 [bind-c / FFI] F-029 D-C360 taint through synthesized `c union`s; F-032 COM `HRESULT` positive
           status codes (overlay `status = true` -> `Result<HResult, HResult>`); F-033 follow-up `ArrayList` of
           union structs test
