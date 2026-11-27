@@ -16,8 +16,9 @@ namespace crux {
 struct CHeaderOptions {
     // The header's file name (`cmath.h`): the include guard and macro prefix derive from it.
     std::string file_name;
-    // A Windows DLL: prototypes are `__declspec(dllimport)` (`<PREFIX>_API`).
-    bool dll_import = false;
+    // A shared library: `<PREFIX>_API` = `__declspec(dllimport)` under `_WIN32`, default
+    // visibility under GCC / clang otherwise (F-039: the same bytes on every target).
+    bool shared = false;
 };
 struct CHeader {
     std::string text;

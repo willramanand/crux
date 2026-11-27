@@ -2255,6 +2255,14 @@ struct Program {
     // Optional editor output: when set, checking records use-site -> declaration links.
     ResolutionIndex* resolutions = nullptr;
 };
+// RF2.d.5 (F-038, D-C387): a library's C API = the `export C fn`s of the root package (the
+// package of units[0]). A dependency package's `export C fn` keeps its C symbol and calling
+// convention (C code in the program links to it) but is no DLL / .so export and stays out of
+// `--emit-header`, so a dependency's C callbacks cannot leak their types into the header.
+inline bool library_export(const Program& program, const Unit& unit, const Function& f) {
+    return f.c_abi == Function::CAbi::Export && !f.instance && !unit.shipped_std &&
+           (program.units.empty() || unit.package_id == program.units[0]->package_id);
+}
 // The unit a module-path prefix names from `unit` (checker exact_module, shared with the LSP):
 // this module's logical name, an import alias or an import path; null = none. Interface bounds
 // and impl interfaces resolve through it only (interfaces are not importable by symbol, E0110).

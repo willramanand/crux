@@ -1133,9 +1133,8 @@ static int run_compiler(int argc, char** argv) {
             }
             // RF2.b1 (D-C382): generated from the checked program; written after the link.
             if (!header_path.empty()) {
-                auto header = c_header(program, {header_path.filename().string(),
-                                                 library_kind == "shared" &&
-                                                     std::string_view(selected->os) == "windows"});
+                auto header =
+                    c_header(program, {header_path.filename().string(), library_kind == "shared"});
                 header_text = std::move(header.text);
                 header_abi_symbol = std::move(header.abi_symbol);
             }
@@ -1909,7 +1908,7 @@ static int run_compiler(int argc, char** argv) {
                     std::string script = "{\n  global:\n";
                     for (const auto& unit : program.units) {
                         for (const auto& f : unit->module.functions) {
-                            if (f.c_abi == Function::CAbi::Export) {
+                            if (library_export(program, *unit, f)) {
                                 script += "    " + f.link_name + ";\n";
                             }
                         }

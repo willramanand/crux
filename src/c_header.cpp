@@ -183,17 +183,13 @@ std::optional<std::pair<bool, uint64_t>> enum_value(const std::string& text) {
 class Writer {
   public:
     Writer(const Program& program, const CHeaderOptions& options)
-        : program(program), prefix(macro_prefix(options.file_name)),
-          dll_import(options.dll_import) {}
+        : program(program), prefix(macro_prefix(options.file_name)), shared(options.shared) {}
 
     CHeader run() {
         std::vector<std::pair<const Unit*, const Function*>> exports;
         for (const auto& unit : program.units) {
-            if (unit->shipped_std) {
-                continue;
-            }
             for (const auto& f : unit->module.functions) {
-                if (f.c_abi == Function::CAbi::Export && !f.instance) {
+                if (library_export(program, *unit, f)) {
                     exports.emplace_back(unit.get(), &f);
                 }
             }
@@ -210,7 +206,7 @@ class Writer {
   private:
     const Program& program;
     std::string prefix;
-    bool dll_import;
+    bool shared;
     const Unit* at_unit = nullptr;
     Span at_span;
     // C name -> the internal name that owns it (one C name, one type).
@@ -534,8 +530,18 @@ class Writer {
                "_ALIGNAS(N) alignas(N)\n#else\n#define " + prefix +
                "_STATIC_ASSERT _Static_assert\n#define " + prefix + "_ALIGNOF(T) _Alignof(T)\n" +
                "#define " + prefix + "_ALIGNAS(N) _Alignas(N)\n#endif\n";
-        out += "#define " + prefix + "_API" + (dll_import ? " __declspec(dllimport)" : "") +
-               "\n\n#if defined(__cplusplus)\nextern \"C\" {\n#endif\n\n";
+        // F-039: one header for every target of a shared library (a repo shared by a Windows
+        // and a Linux build gets the same bytes), so the import spelling is chosen by the C
+        // compiler, not by the build that wrote the header.
+        if (shared) {
+            out += "#if defined(_WIN32)\n#define " + prefix +
+                   "_API __declspec(dllimport)\n#elif defined(__GNUC__)\n#define " + prefix +
+                   "_API __attribute__((visibility(\"default\")))\n#else\n#define " + prefix +
+                   "_API\n#endif\n";
+        } else {
+            out += "#define " + prefix + "_API\n";
+        }
+        out += "\n#if defined(__cplusplus)\nextern \"C\" {\n#endif\n\n";
         if (!simd_types.empty()) {
             out += simd_types;
         }
@@ -554,7 +560,7 @@ class Writer {
                "the header with the library (cruxc --emit-header).\n" +
                prefix + "_API extern const unsigned char " + symbol +
                ";\n#if defined(_MSC_VER)\n#pragma comment(linker, \"/include:" +
-               (dll_import ? "__imp_" : "") + symbol +
+               (shared ? "__imp_" : "") + symbol +
                "\")\n#else\nstatic const unsigned char* const " + prefix +
                "_crux_abi_ref __attribute__((used)) = &" + symbol + ";\n#endif\n";
         out += "\n#if defined(__cplusplus)\n}\n#endif\n\n#endif // " + guard + "\n";
