@@ -2284,3 +2284,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 ## RF2.d.1 (review nits, lead 2026-11-26)
 - nit: src/checker.cpp:1750 canonical_type_text hashes FnPointer params twice (name already spells signature);
   changes existing fn-pointer instance symbols for no gain.
+## RF2.d.2 slice 1 language friction (rf2d-2, one lane)
+- [ ] checker | F-041: `T? = null` default tested same module only (debug + release); cross-module / cross-package default use of an optional null not tested | src/crux.hpp composite_constant
+- [ ] checker | F-031: alias call rewrite needs the caller to spell the target template (own module, imported symbol, imported module alias); an alias imported from another module whose target module the caller does not import stays E0110 | src/checker.cpp alias_owner_call / spelling_from_unit
+- [ ] checker | F-031: non-generic alias of a generic instance + method's own args (`Alias.m<T>()`) not rewritten (type args already on the method) | src/checker.cpp alias_owner_call
+- [ ] parser | F-030: owner params come from a token scan (`struct|enum Name <..>`), not the parsed declaration; enum variant payload fields do not scope the enum's params yet; a failed struct body (Stop) leaves type_parameter_names set until the next fn | src/parser.cpp owner_params
+- [ ] checker | F-030: R4-2 bounded projections (`B.Device` with `type Device: D;`) in generic struct methods not tested (resolve_bounds function_bounds=false for struct generics) | src/checker.cpp resolve_bounds
+- [ ] checker | P-011 not done (slice 2): value-match block arms need borrow checker support (borrow_cfg.cpp expression Match arms, borrowing.cpp Step::ArmExpr + sparse value-match path assume `arm.expr`); checker draft = leave-only block arms (D1068) | src/borrow_cfg.cpp:299, src/borrowing.cpp:5508
+- [ ] checker | F-035 not done (slice 2): fn / &Fn types over generic params; substitute(), template field map (project_associated), unify + clone pass must recurse FnPointer params / Fn interface params before lifting E0901 | src/checker.cpp:3352

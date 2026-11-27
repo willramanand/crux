@@ -1834,6 +1834,8 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
           F-031 `type` alias transparent for static calls + contextual `.variant | .variant` on `Flags<E>`;
           F-041 `T? = null` field default for composite T; F-035 `fn` / `&Fn` types over generic params + generic
           type aliases; P-011 (Ptah) block arms incl. diverging `return` in value-producing `match`
+          (slice 1 done `rf2d-2`: F-041, F-031, F-030; slice 2 left: P-011 borrow-checker arm bodies,
+          F-035; hardening-debt.md `## RF2.d.2 slice 1`)
     - [ ] RF2.d.3 [linear] F-037 `<linear T>` on `memory::replace` / `swap`, `ArrayList` queries + indexing,
           `Store<T>` (spec §6)
     - [ ] RF2.d.4 [bind-c / FFI] F-029 D-C360 taint through synthesized `c union`s; F-032 COM `HRESULT` positive
