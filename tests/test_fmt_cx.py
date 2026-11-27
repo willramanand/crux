@@ -36,9 +36,8 @@ LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
 LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
 WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
-# Known fmt-cx gaps (each a docs/hardening-debt.md row): fmt-cx refuses `async fn` / `await`
-# (FMT0003, debt `R9 s3`); drop the entry when fmt-cx parses async.
-GAP_FILES = {"tests/debugger/async.cx"}
+# Known fmt-cx gaps (each a docs/hardening-debt.md row); none open.
+GAP_FILES = set()
 # D-C261: `crux fmt` runs fmt-cx when it sits beside crux; this harness compares fmt-cx against the
 # C++ formatter, so every `crux fmt` it spawns takes the C++ oracle path.
 os.environ["CRUX_FMT_ENGINE"] = "cxx"
