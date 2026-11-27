@@ -31,6 +31,9 @@ Ops (a sequence starts from a fresh copy of the base project and one cold build)
            `rexp_get(r: Rexp)` reader, the provider `pub import`s both, main builds a `Rexp` and
            calls the reader through the provider; the op swaps Rexp's two fields (a layout edit
            main sees only through the provider's re-exports, P2 b5 fix)
+  static   (--static only) the static overlay: the provider's first import gets `Sroot`, the
+           provider a `pub static SROOT` of it, main reads `SROOT.a`; the op swaps Sroot's two
+           fields (a layout edit main sees only through the provider's static, D-P2.20 audit)
 Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
 replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
 {seed, sequence, size, lines, modules, max_ops, ops, failure}); `--replay FILE` runs those first, then
@@ -47,7 +50,7 @@ Usage:
   python -I scripts/incremental_fuzz.py --crux PATH/crux[.exe] --work DIR [--seed 1]
       [--sequences 500] [--first 0] [--max-ops 6] [--size 10k] [--lines N --modules N]
       [--log FILE] [--regressions FILE] [--replay FILE] [--time-limit S] [--stop-file PATH]
-      [--generic] [--flags] [--reexport]
+      [--generic] [--flags] [--reexport] [--static]
 """
 import argparse
 import hashlib
@@ -114,6 +117,13 @@ def reexport_struct(order):
             "pub fn rexp_get(r: Rexp): u64 {\n    return r.a;\n}\n").encode()
 
 
+def static_struct(order):
+    """D-P2.20 audit: the static overlay's struct in the provider's first import; `order` permutes
+    its fields (main reads the provider's `SROOT.a`: 5 in every order)."""
+    fields = {"a": "    pub a: u64;\n", "b": "    pub b: u32;\n"}
+    return ("\npub struct Sroot {\n" + "".join(fields[f] for f in order) + "}\n").encode()
+
+
 REEXPORT_STATES = ("ab", "ba")
 FFLAG_STATES = ("plain", "unsafe", "feature")  # fflag; the last two make main's check fail
 FSTOP_STATES = ("never", "plain")
@@ -134,9 +144,10 @@ class Project:
     `gmix<T>` appended to the first module main imports, called from main at u64 and bool; + the
     flag overlay: `fflag` / `fstop` appended there, called from main; + the re-export overlay:
     `Rexp` / `rexp_get` appended to that module's first import, re-exported by `pub import`
-    lines in the provider, called from main through the provider)."""
+    lines in the provider, called from main through the provider; + the static overlay: `Sroot`
+    appended to that same first import, a `pub static SROOT` of it in the provider, read by main)."""
 
-    def __init__(self, root, variants, generic=False, flags=False, reexport=False):
+    def __init__(self, root, variants, generic=False, flags=False, reexport=False, static=False):
         self.root = root
         self.variants = variants
         self.variant = ("none", 1)
@@ -144,6 +155,7 @@ class Project:
         self.generic = 1 if generic else 0  # gmix body salt; 0 = no overlay
         self.flags = ("plain", "never") if flags else None  # (fflag, fstop) states; None = no overlay
         self.reexport = REEXPORT_STATES[0] if reexport else None  # Rexp field order; None = no overlay
+        self.static = REEXPORT_STATES[0] if static else None  # Sroot field order; None = no overlay
         self.history = []
         base, _ = variants.get("none", 1)
         self.leaves = sorted(path for path, data in base.items()
@@ -151,25 +163,25 @@ class Project:
         self.importers = sorted(path for path, data in base.items()
                                 if path.endswith(".cx") and module_imports(data))
         self.main = next((path for path in sorted(base) if path.endswith("/src/main.cx")), None)
-        if generic or flags or reexport:
+        if generic or flags or reexport or static:
             if self.main is None:
-                raise SetupError("no main.cx for the generic / flag / re-export overlay")
+                raise SetupError("no main.cx for the generic / flag / re-export / static overlay")
             provider = module_imports(base[self.main])[0].split("::")[-1]
             found = [path for path in base if Path(path).stem == provider and path.endswith(".cx")]
             if len(found) != 1:
                 raise SetupError(f"generic overlay: {len(found)} files for module {provider}")
             self.provider = (found[0], provider)
-        if reexport:
+        if reexport or static:
             imports = module_imports(base[self.provider[0]])
             if not imports:
-                raise SetupError(f"re-export overlay: provider {self.provider[1]} imports nothing")
+                raise SetupError(f"re-export / static overlay: provider {self.provider[1]} imports nothing")
             stem = imports[0].split("::")[-1]
             found = [path for path in base if Path(path).stem == stem and path.endswith(".cx")]
             if len(found) != 1:
-                raise SetupError(f"re-export overlay: {len(found)} files for module {stem}")
+                raise SetupError(f"re-export / static overlay: {len(found)} files for module {stem}")
             self.origin = (found[0], imports[0])  # (defining file, path as the provider spells it)
         self.ops = (OPS + (("generic",) if generic else ()) + (("flag",) if flags else ())
-                    + (("reexport",) if reexport else ()))
+                    + (("reexport",) if reexport else ()) + (("static",) if static else ()))
 
     def failing(self):
         """The flag overlay's current state makes main's check fail (E0830 / E0851)."""
@@ -213,6 +225,18 @@ class Project:
             if ret not in files[self.main]:
                 raise SetupError("re-export overlay: main has no return line")
             files[self.main] = files[self.main].replace(ret, calls + ret)
+        if self.static:
+            origin, spelled = self.origin
+            path, module = self.provider
+            files[origin] = files[origin] + static_struct(self.static)
+            stem = spelled.split("::")[-1]
+            files[path] = files[path] + (f"\npub static SROOT: {stem}::Sroot = {stem}::Sroot {{ a: 5, b: 9 }};\n"
+                                         ).encode()
+            calls = (f"    if ({module}::SROOT.a != 5) {{\n        return 203;\n    }}\n").encode()
+            ret = b"    return (total % 200) as i32;\n"
+            if ret not in files[self.main]:
+                raise SetupError("static overlay: main has no return line")
+            files[self.main] = files[self.main].replace(ret, calls + ret)
         return files, expected
 
     def write(self, keep_mtime=False):
@@ -231,7 +255,7 @@ class Project:
         return changed
 
     def snapshot(self):
-        return (self.variant, list(self.added), self.generic, self.flags, self.reexport)
+        return (self.variant, list(self.added), self.generic, self.flags, self.reexport, self.static)
 
     def apply(self, op, rng):
         """Applies `op`; returns a short description (or None when it does not apply here)."""
@@ -244,10 +268,10 @@ class Project:
             self.variant = (edit, salt)
             return f"gen {edit} {salt} ({len(self.write())} files)"
         if op == "revert":
-            self.variant, self.added, self.generic, self.flags, self.reexport = (
+            self.variant, self.added, self.generic, self.flags, self.reexport, self.static = (
                 self.history.pop() if self.history else
                 (("none", 1), [], 1 if self.generic else 0, ("plain", "never") if self.flags else None,
-                 REEXPORT_STATES[0] if self.reexport else None))
+                 REEXPORT_STATES[0] if self.reexport else None, REEXPORT_STATES[0] if self.static else None))
             return f"revert ({len(self.write())} files)"
         if op == "touch":
             path = rng.pick(sorted(self.desired()[0]))
@@ -304,6 +328,10 @@ class Project:
             self.history.append(self.snapshot())
             self.reexport = REEXPORT_STATES[1 - REEXPORT_STATES.index(self.reexport)]
             return f"reexport {self.reexport} ({len(self.write())} files)"
+        if op == "static":
+            self.history.append(self.snapshot())
+            self.static = REEXPORT_STATES[1 - REEXPORT_STATES.index(self.static)]
+            return f"static {self.static} ({len(self.write())} files)"
         raise ValueError(op)
 
 
@@ -379,8 +407,8 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     if app_root.exists():
         retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
-    project = Project(app_root, variants, args.generic, args.flags, args.reexport)
-    if args.generic or args.flags or args.reexport:
+    project = Project(app_root, variants, args.generic, args.flags, args.reexport, args.static)
+    if args.generic or args.flags or args.reexport or args.static:
         project.write()  # the overlays on the base copy before the cold build
     app = app_root / "app"
     timings = work / "timings.json"
@@ -442,6 +470,9 @@ def main(argv=None):
     parser.add_argument("--reexport", action="store_true",
                         help="P2 b5 fix: add the Rexp `pub import` overlay and the `reexport` op "
                              "(field order toggles seen only through re-exports)")
+    parser.add_argument("--static", action="store_true",
+                        help="D-P2.20 audit: add the Sroot `pub static` overlay and the `static` op "
+                             "(field order toggles seen only through the provider's static)")
     args = parser.parse_args(argv)
     crux = Path(args.crux).resolve()
     if not crux.is_file():
@@ -455,9 +486,9 @@ def main(argv=None):
         for entry in json.loads(Path(args.replay).read_text()):
             jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
                          entry.get("max_ops", args.max_ops), entry.get("ops", []), entry.get("generic", False),
-                         entry.get("flags", False), entry.get("reexport", False)))
+                         entry.get("flags", False), entry.get("reexport", False), entry.get("static", False)))
     jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None, args.generic, args.flags,
-              args.reexport)
+              args.reexport, args.static)
              for number in range(args.first, args.first + args.sequences)]
     started = time.monotonic()
     log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
@@ -466,7 +497,7 @@ def main(argv=None):
     failures = done = ops_total = 0
     shapes = {}
     try:
-        for seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport in jobs:
+        for seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport, static in jobs:
             if args.time_limit and time.monotonic() - started > args.time_limit:
                 log.write("stopped: time limit\n")
                 break
@@ -486,7 +517,7 @@ def main(argv=None):
             variants, base_dir = shapes[shape]
             sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops,
                                                   "generic": generic, "flags": flags,
-                                                  "reexport": reexport})
+                                                  "reexport": reexport, "static": static})
             problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
             if recorded is not None and ops_done[:len(recorded)] != recorded:
                 problems.append(f"replay diverged from the recorded ops {recorded}")
@@ -504,7 +535,8 @@ def main(argv=None):
                                   "modules": modules, "max_ops": max_ops, "ops": ops_done, "failure": problems[0][:300],
                                   **({"generic": True} if generic else {}),
                                   **({"flags": True} if flags else {}),
-                                  **({"reexport": True} if reexport else {})})
+                                  **({"reexport": True} if reexport else {}),
+                                  **({"static": True} if static else {})})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
