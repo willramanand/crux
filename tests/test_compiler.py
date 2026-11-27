@@ -19642,7 +19642,8 @@ fn main(): i32 { let op = total(); return 0; }'''
         # R9 step 9 (docs/architecture/async.md `## Worked examples (step 9)`): the Rhift
         # FenceWait / PresentWait leaves over OS events plus Ptah timer sleeps, one async fn
         # under OsReactor.block_on, while a thread plays the GPU. Exit 0 = every wait finished
-        # in order and no registration is left behind.
+        # in order, no registration is left behind and at least one wait slept on a reactor
+        # registration (exit 4 = only the spin path ran).
         src = (ROOT / "examples" / "async" / "frame_loop.cx").read_text(encoding="utf-8")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):

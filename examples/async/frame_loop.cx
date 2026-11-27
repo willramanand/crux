@@ -46,12 +46,15 @@ fn event_new(): usize {
     }
 }
 
+const EFD_CLOEXEC: c_int = 524288;
+const EFD_NONBLOCK: c_int = 2048;
+
 @target::family("posix")
 fn event_new(): usize {
     var fd: c_int = -1;
-    // SAFETY: plain syscall; EFD_CLOEXEC | EFD_NONBLOCK.
+    // SAFETY: plain syscall.
     unsafe {
-        fd = eventfd(0, 524288 | 2048);
+        fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     }
     if (fd < 0) {
         return 0;
@@ -114,10 +117,12 @@ fn reset(event: &wait::WaitHandle) {
 
 // ---- The leaves ----
 
-/// What the GPU has finished: the fence value and the last presented frame.
+/// What the GPU has finished: the fence value and the last presented frame. `armed` counts the
+/// waits that went to sleep on a reactor registration (proof the OS-wait path ran, not the spin).
 struct Timeline {
     fence: Atomic<u64>;
     present: Atomic<u64>;
+    armed: Atomic<u64>;
 }
 
 /// The shared leaf body: waits until `counter >= target`. Reset, re-check, then register: a
@@ -126,6 +131,7 @@ struct Timeline {
 /// cancelled wait is never woken.
 ref struct CounterWait {
     counter: &Atomic<u64>;
+    armed: &Atomic<u64>;
     event: &wait::WaitHandle;
     target: u64;
     registration: task::Registration?;
@@ -147,6 +153,8 @@ fn CounterWait.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Err
         ok(r) => {
             if (r == null) {
                 cx.waker().wake();
+            } else {
+                self.armed.store(self.armed.load() + 1);
             }
             self.registration = move r;
         },
@@ -170,6 +178,7 @@ fn fence_wait(timeline: &Timeline, event: &wait::WaitHandle, target: u64): Fence
     return FenceWait {
         wait: CounterWait {
             counter: &timeline.fence,
+            armed: &timeline.armed,
             event: event,
             target: target,
             registration: null
@@ -190,6 +199,7 @@ fn present_wait(timeline: &Timeline, event: &wait::WaitHandle, target: u64): Pre
     return PresentWait {
         wait: CounterWait {
             counter: &timeline.present,
+            armed: &timeline.armed,
             event: event,
             target: target,
             registration: null
@@ -242,7 +252,11 @@ fn main(): i32 {
     let fence = adopt(fence_raw);
     let present = adopt(present_raw);
     let timeline = AtomicShared.new(
-        Timeline { fence: Atomic.new(0 as u64), present: Atomic.new(0 as u64) }
+        Timeline {
+            fence: Atomic.new(0 as u64),
+            present: Atomic.new(0 as u64),
+            armed: Atomic.new(0 as u64)
+        }
     );
     let gpu_timeline = timeline.clone();
     let gpu = thread::start(
@@ -282,6 +296,10 @@ fn main(): i32 {
     }
     if (timeline.get().fence.load() != frames || timeline.get().present.load() != frames) {
         return 3;
+    }
+    // Only the GPU thread's signals finish an armed wait: at least one wait slept in the reactor.
+    if (timeline.get().armed.load() == 0) {
+        return 4;
     }
     return 0;
 }
