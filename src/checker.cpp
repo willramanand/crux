@@ -5340,6 +5340,23 @@ class Checker {
         }
         return pointer ? Type::compose(is_const ? Type::ConstPointer : Type::Pointer, t) : t;
     }
+    // H7.5 slice 4 (D-C395): an immediate operand (`_mm_shuffle_ps(a, b, 0x1B)`, NEON
+    // `vgetq_lane_s32(v, 3)`) is a constant expression of a value clang accepts, else E0852;
+    // lowering bakes it into a per-value thunk.
+    void vendor_immediate(const ArchIntrinsic& row, const std::string& name, size_t index,
+                          const Expr& arg) {
+        const bool known =
+            arg.constant && *arg.constant >= -(Wide(1) << 40) && *arg.constant <= (Wide(1) << 40);
+        if (known && arch_immediate_body(row, static_cast<long long>(*arg.constant))) {
+            return;
+        }
+        s.fail("E0852",
+               name + " argument " + std::to_string(index + 1) + " is an immediate: " +
+                   (arg.constant ? std::string("this value is not accepted")
+                                 : std::string("it must be a constant expression")) +
+                   " (accepted: " + arch_immediate_values(row) + ")",
+               arg.span);
+    }
     bool vendor_intrinsic(E& e) {
         const auto* row = vendor_row(*e);
         if (!row) {
@@ -5369,6 +5386,9 @@ class Checker {
             const Type want = vendor_type(params[i]);
             pointer_taking = pointer_taking || want.pointer();
             expression(e->args[i], want);
+            if (static_cast<int>(i) == row->imm) {
+                vendor_immediate(*row, name, i, *e->args[i]);
+            }
         }
         if (pointer_taking && unsafe_depth == 0) {
             s.fail("E0830",

@@ -150,8 +150,10 @@ nothing. The vector types are `distinct` over `Simd`: `M128.from_repr(v)` wraps 
 while the intrinsic picks the lane width. Each intrinsic carries its features, checked the same
 way as a `@codegen::target_feature` call (E0851 outside a guard, a matching function, the
 profile or `unsafe`). Pointer-taking intrinsics (`_mm_loadu_ps`) need `unsafe` (E0830), and
-naming one on another target is E0802. Intrinsics that take an immediate (`_mm_shuffle_ps`) are
-not available yet.
+naming one on another target is E0802. An intrinsic that takes an immediate (`_mm_shuffle_ps`,
+`_mm_slli_si128`, NEON `vgetq_lane_s32`) takes it as an ordinary argument that must be a
+constant expression (a literal or a `const`) of a value clang accepts; anything else is E0852,
+and the message lists the accepted values (`0..255`, `0..3`).
 
 ```crux run expect-exit=0
 module main;
@@ -171,7 +173,24 @@ fn main(): i32 {
             return 2;
         }
     }
+    let b = M128.from_repr(f32x4.from_array([1.0, 2.0, 3.0, 4.0]));
+    if (x86_64::_mm_shuffle_ps(b, b, 0x1B).repr()[0] != 4.0) {
+        return 3;
+    }
     return 0;
+}
+```
+
+```crux expect-error=E0852
+module main;
+import std::arch::x86_64;
+import std::arch::x86_64::M128;
+
+fn main(): i32 {
+    var pick: i32 = 0x1B;
+    let a = M128.from_repr(f32x4.splat(1.0));
+    let r = x86_64::_mm_shuffle_ps(a, a, pick);
+    return pick;
 }
 ```
 

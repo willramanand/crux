@@ -95,7 +95,7 @@ class Backend {
     std::vector<std::pair<std::string, Callee>> fn_thunk_queue;
     // H7.5: vendor intrinsic thunks (lowering/arch.cpp), each emitted once per module (queue).
     std::set<std::string> vendor_thunks;
-    std::vector<const ArchIntrinsic*> vendor_queue;
+    std::vector<std::pair<const ArchIntrinsic*, long long>> vendor_queue; // row, immediate
     // d4 slice 4 (D756): `own FnOnce` slot-0 thunks: name -> (closure fn, env type).
     struct OnceThunk {
         std::string name, closure;
@@ -455,8 +455,8 @@ class Backend {
     // at env (vtable slot 0 of `&p` as `&Fn`); named after the IR signature, defined once.
     std::string fn_pointer_thunk(const Type& pointer);
     void emit_fn_pointer_thunk(const std::string& name, const Callee& target);
-    const Callee& vendor_thunk(const ArchIntrinsic& row);
-    void emit_vendor_thunk(const ArchIntrinsic& row);
+    const Callee& vendor_thunk(const ArchIntrinsic& row, long long immediate);
+    void emit_vendor_thunk(const ArchIntrinsic& row, long long immediate);
     Value vendor_call(const Expr& e);
     // Slot `index` of a `count`-slot vtable `table` (`&I` / `&Fn(..)` / `own Fn(..)`).
     Value vtable_slot(const Value& table, std::size_t count, std::size_t index);

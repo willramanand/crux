@@ -275,6 +275,13 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   wrapper adds only `from_repr` / `repr` noise (rule 11). Rows whose tags are not all run-time
   detectable (`runtime_feature_bit` aarch64 list) are skipped, not generated unguardable. Alt:
   `distinct Int8x16: i8x16` per C type (Rust `core::arch` shape).
+- D-C395 (H7.5 slice 4) An immediate operand is an ordinary argument that must be a constant
+  expression (E0852 otherwise, message lists the accepted values); lowering emits one thunk per
+  (row, value). Clang is the oracle for which argument is the immediate ("must be a constant
+  integer"), its range, each value (Sema + backend isel) and the result type; the table stores
+  token-shape templates + per-value holes. Domain = one 256-value window bounded by the Crux param
+  type (i8 -> -128..127, else 0..255) intersected with clang's range. Alt: Rust
+  `#[rustc_legacy_const_generics]` const-generic form (needs const generics on fns; same oracle).
 - D-C385 (H7.4) `arch::has_feature` takes a text literal only (E0102 otherwise) and the guard recognises
   only an `&&` chain of such calls as the whole `if` condition (no `let` flags, no `!`, no early-return form).
   Detection word lives in the panic runtime object (runtime/cpu.c `crux_cpu_features`, bit 63 = filled,
@@ -506,3 +513,14 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   debug + release, one guarded call per tag set). Left: immediate / macro intrinsics (E0852; NEON
   `vld1q_*` / lane forms are macros too), skipped row classes, per-row IR diff vs clang, H7.6
   (debt `## H7.5 slice 3`).
+- H7.5 slice 4 (`h7-5d`, fast mode): nits (whole-flag FMA check, per-table `arch` field, manual NEON
+  section). Macro intrinsics (D-C395): `clang -E -dD` surface, types from casts / NEON `__sN` /
+  `__ret` / ACLE vld1-vst1 / callee propagation; clang names the immediate, its range, each value
+  (Sema, then an object compile per value: `Cannot select` refusals dropped) and the result type
+  (`_Static_assert` typeof). Bodies per value -> token-shape templates + holes; features = the
+  tags codegen names with base flags off (header text only as fallback). Tables: x86 4809 rows
+  (macro 1360, immediate 1011), aarch64 2531 (macro 714, immediate 644). Checker E0852 lists the
+  accepted values; lowering emits `crux.arch.NAME.V` per value. Tests
+  `test_vendor_intrinsics_immediates_{run,contexts}`, every_row covers each immediate row at both
+  ends of its range. Left: two-immediate macros, NEON poly / f16 / bf16 / tuple rows, per-row IR
+  diff (debt `## H7.5 slice 4`).

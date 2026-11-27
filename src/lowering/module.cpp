@@ -535,7 +535,8 @@ void Backend::run() {
             continue;
         }
         if (vendor_done < vendor_queue.size()) {
-            emit_vendor_thunk(*vendor_queue[vendor_done++]);
+            const auto [row, immediate] = vendor_queue[vendor_done++];
+            emit_vendor_thunk(*row, immediate);
             continue;
         }
         if (once_thunks_done < once_thunk_queue.size()) {

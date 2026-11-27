@@ -54,6 +54,24 @@ SHIPPED_ENGINE = {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
 os.environ.setdefault("CRUX_INTERNAL_BORROW_SMALL", "0")
 
 
+def arch_rows(table):
+    """(name, tags, result, params) per generated std::arch row (H7.5). An immediate row
+    (CRUX_ARCH_IMM_ROW, D-C395) appears twice, its immediate param spelled `#<value>` for the
+    lowest and the highest accepted value."""
+    text = table.read_text()
+    rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"', text, re.M)
+    for m in re.finditer(r'^CRUX_ARCH_IMM_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)", .*, '
+                         r'(\d+), (-?\d+), ((?:"[^"]*" ?)+)\)$', text, re.M):
+        name, tags, result, params, imm, lo = m.groups()[:6]
+        values = ''.join(re.findall(r'"([^"]*)"', m.group(7))).split(';')
+        accepted = [int(lo) + i for i, v in enumerate(values) if v]
+        for pick in sorted({accepted[0], accepted[-1]}):
+            spelled = params.split(',')
+            spelled[int(imm)] = '#%d' % pick
+            rows.append((name, tags, result, ','.join(spelled)))
+    return rows
+
+
 def slot_ir(slot):
     """A cache slot's --emit-llvm text: ir/<cgu>.ll concatenated in CGU order (P1c D35)."""
     files = sorted((slot / "ir").glob("*.ll"), key=lambda path: int(path.stem))
@@ -29397,11 +29415,13 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                  'M256': 'f32x8.splat(1.0)', 'M256d': 'f64x4.splat(1.0)', 'M256i': 'i64x4.splat(1)',
                  'M512': 'f32x16.splat(1.0)', 'M512d': 'f64x8.splat(1.0)',
                  'M512i': 'i64x8.splat(1)'}
-        rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "[^"]*", "([^"]*)", "([^"]*)"',
-                          table.read_text(), re.M)
+        rows = [(name, result, params) for name, _, result, params in arch_rows(table)]
         self.assertGreater(len(rows), 3000)
+        self.assertGreater(sum('#' in params for _, _, params in rows), 900)  # D-C395
 
         def arg(t):
+            if t.startswith('#'):
+                return t[1:]
             if t.endswith('*'):
                 return 'memory::without_provenance<%s>(64)' % t.replace('const ', '')[:-1]
             if t in reprs:
@@ -29412,9 +29432,9 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         chunks = range(0, len(rows), 100)
         for c in chunks:
             lines.append('fn chunk%d() { unsafe {' % (c // 100))
-            for name, result, params in rows[c:c + 100]:
+            for i, (name, result, params) in enumerate(rows[c:c + 100]):
                 call = 'x86_64::%s(%s)' % (name, ', '.join(arg(p) for p in params.split(',') if p))
-                lines.append('    %s;' % call if result == 'void' else '    let r_%s = %s;' % (name, call))
+                lines.append('    %s;' % call if result == 'void' else '    let r%d = %s;' % (i, call))
             lines.append('} }')
         lines.append('fn main(): i32 {')
         lines += ['    chunk%d();' % (c // 100) for c in chunks]
@@ -29440,8 +29460,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         # detectable feature, so the guard E0851 asks for is never refused by E0802. One
         # guarded call per distinct tag set (a row without pointer params where one exists).
         table = ROOT / 'src' / 'codegen' / 'arch_intrinsics.inc'
-        rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"',
-                          table.read_text(), re.M)
+        rows = arch_rows(table)
         reprs = {'M128': 'f32x4.splat(1.0)', 'M128d': 'f64x2.splat(1.0)', 'M128i': 'i64x2.splat(1)',
                  'M256': 'f32x8.splat(1.0)', 'M256d': 'f64x4.splat(1.0)', 'M256i': 'i64x4.splat(1)',
                  'M512': 'f32x16.splat(1.0)', 'M512d': 'f64x8.splat(1.0)',
@@ -29454,6 +29473,8 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         self.assertGreater(len(by_tags), 30)
 
         def arg(t):
+            if t.startswith('#'):
+                return t[1:]
             if t in reprs:
                 return '%s.from_repr(%s)' % (t, reprs[t])
             return '1.0' if t.startswith('f') else '1'
@@ -29523,16 +29544,77 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                                                  target, '--format', 'json'))
                 self.assertIn(code, [d['code'] for d in data['diagnostics']])
 
+    def test_vendor_intrinsics_immediates_run(self):
+        # H7.5 slice 4 (D-C395): macro intrinsics with an immediate take an ordinary constant
+        # argument (a named const too) and run with clang's semantics, debug and release:
+        # shuffle_ps 0x1B, sse4.1 extract_epi32 / round_ps (9 = floor, no exceptions), and
+        # slli_si128 by 4 bytes.
+        if platform.machine().lower() not in ('amd64', 'x86_64'):
+            self.skipTest('x86-64 host only')
+        program = textwrap.dedent("""\
+        module main;
+        import std::arch;
+        import std::arch::x86_64;
+        import std::arch::x86_64::M128;
+        import std::arch::x86_64::M128i;
+
+        const PICK: i32 = 0x1B;
+
+        fn main(): i32 {
+            let a = M128.from_repr(f32x4.from_array([1.0, 2.0, 3.0, 4.0]));
+            let b = M128.from_repr(f32x4.from_array([5.0, 6.0, 7.0, 8.0]));
+            let s = x86_64::_mm_shuffle_ps(a, b, PICK).repr();
+            if (s[0] != 4.0 || s[1] != 3.0 || s[2] != 6.0 || s[3] != 5.0) { return 1; }
+            let v = M128i.from_repr(i64x2.from_array([0x0000000200000001, 0x0000000400000003]));
+            if (arch::has_feature("sse4.1")) {
+                if (x86_64::_mm_extract_epi32(v, 2) != 3) { return 2; }
+                let r = x86_64::_mm_round_ps(M128.from_repr(f32x4.splat(2.5)), 9).repr();
+                if (r[0] != 2.0) { return 3; }
+            }
+            let sh = x86_64::_mm_slli_si128(v, 4).repr();
+            if (sh[0] != 0x0000000100000000) { return 4; }
+            return 0;
+        }
+        """)
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode)
+
+    def test_vendor_intrinsics_immediates_contexts(self):
+        # H7.5 slice 4 (D-C395): an immediate must be a constant expression of a value clang
+        # accepts, else E0852 naming the accepted values, on both vendor modules.
+        x86 = ('module main; import std::arch::x86_64; import std::arch::x86_64::M128; '
+               'fn main(): i32 { let a = M128.from_repr(f32x4.splat(1.0)); var k: i32 = 1; ')
+        self.accept(x86 + 'let r = x86_64::_mm_shuffle_ps(a, a, 255); return k; }')
+        for call in ('x86_64::_mm_shuffle_ps(a, a, k)', 'x86_64::_mm_shuffle_ps(a, a, 256)'):
+            with self.subTest(call=call):
+                self.reject(x86 + 'let r = ' + call + '; return k; }', 'E0852')
+        a64 = ('module main; import std::arch::aarch64; '
+               'fn main(): i32 { let v = i32x4.splat(7); var k: i32 = 1; ')
+        cases = [('aarch64::vgetq_lane_s32(v, 3)', None), ('aarch64::vgetq_lane_s32(v, 4)', 'E0852'),
+                 ('aarch64::vgetq_lane_s32(v, k)', 'E0852'),
+                 ('aarch64::vshlq_n_s32(v, 31).reduce_add()', None)]
+        for call, code in cases:
+            with self.subTest(call=call):
+                data = self.envelope(self.invoke('check', self.fixture(
+                    a64 + 'let r: i32 = ' + call + '; return r + k; }'), '--target',
+                    'linux-arm64', '--format', 'json'))
+                codes = [d['code'] for d in data['diagnostics']]
+                self.assertEqual(codes, [code] if code else [])
+
     def test_vendor_intrinsics_aarch64_every_row(self):
         # H7.5 slice 3 (D-H7.7: aarch64 = no run on this host): every generated NEON row
         # checks, replays and passes AArch64 instruction selection (linux-arm64 objects, debug
         # + release); each distinct tag set is guardable (one has_feature-guarded call).
         table = ROOT / 'src' / 'codegen' / 'arch_intrinsics_aarch64.inc'
-        rows = re.findall(r'^CRUX_ARCH_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"',
-                          table.read_text(), re.M)
+        rows = arch_rows(table)
         self.assertGreater(len(rows), 1500)
+        self.assertGreater(sum('#' in params for _, _, _, params in rows), 600)  # D-C395
+        counter = iter(range(1 << 30))
 
         def arg(t):
+            if t.startswith('#'):
+                return t[1:]
             if t.endswith('*'):
                 return 'memory::without_provenance<%s>(64)' % t.replace('const ', '')[:-1]
             if 'x' in t:
@@ -29541,7 +29623,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
 
         def call(name, result, params):
             text = 'aarch64::%s(%s)' % (name, ', '.join(arg(p) for p in params.split(',') if p))
-            return '%s;' % text if result == 'void' else 'let r_%s = %s;' % (name, text)
+            return '%s;' % text if result == 'void' else 'let r%d = %s;' % (next(counter), text)
         lines = ['module main;', 'import std::arch;', 'import std::arch::aarch64;',
                  'import std::memory;']
         chunks = range(0, len(rows), 100)

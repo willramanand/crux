@@ -308,10 +308,20 @@ struct Replay {
     }
 };
 
+// `crux.arch._mm_add_ps`; an immediate row gets one thunk per value (`.._mm_shuffle_ps.27`,
+// negative `.m3`), since the value changes the IR (D-C395).
+std::string thunk_name(const ArchIntrinsic& row, long long immediate) {
+    std::string name = "crux.arch." + std::string(row.name);
+    if (row.imm >= 0) {
+        name += immediate < 0 ? ".m" + std::to_string(-immediate) : "." + std::to_string(immediate);
+    }
+    return name;
+}
+
 } // namespace
 
-const Callee& Backend::vendor_thunk(const ArchIntrinsic& row) {
-    const std::string name = "crux.arch." + std::string(row.name);
+const Callee& Backend::vendor_thunk(const ArchIntrinsic& row, long long immediate) {
+    const std::string name = thunk_name(row, immediate);
     if (vendor_thunks.insert(name).second) {
         Replay parse{types, fn, row.name, {}};
         Callee thunk{name, parse.type(row.ir_result), {}, {}, {}};
@@ -325,13 +335,13 @@ const Callee& Backend::vendor_thunk(const ArchIntrinsic& row) {
             thunk.pointees.push_back(wide(t) ? t : IrType());
         }
         module.declare(thunk);
-        vendor_queue.push_back(&row);
+        vendor_queue.emplace_back(&row, immediate);
     }
     return module.callee(name);
 }
 
-void Backend::emit_vendor_thunk(const ArchIntrinsic& row) {
-    const auto& callee = module.callee("crux.arch." + std::string(row.name));
+void Backend::emit_vendor_thunk(const ArchIntrinsic& row, long long immediate) {
+    const auto& callee = module.callee(thunk_name(row, immediate));
     std::vector<Parameter> parameters;
     parameters.reserve(callee.params.size());
     for (size_t i = 0; i < callee.params.size(); ++i) {
@@ -356,7 +366,11 @@ void Backend::emit_vendor_thunk(const ArchIntrinsic& row) {
             callee.pointees[i] ? fn.load(fn.parameter(arg, callee.pointees[i])) : fn.argument(arg);
     }
     std::optional<Value> returned;
-    std::string_view body = row.body;
+    const auto text_body = arch_immediate_body(row, immediate);
+    if (!text_body) {
+        recipe_error(row.name, "immediate " + std::to_string(immediate) + " refused"); // E0852
+    }
+    std::string_view body = *text_body;
     while (!body.empty()) {
         const auto end = body.find('\n');
         const auto text = body.substr(0, end);
@@ -383,11 +397,19 @@ Value Backend::vendor_call(const Expr& e) {
     if (!row) {
         recipe_error(e.text, "no table row");
     }
-    const auto& callee = vendor_thunk(*row);
+    long long immediate = 0;
+    if (row->imm >= 0) { // checked constant (E0852); the thunk bakes it in, no argument
+        immediate = static_cast<long long>(*e.args.at(static_cast<size_t>(row->imm))->constant);
+    }
+    const auto& callee = vendor_thunk(*row, immediate);
     std::vector<Arg> arguments;
-    for (size_t i = 0; i < e.args.size(); ++i) {
+    for (size_t i = 0, slot_index = 0; i < e.args.size(); ++i) {
+        if (static_cast<int>(i) == row->imm) {
+            continue;
+        }
         const auto value = expression(*e.args[i]);
-        if (callee.pointees[i]) {
+        const size_t param = slot_index++;
+        if (callee.pointees[param]) {
             auto slot = scratch(e.args[i]->type);
             fn.store(value, slot);
             arguments.emplace_back(slot, types);

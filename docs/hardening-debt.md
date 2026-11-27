@@ -2422,3 +2422,21 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   aarch64 rows; manual 21-simd-numerics.md not updated for `std::arch::aarch64` | docs/manual.
 - skipped: `vendor_arch` finds a row's arch by x86_64 table pointer identity (fine for two tables; a third arch
   needs the module name carried) | src/checker.cpp vendor_arch.
+
+## H7.5 slice 4 (`h7-5d`, fast mode)
+- gap: macros with two immediates (x86 104: `_mm_cmp_round_*`, `_mm512_fixupimm_round_*`; aarch64 40:
+  `vcopyq_lane_*`) skipped; needs a value-pair domain | scripts/gen_arch_intrinsics.py macro_rows.
+- gap: immediate domain = one 256-value window by Crux type (i8 -128..127, else 0..255) intersected with clang's
+  range; a clang range wider than that window is truncated to it | macro_rows window().
+- gap: NEON poly / mfloat8 / f16 / bf16 / `x2..x4` tuple rows still skipped (functions 818, macros 994 "C type
+  outside slice"); tags not detectable (functions 86, macros 73) | NEON_VECTORS, runtime/cpu.c bits.
+- skipped: macro result / param types inferred from text (casts, `__ret`, callee propagation, ACLE vld1/vst1);
+  62 x86 macros with unknown result + 13 unknown params dropped, not guessed | macro_signature.
+- skipped: per-row IR diff vs clang (replay = clang -O1 IR by construction; every row + both ends of each
+  immediate range pass isel only); differential covers function rows only, no immediate rows | tests.
+- skipped: backend isel check per value (Sema accepts `_mm512_cvtts_roundps_epu64(a, 12)`, LLVM cannot select)
+  runs at -O1 on the union feature set; a value refused only under the row's own tags would slip | backend_refused.
+- skipped: table size 2.7 MB x86 (+1.6 MB, immediate templates + `;` values); no hole compression, no
+  compile-time A/B of checker.cpp / arch_intrinsics.cpp TU beyond G1 | src/codegen/arch_intrinsics.inc.
+- skipped: features of macros = codegen-named tags (fallback header `__target__` text when none named); no
+  cross-check vs Intel's intrinsics guide | macro_rows step 5.

@@ -334,6 +334,11 @@ def recipes(clang, names, features, work, arch):
         flags += ["-Xclang", "-target-feature", "-Xclang", "+" + f]
     ir = run([clang, "--target=" + arch["triple"], "-ffreestanding", "-O1", "-S", "-emit-llvm",
               "-o", "-", source] + flags)
+    return parse_bodies(ir)
+
+
+def parse_bodies(ir):
+    """Every `define internal` of clang IR text -> (result, param types, body, skip reason)."""
     bodies = {}
     lines = ir.splitlines()
     i = 0
@@ -368,8 +373,578 @@ def recipes(clang, names, features, work, arch):
     return bodies
 
 
+# H7.5 slice 4 (D-C395): macro intrinsics. `_mm_shuffle_ps(a, b, imm)`, NEON `vgetq_lane_s32`,
+# `vld1q_s32` are function-like macros (no FunctionDecl, no `__target__`), and an immediate
+# operand changes the IR. Every macro becomes a typed C wrapper; clang itself decides which
+# parameter is an immediate ("must be a constant integer"), which values it accepts (each
+# value of its range, or 0..255, compiled once), the features (the header's `__target__`
+# text, then codegen "needs target feature" errors until clean) and each value's -O1 body.
+MACRO = re.compile(r"^#define (\w+)\(([^)]*)\) (.*)$")
+LINEMARK = re.compile(r'^# \d+ "((?:[^"\\]|\\.)*)"')
+TARGET_TEXT = re.compile(r'(?:__target__|\btarget)\("([^"]*)"\)')
+RANGE = re.compile(r"argument value -?\d+ is outside the valid range \[(-?\d+), (-?\d+)\]")
+DIAG = re.compile(r"^(.*?):(\d+):\d+: error: (.*)$")
+C_TYPE = r"[A-Za-z_][\w ]*?(?:\s*\*)?"
+NEON_MEMORY = re.compile(r"^v(ld|st)1q?_(?:dup_|lane_)?([suf])(8|16|32|64)$")
+INTEGERS = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"}
+MAX_VALUES = 256  # immediates outside one 256-value window are refused (E0852), not generated
+PROBE = 1000000
+
+
+def macro_surface(clang, work, arch, functions):
+    """name -> {params, body, features}: the header's function-like macros of the name pattern."""
+    source = os.path.join(work, "surface.c")  # written by surface()
+    text = run([clang, "--target=" + arch["triple"], "-ffreestanding", "-E", "-dD", source])
+    name = re.compile("^(?:%s)$" % arch["names"])
+    found = collections.OrderedDict()
+    last, first, current = {}, {}, None
+    for line in text.splitlines():
+        m = LINEMARK.match(line)
+        if m:
+            current = m.group(1)
+            continue
+        for t in TARGET_TEXT.findall(line):
+            last[current] = t
+            first.setdefault(current, t)
+        m = MACRO.match(line)
+        if m and name.match(m.group(1)) and m.group(1) not in functions:
+            found[m.group(1)] = {"params": [p.strip() for p in m.group(2).split(",") if p.strip()],
+                                 "body": m.group(3).strip(), "file": current,
+                                 "features": last.get(current)}
+    for info in found.values():
+        if info["features"] is None:
+            info["features"] = first.get(info["file"], "")
+    return found
+
+
+def macro_signature(name, info, arch_name):
+    """(C result, [C param or None]) read off the macro text: x86 casts `(__m128)(a)`, NEON
+    `int32x4_t __s0 = __p0;` / `int32_t __ret;`; NEON vld1 / vst1 pointers per ACLE."""
+    body, params = info["body"], info["params"]
+    types = []
+    if arch_name == "aarch64":
+        m = re.search(r"\b(\w+) __ret(?:_\d+)?;", body)
+        ret = m.group(1) if m else "void"
+        for p in params:
+            m = re.search(r"\b(\w+) __(?:s\d+|promote)(?:_\d+)? = %s;" % re.escape(p), body)
+            types.append(m.group(1) if m else None)
+        acle = NEON_MEMORY.match(name)
+        if acle and types and types[0] is None:
+            lane = {"s": "int", "u": "uint", "f": "float"}[acle.group(2)] + acle.group(3) + "_t"
+            types[0] = ("const " if acle.group(1) == "ld" else "") + lane + " *"
+    else:
+        m = (re.match(r"^\(\s*\(\s*(%s)\s*\)" % C_TYPE, body) or
+             re.match(r"^\(?\s*__builtin_bit_cast\(\s*(%s)\s*," % C_TYPE, body))
+        ret = m.group(1).strip() if m else None
+        for p in params:
+            casts = set(c.strip() for c in re.findall(
+                r"\(\s*(%s)\s*\)\s*\(\s*%s\s*\)" % (C_TYPE, re.escape(p)), body))
+            types.append(casts.pop() if len(casts) == 1 else None)
+    return ret, types
+
+
+def call_args(body, open_):
+    """Top-level `,`-split arguments of the call whose `(` is at body[open_], and its `)`."""
+    depth, start, parts = 0, open_ + 1, []
+    for i in range(open_, len(body)):
+        if body[i] == "(":
+            depth += 1
+        elif body[i] == ")":
+            depth -= 1
+            if depth == 0:
+                parts.append(body[start:i])
+                return [p.strip() for p in parts if p.strip()], i
+        elif body[i] == "," and depth == 1:
+            parts.append(body[start:i])
+            start = i + 1
+    return None, None
+
+
+def unparen(text):
+    text = text.strip()
+    while text.startswith("(") and call_args(text, 0)[1] == len(text) - 1:
+        text = text[1:-1].strip()
+    return text
+
+
+def callee_types(body, params, types, ret, known):
+    """Fill unknown param / result types from intrinsics the macro passes them to:
+    `_mm_ceil_ps(X)` = `_mm_round_ps((X), ..)` gives X the type of `_mm_round_ps`'s first."""
+    types = list(types)
+    whole = unparen(body)
+    for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\(", body):
+        if m.group(1) not in known:
+            continue
+        c_ret, c_params = known[m.group(1)]
+        args, close = call_args(body, m.end() - 1)
+        if args is None or len(args) != len(c_params):
+            continue
+        for a, t in zip(args, c_params):
+            a = unparen(a)
+            if t is not None and a in params and types[params.index(a)] is None:
+                types[params.index(a)] = t
+        if ret is None and whole.startswith(m.group(1)) and \
+                call_args(whole, whole.index("("))[1] == len(whole) - 1:
+            ret = c_ret
+    return ret, types
+
+
+def value_name(v):
+    return str(v) if v >= 0 else "m%d" % -v
+
+
+def note(text):
+    if os.environ.get("CRUX_GEN_VERBOSE"):
+        import time
+        print("%.1f %s" % (time.perf_counter(), text), file=sys.stderr, flush=True)
+
+
+def diagnose(clang, work, arch, tag, lines, extra=(), emit=False, base=True):
+    """Compile wrapper `lines` (one function each) -> {line index: [error messages]}. base=False
+    drops the arch flags (`-mavx512f`), so codegen names every feature a builtin needs."""
+    note("%s: %d lines" % (tag, len(lines)))
+    source = os.path.join(work, tag + ".c")
+    with open(source, "w") as out:
+        out.write("#include <%s>\n" % arch["header"])
+        out.write("\n".join(lines) + "\n")
+    mode = ["-S", "-emit-llvm", "-O0", "-o", os.devnull] if emit else ["-fsyntax-only"]
+    done = subprocess.run([clang, "--target=" + arch["triple"], "-ffreestanding",
+                           "-ferror-limit=0", "-fno-color-diagnostics"] + mode +
+                          (list(arch["flags"]) if base else []) + list(extra) + [source],
+                          capture_output=True, text=True)
+    errors = collections.defaultdict(list)
+    for line in done.stderr.splitlines():
+        m = DIAG.match(line)
+        if m and os.path.basename(m.group(1)) == tag + ".c":
+            errors[int(m.group(2)) - 2].append(m.group(3))
+    if done.returncode != 0 and not errors:
+        sys.exit("gen_arch_intrinsics: %s probe failed:\n%s" % (tag, done.stderr[-4000:]))
+    return errors
+
+
+def diagnose_many(clang, work, arch, tag, lines, parts=16):
+    """diagnose() over `parts` slices in parallel (indices stay global)."""
+    size = max(1, -(-len(lines) // parts))
+    slices = [(i, lines[i:i + size]) for i in range(0, len(lines), size)]
+    merged = collections.defaultdict(list)
+    for start, errors in parallel([lambda s=s: (s[0], diagnose(clang, work, arch, "%s%d" % (
+            tag, s[0]), s[1])) for s in slices]):
+        for index, messages in errors.items():
+            merged[start + index] += messages
+    return merged
+
+
+def backend_refused(clang, work, arch, flags, items, size=256):
+    """Keys of (key, wrapper line) items whose object compile fails. Sema can accept an
+    immediate the backend cannot select (`_mm512_cvtts_roundps_epu64(a, 12)`: "Cannot
+    select"); a fatal error names no function, so a failing chunk splits until it is one."""
+    def compile_ok(tag, chunk):
+        source = os.path.join(work, tag + ".c")
+        with open(source, "w") as out:
+            out.write("#include <%s>\n" % arch["header"])
+            out.write("\n".join(line for _, line in chunk) + "\n")
+        done = subprocess.run([clang, "--target=" + arch["triple"], "-ffreestanding", "-O1",
+                               "-c", "-o", os.devnull, source] + list(arch["flags"]) +
+                              list(flags), capture_output=True, text=True)
+        return done.returncode == 0
+
+    def split(tag, chunk):
+        if compile_ok(tag, chunk):
+            return []
+        if len(chunk) == 1:
+            note("backend: refused %s" % (chunk[0][0],))
+            return [chunk[0][0]]
+        half = len(chunk) // 2
+        return split(tag + "a", chunk[:half]) + split(tag + "b", chunk[half:])
+
+    chunks = [items[i:i + size] for i in range(0, len(items), size)]
+    refused = set()
+    for part in parallel([lambda c=c, i=i: split("backend%d_" % i, c)
+                          for i, c in enumerate(chunks)]):
+        refused.update(part)
+    return refused
+
+
+def parallel(jobs):
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() or 1)) as pool:
+        return list(pool.map(lambda job: job(), jobs))
+
+
+def feature_names(text):
+    """clang's `needs target feature` expression -> names (first alternative of each `|`)."""
+    names = []
+    for part in split_top(text.replace("(", "").replace(")", "")):
+        names.append(part.split("|")[0].strip())
+    return [n for n in names if n]
+
+
+def macro_rows(clang, work, arch, functions, skipped, union):
+    """The macro intrinsics as rows: (name, feats, ret, params, imm, lo, ir_ret, ir_params,
+    templates, values); imm None for a macro without an immediate."""
+    found = macro_surface(clang, work, arch, functions)
+    vectors, scalars = arch["vectors"], arch["scalars"]
+    known = {}
+    for name, info in functions.items():
+        sig = split_signature(info["type"])
+        if sig:
+            known[name] = sig
+    arch_name = "aarch64" if arch["header"] == "arm_neon.h" else "x86_64"
+    signatures = {name: macro_signature(name, info, arch_name) for name, info in found.items()}
+    for _ in range(4):  # macros over macros: `_mm512_maskz_max_round_pd` -> `.._max_round_pd`
+        for name, info in found.items():
+            ret, types = signatures[name]
+            if ret is None or None in types:
+                signatures[name] = callee_types(info["body"], info["params"], types, ret, known)
+            if signatures[name][0] is not None:
+                known[name] = signatures[name]
+    macros = []  # [name, C ret, C params, crux ret, crux params, unknown flags]
+    for name, info in found.items():
+        c_ret, c_params = signatures[name]
+        if c_ret is None:
+            skipped["macro: result type unknown"] += 1
+            note("skip result type: %s %s" % (name, info["body"][:90]))
+            continue
+        ret = crux_type(c_ret, "ret", vectors, scalars)
+        unknown = [t is None for t in c_params]
+        c_params = ["int" if t is None else t for t in c_params]
+        params = [crux_type(t, "param", vectors, scalars) for t in c_params]
+        if ret is None or None in params:
+            skipped["macro: C type outside slice"] += 1
+            continue
+        macros.append({"name": name, "c_ret": c_ret, "c_params": c_params, "ret": ret,
+                       "params": params, "unknown": unknown, "features": info["features"]})
+
+    def call(m, args):
+        return "%s(%s)" % (m["name"], ", ".join(args))
+
+    def decl(m, skip=None):
+        return ", ".join("%s a%d" % (t, i) for i, t in enumerate(m["c_params"])
+                         if i != skip) or "void"
+
+    def args(m, imm=None, value=None, pointer=False):
+        return [str(value) if i == imm else ("*a%d" % i if pointer else "a%d" % i)
+                for i in range(len(m["c_params"]))]
+
+    # 1. Which integer parameter is an immediate: pass it a run-time int (others 0, then 1).
+    lines, keys = [], []
+    for k, m in enumerate(macros):
+        candidates = [i for i, t in enumerate(m["params"]) if t in INTEGERS]
+        m["candidates"] = candidates
+        for j in candidates:
+            for other in (0, 1):
+                a = [("a%d" % i if i == j or i not in candidates else str(other))
+                     for i in range(len(m["c_params"]))]
+                ps = ", ".join("%s a%d" % (t, i) for i, t in enumerate(m["c_params"])
+                               if i == j or i not in candidates) or "void"
+                lines.append("void crux_d_%d_%d_%d(%s) { (void)(%s); }" % (k, j, other, ps,
+                                                                         call(m, a)))
+                keys.append((k, j))
+    errors = diagnose_many(clang, work, arch, "immediates", lines)
+    flagged = collections.defaultdict(set)
+    for index, messages in errors.items():
+        if any("must be a constant integer" in e for e in messages):
+            flagged[keys[index][0]].add(keys[index][1])
+    kept = []
+    for k, m in enumerate(macros):
+        imms = sorted(flagged.get(k, ()))
+        if len(imms) > 1:
+            skipped["macro: two immediates"] += 1
+            continue
+        m["imm"] = imms[0] if imms else None
+        if any(u and i != m["imm"] for i, u in enumerate(m["unknown"])):
+            skipped["macro: parameter type unknown"] += 1
+            note("skip param type: %s %s" % (m["name"], found[m["name"]]["body"][:90]))
+            continue
+        kept.append(m)
+    macros = kept
+
+    # 2. The immediate's range: clang names it for an out-of-range probe value.
+    lines = ["void crux_r_%d(%s) { (void)(%s); }" % (k, decl(m, m["imm"]),
+                                                     call(m, args(m, m["imm"], PROBE)))
+             for k, m in enumerate(macros) if m["imm"] is not None]
+    owners = [k for k, m in enumerate(macros) if m["imm"] is not None]
+    errors = diagnose(clang, work, arch, "ranges", lines)
+    def window(m):  # the values the Crux param type holds, within one 256-value window
+        bits = int(m["params"][m["imm"]][1:])
+        lo = -(1 << (bits - 1)) if m["params"][m["imm"]][0] == "i" and bits == 8 else 0
+        return lo, lo + MAX_VALUES - 1
+    for k, m in enumerate(macros):
+        m["domain"] = [None] if m["imm"] is None else list(range(window(m)[0],
+                                                                 window(m)[1] + 1))
+    for index, k in enumerate(owners):
+        for e in errors.get(index, ()):
+            r = RANGE.search(e)
+            if r:
+                lo, hi = window(macros[k])
+                lo, hi = max(lo, int(r.group(1))), min(hi, int(r.group(2)))
+                macros[k]["domain"] = list(range(lo, min(hi, lo + MAX_VALUES - 1) + 1))
+
+    # 3. Each value clang accepts, and the result type the macro text implies.
+    lines, keys = [], []
+    for k, m in enumerate(macros):
+        for v in m["domain"]:
+            expr = call(m, args(m, m["imm"], v))
+            check = ("" if m["c_ret"] == "void" else
+                     "_Static_assert(__builtin_types_compatible_p(__typeof__(%s), %s), \"\"); "
+                     % (expr, m["c_ret"]))
+            lines.append("void crux_v_%d_%s(%s) { %s(void)(%s); }" % (
+                k, value_name(v) if v is not None else "x", decl(m, m["imm"]), check, expr))
+            keys.append((k, v))
+    errors = diagnose_many(clang, work, arch, "values", lines)
+    bad_type = set()
+    for index, messages in errors.items():
+        k, v = keys[index]
+        if any("static assert" in e or "static_assert" in e for e in messages):
+            bad_type.add(k)
+        macros[k]["domain"] = [x for x in macros[k]["domain"] if x != v]
+    kept = []
+    for k, m in enumerate(macros):
+        if k in bad_type:
+            skipped["macro: result type mismatch"] += 1
+        elif not m["domain"]:
+            skipped["macro: no accepted value"] += 1
+        else:
+            kept.append(m)
+    macros = kept
+
+    # 4. Bodies: every accepted value's wrapper, -O1 with every feature on (as `recipes`).
+    for m in macros:
+        m["feats"] = [f.strip() for f in m["features"].split(",") if f.strip()]
+    union = set(union) | set(f for m in macros for f in m["feats"])
+    flags = []
+    for f in sorted(union):
+        flags += ["-Xclang", "-target-feature", "-Xclang", "+" + f]
+    groups = [list(range(len(macros)))[i::8] for i in range(8)]
+
+    def compile_group(group, g):
+        # The union misses a feature only a macro's builtin names (`__target__` text is a
+        # heuristic): codegen names it, the group recompiles with it. A wrapper that stays
+        # refused drops its macro ("no IR body").
+        group, extra = list(group), []
+        for _ in range(64):
+            source = os.path.join(work, "macro_bodies%d.c" % g)
+            names, owner = [], {}
+            with open(source, "w") as out:
+                out.write("#include <%s>\n" % arch["header"])
+                for k in group:
+                    m = macros[k]
+                    for v in m["domain"]:
+                        fn = "crux_m_%d__%s" % (k, "x" if v is None else value_name(v))
+                        names.append(fn)
+                        owner[len(names) + 1] = k
+                        expr = call(m, args(m, m["imm"], v))
+                        out.write("static %s %s(%s) { %s%s; }\n" % (
+                            m["c_ret"], fn, decl(m, m["imm"]),
+                            "" if m["c_ret"] == "void" else "return ", expr))
+                out.write("void *const crux_arch_table[] = {\n%s};\n" %
+                          "".join("    (void *)%s,\n" % n for n in names))
+            done = subprocess.run([clang, "--target=" + arch["triple"], "-ffreestanding", "-O1",
+                                   "-S", "-emit-llvm", "-ferror-limit=0", "-o", "-", source] +
+                                  list(arch["flags"]) + flags + extra,
+                                  capture_output=True, text=True)
+            if done.returncode == 0:
+                return parse_bodies(done.stdout)
+            bad, grow = set(), set()
+            for line in done.stderr.splitlines():
+                d = DIAG.match(line)
+                if not d or os.path.basename(d.group(1)) != os.path.basename(source):
+                    continue
+                need = re.search(r"(?:needs|requires) target feature '?([^'\s]+)", d.group(3))
+                names_ = feature_names(need.group(1)) if need else []
+                new = [f for f in names_ if "+" + f not in flags + extra]
+                if new:
+                    grow.update(new)
+                else:
+                    bad.add(owner.get(int(d.group(2))))
+                    note("bodies: %s" % d.group(3)[:160])
+            for f in sorted(grow):
+                union.add(f)
+                extra += ["-Xclang", "-target-feature", "-Xclang", "+" + f]
+            bad.discard(None)
+            if not bad and not grow:
+                sys.exit("gen_arch_intrinsics: macro bodies failed:\n" + done.stderr[-4000:])
+            if bad:
+                note("bodies: dropped %s" % sorted(macros[k]["name"] for k in bad))
+            group = [k for k in group if k not in bad]
+        sys.exit("gen_arch_intrinsics: macro bodies did not converge")
+    bodies = {}
+    for part in parallel([lambda g=g: compile_group(groups[g], g) for g in range(8)]):
+        bodies.update(part)
+    flags = []
+    for f in sorted(union):
+        flags += ["-Xclang", "-target-feature", "-Xclang", "+" + f]
+    items = []
+    for k, m in enumerate(macros):
+        for v in m["domain"]:
+            expr = call(m, args(m, m["imm"], v))
+            items.append(((k, v), "%s crux_b_%d_%s(%s) { %s%s; }" % (
+                m["c_ret"], k, "x" if v is None else value_name(v), decl(m, m["imm"]),
+                "" if m["c_ret"] == "void" else "return ", expr)))
+    refused = backend_refused(clang, work, arch, flags, items)
+    kept = []
+    for k, m in enumerate(macros):
+        m["domain"] = [v for v in m["domain"] if (k, v) not in refused]
+        if not m["domain"]:
+            skipped["macro: no value the backend selects"] += 1
+            continue
+        per_value, reason, shape = {}, None, None
+        for v in m["domain"]:
+            fn = "crux_m_%d__%s" % (k, "x" if v is None else value_name(v))
+            if fn not in bodies:
+                reason = "no IR body"
+                break
+            ir_ret, ir_params, body, why = bodies[fn]
+            if why:
+                reason = "IR: " + why
+                break
+            if shape is None:
+                shape = (ir_ret, ir_params)
+            elif shape != (ir_ret, ir_params):
+                reason = "immediate changes the signature"
+                break
+            per_value[v] = "\n".join(body)
+        if not reason and len(shape[1]) != len(m["params"]) - (m["imm"] is not None):
+            reason = "IR parameter count"
+        if reason:
+            skipped["macro: " + reason] += 1
+            continue
+        m["shape"] = shape
+        if m["imm"] is None:
+            m["body"], m["probe"] = per_value[None], [None]
+        else:
+            templates, m["values"], m["probe"] = templatize(per_value)
+            m["body"] = "\n\n".join(templates)
+            if len(m["values"]) > 60000:
+                skipped["macro: immediate table too large"] += 1
+                continue
+        kept.append(m)
+    macros = kept
+
+    # 5. Features: the header's `__target__` text, grown by codegen errors until clean, probed
+    # with one value per template (a value can pick another builtin: `_mm512_add_round_ps`).
+    # One codegen error stops a compile, so each probe is its own compile, in parallel, round by
+    # round (a chunk would serialize: its members after the first error wait a round each).
+    # Codegen is the oracle: features start empty (the `__target__` text is a guess per header
+    # file: gfni.h's 128-bit macros sit under its avx512bw attribute) and the header text is
+    # the fallback only when codegen names none (a `__builtin_shufflevector` macro).
+    for m in macros:
+        m["header_feats"], m["feats"] = m["feats"], []
+    pending = [(k, v) for k, m in enumerate(macros) for v in m["probe"]]
+    for round_ in range(16):
+        if not pending:
+            break
+        chunks = [pending[i:i + 1] for i in range(len(pending))]
+
+        def probe(chunk, index, round_=round_):
+            lines = []
+            for k, v in chunk:
+                m = macros[k]
+                attr = ('__attribute__((target("%s"))) ' % ",".join(m["feats"])
+                        if m["feats"] else "")
+                ps = ", ".join(([("%s *r" % m["c_ret"])] if m["c_ret"] != "void" else []) +
+                               ["%s *a%d" % (t, i) for i, t in enumerate(m["c_params"])
+                                if i != m["imm"]]) or "void"
+                expr = call(m, args(m, m["imm"], v, pointer=True))
+                lines.append("%svoid crux_f_%d_%s(%s) { %s; }" % (
+                    attr, k, "x" if v is None else value_name(v), ps,
+                    expr if m["c_ret"] == "void" else "*r = " + expr))
+            return chunk, diagnose(clang, work, arch, "features%d_%d" % (round_, index),
+                                   lines, emit=True, base=False)
+        pending = []
+        for chunk, errors in parallel([lambda c=c, i=i: probe(c, i)
+                                       for i, c in enumerate(chunks)]):
+            first_bad = len(chunk)
+            for index, messages in errors.items():
+                k = chunk[index][0]
+                first_bad = min(first_bad, index)
+                # Two probe values of one macro can name the same feature in one round: any
+                # named feature counts (a need that never clears runs out of rounds: "left").
+                grew = False
+                for e in messages:
+                    need = re.search(r"needs target feature (.+)$", e)
+                    names = feature_names(need.group(1)) if need else []
+                    need = re.search(r"requires target feature '([^']+)'", e)
+                    names += [need.group(1)] if need else []
+                    for n in names:
+                        grew = True
+                        if n not in macros[k]["feats"]:
+                            macros[k]["feats"].append(n)
+                if grew:
+                    pending.append(chunk[index])
+                else:
+                    macros[k]["broken"] = True
+                    note("feature probe: %s %s" % (macros[k]["name"], messages[:2]))
+            # A chunk stops at its first error: the members after it are re-probed too.
+            pending += [item for item in chunk[first_bad + 1:]
+                        if item not in pending and not macros[item[0]].get("broken")]
+    left = set(k for k, _ in pending)
+    for m in macros:
+        m["feats"] = m["feats"] or m["header_feats"]
+    rows = []
+    for k, m in enumerate(macros):
+        if m.get("broken") or k in left:
+            skipped["macro: feature probe"] += 1
+            note("feature probe left: %s %s" % (m["name"], m["feats"]))
+        elif any(f.startswith("no-") for f in m["feats"]):
+            skipped["macro: negative feature"] += 1
+        elif arch["features"] is not None and not set(m["feats"]) <= arch["features"]:
+            skipped["macro: feature not detectable"] += 1
+        elif m["imm"] is None:
+            rows.append((m["name"], ",".join(m["feats"]), m["ret"], ",".join(m["params"]), None,
+                         None, m["shape"][0], ",".join(m["shape"][1]), m["body"], None))
+        else:
+            rows.append((m["name"], ",".join(m["feats"]), m["ret"], ",".join(m["params"]),
+                         m["imm"], m["domain"][0], m["shape"][0], ",".join(m["shape"][1]),
+                         m["body"], m["values"]))
+    return rows
+
+
+TOKEN = re.compile(r"0x[0-9A-Fa-f]+|-?\d+|%\d+|[A-Za-z_.$][\w.]*|\S")
+LITERAL = re.compile(r"^(?:-?\d+|0x[0-9A-Fa-f]+|poison)$")
+
+
+def templatize(per_value):
+    """{value: body} -> (templates, values text, one probe value per template). Bodies of one token shape share a template;
+    a literal that differs between them is a hole `$k`, or `$v` when it is always the value.
+    values = one entry per value lo..hi joined by `;`: "" (not accepted), "t" or "t:h0,h1"."""
+    groups = collections.OrderedDict()
+    for v, body in sorted(per_value.items()):
+        tokens = [(m.group(0), m.span()) for m in TOKEN.finditer(body)]
+        key = tuple("#" if LITERAL.match(t) else t for t, _ in tokens)
+        groups.setdefault(key, []).append((v, body, tokens))
+    templates, entry = [], {}
+    for t_index, members in enumerate(groups.values()):
+        first_body, first_tokens = members[0][1], members[0][2]
+        holes, identity = [], []
+        for pos, (tok, _) in enumerate(first_tokens):
+            if not LITERAL.match(tok):
+                continue
+            seen = [mem[2][pos][0] for mem in members]
+            if len(members) > 1 and all(s == str(mem[0]) for s, mem in zip(seen, members)):
+                identity.append(pos)
+            elif len(set(seen)) > 1:
+                holes.append(pos)
+        text = first_body
+        marks = {p: "$v" for p in identity}
+        marks.update({p: "$%d" % i for i, p in enumerate(holes)})
+        for pos in sorted(marks, reverse=True):
+            a, b = first_tokens[pos][1]
+            text = text[:a] + marks[pos] + text[b:]
+        templates.append(text)
+        for v, _, tokens in members:
+            fill = [tokens[p][0] for p in holes]
+            entry[v] = str(t_index) + (":" + ",".join(fill) if fill else "")
+    lo, hi = min(per_value), max(per_value)
+    probes = [members[0][0] for members in groups.values()]
+    return templates, ";".join(entry.get(v, "") for v in range(lo, hi + 1)), probes
+
+
 def c_string(text):
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    # Adjacent literals of <= 4000 source chars (MSVC caps one literal piece at 16380 bytes).
+    pieces = [text[i:i + 4000] for i in range(0, max(len(text), 1), 4000)]
+    return " ".join('"' + p.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+                    for p in pieces)
 
 
 def generate(clang, arch):
@@ -401,6 +976,7 @@ def generate(clang, arch):
             candidates.append((name, feats, ret, params))
         union = set(f for c in candidates for f in c[1])
         bodies = recipes(clang, [c[0] for c in candidates], union, work, arch)
+        macros = macro_rows(clang, work, arch, found, skipped, union)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     rows = []
@@ -417,17 +993,30 @@ def generate(clang, arch):
             continue
         rows.append((name, ",".join(feats), ret, ",".join(params), ir_ret, ",".join(ir_params),
                      "\n".join(body)))
+    immediates = sum(1 for m in macros if m[4] is not None)
     out = ["// Generated by scripts/gen_arch_intrinsics.py (H7.5, D-H7.7). Do not edit.",
            "// clang: " + version,
            "// %s preprocessed sha256: %s" % (arch["header"], input_hash),
-           "// target: " + arch["triple"] + "; rows: %d; skipped: %d" % (len(rows),
-                                                                      sum(skipped.values()))]
+           "// target: " + arch["triple"] + "; rows: %d; skipped: %d" % (
+               len(rows) + len(macros), sum(skipped.values())),
+           "// macro rows: %d (immediate: %d)" % (len(macros), immediates)]
     for reason, count in sorted(skipped.items()):
-        out.append("//   skipped %-28s %d" % (reason + ":", count))
+        out.append("//   skipped %-36s %d" % (reason + ":", count))
     out.append("// CRUX_ARCH_ROW(name, features, crux result, crux params, IR result, IR params,")
     out.append("//               body: clang -O1 IR lines, `%0..` = parameters)")
+    out.append("// CRUX_ARCH_IMM_ROW(.., IR params without the immediate, templates (blank-line")
+    out.append("//               separated; `$v` = the value, `$k` = hole k), immediate index,")
+    out.append("//               lowest value, values: per value from it `;`-joined, \"\" refused,")
+    out.append("//               \"t\" or \"t:h0,h1\" = template t with its holes)")
     for row in rows:
         out.append("CRUX_ARCH_ROW(" + ", ".join(c_string(x) for x in row) + ")")
+    for (name, feats, ret, params, imm, lo, ir_ret, ir_params, body, values) in macros:
+        fields = [c_string(x) for x in (name, feats, ret, params, ir_ret, ir_params, body)]
+        if imm is None:
+            out.append("CRUX_ARCH_ROW(" + ", ".join(fields) + ")")
+        else:
+            out.append("CRUX_ARCH_IMM_ROW(" + ", ".join(fields + [str(imm), str(lo),
+                                                                c_string(values)]) + ")")
     return "\n".join(out) + "\n"
 
 
@@ -437,9 +1026,12 @@ def main():
     parser.add_argument("--out-dir", default=os.path.join(os.path.dirname(__file__), "..", "src",
                                                           "codegen"))
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--arch", choices=sorted(ARCHES), help="only this table")
     args = parser.parse_args()
     clang = find_clang(args.clang)
-    for arch in ARCHES.values():
+    for key, arch in ARCHES.items():
+        if args.arch and key != args.arch:
+            continue
         text = generate(clang, arch)
         out = os.path.join(args.out_dir, arch["out"])
         if args.check:

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -18,10 +20,22 @@ struct ArchIntrinsic {
     std::string_view ir_result; // "<4 x float>"
     std::string_view ir_params; // "<4 x float>,ptr"
     std::string_view body;
+    // H7.5 slice 4 (D-C395): a macro intrinsic with an immediate operand. `imm` = its index in
+    // `params` (absent from `ir_params`); `body` = templates separated by a blank line;
+    // `values` = one `;`-joined entry per value from `imm_lo`: "" refused, "t" / "t:h0,h1"
+    // (template t, `$v` = the value, `$k` = hole k). -1 = no immediate.
+    int imm = -1;
+    long long imm_lo = 0;
+    std::string_view values;
 };
 
 // The row named `name` of the vendor module `arch` ("x86_64", "aarch64"), else null.
 const ArchIntrinsic* find_arch_intrinsic(std::string_view arch, std::string_view name);
+// The IR body of `row` for immediate `value` (the row's body when it takes none), else
+// nullopt (clang refuses the value: E0852).
+std::optional<std::string> arch_immediate_body(const ArchIntrinsic& row, long long value);
+// The values an immediate row accepts, as text: "0..255", "4, 8..11".
+std::string arch_immediate_values(const ArchIntrinsic& row);
 // Every row of `arch` (doc / LSP listing, tests).
 const std::vector<const ArchIntrinsic*>& arch_intrinsics(std::string_view arch);
 // `a,b,c` -> {a, b, c}; splits only at top-level commas (none inside `<..>`), empty -> {}.
