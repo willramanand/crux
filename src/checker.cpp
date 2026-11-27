@@ -605,8 +605,8 @@ static const char* c_record_holds(const Program& program, const Type& root, bool
 }
 // H3.1c: the `distinct D: T` declaration `t` names, else null.
 const Structure* distinct_structure(const Program& program, const Type& t) {
-    if (t.form != Type::Named || !program.structures) {
-        return nullptr;
+    if (t.form != Type::Named || !program.structures || t.bits()) {
+        return nullptr; // a scalar name is reserved (E0101): no program-wide lookup (P2 a2)
     }
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->distinct ? found->second : nullptr;
@@ -13317,7 +13317,9 @@ class Checker {
     }
     bool user_operand(const Type& t) const {
         // D780: the StringView lang item keeps its built-in text operators (`+` fold, slicing).
-        return t.form == Type::Named && !t.string_view() &&
+        // A scalar name is reserved (E0101), so it skips the two program-wide map lookups (P2 a2:
+        // every `i32 + i32` paid them, a cache-missing walk that grows with the program).
+        return t.form == Type::Named && !t.bits() && !t.string_view() &&
                (program.structures->contains(t.name) || program.enumerations->contains(t.name));
     }
     // A Binary / Unary whose left (only) operand is a user struct / enum becomes a call of its
