@@ -2847,7 +2847,8 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
                     var closes = p.open[count - 1].height == height;
                     if (closes) {
                         let next = lex::next(src, t.end);
-                        // D-C369 (H6.1b): `f<u32>` as a value ends at `;` `,` `)` `]`.
+                        // D-C369 (H6.1b): `f<u32>` as a value ends at `;` `,` `)` `]`
+                        // (C++ parser.cpp; no comparison does: `a < b > ;` is no expression).
                         closes = is(src, next, "(") || is(src, next, ".") ||
                             is(src, next, "::") || is(src, next, "{") ||
                             is(src, next, ";") || is(src, next, ",") ||
@@ -2935,7 +2936,8 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
 }
 
 // Spec section 11 (D560): after a name, `<` opens type arguments when the tokens up to its
-// matching `>` can form a list and that `>` is followed by `(`, `.`, `::` or `{`.
+// matching `>` can form a list and that `>` is followed by `(`, `.`, `::` or `{` (or, for a
+// generic fn value, D-C369, by `;` `,` `)` `]`).
 fn type_arguments_follow(src: StringView, p: &mut Layout): bool {
     if (at(src, p, "<") == false) {
         return false;
