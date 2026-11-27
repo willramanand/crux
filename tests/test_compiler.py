@@ -13722,6 +13722,22 @@ fn main():i32{
         main.write_text(main.read_text().replace("a + 6", "a + 7"))
         self.assertEqual(build(13), 1)
 
+    def test_module_summaries_key_borrow_budget(self):
+        # P2 b4: a summary recorded with the borrow budget lifted must not skip the over-budget
+        # body in a later default build (the context folds every input-manifest field).
+        source = self.module_fixture({
+            "main.cx": "module app; import heavy; fn main(): i32 { return 7; }",
+            "heavy.cx": "module heavy; pub " + shapes.live_borrowers(820)})
+        main = source.parent / "main.cx"; output = source.parent / "budget.exe"
+        def build(*extra):
+            return self.invoke("build", source, "-o", output, "--format", "json", *extra)
+        self.assertEqual(build("--borrow-work-scale", "0").returncode, 0)
+        main.write_text(main.read_text().replace("return 7", "return 8"))
+        self.assertEqual(build("--borrow-work-scale", "0").returncode, 0)
+        main.write_text(main.read_text().replace("return 8", "return 9"))
+        refused = self.envelope(build())
+        self.assertEqual([d["code"] for d in refused["diagnostics"]], ["E0002"], refused)
+
     def test_generic_types(self):
         # R4c c5 slice 1 (D471-D473): generic structs / enums check once with opaque fields;
         # each `Pair<u8, u64>` is its own nominal instance (fields re-resolved with the args):

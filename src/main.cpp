@@ -1113,7 +1113,8 @@ static int run_compiler(int argc, char** argv) {
         if (command != "check" && !release && !emit_obj && !emit_llvm && fault == IrFault::None &&
             !library && header_path.empty() && layout_path.empty() && !lint_check && !doc_check &&
             !doc_command && !fuzzer && panic_gate.entries.empty() &&
-            panic_gate.allowlist_path.empty() && !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
+            panic_gate.allowlist_path.empty() && test_modules_path.empty() &&
+            !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
             environment_value("CRUX_INTERNAL_SUMMARIES") != "off") {
             summaries.emplace();
             summaries->read = !summaries_retry();
@@ -1121,6 +1122,11 @@ static int run_compiler(int argc, char** argv) {
                                  "\ncommand=" + command + (test_build ? " test" : "") +
                                  "\nconditions=" + build_conditions_key(build) +
                                  "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key;
+            // Every input-manifest context field too (borrow-work-scale, limits, stack size):
+            // what can change a check's outcome must change the prediction.
+            for (const auto& field : noop_context_fields(request)) {
+                summaries->context += '\n' + std::to_string(field.size()) + ':' + field;
+            }
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
