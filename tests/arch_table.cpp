@@ -4,6 +4,7 @@
 #include "arch_intrinsics.hpp"
 
 #include <cstdio>
+#include <exception>
 #include <string>
 
 namespace {
@@ -22,9 +23,7 @@ crux::ArchIntrinsic imm_row(std::string_view body, std::string_view values) {
             "<4 x float>", body,    1,  0,      values};
 }
 
-} // namespace
-
-int main() {
+int run() {
     for (const char* arch : {"x86_64", "aarch64"}) {
         size_t rows = 0;
         size_t immediates = 0;
@@ -70,4 +69,18 @@ int main() {
         std::puts("arch-table: ok");
     }
     return failures == 0 ? 0 : 1;
+}
+} // namespace
+
+// A throw (allocation, a malformed table row) is a clean failure, never an escaped exception
+// (clang-tidy bugprone-exception-escape).
+int main() {
+    try {
+        return run();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "arch-table: %s\n", error.what());
+    } catch (...) {
+        std::fprintf(stderr, "arch-table: unknown exception\n");
+    }
+    return 2;
 }

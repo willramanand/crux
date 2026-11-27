@@ -22,17 +22,17 @@ struct Lanes {
     IrTypes& types;
     IrType f;                                 // float / <N x float>
     IrType i;                                 // i32 / <N x i32>
-    uint64_t n = 0;                           // 0 = scalar
+    uint64_t lanes = 0;                       // 0 = scalar
     std::function<Value(const Value&)> trunc; // Backend::float_rounding("trunc", x)
 
     Value c(double value) const {
         const auto k = fn.floating_constant(
             types.f32(), floating_bits(static_cast<double>(static_cast<float>(value))));
-        return n ? fn.splat(k, n) : k;
+        return lanes ? fn.splat(k, lanes) : k;
     }
     Value ci(long long value) const {
         const auto k = fn.integer(types.i32(), std::to_string(value));
-        return n ? fn.splat(k, n) : k;
+        return lanes ? fn.splat(k, lanes) : k;
     }
     Value add(const Value& a, const Value& b) const {
         return fn.binary(BinOp::FAdd, a, b);
