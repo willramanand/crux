@@ -381,16 +381,25 @@ class Loader {
     // A parent the process can traverse but not list (Linux `--x` dir) keeps the probe hit:
     // the case check needs the listing, and refusing a file the OS just opened by name would
     // break imports that worked before the check ran on every OS.
-    static bool exact_case(const fs::path& path) {
-        std::error_code error;
-        const auto want = path.filename();
-        fs::directory_iterator it(path.parent_path(), error);
-        for (const fs::directory_iterator end; !error && it != end; it.increment(error)) {
-            if (it->path().filename() == want) {
-                return true;
+    // P2 b2: one listing per directory per load (a package directory of n modules was listed
+    // n times); the tree is read once per build, like every other probe here.
+    struct Listing {
+        std::set<fs::path> names;
+        bool failed = false;
+    };
+    std::map<fs::path, Listing> listings;
+    bool exact_case(const fs::path& path) {
+        auto [found, fresh] = listings.try_emplace(path.parent_path());
+        Listing& listing = found->second;
+        if (fresh) {
+            std::error_code error;
+            fs::directory_iterator it(path.parent_path(), error);
+            for (const fs::directory_iterator end; !error && it != end; it.increment(error)) {
+                listing.names.insert(it->path().filename());
             }
+            listing.failed = static_cast<bool>(error);
         }
-        return static_cast<bool>(error);
+        return listing.failed || listing.names.contains(path.filename());
     }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
