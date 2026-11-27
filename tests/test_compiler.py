@@ -24197,9 +24197,18 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                  'fn main():i32{ var p=Pair{v:Vec2{x:1.0,y:2.0},n:7,k:[1,2,3]};'
                  ' p.v=swap(p.v); p.n=p.n+1;'
                  ' if(p.v.x!=2.0||p.v.y!=1.0||p.n!=8){return 1;} return 42; }')
+        # H9.3d (D-C398): a generic c struct instance is the C layout of its substituted fields
+        # in order (com::Object<V, T>); a bare parameter field takes its argument's layout.
+        generic=('module main; import std::memory; c struct Head{tag:u8; refs:u32;}'
+                 'c struct Obj<V, T>{tag:u8; vtbl:V; value:T;} struct Big{a:u8; b:u64;}'
+                 'fn main():i32{ if(memory::size_of<Obj<Head, u8>>()!=16){return 1;}'
+                 ' if(memory::size_of<Obj<u8, Big>>()!=24){return 2;}'
+                 ' var o=Obj<Head, u64>{tag:1,vtbl:Head{tag:2,refs:3},value:9}; let p=&raw mut o;'
+                 ' unsafe{ if((*p).vtbl.refs!=3||(*p).value!=9){return 3;} } return 42; }')
         for mode in ('debug','release'):
             with self.subTest(mode=mode):
                 self.native(program,42,mode=mode)
+                self.native(generic,42,mode=mode)
         rejects=[('c struct S{b:bool;}','E0609','has no C layout'),
                  ('c struct S{c:char;}','E0609','has no C layout'),
                  ('struct N{x:i32;} c struct S{n:N;}','E0609','has no C layout'),
@@ -24208,7 +24217,10 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                  # H4.2c (D889): `u8*?` is one null-niche word, a C field now; a native
                  # `fn(..)?` (Crux convention, tagged) stays out.
                  ('c struct S{p:(fn(i32))?;}','E0609','has no C layout'),
-                 ('c struct S<T>{v:T;}','E0609','cannot be generic'),
+                 # H9.3d (D-C398): generic c structs are allowed, without layout controls,
+                 # and an instance never crosses C by value.
+                 ('@layout::align(16) c struct S<T>{v:T;}','E0609','no layout annotations'),
+                 ('c struct S<T>{v:T;} extern C fn f(s: S<u8>);','E0609','cannot be exposed in a C'),
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
                  ('@layout::gpu("hlsl_cbuffer") c struct S{v:u32;}','E0901','(H3.4b)'),
                  ('@layout::cb_element c struct S{v:u32;}','E0901','(H3.4b)'),

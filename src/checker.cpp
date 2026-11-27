@@ -534,7 +534,9 @@ bool c_compatible(const Program& program, const Type& t, std::set<std::string>& 
             open_distinct.erase(t.name.str());
             return ok;
         }
-        return found != program.structures->end() && found->second->c_layout;
+        // H9.3d (D-C398): a generic c struct instance (`com::Object<V, T>`) may hold any `T`;
+        // it is reached through pointers only, never by value in C.
+        return found != program.structures->end() && found->second->c_layout && !t.args;
     }
     default:
         return false;
@@ -19493,8 +19495,19 @@ class Phases {
                 each(*unit->source, structure, [&] {
                     TemplateFields scope(program, structure.generics);
                     const std::string c_kind = structure.c_union ? "c union" : "c struct";
-                    if (structure.c_layout && !structure.generics.empty()) {
+                    // H9.3d (D-C398): a generic `c struct` (COM objects: `com::Object<V, T>`)
+                    // keeps C field order per instance; a bare type parameter field takes its
+                    // argument's own layout, so an instance never crosses C by value
+                    // (c_compatible). Unions and layout controls stay non-generic.
+                    const bool generic_c = structure.c_layout && !structure.generics.empty();
+                    if (generic_c && (structure.c_union || structure.distinct)) {
                         unit->source->fail("E0609", "a " + c_kind + " cannot be generic",
+                                           structure.span);
+                    } else if (generic_c && (!structure.annotations.empty() ||
+                                             layout::has_bitfields(structure))) {
+                        unit->source->fail("E0609",
+                                           "a generic c struct takes no layout annotations or "
+                                           "bit-fields",
                                            structure.span);
                     }
                     if (structure.c_union && structure.fields.empty()) {
@@ -19540,7 +19553,14 @@ class Phases {
                         }
                         check_bitfield(*unit->source, structure, field);
                         layout::gpu_field_check(program, *unit->source, structure, field);
-                        if (structure.c_layout && !c_compatible(program, field.type)) {
+                        const bool bare_parameter =
+                            generic_c &&
+                            std::ranges::any_of(structure.generics, [&](const GenericParam& g) {
+                                return field.type.form == Type::Parameter ||
+                                       (!field.type.args && field.type.name.str() == g.name);
+                            });
+                        if (structure.c_layout && !bare_parameter &&
+                            !c_compatible(program, field.type)) {
                             unit->source->fail(
                                 "E0609",
                                 c_kind + " field '" + field.name + "' has type " +
