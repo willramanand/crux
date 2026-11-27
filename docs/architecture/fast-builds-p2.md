@@ -1,0 +1,177 @@
+# Fast builds II (P2): compile speed before Vortex
+
+Status: plan, a0 next. Parent `fast-builds.md` (budgets, P1 notes, Calls 1-18) stays; its steps 17-22 move here.
+Anchors = tip a171b9c3. Decisions D-P2.n. Scratch `C:\repos\tmp\p2\`.
+
+## Problem
+
+1M gen (36.5 MB, 2000 modules), Win i9-13900K, 0.3.13, 11-19 (`windows-builds-p1c-1m.json`), wall / CPU:
+
+| Scenario | Crux | C++ twin | Target |
+| --- | ---: | ---: | --- |
+| O0 cold | 9.0 s / 44 s | 33 s / 954 s | met |
+| O0 one-body | 6.7 s / 7.3 s | 0.57 s | < 1 s (budget 500 ms = stretch) |
+| O0 public | 7.8 s / 23.5 s | 2.1 s | < 2 s |
+| O0 link-only | 7.2 s / 10.0 s | 0.35 s | budget 300 ms |
+| O2 cold / one-body | 301 s / 295 s | 40 s | ~ C++ twin, incremental |
+
+Creep (unprofiled): 100k O0 one-body 761 ms (11-19) -> 1081 (11-23) -> 1150 (11-26) -> 1389 (11-26b phase records);
+1M one-body CPU 7.3 -> 30.9 s (11-25 `windows-builds-hx1x-cpu.json`, 1 sample, maybe contended); 100k O2
+one-body 17.5 -> 32.5 s. 1.8x at 100k vs 4.2x at 1M -> superlinear item landed. Sign-off kept: 100k one-body
+<= 150 ms. New: Vortex-size gate (~750k, ~350k `test` lines, generics-heavy).
+
+Where the ~7 s floor goes (code + data, pre-profile):
+- One-body CPU ~= wall -> serial path; 1 of ~2000 CGUs rebuilt -> codegen pool idle.
+- Link-only (0 CGUs built) 7.2 s ~= one-body -> floor = frontend + hashing + link, not codegen.
+- Cold - one-body = 2.3 s wall / 37 s CPU = parallel codegen of all CGUs.
+- Linux 100k one-body split (`PERFORMANCE.md:80`): frontend 418-428 ms = 85% (load_modules ~215, typecheck ~111,
+  borrow ~94), codegen + cache 34, link 36-38. x10 -> 1M ~4.8 s vs 6.2 s measured -> ~1.4 s superlinear / untimed.
+- Frontend 100% serial, re-run every build: one thread (`src/stack.cpp`), `load_program` (`src/modules.cpp:890`),
+  `check` -> `run_phases` (`src/checker.cpp:22458`, `:22404`), `check_borrows` (`src/borrowing.cpp:8165`).
+  Tests = plain fns (`src/parser.cpp:3131`) -> checked in every dev build.
+- Public +16 s CPU over one-body -> ~40% CGUs rebuilt (est.) for a hub imported by ~5%: deep interface hash = own
+  interface + each import's deep hash (`src/checker.cpp:23059-23070`), unit key embeds it
+  (`src/build_cache.cpp:269-276`) -> transitive cascade, no early cutoff.
+- Untimed: driver plan + noop miss + cruxc spawn (`src/project_main.cpp:1362-1400`), `partition`
+  (`src/main.cpp:1388`), memos + LLVM init (`:1590-1592`), runtime staging (`:1809`, `:1826`), exe record hash
+  (`:1955`), publish (`:1997-2032`). Serial MAC re-hash of every reused object (`:1467` -> `build_cache.cpp:733`,
+  ~100 MB at 1M est.). Dev link `/OPT:REF /OPT:ICF` / `--icf=safe` (`scripts/link_command.cmake:26`, `:43`);
+  C++ twin links plain `-fuse-ld=lld`.
+
+Own O0 backend verdict: one-body codegen = 1 CGU (~18 KB x ~0.7 s/MB ~= 13 ms) = 1-2% of 1 s; cold codegen 2.3 s
+wall -> not needed for < 1 s / < 2 s. Needed: frontend skip, early cutoff, link. -> P2c conditional (D-P2.4).
+
+## Measure + perf-gate method
+
+- Exists: `--timings` (`src/noop.hpp:42`), `benchmark_builds.py` (twins, paired A/B, `--clock cpu`, `--wait-idle`,
+  `--lease`), `perf_gate.py` (exact counters + CPU <= 1.10), `phase_bench.py`, `bench_baselines.py` (old release
+  binaries -> bisect), `incremental_fuzz.py`. Missing: sampling hook, untimed stages above.
+- Profiles: WPR/WPA (Win) + `perf record -g` (Linux ext4, never /mnt/c), RelWithDebInfo cruxc.
+- Regression verdict: paired interleaved A/B vs baseline binary, CPU (`--clock cpu --max-cpu-ratio 1.10`, floor
+  5 ms), A-A first per session. Keep perf change only at <= 0.98x paired (CPU; wall for parallel work); non-perf
+  (timers) <= 1.02x.
+- Budgets / twin ratios: wall, quiet host only: `--wait-idle --lease` (Vortex agent may share host; Windows CPU via
+  `windows_load`, never WSL loadavg); contended samples re-run (`--update`); 5 samples (1M: 3), medians.
+- Every new regression guard shown failing on old binary.
+
+## Approach
+
+1. Measure first (a0): stage split + profiles, tip vs 0.3.13 -> Notes before any change.
+2. Stop creep (a2): bisect releases at 1M, fix, pin scaling.
+3. O2 (user FIRST): per-module CGUs + ThinLTO (`LTO.dll` `thinlto_*`), per-CGU O2 cache + ThinLTO cache keyed
+   (unit key, import-list hash); strategy by data (old step 20 rules).
+4. O0 floor: cheap residuals -> frontend throughput + parallel (old 17-18) -> persisted module summaries (checked
+   interface, resolved symbols, layouts, template + inline bodies, instance requests): unit key hit -> no parse /
+   check / borrow / lower (old 19, evidenced) -> early cutoff (keys on direct imports' interface hashes) -> link.
+   1M one-body sketch (ms): driver + miss 100, 1999 summaries 150, check 1 module 50, keys 50, codegen 50,
+   link 400, record + publish 50 = ~850. Link = biggest residual -> b6 decision mandatory.
+5. Vortex shape (a1) early = the generic-heavy code every later step measures on.
+
+## Steps
+
+One session each (slices allowed, gate per slice); A/B per method above.
+
+P2a (measure, creep, O2):
+- a0 [O] Timers + profile: stages `driver`, `partition`, `lowering_setup`, `runtime_stage`, `exe_record`,
+  `publish`, checker sub-phases, loader read / lex / parse, `untimed_ms`; counters `modules_checked`,
+  `object_bytes_rehashed`, `link_input_bytes`. Profiles 1M O0 one-body / public / link-only / cold + 100k O2
+  cold, tip + 0.3.13. Gate: `untimed_ms` <= 5% wall (1M one-body); timings JSON test; `expected.json` re-pinned;
+  timers <= 1.02x CPU paired 100k. Output: "where the floor goes" table.
+- a1 [O] Vortex shape `gen_project.py --shape vortex`: ~400k main + ~350k `test` blocks, ~1500 modules / 12
+  packages; generic structs / enums / interfaces, bounded generic fns at 3-6 type args cross-module, std
+  collections, closures, iterators. C++ twin (templates + concepts, per-module `_test.cpp` -> `app_tests`, plain
+  runner) + Rust twin (reference only). Bench: `--shape`, `--command test`, scenario `test-body`, one
+  `--debug=full` row. Gate: twin exits = evaluator; new digests pinned, old unchanged (`tests/test_gen_project.py`);
+  one quiet Win T1 run committed.
+- a2 [O] Creep bisect + fix: 1M one-body CPU per release 0.3.13..tip, diff a0 profiles. Gate: new slow-label
+  `test_frontend_scaling` (100k -> 1M one-body CPU <= 11x) fails on tip binary, passes after.
+- a3 [O] O2 A/B whole / per-module / per-module + ThinLTO (`src/codegen/cgu.cpp:13`, `:36`). Gate: 100k O2 cold
+  <= 1.0x C++ twin Win + Linux; 5 kernels in band; generated-program runtime <= 1.05x whole-program; O2 fuzz green.
+- a4 [O] O2 incremental: per-CGU O2 + ThinLTO incremental cache. Gate: 100k O2 one-body - O0 one-body <= C++ O2
+  one-body (public same); `cgus_built` exact; `incremental_fuzz.py` at O2; cache security tests.
+- a5 [O] Linux ~2x Win at O2 (1M 565 vs 302 s): perf vs WPA, same commit. Gate: named cause with data; ours ->
+  Linux / Win <= 1.25x, else recorded.
+- a6 [O] Fast-dev O1 profile (old 20b). Gate: 100k one-body 1-2 s; kernels <= 2x O2; budgets row.
+- a7 [O] Phase end: gates, security review (a4), budgets re-fit (tighten only), phase_bench, ask user re 1M O2.
+
+P2b (O0 floor, Vortex gate, sign-off):
+- b1 [O] Cheap residuals, one A/B each: parallel object + source hashing (`src/main.cpp:1465` loop on pool),
+  duplicate miss work crux -> cruxc, dev link w/o ICF (D-P2.5) + lld threads. Gate: kept change <= 0.98x on 1M
+  link-only; release link-size ctest unchanged.
+- b2 [O] Frontend throughput (old 17). Gate: >= 20 MB/s/thread on 100k; diagnostics JSON identical; fuzz replays.
+- b3 [O] Parallel frontend (old 18): parse per file, signatures by DAG layer, bodies + borrow per fn. Gate:
+  diagnostics identical + same order vs serial (corpus + fuzz seeds); TSan clean.
+- b4 [O] Module summaries (`src/summary.{hpp,cpp}`). Gate: 1M one-body < 1 s; incremental fuzz summaries on vs
+  clean: same diagnostics, exit, object bytes; forged / truncated / foreign summary refused (one test each).
+- b5 [O] Early cutoff: interface-surface keys (`src/build_cache.cpp:225-281`). Gate: 1M public < 2 s; public
+  `cgus_built` exact in `expected.json`; fuzz with body / public / layout / leaf ops.
+- b6 [O] Link scaling + in-process lld (old 21). Gate: 1M link-only <= 300 ms, miss -> c2 trigger; adopted ->
+  lld twice in one process (`canRunAgain`), exit + exe bytes = spawned.
+- b7 [O] Generic instance cost on Vortex shape (`src/codegen/instances.cpp`): one owner CGU per identical instance,
+  cache across modules. Gate: Vortex cold CPU + exe size paired; `instances` counter; runtime unchanged.
+- b8 [O] Phase end + sign-off (old 22): 100k one-body <= 150 ms, 1M targets, Vortex every row <= C++ twin; security
+  review (summaries, lld argv); `PERFORMANCE.md`, `TOOLCHAIN.md`; user checklist -> Vortex go input.
+
+P2c (conditional: only on a b8 miss or trigger; else backlog):
+- c1 [O] Own O0 backend. Trigger: codegen >= 25% of Vortex one-body wall, or Vortex debug-full cold > C++ twin.
+  x86-64 first, per-CGU LLVM fallback (asm, atomics, SIMD, conventions), H1 debug info. Gate: A/B vs P2b; exits.
+- c2 [O] Function-level incremental (per-fn objects, hot relink). Trigger: b6 miss.
+- c3 [O] Resident build server reusing `AnalysisSession`. Trigger: 100k sign-off miss.
+- c4 [O] Phase end.
+
+## Calls (default taken; user may overrule)
+
+- D-P2.1 Order: a0 + a2 before O2 (creep skews O2 rows), then user FIRST O2, then P2b. Alt: P2b first.
+- D-P2.2 Old Call 6 (stateless frontend) superseded by b4: Amdahl on serial checker phases -> parallel alone est.
+  1.5-2.5 s at 32 threads, misses 1 s. Alt: resident server only (c3).
+- D-P2.3 Early cutoff: interface surface incl. layouts + generic / inline bodies; differential fuzz = proof.
+  Alt: keep deep hash.
+- D-P2.4 Own O0 backend -> P2c conditional (verdict above). Alt: build in P2b per old roadmap line.
+- D-P2.5 Dev link drops `/OPT:ICF` (keeps REF) only at >= 5% of 1M link + size gate held; release unchanged.
+- D-P2.6 Vortex gate: every row <= 1.0x C++ twin median wall + caps (one-body < 1 s, public < 2 s); Rust ungated.
+  Alt: <= 0.5x.
+- D-P2.7 Dev builds keep checking `test` bodies; b4 makes unchanged ones free. Alt: skip outside `crux test`.
+- D-P2.8 Rows `--debug=none` (comparable with 11-19); Vortex adds one debug-full row (D506; H1 100k one-body +8%).
+- D-P2.9 1M O2 rows off until a3 meets 100k; then ask user (memory `bench-1m-o0-only`).
+
+## Format-bump plan
+
+- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 6 at a3, 7 at b5; `crux-cgu-unit-3` (`:240`) -> 4 at b5;
+  `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`.
+- Slot `crux-cache-5` -> 6 when slots gain `summaries/` / `thinlto/` (old orphaned, D40 precedent, no migration).
+- New `crux-summary-1`: versioned header, keyed MAC, bounded sizes; any field change bumps.
+- Timings JSON stays 0.2 (additive, D15). Bench JSON `/1` additive (`shape`, `command`); MEASURE_VERSION only on a
+  method change. `budgets.json` `/1` + `vortex` block. `gen_project.py` FORMAT_VERSION stays 3 (old shapes
+  byte-identical); vortex `vortex_format: 1`. Compiler minor bump per phase end.
+
+## Security review points
+
+- a4: O2 + ThinLTO caches under P1c 14 rules (keyed MAC, forged / foreign, bounds, lock + rename).
+- b4: summaries parsed every build, may ship in a cloned tree: MAC before parse, size / count bounds, depth guards,
+  reader fuzz target, one test per mitigation.
+- b6: in-process lld argv never from cache records.
+
+## File map
+
+- Driver / stages: `src/project_main.cpp:1362-1400`, `src/noop.cpp:527`, `src/noop.hpp:42`, `src/main.cpp:1043`,
+  `:1090-1169`, `:1388`, `:1446-1490`, `:1580-1597`, `:1734`, `:1802-1945`, `:1955-2032`.
+- Keys / cache: `src/build_cache.cpp:225-283`, `:733`; `src/checker.cpp:23019-23090`; new `src/summary.{hpp,cpp}`.
+- Frontend: `src/modules.cpp:890`, `src/checker.cpp:22404`, `src/borrowing.cpp:8165`, `src/parser.cpp`, `src/stack.cpp`.
+- Codegen / link: `src/codegen/{cgu,pool,instances,emit,llvm_sink,link}.cpp`, new `src/codegen/thinlto.{hpp,cpp}`,
+  `scripts/link_command.cmake`.
+- Harness: `scripts/{gen_project,benchmark_builds,phase_bench,perf_gate,incremental_fuzz,bench_baselines}.py`,
+  `benchmarks/budgets.json`, `benchmarks/perf-gate/expected.json`, `tests/test_gen_project.py`.
+
+## Verification
+
+- Per commit: targeted ctest + fast tier; step end: full Debug on tip.
+- Correctness: incremental fuzz vs clean (diagnostics, exit, object bytes) at O0, O2, summaries on; serial vs
+  parallel diagnostics identical + ordered; TSan (b3); summary reader fuzz.
+- Perf: phase ends run `benchmark_builds.py` 10k / 100k / 1M O0 + 100k O2 + vortex, Win + Linux ext4, C++ twin,
+  paired vs previous release; `phase_bench.py` record.
+- User sign-off: generate 100k + vortex; `crux build`; edit one body -> rebuild <= 150 ms (100k) / < 1 s (vortex)
+  in `--timings`; edit a test block -> `crux test` rebuild <= C++ twin.
+
+## Notes
+
+(a0 fills "where the floor goes"; each step adds its measured result.)
