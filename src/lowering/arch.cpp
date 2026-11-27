@@ -227,7 +227,7 @@ struct Replay {
                 static_cast<unsigned>(number(trim(parts[1].substr(6)), row))};
     }
     // One body line; returns the `ret` value line's value (nullopt otherwise / `ret void`).
-    bool line(std::string_view text, std::optional<Value>& returned) {
+    bool replay_line(std::string_view text, std::optional<Value>& returned) {
         if (text == "ret void") {
             return true;
         }
@@ -358,7 +358,7 @@ void Backend::emit_vendor_thunk(const ArchIntrinsic& row) {
         const auto end = body.find('\n');
         const auto text = body.substr(0, end);
         body = end == std::string_view::npos ? std::string_view{} : body.substr(end + 1);
-        if (replay.line(text, returned)) {
+        if (replay.replay_line(text, returned)) {
             break;
         }
     }
