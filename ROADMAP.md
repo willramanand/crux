@@ -1843,7 +1843,7 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
           taint through synthesized `c union`s; F-032 COM `HRESULT` positive status codes (existing `[[status]]`
           D-C72 now inherited by derived interfaces); F-033 follow-up union-holding structs through extern C /
           export C (clang twins)
-    - [ ] RF2.d.5 [library output] F-038 only root `[lib]` package's `pub export C fn` exported + in header;
+    - [x] RF2.d.5 [library output] F-038 only root `[lib]` package's `pub export C fn` exported + in header;
           dependency C callbacks = non-exported C-ABI fns (`extern C fn` body, no export); F-039 header import
           macro `#if defined(_WIN32)` guard, byte-identical across OS; F-040 `crux check/build`
           `--deny-panic-from` / `--panic-allowlist` + `[lib]` fields, fold constant shift-count checks, OS-guarded
