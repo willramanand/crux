@@ -2409,3 +2409,16 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - R9 s3 async check: `await` of an immutable (`let`) operation is not refused (poll needs `&mut`); an async op type
   does not implement std::task::Operation yet (`block_on(f())` is a bound error until step 4); fmt-cx refuses
   `async` / `await` sources (FMT0003); LSP hover / completion know nothing of async (src/checker.cpp await_expression).
+
+## H7.5 slice 3 (`h7-5c`, fast mode)
+- gap: immediate / macro intrinsics (E0852) both arches: `_mm_shuffle_ps`, NEON `vld1q_*`, `vgetq_lane_*`,
+  `vextq_*` are macros (no FunctionDecl, IR depends on the constant) | scripts/gen_arch_intrinsics.py.
+- gap: NEON skipped rows: poly / mfloat8 / f16 / bf16 lanes + `x2..x4` tuple structs (818), tags not run-time
+  detectable (86: sha3, v8.3a, v8.5a, i8mm, bf16, fp8.., faminmax; need feature_rows + cpu.c bits), IR call /
+  cast forms (40) | scripts/gen_arch_intrinsics.py NEON_VECTORS, ARCHES features.
+- skipped: per-row IR diff vs clang (`build --emit-obj` refuses `--emit-llvm`; replay equal by construction,
+  isel of every row only) | tests/test_compiler.py test_vendor_intrinsics_aarch64_every_row.
+- skipped: NEON rows never run (no ARM host; D-H7.7 aarch64 = IR / isel only); no doc / LSP listing of
+  aarch64 rows; manual 21-simd-numerics.md not updated for `std::arch::aarch64` | docs/manual.
+- skipped: `vendor_arch` finds a row's arch by x86_64 table pointer identity (fine for two tables; a third arch
+  needs the module name carried) | src/checker.cpp vendor_arch.

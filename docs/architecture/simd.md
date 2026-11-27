@@ -270,6 +270,11 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   builtin lowering table (re-implements clang CodeGen).
 - D-C393 (H7.5) Integer vendor types keep clang's `i64` lanes (`M128i: i64x2`); the intrinsic picks the lane
   width. Alt: per-width `M128i8..` types (not Intel's surface, rule 9 exact names).
+- D-C394 (H7.5 slice 3) NEON vector types are the plain `Simd` spellings (`int8x16_t` = `i8x16`,
+  `float64x1_t` = `f64x1`), no `distinct` types: the lane type is in the C name, so a distinct
+  wrapper adds only `from_repr` / `repr` noise (rule 11). Rows whose tags are not all run-time
+  detectable (`runtime_feature_bit` aarch64 list) are skipped, not generated unguardable. Alt:
+  `distinct Int8x16: i8x16` per C type (Rust `core::arch` shape).
 - D-C385 (H7.4) `arch::has_feature` takes a text literal only (E0102 otherwise) and the guard recognises
   only an `&&` chain of such calls as the whole `if` condition (no `let` flags, no `!`, no early-return form).
   Detection word lives in the panic runtime object (runtime/cpu.c `crux_cpu_features`, bit 63 = filled,
@@ -491,3 +496,13 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   result) on seeded inputs vs a clang -O0 C twin calling the same `<immintrin.h>` intrinsic, result bits equal,
   debug + release (C twin gets INCLUDE / LIB from the CMake cache). Left: aarch64 NEON, immediate / macro
   intrinsics (E0852), skipped row classes, H7.6 (debt `## H7.5 slice 2`).
+- H7.5 slice 3 (`h7-5c`, fast mode): review nits (differential skips without FMA via a CPUID probe;
+  test_cpu_feature_bit_order: target.cpp / cpu.c names / enum agree). Generator `ARCHES` runs the same
+  pipeline over `arm_neon.h` (aarch64-unknown-linux-gnu) -> `src/codegen/arch_intrinsics_aarch64.inc`
+  (1817 rows; skipped 944: C type outside slice 818, feature not detectable 86, IR call form 16, cast
+  form 24); x86_64 table byte-identical. `stdlib/std/arch/aarch64.cx` (doc only), D-C394 plain Simd
+  types. Checker `vendor_row` by module, E0802 names the module's arch; lowering looks rows up by
+  target arch. Tests `test_vendor_intrinsics_aarch64_{contexts,every_row}` (linux-arm64 objects,
+  debug + release, one guarded call per tag set). Left: immediate / macro intrinsics (E0852; NEON
+  `vld1q_*` / lane forms are macros too), skipped row classes, per-row IR diff vs clang, H7.6
+  (debt `## H7.5 slice 3`).
