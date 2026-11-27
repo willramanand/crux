@@ -768,7 +768,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Mat3.ops::Mul` | fn | `pub fn Mat3.ops::Mul<Vec3>.mul(self: Mat3, rhs: Vec3): Vec3` | `self * rhs` for a plain `Vec3` (the `Vec3A` product's bits). |
 | `Mat3.ops::Mul` | fn | `pub fn Mat3.ops::Mul<Mat3>.mul(self: Mat3, rhs: Mat3): Mat3` | The matrix product `self * rhs` (applies `rhs` first). |
 | `Mat3.transpose` | fn | `pub fn Mat3.transpose(self: Mat3): Mat3` | Rows and columns swapped. |
-| `Mat3.determinant` | fn | `pub fn Mat3.determinant(self: Mat3): f32` | The determinant `x_axis . |
+| `Mat3.determinant` | fn | `pub fn Mat3.determinant(self: Mat3): f32` | The determinant `z_axis . |
 | `Mat3.inverse` | fn | `pub fn Mat3.inverse(self: Mat3): Mat3?` | The inverse, or null when the determinant is zero (or not finite). |
 | `Mat3.abs_diff_eq` | fn | `pub fn Mat3.abs_diff_eq(self: Mat3, other: Mat3, eps: f32): bool` | Whether every element differs from `other`'s by at most `eps`. |
 | `DVec2` | c struct | `pub c struct DVec2 impl ops::Add, ops::Sub, ops::Mul<DVec2>, ops::Mul<f64>, ops::Div<f64>, ops::Neg, ops::Eq` | A 2D vector (`f64x2`; GPU `vec2`). |
