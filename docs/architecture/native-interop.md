@@ -535,6 +535,13 @@ Each row: case — expected — test (step).
   ROOT_PARAMETER / CLEAR_VALUE bind; `ResourceBarrier(pBarriers)` is typed `(const D3D12_RESOURCE_BARRIER*)?`.
   A `#pragma pack` union stays skipped (`@layout::packed` is struct-only, E0801; debt row). bind-c
   `generator_version` 4 (RF1.m + RF1.e output changes invalidate cached bindings).
+- D-C386 (RF2.d.4, Rhift F-032) overlay `[[status]]` `B.M` also marks `D.M` on every bound interface `D` whose
+  vtable starts with `B`'s whole slot list (C-mode COM headers flatten inheritance: `IDXGISwapChain3Vtbl`
+  repeats `IDXGISwapChainVtbl`), so one entry on the declaring interface covers `IDXGISwapChain1..4.Present`.
+  Same-named slots on an unrelated vtable keep `com::require`. The key stays a `[[status]]` table (D-C72), not a
+  per-method `status = true` flag: the overlay names methods by `interface` + `method` already. F-029 (same step):
+  the D-C354 / D-C360 pointer-free walk visits C11 anonymous members (RF1.e `R_N`; a union is never pointer-free).
+  `generator_version` 6.
 
 ## Implementation notes
 ### H9.1 (h9-1: e93bd029, f4ce38cf)

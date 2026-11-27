@@ -16,8 +16,9 @@ namespace crux::bind_c {
 constexpr long long manifest_schema_version = 1;
 // Bumped whenever the generated text or manifest for the same input can change.
 // 3: H9.3a SAL contracts; 4: RF1.m u64 constants / `const (T*)*`, RF1.e anonymous members;
-// 5: RF2.b2 clang / gcc vector types -> Simd aliases
-constexpr long long generator_version = 5;
+// 5: RF2.b2 clang / gcc vector types -> Simd aliases; 6: RF2.d.4 anonymous-member taint (F-029),
+// inherited `[[status]]` (D-C386)
+constexpr long long generator_version = 6;
 constexpr size_t manifest_max_bytes = size_t{16} * 1024 * 1024;
 // Per array ([[input]], [[skipped]]); far above any real SDK closure / skip list.
 constexpr size_t manifest_max_entries = size_t{1} << 20;

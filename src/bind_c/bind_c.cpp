@@ -2603,6 +2603,42 @@ class Generator {
         return walk.ok;
     }
 
+    // `[[status]]` (D-C72): `iface.method` returns its success code. D-C386 (F-032): an entry on
+    // a base interface also covers every derived one, i.e. a bound interface whose vtable starts
+    // with the base's whole slot list (`IDXGISwapChain.Present` -> `IDXGISwapChain3.Present`).
+    bool status_method(const std::string& iface, const std::string& method) {
+        if (!overlay_) {
+            return false;
+        }
+        if (overlay_->status.contains(iface + "." + method)) {
+            return true;
+        }
+        const auto own = com_vtbls_.find(iface + "Vtbl");
+        if (own == com_vtbls_.end()) {
+            return false;
+        }
+        for (const std::string& entry : overlay_->status) {
+            const size_t dot = entry.find('.');
+            if (dot == std::string::npos || entry.substr(dot + 1) != method) {
+                continue;
+            }
+            const auto base = com_vtbls_.find(entry.substr(0, dot) + "Vtbl");
+            if (base == com_vtbls_.end() || base->second.size() > own->second.size()) {
+                continue;
+            }
+            bool prefix = true;
+            bool has = false;
+            for (size_t i = 0; i < base->second.size() && prefix; ++i) {
+                prefix = base->second[i].name == own->second[i].name;
+                has = has || base->second[i].name == method;
+            }
+            if (prefix && has) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The bound COM interface a record type is, else empty.
     std::string com_interface_name(CXType type) {
         const CXType record = clang_.clang_getCanonicalType(type);
@@ -2779,7 +2815,7 @@ class Generator {
             }
             record = *mapped;
             last = 1;
-        } else if (hresult && overlay_ && overlay_->status.contains(method)) {
+        } else if (hresult && status_method(iface, slot.name)) {
             shape = Shape::Status;
         } else if (hresult && count >= 3 &&
                    guid_pointer(clang_.clang_getArgType(function, unsigned(count - 2))) &&

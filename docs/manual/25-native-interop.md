@@ -27,7 +27,9 @@ giving its IID. `Com<T>` owns one reference to an object through interface `T`:
 
 `HResult` is `distinct i32` (negative = failure). A generated wrapper fails with it when the code is
 negative and drops success codes, except for methods the overlay marks `status`, which return the
-success code (`S_FALSE`, `DXGI_STATUS_OCCLUDED`) as the value. `HResult.message()` is the system
+success code (`S_FALSE`, `DXGI_STATUS_OCCLUDED`) as the value. A `status` entry on a base
+interface's method also covers that method on every derived interface (`IDXGISwapChain.Present`
+marks `IDXGISwapChain3.Present` too). `HResult.message()` is the system
 text (`FormatMessageW`). `com::check`, `com::require` and `com::status` are the three helpers the
 wrappers use:
 
@@ -194,7 +196,7 @@ name = "ID3D12Device"
 share = "D3D12 docs: the device is free-threaded"
 transfer = "D3D12 docs: the device is free-threaded"
 
-[[status]]
+[[status]]  # returns S_OK / DXGI_STATUS_OCCLUDED as the value; also IDXGISwapChain1..4.Present
 interface = "IDXGISwapChain"
 method = "Present"
 

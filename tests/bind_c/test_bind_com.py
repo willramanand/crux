@@ -475,6 +475,32 @@ def wrapper_line(text, method):
     return ""
 
 
+def status_legs(crux, work):
+    """RF2.d.4 (F-032, D-C386): `[[status]]` on a base interface covers derived interfaces."""
+    out = work / "status" / "bound.cx"
+    out.parent.mkdir()
+    ran = bind(crux, out, "windows-x64", ["--com"], header="com-status.h",
+               overlay="com-status-overlay.toml")
+    text = out.read_text(encoding="utf-8") if ran.returncode == 0 else ""
+    if not expect("bind-c --com com-status.h", ran.returncode == 0, ran.stdout + ran.stderr):
+        return
+    status = ": com::HResult fails com::HResult {"
+    expect("[[status]] ISwap.Present returns the success code",
+           wrapper_line(text, "ISwap.Present") ==
+           "pub fn ISwap.Present(self: &ISwap, SyncInterval: UINT, Flags: UINT)" + status, text)
+    expect("derived ISwap3.Present inherits the base [[status]] entry",
+           wrapper_line(text, "ISwap3.Present") ==
+           "pub fn ISwap3.Present(self: &ISwap3, SyncInterval: UINT, Flags: UINT)" + status and
+           "return com::status(((*self.lpVtbl).Present)(com_this, SyncInterval, Flags) as i32);"
+           in text, text)
+    expect("other methods and unrelated interfaces keep com::require",
+           wrapper_line(text, "ISwap3.Present1").endswith(" fails com::HResult {") and
+           status not in wrapper_line(text, "ISwap3.Present1") and
+           status not in wrapper_line(text, "ISwap.ResizeBuffers") and
+           status not in wrapper_line(text, "IOther.Present") and
+           wrapper_line(text, "IOther.Present").endswith(" fails com::HResult {"), text)
+
+
 def unsound_legs(crux, work):
     """H9.3e verifier round (D-C358..D-C361): annotations that understate the callee's reach."""
     out = work / "unsound" / "bound.cx"
@@ -673,6 +699,7 @@ def windows_legs(crux, cruxc, work):
            and "pub unsafe fn IBuf.Edit2(self: &IBuf, text: BSTR*?) fails com::HResult"
            in sized_text, sized_text)
     unsound_legs(crux, work)
+    status_legs(crux, work)
     drop = work / "drop" / "bound.cx"
     drop.parent.mkdir()
     ran = bind(crux, drop, "windows-x64", ["--com"], header="com-drop.h")

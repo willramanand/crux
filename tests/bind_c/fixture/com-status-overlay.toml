@@ -1,0 +1,7 @@
+# RF2.d.4 (F-032, D-C386): ISwap.Present returns its success code; the entry also covers the
+# derived ISwap3.Present, not IOther.Present (a different vtable).
+schema = 1
+
+[[status]]
+interface = "ISwap"
+method = "Present"
