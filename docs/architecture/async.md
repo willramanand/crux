@@ -215,8 +215,12 @@ list per repo: `docs/adoption/rhift-veyl-2026-11.md`.
 - D3D12: counter = `ID3D12Fence.GetCompletedValue()`, arm with `SetEventOnCompletion(target, event)` instead of the
   sample's thread; `UINT64_MAX` = device removed -> `ready { error }`. Vulkan: timeline semaphore exported as a
   Win32 event / sync fd (or a waiter thread over `vkWaitSemaphores` that signals an eventfd).
-- `PresentWait`: same body over the present counter; D3D12 = `GetFrameLatencyWaitableObject` handle (it is a
-  semaphore: readiness = the handle, so `wait(0)` once, not a counter), Vulkan = `VK_KHR_present_wait` waiter.
+- `PresentWait`, D3D12: `GetFrameLatencyWaitableObject` = a semaphore (auto-reset per frame: DXGI releases one
+  count per frame, each satisfied wait consumes one). No counter, no reset: `poll` = `wait(0)` ok -> `ready`, else
+  `cx.register(handle)` -> `pending`. The reactor's `WaitForMultipleObjectsEx` that fires already consumed the
+  count -> a fired registration = `ready`; never `wait(0)` again after it (that would eat the next frame).
+  Vulkan = `VK_KHR_present_wait` waiter over the present counter (the `FenceWait` body). Sample: an event + counter
+  stands in for both.
 - Frame loop = one `async fn` (sample `frame_loop`): `await fence_wait(..)` -> reuse frame-in-flight resources ->
   `await present_wait(..)`; loop state lives in the frame, no callback state machine.
 - Driver: `OsReactor.block_on(frame_loop(..))` (sleeps in the OS wait between polls). `LocalExecutor` has no

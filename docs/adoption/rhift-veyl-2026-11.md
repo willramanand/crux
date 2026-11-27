@@ -60,7 +60,9 @@ reactor (OS waits under `OsReactor.block_on`); no `async fn main` (write `block_
   `vk_wait_timeline_value` / `:2371` `device_wait_serial` -> same leaf over an exported semaphore event / fd.
 - **Present wait -> `PresentWait` leaf.** `src/hal/d3d12.cx:1786` `GetFrameLatencyWaitableObject` handle and
   `src/hal/vulkan.cx:3208` `swapchain_wait_for_frame` / `:3214` `swapchain_wait_handle` -> `PresentWait` over that
-  `WaitHandle` (`wait(0)` readiness: it is a semaphore, not a counter). Pattern + runnable loop:
+  `WaitHandle`. D3D12: the handle is a semaphore (auto-reset per frame, each satisfied wait consumes one count):
+  poll = `wait(0)` -> ready, else register; a fired registration is ready (the reactor's wait consumed the count),
+  no reset, no counter. Vulkan: counter body as `FenceWait`. Pattern + runnable loop:
   `examples/async/frame_loop.cx`, async.md `## Worked examples (step 9)`.
 - **Hand vertex offsets / strides -> const fn layout.** `samples/vortex_demo/src/main.cx:320-323`
   (`stride: 28`, `offset: 12`), `tests/parity_suite.cx:176-177` -> `const VERTS: VertexLayout =
