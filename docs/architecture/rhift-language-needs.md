@@ -146,6 +146,20 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
 - D1077 (L-7 s3): evaluation follows run-time semantics: `+ - * / %` and integer `as` out of range,
   division by zero and bad shift counts are E0835 (the trap, at compile time); `+% -% *%` wrap.
 
+- D1078 (L-7 s4a): const fn floats follow run-time IEEE semantics: f64 ops in double, f32 rounds to
+  float after each op (exact for `+ - * /`), float `%` = fmod; float -> integer `as` truncates then
+  E0835 on NaN / infinity / out of range (spec section 5 trap). Aggregates stay E0901 until slice 4b.
+
+### L-7 slice 4a implementation notes (l7-s4)
+- Review BUG fix: checker `const_order` places const fn bodies and call constants by dependency
+  (body after the call constants it names by spelling, constant after every const fn its calls
+  reach); a cycle keeps fns-first. The Subset refuses a non-constant, non-local name (a `static`).
+- Floats: Machine values stay `Wide`; a float is its f64 bit pattern (`encode` / `float_value`);
+  `run_const_calls` sets `floating_constant` for a float-typed result. `size_of` / `align_of` /
+  `offset_of` in a body fold during the body check, so the Machine sees constants (no new code).
+- Left: slice 4b aggregates (struct / array values in the Machine, field writes, result -> composite
+  constant tree for PF1.c lowering, `VertexLayout.of` shape test), slice 5 interface hash.
+
 ### L-7 slice 3 implementation notes
 - `src/const_eval.{hpp,cpp}`: `Machine` walks checked trees (locals by symbol, `x op= v` via the empty
   `PlaceValue` the checker inserts), `Subset` = the v1 check. Program::const_functions maps link name ->

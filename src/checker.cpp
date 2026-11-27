@@ -16637,6 +16637,8 @@ class Checker {
         if (outcome.value && e->type.form == Type::Named &&
             (e->type.integer() || e->type.name == "bool")) {
             e->constant = *outcome.value;
+        } else if (outcome.value && e->type.form == Type::Named && e->type.floating()) {
+            e->floating_constant = const_eval::float_value(*outcome.value); // L-7 slice 4
         }
     }
     bool calls_const_fn(const Expr& e) const {

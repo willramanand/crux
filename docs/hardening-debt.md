@@ -2317,4 +2317,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   from a const fn, generic const fn E0901 (src/const_eval.cpp, tests/test_compiler.py test_const_fn_interpreter).
 - const fn: depth 256 recursion is native C++ recursion in Machine::value/invoke (~deep stack per call level;
   fine at 256, re-check if the budget grows).
+- const fn (s4a): no tests for f32 `%`, float NaN compare, int -> f32 rounding of large u64, `as` from
+  bool / to bool on floats (src/const_eval.cpp float_binary / Cast).
+- const fn (s4a): const_order scans names by spelling; a qualified `a::C` call constant read in a body
+  is not ordered (cross-module, src/checker.cpp const_order).
 - const fn: no user manual section yet (docs/manual; spec section 13 text still says const fn is future).

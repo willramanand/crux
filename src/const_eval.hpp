@@ -28,6 +28,9 @@ struct Outcome {
     Span at = {};
 };
 
+// L-7 slice 4: a float-typed Outcome value is the f64 bit pattern; this decodes it.
+double float_value(Wide bits);
+
 // Evaluates a checked expression with no locals (a const initializer, a static_assert
 // condition): folded constants, operators, calls to const fns.
 Outcome expression(const Expr& e, const Resolve& resolve);

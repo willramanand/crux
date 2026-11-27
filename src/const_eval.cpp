@@ -1,10 +1,17 @@
 // L-7 slice 3: the `const fn` interpreter (const_eval.hpp).
 #include "const_eval.hpp"
 
+#include <bit>
+#include <cmath>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace crux::const_eval {
+
+double float_value(Wide bits) {
+    return std::bit_cast<double>(static_cast<uint64_t>(bits));
+}
+
 namespace {
 
 Wide low_of(const Type& t) {
@@ -28,7 +35,18 @@ Wide wrap(Wide v, const Type& t) {
                : static_cast<Wide>(r);
 }
 bool scalar(const Type& t) {
-    return t.form == Type::Named && (t.integer() || t.name == "bool");
+    return t.form == Type::Named && (t.integer() || t.floating() || t.name == "bool");
+}
+bool floating(const Type& t) {
+    return t.form == Type::Named && t.floating();
+}
+// L-7 slice 4: a float travels as its f64 bit pattern; f32 results round through float
+// after each operation (exact for + - * / from double, so it matches f32 hardware).
+Wide encode(double v, const Type& t) {
+    if (t.bits() == 32) {
+        v = static_cast<double>(static_cast<float>(v));
+    }
+    return Wide(std::bit_cast<uint64_t>(v));
 }
 
 struct Failure {
@@ -72,6 +90,9 @@ struct Machine {
         }
         const Wide a = value(*e.args[0]), b = value(*e.args[1]);
         const Type& t = e.args[0]->type;
+        if (floating(t)) {
+            return float_binary(e, float_value(a), float_value(b));
+        }
         if (op == "==") {
             return a == b;
         }
@@ -128,10 +149,33 @@ struct Machine {
         }
         fail("operator '" + op + "' is not supported in const fn evaluation", e.span);
     }
+    Wide float_binary(const Expr& e, double a, double b) {
+        const std::string& op = e.text;
+        if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
+            return op == "=="   ? a == b
+                   : op == "!=" ? a != b
+                   : op == "<"  ? a < b
+                   : op == "<=" ? a <= b
+                   : op == ">"  ? a > b
+                                : a >= b;
+        }
+        if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+            const double r = op == "+"   ? a + b
+                             : op == "-" ? a - b
+                             : op == "*" ? a * b
+                             : op == "/" ? a / b
+                                         : std::fmod(a, b);
+            return encode(r, e.type);
+        }
+        fail("operator '" + op + "' is not supported on floats in const fn evaluation", e.span);
+    }
     Wide value(const Expr& e) {
         tick(e.span);
         if (e.constant) {
             return *e.constant;
+        }
+        if (e.floating_constant) {
+            return encode(*e.floating_constant, e.type);
         }
         switch (e.kind) {
         case Expr::Boolean:
@@ -157,7 +201,8 @@ struct Machine {
                 return a == 0;
             }
             if (e.text == "-") {
-                return checked(-a, e.type, "-", e.span);
+                return floating(e.type) ? encode(-float_value(a), e.type)
+                                        : checked(-a, e.type, "-", e.span);
             }
             if (e.text == "~") {
                 return wrap(~a, e.type);
@@ -169,6 +214,27 @@ struct Machine {
         case Expr::Cast:
             if (scalar(e.type) && scalar(e.args[0]->type)) {
                 const Wide a = value(*e.args[0]);
+                const bool from_float = floating(e.args[0]->type);
+                if (floating(e.type)) {
+                    // Integer operands fit 64 bits (no wider integer type).
+                    const double as_float = from_float ? float_value(a)
+                                            : a < 0 ? static_cast<double>(static_cast<int64_t>(a))
+                                                    : static_cast<double>(static_cast<uint64_t>(a));
+                    return encode(as_float, e.type);
+                }
+                if (from_float) {
+                    // Spec section 5: float -> integer `as` truncates toward zero, then traps
+                    // on NaN, infinities and out-of-range values.
+                    const double f = std::trunc(float_value(a));
+                    if (!std::isfinite(f) || f >= 0x1p64 || f < -0x1p63) {
+                        fail("'as' of " + std::to_string(float_value(a)) + " overflows " +
+                                 e.type.name.str() + " in const fn evaluation",
+                             e.span);
+                    }
+                    const Wide whole =
+                        f < 0 ? Wide(static_cast<int64_t>(f)) : Wide(static_cast<uint64_t>(f));
+                    return checked(whole, e.type, "as", e.span);
+                }
                 // Spec section 5: integer `as` is a checked conversion (traps when out of range).
                 return e.type.name == "bool" ? Wide(a != 0) : checked(a, e.type, "as", e.span);
             }
@@ -297,13 +363,12 @@ struct Subset {
             }
             break;
         case Expr::Float:
-            refuse(e.span, "a float value (const fn v1 runs integers and bools)");
-            return;
+            break;
         case Expr::Unary:
         case Expr::Binary:
         case Expr::Cast:
             if (!scalar(e.type)) {
-                refuse(e.span, "a non-scalar value (const fn v1 runs integers and bools)");
+                refuse(e.span, "a non-scalar value (const fn v1 runs integers, floats and bools)");
                 return;
             }
             break;
@@ -331,7 +396,7 @@ struct Subset {
             return;
         }
         if (e.kind == Expr::Name && !scalar(e.type)) {
-            refuse(e.span, "a non-scalar value (const fn v1 runs integers and bools)");
+            refuse(e.span, "a non-scalar value (const fn v1 runs integers, floats and bools)");
             return;
         }
         // Folded constants returned above; any other name must be a parameter or local
@@ -425,11 +490,13 @@ std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
                                                               const Resolve& resolve) {
     Subset subset{resolve};
     if (!scalar(f.result)) {
-        subset.refuse(f.span, "a non-scalar result (const fn v1 returns integers and bools)");
+        subset.refuse(f.span,
+                      "a non-scalar result (const fn v1 returns integers, floats and bools)");
     }
     for (const auto& p : f.parameters) {
         if (!scalar(p.type)) {
-            subset.refuse(f.span, "a non-scalar parameter (const fn v1 takes integers and bools)");
+            subset.refuse(f.span,
+                          "a non-scalar parameter (const fn v1 takes integers, floats and bools)");
         }
         subset.locals.insert(p.symbol);
     }

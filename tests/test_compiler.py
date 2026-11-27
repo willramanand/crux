@@ -21890,12 +21890,32 @@ const T: i32 = plus_s(1);
 const fn wrap(x: u8): u8 { return x +% 200; }
 const W: u8 = wrap(100);
 fn main(): i32 { return T + W as i32; }''',54)
+        # L-7 slice 4a: floats (f32 rounds per op, checked float -> int `as`) and layout
+        # queries in const fn bodies.
+        self.native('''module app;
+import std::memory;
+struct V { a: f32; b: u8; c: u64; }
+const fn sz(): u64 { return memory::size_of<V>() as u64 + memory::offset_of<V>(.c) as u64; }
+const fn half(x: f64): f64 { return -(x / 2.0) + 0.25 * 2 as f64; }
+const fn third(): f32 { return 1.0 / 3.0; }
+const fn whole(x: f64): i32 { return x as i32; }
+const H: f64 = half(5.0);
+const R: f32 = third();
+const Z: u64 = sz();
+const K: i32 = whole(-7.9);
+fn main(): i32 {
+    if (H != -2.0) { return 1; }
+    if (R as f64 != 0.3333333432674408) { return 2; }
+    if (third() != R) { return 3; }
+    return Z as i32 + K;
+}''',17)
         head='module app;\nfn plain(x: i32): i32 { return x; }\nstatic G: i32 = 4;\n'
         for body,const,code,text in (
                 ('var i = 0; while (true) { i += 0; } return n;','','E0835','budget of 1000000 steps'),
                 ('return n / (n - 1);','','E0835','division by zero'),
                 ('return n << 40;','','E0835','shift by 40'),
                 ('return n + G;','','E0901',"non-constant 'G'"),
+                ('return (n as f64 * 1e300 * 1e300) as i32;','','E0835',"overflows i32"),
                 ('return f(n + 1);','','E0835','deeper than 256 calls'),
                 ('return plain(n);','','E0901','not a `const fn`'),
                 ('unsafe { return n; }','','E0901','`unsafe` block')):
