@@ -13,6 +13,7 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
+**ONE LANE (user rule, from 2026-11-26):** queue = RF2.d.1 (ROADMAP RF2.d rows; repros in rhift / ptah `docs/crux-friction.md`) -> RF2.d.2 -> RF2.d.3 -> RF2.d.4 -> RF2.d.5 -> NEXT C rest -> NEXT B -> NEXT A. D-range for one lane: D1068+. G4 cairn items (RF2.a/b/c2) done -> Rhift prompt (G2-G4) after push.
 **NEXT A:** PARTIAL `l7-r9` -> L-7 slice 2 (dylib onto reflect: rhift-language-needs.md `## L-7` `### Slices` 2;
   gap: descriptor lacks `@link::name` + optional flag, tables need `pub` + `reflect` = tests change), then slices 3-5,
   then R9 impl (async.md Steps). Done `l7-r9`: rf2e-a nits, L-7 s1 `std::reflect`. Lane A next D1068.

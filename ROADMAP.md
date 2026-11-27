@@ -1819,9 +1819,30 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
   - [x] RF2.a2 [lane C] manifest `[lib]` + `crux build` + cache / no-op keys + debug info + manual
   - [x] RF2.b1 [lane C] C header emit (records, enums, opaque handles, callbacks, Simd fields, layout asserts)
   - [x] RF2.b2 [lane C] round-trip twin (bind-c + clang), C++17 compile, regression guard
-  - [ ] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row)
-  - [ ] RF2.d Rhift G2 / G3 friction (Rhift `docs/crux-friction.md` F-029+; none filed yet 2026-11-26): lead
-        adds one RF2.d.N row per new F-number at each lane merge, Rhift rows first; closes when Rhift G3 lands
+  - [x] RF2.c2 [lane B] PK.1 rest: workspaces, `crux add --git`, `crux update`, clean git config (PK.1 row, `r8-end` + nits 924ffd0e)
+  - [ ] RF2.d Rhift G2-G4 friction (Rhift `docs/crux-friction.md` F-029..F-042 filed by 2026-11-26; each row: RED
+        repro from the entry -> fix -> Rhift drops its `TEMP WORKAROUND (F-0NN)`). One lane, this order:
+    - [ ] RF2.d.1 [blockers: miscompile / ICE] F-034 cross-package `Struct { .. }` lowers enum field default to -1
+          (default metadata must carry resolved discriminant; never lower unresolved default); F-033 ICE `no leaves
+          for [N x i8]` passing c struct holding `c union` by value (abi.cpp classifier on union bytes); F-036
+          generic mangling hash collision `ArenaList<&Fn(&mut A)>` vs `<&Fn(&mut B)>` (hash full Fn param/return
+          types; audit other type-key hashes); F-042 cross-package `pub const f32[4]` ICE (initializer type for
+          float arrays; pairs PF1.c D-C383 copy rule)
+    - [ ] RF2.d.2 [language] F-030 struct type params in scope for `B.Assoc` projections in fields + methods;
+          F-031 `type` alias transparent for static calls + contextual `.variant | .variant` on `Flags<E>`;
+          F-041 `T? = null` field default for composite T; F-035 `fn` / `&Fn` types over generic params + generic
+          type aliases; P-011 (Ptah) block arms incl. diverging `return` in value-producing `match`
+    - [ ] RF2.d.3 [linear] F-037 `<linear T>` on `memory::replace` / `swap`, `ArrayList` queries + indexing,
+          `Store<T>` (spec §6)
+    - [ ] RF2.d.4 [bind-c / FFI] F-029 D-C360 taint through synthesized `c union`s; F-032 COM `HRESULT` positive
+          status codes (overlay `status = true` -> `Result<HResult, HResult>`); F-033 follow-up `ArrayList` of
+          union structs test
+    - [ ] RF2.d.5 [library output] F-038 only root `[lib]` package's `pub export C fn` exported + in header;
+          dependency C callbacks = non-exported C-ABI fns (`extern C fn` body, no export); F-039 header import
+          macro `#if defined(_WIN32)` guard, byte-identical across OS; F-040 `crux check/build`
+          `--deny-panic-from` / `--panic-allowlist` + `[lib]` fields, fold constant shift-count checks, OS-guarded
+          allowlist entries
+        New F / P numbers -> new RF2.d.N rows at each merge; closes when Rhift G4 drops all workarounds
   - [ ] RF2.e (`rf2e-a`: L-6, L-3 done; L-7 design done, slice 1 done `l7-r9`, slices 2-5 left; R9 design doc `docs/architecture/async.md` D1057-D1064) Rhift needs not gated at G1 (rhift-design.md §7), queued after current lanes: L-6 native flag sets,
         L-3 test skip, H9-2 SAL / vk.xml pointer contracts, L-7 `const fn` + `reflect`, R4-12 field iteration,
         R9-2 / R9-3 leaf futures + cancel on drop (R9 async design first; Ptah P-004 shares it), H7.4-H7.10
