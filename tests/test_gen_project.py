@@ -428,18 +428,17 @@ class GeneratorTests(unittest.TestCase):
             return found
 
         def surface_rebuilds(module):
-            # D-P2.20 model: the surface-changed set grows through importers whose `pub` lines name
-            # a member (`unitK::`); its direct importers rebuild. Sources only, so a compiler bug
-            # cannot move the expectation.
+            # D-P2.20 model: the edited module and its direct importers rebuild. A surface change
+            # would also travel through an importer whose interface names the module (a `unitK::`
+            # type in a `pub` line, a `pub import`), but this generator never writes one: every
+            # pub signature uses u64 and its own Record / Cell, so the edited module's surface
+            # stops at its direct importers. Sources only, so a compiler bug cannot move the
+            # expectation.
             texts = {m: (app / "src" / f"{m}.cx").read_text() for m in modules}
             imports = {m: set(re.findall(r"^import (\w+);", texts[m], re.M)) for m in modules}
-            pub_lines = {m: "\n".join(re.findall(r"^\s*pub\b.*$", texts[m], re.M)) for m in modules}
-            changed, frontier = {module}, {module}
-            while frontier:
-                frontier = {m for m in modules if m not in changed and
-                            any(f"{s}::" in pub_lines[m] for s in imports[m] & frontier)}
-                changed |= frontier
-            return changed | {m for m in modules if imports[m] & changed}
+            self.assertFalse(any(re.search(r"^\s*pub\b.*\bunit\d+::|^pub import", texts[m], re.M)
+                                 for m in modules), "generator now names other units: model the growth")
+            return {module} | {m for m in modules if module in imports[m]}
 
         built, _ = build()
         self.assertEqual(len(built), 21)
