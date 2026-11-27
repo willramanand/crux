@@ -134,7 +134,7 @@ static const uint8_t crux_cpu_requires[][2] = {
 
 #elif defined(__aarch64__) || defined(_M_ARM64)
 // H7.4 slice 2: Linux getauxval(AT_HWCAP), Apple sysctlbyname, Windows
-// IsProcessorFeaturePresent. Freestanding programs never reach here (E0813 in the checker).
+// IsProcessorFeaturePresent. Freestanding: no target yet (hardening-debt H7.4 slice 2).
 #if defined(__linux__)
 #include <sys/auxv.h>
 #elif defined(__APPLE__)
