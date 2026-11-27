@@ -173,6 +173,165 @@ def particle_reference(count):
     return x + y + vx + vy
 
 
+SIMD_KINDS = ("simd_dot", "simd_saxpy", "simd_utf8", "simd_matmul")
+# H7.6: SSE kernels, Crux `std::arch::x86_64` vs the same `<immintrin.h>` calls in C. Both fill
+# their buffers from one xorshift stream; each rep stores into the buffer so no rep is hoisted.
+# The oracle is a scalar C program (-O0, same lane order, no contraction) run once per count.
+CRUX_FILL = ("var s: u32 = 0x12345678;\n"
+             "for (var i: usize = 0; i < 4096; i += 1) {{\n"
+             "    s ^= s << 13; s ^= s >> 17; s ^= s << 5; x[i] = (s >> 8) as f32 * {unit};\n"
+             "    s ^= s << 13; s ^= s >> 17; s ^= s << 5; y[i] = (s >> 8) as f32 * {unit};\n"
+             "}}\n").format(unit="0.000000059604644775390625")
+C_FILL = ("uint32_t s=0x12345678;for(int i=0;i<4096;i++){s=mix(s);x[i]=(float)(s>>8)*(1.0f/16777216.0f);"
+          "s=mix(s);y[i]=(float)(s>>8)*(1.0f/16777216.0f);}\n")
+C_ROT = "static uint32_t bits(float f){uint32_t b;memcpy(&b,&f,4);return b;}\n"
+MATMUL_B = "0.6,-0.8,0,0, 0.8,0.6,0,0, 0,0,0.6,-0.8, 0,0,0.8,0.6"
+
+
+def simd_c(kind, scalar):
+    """The C intrinsics twin (scalar=False) or the scalar oracle (scalar=True) of `kind`."""
+    c = "#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n#include <emmintrin.h>\n"
+    c += C_MIX + C_ROT
+    if kind == "simd_dot":
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){static float x[4096],y[4096];" + C_FILL
+        c += "uint32_t h=0;for(uint32_t r=0;r<n;r++){"
+        if scalar:
+            c += "float a[4]={0,0,0,0};for(int i=0;i<4096;i+=4)for(int j=0;j<4;j++)a[j]=a[j]+x[i+j]*y[i+j];"
+        else:
+            c += ("__m128 acc=_mm_setzero_ps();for(int i=0;i<4096;i+=4)"
+                  "acc=_mm_add_ps(acc,_mm_mul_ps(_mm_loadu_ps(x+i),_mm_loadu_ps(y+i)));"
+                  "float a[4];_mm_storeu_ps(a,acc);")
+        c += "float d=(a[0]+a[1])+(a[2]+a[3]);h=((h<<5)|(h>>27))^bits(d);x[r&4095]+=1.0f;}return h;}\n"
+    elif kind == "simd_saxpy":
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){static float x[4096],y[4096];" + C_FILL
+        c += "uint32_t h=0;for(uint32_t r=0;r<n;r++){"
+        if scalar:
+            c += "for(int i=0;i<4096;i++)y[i]=0.5f*x[i]+y[i];"
+        else:
+            c += ("__m128 va=_mm_set1_ps(0.5f);for(int i=0;i<4096;i+=4)"
+                  "_mm_storeu_ps(y+i,_mm_add_ps(_mm_mul_ps(va,_mm_loadu_ps(x+i)),_mm_loadu_ps(y+i)));")
+        c += "h=((h<<5)|(h>>27))^bits(y[r&4095]);x[r&4095]+=1.0f;}return h;}\n"
+    elif kind == "simd_utf8":
+        c += "static uint8_t buf[65536];\n"
+        c += ("static int valid(const uint8_t*b,uint32_t len){uint32_t i=0;while(i<len){"
+              + ("" if scalar else
+                 "if(i+16<=len&&_mm_movemask_epi8(_mm_loadu_si128((const __m128i*)(b+i)))==0){i+=16;continue;}")
+              + "uint8_t b0=b[i];if(b0<0x80){i+=1;}"
+              "else if(b0<0xC2){return 0;}"
+              "else if(b0<0xE0){if(i+1>=len||(b[i+1]&0xC0)!=0x80)return 0;i+=2;}"
+              "else if(b0<0xF0){if(i+2>=len||(b[i+1]&0xC0)!=0x80||(b[i+2]&0xC0)!=0x80)return 0;"
+              "if(b0==0xE0&&b[i+1]<0xA0)return 0;if(b0==0xED&&b[i+1]>0x9F)return 0;i+=3;}"
+              "else if(b0<0xF5){if(i+3>=len||(b[i+1]&0xC0)!=0x80||(b[i+2]&0xC0)!=0x80||(b[i+3]&0xC0)!=0x80)return 0;"
+              "if(b0==0xF0&&b[i+1]<0x90)return 0;if(b0==0xF4&&b[i+1]>0x8F)return 0;i+=4;}"
+              "else{return 0;}}return 1;}\n")
+        c += ("__attribute__((noinline)) static uint32_t kernel(uint32_t n){for(uint32_t i=0;i<65536;i++)"
+              "buf[i]=(uint8_t)('a'+i%26);for(uint32_t l=0;l<65536;l+=256){buf[l+100]=0xC3;buf[l+101]=0xA9;"
+              "buf[l+200]=0xE2;buf[l+201]=0x82;buf[l+202]=0xAC;buf[l+240]=0xF0;buf[l+241]=0x9F;"
+              "buf[l+242]=0x98;buf[l+243]=0x80;}uint32_t h=0;for(uint32_t r=0;r<n;r++){"
+              "buf[65530]=(r&1)?0xFF:'x';h+=(uint32_t)valid(buf,65536);}return h;}\n")
+    else:
+        c += ("__attribute__((noinline)) static uint32_t kernel(uint32_t n){static float a[16],c[16];"
+              "static const float b[16]={" + MATMUL_B + "};uint32_t s=0x12345678;"
+              "for(int i=0;i<16;i++){s=mix(s);a[i]=(float)(s>>8)*(1.0f/16777216.0f);}"
+              "uint32_t h=0;for(uint32_t r=0;r<n;r++){")
+        if scalar:
+            c += ("for(int i=0;i<4;i++)for(int j=0;j<4;j++)c[i*4+j]=((a[i*4]*b[j]+a[i*4+1]*b[4+j])"
+                  "+a[i*4+2]*b[8+j])+a[i*4+3]*b[12+j];memcpy(a,c,sizeof a);")
+        else:
+            c += ("__m128 b0=_mm_loadu_ps(b),b1=_mm_loadu_ps(b+4),b2=_mm_loadu_ps(b+8),b3=_mm_loadu_ps(b+12);"
+                  "for(int i=0;i<4;i++){__m128 row=_mm_loadu_ps(a+i*4);"
+                  "__m128 t=_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(row,row,0x00),b0),"
+                  "_mm_mul_ps(_mm_shuffle_ps(row,row,0x55),b1));"
+                  "t=_mm_add_ps(t,_mm_mul_ps(_mm_shuffle_ps(row,row,0xAA),b2));"
+                  "t=_mm_add_ps(t,_mm_mul_ps(_mm_shuffle_ps(row,row,0xFF),b3));_mm_storeu_ps(c+i*4,t);}"
+                  "memcpy(a,c,sizeof a);")
+        c += "h=((h<<5)|(h>>27))^bits(a[r&15]);}return h;}\n"
+    return c
+
+
+def simd_crux(kind, count, expected):
+    crn = "module runtime_bench;\nimport std::arch::x86_64;\nimport std::memory;\n"
+    rot = "h = ((h << 5) | (h >> 27)) ^ "
+    if kind in ("simd_dot", "simd_saxpy"):
+        crn += ("noinline fn kernel(n: u32): u32 {\nvar x: f32[4096] = [0.0; 4096];\n"
+                "var y: f32[4096] = [0.0; 4096];\n" + CRUX_FILL + "var h: u32 = 0;\n"
+                "for (var r: u32 = 0; r < n; r += 1) {\n")
+        if kind == "simd_dot":
+            crn += ("var acc = x86_64::_mm_setzero_ps();\n"
+                    "for (var i: usize = 0; i < 4096; i += 4) { unsafe {\n"
+                    "acc = x86_64::_mm_add_ps(acc, x86_64::_mm_mul_ps(x86_64::_mm_loadu_ps(&raw x[i]),"
+                    " x86_64::_mm_loadu_ps(&raw y[i])));\n} }\n"
+                    "let a = acc.repr();\nlet d: f32 = (a[0] + a[1]) + (a[2] + a[3]);\n"
+                    + rot + "memory::bitcast<u32>(d);\n")
+        else:
+            crn += ("let va = x86_64::_mm_set1_ps(0.5);\n"
+                    "for (var i: usize = 0; i < 4096; i += 4) { unsafe {\n"
+                    "x86_64::_mm_storeu_ps(&raw mut y[i], x86_64::_mm_add_ps(x86_64::_mm_mul_ps(va,"
+                    " x86_64::_mm_loadu_ps(&raw x[i])), x86_64::_mm_loadu_ps(&raw y[i])));\n} }\n"
+                    + rot + "memory::bitcast<u32>(y[(r & 4095) as usize]);\n")
+        crn += "x[(r & 4095) as usize] += 1.0;\n}\nreturn h;\n}\n"
+    elif kind == "simd_utf8":
+        fail = "{ ok = false; break; }"
+        crn += ("import std::arch::x86_64::M128i;\n"
+                "fn cont(b: u8): bool { return (b & 0xC0) == 0x80; }\n"
+                "noinline fn kernel(n: u32): u32 {\nvar buf: u8[65536] = [0; 65536];\n"
+                "for (var i: usize = 0; i < 65536; i += 1) { buf[i] = (0x61 + i % 26) as u8; }\n"
+                "for (var l: usize = 0; l < 65536; l += 256) {\n"
+                "buf[l + 100] = 0xC3; buf[l + 101] = 0xA9; buf[l + 200] = 0xE2; buf[l + 201] = 0x82;\n"
+                "buf[l + 202] = 0xAC; buf[l + 240] = 0xF0; buf[l + 241] = 0x9F; buf[l + 242] = 0x98;\n"
+                "buf[l + 243] = 0x80;\n}\nlet len: usize = 65536;\nvar h: u32 = 0;\n"
+                "for (var r: u32 = 0; r < n; r += 1) {\n"
+                "if ((r & 1) == 1) { buf[65530] = 0xFF; } else { buf[65530] = 0x78; }\n"
+                "var ok = true;\nvar i: usize = 0;\nwhile (i < len) {\n"
+                "if (i + 16 <= len) {\nvar m: i32 = 0;\n"
+                "unsafe { m = x86_64::_mm_movemask_epi8(x86_64::_mm_loadu_si128((&raw buf[i]).cast<M128i>())); }\n"
+                "if (m == 0) { i += 16; continue; }\n}\n"
+                "let b0 = buf[i];\n"
+                "if (b0 < 0x80) { i += 1; }\n"
+                "else if (b0 < 0xC2) " + fail + "\n"
+                "else if (b0 < 0xE0) { if (i + 1 >= len || !cont(buf[i + 1])) " + fail + " i += 2; }\n"
+                "else if (b0 < 0xF0) {\nif (i + 2 >= len || !cont(buf[i + 1]) || !cont(buf[i + 2])) " + fail + "\n"
+                "if (b0 == 0xE0 && buf[i + 1] < 0xA0) " + fail + "\n"
+                "if (b0 == 0xED && buf[i + 1] > 0x9F) " + fail + "\ni += 3;\n}\n"
+                "else if (b0 < 0xF5) {\nif (i + 3 >= len || !cont(buf[i + 1]) || !cont(buf[i + 2]) || !cont(buf[i + 3])) " + fail + "\n"
+                "if (b0 == 0xF0 && buf[i + 1] < 0x90) " + fail + "\n"
+                "if (b0 == 0xF4 && buf[i + 1] > 0x8F) " + fail + "\ni += 4;\n}\n"
+                "else " + fail + "\n}\nif (ok) { h += 1; }\n}\nreturn h;\n}\n")
+    else:
+        crn += ("import std::arch::x86_64::M128;\n"
+                "noinline fn kernel(n: u32): u32 {\nvar a: f32[16] = [0.0; 16];\nvar c: f32[16] = [0.0; 16];\n"
+                "let b: f32[16] = [" + ", ".join(
+                    x.strip() if "." in x else x.strip() + ".0" for x in MATMUL_B.split(",")) + "];\n"
+                "var s: u32 = 0x12345678;\n"
+                "for (var i: usize = 0; i < 16; i += 1) { s ^= s << 13; s ^= s >> 17; s ^= s << 5;"
+                " a[i] = (s >> 8) as f32 * 0.000000059604644775390625; }\n"
+                "var h: u32 = 0;\nfor (var r: u32 = 0; r < n; r += 1) { unsafe {\n"
+                "let b0 = x86_64::_mm_loadu_ps(&raw b[0]); let b1 = x86_64::_mm_loadu_ps(&raw b[4]);\n"
+                "let b2 = x86_64::_mm_loadu_ps(&raw b[8]); let b3 = x86_64::_mm_loadu_ps(&raw b[12]);\n"
+                "for (var i: usize = 0; i < 16; i += 4) {\n"
+                "let row = x86_64::_mm_loadu_ps(&raw a[i]);\n"
+                "var t = x86_64::_mm_add_ps(x86_64::_mm_mul_ps(x86_64::_mm_shuffle_ps(row, row, 0x00), b0),"
+                " x86_64::_mm_mul_ps(x86_64::_mm_shuffle_ps(row, row, 0x55), b1));\n"
+                "t = x86_64::_mm_add_ps(t, x86_64::_mm_mul_ps(x86_64::_mm_shuffle_ps(row, row, 0xAA), b2));\n"
+                "t = x86_64::_mm_add_ps(t, x86_64::_mm_mul_ps(x86_64::_mm_shuffle_ps(row, row, 0xFF), b3));\n"
+                "x86_64::_mm_storeu_ps(&raw mut c[i], t);\n}\n} a = c;\n"
+                + rot + "memory::bitcast<u32>(a[(r & 15) as usize]);\n}\nreturn h;\n}\n")
+    crn += f"fn main(): i32 {{ if (kernel({count}) == {expected}) {{ return 0; }} return 1; }}\n"
+    return crn
+
+
+def simd_sources(kind, count, clang, work, env):
+    """Texts + the scalar oracle's checksum (built -O0, no contraction, run once)."""
+    folder = work / kind / "oracle"
+    folder.mkdir(parents=True, exist_ok=True)
+    source, binary = folder / "oracle.c", folder / ("oracle.exe" if os.name == "nt" else "oracle")
+    source.write_text(simd_c(kind, True) + f'int main(void){{printf("%u\\n",kernel({count}u));return 0;}}\n')
+    execute([clang, "-O0", "-ffp-contract=off", source, "-o", binary], folder, env)
+    expected = int(execute([binary], folder, env).strip())
+    c = simd_c(kind, False) + f"int main(void){{return kernel({count}u)=={expected}u ? 0 : 1;}}\n"
+    return {"crux": simd_crux(kind, count, expected), "c": c, "cpp": None, "rust": None}, expected
+
+
 def sources(kind, count):
     expected = hash_reference(count) if kind == "hash" else particle_reference(count)
     crn = "module runtime_bench;\n"
@@ -409,13 +568,15 @@ def main():
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--baseline", type=Path, help="review median against a compatible baseline's observed maximum")
     parser.add_argument("--cpu", type=int, default=2, help="pin this benchmark and its child programs to one logical CPU")
-    parser.add_argument("--workload", choices=("all","hash","particle","aggregates",*AGGREGATE_KINDS), default="all",
-                        help="all = hash + particle; aggregates = the aggregate-passing kernels (C reference)")
+    parser.add_argument("--workload", choices=("all","hash","particle","aggregates",*AGGREGATE_KINDS,"simd",*SIMD_KINDS), default="all",
+                        help="all = hash + particle; aggregates = the aggregate-passing kernels (C reference); "
+                             "simd = the H7.6 SSE kernels (C intrinsics twin)")
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--hash-iterations", type=int, default=200_000_000)
     parser.add_argument("--particle-iterations", type=int, default=150_000_000)
     parser.add_argument("--aggregate-iterations", type=int, default=100_000_000)
+    parser.add_argument("--simd-scale", type=float, default=1.0, help="multiplies each SIMD kernel's rep count")
     parser.add_argument("--callgrind", type=Path, metavar="VALGRIND",
                         help="struct_step: also run each binary once under this valgrind launcher (Linux) and "
                              "record exact step calls + retired instructions per iteration (slow: ~1 min per variant)")
@@ -476,11 +637,16 @@ def main():
     rng = random.Random(1729)
     kinds = [("hash", args.hash_iterations), ("particle", args.particle_iterations)]
     kinds += [(kind, args.aggregate_iterations) for kind in AGGREGATE_KINDS]
+    simd_reps = {"simd_dot": 800_000, "simd_saxpy": 1_600_000, "simd_utf8": 80_000, "simd_matmul": 80_000_000}
+    kinds += [(kind, max(1, int(simd_reps[kind] * args.simd_scale))) for kind in SIMD_KINDS]
     for kind, count in kinds:
-        group = "aggregates" if kind in AGGREGATE_KINDS else "all"
+        group = "aggregates" if kind in AGGREGATE_KINDS else "simd" if kind in SIMD_KINDS else "all"
         if args.workload not in (group,kind):continue
         print(f"Preparing {kind} ({count} iterations)", flush=True)
-        texts, expected = aggregate_sources(kind, count) if kind in AGGREGATE_KINDS else sources(kind, count)
+        if kind in SIMD_KINDS:
+            texts, expected = simd_sources(kind, count, clang, work, env)
+        else:
+            texts, expected = aggregate_sources(kind, count) if kind in AGGREGATE_KINDS else sources(kind, count)
         data = {"iterations": count, "expected": expected, "variants": {}}
         for language in ("crux", "c", "c_byptr", "c_x64", "cpp", "rust"):
             base = "c" if language.startswith("c_") else language

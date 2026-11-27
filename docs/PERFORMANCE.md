@@ -257,6 +257,38 @@ costs ~1 ns, so it is 3-6x faster on lookups. C++ `std::unordered_map` (node bas
 insert / remove row. Follow-up: ROADMAP R5.10b slice 4 (fast hasher option, D962 revisit; absl twin;
 P2-P4 / C1 rows).
 
+## H7: SIMD kernels vs a C intrinsics twin (H7.6, 2026-11-27)
+
+`python scripts/benchmark_runtime.py <cruxc> --work DIR --workload simd` (i9-13900K, Windows, one
+pinned CPU, `--release` vs `clang -O2 -march=x86-64 -ffp-contract=off`, 7 samples + 2 warmup,
+randomized paired order). Crux calls `std::arch::x86_64` (SSE / SSE2, baseline: no guard); C calls
+the same `<emmintrin.h>` intrinsics. Both fill their buffers from one xorshift stream and store into
+them each rep (nothing hoists); a scalar C oracle (-O0, same lane order) fixes the checksum, so
+both programs exit 0 only on the exact bits. Kernel backedges retained in both objects.
+
+| kernel | reps | Crux ms | C ms | Crux / C |
+|---|---|---|---|---|
+| dot (f32, 4096, one `__m128` accumulator) | 8 * 10^5 | 299 (296-306) | 294 (292-298) | 1.02x |
+| saxpy (f32, 4096, `y = 0.5 x + y`) | 1.6 * 10^6 | 324 min (noisy host) | 317 min | 1.02x (min) |
+| utf8 validate (64 KiB, `movemask` ASCII path + scalar) | 8 * 10^4 | 295 (288-300) | 409 (404-415) | 0.72x |
+| 4x4 matmul (f32, `_mm_shuffle_ps` broadcasts) | 8 * 10^7 | 271 (269-291) | 327 (319-335) | 0.83x |
+
+Band: Crux at 0.72-1.02x of the C twin. utf8 / matmul run faster in Crux; one visible difference
+is storage (the C twin's buffers are `static`, Crux's are locals), cause not profiled
+(measure-only phase end, no tuning).
+
+Rule 11 inlining cost: every row is an `alwaysinline` thunk carrying its target features, so even
+O0 leaves no thunk: `cruxc build` (O0) matmul IR has 0 `crux.arch.*` calls / definitions. O0
+run time vs `clang -O0` C twin: dot 1.01x, saxpy 0.92x, matmul 0.68x, utf8 1.99x (the scalar half:
+O0 bounds + overflow checks, not the intrinsics). O0 build of one kernel: 92-98 ms (clang 125-133 ms).
+
+Compile A/B, branch vs main a8f56619 (Release `cruxc`, same host, other lanes building:
+contended): hello world `--release` cold median 200.7 vs 199.5 ms (+0.6%), output 157184 bytes
+both (unchanged: the tables cost only where a row is named); 100k O0 cold CPU median 5208 vs 5187
+ms (+0.4%), wall min 1381 vs 1407 ms. `cruxc.exe` grows 9.36 -> 11.35 MB (the 2.7 MB x86 +
+0.6 MB aarch64 row tables; debt `## H7.5 slice 4`). Phase record:
+`benchmarks/performance/2026-11-27/windows-phase-record.json` (no row >= 2x vs 2026-11-26b).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

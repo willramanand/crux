@@ -2440,3 +2440,9 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   compile-time A/B of checker.cpp / arch_intrinsics.cpp TU beyond G1 | src/codegen/arch_intrinsics.inc.
 - skipped: features of macros = codegen-named tags (fallback header `__target__` text when none named); no
   cross-check vs Intel's intrinsics guide | macro_rows step 5.
+
+## H7.6 phase end (`h7-5d`, fast mode)
+- skipped: kernels SSE only (no AVX / AVX-512 / NEON kernels); Windows x86_64 only, no Linux / aarch64 run | scripts/benchmark_runtime.py simd_crux.
+- skipped: host contended (other lane builds): saxpy noisy, phase record flags 6 rows (none >= 2x); quiet-host rerun owed | benchmarks/performance/2026-11-27.
+- gap: utf8 / matmul 0.72x / 0.83x of C twin unexplained (C buffers `static`, Crux locals); not profiled (measure-only) | docs/PERFORMANCE.md `## H7`.
+- skipped: reviewer high pass (fast mode) | -.

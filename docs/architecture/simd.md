@@ -379,6 +379,11 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 ## Security review points
 - H7.6 + H7.10: third-party code in every program that uses it (compiler-rt f16, LLVM libc math): pin + sha256 + source
   closure (int128 step 2 model); generator reads pinned clang output only, no network. Env override can only disable.
+- H7.6 review (2026-11-27): generator = no network, refuses any clang but the PINNED commit, records header sha256;
+  values written digits only, names through `c_string` escape. Compiler: user immediate bounded ±2^40 then table
+  lookup (out of range / negative -> E0852), value enters IR via `std::to_string` only (no text splice); table is
+  trusted build input (`holes.at` throws on corrupt row). H7.2 compiler-rt helpers pinned by
+  `third_party/compiler-rt/MANIFEST` sha256 (tests). No finding.
 
 ## Dependencies
 - Done: R4c const generics + `std::ops` (c7). Start now: H7.0b-H7.3, H7.7. H7.4 waits H4.2 / H4.3 / H5.2 / H6.3;
@@ -524,3 +529,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   `test_vendor_intrinsics_immediates_{run,contexts}`, every_row covers each immediate row at both
   ends of its range. Left: two-immediate macros, NEON poly / f16 / bf16 / tuple rows, per-row IR
   diff (debt `## H7.5 slice 4`).
+- H7.6 (`h7-5d`): kernels dot / saxpy / utf8 / 4x4 matmul vs C intrinsics twin (`benchmark_runtime.py
+  --workload simd`): Crux 0.72-1.02x of C; O0 thunk calls inlined (0 `crux.arch.*` left). Compile A/B vs main:
+  hello + 100k O0 flat, cruxc.exe +2 MB (tables). `PERFORMANCE.md` `## H7`; phase record 2026-11-27. Left:
+  AVX kernels, Linux run, quiet-host rerun (debt `## H7.6`).
