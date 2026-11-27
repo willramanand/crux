@@ -11,7 +11,7 @@ import std::ops;
 
 /// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).
-type ElementPtr<T> = T*;
+type ElementPtr<linear T> = T*;
 
 type BytePtr = u8*;
 
@@ -24,7 +24,9 @@ const MIN_CAPACITY: usize = 4;
 /// A contiguous growable list. Invariant: `ptr` points to a block of `room` elements from
 /// `alloc` (laid out as `Layout.array<T>(room)`) whose first `count` are initialized; when no
 /// block is held (`room == 0`, or a zero-sized `T`), `ptr` is a dangling pointer aligned for `T`.
-pub struct ArrayList<T> impl ops::Index, ops::IndexMut {
+/// A linear `T` (F-037, D1071) makes the list linear too: it is never dropped implicitly (E0208),
+/// so its elements are `pop`ped / `swap_remove`d and consumed, then `destroy_empty` ends it.
+pub struct ArrayList<linear T> impl ops::Index, ops::IndexMut {
     ptr: T*;
     count: usize;
     room: usize;
@@ -42,7 +44,7 @@ ArrayList<T: Transfer> impl unsafe Transfer;
 type ArrayList.Output = T;
 
 /// A dangling pointer aligned for `T` (no block; never read or written for a non-zero `T`).
-fn dangling<T>(): T* {
+fn dangling<linear T>(): T* {
     unsafe {
         return memory::without_provenance<T>(memory::align_of<T>());
     }
@@ -51,7 +53,7 @@ fn dangling<T>(): T* {
 /// `Layout.array<T>(count)` (spelled through `size_of` / `align_of`: fmt-cx cannot parse a
 /// method call with type arguments yet; see std/shared.cx). A size past `isize::MAX` bytes is
 /// `AllocError.invalid_layout`, never a wrapped product.
-fn block_layout<T>(count: usize): Layout fails AllocError {
+fn block_layout<linear T>(count: usize): Layout fails AllocError {
     let element = memory::size_of<T>();
     if (element != 0 && count > UNBOUNDED / element) {
         return err(AllocError.invalid_layout);
@@ -236,8 +238,9 @@ pub fn ArrayList.swap_remove(self: &mut Self, index: usize): T {
 }
 
 /// Keeps the first `n` elements and drops the rest, first to last; the capacity is kept. No
-/// effect when `n >= len()`.
-pub fn ArrayList.truncate(self: &mut Self, n: usize) {
+/// effect when `n >= len()`. Not for a linear `T` (it would drop elements unconsumed, D1071):
+/// `pop` them and consume each.
+pub fn ArrayList<T>.truncate(self: &mut Self, n: usize) {
     if (n >= self.count) {
         return;
     }
@@ -253,9 +256,16 @@ pub fn ArrayList.truncate(self: &mut Self, n: usize) {
     }
 }
 
-/// Drops every element (first to last); the capacity is kept.
-pub fn ArrayList.clear(self: &mut Self) {
+/// Drops every element (first to last); the capacity is kept. Not for a linear `T` (D1071).
+pub fn ArrayList<T>.clear(self: &mut Self) {
     self.truncate(0);
+}
+
+/// Ends an empty list and frees its block: the consumer of an `ArrayList` of a linear `T`
+/// (D1071), which is never dropped implicitly. Panics unless `is_empty()`, so no element is
+/// dropped unconsumed.
+pub fn ArrayList.destroy_empty(self: Self) {
+    assert(self.count == 0, "ArrayList: destroy_empty on a non-empty list");
 }
 
 /// Gives back unused capacity: an empty list frees its block, otherwise the block shrinks to
@@ -384,16 +394,17 @@ pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
     return true;
 }
 
-/// A view of the elements, borrowing the list (any `T`): `list.as_slice()`.
-pub fn ArrayList.as_slice(self: &Self): Slice<T> from self {
+/// A view of the elements, borrowing the list (any non-linear `T`; views of linear elements
+/// are staged, spec section 9): `list.as_slice()`.
+pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self {
     unsafe {
         return Slice.from_raw_parts(self, self.ptr.cast_const(), self.count);
     }
 }
 
-/// A writable view of the elements, borrowing the list exclusively (any `T`). Storing
-/// `view[i] = v` drops the old element after `v` is built.
-pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self {
+/// A writable view of the elements, borrowing the list exclusively (any non-linear `T`).
+/// Storing `view[i] = v` drops the old element after `v` is built.
+pub fn ArrayList<T>.as_mut_slice(self: &mut Self): SliceMut<T> from self {
     let p = self.ptr;
     let n = self.count;
     unsafe {
@@ -402,20 +413,21 @@ pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self {
 }
 
 /// `list[i]`: panics (index out of bounds) unless `i < len()`.
+/// Element borrows go through the pointer, not a `Slice` view, so a linear `T` is indexed too
+/// (views of linear elements are staged, D1071).
 pub fn ArrayList.index(self: &Self, i: usize): &T from self {
+    assert(i < self.count, "ArrayList: index out of bounds");
     unsafe {
-        let view = Slice.from_raw_parts(self, self.ptr.cast_const(), self.count);
-        return &view[i];
+        return &*self.ptr.add(i).cast_const();
     }
 }
 
-/// `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`.
+/// `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. A linear
+/// element is borrowed, never overwritten (`list[i] = v` is E0208): use `memory::replace`.
 pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self {
-    let p = self.ptr;
-    let n = self.count;
+    assert(i < self.count, "ArrayList: index out of bounds");
     unsafe {
-        let view = SliceMut.from_raw_parts_mut(self, p, n);
-        return &mut view[i];
+        return &mut *self.ptr.add(i);
     }
 }
 

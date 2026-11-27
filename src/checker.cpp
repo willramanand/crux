@@ -13092,6 +13092,44 @@ class Checker {
         }
         return false;
     }
+    // RF2.d.3 (F-037, D1070): a call to a generic fn whose result is a bare type parameter
+    // (`memory::replace<T>(..): T`) checks against the whole expected optional: `T` may be the
+    // optional itself (`replace(&mut s.item, null)` on a `Token?` field), so peeling `T?` to `T`
+    // first would bind `T` to the payload and clash with the arguments.
+    bool returns_bare_parameter(const E& e) {
+        if (e->kind != Expr::Call || e->type_args || e->text.empty() || local_root(e->text)) {
+            return false;
+        }
+        const auto* f = functions.contains(e->text) ? functions.at(e->text) : nullptr;
+        if (!f && e->text.find('.') != std::string::npos) {
+            f = find_function(e->text, e->span);
+        }
+        if (!f || f->generics.empty() || f->result.form != Type::Parameter ||
+            !parameter_index(*f, f->result)) {
+            return false;
+        }
+        // Only when an argument already says `T` is an optional (`&mut s.item` with an optional
+        // field); `replace(&mut map_value, move v)` with expected `V?` still wraps the `V`.
+        for (size_t i = 0; i < f->parameters.size() && i < e->args.size(); ++i) {
+            const auto& p = f->parameters[i].type;
+            const bool direct = p.form == Type::Parameter && p.name == f->result.name;
+            const bool through = p.reference() && p.element && p.element->form == Type::Parameter &&
+                                 p.element->name == f->result.name;
+            if (!direct && !through) {
+                continue;
+            }
+            auto argument = hint(e->args[i]);
+            if (argument && through && argument->reference() && argument->element) {
+                argument = *argument->element;
+            } else if (through) {
+                argument.reset();
+            }
+            if (argument) {
+                return argument->form == Type::Optional;
+            }
+        }
+        return false;
+    }
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
@@ -13995,7 +14033,9 @@ class Checker {
         if (expected && expected->form == Type::Optional && e->kind != Expr::Null &&
             e->kind != Expr::Match) {
             auto natural = hint(e);
-            if (!natural || natural->form != Type::Optional || *natural == *expected->element) {
+            if ((!natural && !returns_bare_parameter(e)) ||
+                (natural && natural->form != Type::Optional) ||
+                (natural && *natural == *expected->element)) {
                 expression(e, *expected->element);
                 auto present = std::make_unique<Expr>();
                 present->kind = Expr::Present;
@@ -17562,8 +17602,10 @@ class Phases {
         bool fits = f.owner_bounds.size() == generics.size();
         for (size_t i = 0; fits && i < generics.size(); ++i) {
             const auto& written = f.owner_bounds[i];
-            fits = written.name == generics[i].name && !written.const_type && !written.linear &&
-                   !written.ref && !written.fn_bound;
+            // RF2.d.3 (D1071): `linear` may be re-spelled only where the owner declares it;
+            // leaving it out narrows the member to non-linear arguments (see below).
+            fits = written.name == generics[i].name && !written.const_type &&
+                   (!written.linear || generics[i].linear) && !written.ref && !written.fn_bound;
         }
         if (!fits) {
             if (source) {
@@ -17591,6 +17633,9 @@ class Phases {
         for (size_t i = 0; i < generics.size(); ++i) {
             auto& p = generics[i];
             const auto& written = f.owner_bounds[i];
+            // D1071: `fn List<T>.clear` on `struct List<linear T>` would drop linear elements,
+            // so a re-spelled param without `linear` admits only non-linear arguments (E0102).
+            p.linear = written.linear;
             p.bound_args.resize(p.bounds.size());
             for (size_t j = 0; j < written.bounds.size(); ++j) {
                 p.bounds.push_back(written.bounds[j]);
@@ -17700,7 +17745,11 @@ class Phases {
             }
         }
         const SelfAssociated scope_associated(associated);
-        if (!owner_params && !f.owner_bounds.empty() && source) {
+        // D1071: a bare re-spell (no bounds) reports through reject_explicit_owner_args.
+        const bool respell =
+            !f.owner_bounds.empty() &&
+            std::ranges::all_of(f.owner_bounds, [](const auto& p) { return p.bounds.empty(); });
+        if (!owner_params && !f.owner_bounds.empty() && source && !respell) {
             std::string message = "`";
             message += owner;
             message += "` takes no parameters here; a bounded member needs a generic owner";
@@ -17742,7 +17791,7 @@ class Phases {
             self->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
         }
         if (!f.owner_bounds.empty()) {
-            merge_owner_bounds(f, owner, generics, source);
+            merge_owner_bounds(f, owner, generics, respell ? nullptr : source);
         }
         f.owner_generics = generics.size();
         for (auto& p : f.generics) {
@@ -20078,6 +20127,15 @@ class Phases {
                 if (en.name == local && !en.generics.empty()) {
                     generics = &en.generics;
                 }
+            }
+            // D1071: `fn List<T>.clear` on `struct List<linear T>` re-spells the params without
+            // `linear` to narrow the member (merge_owner_bounds); only that owner accepts it.
+            if (generics && !written.respell.empty() &&
+                written.respell.size() == generics->size() &&
+                std::ranges::any_of(*generics, [](const auto& g) { return g.linear; }) &&
+                std::ranges::equal(written.respell, *generics,
+                                   [](const auto& n, const auto& g) { return n == g.name; })) {
+                continue;
             }
             // A generic alias owner (`type Twin<T> = Holder<T>`) names its own params; members on
             // it never get those params (hardening-debt), so the suggestion names the target.

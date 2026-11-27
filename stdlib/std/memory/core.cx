@@ -10,13 +10,14 @@ module std::memory::core;
 /// two elements of one array or view use `slice::swap(view, i, j)`. A `T` that borrows (two
 /// local views) is checked as the two stores at the call: each place takes the other's loans
 /// (SA.12, spec section 6); through a parameter's reference only loans it already holds.
-pub fn swap<ref T>(a: &mut T, b: &mut T) {
+/// A linear `T` is admitted (F-037, D1069): both values stay owned, only their places change.
+pub fn swap<linear ref T>(a: &mut T, b: &mut T) {
     unsafe {
+        // `write` moves `t` back bitwise; no `forget`, which a linear `T` refuses (D584).
         var t = uninit_value<T>();
         copy_nonoverlapping(&raw *a, &raw mut t, 1);
         copy_nonoverlapping(&raw *b, &raw mut *a, 1);
-        copy_nonoverlapping(&raw t, &raw mut *b, 1);
-        forget(move t);
+        (&raw mut *b).write(move t);
     }
 }
 
@@ -117,13 +118,14 @@ fn uninit_value<T>(): T;
 /// item out: `memory::replace(&mut self.it, null)`). `old` holds `*dest`'s old loans and also
 /// the loans `value` stored: the signature `T from dest` cannot tell `old` from the stored
 /// value, so a set-and-get (`replace(&mut d, v)` then using `old` past `v`'s source) is checked
-/// as if `old` were `value`.
-pub fn replace<ref T>(dest: &mut T, value: T): T from dest {
+/// as if `old` were `value`. A linear `T` is admitted (F-037, D1069): `old` comes back to the
+/// caller, who must consume it (`memory::replace(&mut slot.item, null)` takes a `Token?` out).
+pub fn replace<linear ref T>(dest: &mut T, value: T): T from dest {
     unsafe {
+        // `write` moves `value` in bitwise; no `forget`, which a linear `T` refuses (D584).
         var old = uninit_value<T>();
         copy_nonoverlapping(&raw *dest, &raw mut old, 1);
-        copy_nonoverlapping(&raw value, &raw mut *dest, 1);
-        forget(move value);
+        (&raw mut *dest).write(move value);
         return move old;
     }
 }

@@ -1638,6 +1638,59 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.resources(body, drops=["Txn", "Txn"], mode=mode)
 
+    def test_linear_std_replace_swap_array_list(self):
+        # RF2.d.3 (Rhift F-037, D1069-D1071): memory::replace / swap and ArrayList admit a linear
+        # T; the list is linear itself, so it ends only through destroy_empty, and members that
+        # would drop elements (clear / truncate) or view them (as_slice) refuse a linear T.
+        head = ("module main; import std::memory; import std::collection::ArrayList; "
+                "linear struct Token { id: u32; } "
+                "fn Token.finish(self: Token): u32 { return self.id; } "
+                "struct Slot { item: Token?; } ")
+        program = head + (
+            "fn take(s: &mut Slot): Token? { return memory::replace(&mut s.item, null); } "
+            "fn main(): i32 { var s = Slot{item: Token{id: 7}}; let t = take(&mut s);"
+            " var n: u32 = 0; if let x = move t { n = (move x).finish(); }"
+            " let Slot { item: rest } = move s; if let y = move rest { n = n + (move y).finish(); }"
+            " var a = Token{id: 1}; var b = Token{id: 2}; memory::swap(&mut a, &mut b);"
+            " n = n + (move a).finish() * 10 + (move b).finish();"
+            " var l = ArrayList<Token>.new(); l.push(Token{id: 1}); l.push(Token{id: 2});"
+            " l.push(Token{id: 3}); n = n + l.len() as u32 * 100 + l[1].id * 10 + (&l[2]).id;"
+            " let r = l.swap_remove(0); n = n + (move r).finish() * 1000;"
+            " while (true) { let p = l.pop(); if let x = move p { n = n + (move x).finish(); }"
+            " else { break; } } (move l).destroy_empty();"
+            " var plain = ArrayList<u32>.new(); plain.push(4); plain.clear();"
+            " return (n - 1300) as i32; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 56, mode=mode)
+        for body, code, reason in [
+            ("var l = ArrayList<Token>.new(); l.push(Token{id: 1});", "E0208", "ArrayList"),
+            ("var l = ArrayList<Token>.new(); l.clear(); (move l).destroy_empty();", "E0102",
+             "'T' in 'clear' does not admit linear types"),
+            ("var l = ArrayList<Token>.new(); l.truncate(0); (move l).destroy_empty();", "E0102",
+             "'T' in 'truncate' does not admit linear types"),
+            ("var l = ArrayList<Token>.new(); l.push(Token{id: 1}); l[0] = Token{id: 2};"
+             " (move l).destroy_empty();", "E0208", "cannot be overwritten"),
+        ]:
+            with self.subTest(body=body):
+                data = self.reject(head + "fn main() {" + body + "}", code)
+                messages = [d["message"] for d in data["diagnostics"] if d["code"] == code]
+                self.assertTrue(any(reason in m for m in messages), messages)
+        # A bare re-spell narrows only an owner with a `linear` param (D1071); else E0419 (D727).
+        data = self.reject("module main; struct H<T> { v: T; } fn H<T>.m(self: &Self) {}"
+                           " fn main() {}", "E0419")
+        self.assertIn("parameters come from `struct H<T>`", data["diagnostics"][0]["message"])
+        # A non-empty list of linear elements panics in destroy_empty (nothing dropped).
+        source = self.fixture(head + "fn main(): i32 { var l = ArrayList<Token>.new();"
+                              " l.push(Token{id: 1}); (move l).destroy_empty(); return 0; }")
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True,
+                             timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("destroy_empty on a non-empty list", run.stderr)
+
     def test_linear_parameter_admission_in_types(self):
         # HX1.4 (L1418, D824): a `<linear U>` parameter written as the argument of a type whose
         # parameter does not admit linear types is E0102 in a `let` annotation and in a

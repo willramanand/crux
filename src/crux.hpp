@@ -1448,6 +1448,8 @@ struct Function {
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     // R5c.1 (D-R5c.11): a bounded member `fn Owner<T: B>.m` re-spells the owner's params (all,
     // in order, same names) to add bounds; adopt_owner_generics merges them (else E0419).
+    // RF2.d.3 (D1071): a bare re-spell `fn Owner<T>.m` (no bounds at all) lands here too, to
+    // narrow a `linear` param; its errors are reject_explicit_owner_args's (E0419).
     std::vector<GenericParam> owner_bounds;
     Span owner_bounds_span;
     // R4c c5 slice 3 (D476): a method of a generic struct `fn Pair.m(..)` takes the template's
@@ -1907,6 +1909,9 @@ struct Module {
         std::string owner;      // as written: `Holder`, `q::Holder`
         std::string suggestion; // the head without the args: `fn Holder.I<A>.m`
         Span span;              // the written `<..>`
+        // RF2.d.3 (D1071): a bare re-spell `fn Owner<T, U>.m` (names only): accepted when the
+        // owner declares a `linear` param, as a member narrowed to non-linear arguments.
+        std::vector<std::string> respell;
     };
     std::vector<ExplicitOwnerArgs> explicit_owner_args;
     // H2.3a: module-level `static_assert(cond, "msg");` items, each a Call the checker folds.

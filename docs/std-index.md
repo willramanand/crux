@@ -14,7 +14,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (14 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (31 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection::array_list` (32 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
 - `std::dylib` (12 items, `stdlib/std/dylib.cx`)
@@ -121,7 +121,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `ArrayList` | struct | `pub struct ArrayList<T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
+| `ArrayList` | struct | `pub struct ArrayList<linear T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
 | `ArrayList.new` | fn | `pub fn ArrayList.new(): Self` | An empty list on the global heap; nothing is allocated until the first push. |
 | `ArrayList.using` | fn | `pub fn ArrayList.using(allocator: AllocRef): Self` | An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet. |
 | `ArrayList.len` | fn | `pub fn ArrayList.len(self: &Self): usize` | The number of elements. |
@@ -138,8 +138,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.insert` | fn | `pub fn ArrayList.insert(self: &mut Self, index: usize, value: T)` | `try_insert`; stops the program when the allocator fails (D830). |
 | `ArrayList.remove` | fn | `pub fn ArrayList.remove(self: &mut Self, index: usize): T` | Removes and returns the element at `index`, shifting the elements after it one place left (order kept, O(len)). |
 | `ArrayList.swap_remove` | fn | `pub fn ArrayList.swap_remove(self: &mut Self, index: usize): T` | Removes and returns the element at `index`, moving the last element into its place (O(1), order not kept). |
-| `ArrayList.truncate` | fn | `pub fn ArrayList.truncate(self: &mut Self, n: usize)` | Keeps the first `n` elements and drops the rest, first to last; the capacity is kept. |
-| `ArrayList.clear` | fn | `pub fn ArrayList.clear(self: &mut Self)` | Drops every element (first to last); the capacity is kept. |
+| `ArrayList.truncate` | fn | `pub fn ArrayList<T>.truncate(self: &mut Self, n: usize)` | Keeps the first `n` elements and drops the rest, first to last; the capacity is kept. |
+| `ArrayList.clear` | fn | `pub fn ArrayList<T>.clear(self: &mut Self)` | Drops every element (first to last); the capacity is kept. |
+| `ArrayList.destroy_empty` | fn | `pub fn ArrayList.destroy_empty(self: Self)` | Ends an empty list and frees its block: the consumer of an `ArrayList` of a linear `T` (D1071), which is never dropped implicitly. |
 | `ArrayList.shrink_to_fit` | fn | `pub fn ArrayList.shrink_to_fit(self: &mut Self)` | Gives back unused capacity: an empty list frees its block, otherwise the block shrinks to `len()` elements. |
 | `try_extend_from_slice` | fn | `pub fn try_extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) fails AllocError` | Appends a copy of every element of `items` (one `memcpy`), growing once; on failure the list is unchanged. |
 | `extend_from_slice` | fn | `pub fn extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>)` | `try_extend_from_slice`; stops the program when the allocator fails (D830). |
@@ -148,8 +149,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.try_resize_zeroed` | fn | `pub fn ArrayList<T: Plain>.try_resize_zeroed(self: &mut Self, n: usize) fails AllocError` | Sets the length to `n`: drops the tail when shorter, else appends all-zero elements (a buffer a C call fills: `VkExtensionProperties[count]`). |
 | `ArrayList.resize_zeroed` | fn | `pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize)` | `try_resize_zeroed`; stops the program when the allocator fails (D830). |
 | `ArrayList.eq` | fn | `pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | `a == b`: both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
-| `ArrayList.as_slice` | fn | `pub fn ArrayList.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any `T`): `list.as_slice()`. |
-| `ArrayList.as_mut_slice` | fn | `pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any `T`). |
+| `ArrayList.as_slice` | fn | `pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any non-linear `T`; views of linear elements are staged, spec section 9): `list.as_slice()`. |
+| `ArrayList.as_mut_slice` | fn | `pub fn ArrayList<T>.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any non-linear `T`). |
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
 
@@ -793,7 +794,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `swap` | fn | `pub fn swap<ref T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
+| `swap` | fn | `pub fn swap<linear ref T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
 | `size_of` | fn | `pub fn size_of<T>(): usize` | The size of `T` in bytes (a constant; `static_assert` may use it). |
 | `align_of` | fn | `pub fn align_of<T>(): usize` | The alignment of `T` in bytes (a constant). |
 | `offset_of` | fn | `pub fn offset_of<T>(): usize` | The byte offset of a (nested) field from the start of `T`, written `offset_of<T>(.field.path)` (a constant). |
@@ -813,7 +814,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `alloc` | fn | `pub fn alloc(size: usize, align: usize): u8*?` | Raw allocation (runtime); `None` on failure, `align` a power of two. |
 | `free` | fn | `pub unsafe fn free(p: u8*, size: usize, align: usize)` | Frees `p` from `alloc` / `realloc` with the same `size` and `align`. |
 | `realloc` | fn | `pub unsafe fn realloc(p: u8*, old_size: usize, align: usize, new_size: usize): u8*?` | Grows or shrinks `p` from `alloc` / `realloc` (same `align`); `None` on failure. |
-| `replace` | fn | `pub fn replace<ref T>(dest: &mut T, value: T): T from dest` | Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise; nothing is dropped). |
+| `replace` | fn | `pub fn replace<linear ref T>(dest: &mut T, value: T): T from dest` | Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise; nothing is dropped). |
 | `Uninit` | struct | `pub struct Uninit<linear T>` | A slot with the size and alignment of `T` that may hold no value yet (spec section 15 Raw memory rule 8). |
 | `Uninit.new` | fn | `pub fn Uninit.new(): Self` | A fresh slot; nothing is stored. |
 | `Uninit.as_ptr` | fn | `pub fn Uninit.as_ptr(self: &Self): const T*` | A pointer to the (possibly uninitialized) contents; reading through it needs a write first. |

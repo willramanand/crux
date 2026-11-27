@@ -3777,7 +3777,16 @@ class Parser {
                 f.name = path(&definition_qualifiers);
                 const size_t owner_start = pos;
                 auto owner_args = skip_owner_args();
-                if (owner_args && bounded_owner_args(owner_start)) {
+                std::vector<std::string> respell;
+                if (owner_args && !layout && bare_owner_params(owner_start, respell)) {
+                    // RF2.d.3 (D1071): `fn List<T>.clear` on `struct List<linear T>` narrows
+                    // the member to non-linear T; the checker keeps E0419 for any other owner.
+                    const size_t after = pos;
+                    pos = owner_start;
+                    f.owner_bounds_span = peek().span;
+                    f.owner_bounds = generic_params();
+                    pos = after;
+                } else if (owner_args && bounded_owner_args(owner_start)) {
                     // R5c.1 (D-R5c.11): `fn Slice<T: ops::Eq>.contains` re-spells the owner's
                     // params to add bounds; the checker matches them against the owner.
                     pos = owner_start;
@@ -3797,6 +3806,9 @@ class Parser {
                     const size_t tail_start = pos;
                     auto tail = receiver_tail();
                     record_owner_args(m, owner_args, "fn", f.name, tail_start);
+                    if (owner_args && !respell.empty()) {
+                        m.explicit_owner_args.back().respell = std::move(respell);
+                    }
                     if (definition_qualifiers || tail.qualifier) {
                         f.receiver_path = Type{f.name};
                         f.conformance_qualifier = std::move(tail.qualifier);
@@ -4320,6 +4332,28 @@ class Parser {
     // rejects it (E0419) naming the owner's declaration. Anything else is left to the caller.
     // R5c.1 (D-R5c.11): whether the owner args skipped from `from` (at `<`) to `pos` bound a
     // parameter (`<T: B>`, a `:` at depth 1): a bounded member head, not E0419's case.
+    // D1071: whether tokens [from, pos) are `<A, B>`, names only (a bare re-spell).
+    bool bare_owner_params(size_t from, std::vector<std::string>& names) const {
+        names.clear();
+        if (pos < from + 3 || ts[from].text != "<" || ts[pos - 1].text != ">") {
+            return false;
+        }
+        for (size_t i = from + 1; i + 1 < pos; ++i) {
+            const bool name_slot = (i - from) % 2 == 1;
+            if (name_slot ? ts[i].kind != Token::Word : ts[i].text != ",") {
+                names.clear();
+                return false;
+            }
+            if (name_slot) {
+                names.push_back(ts[i].text);
+            }
+        }
+        if ((pos - from) % 2 == 0) {
+            names.clear();
+            return false;
+        }
+        return true;
+    }
     bool bounded_owner_args(size_t from) const {
         int nesting = 0;
         for (size_t i = from; i < pos; ++i) {

@@ -125,6 +125,18 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
   call); blocks keep yielding no value (explicit-return rule), a falling-through block arm is E0102. v1 takes
   straight-line statements ending in the exit only; `break` / `continue` / nested control flow there stay
   E0901 (the borrow checker walks the arm inside the expression, like `try`'s early exit).
+- D1069 (RF2.d.3, F-037): `memory::replace` / `swap` are `<linear ref T>`; bodies move by `copy` + `write`
+  (no `forget`, which refuses linear, D584). Values only change places, so no obligation is lost.
+- D1070 (RF2.d.3, F-037): a generic call whose result is a bare `T`, checked against an expected `X?`, keeps
+  the whole optional when an argument already shows `T` is optional (`replace(&mut s.item, null)` on a
+  `Token?` field); otherwise the result is still wrapped (`replace(&mut map_v, move v)` into `V?`).
+- D1071 (RF2.d.3, F-037): `struct ArrayList<linear T>`: a list of linear elements is linear (D869), never
+  dropped implicitly (E0208); `pop` / `swap_remove` / `remove` move elements out, `destroy_empty(self)` ends it
+  (panics if non-empty: static emptiness is not tracked). A bare re-spell `fn Owner<T>.m` on an owner with a
+  `linear` param narrows the member to non-linear args (E0102): `clear`, `truncate`, `as_slice`,
+  `as_mut_slice`; any other owner keeps E0419 (D727). `index` / `index_mut` borrow through the pointer
+  (views of linear elements are staged), so their out-of-range panic is now an assert (P0009, same text).
+  Std `Store<T>` does not exist yet (R5): its handle tables get the same rule when it lands.
 
 ### Implementation notes (L-7 slice 1, `l7-r9`)
 - Parser: `reflect struct` / `reflect c struct` set `Structure::reflect` (src/parser.cpp); a generic one is
