@@ -490,6 +490,18 @@ if(BUILD_TESTING OR CRUX_FUZZ)
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/manifest")
     set_tests_properties(fuzz-replay-manifest PROPERTIES LABELS fast)
   endif()
+  # Module summary reader (P2 b4 slice 2): the summary + size sidecar are untrusted cache input.
+  add_executable(crux-fuzz-summary tests/fuzz/fuzz_summary.cpp)
+  target_link_libraries(crux-fuzz-summary PRIVATE crux_frontend)
+  target_compile_options(crux-fuzz-summary PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  if(CRUX_FUZZ)
+    target_compile_definitions(crux-fuzz-summary PRIVATE CRUX_LIBFUZZER)
+    target_link_options(crux-fuzz-summary PRIVATE -fsanitize=fuzzer)
+  elseif(BUILD_TESTING)
+    add_test(NAME fuzz-replay-summary COMMAND crux-fuzz-summary
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/summary")
+    set_tests_properties(fuzz-replay-summary PROPERTIES LABELS fast)
+  endif()
   # UTF-8 scalar operations (R2 phase end): src/utf8.h vs an independent Table 3-7 walk; every
   # source file and char literal goes through it.
   add_executable(crux-fuzz-utf8 tests/fuzz/fuzz_utf8.cpp)
