@@ -13006,13 +13006,11 @@ class Checker {
         if (!f.generics.empty()) {
             s.fail("E0901", "a generic `async fn` is not implemented yet (R9 step 5)", f.span);
         }
-        for (const auto& p : f.parameters) {
-            if (p.type.contains_borrow()) {
-                s.fail("E0901",
-                       "an `async fn` parameter holding a borrow ('" + p.name +
-                           "') is not implemented yet (R9 step 5: the operation holds the loan)",
-                       p.span);
-            }
+        if (f.result.contains_borrow()) {
+            s.fail("E0901",
+                   "an `async fn` returning a borrow is not implemented yet (R9: return an owned "
+                   "value)",
+                   f.span);
         }
         async_operation(f); // the transform lays out every async fn's frame, called or not
     }
@@ -13044,6 +13042,22 @@ class Checker {
         // R9 step 4: a frame may hold resources (live locals, an awaited child), so an operation
         // always drops through its flagged drop glue (lowering emit_drop).
         op.type.traits->cleanup = true;
+        // R9 step 5 (D1088): the operation holds every borrowed argument's loans until it is
+        // dropped (spec 12), so it is a `ref struct`; until the transform lays out the frame its
+        // fields are one per borrowed parameter, the paths the borrow check puts those loans at.
+        for (const auto& p : f.parameters) {
+            if (p.type.contains_borrow()) {
+                op.ref_struct = true;
+                op.type.traits->borrows = true;
+                op.type.traits->mutable_borrows =
+                    op.type.traits->mutable_borrows || p.type.contains_mutable_borrow();
+                Field held;
+                held.name = p.name;
+                held.type = p.type;
+                held.span = p.span;
+                op.fields.push_back(std::move(held));
+            }
+        }
         (*program.structures)[name] = &op;
         program.closure_environments.push_back(std::move(made));
         auto& async_fn = const_cast<Function&>(f); // the checker owns every unit's functions
@@ -19821,6 +19835,25 @@ class Phases {
                     f.reflect_query = unit->shipped_std && unit->module.name == "std.reflect" &&
                                       f.generics.size() == 1 && !f.receiver &&
                                       (f.name == "info" || f.name == "fields");
+                    if (f.async_function && !f.result.contains_borrow() && f.borrow_from.empty()) {
+                        // R9 step 5 (D1088): a call's operation carries the loans of every
+                        // borrowed argument (async_operation makes it a ref struct).
+                        auto more = std::make_shared<std::vector<size_t>>();
+                        for (size_t i = 0; i < f.parameters.size(); ++i) {
+                            if (!f.parameters[i].type.contains_borrow()) {
+                                continue;
+                            }
+                            if (!f.borrow_source) {
+                                f.borrow_source = i;
+                            } else {
+                                more->push_back(i);
+                            }
+                        }
+                        if (!more->empty()) {
+                            f.borrow_sources_more = std::move(more);
+                        }
+                        return;
+                    }
                     if (!f.result.contains_borrow()) {
                         if (!f.borrow_from.empty()) {
                             unit->source->fail("E0204", "'from' requires a borrowed result",

@@ -106,8 +106,45 @@ async fn twice(n: u32): u32 {
 fn main() {}
 ```
 
+### Borrowed parameters
+
+An `async fn` may take borrows. The operation a call returns holds every borrowed argument's
+loans until it is finished or dropped, like a `ref struct`: the caller cannot touch the borrowed
+place while the operation lives (E0202), and an executor takes it as a `ref` generic
+(`block_on<ref O: Operation>`).
+
+```crux
+module manual::async_borrow;
+import std::task;
+
+struct Swapchain {
+    frames: u32;
+}
+
+async fn present(s: &mut Swapchain, n: u32): u32 {
+    s.frames = s.frames + n;
+    return s.frames;
+}
+
+async fn twice(s: &mut Swapchain): u32 {
+    let a = await present(s, 1);
+    let b = await present(s, 10);
+    return a + b;
+}
+
+fn main() {
+    var s = Swapchain { frames: 0 };
+    let op = twice(&mut s);
+    let total = task::block_on(move op);
+}
+```
+
+An operation may move after it suspends, so a borrow of its own frame (a local, a by-value
+parameter, a `for` loop's view) must end before the next `await`; one still live across it is
+E0209 at `build`. Borrows reached through a borrowed parameter (`&mut s.frames`) are fine.
+
 A program with an `async fn` imports `std::task` (its operations implement `task::Operation`;
-E0901 otherwise). Not yet (E0901): an `async fn main` (write `fn main()` that runs an executor), generic `async fn`s
-and borrowed parameters (R9 step 5), recursive `async fn`s, and an `await` inside `&&`/`||`, a
+E0901 otherwise). Not yet (E0901): an `async fn main` (write `fn main()` that runs an executor),
+an `async fn` returning a borrow, recursive `async fn`s, and an `await` inside `&&`/`||`, a
 `match` arm expression, a loop condition, a `defer` or after a call in the same expression (bind
 it with `let` first).

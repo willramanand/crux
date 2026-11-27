@@ -436,6 +436,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
 | `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference); a `new fn ..` closure that borrows a capture (all-owned rule, list it as `[move x]`) | [6](06-borrowing.md), [18](18-closures.md) |
 | `E0208` | a linear value not consumed: it leaves its scope, is overwritten, `discard`-ed or dropped (`_`, a catch-all, field selection) before a move ends it | [7](07-cleanup.md) |
+| `E0209` | a borrow of an async operation's own frame (a local, a by-value parameter, a loop view) is live across an `await`; the operation may move once suspended | [26](26-async.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |

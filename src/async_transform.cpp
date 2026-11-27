@@ -5,7 +5,9 @@
 // a `$state` word plus a value field (and a drop flag when it needs cleanup) per local symbol.
 #include "crux.hpp"
 
+#include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 
 namespace crux {
@@ -353,6 +355,291 @@ class Transform {
         }
     }
 
+    // R9 step 5 (D1088): an operation may move after its first poll (no `Pin`, no moved-after-poll
+    // check yet), so a frame slot live across a suspension must not hold a loan on the frame
+    // itself. Loans reached through a borrowed parameter (`s: &mut Swapchain`) point outside the
+    // frame and are fine: the caller's borrow check keeps them alive while the operation lives
+    // (the operation is a ref struct holding them). A local holding a borrow is "external" when
+    // every value stored into it is; liveness is by position in the lifted body (statement
+    // order, loops counted whole), so a loan that dies before the first `await` is accepted.
+    std::set<int> parameter_symbols;
+    std::map<int, const Type*> slot_types;
+    std::map<int, std::vector<const Expr*>> definers; // values stored into a borrowing local
+    std::set<int> external_locals;
+    std::map<int, size_t> declared, last_use;
+    std::map<int, Span> spans; // where a borrowing local is bound
+    std::vector<size_t> suspensions;
+    std::vector<std::pair<int, Span>> held_by_await; // named ops polled in place / children
+    std::vector<std::pair<size_t, size_t>> loops;    // [start, end) of loops that suspend
+    size_t position = 0;
+
+    bool borrowing_local(int symbol) const {
+        const auto found = slot_types.find(symbol);
+        return found != slot_types.end() && !parameter_symbols.contains(symbol) &&
+               stores_borrow(*found->second);
+    }
+    // Whether the loans of value `e` all point outside the frame.
+    bool external(const Expr& e) const {
+        switch (e.kind) {
+        case Expr::Name:
+            if (!e.link_name.empty() || e.symbol < 0) {
+                return true; // a global / function: static storage
+            }
+            if (!stores_borrow(e.type)) {
+                return true; // a plain value carries no loan
+            }
+            return parameter_symbols.contains(e.symbol) || external_locals.contains(e.symbol);
+        case Expr::Borrow:
+        case Expr::Subslice:
+            return place_external(*e.args[0]);
+        case Expr::Member:
+        case Expr::Index:
+            return !stores_borrow(e.type) || place_external(e);
+        case Expr::Dereference:
+            return external(*e.args[0]);
+        case Expr::Temporary:
+            return e.args.empty() || std::all_of(e.args.begin(), e.args.end(),
+                                                 [&](const E& a) { return !a || external(*a); });
+        default:
+            break;
+        }
+        if (e.kind == Expr::MethodCall && !e.args.empty() && e.args[0] &&
+            !stores_borrow(e.args[0]->type) && e.args[0]->is_place && !place_external(*e.args[0])) {
+            return false; // a receiver auto-borrowed from the frame
+        }
+        for (const auto& a : e.args) {
+            if (a && stores_borrow(a->type) && !external(*a)) {
+                return false;
+            }
+        }
+        for (const auto& arm : e.arms) {
+            if (arm->expr && stores_borrow(arm->expr->type) && !external(*arm->expr)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Whether place `e` lies outside the frame (behind a borrowed parameter, or a global).
+    bool place_external(const Expr& e) const {
+        switch (e.kind) {
+        case Expr::Name:
+            if (!e.link_name.empty()) {
+                return true;
+            }
+            // A reference names its referent's place (auto-deref); an owned value is the frame.
+            return e.type.reference() && external(e);
+        case Expr::Member:
+        case Expr::Index:
+        case Expr::Subslice: {
+            const Expr& base = *e.args[0];
+            return stores_borrow(base.type) && !base.type.ref_struct() ? external(base)
+                                                                       : place_external(base);
+        }
+        case Expr::Dereference:
+            return external(*e.args[0]);
+        default:
+            return false; // a temporary lives on the poll's stack: never across a suspension
+        }
+    }
+    // What a binding of `source` stores: its own loans, or a borrow of its place.
+    bool binding_external(const Expr& source) const {
+        return stores_borrow(source.type) ? external(source) : place_external(source);
+    }
+    void define(int symbol, const Expr* value) {
+        if (symbol >= 0 && value) {
+            definers[symbol].push_back(value);
+        }
+    }
+    size_t now = 0; // the position uses are noted at
+    void note_uses(const Expr& e) {
+        each_symbol(e, [&](int s) {
+            if (s >= 0) {
+                auto [at, added] = last_use.try_emplace(s, now);
+                at->second = std::max(at->second, now);
+            }
+        });
+    }
+    void mark_expression(const Expr& e) {
+        note_uses(e);
+        for (const auto& arm : e.arms) {
+            for (int s : arm->symbols) {
+                declared.try_emplace(s, now);
+                define(s, e.args.empty() ? nullptr : e.args[0].get());
+            }
+            if (arm->body) {
+                mark(*arm->body);
+            }
+        }
+    }
+    void mark(const Stmt& st) {
+        const size_t here = position++;
+        now = here;
+        switch (st.kind) {
+        case Stmt::Binding:
+            if (st.expr && st.expr->kind == Expr::Await) {
+                const Expr& operand = *st.expr->args[0];
+                note_uses(operand);
+                suspensions.push_back(here);
+                if (operand.is_place) {
+                    // Polled in place: the named operation (and its loans) waits in the frame.
+                    // Lowering re-evaluates the operand's address after every resume, so each
+                    // borrowing local it reads (`await *r`, `await holder.c`) is held too.
+                    each_symbol(operand, [&](int s) {
+                        if (s >= 0 && borrowing_local(s)) {
+                            held_by_await.emplace_back(s, st.span);
+                        }
+                    });
+                } else if (stores_borrow(operand.type) && !external(operand)) {
+                    held_by_await.emplace_back(-1, st.span); // the child waits in the frame
+                }
+                declared.try_emplace(st.symbol, here);
+                return;
+            }
+            if (st.expr) {
+                mark_expression(*st.expr);
+            }
+            declared.try_emplace(st.symbol, here);
+            spans.try_emplace(st.symbol, st.span);
+            define(st.symbol, st.expr.get());
+            return;
+        case Stmt::IfLet:
+            if (st.condition) {
+                mark_expression(*st.condition);
+            }
+            declared.try_emplace(st.symbol, here);
+            spans.try_emplace(st.symbol, st.span);
+            define(st.symbol, st.condition.get());
+            break;
+        case Stmt::Assign: {
+            if (st.expr) {
+                mark_expression(*st.expr);
+            }
+            if (st.place) {
+                note_uses(*st.place);
+                const Expr* root = st.place.get();
+                while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+                       !root->args[0]->type.reference()) {
+                    root = root->args[0].get();
+                }
+                if (root->kind == Expr::Name) {
+                    define(root->symbol, st.expr.get());
+                }
+            }
+            return;
+        }
+        case Stmt::While:
+        case Stmt::For: {
+            if (st.init) {
+                mark(*st.init);
+            }
+            const size_t start = position;
+            const size_t first_suspension = suspensions.size();
+            if (st.body) {
+                mark(*st.body);
+            }
+            if (st.increment) {
+                mark(*st.increment);
+            }
+            // The condition runs again after each pass: its uses sit at the loop's end.
+            now = position++;
+            if (st.condition) {
+                mark_expression(*st.condition);
+            }
+            if (suspensions.size() > first_suspension) {
+                loops.emplace_back(start, position);
+            }
+            return;
+        }
+        default:
+            for (const E* e : {&st.expr, &st.condition, &st.place}) {
+                if (*e) {
+                    mark_expression(**e);
+                }
+            }
+            break;
+        }
+        for (const auto& inner : st.statements) {
+            if (inner) {
+                mark(*inner);
+            }
+        }
+        for (const S* inner : {&st.init, &st.body, &st.otherwise, &st.increment}) {
+            if (*inner) {
+                mark(**inner);
+            }
+        }
+    }
+    void frame_loans() {
+        for (const auto& p : f.parameters) {
+            parameter_symbols.insert(p.symbol);
+        }
+        for (const auto& [symbol, named] : frame) {
+            slot_types[symbol] = &named.second;
+        }
+        mark(*f.body);
+        // Greatest fixpoint: a borrowing local stays external while all its stored values are.
+        for (const auto& [symbol, type] : slot_types) {
+            if (borrowing_local(symbol)) {
+                external_locals.insert(symbol);
+            }
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto it = external_locals.begin(); it != external_locals.end();) {
+                const auto& values = definers[*it];
+                const bool ok = std::all_of(values.begin(), values.end(),
+                                            [&](const Expr* v) { return binding_external(*v); });
+                if (ok) {
+                    ++it;
+                } else {
+                    it = external_locals.erase(it);
+                    changed = true;
+                }
+            }
+        }
+        const auto fail = [&](int symbol, Span span) {
+            const auto found = std::find_if(frame.begin(), frame.end(),
+                                            [&](const auto& slot) { return slot.first == symbol; });
+            std::string name = "the awaited operation";
+            if (found != frame.end()) {
+                name = found->second.first.starts_with('$') ? "a `for` loop's view"
+                                                            : "'" + found->second.first + "'";
+            }
+            source.fail("E0209",
+                        name + " holds a borrow of the operation's own frame across an `await`; "
+                               "the operation may move once suspended (D1088): borrow from a "
+                               "parameter instead, or end the borrow before the `await`",
+                        span);
+        };
+        for (const auto& [symbol, span] : held_by_await) {
+            if (symbol < 0 || !external_locals.contains(symbol)) {
+                fail(symbol, span);
+            }
+        }
+        for (const auto& [symbol, type] : slot_types) {
+            if (!borrowing_local(symbol) || external_locals.contains(symbol)) {
+                continue;
+            }
+            const auto decl = declared.find(symbol);
+            const auto use = last_use.find(symbol);
+            if (decl == declared.end() || use == last_use.end()) {
+                continue;
+            }
+            bool across = std::any_of(suspensions.begin(), suspensions.end(), [&](size_t at) {
+                return decl->second < at && at < use->second;
+            });
+            for (const auto& [first, end] : loops) {
+                // A loop that suspends carries a local declared before it into its next pass.
+                across =
+                    across || (decl->second < first && use->second >= first && use->second < end);
+            }
+            if (across) {
+                const auto at = spans.find(symbol);
+                fail(symbol, at == spans.end() ? f.span : at->second);
+            }
+        }
+    }
+
   public:
     Transform(Source& source, Function& f) : source(source), f(f) {}
     void run() {
@@ -378,16 +665,7 @@ class Transform {
         }
         collect(*f.body);
         if (awaits > 0) {
-            // A frame self-reference breaks when the operation moves after its first poll
-            // (D1058 moved-after-poll is not checked yet), so no loan may sit in the frame.
-            for (const auto& [symbol, named] : frame) {
-                if (stores_borrow(named.second)) {
-                    source.fail("E0901",
-                                "a borrow held across an `await` ('" + named.first +
-                                    "') is not implemented yet (R9 step 5)",
-                                f.span);
-                }
-            }
+            frame_loans();
         }
         op.fields.clear();
         op.async_slots.clear();

@@ -752,6 +752,8 @@ An async call creates a noncopyable operation value; it does not start independe
 
 Borrowed arguments captured into an operation retain their loans through completion or destruction of that operation. A spawned borrowed operation must be attached to a compiler-recognized scope that joins before releasing those borrows. General user functions still cannot return arbitrary borrowed data. The compiler/runtime may use stable task-frame storage internally; users are not asked to manipulate pinning wrappers in ordinary async code. This needs a specific implementation proof and adversarial tests, not just syntax lowering.
 
+v1 (R9, D1088): an `async fn` call's operation is a `ref struct` holding every borrowed argument's loans (an executor takes it as a `ref` generic). With no moved-after-poll check yet, a value in the operation's frame that is live across an `await` may not hold a loan on the frame itself (a local, a by-value parameter, a loop view): E0209. Loans reached through a borrowed parameter may be held across an `await`.
+
 Task-scope semantics:
 
 1. Every child is complete before exit, including exits caused by `return`, `try`, or cancellation.

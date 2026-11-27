@@ -19296,7 +19296,8 @@ fn main(): i32 { let op = total(); return 0; }'''
             ("fn main() { let x: u32 = one(); }", "E0102", ""),
             ("async fn main() {}", "E0901", "async entry point"),
             ("async fn g<T>(x: T) {}\nfn main() {}", "E0901", "generic `async fn`"),
-            ("async fn r(x: &u32) {}\nfn main() {}", "E0901", "holding a borrow"),
+            ("async fn r(x: &u32): &u32 { return x; }\nfn main() {}", "E0901",
+             "returning a borrow"),
             ("async fn t(): u32 { let v = try await one(); return v; }\nfn main() {}", "E0302",
              ""),
         ]:
@@ -19408,11 +19409,6 @@ fn main(): i32 { let op = total(); return 0; }'''
             ("async fn a(): u32 { while (await one() == 0) {} return 0; }", "loop condition"),
             ("async fn r(n: u32): u32 { if (n == 0) { return 0; } return await r(n - 1); }",
              "recursive"),
-            ("async fn a(): u32 { var x: u32 = 1; let r = &mut x; let v = await one(); *r = v;"
-             " return x; }", "borrow held across an `await`"),
-            ("async fn a(): u32 { var xs: u32[3] = [1, 2, 3]; var t: u32 = 0;"
-             " for (x in xs) { t = t + *x + await one(); } return t; }",
-             "borrow held across an `await`"),
         ]:
             with self.subTest(body=body):
                 built = self.envelope(self.invoke("build", self.fixture(head + body + "\nfn main() {}"),
@@ -19422,6 +19418,86 @@ fn main(): i32 { let op = total(); return 0; }'''
                 if needle:
                     self.assertEqual(codes[0], "E0901", built)
                     self.assertIn(needle, built["diagnostics"][0]["message"])
+
+    def test_async_borrows(self):
+        # R9 step 5 (docs/architecture/async.md 2.1, D1088): an async fn takes borrows; its
+        # operation is a ref struct holding every borrowed argument's loans until it is done or
+        # dropped (the caller's place stays loaned: E0202), and a frame loan that dies before
+        # the next `await` is fine, while one live across it is E0209 (the operation may move).
+        head = ("module main;\nimport std::task;\n"
+                "struct Later impl task::Operation { value: u32; polls: u32; }\n"
+                "type Later.Output = u32;\n"
+                "fn Later.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+                "    self.polls = self.polls + 1;\n"
+                "    if (self.polls < 3) { return task::Poll<u32>.pending; }\n"
+                "    return task::Poll<u32>.ready { value: self.value };\n"
+                "}\n"
+                "struct Swapchain { frames: u32; }\n"
+                "async fn present(s: &mut Swapchain, add: u32): u32 {\n"
+                "    s.frames = s.frames + add;\n"
+                "    let v = await Later { value: 2, polls: 0 };\n"
+                "    s.frames = s.frames + v;\n"
+                "    return s.frames;\n"
+                "}\n"
+                "async fn twice(s: &mut Swapchain): u32 {\n"
+                "    let a = await present(s, 1);\n"
+                "    let b = await present(s, 10);\n"
+                "    return a + b;\n"
+                "}\n"
+                "async fn one(): u32 { return 1; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(head + "fn main(): i32 {\n    var s = Swapchain { frames: 0 };\n"
+                            "    let op = twice(&mut s);\n"
+                            "    let r = task::block_on(move op);\n"
+                            "    return (r + s.frames) as i32;\n}\n", 33, mode=mode)
+        accepted = [
+            # The loan of x ends before the first await.
+            ("async fn a(): u32 { var x: u32 = 1; let r = &mut x; *r = 2; let v = await one();"
+             " return x + v; }\nfn main(): i32 { return task::block_on(a()) as i32; }", 3),
+            # A named child operation over a parameter's loan, polled in place.
+            ("async fn a(s: &mut Swapchain): u32 { let c = present(s, 4); let v = await c;"
+             " return v; }\nfn main(): i32 { var s = Swapchain { frames: 1 };"
+             " return task::block_on(a(&mut s)) as i32; }", 7),
+            # A reborrow through the parameter lives across the await.
+            ("async fn a(s: &mut Swapchain): u32 { let f = &mut s.frames; let v = await one();"
+             " *f = *f + v; return *f; }\nfn main(): i32 { var s = Swapchain { frames: 1 };"
+             " return task::block_on(a(&mut s)) as i32; }", 2),
+        ]
+        for body, code in accepted:
+            with self.subTest(body=body):
+                self.native(head + body + "\n", code)
+        for body, code, needle in [
+            ("fn main(): i32 { var s = Swapchain { frames: 0 }; let op = twice(&mut s);"
+             " s.frames = 5; return task::block_on(move op) as i32; }", "E0202", ""),
+            ("async fn a(): u32 { var x: u32 = 1; let r = &mut x; let v = await one(); *r = v;"
+             " return x; }\nfn main() {}", "E0209", "'r' holds a borrow"),
+            ("async fn a(): u32 { var xs: u32[3] = [1, 2, 3]; var t: u32 = 0;"
+             " for (x in xs) { t = t + *x + await one(); } return t; }\nfn main() {}", "E0209",
+             "`for` loop's view"),
+            ("async fn a(): u32 { var xs: u32[3] = [1, 2, 3]; let v = &xs; var i: usize = 0;"
+             " var t: u32 = 0; while (i < 3) { t = t + v[i]; let w = await one(); t = t + w;"
+             " i = i + 1; } return t; }\nfn main() {}", "E0209", "'v' holds a borrow"),
+            ("async fn a(): u32 { var s = Swapchain { frames: 0 }; return await present(&mut s, 1);"
+             " }\nfn main() {}", "E0209", "awaited operation"),
+            # A reference to a frame-local operation, awaited through the reference: lowering
+            # re-reads `r` after every resume, so it must not point into a frame that may move.
+            ("async fn a(): u32 { var c = Later { value: 5, polls: 0 }; let r = &mut c;"
+             " let v = await *r; return v; }\nfn main() {}", "E0209", "'r' holds a borrow"),
+            ("ref struct Holder { c: Later; n: &mut u32; }\n"
+             "async fn a(): u32 { var x: u32 = 1;"
+             " var holder = Holder { c: Later { value: 5, polls: 0 }, n: &mut x };"
+             " let v = await holder.c; return v; }\n"
+             "fn main() {}", "E0209", "'holder' holds a borrow"),
+        ]:
+            with self.subTest(body=body):
+                built = self.envelope(self.invoke("build", self.fixture(head + body + "\n"),
+                                                  "-o", WORK / "async_borrow.exe", "--format",
+                                                  "json"))
+                diagnostics = built["diagnostics"]
+                self.assertTrue(diagnostics, built)
+                self.assertEqual(diagnostics[0]["code"], code, built)
+                self.assertIn(needle, diagnostics[0]["message"])
 
     def test_generic_void_result_and_once_recheck(self):
         # R8.3: `let r = f(); return move r;` with R = void binds no storage (old: an IR store of

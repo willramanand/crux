@@ -185,7 +185,7 @@ pub interface Operation {
 
 /// Runs `op` to completion on this thread, polling until it is ready (R9 step 1: a busy-poll
 /// with a no-op waker; leaves that need a wake source use a reactor executor).
-pub fn block_on<O: Operation>(var op: O): O.Output {
+pub fn block_on<ref O: Operation>(var op: O): O.Output {
     let waker = Waker.noop();
     var cx = Context.from_waker(&waker);
     while (true) {

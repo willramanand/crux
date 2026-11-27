@@ -141,6 +141,12 @@ pub struct Context { .. }   // borrows the Waker for one poll
 - D1087 (R9 s4): `void` payloads (`Poll<void>`, void locals) lay out as an empty `{}` record (size 0, align 1),
   so `async fn f()` and `block_on(f())` need no special case.
 
+- D1088 (R9 s5): the operation of an `async fn` with borrowed parameters is a ref struct holding every
+  borrowed argument's loans (like `from a, b` over all of them); executors take it as `<ref O: Operation>`.
+  No moved-after-poll check yet (D1058 stays open), so a frame slot live across an `await` must not hold a
+  loan on the frame itself: E0209 at `build` (positional liveness over the lifted body, loops whole);
+  loans reached through a borrowed parameter are fine. An `async fn` returning a borrow stays E0901.
+
 ## Implementation notes (R9 slice 2, `r9-2`: steps 4 + 6)
 - Pipeline: checker -> borrows -> `async_transform` (src/async_transform.cpp, main.cpp) -> partition -> lowering.
   The checker makes `<mod>.<f>$op` conform to `std::task::Operation` (Output = R) with method `poll`
