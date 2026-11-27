@@ -10587,6 +10587,33 @@ fn main():i32{
                 "        n += v;\n    }\n    return n;\n}\n")
         self.reject(loop, "E0901", status="unsupported")
 
+    def test_fn_types_over_generic_params(self):
+        # RF2.d.2 (Rhift F-035): `type Callback<T> = &Fn(&mut Boxed<T>);` and `fn(&mut Boxed<T>)`
+        # params were E0901 "function pointer types over generic parameters"; substitute / unify
+        # / the instantiator now map a signature's params. Two instances of one generic fn.
+        source = ("module main;\nstruct Boxed<T> { x: T; }\ntype Callback<T> = &Fn(&mut Boxed<T>);\n"
+                  "type Step<T> = fn(&mut Boxed<T>): T;\nstruct Runner<T> { step: Step<T>; }\n"
+                  "fn Runner.run(self: &Runner<T>, b: &mut Boxed<T>): T { return (self.step)(b); }\n"
+                  "fn apply<T>(b: &mut Boxed<T>, f: Callback<T>) { f(b); }\n"
+                  "fn twice<T>(b: &mut Boxed<T>, f: fn(&mut Boxed<T>)) { f(b); f(b); }\n"
+                  "fn bump(b: &mut Boxed<i32>) { b.x += 10; }\n"
+                  "fn grab(b: &mut Boxed<i32>): i32 { b.x += 1; return b.x; }\n"
+                  "fn main(): i32 {\n    var b = Boxed<i32> { x: 1 };\n    twice(&mut b, bump);\n"
+                  "    let add = fn(p: &mut Boxed<i32>) { p.x += 1; };\n    apply(&mut b, &add);\n"
+                  "    var s = Boxed<i64> { x: 5 };\n"
+                  "    let add4 = fn(p: &mut Boxed<i64>) { p.x += 4; };\n    apply<i64>(&mut s, &add4);\n"
+                  "    let r = Runner<i32> { step: grab };\n"
+                  "    return r.run(&mut b) + (s.x as i32) + 10;\n}\n")  # 23 + 9 + 10
+        self.native(source, exit_code=42)
+        self.native(source, exit_code=42, mode="release")
+        head = ("module main;\nstruct Boxed<T> { x: T; }\n"
+                "fn apply<T>(b: &mut Boxed<T>, f: &Fn(&mut Boxed<T>)) { f(b); }\n")
+        self.reject(head + "fn main(): i32 {\n    var b = Boxed<i32> { x: 1 };\n"
+                    "    let f = fn(p: &mut Boxed<i64>) { p.x += 1; };\n    apply(&mut b, &f);\n"
+                    "    return 0;\n}\n", "E0423")
+        self.reject("module main;\nfn keep<T>(f: extern C fn(T*)) { }\nfn main(): i32 { return 0; }\n",
+                    "E0901", status="unsupported")
+
     def test_module_level_target_conditions(self):
         # RF1.b (F-005, D1030): conditions before `module` gate the whole module. The active one
         # builds; the inactive one is empty (its bad import never opens) and a name used through

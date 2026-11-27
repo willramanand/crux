@@ -3348,9 +3348,12 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             }
             return (t.element && self(self, *t.element)) || (t.error && self(self, *t.error));
         };
-        if (mentions(mentions, made)) {
+        // RF2.d.2 (F-035): a signature over generic params (`fn(&mut Boxed<T>)`) is substituted
+        // per instance (substitute / unify / the instantiator map params via map_signature);
+        // an `extern C fn(T)` stays E0901: its C type check needs concrete parts.
+        if (made.c_fn_pointer() && mentions(mentions, made)) {
             unit.source->fail("E0901",
-                              "function pointer types over generic parameters are not "
+                              "C function pointer types over generic parameters are not "
                               "implemented",
                               span);
         }
@@ -7274,7 +7277,10 @@ class Checker {
     static bool mentions_parameter(const Type& t) {
         return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
                (t.element && mentions_parameter(*t.element)) ||
-               (t.error && mentions_parameter(*t.error));
+               (t.error && mentions_parameter(*t.error)) ||
+               (t.signature_leaf() && std::ranges::any_of(*t.params, [](const Type& p) {
+                    return mentions_parameter(p);
+                }));
     }
     static std::optional<size_t> parameter_index(const Function& f, const Type& t) {
         // A projection `T.Name` belongs to T (bound once T is; never bound by itself).
@@ -7367,6 +7373,16 @@ class Checker {
         }
         if (pattern.form == Type::Array && pattern.length != actual.length) {
             return false;
+        }
+        if (pattern.signature_leaf()) { // RF2.d.2 (F-035): parameters unify pairwise
+            if (!actual.signature_leaf() || pattern.params->size() != actual.params->size()) {
+                return false;
+            }
+            for (size_t i = 0; i < pattern.params->size(); ++i) {
+                if (!unify(f, (*pattern.params)[i], (*actual.params)[i], bound)) {
+                    return false;
+                }
+            }
         }
         if (pattern.element &&
             (!actual.element || !unify(f, *pattern.element, *actual.element, bound))) {
@@ -7485,6 +7501,9 @@ class Checker {
         if (t.form == Type::Named) {
             return substitute_instance_type(
                 program, t, [&](const Type& arg) { return substitute(f, arg, bound); });
+        }
+        if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
+            return t.map_signature([&](const Type& p) { return substitute(f, p, bound); });
         }
         auto element = substitute(f, *t.element, bound);
         if (t.form == Type::Result) {

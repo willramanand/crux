@@ -1282,6 +1282,24 @@ bool Type::c_variadic() const {
     }
     return false;
 }
+Type Type::map_signature(const std::function<Type(const Type&)>& map) const {
+    if (!signature_leaf()) {
+        return *this;
+    }
+    std::vector<Type> mapped;
+    mapped.reserve(params->size());
+    for (const auto& p : *params) {
+        mapped.push_back(map(p));
+    }
+    Type result = element ? map(*element) : Type{"void"};
+    if (form == Interface) {
+        const std::string spelled = name.str();
+        return fn_interface_type(spelled.substr(0, spelled.find('(')), std::move(mapped),
+                                 std::move(result));
+    }
+    return function_pointer(std::move(mapped), std::move(result), c_fn_pointer(), c_variadic(),
+                            fn_abi());
+}
 Type Type::fn_interface_type(const std::string& kind, std::vector<Type> params, Type result) {
     Type made = function_pointer(std::move(params), std::move(result));
     made.form = Interface;

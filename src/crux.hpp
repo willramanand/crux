@@ -648,6 +648,13 @@ struct Type {
                                  bool variadic = false, Abi abi = Abi::C);
     // R4d d3 slice 3: the `Fn(params): result` interface leaf (`kind` = Fn / FnMut / FnOnce).
     static Type fn_interface_type(const std::string& kind, std::vector<Type> params, Type result);
+    // RF2.d.2 (F-035): a `fn(..)` pointer or `Fn(..)` interface leaf with each parameter and
+    // the result mapped by `map` (the name re-spelled); any other type unchanged.
+    Type map_signature(const std::function<Type(const Type&)>& map) const;
+    // RF2.d.2 (F-035): a signature leaf (`fn(..)` / `Fn(..)`) whose parameter types matter.
+    bool signature_leaf() const {
+        return params && (form == FnPointer || form == Interface);
+    }
     bool fn_pointer() const {
         return form == FnPointer;
     }

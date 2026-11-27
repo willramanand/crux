@@ -41,7 +41,9 @@ const std::string& recheck_mode() {
 bool mentions_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
            (t.element && mentions_parameter(*t.element)) ||
-           (t.error && mentions_parameter(*t.error));
+           (t.error && mentions_parameter(*t.error)) ||
+           (t.signature_leaf() &&
+            std::ranges::any_of(*t.params, [](const Type& p) { return mentions_parameter(p); }));
 }
 size_t type_depth(const Type& t) {
     size_t depth = 1;
@@ -265,6 +267,9 @@ class Instantiator {
                 fail(request_unit, "E0860", why, request_span);
             }
             return made;
+        }
+        if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
+            return t.map_signature([this](const Type& p) { return substitute(p); });
         }
         auto element = substitute(*t.element);
         if (t.form == Type::Result) {
