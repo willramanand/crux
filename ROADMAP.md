@@ -966,6 +966,9 @@ H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
       `immintrin.h` / `arm_neon.h` twins on random inputs (aarch64 analysis-only until an ARM host)
       Slice 1 done (`h7-5`: x86_64 generator + table + thunk lowering, 3449 rows; simd.md Notes "H7.5 slice 1").
       Left -> hardening-debt.md `## H7.5 slice 1` (aarch64, immediates, skipped rows, differential).
+      Slice 2 done (`h7-5b`: review BUG all row tags guardable + detected; differential vs clang twins, 579
+      host rows; simd.md Notes "H7.5 slice 2"). Left -> `## H7.5 slice 2` (aarch64 NEON, immediates E0852,
+      skipped row classes).
 - [ ] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
       (`docs/PERFORMANCE.md` "H7"); gates
 - [x] H7.7 [O] (H7m) CR scalar math f32 / f64: vendored LLVM libc in builtins.a, compiler-known methods,

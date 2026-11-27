@@ -482,3 +482,12 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   Tests `test_vendor_intrinsics_{run,contexts,every_row}` (every row builds `--emit-obj` debug + release,
   ~2.5 s each; generator `--check` when the pinned clang is present). Left: aarch64 NEON, immediate intrinsics,
   skipped row classes, differential vs clang twins (debt `## H7.5 slice 1`).
+- H7.5 slice 2 (`h7-5b`, fast mode): review BUG fixed: every generated row tag (crc32, avx10.1/10.2,
+  avx512ifma/vbmi/vbmi2/bitalg/fp16/bmm, avxvnni, avxifma, avxneconvert, sha512, sm3, sm4, movrs) is a
+  `feature_rows` entry (implies per LLVM X86.td; sse4.2 -> crc32, avx10.2 -> avx10.1 -> the AVX-512 set) and a
+  run-time bit (runtime/cpu.c: leaf 7.0 EBX/ECX/EDX, 7.1 EAX/EDX, 0x24 AVX10 version, 0x80000021 BMM; per LLVM
+  Host.cpp). Rule: a new clang tag needs both (test_vendor_intrinsics_tags_guardable, whole table). Differential:
+  test_vendor_intrinsics_differential runs 579 host rows (SSE..AVX2 + FMA + crc32, pointer-free, int / vector
+  result) on seeded inputs vs a clang -O0 C twin calling the same `<immintrin.h>` intrinsic, result bits equal,
+  debug + release (C twin gets INCLUDE / LIB from the CMake cache). Left: aarch64 NEON, immediate / macro
+  intrinsics (E0852), skipped row classes, H7.6 (debt `## H7.5 slice 2`).

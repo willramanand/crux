@@ -2377,3 +2377,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   fails otherwise. Generator does not filter by it (new clang tag -> test red -> add row + bit) | src/target.cpp.
 - skipped: new x86 bits (leaf 7.1, 0x24 AVX10 version, 0x80000021 BMM, 7.0 EDX fp16) untested on a CPU that has
   them (host lacks AVX-512 / AVX10) | runtime/cpu.c crux_cpu_probe.
+
+## H7.5 slice 2 (`h7-5b`, fast mode)
+- partial: differential vs clang twins covers 579 host rows (SSE..AVX2, FMA, crc32, seeded inputs, one input
+  set per row); skipped: AVX-512 / AVX10 / other tags (no host), pointer-param rows, float scalar results,
+  edge inputs (NaN / inf / denormal / shift counts >= width), more seeds | tests/test_compiler.py
+  test_vendor_intrinsics_differential.
+- gap: aarch64 NEON, immediate / macro intrinsics (E0852), skipped row classes, per-row IR diff vs clang still
+  open (slice 1 lines above).

@@ -29068,6 +29068,155 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         lines.append('    return 0; }')
         self.accept('\n'.join(lines) + '\n')
 
+    def test_vendor_intrinsics_differential(self):
+        # H7.5 slice 2 (roadmap check): every generated row the host can run (SSE..AVX2, FMA,
+        # crc32; no pointer params, no float scalar result) on seeded random inputs gives the
+        # same result bits as clang's own <immintrin.h> call in a C twin. Debug + release.
+        if platform.machine().lower() not in ('amd64', 'x86_64'):
+            self.skipTest('x86-64 host only')
+        if os.name == 'nt':
+            import ctypes
+            host = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))  # AVX2
+        else:
+            host = ' avx2' in Path('/proc/cpuinfo').read_text()
+        if not host:
+            self.skipTest('host lacks AVX2')
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get('CRUX_CLANG')
+        if not clang:
+            self.skipTest('compiler build has no CMakeCache.txt naming CRUX_CLANG')
+        import random
+        rng = random.Random(75)
+        host_tags = {'sse', 'sse2', 'sse3', 'ssse3', 'sse4.1', 'sse4.2', 'crc32', 'avx', 'avx2',
+                     'fma'}
+        # Crux vendor type -> (lane type, lanes, C constructor, cast to integer lanes).
+        vectors = {'M128': ('f32', 4, '_mm_setr_ps', '_mm_castps_si128'),
+                   'M128d': ('f64', 2, '_mm_setr_pd', '_mm_castpd_si128'),
+                   'M128i': ('i64', 2, '_mm_set_epi64x', ''),
+                   'M256': ('f32', 8, '_mm256_setr_ps', '_mm256_castps_si256'),
+                   'M256d': ('f64', 4, '_mm256_setr_pd', '_mm256_castpd_si256'),
+                   'M256i': ('i64', 4, '_mm256_setr_epi64x', '')}
+        ints = {'u8': (8, False), 'u16': (16, False), 'u32': (32, False), 'u64': (64, False),
+                'i8': (8, True), 'i16': (16, True), 'i32': (32, True), 'i64': (64, True)}
+        ctypes_ = {'u8': 'unsigned char', 'u16': 'unsigned short', 'u32': 'unsigned int',
+                   'u64': 'unsigned long long', 'i8': 'signed char', 'i16': 'short',
+                   'i32': 'int', 'i64': 'long long', 'f32': 'float', 'f64': 'double'}
+        table = ROOT / 'src' / 'codegen' / 'arch_intrinsics.inc'
+        rows = []
+        for name, tags, result, params in re.findall(
+                r'^CRUX_ARCH_ROW\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"', table.read_text(),
+                re.M):
+            ps = [p for p in params.split(',') if p]
+            if (set(tags.split(',')) <= host_tags and (result in vectors or result in ints)
+                    and all(p in vectors or p in ints or p in ('f32', 'f64') for p in ps)):
+                rows.append((name, result, ps))
+        self.assertGreater(len(rows), 500)
+
+        def fnum(lane):
+            return repr(rng.randint(-400, 400) / 4)
+
+        def arg(t):  # (crux text, C text)
+            if t in vectors:
+                lane, n, make, _ = vectors[t]
+                if lane == 'i64':
+                    xs = [rng.randint(-(1 << 63) + 1, (1 << 63) - 1) for _ in range(n)]
+                    c = ['(long long)%dLL' % x if x >= 0 else '(-%dLL)' % -x for x in xs]
+                    if t == 'M128i':
+                        c.reverse()
+                    return ('%s.from_repr(i64x%d.from_array([%s]))' % (t, n, ', '.join(map(str, xs))),
+                            '%s(%s)' % (make, ', '.join(c)))
+                xs = [fnum(lane) for _ in range(n)]
+                suffix = 'f' if lane == 'f32' else ''
+                return ('%s.from_repr(%sx%d.from_array([%s]))' % (t, lane, n, ', '.join(xs)),
+                        '%s(%s)' % (make, ', '.join(x + suffix for x in xs)))
+            if t in ints:
+                bits, signed = ints[t]
+                lo, hi = (-(1 << (bits - 1)) + 1, (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+                x = rng.randint(lo, hi)
+                return (str(x), '(%s)%d%s' % (ctypes_[t], x, 'LL' if signed else 'ULL') if x >= 0 else '(%s)(-%dLL)' % (ctypes_[t], -x))
+            x = fnum(t)
+            return (x, x + ('f' if t == 'f32' else ''))
+        calls = []
+        c_lines = ['#include <immintrin.h>', '#include <stdio.h>', '#include <string.h>',
+                   'int main(void) {']
+        for i, (name, result, ps) in enumerate(rows):
+            args = [arg(p) for p in ps]
+            calls.append('x86_64::%s(%s)' % (name, ', '.join(a[0] for a in args)))
+            call = '%s(%s)' % (name, ', '.join(a[1] for a in args))
+            c_lines.append('  { __typeof__(%s) r = %s; unsigned long long w[8] = {0};'
+                           ' memcpy(w, &r, sizeof r); printf("%d");'
+                           ' for (unsigned k = 0; k < (sizeof r + 7) / 8; ++k)'
+                           ' printf(" %%016llx", w[k]); printf("\\n"); }' % (call, call, i))
+        c_lines.append('  return 0; }')
+        folder = RUN / 'vendor_differential'
+        folder.mkdir(exist_ok=True)
+        c_source = folder / 'twin.c'
+        c_source.write_text('\n'.join(c_lines) + '\n')
+        twin = folder / ('twin.exe' if os.name == 'nt' else 'twin')
+        cache = benchmark_compile.cache_values(COMPILER.parent)
+        env = dict(os.environ)
+        if os.name == 'nt':  # the build's MSVC / SDK paths (CMake cache), not a dev prompt
+            env['INCLUDE'] = cache.get('CRUX_HOST_INCLUDE', env.get('INCLUDE', ''))
+            env['LIB'] = cache.get('CRUX_HOST_LIB', env.get('LIB', ''))
+        built = subprocess.run([clang, '-O0', '-mavx2', '-mfma', '-mcrc32', str(c_source), '-o',
+                                str(twin)], capture_output=True, text=True, env=env,
+                               timeout=300 * SCALE)
+        self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+        ran = subprocess.run([str(twin)], capture_output=True, text=True, timeout=60 * SCALE)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        words = {}
+        for line in ran.stdout.splitlines():
+            index, *ws = line.split()
+            words[int(index)] = [int(w, 16) for w in ws]
+        self.assertEqual(len(words), len(rows))
+
+        def signed64(w):
+            return w - (1 << 64) if w >= 1 << 63 else w
+        lines = ['module main;', 'import std::arch;', 'import std::arch::x86_64;']
+        lines += ['import std::arch::x86_64::%s;' % name for name in vectors]
+        chunks = range(0, len(rows), 100)
+        for c in chunks:
+            lines.append('@codegen::target_feature("avx2", "fma", "crc32")')
+            lines.append('fn chunk%d(): i32 {' % (c // 100))
+            for i in range(c, min(c + 100, len(rows))):
+                name, result, _ = rows[i]
+                lines.append('    let r%d = %s;' % (i, calls[i]))
+                if result in vectors:
+                    _, _, _, cast = vectors[result]
+                    n = (16 if result.startswith('M128') else 32) // 8
+                    value = 'x86_64::%s(r%d).repr()' % (cast, i) if cast else 'r%d.repr()' % i
+                    want = 'i64x%d.from_array([%s])' % (
+                        n, ', '.join(str(signed64(w)) for w in words[i][:n]))
+                    if any(signed64(w) == -(1 << 63) for w in words[i][:n]):
+                        want = 'i64x%d.from_array([%s])' % (n, ', '.join(
+                            '(%d - 1)' % (signed64(w) + 1) for w in words[i][:n]))
+                    cond = '%s.lanes_eq(%s).all()' % (value, want)
+                else:
+                    bits, signed = ints[result]
+                    w = words[i][0] & ((1 << bits) - 1)
+                    if signed and w >= 1 << (bits - 1):
+                        w -= 1 << bits
+                    cond = 'r%d == %s' % (i, str(w) if w > -(1 << 63) else '(%d - 1)' % (w + 1))
+                lines.append('    if (!(%s)) { return %d; }' % (cond, i + 1))
+            lines.append('    return 0; }')
+        lines.append('fn main(): i32 {')
+        lines.append('    if (!arch::has_feature("avx2") || !arch::has_feature("fma")) { return -1; }')
+        for c in chunks:
+            lines.append('    let c%d = chunk%d(); if (c%d != 0) { return c%d; }' % ((c // 100,) * 4))
+        lines.append('    return 0; }')
+        source = self.fixture('\n'.join(lines) + '\n')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                exe = source.parent / ('diff-%s%s' % (mode, '.exe' if os.name == 'nt' else ''))
+                result = self.invoke('build', source, '-o', exe,
+                                     *(['--release'] if mode == 'release' else []))
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+                run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                     timeout=60 * SCALE)
+                bad = run.returncode
+                self.assertEqual(bad, 0, rows[bad - 1] if 0 < bad <= len(rows) else run.stderr)
+
     def test_target_feature_ir(self):
         # H7.4: the fn carries its features; each has_feature is one acquire load of the
         # lazily filled word (no constructor: no llvm.global_ctors, so no .init_array /
