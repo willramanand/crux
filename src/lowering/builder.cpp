@@ -860,8 +860,13 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
         auto all = attributes;
         all.kinds.insert(all.kinds.end(), module.every_function.kinds.begin(),
                          module.every_function.kinds.end());
-        all.strings.insert(all.strings.end(), module.every_function.strings.begin(),
-                           module.every_function.strings.end());
+        // H7.4: a fn's own `target-features` (a superset of the module's) wins.
+        for (const auto& entry : module.every_function.strings) {
+            if (std::ranges::none_of(attributes.strings,
+                                     [&](const auto& own) { return own.first == entry.first; })) {
+                all.strings.push_back(entry);
+            }
+        }
         sink.define(linkage, callee, parameters, all);
     }
     open(callee.name, callee.result);

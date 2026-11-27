@@ -255,7 +255,16 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
 - D932 (so-0) constant `clamp` bounds that always panic (lo > hi or a NaN bound, both folded constants) =
   E0501, the constant form of P0011 like constant slice bounds / `next_power_of_two`. Alt: warning only.
   Same step: `vendor_core_math.py --check` also compares the MANIFEST with FUNCTIONS + LICENSE (a .c deleted
-  with its line fails; ctest `core-math-vendor-check`); a shifted Simd operand keeps the Simd target again.- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
+  with its line fails; ctest `core-math-vendor-check`); a shifted Simd operand keeps the Simd target again.- D-C384 (H7.4) A `@codegen::target_feature` fn taking or returning a Simd over 16 bytes by value = E0901
+  until the D-H7.3 hidden-pointer ABI lands: LLVM passes `<8 x float>` in YMM only with AVX, so a caller
+  without the feature passes it differently (measured: segfault at O0). Alt: implement D-H7.3 now (abi.cpp,
+  parallel lane) or pass by pointer only for feature fns (two ABIs).
+- D-C385 (H7.4) `arch::has_feature` takes a text literal only (E0102 otherwise) and the guard recognises
+  only an `&&` chain of such calls as the whole `if` condition (no `let` flags, no `!`, no early-return form).
+  Detection word lives in the panic runtime object (runtime/cpu.c `crux_cpu_features`, bit 63 = filled,
+  `crux_cpu_detect` on a 0 word): a profile feature folds to `true`, a known but undetected one (aarch64
+  until slice 2) folds to `false`. Alt: a std `.cx` body + `std::atomic` static (needs cpuid asm in Crux).
+- D910 (H7.3) `v as Simd<U, N>` lowers lane by lane through the scalar cast (each lane its P0004 check, first
   failing lane traps); O2 re-vectorizes the plain cases. Alt: vector cast + OR-reduced range masks (later perf).
 
 ## File map
@@ -426,3 +435,16 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   flip in `Quat * Vec3`), test_h7m_linalg_gpu_layout (std430 block 96 B; std140 Vec2 E0841); manual 24
   "Linear algebra". Left (slice 2+): f64 / int twins, Mat3 / Vec3A, glm C++ twin (bit-exact rows), O0 / O2
   perf vs glm (D-H7.13), std rule 9 common tasks, `@layout::vec Vec3`.
+- H7.4 slice 1 (`h7-4`, D-C384 / D-C385): `@codegen::target_feature` row (Argument::FeatureList, names vs
+  src/target.cpp feature table -> E0802), `Function::target_features` -> fn attribute
+  `"target-features"` = profile string + `+name` (src/lowering/abi.cpp; builder.cpp lets the fn's own key
+  win over `every_function`). Checker `target_feature_use` (E0851) on direct calls + `function_pointer_of`;
+  contexts = `unsafe`, caller closure (target_feature_closure), `feature_guards` stack pushed for an
+  `if` then-block, profile static set. stdlib/std/arch.cx `has_feature` = `@runtime::builtin` ->
+  PointerMethod `arch.has_feature` -> acquire load + `crux_cpu_detect` slow edge; runtime/cpu.c cpuid +
+  xgetbv (OS AVX / AVX-512 state), `CRUX_CPU_FEATURES=-x` removes (D-H7.6). Tests:
+  test_target_feature_dispatch (fast on host, fallback under override, debug + release),
+  _contexts (4 accepts + profile, E0851 x5, E0802 x3, E0102, E0901), _ir (attribute, 2 loads for 2
+  non-profile checks, no global_ctors); manual 24 "CPU features and dispatch". Left (slice 2): aarch64
+  detection (getauxval / IsProcessorFeaturePresent / sysctl), freestanding E0813, method calls + closures
+  inside feature fns, guard forms beyond `&&`, D-H7.8 generated name list (`llc -mattr=help`).

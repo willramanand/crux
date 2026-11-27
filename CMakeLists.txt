@@ -218,7 +218,8 @@ if(CRUX_RUNTIME_TRIPLE)
               -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" ${CRUX_RUNTIME_INCLUDES}
               "-DCRUX_TRACE_RESOURCES=${trace}" ${sanitize} -MD -MF "${object}.d" -o "${object}"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/args.c"
-              "${CMAKE_CURRENT_SOURCE_DIR}/runtime/stdout.c" "${CRUX_ASAN_OPTIONS_H}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/runtime/stdout.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/cpu.c"
+              "${CRUX_ASAN_OPTIONS_H}"
       DEPFILE "${object}.d"
       COMMENT "Precompiling the panic runtime (${variant})"
       VERBATIM)

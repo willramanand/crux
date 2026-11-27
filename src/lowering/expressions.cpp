@@ -1416,6 +1416,37 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type
     }
+    if (op == "arch.has_feature") {
+        // H7.4 (spec 15 SIMD rule 8): a profile feature folds to true; a detected one reads the
+        // lazily filled word (runtime/cpu.c): one atomic load, crux_cpu_detect on first use
+        // (bit 63 marks it filled, so a filled word is never 0). No constructor runs.
+        const auto& name = e.args[0]->text;
+        if (program.build.target_feature(name)) {
+            return fn.boolean(true);
+        }
+        const int bit = program.target ? runtime_feature_bit(*program.target, name) : -1;
+        if (bit < 0) {
+            return fn.boolean(false);
+        }
+        const auto i64 = types.i64();
+        auto& word_place = constants["crux_cpu_features"]; // declared once per CGU
+        if (!word_place) {
+            word_place = module.external_global("@crux_cpu_features", i64, false);
+        }
+        const auto loaded = fn.atomic_load(i64, word_place.value(types), 8, AtomicOrder::Acquire);
+        const auto from = fn.current();
+        const auto detect = label(), done = label();
+        const auto zero = fn.integer(i64, "0");
+        fn.br(fn.icmp(Pred::Eq, loaded, zero), detect, done);
+        begin(detect);
+        const auto filled = *fn.call(module.callee("crux_cpu_detect"), {});
+        const auto detected = fn.current();
+        jump(done);
+        begin(done);
+        const auto word = fn.phi(i64, {{loaded, from}, {filled, detected}});
+        const auto mask = fn.integer(i64, std::to_string(std::uint64_t{1} << bit));
+        return fn.icmp(Pred::Ne, fn.binary(BinOp::And, word, mask), zero);
+    }
     if (op == "assert") {
         // L3 (D638): one message global per site (the checker's text in link_name).
         const auto condition = expression(*e.args[0]);

@@ -10,6 +10,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 ## Modules
 
+- `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (14 items, `stdlib/std/collection.cx`)
@@ -66,6 +67,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
 - `std::time` (1 items, `stdlib/std/time.cx`)
 - `std::time::duration` (9 items, `stdlib/std/time/duration.cx`)
+
+## `std::arch`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `has_feature` | fn | `pub fn has_feature(name: StringView): bool` | Whether the running CPU supports feature `name`, a text literal the target's feature table knows (`"avx2"`, `"fma"`, `"sse4.1"`, ..; unknown = E0802). |
 
 ## `std::atomic`
 

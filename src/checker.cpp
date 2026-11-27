@@ -4954,6 +4954,113 @@ class Checker {
     size_t scope_floor = 1;
     // Nesting of `unsafe { }` blocks around the statement being checked (D556).
     size_t unsafe_depth = 0;
+    // H7.4 (spec 15 SIMD rule 7): the literal names of each enclosing
+    // `if (arch::has_feature("x") && ..)` then-block.
+    std::vector<std::vector<std::string>> feature_guards;
+    // H7.4: E0802 for a `@codegen::target_feature` name the target's table lacks.
+    void target_feature_declaration(const Function& f) {
+        for (const auto& a : f.annotations) {
+            if (a.space != "codegen" || a.name != "target_feature" || !a.text) {
+                continue;
+            }
+            std::vector<std::string> names{*a.text};
+            names.insert(names.end(), a.more_texts.begin(), a.more_texts.end());
+            for (const auto& name : names) {
+                if (!known_target_feature(*program.target, name)) {
+                    s.fail("E0802",
+                           "@codegen::target_feature: unknown feature '" + name + "' for target " +
+                               std::string(program.target->name) +
+                               " (names are LLVM's: `avx2`, `fma`, `neon`, ..)",
+                           a.span);
+                }
+            }
+        }
+        // A Simd over 16 bytes travels in YMM / ZMM registers only with the callee's features,
+        // so a caller without them passes it differently (crash). Refused until the Crux ABI
+        // passes it by hidden pointer (D-H7.3, hardening-debt H7.3 abi row).
+        const auto wide = [](const Type& t) { return t.simd() && simd_layout(t).size > 16; };
+        bool refused = wide(f.result);
+        for (const auto& p : f.parameters) {
+            refused = refused || wide(p.type);
+        }
+        if (refused) {
+            s.fail("E0901",
+                   "a @codegen::target_feature fn cannot take or return a Simd over 16 bytes "
+                   "by value yet (D-H7.3 hidden-pointer ABI); note: pass a slice or a "
+                   "reference, or split into 16-byte vectors",
+                   f.span);
+        }
+    }
+    // H7.4: E0851 unless every feature `f` needs is enabled here: an `unsafe { }` block, the
+    // enclosing fn's own features (with what they imply), a has_feature guard, or the profile.
+    void target_feature_use(const Function& f, Span span, std::string_view use) {
+        if (f.target_features.empty() || unsafe_depth > 0) {
+            return;
+        }
+        std::vector<std::string> have;
+        if (current_function) {
+            have = target_feature_closure(*program.target, current_function->target_features);
+        }
+        for (const auto& guard : feature_guards) {
+            const auto closure = target_feature_closure(*program.target, guard);
+            have.insert(have.end(), closure.begin(), closure.end());
+        }
+        std::string missing;
+        for (const auto& name : f.target_features) {
+            if (std::ranges::find(have, name) == have.end() &&
+                !program.build.target_feature(name)) {
+                missing += (missing.empty() ? "" : ", ") + name;
+            }
+        }
+        if (missing.empty()) {
+            return;
+        }
+        std::string guard;
+        for (const auto& name : f.target_features) {
+            guard += (guard.empty() ? "arch::has_feature(\"" : " && arch::has_feature(\"") + name +
+                     "\")";
+        }
+        s.fail("E0851",
+               std::string(use) + " '" + f.name + "' needs target features not enabled here (" +
+                   missing + "); note: guard it with `if (" + guard +
+                   ") { .. }`, call it from a fn with @codegen::target_feature of a superset, "
+                   "raise the profile's `cpu` / `features`, or assert CPU support in "
+                   "`unsafe { }`",
+               span);
+    }
+    // H7.4: the literal names a has_feature `&&` chain proves (empty when it is no such chain).
+    static void feature_guard_names(const Expr& e, std::vector<std::string>& names) {
+        if (e.kind == Expr::Binary && e.text == "&&" && e.args.size() == 2) {
+            feature_guard_names(*e.args[0], names);
+            feature_guard_names(*e.args[1], names);
+        } else if (e.kind == Expr::PointerMethod && e.text == "arch.has_feature") {
+            names.push_back(e.args[0]->text);
+        }
+    }
+    // H7.4 (spec 15 SIMD rule 8): `arch::has_feature("name")`, a literal name the target's table
+    // knows (E0802); lowering folds profile features and reads the detected word otherwise.
+    void has_feature_call(E& e) {
+        if (e->type_args || e->args.size() != 1 || e->args[0]->kind != Expr::Integer ||
+            e->args[0]->literal != Expr::Literal::Text) {
+            s.fail("E0102",
+                   "arch::has_feature takes one feature name text literal "
+                   "(`arch::has_feature(\"avx2\")`)",
+                   e->span);
+        }
+        const auto& name = e->args[0]->text;
+        if (!known_target_feature(*program.target, name)) {
+            s.fail("E0802",
+                   "arch::has_feature: unknown feature '" + name + "' for target " +
+                       std::string(program.target->name) +
+                       " (names are LLVM's: `avx2`, `fma`, `neon`, ..)",
+                   e->args[0]->span);
+        }
+        expression(e->args[0], string_view_type(program));
+        e->kind = Expr::PointerMethod;
+        e->text = "arch.has_feature";
+        e->type = Type{"bool"};
+        e->is_place = false;
+    }
     // `*p` nodes that are the projected root of a `&raw` operand: address only, no access.
     std::unordered_set<const Expr*> raw_operands;
     // D667: places checked as places, not read as values (assignment targets, borrow / `&raw`
@@ -8144,6 +8251,7 @@ class Checker {
     // The `fn(..)` pointer type of `f` (E0901 for the forms a pointer cannot carry yet);
     // `bound` = a generic fn's instance args (D-C369).
     Type function_pointer_of(const Function& f, Span span, const Bindings* bound = nullptr) {
+        target_feature_use(f, span, "the address of");
         if (!f.generics.empty() && !bound) {
             s.fail("E0901",
                    "a generic function cannot become a function pointer yet; wrap one instance "
@@ -11874,6 +11982,10 @@ class Checker {
             link_table_query(e);
             return true;
         }
+        if (name == "has_feature") {
+            has_feature_call(e);
+            return true;
+        }
         if (name == "reflect_descriptor" || name == "reflect_kind") {
             reflect_builtin(e, name);
             return true;
@@ -14625,6 +14737,7 @@ class Checker {
                            "' requires an `unsafe { }` block (the caller upholds its contract)",
                        e->span);
             }
+            target_feature_use(f, e->span, "call to");
             e->link_name = f.link_name;
             e->dyn_interface = f.dyn_interface;
             e->dyn_slot = f.dyn_slot;
@@ -15603,7 +15716,26 @@ class Checker {
             return true;
         case Stmt::If: {
             expression(st.condition, Type{"bool"});
-            bool a = statement(*st.body), b = st.otherwise ? statement(*st.otherwise) : false;
+            // H7.4: `if (arch::has_feature("x") && ..)` enables x in its then-block only.
+            std::vector<std::string> guard;
+            feature_guard_names(*st.condition, guard);
+            const bool guarded = !guard.empty();
+            if (guarded) {
+                feature_guards.push_back(std::move(guard));
+            }
+            bool a = false;
+            try {
+                a = statement(*st.body);
+            } catch (...) {
+                if (guarded) {
+                    feature_guards.pop_back();
+                }
+                throw;
+            }
+            if (guarded) {
+                feature_guards.pop_back();
+            }
+            bool b = st.otherwise ? statement(*st.otherwise) : false;
             return a && b;
         }
         case Stmt::IfLet: {
@@ -16788,6 +16920,9 @@ class Checker {
                                a.span);
                     }
                 }
+            }
+            if (!f.target_features.empty()) {
+                recover(s, [&] { target_feature_declaration(f); });
             }
             if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
                 continue; // R6a.1: an `extern C fn` (or a builtin) has no body to check

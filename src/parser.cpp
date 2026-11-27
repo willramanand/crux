@@ -1044,6 +1044,22 @@ class Parser {
                            directive_name(a) + " takes an integer literal, a const name or a text",
                            argument.span);
                 }
+                // H7.4: a FeatureList takes more texts (`"avx2", "fma"`), bounded like the
+                // target feature change list.
+                while (entry && entry->argument == annotations::Argument::FeatureList && a.text &&
+                       at(",")) {
+                    take();
+                    const auto more = take();
+                    if (more.kind != Token::Text) {
+                        s.fail("E0802", directive_name(a) + " takes feature names as texts",
+                               more.span);
+                    }
+                    a.more_texts.push_back(decode_text(s, more));
+                    if (a.more_texts.size() >= 255) { // + the first = 256 (feature list bound)
+                        s.fail("E0802", directive_name(a) + " takes at most 256 features",
+                               more.span);
+                    }
+                }
                 if (at(",")) {
                     s.fail("E0802", directive_name(a) + " takes at most one argument", peek().span);
                 }
@@ -1110,6 +1126,12 @@ class Parser {
                    directive_name(a) + " is an expression (`let data = " + directive_name(a) +
                        "(\"file\");`), not a declaration directive",
                    a.span);
+            break;
+        case annotations::Argument::FeatureList:
+            // H7.4: names are checked against the target's table by the checker (E0802).
+            if (!a.text) {
+                bad("takes feature names as texts: `@codegen::target_feature(\"avx2\")`");
+            }
             break;
         case annotations::Argument::Symbol:
             // R6a.8: the symbol's spelling is checked with the declaration (E0603 / E0611).
@@ -3696,6 +3718,13 @@ class Parser {
                     f.builtin = std::ranges::any_of(f.annotations, [](const auto& a) {
                         return a.space == "runtime" && a.name == "builtin";
                     });
+                    for (const auto& a : f.annotations) {
+                        if (a.space == "codegen" && a.name == "target_feature" && a.text) {
+                            f.target_features.push_back(*a.text);
+                            f.target_features.insert(f.target_features.end(), a.more_texts.begin(),
+                                                     a.more_texts.end());
+                        }
+                    }
                 }
                 need("fn");
                 size_t definition_qualifiers = 0;

@@ -25,7 +25,7 @@ namespace {
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
 static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
 static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
-static_assert(sizeof(Function) == 1912,
+static_assert(sizeof(Function) == 1952,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -341,6 +341,7 @@ class Instantiator {
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
+        f->target_features = g.target_features; // H7.4
         f->c_abi = g.c_abi; // H6.1: generic C fns are refused today; keep the convention
         f->abi = g.abi;
         f->never_result = g.never_result;

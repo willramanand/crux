@@ -28430,6 +28430,118 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             self.assertIn("shufflevector <4 x float>", ir)
             self.assertNotRegex(ir, r"\b(fast|reassoc|contract)\b")
 
+    TARGET_FEATURE_KERNELS = textwrap.dedent("""\
+        module main;
+        import std::arch;
+
+        @codegen::target_feature("avx2", "fma")
+        fn dot8(a: Slice<f32>, b: Slice<f32>): f32 {
+            return (f32x8.load(a, 0) * f32x8.load(b, 0)).reduce_add();
+        }
+
+        fn dot_plain(a: Slice<f32>, b: Slice<f32>): f32 {
+            return (f32x8.load(a, 0) * f32x8.load(b, 0)).reduce_add();
+        }
+        """)
+
+    def test_target_feature_dispatch(self):
+        # H7.4 (spec 15 SIMD rules 7-8): the guarded fast path runs on a host with AVX2 + FMA;
+        # CRUX_CPU_FEATURES=-fma (D-H7.6) takes the fallback; both give the same sum.
+        source = self.fixture(self.TARGET_FEATURE_KERNELS + textwrap.dedent("""\
+            fn main(): i32 {
+                let a: f32[8] = [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5];
+                let b: f32[8] = [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0];
+                var r: f32 = 0.0;
+                var fast: i32 = 0;
+                if (arch::has_feature("avx2") && arch::has_feature("fma")) {
+                    r = dot8(&a, &b);
+                    fast = 1;
+                } else {
+                    r = dot_plain(&a, &b);
+                }
+                if (r != 24.0) {
+                    return 9;
+                }
+                return 10 + fast;
+            }
+            """))
+        if os.name == 'nt':
+            import ctypes
+            host = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))  # AVX2
+        else:
+            flags = Path('/proc/cpuinfo').read_text()
+            host = ' avx2' in flags and ' fma' in flags
+        executable = source.parent / ('program.exe' if os.name == 'nt' else 'program')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                args = ['build', source, '-o', executable] + (['--release'] if mode == 'release'
+                                                              else [])
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 11 if host else 10, run.stderr)
+                env = dict(os.environ)
+                env['CRUX_CPU_FEATURES'] = '-avx512f,-fma'
+                run = subprocess.run([str(executable)], capture_output=True, env=env,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 10, run.stderr)
+
+    def test_target_feature_contexts(self):
+        # H7.4 (spec 15 SIMD rule 7): a call or address is safe in a has_feature `&&` guard's
+        # then-block, a fn with a superset of the features, `unsafe { }` or a profile that has
+        # them; anywhere else E0851. Unknown names E0802; a > 16 B Simd by value E0901 (D-H7.3).
+        base = self.TARGET_FEATURE_KERNELS
+        a = ' let a: f32[8] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];'
+        accepts = [
+            'fn main(): i32 {' + a + ' if (arch::has_feature("fma") && arch::has_feature("avx2"))'
+            ' { let r = dot8(&a, &a); } return 0; }',
+            '@codegen::target_feature("avx512f") fn wide(x: Slice<f32>): f32 { return dot8(x, x); }'
+            ' fn main(): i32 { return 0; }',
+            'fn main(): i32 {' + a + ' var r: f32 = 0.0; unsafe { r = dot8(&a, &a); } return 0; }',
+            'fn main(): i32 { if (arch::has_feature("avx2") && arch::has_feature("fma")) {'
+            ' let p: fn(Slice<f32>, Slice<f32>): f32 = dot8; } return 0; }',
+        ]
+        for body in accepts:
+            with self.subTest(body=body):
+                self.accept(base + body)
+        source = self.fixture(base + 'fn main(): i32 {' + a + ' let r = dot8(&a, &a); return 0; }')
+        self.assertEqual(self.invoke('check', source, '--cpu=x86-64-v3').returncode, 0)
+        self.assertNotEqual(self.invoke('check', source).returncode, 0)
+        rejects = [
+            ('fn main(): i32 {' + a + ' let r = dot8(&a, &a); return 0; }', 'E0851'),
+            ('fn main(): i32 {' + a + ' if (arch::has_feature("avx2")) { let r = dot8(&a, &a); }'
+             ' return 0; }', 'E0851'),
+            ('fn main(): i32 {' + a + ' if (arch::has_feature("avx2") || arch::has_feature("fma"))'
+             ' { let r = dot8(&a, &a); } return 0; }', 'E0851'),
+            ('fn main(): i32 {' + a + ' if (arch::has_feature("avx2") && arch::has_feature("fma"))'
+             ' { } else { let r = dot8(&a, &a); } return 0; }', 'E0851'),
+            ('fn main(): i32 { let p: fn(Slice<f32>, Slice<f32>): f32 = dot8; return 0; }', 'E0851'),
+            ('@codegen::target_feature("avx9") fn f() { } fn main(): i32 { return 0; }', 'E0802'),
+            ('@codegen::target_feature("neon") fn f() { } fn main(): i32 { return 0; }', 'E0802'),
+            ('fn main(): i32 { if (arch::has_feature("avx9")) { return 1; } return 0; }', 'E0802'),
+            ('fn main(): i32 { let n = "avx2"; if (arch::has_feature(n)) { return 1; } return 0; }',
+             'E0102'),
+            ('@codegen::target_feature("avx2") fn f(v: f32x8): f32x8 { return v; }'
+             ' fn main(): i32 { return 0; }', 'E0901'),
+        ]
+        for body, code in rejects:
+            with self.subTest(body=body):
+                self.reject(base + body, code, 'unsupported' if code == 'E0901' else 'error')
+
+    def test_target_feature_ir(self):
+        # H7.4: the fn carries its features; each has_feature is one acquire load of the
+        # lazily filled word (no constructor: no llvm.global_ctors, so no .init_array /
+        # .CRT$XC* entry); a profile feature folds to `true` with no load.
+        source = self.TARGET_FEATURE_KERNELS + (
+            'fn main(): i32 { var n: i32 = 0;'
+            ' if (arch::has_feature("avx2")) { n = n + 1; }'
+            ' if (arch::has_feature("sse2")) { n = n + 2; }'
+            ' if (arch::has_feature("fma")) { n = n + 4; } return n; }')
+        text = ''.join(self.generated_ir(source))
+        self.assertRegex(text, r'define [^\n]*dot8[^\n]*"target-features"="\+avx2,\+fma"')
+        self.assertEqual(text.count('load atomic i64, ptr @crux_cpu_features acquire'), 2)
+        self.assertNotIn('llvm.global_ctors', text)
+
     def test_gpu_layout_fixtures(self):
         # H3.4a (D815): scripts/gen_gpu_layout_fixtures.py reflects each case's GLSL block
         # (glslangValidator + spirv-reflect). Per case: the `@layout::gpu` twin gets one

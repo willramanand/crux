@@ -21,7 +21,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 16> table = {{
+constexpr std::array<Entry, 17> table = {{
     {"target",
      "os",
      Declaration,
@@ -122,6 +122,17 @@ constexpr std::array<Entry, 16> table = {{
      "fn declarations in shipped std",
      Function,
      {}},
+    // H7.4 (spec 15 SIMD rule 7, D-H7.8): a fn compiled with these LLVM per-arch features
+    // (names checked against the target's feature table, E0802); calls outside a context that
+    // enables them need `unsafe` (E0851).
+    {"codegen",
+     "target_feature",
+     Function,
+     Argument::FeatureList,
+     {},
+     "fn declarations",
+     Function,
+     {}},
 }};
 
 std::string_view argument_name(Argument argument) {
@@ -142,6 +153,8 @@ std::string_view argument_name(Argument argument) {
         return "embed_path";
     case Argument::Symbol:
         return "symbol_text";
+    case Argument::FeatureList:
+        return "feature_texts";
     }
     return "none";
 }

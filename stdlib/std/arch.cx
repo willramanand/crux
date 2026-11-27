@@ -1,0 +1,16 @@
+/// Run-time CPU feature checks (spec section 15 "SIMD and numeric hardware", rules 7-8).
+///
+/// `has_feature("avx2")` asks whether the running CPU supports an LLVM feature name of the
+/// target. A feature the build profile already enables (`cpu` / `features`) is a constant
+/// `true`; any other is detected once (x86-64 `cpuid` + `xgetbv`) and read with one atomic
+/// load per check after that. Guarding a call with
+/// `if (arch::has_feature("avx2") && arch::has_feature("fma")) { .. }` lets the then-block
+/// call a `@codegen::target_feature("avx2", "fma")` fn without `unsafe`.
+module std::arch;
+
+import std::string::StringView;
+
+/// Whether the running CPU supports feature `name`, a text literal the target's feature table
+/// knows (`"avx2"`, `"fma"`, `"sse4.1"`, ..; unknown = E0802).
+@runtime::builtin
+pub fn has_feature(name: StringView): bool;

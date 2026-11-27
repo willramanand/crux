@@ -93,6 +93,47 @@ counts are E0841 with the fix: `Simd<T, 3>` is 16 bytes on the CPU but a `vec3` 
 `@layout::vec T[3]`), `Simd<T, 1>` and `N > 4` have no GPU vector, and `i8` / `u8` / `i128`
 lanes have no GPU scalar.
 
+## CPU features and dispatch
+
+`@codegen::target_feature("avx2", "fma")` compiles one function with extra LLVM features of the
+target (unknown names are E0802). `std::arch::has_feature("avx2")` asks the running CPU: a
+feature the build profile already has (`--cpu`, `features`) is a constant `true`, any other is
+detected on first use (x86-64 `cpuid` + `xgetbv`) and read with one atomic load after that.
+A call to (or the address of) such a function compiles only where its features are known: in
+the then-block of an `if (arch::has_feature(..) && ..)` naming all of them, in a function with
+a superset of them, under a profile that has them, or in `unsafe { }` (you assert CPU
+support); anywhere else it is E0851. The environment variable `CRUX_CPU_FEATURES=-avx2,-fma`
+removes detected features, so tests can force the fallback path. Pass vectors wider than 16
+bytes by slice or reference: a target-feature function taking one by value is E0901 for now.
+
+```crux run expect-exit=0
+module main;
+import std::arch;
+
+@codegen::target_feature("avx2", "fma")
+fn dot_avx2(a: Slice<f32>, b: Slice<f32>): f32 {
+    return (f32x8.load(a, 0) * f32x8.load(b, 0)).reduce_add();
+}
+
+fn dot_plain(a: Slice<f32>, b: Slice<f32>): f32 {
+    return (f32x8.load(a, 0) * f32x8.load(b, 0)).reduce_add();
+}
+
+fn main(): i32 {
+    let a: f32[8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    var sum: f32 = 0.0;
+    if (arch::has_feature("avx2") && arch::has_feature("fma")) {
+        sum = dot_avx2(&a, &a);
+    } else {
+        sum = dot_plain(&a, &a);
+    }
+    if (sum != 204.0) {
+        return 1;
+    }
+    return 0;
+}
+```
+
 ## Linear algebra
 
 `std::math::linalg` holds the graphics types built on these vectors: `Vec2` / `Vec4` / `Quat`

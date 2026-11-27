@@ -125,6 +125,10 @@ void Backend::begin_function(const Function& f) {
     if (f.never_result) {
         attributes.kinds.push_back(Attribute::NoReturn);
     }
+    if (!f.target_features.empty()) {
+        attributes.strings.emplace_back("target-features",
+                                        llvm_function_features(program.build, f.target_features));
+    }
     // Large frames (arrays) must touch each guard page: Windows uses __chkstk; other
     // targets need explicit probes so a frame cannot skip past the stack guard.
     if (std::string_view{program.target->os} != "windows") {

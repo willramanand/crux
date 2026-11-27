@@ -41,6 +41,7 @@ enum class Argument {
     Choice,             // `@layout::gpu("std140")`: one string of `choices`
     EmbedPath,          // `@build::embed("file")`: a package-relative path literal (L4)
     Symbol,             // `@link::name("sym")`: a C symbol text (R6a.8; checked E0603 / E0611)
+    FeatureList,        // `@codegen::target_feature("avx2", "fma")`: 1+ texts (H7.4, E0802)
 };
 
 struct Entry {

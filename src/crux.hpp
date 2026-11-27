@@ -347,6 +347,8 @@ struct BuiltinAnnotation {
     std::optional<unsigned long long> number;
     std::optional<std::string> text;
     Span span;
+    // H7.4: the texts after the first (`@codegen::target_feature("avx2", "fma")`).
+    std::vector<std::string> more_texts = {};
     // H3.1b3 (D692 leftover): a named const argument (`PAGE`, `m.PAGE`), folded into `number`
     // by the checker before any layout reads it (E0802 when it is no fitting const).
     std::optional<std::string> constant = std::nullopt;
@@ -1422,6 +1424,9 @@ struct Function {
     bool scope_body = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
+    // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
+    // E0802 by the checker); a call outside a context enabling them is E0851.
+    std::vector<std::string> target_features = {};
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled
     // symbol, C calling convention (lowering/c_abi.cpp), C ABI elements only (E0609).
     // H6.1: Local = the body form `extern <abi> fn f(..) {..}`: a Crux fn (mangled, internal,

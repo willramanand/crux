@@ -458,6 +458,35 @@ bool implies(const TargetDescription& target, std::string_view feature, std::str
 const char* default_target_cpu(const TargetDescription& target) {
     return std::string_view(target.arch) == "aarch64" ? "generic" : "x86-64";
 }
+bool known_target_feature(const TargetDescription& target, std::string_view name) {
+    return find_feature(target, name) != nullptr;
+}
+std::vector<std::string> target_feature_closure(const TargetDescription& target,
+                                                const std::vector<std::string>& names) {
+    std::vector<std::string> set;
+    for (const auto& name : names) {
+        enable_feature(target, name, set);
+    }
+    return set;
+}
+int runtime_feature_bit(const TargetDescription& target, std::string_view name) {
+    // Keep in the order of runtime/cpu.c `crux_cpu_feature_names` (the bit = the index).
+    static constexpr std::string_view x86_detected[] = {
+        "sse3",    "ssse3",    "sse4.1",   "sse4.2",   "popcnt",     "avx",        "avx2",
+        "fma",     "f16c",     "bmi",      "bmi2",     "lzcnt",      "movbe",      "xsave",
+        "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",   "avx512vnni", "aes",
+        "pclmul",  "sha",      "gfni",     "vaes",     "vpclmulqdq", "rdrnd",      "rdseed",
+        "adx",     "cx16",     "sahf"};
+    if (std::string_view(target.arch) != "x86_64") {
+        return -1; // aarch64 detection (getauxval / sysctl) is H7.4 slice 2
+    }
+    for (size_t i = 0; i < std::size(x86_detected); ++i) {
+        if (x86_detected[i] == name) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
 bool valid_target_feature_name(std::string_view name) {
     if (name.empty() || name.size() > max_build_name) {
         return false;
@@ -548,6 +577,14 @@ std::string llvm_target_features(const BuildConfig& build) {
                         })) {
             text += (text.empty() ? "-" : ",-") + std::string(row.name);
         }
+    }
+    return text;
+}
+std::string llvm_function_features(const BuildConfig& build,
+                                   const std::vector<std::string>& added) {
+    auto text = llvm_target_features(build);
+    for (const auto& name : added) {
+        text += (text.empty() ? "+" : ",+") + name;
     }
     return text;
 }

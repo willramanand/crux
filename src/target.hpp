@@ -88,9 +88,21 @@ std::string target_config_error(const TargetDescription& target, std::string_vie
 std::vector<std::string> static_target_features(const TargetDescription& target,
                                                 std::string_view cpu,
                                                 const std::vector<std::string>& changes);
+// H7.4 (spec 15 SIMD rule 7, D-H7.8): whether `name` is a feature of `target`'s table.
+bool known_target_feature(const TargetDescription& target, std::string_view name);
+// H7.4: `names` with everything they imply (`avx2` -> `avx`, `sse4.2`, ..), unsorted.
+std::vector<std::string> target_feature_closure(const TargetDescription& target,
+                                                const std::vector<std::string>& names);
+// H7.4 (spec 15 SIMD rule 8): the bit of `name` in the run-time detected feature word
+// (runtime/cpu.c `crux_cpu_features`, same order), or -1 when `target` does not detect it.
+// Bit 63 marks the word as filled.
+int runtime_feature_bit(const TargetDescription& target, std::string_view name);
 // The LLVM `target-features` string (`+a,+b,-c`) of a non-default configuration; empty for
 // the default one (no per-function attributes, machine features "").
 std::string llvm_target_features(const BuildConfig& build);
+// H7.4: a `@codegen::target_feature` fn's `target-features` string: the configuration's
+// (llvm_target_features) plus `+name` per added feature.
+std::string llvm_function_features(const BuildConfig& build, const std::vector<std::string>& added);
 // The CPU LLVM targets: `build.cpu` or the architecture's default.
 std::string llvm_target_cpu(const BuildConfig& build);
 // Bounds of a feature list (cruxc `--feature`, manifest `[features]`; D-H5.5).

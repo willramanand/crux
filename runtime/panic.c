@@ -645,3 +645,5 @@ int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
 #include "args.c"
 // R6a.4f: std::io's global buffered stdout storage + exit flush hook.
 #include "stdout.c"
+// H7.4: std::arch::has_feature detection (no constructor; pulled in only by a check).
+#include "cpu.c"

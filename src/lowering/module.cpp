@@ -357,6 +357,9 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
                 }
                 return Callee{name, t, {t}, {}, {}};
             }
+            if (name == "crux_cpu_detect") { // H7.4: runtime/cpu.c, fills crux_cpu_features
+                return Callee{name, i64, {}, {}, {}};
+            }
             if (name == "crux_rt_allocate") {
                 return Callee{name, p, {i64, i64}, {}, {}};
             }
