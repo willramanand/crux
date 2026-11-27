@@ -7,6 +7,7 @@
 #include "lowering/layout.hpp"
 #include "memory_ops.hpp"
 #include "stack.hpp"
+#include "stage_timer.hpp"
 #include "target.hpp"
 
 #include <algorithm>
@@ -23164,16 +23165,21 @@ void run_phases(Program& program, bool executable, bool root_only) {
         }
     } spent{program, false, root_only};
     try {
-        phases.prepare();
+        // P2 a0: --timings splits resolve_and_typecheck per phase (no-op without a report).
+        const auto timed = [](const char* name, auto&& phase) {
+            StageScope scope(std::string("resolve_and_typecheck.") + name);
+            phase();
+        };
+        timed("prepare", [&] { phases.prepare(); });
         spent.counting = true;
-        phases.declare();
-        phases.constants();
-        phases.signatures();
-        phases.layout_constants();
-        phases.layouts();
-        phases.propagate();
-        phases.traits();
-        phases.bodies();
+        timed("declare", [&] { phases.declare(); });
+        timed("constants", [&] { phases.constants(); });
+        timed("signatures", [&] { phases.signatures(); });
+        timed("layout_constants", [&] { phases.layout_constants(); });
+        timed("layouts", [&] { phases.layouts(); });
+        timed("propagate", [&] { phases.propagate(); });
+        timed("traits", [&] { phases.traits(); });
+        timed("bodies", [&] { phases.bodies(); });
         program.phases_complete = true;
     } catch (const Stop&) {
         merge_diagnostics(root, root_start, starts);

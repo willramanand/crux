@@ -1572,6 +1572,15 @@ class ProjectTests(unittest.TestCase):
             data=json.loads(timings.read_text())
             self.assertEqual(data['schema_version'],'0.2')
             self.assertIn('counters',data)
+            # P2 a0: a spawned cruxc (the build miss) reports the driver's work before the spawn
+            # as stage `driver` and counts total_ms from the driver's start; the in-process
+            # no-op hit (run) adds no stage, its total_ms still starts at the driver.
+            if command=='build':
+                self.assertGreater(data['milliseconds']['driver'],0)
+                self.assertGreaterEqual(data['total_ms'],data['milliseconds']['driver'])
+            else:
+                self.assertEqual(set(data['milliseconds']),{'input_manifest'})
+            self.assertGreaterEqual(data['untimed_ms'],0)
             timings.unlink()
         # Only build / run compile one program; other commands refuse the option.
         for command in ('check','test','fetch'):

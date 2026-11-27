@@ -6,6 +6,7 @@
 #include "build_cache.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
+#include "stage_timer.hpp"
 #include "target.hpp"
 
 #include <chrono>
@@ -36,13 +37,32 @@ struct Counters {
     uint64_t borrow_work = 0;
     // R4c c4 (D117): distinct generic fn instances monomorphized (timings 0.2, additive).
     uint64_t instances = 0;
+    // P2 a0 (additive): modules type-checked this build (every loaded unit today; module
+    // summaries, b4, skip unchanged ones), stored object bytes re-hashed to vouch for a reuse,
+    // and the bytes the link reads (objects, embedded runtime + helpers; host archives of
+    // vendored C are not counted).
+    uint64_t modules_checked = 0;
+    uint64_t object_bytes_rehashed = 0;
+    uint64_t link_input_bytes = 0;
     void count_ir(const std::string& ir);
 };
-// The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped.
+// The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped. P2 a0
+// (additive): `total_ms` = origin to report, `untimed_ms` = total minus the top-level stages.
 struct Timings {
-    std::map<std::string, double> stages;
+    StageMap stages;
     Counters counters;
     bool hit = false;
+    // Where `total_ms` starts: construction, or the crux driver's start (adopt_driver_origin).
+    std::chrono::steady_clock::time_point origin = std::chrono::steady_clock::now();
+    // cruxc under the crux driver: CRUX_INTERNAL_TIMINGS_ORIGIN=<steady ns>:<driver ms> (set
+    // by the driver with --timings only) moves `origin` to the driver's start and records the
+    // driver's work before the spawn as stage `driver`; the spawn itself lands in untimed_ms.
+    void adopt_driver_origin();
+    // The value the driver puts in CRUX_INTERNAL_TIMINGS_ORIGIN for a build started at `start`.
+    static std::string driver_origin(std::chrono::steady_clock::time_point start);
+    // Nested stages (summed inside a top-level one): `<parent>.<part>` plus the per-CGU codegen
+    // parts. Everything else is top-level and counts against untimed_ms.
+    static bool nested_stage(const std::string& name);
     // A stage measured more than once (llvm_ir / object_generation once per CGU) sums its runs.
     template <class F> auto measure(const std::string& name, F action) {
         auto before = std::chrono::steady_clock::now();

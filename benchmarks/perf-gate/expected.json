@@ -66,7 +66,10 @@
      "processes_spawned": 1,
      "bytes_hashed": 1084690,
      "borrow_work": 384429,
-     "instances": 0
+     "instances": 0,
+     "modules_checked": 21,
+     "object_bytes_rehashed": 0,
+     "link_input_bytes": 2083635
     },
     "noop": {
      "functions_lowered": 0,
@@ -76,7 +79,10 @@
      "processes_spawned": 0,
      "bytes_hashed": 354733,
      "borrow_work": 0,
-     "instances": 0
+     "instances": 0,
+     "modules_checked": 0,
+     "object_bytes_rehashed": 0,
+     "link_input_bytes": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -86,11 +92,14 @@
      "processes_spawned": 1,
      "bytes_hashed": 1084702,
      "borrow_work": 384441,
-     "instances": 0
+     "instances": 0,
+     "modules_checked": 21,
+     "object_bytes_rehashed": 1240371,
+     "link_input_bytes": 2083717
     }
    },
-   "recorded_utc": "2026-11-26T07:05:04+00:00",
-   "reason": "PF1.b borrowed-element arrays (41112a6e) add borrow places per indexed element; L-6 flag literal coercion",
+   "recorded_utc": "2026-11-27T13:03:19+00:00",
+   "reason": "P2 a0: timings gain counters modules_checked, object_bytes_rehashed, link_input_bytes (additive); older counters unchanged",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -299,6 +308,11 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-26T07:10:43+00:00",
    "reason": "R8 phase end: Linux counters were left at R4-5 3a; catch up with the Windows records (R4-5 3a-3d std arena, PF1.b borrowed-element arrays; borrow_work +100, bytes_hashed +868)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-27T13:03:19+00:00",
+   "reason": "P2 a0: timings gain counters modules_checked, object_bytes_rehashed, link_input_bytes (additive); older counters unchanged"
   }
  ]
 }

@@ -2,6 +2,7 @@
 #include "config.hpp"
 #include "crux.hpp"
 #include "memory_ops.hpp"
+#include "stage_timer.hpp"
 #include "utf8.h"
 
 #include <algorithm>
@@ -451,12 +452,14 @@ class Loader {
         if (const auto* resolved = overlay(path)) {
             open = resolved;
         }
+        StageScope read_scope("load_modules.read");
         const auto before = !open && sources ? disk_stamp(path) : std::nullopt;
         auto read =
             open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
                                                        : BoundedRead{BoundedRead::Ok, *open})
                  : read_bounded(path, source_size_limit());
         const auto after = before ? disk_stamp(path) : std::nullopt;
+        read_scope.stop();
         if (read.status == BoundedRead::TooLarge) {
             unit.source->fail("E0002",
                               "imported module '" + import_spelling(import.path) + "' exceeds " +
@@ -483,9 +486,13 @@ class Loader {
         const size_t dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];
+        StageScope lex_scope("load_modules.lex");
         target.source->validate();
         auto tokens = lex(*target.source);
+        lex_scope.stop();
+        StageScope parse_scope("load_modules.parse");
         target.module = parse(*target.source, tokens);
+        parse_scope.stop();
         if (!target.source->diagnostics.empty()) {
             throw Stop{};
         }

@@ -41,6 +41,8 @@
 namespace cp = crux::project;
 namespace fs = std::filesystem;
 namespace {
+// P2 a0: where a --timings report's total_ms starts (set first thing in main).
+std::chrono::steady_clock::time_point driver_start = std::chrono::steady_clock::now();
 #ifdef _WIN32
 constexpr const char* executable_suffix = ".exe";
 #else
@@ -721,6 +723,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
             return std::nullopt;
         }
         crux::Timings timings;
+        timings.origin = driver_start; // P2 a0: a hit's total_ms covers the driver too
         std::optional<crux::Digest> secret;
         std::optional<crux::BoundedRead> entry_read;
         const auto hit = crux::check_noop(request, timings, secret, entry_read);
@@ -1454,7 +1457,16 @@ int run_project(int argc, char** argv) {
                     command.insert(command.end(), {"-o", destination.string()});
                 }
                 start = std::chrono::steady_clock::now();
-                report.compiler = crux::capture_process(command);
+                // P2 a0: the timings report's clock starts at this driver's start; cruxc records
+                // the driver's work so far as stage `driver` (the spawn lands in untimed_ms).
+                std::vector<std::pair<std::string, std::string>> origin;
+                if (!report_path.empty()) {
+                    origin.emplace_back("CRUX_INTERNAL_TIMINGS_ORIGIN",
+                                        crux::Timings::driver_origin(driver_start));
+                }
+                report.compiler =
+                    crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr,
+                                          origin.empty() ? nullptr : &origin);
                 report.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
                                          elapsed(start), std::nullopt});
             }
@@ -1650,6 +1662,7 @@ int run_project(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    driver_start = std::chrono::steady_clock::now();
     try {
         // `crux fmt` parses in process: run every command on the frontend stack (stack.hpp).
         return crux::run_on_frontend_stack([&] { return run_project(argc, argv); });

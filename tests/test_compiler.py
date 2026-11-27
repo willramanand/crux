@@ -21356,6 +21356,42 @@ fn main(): i32 {
         self.assertTrue(build()); self.assertEqual(slot_ir(),[])
         self.assertEqual(subprocess.run([str(output)]).returncode,7)
 
+    def test_timings_stage_split(self):
+        # P2 a0 (docs/architecture/fast-builds-p2.md): the stage split behind "where the floor goes".
+        # A miss times the loader parts, each checker phase, partition, lowering setup, runtime
+        # staging, the exe record, publish and metadata; total_ms - the top-level stages =
+        # untimed_ms (nested `<parent>.<part>` and per-CGU parts never count twice).
+        root=self.fixture("module main; import util; fn main():i32{return util::f();}","timings split")
+        (root.parent/"util.cx").write_text("module util; pub fn f():i32{return 3;}")
+        output=root.parent/"t.exe"; timing=root.parent/"t.json"
+        def build():
+            self.envelope(self.invoke("build",root,"-o",output,"--timings",timing,"--format","json"))
+            return json.loads(timing.read_text())
+        cold=build()
+        stages=cold["milliseconds"]
+        for name in ("read","lex","parse","load_modules","load_modules.read","load_modules.lex",
+                     "load_modules.parse","resolve_and_typecheck","resolve_and_typecheck.declare",
+                     "resolve_and_typecheck.bodies","reference_loans","partition","artifact_validation",
+                     "lowering_setup","cgu_codegen","llvm_ir","runtime_stage","link","exe_record","publish",
+                     "metadata"):
+            self.assertIn(name,stages,name)
+        self.assertNotIn("driver",stages)  # cruxc alone: no driver origin
+        top=sum(ms for name,ms in stages.items()
+                if "." not in name and name not in ("llvm_ir","object_generation","sink_check"))
+        self.assertGreaterEqual(cold["total_ms"],top)
+        self.assertAlmostEqual(cold["untimed_ms"],cold["total_ms"]-top,delta=0.01)
+        counters=cold["counters"]
+        self.assertGreaterEqual(counters["modules_checked"],2)  # main, util (+ the std it loads)
+        self.assertEqual(counters["object_bytes_rehashed"],0)
+        self.assertGreater(counters["link_input_bytes"],0)
+        # A relink (exe deleted, every object reused) re-hashes each stored object once.
+        output.unlink()
+        relink=build()
+        self.assertEqual(relink["counters"]["cgus_built"],0)
+        self.assertGreater(relink["counters"]["object_bytes_rehashed"],0)
+        self.assertEqual(relink["counters"]["link_input_bytes"],counters["link_input_bytes"])
+        # The crux driver's stage `driver`: tests/test_project.py (timings pass-through).
+
     def test_cache_invalidation(self):
         source=self.fixture("module cache; pub fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
         output=source.parent/"program with spaces.exe"
@@ -21372,7 +21408,9 @@ fn main(): i32 {
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
             self.assertEqual(sorted(data["counters"]),["borrow_work","bytes_hashed","cgus_built","cgus_reused",
-                                                       "functions_lowered","instances","ir_instructions","processes_spawned"])
+                                                       "functions_lowered","instances","ir_instructions",
+                                                       "link_input_bytes","modules_checked","object_bytes_rehashed",
+                                                       "processes_spawned"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
         # Link only: code generation runs in process, the panic runtime is embedded.

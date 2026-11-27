@@ -44,19 +44,69 @@ void Counters::count_ir(const std::string& ir) {
 
 std::string Timings::json(bool llvm_loaded) const {
     std::ostringstream out;
+    const double total =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin)
+            .count();
+    double timed = 0;
     out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
         << ",\"llvm_loaded\":" << (llvm_loaded ? "true" : "false") << ",\"milliseconds\":{";
     size_t i = 0;
     for (const auto& [name, ms] : stages) {
         out << (i++ ? "," : "") << json_string(name) << ':' << ms;
+        if (!nested_stage(name)) {
+            timed += ms;
+        }
     }
     const auto& c = counters;
-    out << "},\"counters\":{\"functions_lowered\":" << c.functions_lowered
+    out << "},\"total_ms\":" << total << ",\"untimed_ms\":" << std::max(0.0, total - timed)
+        << ",\"counters\":{\"functions_lowered\":" << c.functions_lowered
         << ",\"ir_instructions\":" << c.ir_instructions << ",\"cgus_built\":" << c.cgus_built
         << ",\"cgus_reused\":" << c.cgus_reused << ",\"processes_spawned\":" << c.processes_spawned
         << ",\"bytes_hashed\":" << c.bytes_hashed << ",\"borrow_work\":" << c.borrow_work
-        << ",\"instances\":" << c.instances;
+        << ",\"instances\":" << c.instances << ",\"modules_checked\":" << c.modules_checked
+        << ",\"object_bytes_rehashed\":" << c.object_bytes_rehashed
+        << ",\"link_input_bytes\":" << c.link_input_bytes;
     return out.str() + "}}\n";
+}
+
+bool Timings::nested_stage(const std::string& name) {
+    return name.find('.') != std::string::npos || name == "llvm_ir" ||
+           name == "object_generation" || name == "sink_check";
+}
+
+std::string Timings::driver_origin(std::chrono::steady_clock::time_point start) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
+    return std::to_string(ns) + ':' +
+           std::to_string(std::chrono::duration<double, std::milli>(now - start).count());
+}
+
+void Timings::adopt_driver_origin() {
+    const auto value = environment_value("CRUX_INTERNAL_TIMINGS_ORIGIN");
+    if (!value) {
+        return;
+    }
+    // steady_clock is one system-wide monotonic clock on both hosts (QPC, CLOCK_MONOTONIC), so a
+    // parent's reading is comparable here. Malformed or future values are ignored.
+    const auto colon = value->find(':');
+    if (colon == std::string::npos) {
+        return;
+    }
+    try {
+        const auto ns = std::stoll(value->substr(0, colon));
+        const double driver_ms = std::stod(value->substr(colon + 1));
+        const std::chrono::steady_clock::time_point start{
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::nanoseconds(ns))};
+        if (start > origin || driver_ms < 0) {
+            return;
+        }
+        origin = start;
+        stages["driver"] += driver_ms;
+    } catch (const std::exception&) {
+        // A hand-set bad value only loses the driver split.
+    }
 }
 
 bool llvm_library_mapped() {

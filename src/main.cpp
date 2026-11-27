@@ -442,6 +442,18 @@ static int run_compiler(int argc, char** argv) {
     std::map<std::string, std::string> checks = {
         {"syntax", "not_run"}, {"types", "not_run"}, {"ownership", "not_run"}};
     Timings timings;
+    // P2 a0: under the crux driver the report's clock starts at the driver's start; the
+    // frontend's nested timers (loader, checker phases) add to this build's stages.
+    timings.adopt_driver_origin();
+    active_stages = &timings.stages;
+    struct ActiveStagesReset {
+        ActiveStagesReset() = default;
+        ActiveStagesReset(const ActiveStagesReset&) = delete;
+        ActiveStagesReset& operator=(const ActiveStagesReset&) = delete;
+        ~ActiveStagesReset() {
+            active_stages = nullptr;
+        }
+    } active_stages_reset;
     std::string active;
     // -j: codegen worker threads (D37); 0 = default_workers (one per hardware thread).
     size_t jobs = 0;
@@ -1121,6 +1133,7 @@ static int run_compiler(int argc, char** argv) {
         active = "types";
         timings.measure("resolve_and_typecheck",
                         [&] { check(program, command != "check" && !test_build && !library); });
+        timings.counters.modules_checked = program.units.size();
         if (library && !syntax_failed) {
             // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
             for (const auto& f : program.units[0]->module.functions) {
@@ -1387,7 +1400,7 @@ static int run_compiler(int argc, char** argv) {
         const auto object_directory = fs::absolute(cache_root / "objects");
         fs::create_directories(object_directory);
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
-        const auto cgus = partition(program, release);
+        const auto cgus = timings.measure("partition", [&] { return partition(program, release); });
         timings.counters.instances = cgus.instances.size(); // R4c c4 (D117)
         const size_t cgu_count = cgus.cgus.size();
         const auto object_name = [](size_t i) { return "cgu-" + std::to_string(i) + ".o"; };
@@ -1467,6 +1480,7 @@ static int run_compiler(int argc, char** argv) {
                 const auto found = recorded.find(keys[i]);
                 if (found != recorded.end() &&
                     store.get(keys[i], found->second->digest, found->second->size)) {
+                    timings.counters.object_bytes_rehashed += found->second->size;
                     reused[i] = true;
                     digests[i] = found->second->digest;
                     sizes[i] = found->second->size;
@@ -1579,6 +1593,7 @@ static int run_compiler(int argc, char** argv) {
             std::optional<CrashGuard> crash_guard;
             std::optional<LlvmFatalScope> fatal_scope;
             if (!misses.empty()) {
+                StageScope setup("lowering_setup");
                 crash_guard.emplace(std::move(envelope));
                 // One fatal-error scope over every CGU (LLVM keeps one handler per process).
                 fatal_scope.emplace(llvm_api());
@@ -1807,6 +1822,7 @@ static int run_compiler(int argc, char** argv) {
             }
             // The embedded runtime goes to the private staging directory: no shared slot, so no
             // lock, and nothing another process can swap or damage between write and link.
+            StageScope runtime_stage("runtime_stage");
             write_file(staged_runtime, runtime_bytes);
             link_inputs.push_back(staged_runtime.string());
             // Vendored C (vendored-c.md step 6 slice 2, D-C35): the used modules' `links`
@@ -1826,6 +1842,11 @@ static int run_compiler(int argc, char** argv) {
             // libraries, so ours win over libgcc / clang_rt.
             write_file(staged_int128, int128_bytes);
             link_inputs.push_back(staged_int128.string());
+            runtime_stage.stop();
+            for (const size_t size : sizes) {
+                timings.counters.link_input_bytes += size;
+            }
+            timings.counters.link_input_bytes += runtime_bytes.size() + int128_bytes.size();
             // Over ~300 objects the line can pass Windows' 32767-character limit: link_command
             // then moves it to a response file in staging (link-checked, under the output lock).
             // H1.1: a debug build on Windows links its CodeView into `<output>.pdb` (ELF keeps
@@ -1954,11 +1975,14 @@ static int run_compiler(int argc, char** argv) {
             }
             // The executable record, taken before publication: re-reading the published path
             // afterwards could hash another writer's file.
-            linked = executable_record(secret, link_identity, keys, staged_output.path);
+            linked = timings.measure("exe_record", [&] {
+                return executable_record(secret, link_identity, keys, staged_output.path);
+            });
             if (!linked) {
                 throw std::runtime_error("cannot read the linked executable " +
                                          staged_output.path.string());
             }
+            StageScope publish("publish");
             std::error_code ignored;
             // Files of a CGU index this build does not have (an earlier build of the slot had
             // more CGUs): `<prefix><n><suffix>` with n >= cgu_count.
@@ -2031,6 +2055,7 @@ static int run_compiler(int argc, char** argv) {
             }
             // A good build retires the slot's earlier failed module.
             fs::remove(failed_ir_path(cache), ignored);
+            publish.stop();
         } else {
             timings.hit = true;
             timings.counters.cgus_reused += cgu_count;
@@ -2042,6 +2067,8 @@ static int run_compiler(int argc, char** argv) {
         checks["code_generation"] = "passed";
         checks["link"] = "passed";
         active.clear();
+        // metadata.json, the CGU manifest and the input manifest (stage `metadata`).
+        StageScope records("metadata");
         // Content hashes (sources, interfaces) count toward the bytes_hashed counter.
         auto content_fingerprint = [&](const std::string& text) {
             timings.counters.bytes_hashed += text.size();
@@ -2206,6 +2233,7 @@ static int run_compiler(int argc, char** argv) {
                 fs::remove(input_manifest_file, ignored);
             }
         }
+        records.stop();
         // Scratch space belongs to the lock holder: remove it before releasing the lock.
         staging_scope.reset();
         output_lock.reset();
