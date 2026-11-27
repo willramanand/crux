@@ -10,6 +10,11 @@ Scenarios (docs/architecture/fast-builds.md "Budgets"):
   one-body   gen_project `--edit body --salt N` (private fn body, mid-DAG module)
   public     gen_project `--edit public --salt N` (signature of a module imported by ~5%)
   cold       all build state of the tool deleted (Go: GOCACHE reset to a std-only cache, see below)
+  test-body  vortex only: gen_project `--edit test --salt N` (one root-package test block)
+Vortex (fast-builds-p2.md a1): `--shape vortex` builds scripts/gen_vortex.py's project (size label
+"vortex", twins crux + cpp only); `--command test` times `crux test` (C++: the `app_tests` target from
+cpp/tests.rsp) and expects exit 0 from the test binary. Default scenarios: the classic five, plus
+test-body for vortex. One debug-full row = `--crux-arg=--debug=full --scenarios one-body --update`.
 Edit samples use salt = sample + 1, so content-keyed caches (Crux, Go) can never hit an earlier
 sample; after each edit sample the base is restored and rebuilt (untimed). A tool whose edit
 build shows no rebuild evidence (`rebuilt` == 0) gets status "cache-hit" (a failed sample).
@@ -132,12 +137,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import bench_baselines  # noqa: E402
 import gen_project  # noqa: E402
+import gen_vortex  # noqa: E402
 import host_lease  # noqa: E402
 
 SCHEMA = "crux-build-benchmark/1"
 EXE = ".exe" if os.name == "nt" else ""
-SCENARIOS = ("noop", "link-only", "one-body", "public", "cold")
-EDIT_OPS = {"one-body": "body", "public": "public"}
+SCENARIOS = ("noop", "link-only", "one-body", "public", "cold", "test-body")
+EDIT_OPS = {"one-body": "body", "public": "public", "test-body": "test"}
+VORTEX_TOOLS = ("crux", "cpp")  # the twins gen_vortex emits
 TOOLS = ("crux", "c", "cpp", "rust", "go", "c3")
 HEAVY = {"clang", "clang++", "clang-cl", "cl", "link", "lld-link", "ld.lld", "lld", "ld", "cruxc", "crux", "rustc",
          "cargo", "go", "compile", "c3c", "ninja", "msbuild", "cmake", "ctest", "cc1", "cc1plus", "make", "gcc",
@@ -393,6 +400,7 @@ class Tool:
     def __init__(self, name):
         self.name = name
         self.status, self.reason, self.version = "ok", None, None
+        self.tests = False  # --command test: build + run the tests binary instead of the app
 
     def unavailable(self, reason):
         self.status, self.reason = "unavailable", reason
@@ -458,7 +466,8 @@ class Crux(Tool):
         return self.project / "crux" / "app"
 
     def command(self):
-        command = [str(self.crux), "build", "--manifest-path", str(self.app() / "crux.toml"), "--offline"]
+        command = [str(self.crux), "test" if self.tests else "build", "--manifest-path", str(self.app() / "crux.toml"),
+                   "--offline"]
         # D506: dev builds default to debug full since H1.4 (D298); rows stay debug off (comparable
         # with cached / older baselines) unless a --crux-arg names a level.
         if self.debug_flag and not any(arg.startswith("--debug") for arg in self.extra_args):
@@ -466,7 +475,8 @@ class Crux(Tool):
         return command + (["--release"] if self.opt == "O2" else []) + self.extra_args
 
     def exe(self):
-        return self.app() / ".crux" / "build" / ("release" if self.opt == "O2" else "dev") / ("app" + EXE)
+        out = self.app() / ".crux" / "build" / ("release" if self.opt == "O2" else "dev")
+        return out / "tests" / ("app-tests" + EXE) if self.tests else out / ("app" + EXE)
 
     def clean(self):
         remove(self.app() / ".crux")
@@ -503,7 +513,8 @@ class Crux(Tool):
         if self.status != "unavailable":
             info |= {"paths": {"crux": str(self.crux), "cruxc": str(self.cruxc)},
                      "sha256": {"crux": sha256(self.crux), "cruxc": sha256(self.cruxc)}}
-        info["command_template"] = "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+        info["command_template"] = (f"crux {'test' if self.tests else 'build'} --manifest-path crux/app/crux.toml "
+                                    "--offline [--release]")
         return info
 
 
@@ -532,7 +543,8 @@ class Ninja(Tool):
     def setup(self, project, build, opt):
         super().setup(project, build, opt)
         twin = project / self.twin
-        sources = [twin / line for line in (twin / "sources.rsp").read_text().split()]
+        rsp = "tests.rsp" if self.tests else "sources.rsp"
+        sources = [twin / line for line in (twin / rsp).read_text().split()]
         build.mkdir(parents=True, exist_ok=True)
         objects = []
         lines = ["ninja_required_version = 1.5", f"cc = {self.compiler}", f"cflags = {self.flags()}",
@@ -545,7 +557,8 @@ class Ninja(Tool):
             relative = source.relative_to(twin).with_suffix(".o").as_posix()
             objects.append(f"obj/{relative}")
             lines.append(f"build obj/{ninja_path(relative)}: cc {ninja_path(source)}")
-        lines += ["", f"build app{EXE}: link {' '.join(ninja_path(o) for o in objects)}", f"default app{EXE}", ""]
+        target = self.target()
+        lines += ["", f"build {target}: link {' '.join(ninja_path(o) for o in objects)}", f"default {target}", ""]
         (build / "build.ninja").write_text("\n".join(lines))
 
     def env(self):
@@ -562,8 +575,11 @@ class Ninja(Tool):
     def command(self):
         return [self.ninja, "-j", str(self.jobs)]
 
+    def target(self):
+        return ("app_tests" if self.tests else "app") + EXE
+
     def exe(self):
-        return self.build_dir / ("app" + EXE)
+        return self.build_dir / self.target()
 
     def clean(self):
         for path in self.build_dir.iterdir():
@@ -1146,7 +1162,7 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
             # keeps a salted edit from hitting objects an earlier run built for the same salt.
             tool.clean()
             bench.run(tool, f"{tool.name} {size} {opt} warm-up")
-            bench.verify(tool, base_info["expected_exit"], f"{tool.name} {size} {opt} warm-up")
+            bench.verify(tool, expected_exit(args, base_info), f"{tool.name} {size} {opt} warm-up")
         except Failure as error:
             failed[tool.name] = str(error)
     warm_s = time.monotonic() - warm_started
@@ -1167,13 +1183,14 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
             for record in records.values():
                 record["load"].append(load)
             salt = sample + 1
-            expected = base_info["expected_exit"]
+            expected = expected_exit(args, base_info)
             changed = {}
             if scenario in EDIT_OPS:
                 edit_key = (scenario, salt)
                 if edit_key not in edits:
-                    files, info = gen_project.generate(args.seed, size, edit=EDIT_OPS[scenario], salt=salt)
-                    edits[edit_key] = ({p: d for p, d in files.items() if base.get(p) != d}, info["expected_exit"])
+                    files, info = make_project(args, size, edit=EDIT_OPS[scenario], salt=salt)
+                    edits[edit_key] = ({p: d for p, d in files.items() if base.get(p) != d},
+                                       expected_exit(args, info))
                 changed, expected = edits[edit_key]
                 for tool in live:
                     write_files(dirs[tool.name], changed, tool.twin)
@@ -1218,7 +1235,7 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                         continue
                     try:
                         bench.run(tool, f"{tool.name} {size} {opt} restore")
-                        bench.verify(tool, base_info["expected_exit"], f"{tool.name} {size} {opt} restore")
+                        bench.verify(tool, expected_exit(args, base_info), f"{tool.name} {size} {opt} restore")
                     except Failure as error:
                         failed[tool.name] = str(error)
                         records[tool.name]["status"] = error.status
@@ -1249,6 +1266,18 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                 results.append({"size": size, "opt": opt, "scenario": scenario, "tool": tool.name,
                                 "status": "unavailable", "samples_ms": [], "median_ms": None,
                                 "errors": [tool.reason]})
+
+
+def make_project(args, size, edit="none", salt=1):
+    """(files, project.json info) of the selected shape (`size` is "vortex" for the vortex shape)."""
+    if args.shape == "vortex":
+        return gen_vortex.generate(args.seed, edit=edit, salt=salt)
+    return gen_project.generate(args.seed, size, edit=edit, salt=salt)
+
+
+def expected_exit(args, info):
+    """--command test: the tests binary exits 0 when every test passes; else the evaluator's exit."""
+    return info["expected_test_exit"] if args.command == "test" else info["expected_exit"]
 
 
 def pair_ratios(results, a, b):
@@ -1525,6 +1554,7 @@ def rerun_argv(args, size, opt, scenarios, out, baseline):
     argv = ["--crux", str(args.crux), "--baseline-crux", str(baseline), "--work", str(args.work), "--out", str(out),
             "--update", "--label", args.label, "--seed", str(args.seed), "--order-seed", str(args.order_seed),
             "--sizes", size, "--opts", opt, "--opts-1m", opt, "--scenarios", ",".join(scenarios), "--tools", "crux",
+            "--shape", args.shape, "--command", args.command,
             "--samples", str(bench_baselines.NEAR_SAMPLES), "--samples-1m", str(bench_baselines.NEAR_SAMPLES),
             "--quiet-cpu", str(args.quiet_cpu), "--lease-minutes", str(args.lease_minutes),
             "--lease-margin", str(args.lease_margin), "--lease-poll", str(args.lease_poll)]
@@ -1589,12 +1619,16 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="result JSON (default benchmarks/performance/<date>/...)")
     parser.add_argument("--label", default="baseline")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--sizes", default="10k,100k")
+    parser.add_argument("--sizes", help="default 10k,100k (vortex shape: vortex)")
+    parser.add_argument("--shape", choices=gen_project.SHAPES, default="classic",
+                        help="generated project (vortex: scripts/gen_vortex.py, twins crux + cpp)")
+    parser.add_argument("--command", choices=("build", "test"), default="build",
+                        help="test (vortex only): time `crux test` / the C++ app_tests target"),
     parser.add_argument("--opts", default="O0,O2")
     parser.add_argument("--opts-1m", default="O0", help="opt levels at 1M (default O0: D88, 1M O2 only on request)")
     parser.add_argument("--jobs", type=int, help="ninja -j for the C / C++ twins (default: this process's CPUs = "
                                                  "crux's default worker count)")
-    parser.add_argument("--scenarios", default=",".join(SCENARIOS))
+    parser.add_argument("--scenarios", help="default: every scenario of the shape")
     parser.add_argument("--tools", default=",".join(TOOLS))
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--samples-1m", type=int, default=1, help="samples at 1M (default 1)")
@@ -1654,12 +1688,20 @@ def main(argv=None):
     if hasattr(signal, "SIGTERM"):
         # Default SIGTERM skips `finally`; raise instead so a killed run still drops its host lease.
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
-    args.sizes = args.sizes.split(",")
+    vortex = args.shape == "vortex"
+    args.sizes = (args.sizes or ("vortex" if vortex else "10k,100k")).split(",")
+    tests = args.command == "test"
+    args.scenarios = args.scenarios or ",".join(s for s in SCENARIOS if tests or s != "test-body")
     args.opts = args.opts.split(",")
     args.opts_1m = args.opts_1m.split(",")
     args.scenarios = args.scenarios.split(",")
     selected = args.tools.split(",")
-    for value, allowed, name in ((args.sizes, gen_project.SIZES, "size"), (args.opts, ("O0", "O2"), "opt"),
+    if args.command == "test" and not vortex:
+        parser.error("--command test needs --shape vortex (the classic project has no tests)")
+    if "test-body" in args.scenarios and not tests:
+        parser.error("scenario test-body needs --command test (a build-only run never compiles the tests)")
+    sizes = ("vortex",) if vortex else gen_project.SIZES
+    for value, allowed, name in ((args.sizes, sizes, "size"), (args.opts, ("O0", "O2"), "opt"),
                                  (args.opts_1m, ("O0", "O2"), "opt"),
                                  (args.scenarios, SCENARIOS, "scenario"), (selected, TOOLS, "tool")):
         bad = [v for v in value if v not in allowed]
@@ -1730,6 +1772,10 @@ def main(argv=None):
     }
     tools = [tool for name in TOOLS if name in selected for tool in makers[name]()]
     for tool in tools:
+        tool.tests = args.command == "test"
+        if vortex and tool.twin not in VORTEX_TOOLS and tool.status != "unavailable":
+            tool.unavailable(f"no {tool.twin} twin of the vortex shape")
+    for tool in tools:
         print(f"{tool.name}: {tool.status} {tool.version or tool.reason}", flush=True)
 
     preflight_windows_load(args)
@@ -1745,10 +1791,13 @@ def main(argv=None):
     rng = random.Random(args.order_seed)
     for size in args.sizes:
         print(f"generating {size}", flush=True)
-        base, info = gen_project.generate(args.seed, size)
+        base, info = make_project(args, size)
         generator[size] = {"lines": info["crux"]["lines"], "bytes": info["crux"]["bytes"],
                            "modules": info["shape"]["modules"], "packages": info["shape"]["packages"],
                            "functions": info["shape"]["functions"], "expected_exit": info["expected_exit"]}
+        if "vortex_format" in info:
+            generator[size] |= {"vortex_format": info["vortex_format"], "test_lines": info["crux"]["test_lines"],
+                                "tests": info["tests"], "app_tests": info["app_tests"]}
         dirs = {}
         for tool in tools:
             dirs[tool.name] = args.work / size / tool.name
@@ -1781,6 +1830,7 @@ def main(argv=None):
         "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "harness_sha256": harness, "host": host, "load": loads,
         "settings": {"seed": args.seed, "sizes": args.sizes, "opts": args.opts, "opts_1m": args.opts_1m,
+                     "shape": args.shape, "command": args.command,
                      "jobs": args.jobs, "scenarios": args.scenarios, "samples": args.samples, "samples_1m": args.samples_1m, "order_seed": args.order_seed,
                      "timeout_s": args.timeout, "wait_idle": args.wait_idle, "max_wait_s": args.max_wait,
                      "quiet_cpu": args.quiet_cpu, "lease": str(args.lease) if args.lease else None,

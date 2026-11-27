@@ -40,8 +40,12 @@ SEED1_10K_DIGEST = "8eba4df72b236d6da3f00a8e3bfc1a67d7e84f3fb4b7d937837398a3983c
 SEED1_10K_SUBTREES = {"crux/": "7993ea532b840e0b873d52e4f0a68226de20f3e61a64fcce0a6b8ea02dae0af7",
                       "c/": "e431f0ee648fdd79105a144e66919dcc69a9c297c4fce646973e8ab9104ef824"}
 
+# P2 a1: seed-1 vortex tree (gen_vortex.generate(1)); vortex bytes change -> bump VORTEX_FORMAT + re-pin.
+VORTEX_SEED1_DIGEST = "9717c07fa24c8f6de8a897465d6da92b69f13ded13ccf0d7a76b6584584a075b"
+
 sys.path.insert(0, str(GENERATOR.parent))
 import gen_project  # noqa: E402  (in-process seed sweep)
+import gen_vortex  # noqa: E402  (P2 a1 vortex shape)
 import benchmark_builds as bench  # noqa: E402  (twin build definitions)
 
 
@@ -467,6 +471,75 @@ class GeneratorTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(info["expected_total"], base, (seed, op))
         self.assertGreater(len(depths), 1, "depth varies with the seed")
+
+    def test_vortex_shape(self):
+        # P2 a1: the full Vortex tree (1500 modules / 12 packages) is pinned and in its line bands;
+        # the classic tree's bytes stay as pinned above (test_same_seed_same_bytes).
+        files, info = gen_vortex.generate(1)
+        self.assertEqual(gen_project.tree_digest(files), VORTEX_SEED1_DIGEST,
+                         "vortex bytes changed: bump gen_vortex.VORTEX_FORMAT and re-pin VORTEX_SEED1_DIGEST")
+        self.assertEqual((info["format_version"], info["vortex_format"], info["size"]),
+                         (gen_project.FORMAT_VERSION, gen_vortex.VORTEX_FORMAT, "vortex"))
+        shape, crux = info["shape"], info["crux"]
+        self.assertEqual((shape["modules"], shape["packages"]), (1500, 12))
+        self.assertTrue(380_000 <= crux["main_lines"] <= 430_000, crux)
+        self.assertTrue(330_000 <= crux["test_lines"] <= 370_000, crux)
+        self.assertEqual(info["functions_reached"], shape["functions"])
+        self.assertEqual(sorted({p.split("/")[0] for p in files if "/" in p}), ["cpp", "crux"])
+        # Bounded generics at 3-6 type args, cross-module instances, every module tested.
+        text = b"".join(d for p, d in files.items() if p.endswith(".cx")).decode()
+        arities = {len(m.group(1).split(", ")) for m in re.finditer(r"pub fn mix\d+<([^>]*)>", text)}
+        self.assertEqual(arities, {3, 4, 5, 6})
+        self.assertGreater(len(re.findall(r"total = total \+ unit\d+::mix\d+\(", text)), 1000)
+        self.assertEqual(len(re.findall(r'(?m)^test "', text)), info["tests"])
+        self.assertGreater(info["app_tests"], 3000)  # past the old one-argv `crux test` limit
+
+    def test_vortex_builds_tests_and_edits(self):
+        # Small vortex tree: Crux + C++ twins build, the app exits = evaluator and both test
+        # binaries pass, base and after each edit op; `test` touches one .cx + one _test.cpp.
+        shape = ("--shape", "vortex", "--seed", "1", "--modules", "24", "--packages", "3")
+        project = fresh("vortex")
+        generate(project, *shape)
+        base_files = generated(project)
+        self.assert_formatted(project)
+        base = self.build_vortex(project, "none")
+        for op in ("body", "public", "test"):
+            with self.subTest(op=op):
+                reported = generate(project, *shape, "--salt", "3", edit=op)
+                changed = {p for p, d in generated(project).items() if p != "project.json" and d != base_files[p]}
+                target = reported["edit_target"]
+                if op == "test":
+                    module = target["module"]
+                    self.assertEqual(changed, {f"crux/app/src/{module}.cx", f"cpp/pkg2/{module}_test.cpp"})
+                    self.assertEqual(reported["expected_total"], base["expected_total"])
+                else:
+                    self.assertNotEqual(reported["expected_total"], base["expected_total"])
+                self.assert_formatted(project)
+                self.build_vortex(project, op)
+                generate(project, *shape)  # restore
+                self.assertEqual(generated(project), base_files)
+        for argv in (("--shape", "vortex", "--generics"), ("--size", "10k", "--edit", "test")):
+            run = subprocess.run([sys.executable, "-I", str(GENERATOR), "--out", str(WORK / "refused"), *argv],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+
+    def build_vortex(self, project, label):
+        info = json.loads((project / "project.json").read_text())
+        tools = [t for t in AVAILABLE if t.twin in bench.VORTEX_TOOLS]
+        exits = {}
+        for tests in (False, True):
+            for tool in tools:
+                tool.tests = tests
+                tool.setup(project, WORK / "build" / f"{project.name}-{tool.name}-{tests}", "O0")
+                run = subprocess.run(tool.command(), cwd=tool.cwd(), env=tool.env(), capture_output=True,
+                                     text=True, timeout=600)
+                self.assertEqual(run.returncode, 0, f"{label} {tool.name} tests={tests}:\n{run.stdout}{run.stderr}")
+                exits[tool.name, tests] = subprocess.run([str(tool.exe())], capture_output=True,
+                                                         timeout=60).returncode
+                tool.tests = False
+        self.assertEqual(exits, {(t.name, tests): 0 if tests else info["expected_exit"]
+                                 for t in tools for tests in (False, True)}, label)
+        return info
 
     def test_multi_package(self):
         # 16 packages over 32 modules: the DAG roots main imports sit in more than one package,

@@ -133,6 +133,15 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - D-P2.7 Dev builds keep checking `test` bodies; b4 makes unchanged ones free. Alt: skip outside `crux test`.
 - D-P2.8 Rows `--debug=none` (comparable with 11-19); Vortex adds one debug-full row (D506; H1 100k one-body +8%).
 - D-P2.9 1M O2 rows off until a3 meets 100k; then ask user (memory `bench-1m-o0-only`).
+- D-P2.10 Vortex twins = crux + C++ only (`scripts/gen_vortex.py`); Rust twin left out (brief: optional,
+  reference only, ungated per D-P2.6) -> debt line. Alt: add `--shape vortex` Rust emit later.
+- D-P2.11 Test scope = root package: `crux test` runs app tests only, so C++ `app_tests` links all module objects
+  + app `_test.cpp` only (~5k of ~61k test blocks run; all ~350k test lines still parsed + checked, D-P2.7).
+  Alt: every package's tests (needs `crux test --workspace`).
+- D-P2.12 `test-body` scenario only under `--command test` (a build-only C++ run never compiles tests -> cache
+  hit, false win). `--shape vortex` default size `vortex`, scenarios default all 6 under test, 5 under build.
+- D-P2.13 `crux test` launches batch indices under 16 KiB argv (Windows 32 KiB cap): 5073 tests hit PKG0002
+  before. Fix in a1 (`src/project_main.cpp` run_unit_tests), guard `test_unit_test_count_is_not_capped`.
 
 ## Format-bump plan
 

@@ -428,7 +428,8 @@ class RunBlockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
             args = types.SimpleNamespace(work=work, lease=None, scenarios=["one-body"], seed=1, timeout=60,
-                                         wait_idle=None, quiet_cpu=25, max_wait=None)
+                                         wait_idle=None, quiet_cpu=25, max_wait=None, shape="classic",
+                                         command="build")
             tool = types.SimpleNamespace(name="crux", status="ok", twin="crux", setup=lambda *a: None,
                                          clean=lambda: None, exe=lambda: work / "none")
             runner = bench.Bench(args, [tool])
@@ -523,6 +524,17 @@ class CruxEnvTests(unittest.TestCase):
     def test_crux_env_needs_name_and_value(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--crux-env", "NOVALUE"])
+
+    def test_vortex_test_flags_validated(self):
+        # P2 a1: tests exist only in the vortex shape, and test-body times only a `crux test` run.
+        cases = ((["--command", "test"], "--command test needs --shape vortex"),
+                 (["--shape", "vortex", "--scenarios", "test-body"], "test-body needs --command test"),
+                 (["--scenarios", "test-body"], "test-body needs --command test"))
+        for extra, message in cases:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                bench.main(["--crux", "x", "--work", tempfile.gettempdir(), *extra])
+            self.assertIn(message, err.getvalue())
 
 
 class BenchFlagTests(unittest.TestCase):
@@ -1039,13 +1051,14 @@ class NearBudgetTests(unittest.TestCase):
             crux=Path("c.exe"), work=Path("w"), label="L", seed=1, order_seed=7, quiet_cpu=25.0, lease_minutes=60.0,
             lease_margin=10.0, lease_poll=60.0, timeout=None, wait_idle=25.0, max_wait=600.0, lease=Path("lease.json"),
             lease_owner="me", allow_no_windows_load=False, keep_work=False, crux_env=["A=1"], crux_arg=["-j", "1"],
-            baseline_crux_arg=[], jobs=4)
+            baseline_crux_arg=[], jobs=4, shape="vortex", command="test")
         argv = bench.rerun_argv(args, "1M", "O0", ["cold", "public"], Path("out.json"), Path("b.exe"))
         self.assertEqual(argv[argv.index("--baseline-crux") + 1], "b.exe")
         self.assertEqual((argv[argv.index("--sizes") + 1], argv[argv.index("--opts") + 1],
                           argv[argv.index("--opts-1m") + 1], argv[argv.index("--scenarios") + 1]),
                          ("1M", "O0", "O0", "cold,public"))
         self.assertEqual((argv[argv.index("--samples") + 1], argv[argv.index("--samples-1m") + 1]), ("7", "7"))
+        self.assertEqual((argv[argv.index("--shape") + 1], argv[argv.index("--command") + 1]), ("vortex", "test"))
         for flag in ("--update", "--crux-env=A=1", "--crux-arg=-j", "--crux-arg=1"):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--lease-owner") + 1], "me")
@@ -1057,7 +1070,7 @@ class NearBudgetTests(unittest.TestCase):
             crux=Path("c"), work=Path("w"), label="L", seed=1, order_seed=7, quiet_cpu=25.0, lease_minutes=60.0,
             lease_margin=10.0, lease_poll=60.0, timeout=None, wait_idle=None, max_wait=None, lease=None,
             lease_owner="me", allow_no_windows_load=False, keep_work=False, crux_env=[], crux_arg=[],
-            baseline_crux_arg=[], jobs=4)
+            baseline_crux_arg=[], jobs=4, shape="classic", command="build")
         near = [{"size": "100k", "opt": "O0", "scenario": "cold"}, {"size": "100k", "opt": "O2", "scenario": "cold"},
                 {"size": "100k", "opt": "O0", "scenario": "public"}]
         calls = []

@@ -46,8 +46,12 @@ used at u64 and u32 (own module + each owned child: cross-module instances); `--
 same code hand-monomorphized (`Cell{k}U64`, `pack{k}U32`, ..). Both are identities on the result, so
 the twins and `expected_total` are unchanged; compare the two Crux trees for compile time + code size.
 
+`--shape vortex` (fast-builds-p2.md a1): the generic-heavy Vortex project (Crux + C++ twins, ~400k
+main lines + ~350k `test` lines, 1500 modules / 12 packages) from scripts/gen_vortex.py; `--size` is
+ignored (size label "vortex"), `--edit` also takes `test`. The classic shape's bytes are unchanged.
+
 Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP] [--salt N]
-       [--generics [generic|mono]]
+       [--generics [generic|mono]] [--shape classic|vortex]
 """
 import argparse
 import hashlib
@@ -1413,6 +1417,7 @@ def pick_edit(model, op, salt=1):
 
 
 SALTED = ("body", "public", "leaf")
+SHAPES = ("classic", "vortex")
 
 
 def generate(seed, size, lines=None, modules=None, packages=None, edit="none", salt=1, generics=None):
@@ -1508,7 +1513,10 @@ def main(argv=None):
     parser.add_argument("--size", choices=sorted(SIZES), default="10k")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--edit", choices=EDITS, default="none")
+    parser.add_argument("--edit", choices=EDITS + ("test",), default="none",
+                        help="edit op ('test' = vortex shape only)")
+    parser.add_argument("--shape", choices=SHAPES, default="classic",
+                        help="classic (default) or vortex (scripts/gen_vortex.py; --size ignored)")
     parser.add_argument("--lines", type=positive, help="override the size's line target")
     parser.add_argument("--modules", type=positive, help="override the size's module count")
     parser.add_argument("--packages", type=positive, help="override the size's package count")
@@ -1519,8 +1527,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     sys.setrecursionlimit(10_000)
     try:
-        files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit,
-                               args.salt, args.generics)
+        if args.shape == "vortex":
+            if args.generics:
+                raise ValueError("--generics is classic-shape only")
+            sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script dir
+            import gen_vortex  # it imports this module
+            files, info = gen_vortex.generate(args.seed, args.edit, args.salt, args.modules, args.packages,
+                                              args.lines)
+        elif args.edit == "test":
+            raise ValueError("--edit test needs --shape vortex")
+        else:
+            files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit,
+                                   args.salt, args.generics)
     except ValueError as error:
         parser.error(str(error))
     existed = (Path(args.out) / "project.json").exists()
