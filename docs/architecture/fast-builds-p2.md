@@ -247,6 +247,22 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   report / forced engine / bound thread scopes (editor). Any escape (error-limit Stop, ICE) -> roll back + serial
   rerun. Alt: per fn (finer, but a unit's diagnostics then need a per-fn merge).
 - D-P2.43 (b3) Signatures by DAG layer: not done; cold 1M signatures < 0.05 s (profile says no). Alt: layer them.
+- D-P2.44 (b6) In-process lld not adopted: LLVM 23.1.1 install ships no lld libraries (only `lld-link.exe`,
+  `LLVM-C.dll`, `LTO.dll`), and D19 keeps LLVM out of cruxc's link. Spawn fixed cost ~10 ms (`--version`) of a
+  ~300 ms 1M link = 3% < the 5% rule (fast-builds.md "Runtime + link"). Revisit with a pinned llvm-project lld
+  static build if spawn cost grows. Alt: build lld from source now (pinned checkout, +link of lldCOFF/Common).
+- D-P2.45 (b6) Gate 1M link-only <= 300 ms missed -> c2 trigger fires. lld alone on the captured 1M line (132 MB
+  objects, 86 MB exe) = 327-342 ms median quiet (lld `/time` ~270-296), so link-only = lld + no-op check + record
+  can never reach 300 ms without fewer link inputs. Measured after b1: link-only 1.25 s contended (driver + load +
+  check ~600 ms, link ~330 ms). c2 (per-fn objects, hot relink) is the next lever. Alt: re-scope gate to link stage.
+- D-P2.46 (b6) Dev link keeps `/OPT:ICF` (D-P2.5 rule not met): 15 paired lld runs, quiet host: 342 -> 327 ms
+  median = 4.4% < 5% (min 334 -> 312). lld threads: default best (`/threads:1` 357, 4 / 8 / 16 = default).
+- D-P2.47 (b1) crux -> cruxc no-op hint `CRUX_INTERNAL_NOOP_CHECKED=miss`: cruxc skips its repeat check and
+  clears the variable. Trust: env from the parent only; a forged hint only forces the full check path (objects
+  rehashed, executable record verified), never a stale hit. Alt: pass the check result in a file / pipe.
+- D-P2.48 (b1) Interface-surface memo fill order = the serial `unit_input_digest` loop's (per unit, its
+  deep_import_order): a surface folds only named units already memoized, so another order would change key
+  values between callers. Alt: make the fold order-independent (format bump).
 
 ## Format-bump plan
 
@@ -726,3 +742,24 @@ Compile, 100k (gen_project), ms:
   `CRUX_FRONTEND_THREADS=8` clean, 0 reports; full G10 suite not run.
   Gate 1M one-body < 1 s still missed: artifact_validation ~290 ms (b1) + link ~340 ms (b6) + metadata ~170 ms;
   cold 1M top serial stage = check bodies ~4 s (D-P2.41 -> P3).
+
+### b6 + b1 (`p2-b6`, 2026-11-27, Win, Release, `--debug=none`)
+- Profile 1M (2001 modules, 132 MB objects, 86 MB exe), base 3ddde137, CONTENDED: one-body ~1.5 s =
+  artifact_validation 260-310, link 310-457, load 235, metadata 165, check 140, driver 72, exe_record 60,
+  summary_verify 56, input_manifest 40; link-only ~1.9 s, of it cruxc's repeat of crux's no-op check 179.
+- lld on the captured 1M line (`lld.py`, rsp): base 342 / NOICF 327 / NOREF ~291 ms median quiet; `/threads:1`
+  357, 4 / 8 / 16 = default; `/time` ICF 15-16 ms; spawn fixed ~10 ms. -> D-P2.44 (no in-process lld), D-P2.46
+  (ICF kept), D-P2.45 (link-only gate missed, c2 trigger).
+- b1 kept changes (each A/B'd alone on 1M one-body, all <= 0.98x): parallel `ObjectStore::get` 261 -> 70 ms,
+  + Win32 `stream_file` (one handle, no-follow open, attribute-tag check, thread-local 1 MiB block; a per-call
+  1 MiB vector cost 2 s CPU in page faults) -> ~27 ms; `unit_input_digests` on the pool (memo filled serially,
+  D-P2.48) 56 -> 49; executable digest reused by the input manifest 60 -> 44; metadata (source fingerprints on
+  the pool, interface fingerprint from the surface memo; a parallel `interface_text` was slower, 55 -> 250 ms
+  in-stage, MSVC stream contention) 165 -> 52; no-op hint (D-P2.47) link-only 1.88 -> 1.25 s.
+- Result `benchmark_builds.py --baseline-crux <3ddde137> --clock cpu --wait-idle 30 --debug none,none`, 5 samples,
+  medians wall / CPU (1M block quiet; 100k noop CONTENDED): 1M one-body 1464 -> 1056 ms (0.72x) / 2913 -> 2488
+  (0.85x); 1M link-only 1771 -> 1194 (0.67x) / 4283 -> 3175 (0.74x); 1M noop 280 -> 241 (0.86x) / 0.91x; 100k
+  one-body 252 -> 210 (0.83x) / 0.92x; 100k link-only 256 -> 209 (0.82x) / 0.84x; 100k noop 0.94x / 0.94x.
+  Gates: 1M one-body < 1 s (b4) still missed by ~60 ms = link ~320; link-only 300 ms missed (D-P2.45). Release
+  link-size ctest unchanged. Tests: `test_prefetch_fault_refetches` (b3 nit; fails without the `answered` guard, E0110),
+  `test_noop_miss_hint_skips_cruxc_check`.

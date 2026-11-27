@@ -1064,6 +1064,11 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
   - [x] b3 parallel frontend (`p2-b3`): loader prefetch waves + per-unit borrow check on the pool, diagnostics
         = serial (differential test); 1M one-body 2.7 -> 1.7 s, cold 13.7 -> 8.3 s wall (contended); checker
         bodies serial (D-P2.41 -> P3); gate < 1 s -> b1 + b6 (fast-builds-p2.md Notes `### b3`)
+  - [x] b1 cheap residuals (`p2-b6`): parallel store check + Win32 reads, parallel unit digests, exe digest
+        reuse, metadata memo, crux -> cruxc no-op hint; 1M one-body 1.51 -> 1.06 s wall paired; link-size unchanged
+  - [~] b6 link scaling (`p2-b6`): gate 1M link-only <= 300 ms missed (lld alone ~330 ms) -> c2 trigger
+        (D-P2.45); in-process lld not adopted (no lld libs, D-P2.44); dev NOICF 4.4% < 5% (D-P2.46)
+        (fast-builds-p2.md Notes `### b6 + b1`)
 - [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project

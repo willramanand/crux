@@ -2606,3 +2606,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: fuzz-seed differential (serial vs parallel over the fuzz corpora); only the 5-case corpus test + G2 | tests/test_compiler.py `test_parallel_frontend_matches_serial`.
 - skipped: all A/B rows contended (lane 1 a3 + other lanes' ctest; `--max-wait 60`); O2 rows = codegen noise | fast-builds-p2.md `### b3`.
 - skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run (TSan = targeted tests + 100k cold under the TSan build) | scripts/gates.ps1.
+
+## P2 b6 + b1 (`p2-b6`, fast mode)
+- gap: 1M link-only gate 300 ms missed (lld alone ~330 ms on 132 MB objects) -> c2 per-fn objects / hot relink (D-P2.45) | ROADMAP P2 c2.
+- gap: in-process lld not built (no lld libs in the LLVM install; D-P2.44); argv-from-cache rule untested until adopted | src/codegen/link.cpp.
+- gap: Win32 `stream_file` treats only SYMLINK / MOUNT_POINT reparse tags as links (other tags read as regular, as before via symlink_status) | src/build_cache.cpp `stream_file`.
+- skipped: TSan run of the new pool loops (store check, unit digests, metadata + manifest fingerprints); they read only (memo filled serially first) | src/main.cpp, src/build_cache.cpp.
+- skipped: crux -> cruxc hint forged-value test beyond `miss` (any other value = no hint, by equality) | tests/test_project.py `test_noop_miss_hint_skips_cruxc_check`.
+- skipped: A/B rows partly contended (lane 1 builds on host); per-change A/B runs only on 1M one-body / link-only | fast-builds-p2.md `### b6 + b1`.
+- skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run | scripts/gates.ps1.
