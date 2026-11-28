@@ -229,7 +229,9 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
             function.name = std::string(fn->substr(colon + 1));
             unit.functions.push_back(std::move(function));
         }
-        // P2 a4b: the unit's copy deps, strictly ascending (hex order = byte order).
+        // P2 a4b: the unit's copy deps, strictly ascending (hex order = byte order). a7: never
+        // the unit itself (summary_copies skips copies from the own unit), so a self dep is
+        // forged or corrupt: the file is refused like any other grammar break.
         constexpr std::string_view dep_tag = "dep ";
         while (bytes.starts_with(dep_tag)) {
             auto dep = next_line(bytes);
@@ -238,7 +240,8 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
             }
             dep->remove_prefix(dep_tag.size());
             const auto digest = parse_digest(*dep);
-            if (!digest || (!unit.deps.empty() && !(unit.deps.back() < *digest))) {
+            if (!digest || *digest == unit.predict ||
+                (!unit.deps.empty() && !(unit.deps.back() < *digest))) {
                 return std::nullopt;
             }
             unit.deps.push_back(*digest);
@@ -425,7 +428,7 @@ void BodySummaries::take_summary(Program& program, std::size_t index) {
     }
     used[index] = found->second;
     ++skipped_units;
-    taken.emplace(digest_bytes(predict[index]), true);
+    taken.insert(digest_bytes(predict[index]));
     for (const auto& r : recorded) {
         functions[r.index].summary_skipped = true;
     }

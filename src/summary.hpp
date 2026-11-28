@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace crux {
@@ -126,7 +127,7 @@ struct BodySummaries final : BodySkips {
     std::size_t current = 0;              // unit whose bodies run (checker run())
     uint64_t skipped_units = 0;
     // P2 a4b: the predictions (raw bytes) of the units that took a summary so far.
-    std::unordered_map<std::string, bool> taken;
+    std::unordered_set<std::string> taken;
     uint64_t lazy_parsed = 0; // lazy bodies a non-skipped unit had to parse
     mutable std::unordered_map<const Source*, Digest> source_keys; // computed once per source
     // P2 b3: the loader's prefetch workers ask skips() from several threads at once.

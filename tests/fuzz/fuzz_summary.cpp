@@ -170,6 +170,8 @@ int write_seeds(const std::filesystem::path& directory) {
     put("refuse-crlf", sign(secret, unit + "0\r\n"));
     put("refuse-v2-header", "crux-summary-2\nmac " + std::string(64, '0') + '\n');
     put("refuse-dep-order", sign(secret, unit + "0\ndep " + s + "\ndep " + p + '\n'));
+    // P2 a7: a unit never copies from itself (summary_copies), so a self dep is forged.
+    put("refuse-dep-self", sign(secret, unit + "0\ndep " + p + '\n'));
     put("accept-size-valid", crux::format_summary_size(secret, 4096));
     put("refuse-size-foreign", crux::format_summary_size(foreign, 4096));
     put("refuse-size-leading-zero", "crux-summary-size-1 04096 " + std::string(64, '0') + '\n');

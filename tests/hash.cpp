@@ -1090,7 +1090,10 @@ void summary_format(const Digest& secret) {
          "unit " + p + ' ' + i + ' ' + std::to_string(summary_function_limit + 1) + "\n"},
         // P2 a4b: copy deps follow the unit's fn lines, strictly ascending, lower-case hex.
         {"dep before fn", "unit " + p + ' ' + i + " 1\ndep " + q + "\nfn 0 - - 1:a\n"},
-        {"dep repeated", "unit " + p + ' ' + i + " 0\ndep " + p + "\ndep " + p + '\n'},
+        {"dep repeated", "unit " + p + ' ' + i + " 0\ndep " + q + "\ndep " + q + '\n'},
+        // P2 a7: a unit never copies from itself.
+        {"dep self", "unit " + p + ' ' + i + " 0\ndep " + p + '\n'},
+        {"dep self after another", "unit " + q + ' ' + j + " 0\ndep " + p + "\ndep " + q + '\n'},
         {"dep descending", "unit " + p + ' ' + i + " 0\ndep " + q + "\ndep " + p + '\n'},
         {"dep short", "unit " + p + ' ' + i + " 0\ndep " + p.substr(1) + '\n'},
         {"dep upper hex",
@@ -1101,7 +1104,7 @@ void summary_format(const Digest& secret) {
     require(
         parse_summaries(secret,
                         signed_summary(secret, "unit " + p + ' ' + i + " 1\nfn 0 - - 1:a\ndep " +
-                                                   p + "\ndep " + q + '\n'),
+                                                   q + "\ndep " + to_hex(test_key(13)) + '\n'),
                         1 << 20)
             .has_value(),
         "copy deps after the fn lines");
