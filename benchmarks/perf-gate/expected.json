@@ -19,7 +19,7 @@
    "counters": {
     "cold": {
      "functions_lowered": 362,
-     "ir_instructions": 102260,
+     "ir_instructions": 102256,
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
@@ -28,7 +28,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2083635,
+     "link_input_bytes": 2083518,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -59,8 +59,8 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1240371,
-     "link_input_bytes": 2083717,
+     "object_bytes_rehashed": 1240254,
+     "link_input_bytes": 2083600,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
@@ -75,15 +75,15 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1175404,
-     "link_input_bytes": 2083980,
+     "object_bytes_rehashed": 1175287,
+     "link_input_bytes": 2083863,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-27T18:55:07+00:00",
-   "reason": "P2 b4 slice 2: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
+   "recorded_utc": "2026-11-28T05:13:53+00:00",
+   "reason": "RF2.d.6 fix(panic-gate) masked casts: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -94,7 +94,7 @@
    "counters": {
     "cold": {
      "functions_lowered": 362,
-     "ir_instructions": 102260,
+     "ir_instructions": 102256,
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
@@ -103,7 +103,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2083635,
+     "link_input_bytes": 2083518,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -134,8 +134,8 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1240371,
-     "link_input_bytes": 2083717,
+     "object_bytes_rehashed": 1240254,
+     "link_input_bytes": 2083600,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
@@ -150,15 +150,15 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1175404,
-     "link_input_bytes": 2083980,
+     "object_bytes_rehashed": 1175287,
+     "link_input_bytes": 2083863,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-27T18:55:07+00:00",
-   "reason": "P2 b4 slice 2: lazy body lex / parse for summarized units; new bodies_unparsed counter",
+   "recorded_utc": "2026-11-28T05:13:53+00:00",
+   "reason": "RF2.d.6 fix(panic-gate) masked casts: a masked or modded cast (x % C) as T keeps no P0004 range guard when the bound fits T; cold ir_instructions -4, object bytes -117 (link_input_bytes, object_bytes_rehashed), other counters unchanged",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -422,6 +422,16 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-28T02:06:35Z",
    "reason": "P2 b7: new instances_placed counter (instance definitions across CGUs); = instances = 0 on this project, so added as 0 without a rebuild"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-28T05:13:53+00:00",
+   "reason": "RF2.d.6 fix(panic-gate) masked casts: a masked or modded cast (x % C) as T keeps no P0004 range guard when the bound fits T; cold ir_instructions -4, object bytes -117 (link_input_bytes, object_bytes_rehashed), other counters unchanged"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-28T05:13:53+00:00",
+   "reason": "RF2.d.6 fix(panic-gate) masked casts: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
   }
  ]
 }
