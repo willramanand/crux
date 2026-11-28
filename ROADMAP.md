@@ -2202,6 +2202,11 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
 - [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
 - [x] Rhift need R9-3 (`r9-1` step 2: Registration drop deregisters; async-fn states = step 6): safe cancel on drop of a pending leaf operation (synchronous destructor, no async drop) (rhift-design.md §7)
+- [ ] Rhift module ergonomics (proposal 2026-11-28, after 75-file split): (1) grouped imports `import a::{X, Y}`,
+      (2) unused-import warning, (3) `pub(pkg)` (generalize `pub(std)` D939) -> lane C queue now; (4) package-local
+      `fn T.method` (relax E0111 to defining package; cost: method sets need whole-package scan before call resolution
+      -> summaries / incremental impact) -> design note, implement after P3.7; (5) `pub import mod::*` for facades only
+      -> decide after (1) lands (lowers explicitness, LSP / summary cost)
 
 ## N Rename Crux -> Corax (backlog, user 2026-11-22: name 'Crux' is taken; not urgent)
 
