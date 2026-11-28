@@ -25,7 +25,10 @@ Stages (D89: at most 3 heavy suites at once; D132: G10 alone; D96: fuzz by run c
                       --clock cpu --max-cpu-ratio 1.10; Win no lease (D195), Linux --wait-idle 25 --lease (D198)
   T3 G9 wall rows     Win, then Linux: every budget scenario (noop,link-only,one-body,public,cold; D198), --wait-idle 25
                       --lease, cache + near-budget rerun + budgets (D93-D95)
-A failed build skips everything after it; a failed correctness part skips the timed stages (T1-T3) - timings of a
+  T4 perf-target      Win, then Linux Release: ctest -L perf-target (known-red perf goals such as frontend-scaling,
+                      out of G3 / G4 because their CPU ratio is not a correctness verdict; T2 D-T2.6). Report only:
+                      a red target prints FAIL and a "perf targets red" line but is not in the PHASE END verdict.
+A failed build skips everything after it; a failed correctness part skips the timed stages (T1-T4) - timings of a
 broken tree are not a verdict. Logs: <LogDir>\<part>.log (+ .err.log), gates.ps1's own logs in <LogDir>\gates-<part>\,
 summary in <LogDir>\summary.txt (default C:\repos\tmp\phase-<label>). G9 result JSONs go to <OutDir>
 (default <worktree>\benchmarks\performance\<date>\{windows,linux}-builds-<label>[-cpu].json). Exit 0 only if every part passed.
@@ -156,6 +159,11 @@ $stages = @(
             (Get-G9Args $winG9Out (Join-Path $LogDir 'g9-win-work') $WinLease) + @('{TOOLCHAIN}'))),
         (New-Part 't3-g9-linux-wall' 'wsl' (@('-e', 'env', 'CRUX_BASELINE_GITDIR={GITDIR}', 'python3', '-I', '{MIRROR}/scripts/benchmark_builds.py', '--crux', '{MIRROR}/build-linux-release/crux', '--clang', '/usr/bin/clang-23') +
             (Get-G9Args (Get-WslPath $linuxG9Out) "{HOME}/tmp/phase-$Label/g9-work" $WslLease))))
+    },
+    # T2 D-T2.6: the perf-target label (frontend-scaling: one-body CPU 100k -> 1M) runs here, Release, report only.
+    @{ Name = 'T4 perf-target (Release, report only)'; Mode = 'serial'; Kind = 'target'; Parts = @(
+        (New-Part 't4-perf-target-win' 'ctest' @('--test-dir', $buildRelease, '-L', 'perf-target', '--no-tests=error', '--output-on-failure')),
+        (New-Part 't4-perf-target-linux' 'wsl' @('-e', 'ctest', '--test-dir', '{MIRROR}/build-linux-release', '-L', 'perf-target', '--no-tests=error', '--output-on-failure')))
     }
 )
 
@@ -374,12 +382,13 @@ function Write-Line([string]$Line) { Write-Output $Line; $summaryLines.Add($Line
 
 $total = [Diagnostics.Stopwatch]::StartNew()
 $failedParts = @()
+$redTargets = @()
 $buildFailed = $false
 $correctnessFailed = $false
 $stageWalls = @()
 try {
     foreach ($stage in $stages) {
-        if ($buildFailed -or ($correctnessFailed -and $stage.Kind -eq 'timed')) {
+        if ($buildFailed -or ($correctnessFailed -and $stage.Kind -in @('timed', 'target'))) {
             $why = if ($buildFailed) { 'a build failed' } else { 'a correctness part failed' }
             foreach ($part in $stage.Parts) { Write-Line "$($part.Name): SKIP ($why) (0s)" }
             $stageWalls += "$($stage.Name) skipped"
@@ -411,8 +420,9 @@ try {
                 else { $ok = $false; $result.StartError = "unexpected mirror path '$dst'" }
             }
             $detail = if ($result.StartError) { "error: $($result.StartError)" } else { Get-PartDetail $result }
-            $verdict = if ($ok) { 'PASS' } else { 'FAIL' }
-            if (!$ok) {
+            $verdict = if ($ok) { 'PASS' } elseif ($stage.Kind -eq 'target') { 'FAIL (perf target, report only)' } else { 'FAIL' }
+            if (!$ok -and $stage.Kind -eq 'target') { $redTargets += $part.Name }
+            elseif (!$ok) {
                 $failedParts += $part.Name
                 if ($stage.Kind -eq 'build') { $buildFailed = $true } else { $correctnessFailed = $true }
             }
@@ -427,6 +437,7 @@ finally {
     foreach ($handle in @($running)) { if (!$handle.Process.HasExited) { Stop-Part $handle } }
 }
 Write-Line "stages: $($stageWalls -join ' | ')"
+if ($redTargets) { Write-Line "perf targets red (not in the verdict, D-T2.6): $($redTargets -join ',')" }
 $totalSeconds = [int][Math]::Round($total.Elapsed.TotalSeconds)
 $verdictLine = if ($failedParts) { "PHASE END$partialTag FAIL: $($failedParts -join ',') (total ${totalSeconds}s)" } else { "PHASE END$partialTag ALL PASS (total ${totalSeconds}s)" }
 Write-Line $verdictLine
