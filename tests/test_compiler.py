@@ -14977,7 +14977,8 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("return 1;", "return 2;"))
         counters = build()
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        # P2 b7 (D-P2.49): the Holder<i32>.score instance: a 3rd CGU, the shard; main folds dep (D-P2.51).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_type_destructors(self):
@@ -15027,7 +15028,8 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("new M {};", "new M {}; new M {};"))
         counters = build()
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        # P2 b7 (D-P2.49): the drop fn Holder<i32> instance: a 3rd CGU, the shard; main folds dep (D-P2.51).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
 
     def test_enum_destructors(self):
@@ -15362,7 +15364,8 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("return 1;", "return 2;"))
         counters = build()
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        # P2 b7 (D-P2.49): the Pair<i32, u8>.get instance: a 3rd CGU, the shard; main folds dep (D-P2.51).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_expression_rule(self):
