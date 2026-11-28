@@ -263,10 +263,28 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - D-P2.48 (b1) Interface-surface memo fill order = the serial `unit_input_digest` loop's (per unit, its
   deep_import_order): a surface folds only named units already memoized, so another order would change key
   values between callers. Alt: make the fold order-independent (format bump).
+- D-P2.49 (b7) Owned instances = O0 per-unit CGUs only (`Partition::instances_owned = !optimize`): each instance
+  defined once (`hidden`) in an instance shard, users declare it. Whole-program CGU keeps `internal`; a3 O2
+  per-module CGUs (D-P2.30, `p2-a3`) keep `linkonce_odr` copies (cross-unit inlining wants bodies). A/B hook
+  `CRUX_INTERNAL_INSTANCES=copies`. Alt: owned at O2 too + ThinLTO import (a4).
+- D-P2.50 (b7) Owned -> closures + async polls `hidden` too: reached through an instance's type argument (`Fn`
+  / operation bound), so the shard CGU calls them across CGUs. Alt: place closures with their instance.
+- D-P2.51 (b7) User CGU keys stay coarse: still fold instance providers + layout types though they now only
+  declare instances (signature-only would do). Generic body edit rebuilds callers. Alt: signature-surface key.
+- D-P2.52 (b7) Shards global, not per declaring unit: per-unit = 1503 CGUs ~3.9 instances each, cold CPU 1.42x
+  (per-CGU fixed cost). Global: B = smallest power of 2 with B * 128 >= instances, bucket = fnv(link name) % B
+  (Vortex 64 shards ~91 each). Shard named `<instances>#b`, keyed by lowest declaring unit + providers +
+  member link names. Alt: per-package shards; tune 128.
+- D-P2.53 (b7) Instance shards scheduled first in the codegen pool (~5x a unit CGU's fns; last = tail).
+- D-P2.54 (b7) Brief's "`instances` counter down" -> `instances` = distinct instances (unchanged by placement);
+  new timings counter `instances_placed` = definitions across CGUs (copies 25170 -> owned 5836 on Vortex).
+  Not in perf_gate COUNTERS (perf-gate project has 0 instances). Alt: redefine `instances`.
+- D-P2.55 (b7) `CRUX_INTERNAL_INSTANCES` not in the no-op / input-manifest fingerprint (internal A/B hook, like
+  other CRUX_INTERNAL_*); CGU keys fold the mode, so only a no-op hit can mask a switch. Alt: fold env.
 
 ## Format-bump plan
 
-- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 7 at b5, 8 at a3 (done: O2 strategy + import-closure bodies; 6 skipped; a4 drops the fold
+- `crux-cgu-5` (`src/build_cache.cpp:283`) -> 7 at b5, 8 at a3, 9 at b7 (owned instances, on top of a3 / a4) (a3 done: O2 strategy + import-closure bodies; 6 skipped; a4 drops the fold
   inside 8: unmerged, old keys only miss) + new `<slot>/copies` `crux-cgu-copies 1` (a4); `crux-cgu-unit-3` (`:240`) -> 4 at b5;
   `crux-deep-12` (`src/checker.cpp:23062`) -> `crux-iface-1`; surface audit (b4 s2): `crux-iface-2` -> 3,
   `crux-deep-12` -> 13.
@@ -763,3 +781,18 @@ Compile, 100k (gen_project), ms:
   Gates: 1M one-body < 1 s (b4) still missed by ~60 ms = link ~320; link-only 300 ms missed (D-P2.45). Release
   link-size ctest unchanged. Tests: `test_prefetch_fault_refetches` (b3 nit; fails without the `answered` guard, E0110),
   `test_noop_miss_hint_skips_cruxc_check`.
+
+### b7 generic instance cost (`p2-b7`, 2026-11-27, Win, Release, `--debug=none`)
+- Measure (Vortex seed 1, base c6709ec0, cold): 1517 CGUs, 5836 distinct instances, 25170 placed (4.31x copies,
+  ~16.6 per CGU), functions_lowered 49886, IR 4.29 M, objects 63.2 MB, link input 64.0 MB, exe 26.72 MB.
+- Owned (D-P2.49): per declaring unit first = +1503 CGUs ~3.9 instances each, cold CPU 1.42x paired -> global
+  shards (D-P2.52): 64 shards ~91 each, 1581 CGUs, functions_lowered 30556 (-39%), IR 3.20 M (-25%), objects
+  49.6 MB (-21%), link input 50.4 MB, exe 26.09 MB (-2.4%), runtime exit 131 unchanged. Shards first (D-P2.53).
+- Result `benchmark_builds.py --shape vortex --baseline-crux <c6709ec0> --clock cpu --wait-idle 30`, 7 pairs,
+  CONTENDED (lane 1 ctest / builds): cold CPU 52.2 -> 46.9 s (paired 0.918x), wall 8.99 -> 7.62 s median (paired
+  0.991x); one-body CPU 0.980x, wall 0.971x. Earlier 7-pair global run (before shards-first): CPU 0.907x, wall flat.
+- Rebase seam a3 (merged at the b-stack rebase, key `crux-cgu-9`): a3's O2 per-module CGUs go through `place_instances_in` with
+  `instances_owned = false` (optimize), so they keep copies; on merge check `O2Cgus::module` sets no `instances`
+  CGU and its key base carries `instances=copies`. Format: `crux-cgu-9` (b5 = 7, a3 = 8).
+- Tests: `test_generic_instances_owned` (copies vs owned counts, new instance rebuilds caller + shard only,
+  one `<instances>` metadata CGU), `test_generic_instances_lowered` (`hidden` only), cache tests' counters.

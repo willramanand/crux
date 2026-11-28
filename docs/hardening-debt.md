@@ -2615,3 +2615,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: crux -> cruxc hint forged-value test beyond `miss` (any other value = no hint, by equality) | tests/test_project.py `test_noop_miss_hint_skips_cruxc_check`.
 - skipped: A/B rows partly contended (lane 1 builds on host); per-change A/B runs only on 1M one-body / link-only | fast-builds-p2.md `### b6 + b1`.
 - skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run | scripts/gates.ps1.
+
+## P2 b7 (`p2-b7`, fast mode)
+- gap: user CGU keys still fold instance providers + layouts (declare-only needs signatures; D-P2.51) -> generic body edit rebuilds callers | src/codegen/instances.cpp `place_instances_in`.
+- gap: owned instances O0 only; a3 O2 per-module keeps copies (D-P2.49) -> revisit with a4 ThinLTO | src/codegen/cgu.cpp.
+- gap: `CRUX_INTERNAL_INSTANCES` not in the no-op fingerprint (D-P2.55) | src/noop.cpp.
+- skipped: shard size 128 not tuned (one value measured; per-unit grouping rejected) | src/codegen/instances.cpp `instances_per_bucket`.
+- skipped: all A/B pairs contended (lane 1 on host); no quiet rerun | fast-builds-p2.md `### b7`.
+- skipped: 1M / 100k shapes not re-measured (0 instances there) | scripts/benchmark_builds.py.
+- skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run | scripts/gates.ps1.

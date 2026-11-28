@@ -1069,6 +1069,9 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
   - [~] b6 link scaling (`p2-b6`): gate 1M link-only <= 300 ms missed (lld alone ~330 ms) -> c2 trigger
         (D-P2.45); in-process lld not adopted (no lld libs, D-P2.44); dev NOICF 4.4% < 5% (D-P2.46)
         (fast-builds-p2.md Notes `### b6 + b1`)
+  - [x] b7 generic instance cost (`p2-b7`): one owner CGU per instance (64 global shards, O0 only); Vortex cold
+        CPU 0.92x paired (contended), objects -21%, exe -2.4%, `instances_placed` 25170 -> 5836 (fast-builds-p2.md
+        Notes `### b7`)
 - [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
