@@ -296,11 +296,11 @@ fn f(p: i32*, s: S) {
             (integer_literal))))
       (let_declaration
         (identifier)
-        (reference_expression
-          (cast_expression
-            (identifier)
-            (reference_type
-              (type_identifier))))))))
+        (cast_expression
+          (reference_expression
+            (identifier))
+          (reference_type
+            (type_identifier)))))))
 
 ================================================================================
 Raw address token set mirrors raw_address_follows (D595)

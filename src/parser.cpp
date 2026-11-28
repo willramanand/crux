@@ -2054,6 +2054,10 @@ class Parser {
         }
         return result;
     }
+    // A prefix operator's operand (`*` `&` `-` `!` `~` `move` `try` `await` `&raw`): postfix
+    // calls / members / indexing only (13), so `as` (12) applies to the whole prefix expression:
+    // `*p as u64` = `(*p) as u64` (spec 20 `cast_expr = unary_expression "as" type`; CX-463).
+    static constexpr int prefix_operand = 13;
     static int precedence(const std::string& op) {
         if (op == "??") {
             return 1;
@@ -2872,12 +2876,12 @@ class Parser {
         } else if (t.text == "try") {
             left = std::make_unique<Expr>();
             left->kind = Expr::Try;
-            left->args.push_back(expr(12, named_initializer));
+            left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == "await") {
             // R9 step 3: `try await f()` = `try (await f())` (spec 20).
             left = std::make_unique<Expr>();
             left->kind = Expr::Await;
-            left->args.push_back(expr(12, named_initializer));
+            left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == ".") {
             mark(t, SyntaxLayout::Prefix);
             left = std::make_unique<Expr>();
@@ -2914,7 +2918,7 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::RawAddress;
             left->text = eat("mut") ? "&raw mut" : "&raw";
-            left->args.push_back(expr(12, named_initializer));
+            left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == "&" || t.text == "*" || t.text == "move") {
             if (t.text != "move") {
                 mark(t, SyntaxLayout::Prefix);
@@ -2924,14 +2928,14 @@ class Parser {
                          : t.text == "*" ? Expr::Dereference
                                          : Expr::Move;
             left->text = t.text == "&" && eat("mut") ? "&mut" : t.text;
-            left->args.push_back(expr(12, named_initializer));
+            left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == "-" || t.text == "-%" || t.text == "+" || t.text == "!" ||
                    t.text == "~") {
             mark(t, SyntaxLayout::Prefix);
             left = std::make_unique<Expr>();
             left->kind = Expr::Unary;
             left->text = t.text;
-            left->args.push_back(expr(12, named_initializer));
+            left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == "(") {
             if (at(")")) {
                 s.fail("E0003", "empty tuple literal '()' does not exist", peek().span);

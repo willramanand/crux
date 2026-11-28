@@ -119,6 +119,7 @@ fn f() {
     let d = (value * 2.0) as f64;
     let e = -count as f32;
     let f = bits << 2 | mask & 0xF ^ flip;
+    let g = *p as u64 * 2;
 }
 
 --------------------------------------------------------------------------------
@@ -164,10 +165,10 @@ fn f() {
           (type_identifier)))
       (let_declaration
         (identifier)
-        (unary_expression
-          (cast_expression
-            (identifier)
-            (type_identifier))))
+        (cast_expression
+          (unary_expression
+            (identifier))
+          (type_identifier)))
       (let_declaration
         (identifier)
         (binary_expression
@@ -178,7 +179,15 @@ fn f() {
             (binary_expression
               (identifier)
               (integer_literal))
-            (identifier)))))))
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (cast_expression
+            (dereference_expression
+              (identifier))
+            (type_identifier))
+          (integer_literal))))))
 
 ================================================================================
 Ownership, borrowing and error expressions

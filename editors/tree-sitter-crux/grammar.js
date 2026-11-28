@@ -37,8 +37,10 @@ const PREC = {
   shift: 9,
   additive: 10,
   multiplicative: 11,
-  unary: 12,
-  cast: 13,
+  // Spec 20: `cast_expr = unary_expression "as" type`, so prefix operators bind tighter than
+  // `as` (`*p as u64` = `(*p) as u64`, CX-463), which binds tighter than `*` / `/`.
+  cast: 12,
+  unary: 13,
   postfix: 14,
 };
 

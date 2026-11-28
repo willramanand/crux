@@ -586,7 +586,8 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
 - Tree-sitter (D595): `raw` = also a plain name in `_scrutinee` (`prec(PREC.unary, alias(raw_specifier, identifier))`,
   same static prec as `raw_address_expression` -> GLR conflict `[_scrutinee, raw_address_expression]`); dynamic prec
   picks: raw_address +1 (`&raw *p` raw), `variant_expression` / `parenthesized_expression` -2 (`&raw.f` member,
-  `&raw(x)` call on the name). `&raw as T` now `&(raw as T)` (cast binds tighter than unary, as for any `&x as T`).
+  `&raw(x)` call on the name). `&raw as T` was `&(raw as T)` here; since CX-463 (fric-fix) prefix operators bind tighter than `as`
+  (spec 20 `cast_expr = unary_expression "as" type`, both grammars): `(&raw) as T`, `(*p) as u64`.
   Zed `rev` re-pinned in its own commit (merge with a merge commit).
 - Generic types: c5 syntax already parsed in both grammars; now pinned (corpus `generics.txt`, scope test
   `generic_types.cx`). LSP: struct / enum `GenericSite::braced` scope = uses up to the declaration's closing `}`

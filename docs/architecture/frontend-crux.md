@@ -313,6 +313,7 @@ Phase P3b:
 | Crux parser: closures `fn(..)` / `fn [move ..]`, interpolated `$"..."` | - | 7, 10 | P3.2b | falls back |
 | Crux parser: explicit owner args (`fn Cell<T: Copy>.get`, `type H<T>.I.X`), legacy impl blocks | - | 6 | P3.2b | falls back |
 | Crux parser: extern C fn types, `export C const/let/var`, statement `@target {}`, `@build::` conditions | - | 4, 12 | P3.2b | falls back |
+| CX-463 prefix operators bind tighter than `as` (`*p as u64` = `(*p) as u64`; C++ parser `prefix_operand` 13) | fric-fix | 20 | P3.2b | queued |
 
 ## Notes
 

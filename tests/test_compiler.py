@@ -32388,6 +32388,20 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             for mode in ("debug","release"):
                 with self.subTest(body=body,mode=mode): self.native("module floats; "+body,expected,mode=mode)
 
+    def test_prefix_operators_bind_tighter_than_as(self):
+        # CX-463 (spec 20 `cast_expr = unary_expression "as" type`): `*p as u64` is `(*p) as u64`
+        # (was `*(p as u64)`: E0102 "'as' requires numeric types"); `~x as u64` widens the u8
+        # complement (255, was ~(x as u64)); `as` still binds tighter than `*`
+        # (`*p as u64 * 2` = 6), and `-n as i64` is (-n) as i64.
+        program = ("module main; fn f(p:&u32):u64{return *p as u64;}"
+                   "fn main():i32{let x:u32=3;let p=&x;let z:u8=0;let n:i32=5;"
+                   "if(f(p)!=3){return 1;}if(*p as u64*2!=6){return 2;}"
+                   "if(~z as u64!=255){return 3;}"
+                   "if(-n as i64!=-5){return 5;}return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_floating_cast_traps(self):
         programs=[
             "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(256.0);}",
