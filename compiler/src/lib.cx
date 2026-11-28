@@ -50,6 +50,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
     if (copy.size as usize != memory::size_of<CxfHost>()) {
         return null;
     }
+    // FRICTION(P3-F3): no into_raw / from_raw -> the session is boxed with memory::alloc + write.
     if let found = memory::alloc(
         memory::size_of<CxfSession>(),
         memory::align_of<CxfSession>()
@@ -84,6 +85,8 @@ export C fn cxf_close(session: CxfSession*?) {
 
 /// A new handle in `session` (0 = no session). Handles are (generation << 32) | (slot + 1).
 export C fn cxf_handle_new(session: CxfSession*?): u64 {
+    // FRICTION(P3-F1): no `?? return` -> nested `if let`. FRICTION(P3-F2): `&mut *p` inline at
+    // each call (a named `&mut` local from the deref is E0202); same in the fns below.
     if let p = session {
         unsafe {
             return handle_new(&mut *p);
@@ -143,6 +146,7 @@ export C fn cxf_lex(
     if (len >= 0xffffffff || from > to || to > len || skip_count > len) {
         return CxfLexStatus.invalid;
     }
+    // FRICTION(P3-F1): no `?? return` -> three nested `if let`.
     if let p = session {
         if let table = out {
             if let bytes = text {
@@ -160,6 +164,7 @@ export C fn cxf_lex(
                             nesting_limit as usize
                         );
                     } else if (skip_count == 0) {
+                        // FRICTION(P3-F5): no empty Slice value -> a 1-element array sliced to 0.
                         let none: u32[1] = [0];
                         status = lex::lex(
                             &mut (*p).tokens,

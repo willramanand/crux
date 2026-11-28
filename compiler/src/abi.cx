@@ -30,6 +30,7 @@ pub c enum CxfLexStatus: u32 {
 /// j's bytes = `names[name_ends[j - 2] .. name_ends[j - 1]]` (from 0 for j = 1). Every pointer
 /// points into the session and stays valid until its next `cxf_lex` or `cxf_close`.
 pub c struct CxfTokens {
+    // FRICTION(P3-F4): c struct fields are private by default -> `pub` on each.
     pub count: u32;
     pub kinds: (const u8*)?;
     pub starts: (const u32*)?;
