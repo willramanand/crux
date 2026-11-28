@@ -418,9 +418,6 @@ std::map<std::string, CSource> c_sources_from_toml(const toml::node& node) {
                 if (cs.lang != "c" && cs.lang != "c++") {
                     fail("PKG0001", where + " lang must be \"c\" or \"c++\"");
                 }
-                if (cs.lang == "c++") {
-                    fail("PKG0001", where + " lang = \"c++\" requires VG G3b (C++ tier)");
-                }
             } else if (k == "std") {
                 cs.std_ver = text_of(entry, where + " std");
             } else if (k == "git") {
@@ -554,9 +551,14 @@ std::map<std::string, CSource> c_sources_from_toml(const toml::node& node) {
         if (cs.files.empty()) {
             fail("PKG0001", where + " requires at least one entry in files");
         }
-        if (!cs.std_ver.empty() && cs.lang == "c" && cs.std_ver != "c99" && cs.std_ver != "c11" &&
-            cs.std_ver != "c17" && cs.std_ver != "c23") {
-            fail("PKG0001", where + " std for C must be one of c99, c11, c17, c23");
+        if (!cs.std_ver.empty()) {
+            if (cs.lang == "c" && cs.std_ver != "c99" && cs.std_ver != "c11" &&
+                cs.std_ver != "c17" && cs.std_ver != "c23") {
+                fail("PKG0001", where + " std for C must be one of c99, c11, c17, c23");
+            }
+            if (cs.lang == "c++" && cs.std_ver != "c++17" && cs.std_ver != "c++20") {
+                fail("PKG0001", where + " std for C++ must be one of c++17, c++20");
+            }
         }
         if (!cs.module.empty() && cs.headers.empty()) {
             fail("PKG0001", where + " module requires at least one header in headers");

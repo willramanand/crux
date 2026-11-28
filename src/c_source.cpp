@@ -575,6 +575,9 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                 if (cs.lang == "c++") {
                     argv.emplace_back("-fno-exceptions");
                     argv.emplace_back("-fno-rtti");
+                    if (std::string_view(target.os) == "windows") {
+                        argv.emplace_back("-D_HAS_EXCEPTIONS=0");
+                    }
                 }
                 if (debug_level != "none") {
                     argv.emplace_back("-g");

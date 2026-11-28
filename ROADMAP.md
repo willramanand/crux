@@ -1587,7 +1587,7 @@ D-H8.1..12 in doc.
       `SafeArray<T>` owner + scoped access guard (`SafeArrayAccessData` / `UnaccessData`, bounds from the descriptor),
       binding tool maps them; `IDispatch` late binding later. Check (Win): WMI query (`IWbemClassObject::Get`),
       Shell `IPropertyStore` read, SAFEARRAY round trip, VT mismatch -> error not UB, leak trace
-- [ ] H9.5 [O] (backlog, user ask 2026-11-23; spec §14 lists C++ interop deferred) C++ interop via generated shim
+- [ ] H9.8 [O] (backlog, user ask 2026-11-23; spec §14 lists C++ interop deferred; renumbered from duplicate H9.5 per D-GX.17) C++ interop via generated shim
       (cxx / autocxx model, not direct ABI): `[cpp-import.<name>]` in crux.toml -> bind-c C++ mode (libclang) emits a
       C++ thunk TU (`extern "C"` wrappers, compiled with clang, linked in) + Crux decls. Classes = opaque owners
       (ctor -> constructor fn, dtor -> drop; C++ objects never bitwise-moved: heap or pinned, since C++ moves run
@@ -1723,7 +1723,8 @@ caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) a
       (git deps + cache + lock checksum + `--locked` / `--offline` done RF2.c `r8-rest`; clean git
       config D-B18, `crux add --git`, `crux update` D-B19, workspaces D-B20 done `r8-end`; packages.md
       `## PK.1 Git dependencies`; checksum stat cache unmeasured -> debt row)
-- [ ] PK.2 [O] `[c-source]` tier: cruxc C compile (triple + profile flags), object cache, headers -> `[c-import]`
+- [x] PK.2 [O] `[c-source]` C tier: cruxc C compile (triple + profile flags, depfile, `crux-cobj-1` cache), archive, headers -> `[c-import]` (VG G3a)
+- [x] PK.2b [O] `[c-source]` C++ tier: `-fno-exceptions`, `-fno-rtti` default, static MSVC STL / libstdc++ / libc++ link (VG G3b)
 - [ ] PK.3 [O] `[[build.step]]` declarative tool steps (inputs / outputs, cached)
 - [ ] PK.4 [O] Recipe packages on the vendored C pipeline (prebuilt per triple, rename, notices)
 - [ ] PK.5 [O] Registry (index, publish, yank, semver resolve)
@@ -2095,6 +2096,8 @@ Engine `kiln` (D-V2), optional `kiln_ecs` (D-V7), UI = Ptah (D-V8). Perf: parity
 budget = merge gate (user 2026-11-22, doc §4.2).
 
 ### Vortex go (user 2026-11-27: all ticked -> user starts the Vortex agent with the lead's kickoff prompt)
+- [x] VG G1–G4 + G11 (`Instant`, `bench`, `std::random` + HashDoS key, `TypeId`/`TypeMap`, `source::Caller`)
+- [x] PK.2 + PK.2b `[c-source]` C and C++ tiers (object cache, depfiles, `[c-import]` bridge, security bounds)
 - [ ] L-7 const fn slices 4b + 5 merged (`VertexLayout.of<T>()` shape)
 - [ ] H7.5 slice 3 -> H7.6, H7.8-H7.10 merged; H7m vec / mat / quat math
 - [ ] R9 async (`docs/architecture/async.md` Steps) merged

@@ -145,6 +145,12 @@ fn Player.is_alive(self: &Player): bool {
 
 `player.take_damage(10)` automatically borrows its receiver according to the signature. Other borrowed arguments require explicit `&` or `&mut`. Factory functions use ordinary returns and `fails`; there are no implicit conversion constructors, constructor overload sets, or hidden base-constructor calls. A factory in the defining module may initialize private fields. No field/method name collision is allowed.
 
+### Benchmarks and caller locations
+
+A module-level `bench "name" (b: &mut std::test::Bencher) { ... }` declares a micro-benchmark built by `--bench` (`crux bench`) and smoke-run once (`N = 1`) under `--test`.
+
+A function, method, interface method, or closure signature may declare a single trailing parameter of type `std::source::Caller`. When a call omits that final argument, the compiler synthesizes a static call-site record (`file`, enclosing `function`, 1-based `line`, `column`) in the caller's CGU (`std::source::here()` uses this directly); passing a `Caller` value explicitly forwards it. `Caller` is refused in `extern` / `export` C ABI signatures and anywhere before the final parameter (`E0881`).
+
 ## 5. Types and numeric behavior
 
 | Type form | Meaning |

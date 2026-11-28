@@ -25,6 +25,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fmt` (19 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
+- `std::hint` (1 items, `stdlib/std/hint.cx`)
 - `std::io` (20 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (10 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -47,10 +48,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
-- `std::process` (1 items, `stdlib/std/process.cx`)
-- `std::reflect` (17 items, `stdlib/std/reflect.cx`)
+- `std::process` (2 items, `stdlib/std/process.cx`)
+- `std::random` (11 items, `stdlib/std/random.cx`)
+- `std::random::dist` (8 items, `stdlib/std/random/dist.cx`)
+- `std::random::normal_tables` (3 items, `stdlib/std/random/normal_tables.cx`)
+- `std::random::os` (3 items, `stdlib/std/random/os.cx`)
+- `std::random::rng` (1 items, `stdlib/std/random/rng.cx`)
+- `std::random::splitmix` (4 items, `stdlib/std/random/splitmix.cx`)
+- `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
+- `std::reflect` (33 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (28 items, `stdlib/std/slice.cx`)
+- `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::string` (45 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
@@ -67,10 +76,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::task::local` (13 items, `stdlib/std/task/local.cx`)
 - `std::task::reactor` (7 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
-- `std::test` (1 items, `stdlib/std/test.cx`)
+- `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (22 items, `stdlib/std/thread.cx`)
-- `std::time` (1 items, `stdlib/std/time.cx`)
-- `std::time::duration` (9 items, `stdlib/std/time/duration.cx`)
+- `std::time` (2 items, `stdlib/std/time.cx`)
+- `std::time::duration` (18 items, `stdlib/std/time/duration.cx`)
+- `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
 
 ## `std::arch`
 
@@ -164,8 +174,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `KeyValue` | struct | `pub struct KeyValue<K, V>` | One stored entry. |
 | `Map` | struct | `pub struct Map<K: hash::Hash + ops::Eq, V>` | A hash map (see the module doc). |
-| `Map.new` | fn | `pub fn Map.new(): Self` | An empty map on the global heap with the default key; nothing is allocated yet. |
-| `Map.using` | fn | `pub fn Map.using(allocator: AllocRef): Self` | An empty map whose blocks come from `allocator` (moved in), default key. |
+| `Map.new` | fn | `pub fn Map.new(): Self` | An empty map on the global heap with a per-process random SipHash-1-3 key; nothing is allocated yet. |
+| `Map.using` | fn | `pub fn Map.using(allocator: AllocRef): Self` | An empty map whose blocks come from `allocator` (moved in), per-process random SipHash-1-3 key. |
 | `Map.with_seed` | fn | `pub fn Map.with_seed(k0: u64, k1: u64): Self` | An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a secret random key for maps that hold untrusted keys, a fixed one for reproducible output. |
 | `Map.len` | fn | `pub fn Map.len(self: &Self): usize` | The number of entries. |
 | `Map.is_empty` | fn | `pub fn Map.is_empty(self: &Self): bool` | True when the map holds no entry. |
@@ -442,6 +452,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `isize.hash` | fn | `pub fn isize.hash(self: &isize, state: &mut SipHash13)` | Feeds 8 two's-complement little-endian bytes. |
 | `bool.hash` | fn | `pub fn bool.hash(self: &bool, state: &mut SipHash13)` | Feeds 1 byte: 1 for `true`, 0 for `false` (Rust parity). |
 | `char.hash` | fn | `pub fn char.hash(self: &char, state: &mut SipHash13)` | Feeds the scalar value as 4 little-endian bytes (Rust parity). |
+
+## `std::hint`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `black_box` | fn | `pub fn black_box<T>(value: T): T` | Identity barrier: the optimizer must assume arbitrary reads and writes of `value` (e.g. |
 
 ## `std::io`
 
@@ -1339,6 +1355,78 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `exit` | fn | `pub fn exit(code: i64): never` | Ends the process at once with exit status `code`. |
+| `cpu_time` | fn | `pub fn cpu_time(): Duration` | Returns cumulative CPU time (user + system across process threads) consumed by this process. |
+
+## `std::random`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `below` | re-export | `pub import std::random::dist::below` |  |
+| `fill_bytes` | re-export | `pub import std::random::dist::fill_bytes` |  |
+| `normal_f64` | re-export | `pub import std::random::dist::normal_f64` |  |
+| `range_i64` | re-export | `pub import std::random::dist::range_i64` |  |
+| `range_u64` | re-export | `pub import std::random::dist::range_u64` |  |
+| `shuffle` | re-export | `pub import std::random::dist::shuffle` |  |
+| `unit_f32` | re-export | `pub import std::random::dist::unit_f32` |  |
+| `unit_f64` | re-export | `pub import std::random::dist::unit_f64` |  |
+| `Rng` | re-export | `pub import std::random::rng::Rng` |  |
+| `SplitMix64` | re-export | `pub import std::random::splitmix::SplitMix64` |  |
+| `Xoshiro256StarStar` | re-export | `pub import std::random::xoshiro::Xoshiro256StarStar` |  |
+
+## `std::random::dist`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `below` | fn | `pub fn below<R: Rng>(rng: &mut R, bound: u64): u64` | Returns a uniformly distributed `u64` in `[0, bound)` using Lemire's unbiased method. |
+| `range_u64` | fn | `pub fn range_u64<R: Rng>(rng: &mut R, low: u64, high: u64): u64` | Returns a uniformly distributed `u64` in `[low, high)`. |
+| `range_i64` | fn | `pub fn range_i64<R: Rng>(rng: &mut R, low: i64, high: i64): i64` | Returns a uniformly distributed `i64` in `[low, high)`. |
+| `unit_f64` | fn | `pub fn unit_f64<R: Rng>(rng: &mut R): f64` | Returns a uniformly distributed `f64` in `[0.0, 1.0)` with 53 random significand bits. |
+| `unit_f32` | fn | `pub fn unit_f32<R: Rng>(rng: &mut R): f32` | Returns a uniformly distributed `f32` in `[0.0, 1.0)` with 24 random significand bits. |
+| `shuffle` | fn | `pub fn shuffle<R: Rng, T>(rng: &mut R, items: SliceMut<T>)` | Randomly permutes `items` in place using Fisher-Yates shuffle. |
+| `fill_bytes` | fn | `pub fn fill_bytes<R: Rng>(rng: &mut R, out: SliceMut<u8>)` | Fills `out` with pseudo-random bytes produced by `rng` in little-endian 8-byte blocks. |
+| `normal_f64` | fn | `pub fn normal_f64<R: Rng>(rng: &mut R, mean: f64, std_dev: f64): f64` | Draws a normally distributed `f64` with `mean` and `std_dev` using the 256-level Ziggurat algorithm. |
+
+## `std::random::normal_tables`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ZIG_NORM_R:` | const | `pub const ZIG_NORM_R: f64 = 3.6541528853610088` | Ziggurat tail cutoff radius for 256 levels. |
+| `ZIG_NORM_X:` | const | `pub const ZIG_NORM_X: f64[257] = [ 3.91075795952491667e+00, 3.65415288536100880e+00, 3.44927829856143120e+00, 3.32024473383982510e+00, 3.22457505204780093e+00, 3.14788928951799996e+00, 3.08352613200214254e+00, 3.02783779176959289e+00, 2.97860327988184270e+00, 2.93436686720888718e+00, 2.89412105361341210e+00, 2.85713873087322412e+00, 2.82287739682644245e+00, 2.79092117400192707e+00, 2.76094400527998562e+00, 2.73268535904401100e+00, 2.70593365612306158e+00, 2.68051464328574429e+00, 2.65628303757674233e+00, 2.63311639363158179e+00, 2.61091051848882261e+00, 2.58957598670828570e+00, 2.56903545268184264e+00, 2.54922155032478193e+00, 2.53007523215985275e+00, 2.51154444162669277e+00, 2.49358304127104535e+00, 2.47614993967052177e+00, 2.45920837433470352e+00, 2.44272531820036276e+00, 2.42667098493714528e+00, 2.41101841390111815e+00, 2.39574311978192611e+00, 2.38082279517208439e+00, 2.36623705671728990e+00, 2.35196722737914410e+00, 2.33799614879652795e+00, 2.32430801887113203e+00, 2.31088825060137149e+00, 2.29772334890286301e+00, 2.28480080272449149e+00, 2.27210899022838131e+00, 2.25963709517378719e+00, 2.24737503294738872e+00,` | Layer boundary widths X[0..257] (`X[0] = V / exp(-R^2/2)`, `X[1] = R`, `X[256] = 0.0`). |
+| `ZIG_NORM_F:` | const | `pub const ZIG_NORM_F: f64[257] = [ 4.77467764609386196e-04, 1.26028593049859797e-03, 2.60907274610216403e-03, 4.03797259336303744e-03, 5.52240329925101064e-03, 7.05087547137324151e-03, 8.61658276939874894e-03, 1.02149714397014868e-02, 1.18427578579079103e-02, 1.34974506017398899e-02, 1.51770883079353370e-02, 1.68800831525431870e-02, 1.86051212757246710e-02, 2.03510962300445380e-02, 2.21170627073088988e-02, 2.39022033057959098e-02, 2.57058040085489450e-02, 2.75272356696031478e-02, 2.93659397581333866e-02, 3.12214171919203282e-02, 3.30932194585786196e-02, 3.49809414617161737e-02, 3.68842156885674025e-02, 3.88027074045262377e-02, 4.07361106559410852e-02, 4.26841449164746117e-02, 4.46465522512946023e-02, 4.66230949019305271e-02, 4.86135532158686948e-02, 5.06177238609479413e-02, 5.26354182767923770e-02, 5.46664613248890943e-02, 5.67106901062030822e-02, 5.87679529209339246e-02, 6.08381083495400168e-02, 6.29210244377582245e-02, 6.50165779712429531e-02, 6.71246538277885663e-02, 6.92451443970068248e-02, 7.13779490588904719e-02, 7.35229737139813794e-02, 7.56801303589271779e-02, 7.78493367020961224e-02, 8.00305158146631529e-02,` | Density values F[i] = exp(-X[i]^2 / 2) for rejection sampling. |
+
+## `std::random::os`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `fill` | fn | `pub fn fill(out: SliceMut<u8>)` | Fills `out` with cryptographically strong random bytes from the host OS. |
+| `seed_u64` | fn | `pub fn seed_u64(): u64` | Returns a random 64-bit seed obtained from the OS CSPRNG. |
+| `seed_u64x2` | fn | `pub fn seed_u64x2(): (u64, u64)` | Returns a 128-bit random seed pair `(k0, k1)` obtained in a single OS CSPRNG call. |
+
+## `std::random::rng`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Rng` | interface | `pub interface Rng` | Source of uniformly distributed pseudo-random `u64` words. |
+
+## `std::random::splitmix`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SplitMix64` | struct | `pub struct SplitMix64 impl Rng` | SplitMix64 generator (`next_u64`) and static bit-mixer (`SplitMix64.mix`). |
+| `SplitMix64.new` | fn | `pub fn SplitMix64.new(seed: u64): SplitMix64` | Creates a `SplitMix64` generator initialized with `seed`. |
+| `SplitMix64.mix` | fn | `pub fn SplitMix64.mix(x: u64): u64` | Applies the SplitMix64 / Stafford Mix13 finalizer to `x`. |
+| `SplitMix64.next_u64` | fn | `pub fn SplitMix64.next_u64(self: &mut Self): u64` | Advances the internal state and returns the next 64-bit pseudo-random word. |
+
+## `std::random::xoshiro`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Xoshiro256StarStar` | struct | `pub struct Xoshiro256StarStar impl Rng` | `xoshiro256**` generator: fast 256-bit non-cryptographic PRNG with `jump` support. |
+| `Xoshiro256StarStar.from_seed` | fn | `pub fn Xoshiro256StarStar.from_seed(seed: u64): Xoshiro256StarStar` | Seeds a `Xoshiro256StarStar` generator from a single 64-bit `seed` via `SplitMix64`. |
+| `Xoshiro256StarStar.from_state` | fn | `pub fn Xoshiro256StarStar.from_state(state: u64[4]): Xoshiro256StarStar` | Constructs a `Xoshiro256StarStar` directly from a 4-word `u64[4]` state. |
+| `Xoshiro256StarStar.next_u64` | fn | `pub fn Xoshiro256StarStar.next_u64(self: &mut Self): u64` | Advances the generator and returns the next 64-bit pseudo-random word. |
+| `Xoshiro256StarStar.jump` | fn | `pub fn Xoshiro256StarStar.jump(self: &mut Self)` | Advances the state by `2^128` calls to `next_u64`, producing non-overlapping streams. |
+| `Xoshiro256StarStar.long_jump` | fn | `pub fn Xoshiro256StarStar.long_jump(self: &mut Self)` | Advances the state by `2^192` calls to `next_u64`, producing non-overlapping streams. |
 
 ## `std::reflect`
 
@@ -1361,6 +1449,22 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FieldInfo.link_name_c` | fn | `pub fn FieldInfo.link_name_c(self: &Self): Slice<u8>` | The bytes of `link_name` followed by their terminating NUL (a C string; std::dylib's symbol tables, L-7 slice 2). |
 | `FieldInfo.get` | fn | `pub fn FieldInfo.get<V>(self: &Self, value: &T): V?` | The field's value in `value` when `V` is its kind, else null (D1054). |
 | `FieldInfo.set` | fn | `pub fn FieldInfo.set<V>(self: &Self, value: &mut T, v: V): bool` | Stores `v` into the field of `value` when `V` is its kind and answers true, else false and `value` is unchanged (D1054). |
+| `TypeId` | struct | `pub struct TypeId impl ops::Eq, ops::Order, hash::Hash` | Runtime type identifier: first 128 bits of BLAKE3 over canonical type spelling (VG, G11). |
+| `TypeId.eq` | fn | `pub fn TypeId.eq(self: &Self, other: &TypeId): bool` | Equality check between two type identifiers. |
+| `TypeId.compare` | fn | `pub fn TypeId.compare(self: &Self, other: &Self): ops::Ordering` | Total order on `TypeId` by `(hi, lo)`. |
+| `TypeId.hash` | fn | `pub fn TypeId.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds both halves of `TypeId` into `state`. |
+| `type_id` | fn | `pub fn type_id<T>(): TypeId` | Returns the compile-time / runtime `TypeId` of `T`. |
+| `type_name` | fn | `pub fn type_name<T>(): StringView` | Returns the human-readable canonical type name of `T`. |
+| `TypeMap` | struct | `pub struct TypeMap<V>` | Fast open-addressed map keyed by `TypeId` using direct `id.lo` indexing (no SipHash; VG, G11). |
+| `TypeMap.new` | fn | `pub fn TypeMap.new(): Self` | Creates an empty `TypeMap<V>`. |
+| `TypeMap.len` | fn | `pub fn TypeMap.len(self: &Self): usize` | Number of occupied entries in the map. |
+| `TypeMap.is_empty` | fn | `pub fn TypeMap.is_empty(self: &Self): bool` | True when the map holds zero entries. |
+| `TypeMap.contains` | fn | `pub fn TypeMap.contains(self: &Self, id: TypeId): bool` | Returns true if an entry for `id` is present. |
+| `TypeMap.get` | fn | `pub fn TypeMap.get(self: &Self, id: TypeId): (&V)? from self` | Borrows the value stored for `id`, or `null` if absent. |
+| `TypeMap.get_mut` | fn | `pub fn TypeMap.get_mut(self: &mut Self, id: TypeId): (&mut V)? from self` | Mutably borrows the value stored for `id`, or `null` if absent. |
+| `TypeMap.insert` | fn | `pub fn TypeMap.insert(self: &mut Self, id: TypeId, value: V): V?` | Inserts `(id, value)`, returning the previous value if `id` was already present. |
+| `TypeMap.remove` | fn | `pub fn TypeMap.remove(self: &mut Self, id: TypeId): V?` | Removes `id` from the map, returning the removed value if present. |
+| `TypeMap.clear` | fn | `pub fn TypeMap.clear(self: &mut Self)` | Removes every entry while keeping allocated slot capacity. |
 
 ## `std::shared`
 
@@ -1411,6 +1515,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SliceMut.copy_from` | fn | `pub fn SliceMut<T: Copy>.copy_from(self: Self, source: Slice<T>)` | Copies every element of `source` into `self` (one `memcpy`, Rust `[T]::copy_from_slice`); panics unless both have the same length. |
 | `SliceMut.fill` | fn | `pub fn SliceMut<T: Copy>.fill(self: Self, value: T)` | Stores `value` in every element (Rust `[T]::fill`). |
 | `SliceMut.reverse` | fn | `pub fn SliceMut.reverse(self: Self)` | Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise. |
+
+## `std::source`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `LocationRecord` | c struct | `pub c struct LocationRecord` | Static rodata record emitted in the caller's CGU for a `Caller` call site. |
+| `Caller` | struct | `pub struct Caller impl ops::Eq` | Source code location of a call site, automatically synthesized by the compiler when declared as a trailing function/method parameter of type `std::source::Caller`. |
+| `Caller.file` | fn | `pub fn Caller.file(self: &Self): StringView from self` | Returns the caller's remapped source file path. |
+| `Caller.function` | fn | `pub fn Caller.function(self: &Self): StringView from self` | Returns the caller's enclosing function name. |
+| `Caller.line` | fn | `pub fn Caller.line(self: &Self): u32` | Returns the 1-based source line number of the call site. |
+| `Caller.column` | fn | `pub fn Caller.column(self: &Self): u32` | Returns the 1-based source column number of the call site. |
+| `Caller.file_c` | fn | `pub fn Caller.file_c(self: &Self): CStr from self` | Returns the caller's NUL-terminated file path as a `CStr` (for zero-copy C/Tracy interop). |
+| `Caller.id` | fn | `pub fn Caller.id(self: &Self): usize` | Returns a unique address identifying this distinct call site within the running binary. |
+| `Caller.eq` | fn | `pub fn Caller.eq(self: &Self, other: &Caller): bool` | Identity equality between two `Caller` values (comparing their static call-site records). |
+| `here` | fn | `pub fn here(at: Caller): Caller` | Returns the call site where `source::here()` itself was invoked (like Zig `@src`). |
 
 ## `std::string`
 
@@ -1706,6 +1825,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `skip` | fn | `pub fn skip(reason: StringView): never` | Ends the running test as skipped (not passed, not failed): `crux test` reports it with `reason` and counts it apart (`N skipped`, JSON `"status": "skipped"`). |
+| `Bencher` | c struct | `pub c struct Bencher` | Iteration handle for `bench "name" (b: &mut test::Bencher) { ... |
+| `Bencher.next` | fn | `pub fn Bencher.next(self: &mut Self): bool` | Advances one benchmark iteration; returns `false` when the batch completes. |
+| `Bencher.bytes` | fn | `pub fn Bencher.bytes(self: &mut Self, per_iteration: u64)` | Records `per_iteration` bytes processed per iteration for MB/s reporting. |
 
 ## `std::thread`
 
@@ -1739,12 +1861,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Duration` | re-export | `pub import std::time::duration::Duration` |  |
+| `Instant` | re-export | `pub import std::time::instant::Instant` |  |
 
 ## `std::time::duration`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Duration` | struct | `pub struct Duration` | A span of time: whole seconds plus `nanos` (always below one second). |
+| `Duration` | struct | `pub struct Duration impl ops::Eq, ops::Order, ops::Add, ops::Sub` | A span of time: whole seconds plus `nanos` (always below one second). |
 | `Duration.from_secs` | fn | `pub fn Duration.from_secs(secs: u64): Duration` | `secs` seconds. |
 | `Duration.from_millis` | fn | `pub fn Duration.from_millis(millis: u64): Duration` | `millis` milliseconds. |
 | `Duration.from_micros` | fn | `pub fn Duration.from_micros(micros: u64): Duration` | `micros` microseconds. |
@@ -1753,3 +1876,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Duration.subsec_nanos` | fn | `pub fn Duration.subsec_nanos(self: &Self): u32` | The nanoseconds past the whole seconds (below one second). |
 | `Duration.as_millis` | fn | `pub fn Duration.as_millis(self: &Self): u64` | The span in whole milliseconds, saturating at `u64::MAX`. |
 | `Duration.is_zero` | fn | `pub fn Duration.is_zero(self: &Self): bool` | True when the span is zero. |
+| `Duration.as_nanos` | fn | `pub fn Duration.as_nanos(self: &Self): u64?` | Whole nanoseconds represented by `self`, or `null` if it overflows `u64`. |
+| `Duration.as_secs_f64` | fn | `pub fn Duration.as_secs_f64(self: &Self): f64` | Total length in seconds as `f64`. |
+| `Duration.checked_add` | fn | `pub fn Duration.checked_add(self: Duration, rhs: Duration): Duration?` | Returns `self + rhs`, or `null` on `u64` second overflow. |
+| `Duration.checked_sub` | fn | `pub fn Duration.checked_sub(self: Duration, rhs: Duration): Duration?` | Returns `self - rhs`, or `null` if `rhs > self`. |
+| `Duration.saturating_sub` | fn | `pub fn Duration.saturating_sub(self: Duration, rhs: Duration): Duration` | Returns `self - rhs`, clamping to `Duration.from_secs(0)` if `rhs > self`. |
+| `Duration.eq` | fn | `pub fn Duration.eq(self: &Self, other: &Duration): bool` | Equality check between two durations. |
+| `Duration.compare` | fn | `pub fn Duration.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison between two durations. |
+| `Duration.add` | fn | `pub fn Duration.add(self: Duration, rhs: Duration): Duration` | Adds two durations (`self + rhs`), panicking on overflow. |
+| `Duration.sub` | fn | `pub fn Duration.sub(self: Duration, rhs: Duration): Duration` | Subtracts `rhs` from `self` (`self - rhs`), panicking on underflow. |
+
+## `std::time::instant`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Instant` | struct | `pub struct Instant impl ops::Eq, ops::Order, hash::Hash` | A measurement of a monotonically non-decreasing clock, useful for elapsed intervals and benchmarks. |
+| `Instant.now` | fn | `pub fn Instant.now(): Instant` | Returns an `Instant` corresponding to "now". |
+| `Instant.elapsed` | fn | `pub fn Instant.elapsed(self: &Self): Duration` | Returns the elapsed `Duration` since `self` was captured. |
+| `Instant.duration_since` | fn | `pub fn Instant.duration_since(self: &Self, earlier: Instant): Duration` | Returns the `Duration` elapsed from `earlier` to `self`, saturating at zero if `self < earlier`. |
+| `Instant.checked_add` | fn | `pub fn Instant.checked_add(self: &Self, duration: Duration): Instant?` | Returns `self + duration`, or `null` if the underlying nanosecond timestamp overflows. |
+| `Instant.eq` | fn | `pub fn Instant.eq(self: &Self, other: &Instant): bool` | Equality check between two instants. |
+| `Instant.compare` | fn | `pub fn Instant.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison between two instants. |
+| `Instant.hash` | fn | `pub fn Instant.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the instant's internal nanosecond timestamp into `state`. |

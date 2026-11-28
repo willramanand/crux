@@ -2956,5 +2956,49 @@ fn main(): i32 {
         rep = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
         self.assertEqual(rep['diagnostics'][0]['code'], 'PKG0007', rep)
 
+    def test_vg_g3b_c_source_cpp_tier(self):
+        app = self.new('csource-cpp')
+        (app / 'cpp_lib/include').mkdir(parents=True)
+        (app / 'cpp_lib/include/bridge.h').write_text(
+            '#pragma once\n'
+            '#ifdef __cplusplus\n'
+            'extern "C" {\n'
+            '#endif\n'
+            'int cpp_vec_sum(void);\n'
+            '#ifdef __cplusplus\n'
+            '}\n'
+            '#endif\n'
+        )
+        (app / 'cpp_lib/bridge.cpp').write_text(
+            '#include "bridge.h"\n'
+            '#include <vector>\n'
+            'int cpp_vec_sum(void) {\n'
+            '    std::vector<int> xs{10, 20, CPP_TAIL};\n'
+            '    int total = 0;\n'
+            '    for (int v : xs) total += v;\n'
+            '    return total;\n'
+            '}\n'
+        )
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-cpp"\nversion = "0.1.0"\n\n'
+            '[c-source.bridge]\n'
+            'lang = "c++"\n'
+            'std = "c++17"\n'
+            'path = "cpp_lib"\n'
+            'files = ["bridge.cpp"]\n'
+            'includes = ["include"]\n'
+            'defines = { CPP_TAIL = "12" }\n'
+            'headers = ["include/bridge.h"]\n'
+            'module = "cppbridge"\n'
+        )
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import cppbridge;\n'
+            'fn main(): i32 {\n'
+            '    unsafe { return cppbridge::cpp_vec_sum(); }\n'
+            '}\n'
+        )
+        self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=42)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

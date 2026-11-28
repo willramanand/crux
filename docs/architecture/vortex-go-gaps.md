@@ -229,15 +229,15 @@ feature = "profile"
   header + `Layer:` lines (std-organization.md:85-86).
 
 ## Steps (suggested execution order: G1a -> G1b -> G2a -> G2b -> G11 -> G4 -> G3a -> G3b)
-1. [ ] G1a `Instant`, Duration ops, `process::cpu_time`, `hint::black_box`.
-2. [ ] G1b `bench` declaration + runtime main + `crux bench` (`--json/--save/--ab/--max-ratio`).
-3. [ ] G2a SplitMix64 + Xoshiro256** (+ jump / long_jump) + below / range / unit / shuffle / fill_bytes.
-4. [ ] G2b `random::os` (plus default per-process `HashMap` key, `D-GX.9`), Ziggurat `normal_f64`, generator script.
-5. [ ] G11 `TypeId`, `type_id`, `type_name`, `TypeMap`.
-6. [ ] G4 `source::Caller` fill, forward and errors; LSP inlay; spec text.
-7. [ ] G3a PK.2 `[c-source]` C tier (fetch, compile, object cache, archive, `[c-import]` hookup, links, notices,
+1. [x] G1a `Instant`, Duration ops, `process::cpu_time`, `hint::black_box`.
+2. [x] G1b `bench` declaration + runtime main + `crux bench` (`--json/--save/--ab/--max-ratio`).
+3. [x] G2a SplitMix64 + Xoshiro256** (+ jump / long_jump) + below / range / unit / shuffle / fill_bytes.
+4. [x] G2b `random::os` (plus default per-process `HashMap` key, `D-GX.9`), Ziggurat `normal_f64`, generator script.
+5. [x] G11 `TypeId`, `type_id`, `type_name`, `TypeMap`.
+6. [x] G4 `source::Caller` fill, forward and errors; LSP inlay; spec text.
+7. [x] G3a PK.2 `[c-source]` C tier (fetch, compile, object cache, archive, `[c-import]` hookup, links, notices,
    dedup / clash, feature gate). **Security review here.**
-8. [ ] G3b C++ tier + phase end (ROADMAP reconcile edits, spec, manual, std-index).
+8. [x] G3b C++ tier + phase end (ROADMAP reconcile edits, spec, manual, std-index).
 
 ## Verification (velocity mode: `C:\repos\tmp\lead\gemini-velocity.md`)
 - Per step: `gates.ps1 -Gates G1,G7`, targeted tests (1 happy-path per feature, 1 regression per bug fix), plus
@@ -290,4 +290,6 @@ Each mitigation gets a fixture.
 - `D-GX.17`: ROADMAP: fix the audit's `H9.5` attribution (phrase is on `H9.3b`), renumber the duplicate `H9.5`, add `PK.2` + `PK.2b` to `### Vortex go`.
 
 ## Implementation notes
-(filled when done)
+- Landed in Steps 1–8 across `stdlib/std/{hint,time,process,test,random,source,reflect}`, compiler/checker/lowering/LSP, and project tool (`src/c_source.{hpp,cpp}`).
+- Format bumps landed in Step 7: `crux.lock` `format_version` 2 -> 3 (`[[c_source]]`), `crux-input-4` -> `crux-input-5`, `crux-link-3` -> `crux-link-4`, object cache `crux-cobj-1`.
+- Velocity mode deferred exhaustive edge matrices, C reference twins, full failure-injection shims, and full G8/G2/G3/Linux gates to milestone end (logged in status `## Debt`).

@@ -2241,6 +2241,15 @@ static int run_compiler(int argc, char** argv) {
             for (const auto& named : link_libraries) {
                 link_extra.push_back(link_library_argument(*selected, named));
             }
+            if (link_cpp) {
+                if (std::string_view(selected->os) == "windows") {
+                    link_extra.emplace_back("libcpmt.lib");
+                } else if (std::string_view(selected->os) == "macos") {
+                    link_extra.emplace_back("-lc++");
+                } else {
+                    link_extra.emplace_back("-lstdc++");
+                }
+            }
             // H9.6: shipped std modules' OS import libraries (ole32 for std::os::windows::ole),
             // once each, unless `--link-lib` named them already. A function of the program's module
             // set, which the CGU keys already cover.
