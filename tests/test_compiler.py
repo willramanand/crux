@@ -34949,6 +34949,70 @@ fn main(): i32 {
         build()
         self.assertEqual(subprocess.run([str(executable)]).returncode, 20)
 
+    def test_l2_2_struct_and_nested_destructuring(self):
+        # L2.2a (D635): untyped `{ x, y }` struct destructuring, renames, field wildcards `_`,
+        # per-field `var`, and nested struct/tuple destructuring.
+        program = (
+            "module main;\n"
+            "struct Point { x: i32; y: i32; }\n"
+            "struct Line { start: Point; end: Point; tag: i32; }\n"
+            "struct Bag { pair: (i32, Point); label: i32; }\n"
+            "fn make_pt(x: i32, y: i32): Point { return Point { x: x, y: y }; }\n"
+            "fn main(): i32 {\n"
+            "    let { x, y } = make_pt(3, 4);\n"
+            "    if (x + y != 7) { return 1; }\n"
+            "    let { x: px, y: var py } = Point { x: 10, y: 20 };\n"
+            "    py += px;\n"
+            "    if (py != 30) { return 2; }\n"
+            "    var { x: vx, y: vy } = make_pt(5, 6);\n"
+            "    vx += 1; vy += 2;\n"
+            "    if (vx + vy != 14) { return 3; }\n"
+            "    let { start: { x: x0, y: _ }, end: Point { x: x1, .. }, .. } = Line {\n"
+            "        start: Point { x: 1, y: 2 }, end: Point { x: 8, y: 9 }, tag: 99\n"
+            "    };\n"
+            "    if (x0 + x1 != 9) { return 4; }\n"
+            "    let { pair: (n, { x: bx, y: by }), .. } = Bag { pair: (5, Point { x: 6, y: 7 }), label: 1 };\n"
+            "    if (n + bx + by != 18) { return 5; }\n"
+            "    let (p0, { x: p1, y: _ }) = (11, Point { x: 31, y: 0 });\n"
+            "    if (p0 + p1 != 42) { return 6; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Non-Copy partial struct destructure drops omitted owned field cleanly.
+        drop_body = (
+            "struct Res { v: i32; }\n"
+            "drop fn Res(self: &mut Res) {}\n"
+            "struct PairRes { keep: i32; drop_me: own Res; }\n"
+            "fn main(): i32 {\n"
+            "    let { keep, .. } = PairRes { keep: 42, drop_me: new Res { v: 1 } };\n"
+            "    return keep;\n"
+            "}\n"
+        )
+        self.resources(drop_body, exit_code=42, frees=[1], drops=["Res"])
+        # Negative tests: missing field, wrong field, duplicate field, non-struct, wildcard linear/Result.
+        self.reject("module main; struct P { x: i32; y: i32; }\nfn main() { let { x } = P { x: 1, y: 2 }; }\n", "E0102")
+        self.reject("module main; struct P { x: i32; }\nfn main() { let { z } = P { x: 1 }; }\n", "E0102")
+        self.reject("module main; struct P { x: i32; }\nfn main() { let { x: a, x: b } = P { x: 1 }; }\n", "E0102")
+        self.reject("module main; fn main() { let { x } = (1, 2); }\n", "E0102")
+        self.reject("module main; fn main() { let { x } = 42; }\n", "E0102")
+        self.reject(
+            "module main;\nlinear struct Tok { v: i32; }\n"
+            "struct Hold { tok: Tok; n: i32; }\n"
+            "fn main() { let { tok: _, n } = Hold { tok: Tok { v: 1 }, n: 2 }; discard n; }\n",
+            "E0208",
+        )
+        self.reject(
+            "module main;\nenum E { fail }\n"
+            "fn mk(): i32 fails E { return ok(1); }\n"
+            "struct Hold { r: Result<i32, E>; n: i32; }\n"
+            "fn main() { let { r: _, n } = Hold { r: mk(), n: 2 }; discard n; }\n",
+            "E0301",
+        )
+
+
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

@@ -1356,6 +1356,7 @@ struct Stmt {
         size_t arity = 0;
         bool rest = false;
         bool tuple = false;
+        bool allow_ref = false;
     };
     std::shared_ptr<const Destructure> destructure;
     std::optional<Type> annotation;

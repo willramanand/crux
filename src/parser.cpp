@@ -3050,12 +3050,13 @@ class Parser {
         tree_limit(*range);
         return range;
     }
-    // R4-4: `let T {` / `let a::T {` / `let T<A> {` / L2.1 `let (` starts a destructuring `let`.
+    // R4-4: `let T {` / `let a::T {` / `let T<A> {` / L2.1 `let (` / L2.2 `let {` starts a
+    // destructuring `let`.
     bool destructure_follows() const {
         if (!(at("let") || at("var")) || pos + 1 >= ts.size()) {
             return false;
         }
-        if (ts[pos + 1].text == "(") {
+        if (ts[pos + 1].text == "(" || ts[pos + 1].text == "{") {
             return true;
         }
         if (pos + 2 >= ts.size() || ts[pos + 1].kind != Token::Word) {
@@ -3064,116 +3065,202 @@ class Parser {
         const auto& next = ts[pos + 2].text;
         return next == "{" || next == "::" || next == "<";
     }
-    struct TuplePattern {
-        struct Element {
-            size_t index = 0;
+    struct BindingPattern {
+        enum class Kind { Name, Wildcard, Tuple, Struct };
+        Kind kind = Kind::Name;
+        Span span;
+        std::string name;
+        bool mut = false;
+        std::optional<Type> struct_type;
+        struct Field {
+            std::string key;
             Span span;
-            std::string name;
-            bool mut = false;
-            std::unique_ptr<TuplePattern> nested;
+            std::unique_ptr<BindingPattern> sub;
         };
-        std::vector<Element> elements;
+        std::vector<Field> fields;
         size_t arity = 0;
         bool rest = false;
-        Span span;
     };
-    TuplePattern parse_tuple_pattern(bool default_mut) {
-        TuplePattern result;
-        const auto opening = need("(");
-        mark(opening, SyntaxLayout::List);
-        if (at(")")) {
-            s.fail("E0003", "a tuple pattern needs at least 2 elements",
-                   Span{opening.span.start, peek().span.end});
+    bool typed_struct_pattern_follows() const {
+        return peek().kind == Token::Word && pos + 1 < ts.size() &&
+               (ts[pos + 1].text == "{" || ts[pos + 1].text == "::" || ts[pos + 1].text == "<");
+    }
+    BindingPattern parse_binding_pattern(bool default_mut) {
+        BindingPattern result;
+        if (at("(")) {
+            result.kind = BindingPattern::Kind::Tuple;
+            const auto opening = need("(");
+            mark(opening, SyntaxLayout::List);
+            if (at(")")) {
+                s.fail("E0003", "a tuple pattern needs at least 2 elements",
+                       Span{opening.span.start, peek().span.end});
+            }
+            while (!at(")")) {
+                if (eat("..")) {
+                    result.rest = true;
+                    if (eat(",") && !at(")")) {
+                        s.fail("E0003", "'..' must be the last element of a tuple pattern",
+                               peek().span);
+                    }
+                    break;
+                }
+                const size_t idx = result.arity++;
+                auto sub = parse_binding_element(default_mut);
+                const Span el_span = sub.span;
+                result.fields.push_back(
+                    BindingPattern::Field{std::to_string(idx), el_span,
+                                          std::make_unique<BindingPattern>(std::move(sub))});
+                if (!eat(",")) {
+                    break;
+                }
+            }
+            const auto closing = need(")");
+            result.span = {opening.span.start, closing.span.end};
+            if (result.arity == 0) {
+                fail_note("E0003", "use `discard expr;` instead of an empty tuple pattern",
+                          result.span, "write `discard expr;` to explicitly discard a value");
+            }
+            if (result.arity == 1 && !result.rest) {
+                s.fail("E0003",
+                       "a single-element tuple pattern is not valid (tuples have at least 2 "
+                       "elements)",
+                       result.span);
+            }
+            return result;
         }
-        while (!at(")")) {
+        result.kind = BindingPattern::Kind::Struct;
+        const Span start = peek().span;
+        if (!at("{")) {
+            result.struct_type = type();
+        }
+        const auto opening = need("{");
+        mark(opening, SyntaxLayout::List);
+        while (!at("}")) {
             if (eat("..")) {
                 result.rest = true;
-                if (eat(",") && !at(")")) {
-                    s.fail("E0003", "'..' must be the last element of a tuple pattern",
-                           peek().span);
+                if (eat(",") && !at("}")) {
+                    s.fail("E0003", "'..' must be the last item in a struct pattern", peek().span);
                 }
                 break;
             }
-            const size_t idx = result.arity++;
-            TuplePattern::Element el;
-            el.index = idx;
-            if (at("(")) {
-                auto sub = parse_tuple_pattern(default_mut);
-                el.span = sub.span;
-                el.nested = std::make_unique<TuplePattern>(std::move(sub));
-            } else if (eat("_")) {
-                el.span = ts[pos - 1].span;
-            } else {
-                const Span start = peek().span;
-                const bool mut = eat("var") || default_mut;
-                const auto id = identifier();
-                if (id.text == "_") {
-                    el.span = id.span;
-                    if (mut && !default_mut) {
-                        s.fail("E0003", "wildcard '_' cannot be bound with 'var'", start);
-                    }
-                } else {
-                    el.span = {start.start, id.span.end};
-                    el.name = id.text;
-                    el.mut = mut;
+            const bool saw_var = eat("var");
+            const auto field = identifier();
+            if (eat(":")) {
+                if (saw_var) {
+                    s.fail("E0003", "put `var` on the bound variable name after ':'", field.span);
                 }
+                auto sub = parse_binding_element(default_mut);
+                result.fields.push_back(BindingPattern::Field{
+                    field.text, field.span, std::make_unique<BindingPattern>(std::move(sub))});
+            } else {
+                auto leaf = std::make_unique<BindingPattern>();
+                leaf->kind = BindingPattern::Kind::Name;
+                leaf->span = field.span;
+                leaf->name = field.text;
+                leaf->mut = saw_var || default_mut;
+                result.fields.push_back(
+                    BindingPattern::Field{field.text, field.span, std::move(leaf)});
             }
-            result.elements.push_back(std::move(el));
             if (!eat(",")) {
                 break;
             }
         }
-        const auto closing = need(")");
-        result.span = {opening.span.start, closing.span.end};
-        if (result.arity == 0) {
-            fail_note("E0003", "use `discard expr;` instead of an empty tuple pattern", result.span,
-                      "write `discard expr;` to explicitly discard a value");
-        }
-        if (result.arity == 1 && !result.rest) {
-            s.fail("E0003",
-                   "a single-element tuple pattern is not valid (tuples have at least 2 elements)",
-                   result.span);
-        }
+        const auto closing = need("}");
+        result.span = {start.start, closing.span.end};
         return result;
     }
-    std::shared_ptr<Stmt::Destructure> build_tuple_destructure(const TuplePattern& tp) {
+    BindingPattern parse_binding_element(bool default_mut) {
+        if (at("(") || at("{") || typed_struct_pattern_follows()) {
+            return parse_binding_pattern(default_mut);
+        }
+        BindingPattern el;
+        if (eat("_")) {
+            el.kind = BindingPattern::Kind::Wildcard;
+            el.span = ts[pos - 1].span;
+            return el;
+        }
+        const Span start = peek().span;
+        const bool mut = eat("var") || default_mut;
+        const auto id = identifier();
+        if (id.text == "_") {
+            el.kind = BindingPattern::Kind::Wildcard;
+            el.span = id.span;
+            if (mut && !default_mut) {
+                s.fail("E0003", "wildcard '_' cannot be bound with 'var'", start);
+            }
+            return el;
+        }
+        el.kind = BindingPattern::Kind::Name;
+        el.span = {start.start, id.span.end};
+        el.name = id.text;
+        el.mut = mut;
+        return el;
+    }
+    static void collect_binding_names(const BindingPattern& bp, std::vector<std::string>& out) {
+        if (bp.kind == BindingPattern::Kind::Name) {
+            out.push_back(bp.name);
+            return;
+        }
+        for (const auto& f : bp.fields) {
+            if (f.sub) {
+                collect_binding_names(*f.sub, out);
+            }
+        }
+    }
+    std::shared_ptr<Stmt::Destructure> build_destructure_info(const BindingPattern& bp,
+                                                              bool allow_ref) {
         auto d = std::make_shared<Stmt::Destructure>();
-        d->tuple = true;
-        d->arity = tp.arity;
-        d->rest = tp.rest;
-        for (const auto& el : tp.elements) {
-            if (el.name.empty() && !el.nested) {
+        d->tuple = bp.kind == BindingPattern::Kind::Tuple;
+        d->arity = bp.arity;
+        d->rest = bp.rest;
+        d->allow_ref = allow_ref;
+        if (bp.struct_type) {
+            d->type = *bp.struct_type;
+        }
+        for (const auto& f : bp.fields) {
+            const bool wild = !f.sub || f.sub->kind == BindingPattern::Kind::Wildcard;
+            if (d->tuple && wild) {
                 continue;
             }
-            d->indices.push_back(el.index);
-            d->fields.push_back(std::to_string(el.index));
-            d->spans.push_back(el.span);
-            d->names.push_back(el.name);
+            if (d->tuple) {
+                d->indices.push_back(std::stoul(f.key));
+            }
+            d->fields.push_back(f.key);
+            d->spans.push_back(f.span);
+            if (wild) {
+                d->names.emplace_back("_");
+            } else if (f.sub->kind == BindingPattern::Kind::Name) {
+                d->names.push_back(f.sub->name);
+            } else {
+                d->names.emplace_back("$nested");
+            }
         }
         return d;
     }
-    void splice_tuple_elements(const std::string& hidden, const TuplePattern& tp, Span end_span) {
-        for (const auto& el : tp.elements) {
-            if (el.name.empty() && !el.nested) {
+    void splice_pattern_elements(const std::string& hidden, const BindingPattern& bp, Span end_span,
+                                 bool allow_ref, std::vector<S>& out, bool record_locals) {
+        for (const auto& f : bp.fields) {
+            if (!f.sub || f.sub->kind == BindingPattern::Kind::Wildcard) {
                 continue;
             }
-            const std::string field_name = std::to_string(el.index);
-            auto member = synthetic(Expr::Member, field_name, el.span);
-            member->args.push_back(synthetic(Expr::Name, hidden, el.span));
-            auto moved = synthetic(Expr::Move, "move", el.span);
+            auto member = synthetic(Expr::Member, f.key, f.span);
+            member->args.push_back(synthetic(Expr::Name, hidden, f.span));
+            auto moved = synthetic(Expr::Move, "move", f.span);
             moved->args.push_back(std::move(member));
-            if (el.nested) {
-                const auto sub_hidden = "$d" + std::to_string(++hidden_destructures);
-                auto sub = hidden_binding(sub_hidden, false, std::move(moved), el.span);
-                sub->destructure_part = true;
-                sub->destructure = build_tuple_destructure(*el.nested);
-                spliced.push_back(std::move(sub));
-                splice_tuple_elements(sub_hidden, *el.nested, el.span);
-            } else {
-                auto binding = hidden_binding(el.name, el.mut, std::move(moved), el.span);
+            if (f.sub->kind == BindingPattern::Kind::Name) {
+                auto binding = hidden_binding(f.sub->name, f.sub->mut, std::move(moved), f.span);
                 binding->destructure_part = true;
-                local_names.push_back(el.name);
-                spliced.push_back(std::move(binding));
+                if (record_locals) {
+                    local_names.push_back(f.sub->name);
+                }
+                out.push_back(std::move(binding));
+            } else {
+                const auto sub_hidden = "$d" + std::to_string(++hidden_destructures);
+                auto sub = hidden_binding(sub_hidden, false, std::move(moved), f.span);
+                sub->destructure_part = true;
+                sub->destructure = build_destructure_info(*f.sub, allow_ref);
+                out.push_back(std::move(sub));
+                splice_pattern_elements(sub_hidden, *f.sub, f.span, allow_ref, out, record_locals);
             }
         }
         auto end = std::make_unique<Stmt>();
@@ -3182,10 +3269,13 @@ class Parser {
         end->span = end_span;
         end->destructure_part = true;
         end->destructure_end = true;
-        spliced.push_back(std::move(end));
+        out.push_back(std::move(end));
     }
-    S tuple_destructure(Token keyword, bool semicolon) {
-        const auto pattern = parse_tuple_pattern(keyword.text == "var");
+    // R4-4 / L2: `let T { a, b: x, .. } = v;`, `let { a, b } = v;`, `let (a, b) = v;`
+    // become the hidden binding `let $dN = v;` plus per-element bindings and `discard $dN;` end.
+    S destructure(bool semicolon) {
+        const auto keyword = take();
+        const auto pattern = parse_binding_pattern(keyword.text == "var");
         std::optional<Type> annotation;
         if (eat(":")) {
             annotation = type();
@@ -3200,66 +3290,8 @@ class Parser {
         const auto hidden = "$d" + std::to_string(++hidden_destructures);
         auto head = hidden_binding(hidden, false, std::move(value), span);
         head->annotation = std::move(annotation);
-        head->destructure = build_tuple_destructure(pattern);
-        splice_tuple_elements(hidden, pattern, span);
-        return head;
-    }
-    // R4-4 (spec 6 destructuring): `let T { a, b: x, .. } = v;` becomes the hidden binding
-    // `let $dN = v;` (carrying the pattern), `let a = move $dN.a; let x = move $dN.b;` and an
-    // end marker; the checker validates the pattern on the hidden binding, the borrow checker
-    // moves the fields and ends the value, lowering drops the rest fields (D110 flags) and never
-    // runs the destructor.
-    S destructure(bool semicolon) {
-        const auto keyword = take();
-        if (at("(")) {
-            return tuple_destructure(keyword, semicolon);
-        }
-        const bool mutable_binding = keyword.text == "var";
-        auto pattern = std::make_shared<Stmt::Destructure>();
-        pattern->type = type();
-        need("{");
-        mark_previous(SyntaxLayout::List);
-        if (!at("}")) {
-            do {
-                if (eat("..")) {
-                    pattern->rest = true;
-                    break;
-                }
-                const auto field = identifier();
-                pattern->fields.push_back(field.text);
-                pattern->spans.push_back(field.span);
-                pattern->names.push_back(eat(":") ? identifier().text : field.text);
-            } while (eat(",") && !at("}"));
-        }
-        need("}");
-        need("=");
-        auto value = value_expr();
-        if (!semicolon) {
-            s.fail("E0003", "a destructuring `let` is a statement of its own", keyword.span);
-        }
-        need(";");
-        const Span span{keyword.span.start, ts[pos - 1].span.end};
-        const auto hidden = "$d" + std::to_string(++hidden_destructures);
-        auto head = hidden_binding(hidden, false, std::move(value), span);
-        for (size_t i = 0; i < pattern->fields.size(); ++i) {
-            auto member = synthetic(Expr::Member, pattern->fields[i], pattern->spans[i]);
-            member->args.push_back(synthetic(Expr::Name, hidden, pattern->spans[i]));
-            auto moved = synthetic(Expr::Move, "move", pattern->spans[i]);
-            moved->args.push_back(std::move(member));
-            auto field = hidden_binding(pattern->names[i], mutable_binding, std::move(moved),
-                                        pattern->spans[i]);
-            field->destructure_part = true;
-            local_names.push_back(pattern->names[i]);
-            spliced.push_back(std::move(field));
-        }
-        auto end = std::make_unique<Stmt>();
-        end->kind = Stmt::Discard;
-        end->expr = synthetic(Expr::Name, hidden, span);
-        end->span = span;
-        end->destructure_part = true;
-        end->destructure_end = true;
-        spliced.push_back(std::move(end));
-        head->destructure = std::move(pattern);
+        head->destructure = build_destructure_info(pattern, false);
+        splice_pattern_elements(hidden, pattern, span, false, spliced, true);
         return head;
     }
     S simple(bool semicolon = true) {

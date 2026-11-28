@@ -12375,8 +12375,10 @@ class Checker {
     // Field privacy is checked by the `move $dN.f` bindings that follow.
     void check_destructure(Stmt& st) {
         const auto& pattern = *st.destructure;
+        const bool by_ref = pattern.allow_ref && st.type.reference();
+        const Type& target = by_ref ? *st.type.element : st.type;
         if (pattern.tuple) {
-            const Structure* tup = is_tuple(program, st.type);
+            const Structure* tup = is_tuple(program, target);
             if (!tup) {
                 s.fail("E0102",
                        "tuple destructuring requires a tuple value, found " + display_type(st.type),
@@ -12395,7 +12397,7 @@ class Checker {
             for (const size_t idx : pattern.indices) {
                 listed[idx] = true;
             }
-            for (size_t i = 0; i < tup->fields.size(); ++i) {
+            for (size_t i = 0; i < tup->fields.size() && !by_ref; ++i) {
                 if (listed[i]) {
                     continue;
                 }
@@ -12417,8 +12419,8 @@ class Checker {
             return;
         }
         const auto found =
-            st.type.form == Type::Named && st.type.traits && !st.type.traits->enumeration
-                ? program.structures->find(st.type.name)
+            target.form == Type::Named && target.traits && !target.traits->enumeration
+                ? program.structures->find(target.name)
                 : program.structures->end();
         if (found == program.structures->end() || found->second->tuple) {
             std::string message = "a destructuring `let` needs a struct value, found ";
@@ -12426,30 +12428,31 @@ class Checker {
             s.fail("E0102", message, st.expr->span);
         }
         const Structure& structure = *found->second;
-        std::string_view written = pattern.type.name.str();
-        if (const auto cut = written.find_last_of(":."); cut != std::string_view::npos) {
-            written.remove_prefix(cut + 1);
-        }
-        bool same = written == structure.name;
-        if (same && pattern.type.args) {
-            same = resolve_local(pattern.type, st.span).name == st.type.name;
-        }
-        if (!same) {
-            std::string message = "this pattern destructures '";
-            message += pattern.type.name.str();
-            message += "', but the value is ";
-            message += display_type(st.type);
-            s.fail("E0102", message, st.span);
+        if (!pattern.type.name.empty() && pattern.type.name != "void") {
+            std::string_view written = pattern.type.name.str();
+            if (const auto cut = written.find_last_of(":."); cut != std::string_view::npos) {
+                written.remove_prefix(cut + 1);
+            }
+            bool same = written == structure.name;
+            if (same && pattern.type.args) {
+                same = resolve_local(pattern.type, st.span).name == target.name;
+            }
+            if (!same) {
+                std::string message = "this pattern destructures '";
+                message += pattern.type.name.str();
+                message += "', but the value is ";
+                message += display_type(st.type);
+                s.fail("E0102", message, st.span);
+            }
         }
         const bool foreign = structure.module_name != module.name;
         // Argument-linear instances (`Tag<Txn>` of a `<linear T>` parameter, D869) count as linear
         // too: `..` in a foreign module would otherwise end them silently.
-        if (foreign && (structure.linear || st.type.traits->linear_root)) {
-            fail_unconsumed(st.type,
-                            "a linear struct can be destructured only in its defining module",
-                            st.span);
+        if (!by_ref && foreign && (structure.linear || target.traits->linear_root)) {
+            fail_unconsumed(
+                target, "a linear struct can be destructured only in its defining module", st.span);
         }
-        if (foreign && structure.has_destructor()) {
+        if (!by_ref && foreign && structure.has_destructor()) {
             std::string message = "destructuring '";
             message += structure.name;
             message += "' would skip its destructor; only its defining module may (move the "
@@ -12476,6 +12479,20 @@ class Checker {
                 s.fail("E0102", message, pattern.spans[i]);
             }
             listed[index] = true;
+            if (!by_ref && pattern.names[i] == "_") {
+                if (structure.fields[index].type.contains_linear()) {
+                    s.fail("E0208",
+                           "`_` cannot drop linear field '" + structure.fields[index].name +
+                               "'; bind it and consume it",
+                           pattern.spans[i]);
+                }
+                if (structure.fields[index].type.contains_result()) {
+                    s.fail("E0301",
+                           "`_` cannot drop field '" + structure.fields[index].name +
+                               "' holding a result; bind it and handle it",
+                           pattern.spans[i]);
+                }
+            }
         }
         for (size_t i = 0; i < structure.fields.size(); ++i) {
             if (listed[i]) {
@@ -12490,13 +12507,13 @@ class Checker {
                 message += "'; bind it or end the pattern with `..`";
                 s.fail("E0102", message, st.span);
             }
-            if (field.type.contains_linear()) {
+            if (!by_ref && field.type.contains_linear()) {
                 std::string message = "`..` cannot drop the linear field '";
                 message += field.name;
                 message += "'; bind it and consume it";
                 s.fail("E0208", message, st.span);
             }
-            if (field.type.contains_result()) {
+            if (!by_ref && field.type.contains_result()) {
                 std::string message = "`..` cannot drop the field '";
                 message += field.name;
                 message += "' holding a result; bind it and handle it";
@@ -16985,6 +17002,34 @@ class Checker {
                 exit_guard.clear();
                 bool r = statement(*child);
                 returned = returned || r;
+                if (child->destructure && child->destructure->allow_ref &&
+                    child->type.reference()) {
+                    const std::string ref_op =
+                        child->type.form == Type::MutableReference ? "&mut" : "&";
+                    int depth = 1;
+                    for (size_t j = i + 1; j < st.statements.size() && depth > 0; ++j) {
+                        auto& part = *st.statements[j];
+                        if (part.destructure) {
+                            ++depth;
+                        }
+                        if (part.destructure_end) {
+                            --depth;
+                            continue;
+                        }
+                        if (part.kind == Stmt::Binding && part.expr &&
+                            part.expr->kind == Expr::Move && !part.expr->args.empty() &&
+                            part.expr->args[0]->kind == Expr::Member &&
+                            part.expr->args[0]->args[0]->kind == Expr::Name &&
+                            part.expr->args[0]->args[0]->text == child->name) {
+                            auto borrow = std::make_unique<Expr>();
+                            borrow->kind = Expr::Borrow;
+                            borrow->text = ref_op;
+                            borrow->span = part.expr->span;
+                            borrow->args.push_back(std::move(part.expr->args[0]));
+                            part.expr = std::move(borrow);
+                        }
+                    }
+                }
                 if (child->kind == Stmt::If && !exit_guard.empty()) {
                     feature_guards.push_back(std::move(exit_guard));
                     exit_guard.clear();
