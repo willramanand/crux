@@ -562,7 +562,7 @@ never block a merge.
 - Bounds: 5 h wall cap, per-step timeouts capped by the time left (< 1 min left = SKIP wall cap); gates.ps1 gets
   -TimeoutMin 5 min under the outer kill so it stops its own (and Linux) processes first; outer kill = Process.Kill
   tree + the wsl-pg.sh process group of direct WSL steps. Only PIDs started here.
-- Output: `C:\repos\tmp\nightly\<yyyy-MM-dd>\` (gate logs, `summary.md`: per gate PASS / FAIL / TIMEOUT / SKIP,
+- Output: `C:\repos\tmp\nightly\<yyyy-MM-dd>\` (gate logs, `<yyyy-MM-dd>\summary.md`: per gate PASS / FAIL / TIMEOUT / SKIP,
   seconds, first 5 failing tests, tip sha), `C:\repos\tmp\nightly\latest.md`; rewritten after every step; day dirs
   older than 7 days deleted. Exit 0 always.
 - `-DryRun` prints the plan (commands + timeouts), runs / fetches / writes nothing; `-Only G1,G3,...` runs a subset.
