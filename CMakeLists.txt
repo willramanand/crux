@@ -1047,10 +1047,13 @@ if(BUILD_TESTING)
   # exactly once), each with CRUX_SUITE_SHARD_JOBS workers and PROCESSORS to match, so `ctest -j` packs them
   # beside the other tests instead of one 8-worker test that holds every slot (G3 was 576 s + 951 s serial).
   set(CRUX_SUITE_SHARD_JOBS 2)
+  # Outer hang bound only (each test keeps its own SCALE-d guard): 1500 s default killed conformance-5 at
+  # 1504 s on a 100%-busy host, 2 workers (D-T2.8). The old one-test suite had 8 workers under the same 1500.
+  set(CRUX_SUITE_SHARD_TIMEOUT 3000)
   # Full suites report every failure (no stop at the first failing worker); the fast smoke keeps failfast.
   foreach(shard RANGE 5)
     add_test(NAME conformance-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work-${shard}")
-    set_tests_properties(conformance-${shard} PROPERTIES PROCESSORS ${CRUX_SUITE_SHARD_JOBS}
+    set_tests_properties(conformance-${shard} PROPERTIES PROCESSORS ${CRUX_SUITE_SHARD_JOBS} TIMEOUT ${CRUX_SUITE_SHARD_TIMEOUT}
       ENVIRONMENT "CRUX_TEST_NO_FAILFAST=1;CRUX_TEST_SHARD=${shard}/6;CRUX_TEST_JOBS=${CRUX_SUITE_SHARD_JOBS}")
   endforeach()
   # Programmer's manual doc-tests (docs/architecture/manual.md): every ```crux block in docs/manual/*.md is
@@ -1147,7 +1150,7 @@ if(BUILD_TESTING)
   foreach(shard RANGE 7)
     add_test(NAME ir-sink-equivalence-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sink-work-${shard}")
     set_tests_properties(ir-sink-equivalence-${shard} PROPERTIES LABELS sink PROCESSORS ${CRUX_SUITE_SHARD_JOBS}
-      ENVIRONMENT "CRUX_INTERNAL_SINK_CHECK=1;CRUX_TEST_NO_FAILFAST=1;CRUX_TEST_SHARD=${shard}/8;CRUX_TEST_JOBS=${CRUX_SUITE_SHARD_JOBS}")
+      TIMEOUT ${CRUX_SUITE_SHARD_TIMEOUT} ENVIRONMENT "CRUX_INTERNAL_SINK_CHECK=1;CRUX_TEST_NO_FAILFAST=1;CRUX_TEST_SHARD=${shard}/8;CRUX_TEST_JOBS=${CRUX_SUITE_SHARD_JOBS}")
   endforeach()
   # Borrow-checker loops needing 261+ fixpoint rounds (two minutes in Debug): its own test so
   # it runs beside conformance instead of lengthening it, and stays out of the fast subset.
@@ -1363,4 +1366,21 @@ if(BUILD_TESTING)
     get_property(crux_all_tests DIRECTORY PROPERTY TESTS)
     set_property(TEST ${crux_all_tests} APPEND PROPERTY ENVIRONMENT CRUX_SANITIZER_CPU_FACTOR=3)
   endif()
+  # T2 (D-T2.7): ctest -j starts tests in descending COST. Its measured history (Testing/Temporary/
+  # CTestCostData.txt) is empty in every fresh worktree build, so without a hint the long suites start in
+  # test-number order and the tail of G3 is one long test running alone. Seconds from a contended -j 8 G3
+  # (gate-speed-t1.md `### T2`); only the order matters, history replaces them after a full run.
+  set(crux_test_costs
+    conformance-0 800 conformance-1 800 conformance-2 800 conformance-3 800 conformance-4 800 conformance-5 800
+    ir-sink-equivalence-0 600 ir-sink-equivalence-1 600 ir-sink-equivalence-2 600 ir-sink-equivalence-3 600
+    ir-sink-equivalence-4 600 ir-sink-equivalence-5 600 ir-sink-equivalence-6 600 ir-sink-equivalence-7 600
+    borrow-diff-slow 870 gen-project 535 lsp-incremental-full 500 vendor-repro-net 430
+    vendor-aws-lc-upstream 370 bench-builds 350 borrow-harness 270 fmt-cx-layout 270 vendor-curl 265
+    project-tool-2 230 borrow-model-slow 200 bind-c-sdk 185)
+  while(crux_test_costs)
+    list(POP_FRONT crux_test_costs crux_cost_name crux_cost_seconds)
+    if(TEST ${crux_cost_name})
+      set_tests_properties(${crux_cost_name} PROPERTIES COST ${crux_cost_seconds})
+    endif()
+  endwhile()
 endif()
