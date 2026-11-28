@@ -1,0 +1,175 @@
+/// Watch event types and pure time-injected `Debouncer` (`docs/architecture/vortex-mid-gaps.md`, RO.3).
+///
+/// Layer: os.
+module std::fs::debounce;
+
+import std::collection::ArrayList;
+import std::path::Path;
+import std::slice;
+import std::time::Duration;
+import std::time::Instant;
+
+/// Kind of filesystem change observed by a `Watcher`.
+pub enum WatchKind {
+    created,
+    modified,
+    removed,
+    renamed {
+        pub from: Path,
+    },
+    overflow,
+}
+
+/// One filesystem watch event.
+pub struct WatchEvent {
+    pub kind: WatchKind;
+    pub path: Path;
+}
+
+struct PendingEvent {
+    kind: WatchKind;
+    path: Path;
+    at: Instant;
+}
+
+/// Coalesces rapid bursts of watch events over a sliding per-path `Duration` window.
+pub struct Debouncer {
+    window: Duration;
+    entries: ArrayList<PendingEvent>;
+}
+
+fn path_eq(a: &Path, b: &Path): bool {
+    return slice::eq<u8>(a.as_bytes(), b.as_bytes());
+}
+
+fn kind_tag(k: &WatchKind): u8 {
+    return match k {
+        .created => 1,
+        .modified => 2,
+        .removed => 3,
+        .renamed { from: _ } => 4,
+        .overflow => 5,
+    };
+}
+
+/// Creates a `Debouncer` that holds non-overflow events for `window` before emitting.
+pub fn Debouncer.new(window: Duration): Self {
+    return Debouncer { window: window, entries: ArrayList<PendingEvent>.new() };
+}
+
+fn Debouncer.find_path(self: &Self, p: &Path): usize? {
+    for (var i: usize = 0; i < self.entries.len(); i += 1) {
+        if (kind_tag(&self.entries[i].kind) != 5 && path_eq(&self.entries[i].path, p)) {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// Pushes a raw `WatchEvent` recorded at timestamp `now` and folds coalesced transitions.
+pub fn Debouncer.push(self: &mut Self, event: WatchEvent, now: Instant) {
+    var path = move event.path;
+    var kind = move event.kind;
+    let ktag = kind_tag(&kind);
+    if (ktag == 5) {
+        self.entries.push(PendingEvent { kind: .overflow, path: move path, at: now });
+        return;
+    }
+
+    if (ktag == 4) {
+        var orig_from = Path.from("");
+        match move kind {
+            .renamed { from } => { orig_from = move from; },
+            _ => {},
+        }
+        let target_idx = self.find_path(&path);
+        if let from_idx = self.find_path(&orig_from) {
+            let from_entry = self.entries.remove(from_idx);
+            let ftag = kind_tag(&from_entry.kind);
+            if (ftag == 1) {
+                if let ti = self.find_path(&path) {
+                    discard self.entries.remove(ti);
+                    self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
+                } else if (target_idx != null) {
+                    self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
+                } else {
+                    self.entries.push(PendingEvent { kind: .created, path: move path, at: now });
+                }
+                return;
+            }
+            if (ftag == 4) {
+                var chain_from = Path.from("");
+                match move from_entry.kind {
+                    .renamed { from } => { chain_from = move from; },
+                    _ => {},
+                }
+                if let ti = self.find_path(&path) {
+                    discard self.entries.remove(ti);
+                }
+                self.entries.push(PendingEvent {
+                    kind: .renamed { from: move chain_from },
+                    path: move path,
+                    at: now,
+                });
+                return;
+            }
+            if (ftag == 2) {
+                if let ti = self.find_path(&path) {
+                    discard self.entries.remove(ti);
+                }
+                self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
+                return;
+            }
+        }
+        if let ti = self.find_path(&path) {
+            discard self.entries.remove(ti);
+            self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
+            return;
+        }
+        self.entries.push(PendingEvent {
+            kind: .renamed { from: move orig_from },
+            path: move path,
+            at: now,
+        });
+        return;
+    }
+
+    if let idx = self.find_path(&path) {
+        let prev_tag = kind_tag(&self.entries[idx].kind);
+        if (prev_tag == 1 && ktag == 2) {
+            self.entries[idx].at = now;
+            return;
+        }
+        if (prev_tag == 1 && ktag == 3) {
+            discard self.entries.remove(idx);
+            return;
+        }
+        if (prev_tag == 2 && ktag == 3) {
+            self.entries[idx].kind = .removed;
+            self.entries[idx].at = now;
+            return;
+        }
+        if (prev_tag == 3 && (ktag == 1 || ktag == 2)) {
+            self.entries[idx].kind = .modified;
+            self.entries[idx].at = now;
+            return;
+        }
+        if (ktag == 2 && prev_tag == 2) {
+            self.entries[idx].at = now;
+            return;
+        }
+        discard self.entries.remove(idx);
+    }
+    self.entries.push(PendingEvent { kind: move kind, path: move path, at: now });
+}
+
+/// Pops the earliest event whose dwell time `now - at >= window` (always `now >= at` monotonic).
+pub fn Debouncer.ready(self: &mut Self, now: Instant): WatchEvent? {
+    for (var i: usize = 0; i < self.entries.len(); i += 1) {
+        if (kind_tag(&self.entries[i].kind) == 5 || now.duration_since(self.entries[i].at) >= self.window) {
+            var e = self.entries.remove(i);
+            return WatchEvent { kind: move e.kind, path: move e.path };
+        }
+    }
+    return null;
+}

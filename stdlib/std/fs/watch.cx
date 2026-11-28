@@ -1,0 +1,674 @@
+/// Cross-platform directory watcher (`Watcher`), polling backend, and async `changed` (`docs/architecture/vortex-mid-gaps.md`, RO.3).
+///
+/// Layer: os.
+module std::fs::watch;
+
+import std::collection::ArrayList;
+import std::ffi::OsString;
+import std::fs::debounce as deb_mod;
+import std::io;
+import std::os::WaitHandle;
+import std::path::Path;
+import std::path::PathLike;
+import std::path::PathView;
+import std::slice;
+@target::family("posix")
+import std::sys::posix as sys;
+@target::os("windows")
+import std::sys::windows as sys;
+import std::task;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+pub import std::fs::debounce::Debouncer;
+pub import std::fs::debounce::WatchEvent;
+pub import std::fs::debounce::WatchKind;
+
+/// Options controlling `Watcher.new`.
+pub struct WatchOptions {
+    pub recursive: bool;
+    pub max_queued_events: usize;
+}
+
+/// Default watch options (`recursive = true`, `max_queued_events = 4096`).
+pub fn WatchOptions.new(): Self {
+    return WatchOptions { recursive: true, max_queued_events: 4096 };
+}
+
+fn io_err(code: i32): io::Error {
+    if (code == sys::NO_MEMORY) {
+        return io::Error { kind: .out_of_memory, code: 0 };
+    }
+    return io::Error.from_os(code);
+}
+
+struct PollEntry {
+    path: Path;
+    sec: i64;
+    nsec: u32;
+    size: u64;
+    is_dir: bool;
+}
+
+struct WatchDirEntry {
+    wd: i32;
+    dir: Path;
+}
+
+/// Native or polling recursive filesystem watcher.
+pub struct Watcher {
+    root: Path;
+    opts: WatchOptions;
+    queue: ArrayList<WatchEvent>;
+    has_overflowed: bool;
+    is_polling: bool;
+    poll_interval: Duration;
+    last_poll: Instant;
+    snapshot: ArrayList<PollEntry>;
+    // Native OS state
+    dir_handle: usize;
+    wait_obj: WaitHandle?;
+    raw_buf: ArrayList<u8>;
+    ol_buf: ArrayList<u8>;
+    armed: bool;
+    // Linux inotify wd -> Path map
+    wd_map: ArrayList<WatchDirEntry>;
+}
+
+fn Watcher.push_event(self: &mut Self, ev: WatchEvent) {
+    if (self.opts.max_queued_events > 0 && self.queue.len() >= self.opts.max_queued_events) {
+        if (!self.has_overflowed) {
+            self.has_overflowed = true;
+            self.queue.push(WatchEvent { kind: .overflow, path: Path.from_os(OsString.new()) });
+        }
+        return;
+    }
+    self.queue.push(move ev);
+}
+
+fn collect_snapshot(root: &Path, recursive: bool, out: &mut ArrayList<PollEntry>) fails io::Error {
+    var stack = ArrayList<Path>.new();
+    stack.push(Path.from_os(os_copy(root.as_bytes())));
+    while (stack.len() > 0) {
+        if let dir = stack.pop() {
+            var names = ArrayList<OsString>.new();
+            var kinds = ArrayList<u8>.new();
+            match sys::read_dir(dir.as_bytes(), &mut names, &mut kinds) {
+                ok() => {},
+                err(ec) => { return err(io_err(ec)); },
+            }
+            for (var i: usize = 0; i < names.len(); i += 1) {
+                var child = dir.view().join(PathView.from_bytes(names[i].as_bytes()));
+                match sys::stat_path(child.as_bytes(), false) {
+                    ok(st) => {
+                        let is_d = st.kind == sys::KIND_DIR;
+                        if (is_d && recursive) {
+                            stack.push(Path.from_os(os_copy(child.as_bytes())));
+                        }
+                        out.push(PollEntry {
+                            path: move child,
+                            sec: st.sec,
+                            nsec: st.nsec,
+                            size: st.size,
+                            is_dir: is_d,
+                        });
+                    },
+                    err(_e) => {},
+                }
+            }
+        }
+    }
+    return ok();
+}
+
+fn os_copy(bytes: Slice<u8>): OsString {
+    var v = ArrayList<u8>.new();
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        v.push(bytes[i]);
+    }
+    return OsString.from_bytes(move v);
+}
+
+fn path_eq(a: &Path, b: &Path): bool {
+    return slice::eq<u8>(a.as_bytes(), b.as_bytes());
+}
+
+fn find_poll_entry(list: &ArrayList<PollEntry>, p: &Path): usize? {
+    for (var i: usize = 0; i < list.len(); i += 1) {
+        if (path_eq(&list[i].path, p)) {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// Opens a native filesystem watcher rooted at `root`.
+pub fn Watcher.new<ref P: PathLike>(root: P, options: WatchOptions): Self fails io::Error {
+    return watcher_new_view(root.as_path_view(), options);
+}
+
+fn watcher_new_view(root: PathView, options: WatchOptions): Watcher fails io::Error {
+    var abs_buf = ArrayList<u8>.new();
+    @target::os("windows") {
+        match sys::full_path(root.as_bytes(), &mut abs_buf) {
+            ok() => {},
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        for (var i: usize = 0; i < root.as_bytes().len(); i += 1) {
+            abs_buf.push(root.as_bytes()[i]);
+        }
+    }
+    let root_path = Path.from_os(OsString.from_bytes(move abs_buf));
+
+    var raw_buf = ArrayList<u8>.new();
+    match raw_buf.try_resize_zeroed(65536) {
+        ok() => {},
+        err(_ae) => { return err(io::Error { kind: .out_of_memory, code: 0 }); },
+    }
+    var ol_buf = ArrayList<u8>.new();
+    match ol_buf.try_resize_zeroed(32) {
+        ok() => {},
+        err(_ae) => { return err(io::Error { kind: .out_of_memory, code: 0 }); },
+    }
+
+    var w = Watcher {
+        root: move root_path,
+        opts: options,
+        queue: ArrayList<WatchEvent>.new(),
+        has_overflowed: false,
+        is_polling: false,
+        poll_interval: Duration.from_millis(0),
+        last_poll: Instant.now(),
+        snapshot: ArrayList<PollEntry>.new(),
+        dir_handle: 0,
+        wait_obj: null,
+        raw_buf: move raw_buf,
+        ol_buf: move ol_buf,
+        armed: false,
+        wd_map: ArrayList<WatchDirEntry>.new(),
+    };
+
+    @target::os("windows") {
+        var dir_h: usize = 0;
+        match sys::watch_dir_open(w.root.as_bytes()) {
+            ok(h) => { dir_h = h; },
+            err(ec) => { return err(io_err(ec)); },
+        }
+        var ev_h: usize = 0;
+        match sys::event_create() {
+            ok(h) => { ev_h = h; },
+            err(ec) => {
+                sys::close_handle(dir_h);
+                return err(io_err(ec));
+            },
+        }
+        w.dir_handle = dir_h;
+        unsafe {
+            w.wait_obj = WaitHandle.from_raw(ev_h);
+        }
+        try watcher_arm_win(&mut w);
+        return ok(move w);
+    }
+
+    @target::family("posix") {
+        var infd: usize = 0;
+        match sys::inotify_open() {
+            ok(fd) => { infd = fd; },
+            err(ec) => { return err(io_err(ec)); },
+        }
+        unsafe {
+            w.wait_obj = WaitHandle.from_raw(infd as i32);
+        }
+        w.dir_handle = infd;
+        let root_copy = Path.from_os(os_copy(w.root.as_bytes()));
+        match posix_add_tree(&mut w, root_copy) {
+            ok() => {},
+            err(e) => { return err(e); },
+        }
+        return ok(move w);
+    }
+}
+
+@target::family("posix")
+fn posix_add_tree(w: &mut Watcher, dir: Path) fails io::Error {
+    var wd: i32 = 0;
+    match sys::inotify_add(w.dir_handle, dir.as_bytes()) {
+        ok(v) => { wd = v; },
+        err(ec) => { return err(io_err(ec)); },
+    }
+    var seen = false;
+    for (var i: usize = 0; i < w.wd_map.len(); i += 1) {
+        if (w.wd_map[i].wd == wd) { seen = true; }
+    }
+    if (!seen) {
+        w.wd_map.push(WatchDirEntry { wd: wd, dir: Path.from_os(os_copy(dir.as_bytes())) });
+    }
+    if (w.opts.recursive) {
+        var names = ArrayList<OsString>.new();
+        var kinds = ArrayList<u8>.new();
+        if (match sys::read_dir(dir.as_bytes(), &mut names, &mut kinds) { ok() => true, err(_) => false, }) {
+            for (var i: usize = 0; i < names.len(); i += 1) {
+                var sub = dir.view().join(PathView.from_bytes(names[i].as_bytes()));
+                if let st = sys::stat_path(sub.as_bytes(), false) {
+                    if (st.kind == sys::KIND_DIR) {
+                        try posix_add_tree(w, move sub);
+                    }
+                }
+            }
+        }
+    }
+    return ok();
+}
+
+@target::os("windows")
+fn watcher_arm_win(w: &mut Watcher) fails io::Error {
+    var ev_h: usize = 0;
+    if let wo = &w.wait_obj {
+        ev_h = wo.as_raw();
+    }
+    match sys::watch_dir_arm(
+        w.dir_handle,
+        w.opts.recursive,
+        w.raw_buf.as_mut_slice(),
+        w.ol_buf.as_mut_slice(),
+        ev_h
+    ) {
+        ok() => {
+            w.armed = true;
+            return ok();
+        },
+        err(ec) => { return err(io_err(ec)); },
+    }
+}
+
+/// Opens a stat-scanning polling watcher for filesystems without kernel events (e.g., drvfs/NFS).
+pub fn Watcher.polling<ref P: PathLike>(root: P, interval: Duration): Self fails io::Error {
+    return watcher_polling_view(root.as_path_view(), interval);
+}
+
+fn watcher_polling_view(root: PathView, interval: Duration): Watcher fails io::Error {
+    let root_path = Path.from_os(os_copy(root.as_bytes()));
+    var snap = ArrayList<PollEntry>.new();
+    try collect_snapshot(&root_path, true, &mut snap);
+    return ok(Watcher {
+        root: move root_path,
+        opts: WatchOptions.new(),
+        queue: ArrayList<WatchEvent>.new(),
+        has_overflowed: false,
+        is_polling: true,
+        poll_interval: interval,
+        last_poll: Instant.now(),
+        snapshot: move snap,
+        dir_handle: 0,
+        wait_obj: null,
+        raw_buf: ArrayList<u8>.new(),
+        ol_buf: ArrayList<u8>.new(),
+        armed: false,
+        wd_map: ArrayList<WatchDirEntry>.new(),
+    });
+}
+
+drop fn Watcher(self: &mut Watcher) {
+    @target::os("windows") {
+        if (!self.is_polling && self.dir_handle != 0) {
+            if (self.armed) {
+                self.armed = false;
+                sys::watch_dir_cancel_and_close(self.dir_handle, self.ol_buf.as_mut_slice());
+            } else {
+                sys::close_handle(self.dir_handle);
+            }
+            self.dir_handle = 0;
+        }
+    }
+}
+
+fn Watcher.poll_scan_once(self: &mut Self) fails io::Error {
+    var next_snap = ArrayList<PollEntry>.new();
+    try collect_snapshot(&self.root, self.opts.recursive, &mut next_snap);
+
+    for (var i: usize = 0; i < next_snap.len(); i += 1) {
+        let cur = &next_snap[i];
+        if let old_i = find_poll_entry(&self.snapshot, &cur.path) {
+            let old = &self.snapshot[old_i];
+            if (!cur.is_dir && (old.sec != cur.sec || old.nsec != cur.nsec || old.size != cur.size)) {
+                self.push_event(WatchEvent {
+                    kind: .modified,
+                    path: Path.from_os(os_copy(cur.path.as_bytes())),
+                });
+            }
+        } else {
+            self.push_event(WatchEvent {
+                kind: .created,
+                path: Path.from_os(os_copy(cur.path.as_bytes())),
+            });
+        }
+    }
+    var removed_paths = ArrayList<Path>.new();
+    for (var i: usize = 0; i < self.snapshot.len(); i += 1) {
+        let old = &self.snapshot[i];
+        if (find_poll_entry(&next_snap, &old.path) == null) {
+            removed_paths.push(Path.from_os(os_copy(old.path.as_bytes())));
+        }
+    }
+    while (removed_paths.len() > 0) {
+        if let rp = removed_paths.pop() {
+            self.push_event(WatchEvent { kind: .removed, path: move rp });
+        }
+    }
+    self.snapshot = move next_snap;
+    self.last_poll = Instant.now();
+    return ok();
+}
+
+@target::os("windows")
+fn watcher_drain_win(w: &mut Watcher, got: usize) {
+    if (got == 0) {
+        w.push_event(WatchEvent { kind: .overflow, path: Path.from_os(OsString.new()) });
+        return;
+    }
+    var actions = ArrayList<u32>.new();
+    var names = ArrayList<OsString>.new();
+    sys::decode_win32_watch_bytes(w.raw_buf.as_slice()[0..got], &mut actions, &mut names);
+
+    var pending_old: Path? = null;
+    for (var i: usize = 0; i < actions.len(); i += 1) {
+        let act = actions[i];
+        var full = w.root.view().join(PathView.from_bytes(names[i].as_bytes()));
+        var prev = move pending_old;
+        pending_old = null;
+        if (act == 4) {
+            if let stale = move prev {
+                w.push_event(WatchEvent { kind: .removed, path: move stale });
+            }
+            pending_old = move full;
+        } else if (act == 5) {
+            if let old_p = move prev {
+                w.push_event(WatchEvent {
+                    kind: .renamed { from: move old_p },
+                    path: move full,
+                });
+            } else {
+                w.push_event(WatchEvent { kind: .created, path: move full });
+            }
+        } else {
+            if let stale = move prev {
+                w.push_event(WatchEvent { kind: .removed, path: move stale });
+            }
+            if (act == 1) {
+                w.push_event(WatchEvent { kind: .created, path: move full });
+            } else if (act == 2) {
+                w.push_event(WatchEvent { kind: .removed, path: move full });
+            } else if (act == 3) {
+                w.push_event(WatchEvent { kind: .modified, path: move full });
+            }
+        }
+    }
+    if let trailing_old = move pending_old {
+        w.push_event(WatchEvent { kind: .removed, path: move trailing_old });
+    }
+}
+
+@target::family("posix")
+fn watcher_drain_posix(w: &mut Watcher) fails io::Error {
+    var got: usize = 0;
+    match sys::inotify_read(w.dir_handle, w.raw_buf.as_mut_slice()) {
+        ok(n) => { got = n; },
+        err(ec) => { return err(io_err(ec)); },
+    }
+    if (got == 0) {
+        return ok();
+    }
+    var wds = ArrayList<i32>.new();
+    var masks = ArrayList<u32>.new();
+    var cookies = ArrayList<u32>.new();
+    var names = ArrayList<OsString>.new();
+    sys::decode_inotify_bytes(
+        w.raw_buf.as_slice()[0..got],
+        &mut wds,
+        &mut masks,
+        &mut cookies,
+        &mut names
+    );
+
+    var old_cookie: u32 = 0;
+    var pending_old: Path? = null;
+    for (var i: usize = 0; i < wds.len(); i += 1) {
+        let mask = masks[i];
+        let cookie = cookies[i];
+        // IN_Q_OVERFLOW = 0x4000 (16384)
+        if ((mask & 16384) != 0) {
+            w.push_event(WatchEvent { kind: .overflow, path: Path.from_os(OsString.new()) });
+            continue;
+        }
+        var base = Path.from_os(os_copy(w.root.as_bytes()));
+        for (var wi: usize = 0; wi < w.wd_map.len(); wi += 1) {
+            if (w.wd_map[wi].wd == wds[i]) {
+                base = Path.from_os(os_copy(w.wd_map[wi].dir.as_bytes()));
+                break;
+            }
+        }
+        var full = move base;
+        if (names[i].len() > 0) {
+            full = full.view().join(PathView.from_bytes(names[i].as_bytes()));
+        }
+        // IN_MOVED_FROM=64, IN_MOVED_TO=128, IN_CREATE=256, IN_DELETE=512, IN_MODIFY=2, IN_CLOSE_WRITE=8, IN_ISDIR=1073741824
+        var prev = move pending_old;
+        pending_old = null;
+        if ((mask & 64) != 0) {
+            if let stale = move prev {
+                w.push_event(WatchEvent { kind: .removed, path: move stale });
+            }
+            old_cookie = cookie;
+            pending_old = move full;
+        } else if ((mask & 128) != 0) {
+            if let old_p = move prev {
+                if (old_cookie == cookie) {
+                    w.push_event(WatchEvent { kind: .renamed { from: move old_p }, path: move full });
+                } else {
+                    w.push_event(WatchEvent { kind: .removed, path: move old_p });
+                    w.push_event(WatchEvent { kind: .created, path: move full });
+                }
+            } else {
+                w.push_event(WatchEvent { kind: .created, path: move full });
+            }
+        } else {
+            if let stale = move prev {
+                w.push_event(WatchEvent { kind: .removed, path: move stale });
+            }
+            if ((mask & 256) != 0) {
+                if (w.opts.recursive && (mask & 1073741824) != 0) {
+                    let sub_copy = Path.from_os(os_copy(full.as_bytes()));
+                    discard posix_add_tree(w, move sub_copy);
+                }
+                w.push_event(WatchEvent { kind: .created, path: move full });
+            } else if ((mask & 512) != 0) {
+                w.push_event(WatchEvent { kind: .removed, path: move full });
+            } else if ((mask & 10) != 0) {
+                w.push_event(WatchEvent { kind: .modified, path: move full });
+            }
+        }
+    }
+    if let trailing = move pending_old {
+        w.push_event(WatchEvent { kind: .removed, path: move trailing });
+    }
+    return ok();
+}
+
+/// Returns the next filesystem event, waiting at most `timeout` (`null` waits indefinitely).
+pub fn Watcher.next(self: &mut Self, timeout: Duration?): WatchEvent? fails io::Error {
+    if (self.queue.len() > 0) {
+        self.has_overflowed = false;
+        return ok(self.queue.remove(0));
+    }
+
+    if (self.is_polling) {
+        let start = Instant.now();
+        while (true) {
+            try self.poll_scan_once();
+            if (self.queue.len() > 0) {
+                self.has_overflowed = false;
+                return ok(self.queue.remove(0));
+            }
+            if let limit = timeout {
+                if (start.elapsed() >= limit) {
+                    return ok(null);
+                }
+            }
+            var wait_dur = self.poll_interval;
+            if let limit = timeout {
+                let rem = limit.saturating_sub(start.elapsed());
+                if (rem < wait_dur) {
+                    wait_dur = rem;
+                }
+            }
+            thread::sleep(wait_dur);
+        }
+    }
+
+    @target::os("windows") {
+        let deadline_start = Instant.now();
+        while (true) {
+            var got: usize? = null;
+            match sys::watch_dir_poll(self.dir_handle, self.ol_buf.as_mut_slice()) {
+                ok(v) => { got = v; },
+                err(ec) => { return err(io_err(ec)); },
+            }
+            if let n = got {
+                self.armed = false;
+                watcher_drain_win(self, n);
+                try watcher_arm_win(self);
+                if (self.queue.len() > 0) {
+                    self.has_overflowed = false;
+                    return ok(self.queue.remove(0));
+                }
+            }
+            if let w = &self.wait_obj {
+                var slice_wait: Duration? = timeout;
+                if let limit = timeout {
+                    let el = deadline_start.elapsed();
+                    if (el >= limit) {
+                        return ok(null);
+                    }
+                    slice_wait = limit.saturating_sub(el);
+                }
+                if let dur = slice_wait {
+                    let wr = try w.wait(dur);
+                    if (!wr.is_signalled()) {
+                        return ok(null);
+                    }
+                } else {
+                    try w.wait_forever();
+                }
+            } else {
+                return ok(null);
+            }
+        }
+    }
+
+    @target::family("posix") {
+        let deadline_start = Instant.now();
+        while (true) {
+            try watcher_drain_posix(self);
+            if (self.queue.len() > 0) {
+                self.has_overflowed = false;
+                return ok(self.queue.remove(0));
+            }
+            if let w = &self.wait_obj {
+                var slice_wait: Duration? = timeout;
+                if let limit = timeout {
+                    let el = deadline_start.elapsed();
+                    if (el >= limit) {
+                        return ok(null);
+                    }
+                    slice_wait = limit.saturating_sub(el);
+                }
+                if let dur = slice_wait {
+                    let wr = try w.wait(dur);
+                    if (!wr.is_signalled()) {
+                        return ok(null);
+                    }
+                } else {
+                    try w.wait_forever();
+                }
+            } else {
+                return ok(null);
+            }
+        }
+    }
+}
+
+/// Outcome of `Watcher.changed()`.
+pub enum WatchOutcome {
+    event {
+        pub event: WatchEvent,
+    },
+    error {
+        pub error: io::Error,
+    },
+}
+
+/// Async wait operation returned by `Watcher.changed()`.
+pub ref struct WatchNext impl task::Operation {
+    watcher: &mut Watcher;
+    reg: task::Registration?;
+}
+
+type WatchNext.Output = WatchOutcome;
+
+/// Polls until a filesystem event is ready or registers with the reactor.
+pub fn WatchNext.poll(self: &mut Self, cx: &mut task::Context): task::Poll<WatchOutcome> {
+    match (*self.watcher).next(Duration.from_millis(0)) {
+        ok(maybe) => {
+            if let ev = move maybe {
+                self.reg = null;
+                return task::Poll<WatchOutcome>.ready { value: .event { event: move ev } };
+            }
+        },
+        err(e) => {
+            self.reg = null;
+            return task::Poll<WatchOutcome>.ready { value: .error { error: e } };
+        },
+    }
+    self.reg = null;
+    if let w = &self.watcher.wait_obj {
+        match cx.register(w) {
+            ok(r) => {
+                if (r == null) {
+                    match (*self.watcher).next(null) {
+                        ok(maybe) => {
+                            if let ev = move maybe {
+                                return task::Poll<WatchOutcome>.ready { value: .event { event: move ev } };
+                            }
+                        },
+                        err(e) => {
+                            return task::Poll<WatchOutcome>.ready { value: .error { error: e } };
+                        },
+                    }
+                    return task::Poll<WatchOutcome>.pending;
+                }
+                self.reg = move r;
+                return task::Poll<WatchOutcome>.pending;
+            },
+            err(e) => { return task::Poll<WatchOutcome>.ready { value: .error { error: e } }; },
+        }
+    }
+    match (*self.watcher).next(null) {
+        ok(maybe) => {
+            if let ev = move maybe {
+                return task::Poll<WatchOutcome>.ready { value: .event { event: move ev } };
+            }
+        },
+        err(e) => {
+            return task::Poll<WatchOutcome>.ready { value: .error { error: e } };
+        },
+    }
+    return task::Poll<WatchOutcome>.pending;
+}
+
+/// Returns an async `task::Operation` resolving to the next watch event.
+pub fn Watcher.changed(self: &mut Self): WatchNext from self {
+    return WatchNext { watcher: move self, reg: null };
+}

@@ -234,4 +234,54 @@ int crux_rt_pidfd_open(int pid) {
     return -ENOSYS;
 #endif
 }
+
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
+
+// Opens an inotify instance (`IN_NONBLOCK | IN_CLOEXEC`), or `-ENOSYS`.
+int crux_rt_inotify_init(void) {
+#ifdef __linux__
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    return fd >= 0 ? fd : -errno;
+#else
+    return -ENOSYS;
+#endif
+}
+
+// Adds an inotify watch for `path`, returning watch descriptor `>= 0` or `-errno`.
+int crux_rt_inotify_add_watch(int fd, const char* path) {
+#ifdef __linux__
+    uint32_t mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM |
+                    IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF;
+    int wd = inotify_add_watch(fd, path, mask);
+    return wd >= 0 ? wd : -errno;
+#else
+    (void)fd;
+    (void)path;
+    return -ENOSYS;
+#endif
+}
+
+// Reads queued inotify bytes (`>= 0`, 0 on EAGAIN), or `-errno`.
+int crux_rt_inotify_read(int fd, unsigned char* buf, size_t cap) {
+#ifdef __linux__
+    ssize_t n = 0;
+    do {
+        n = read(fd, buf, cap);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return 0;
+        }
+        return -errno;
+    }
+    return (int)n;
+#else
+    (void)fd;
+    (void)buf;
+    (void)cap;
+    return -ENOSYS;
+#endif
+}
 #endif

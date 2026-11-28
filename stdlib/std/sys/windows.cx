@@ -2858,3 +2858,156 @@ pub(std) fn drain_two_pipes(
     close_handle(ev_err as usize);
     return ok();
 }
+
+// ---- Directory change watching (RO.3, ReadDirectoryChangesW) ----
+
+extern C fn ReadDirectoryChangesW(
+    dir: c_size,
+    buf: u8*,
+    buf_len: u32,
+    watch_subtree: c_int,
+    notify_filter: u32,
+    bytes_returned: u32*,
+    overlapped: u8*,
+    completion: c_size
+): c_int;
+extern C fn CancelIoEx(file: c_size, overlapped: u8*?): c_int;
+
+const FILE_LIST_DIRECTORY: u32 = 1;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 33554432;
+const WATCH_NOTIFY_FILTER: u32 = 91; // FILE_NAME|DIR_NAME|SIZE|LAST_WRITE|CREATION
+
+/// Opens directory `path` for overlapped change notifications.
+pub(std) fn watch_dir_open(path: Slice<u8>): usize fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var h: c_size = 0;
+    var code: u32 = 0;
+    let ws = wide.as_slice();
+    unsafe {
+        h = CreateFileW(
+            ws.as_ptr(),
+            FILE_LIST_DIRECTORY,
+            7, // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            0,
+            3, // OPEN_EXISTING
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            0
+        );
+        if (h as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (h as usize == INVALID_HANDLE) {
+        return err(win32_code(code));
+    }
+    return ok(h as usize);
+}
+
+/// Arms an asynchronous `ReadDirectoryChangesW` into `buf` with `ol` / manual-reset `ev`.
+pub(std) fn watch_dir_arm(
+    dir: usize,
+    recursive: bool,
+    buf: SliceMut<u8>,
+    ol: SliceMut<u8>,
+    ev: usize
+) fails i32 {
+    for (var i: usize = 0; i < 32; i += 1) {
+        ol[i] = 0;
+    }
+    write_le64(ol, 24, ev as u64);
+    var dummy: u32 = 0;
+    var rec: c_int = 0;
+    if (recursive) {
+        rec = 1;
+    }
+    var ok_r: c_int = 0;
+    var code: u32 = 0;
+    unsafe {
+        ok_r = ReadDirectoryChangesW(
+            dir,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            rec,
+            WATCH_NOTIFY_FILTER,
+            &raw mut dummy,
+            ol.as_mut_ptr(),
+            0
+        );
+        if (ok_r == 0) {
+            code = GetLastError();
+        }
+    }
+    if (ok_r == 0 && code != ERROR_IO_PENDING) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Checks if an armed `ReadDirectoryChangesW` has completed (`null` if still pending).
+pub(std) fn watch_dir_poll(dir: usize, ol: SliceMut<u8>): usize? fails i32 {
+    var got: u32 = 0;
+    var ok_g: c_int = 0;
+    var code: u32 = 0;
+    unsafe {
+        ok_g = GetOverlappedResult(dir, ol.as_mut_ptr(), &raw mut got, 0);
+        if (ok_g == 0) {
+            code = GetLastError();
+        }
+    }
+    if (ok_g != 0) {
+        return ok(got as usize);
+    }
+    if (code == ERROR_IO_INCOMPLETE) {
+        return ok(null);
+    }
+    return err(win32_code(code));
+}
+
+/// Cancels any pending overlapped watch on `dir`, drains completion, and closes `dir`.
+pub(std) fn watch_dir_cancel_and_close(dir: usize, ol: SliceMut<u8>) {
+    var got: u32 = 0;
+    unsafe {
+        if (CancelIoEx(dir, ol.as_mut_ptr()) != 0) {
+            GetOverlappedResult(dir, ol.as_mut_ptr(), &raw mut got, 1);
+        }
+    }
+    close_handle(dir);
+}
+
+/// Bounds-checked parser for Win32 `FILE_NOTIFY_INFORMATION` records.
+pub(std) fn decode_win32_watch_bytes(
+    bytes: Slice<u8>,
+    out_actions: &mut ArrayList<u32>,
+    out_names: &mut ArrayList<OsString>
+) {
+    var off: usize = 0;
+    while (off + 12 <= bytes.len()) {
+        let next = le32(bytes, off) as usize;
+        let action = le32(bytes, off + 4);
+        let name_bytes = le32(bytes, off + 8) as usize;
+        if ((name_bytes % 2) != 0 || off + 12 + name_bytes > bytes.len()) {
+            break;
+        }
+        let ulen = name_bytes / 2;
+        var u16s = ArrayList<u16>.new();
+        for (var i: usize = 0; i < ulen; i += 1) {
+            let p = off + 12 + i * 2;
+            let u = (bytes[p] as u16) | ((bytes[p + 1] as u16) << 8);
+            u16s.push(u);
+        }
+        var wtf8 = ArrayList<u8>.new();
+        discard put_wtf8(u16s.as_slice(), &mut wtf8);
+        out_actions.push(action);
+        out_names.push(OsString.from_bytes(move wtf8));
+        if (next == 0) {
+            break;
+        }
+        if (next < 12 || off + next > bytes.len()) {
+            break;
+        }
+        off += next;
+    }
+}

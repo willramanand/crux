@@ -1929,3 +1929,80 @@ pub(std) fn drain_two_pipes(
     }
     return ok();
 }
+
+// ---- Linux inotify watching (RO.3) ----
+
+extern C fn crux_rt_inotify_init(): c_int;
+extern C fn crux_rt_inotify_add_watch(fd: c_int, path: const u8*): c_int;
+extern C fn crux_rt_inotify_read(fd: c_int, buf: u8*, cap: c_size): c_int;
+
+/// Opens an inotify fd (`IN_NONBLOCK | IN_CLOEXEC`).
+pub(std) fn inotify_open(): usize fails i32 {
+    var r: c_int = 0;
+    unsafe { r = crux_rt_inotify_init(); }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    return ok(r as usize);
+}
+
+/// Adds an inotify watch on NUL-terminated `path`, returning watch descriptor `wd`.
+pub(std) fn inotify_add(fd: usize, path: Slice<u8>): i32 fails i32 {
+    var pz = ArrayList<u8>.new();
+    if (!nul_terminated(path, &mut pz)) {
+        return err(NO_MEMORY);
+    }
+    var r: c_int = 0;
+    unsafe { r = crux_rt_inotify_add_watch(fd as c_int, pz.as_slice().as_ptr()); }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    return ok(r as i32);
+}
+
+/// Nonblocking inotify read into `buf`.
+pub(std) fn inotify_read(fd: usize, buf: SliceMut<u8>): usize fails i32 {
+    var r: c_int = 0;
+    unsafe { r = crux_rt_inotify_read(fd as c_int, buf.as_mut_ptr(), buf.len()); }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    return ok(r as usize);
+}
+
+fn posix_le32(b: Slice<u8>, off: usize): u32 {
+    return (b[off] as u32) | ((b[off + 1] as u32) << 8) | ((b[off + 2] as u32) << 16) | ((b[off + 3] as u32) << 24);
+}
+
+/// Bounds-checked parser for Linux `struct inotify_event` records.
+pub(std) fn decode_inotify_bytes(
+    bytes: Slice<u8>,
+    out_wds: &mut ArrayList<i32>,
+    out_masks: &mut ArrayList<u32>,
+    out_cookies: &mut ArrayList<u32>,
+    out_names: &mut ArrayList<OsString>
+) {
+    var off: usize = 0;
+    while (off + 16 <= bytes.len()) {
+        let wd = posix_le32(bytes, off) as i32;
+        let mask = posix_le32(bytes, off + 4);
+        let cookie = posix_le32(bytes, off + 8);
+        let name_len = posix_le32(bytes, off + 12) as usize;
+        if (off + 16 + name_len > bytes.len()) {
+            break;
+        }
+        var raw_name = ArrayList<u8>.new();
+        for (var i: usize = 0; i < name_len; i += 1) {
+            let ch = bytes[off + 16 + i];
+            if (ch == 0) {
+                break;
+            }
+            raw_name.push(ch);
+        }
+        out_wds.push(wd);
+        out_masks.push(mask);
+        out_cookies.push(cookie);
+        out_names.push(OsString.from_bytes(move raw_name));
+        off += 16 + name_len;
+    }
+}
