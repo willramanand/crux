@@ -96,7 +96,6 @@ fn main(): i32 {
         (true, true) => 3,
         (true, false) => 2,
         (false, _) => 1,
-        _ => 0,
     };
     return a + b + c + d + mv + nested + rest + il_sum + wl_sum + bools + chars +
            pick_first((42, false));

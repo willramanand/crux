@@ -19,6 +19,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -620,6 +622,315 @@ const Structure* is_tuple(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->tuple ? found->second : nullptr;
 }
+std::string wide_decimal(Wide n) {
+    if (n == 0) {
+        return "0";
+    }
+    const bool negative = n < 0;
+    std::string digits;
+    for (; n != 0; n /= 10) {
+        auto digit = static_cast<int>(n % 10);
+        digits.push_back(static_cast<char>('0' + (digit < 0 ? -digit : digit)));
+    }
+    if (negative) {
+        digits.push_back('-');
+    }
+    return {digits.rbegin(), digits.rend()};
+}
+// L2 match exhaustiveness (E0310): pattern-matrix usefulness (Maranget, "Warnings for pattern
+// matching", 2007). A row is one unguarded arm's pattern, split into columns; each column has a
+// type. Column constructors: bool `false` / `true`; the disjoint segments of an integer / char
+// domain cut at every bound the column's patterns name; the single constructor of a tuple /
+// struct; an enum's active variants. Any other type is opaque (only `_` / bindings match it).
+// `missing` specializes the first column per constructor and recurses; when the column's
+// patterns name only some constructors it recurses on the default matrix (rows whose first
+// pattern is `_`). Patterns reaching here passed check_match_subpattern.
+namespace exhaustive {
+struct Pat {
+    enum class Kind { Wild, Ctor, Range };
+    Kind kind = Kind::Wild;
+    size_t ctor = 0;                           // Ctor: bool 0/1, variant index, product 0
+    std::vector<std::pair<Wide, Wide>> ranges; // Range: inclusive, one per `|` alternative
+    std::vector<Pat> subs;                     // Ctor: one per constructor field
+};
+using Row = std::vector<Pat>;
+struct Ctor {
+    size_t index = 0;
+    Wide value = 0; // integer / char segment: its first value
+};
+class Space {
+  public:
+    explicit Space(const Program& program) : program(program) {}
+    Pat lower(const MatchPattern& pat, const Type& type) const {
+        Pat out;
+        switch (pat.kind) {
+        case MatchPattern::Kind::Wildcard:
+        case MatchPattern::Kind::Binding:
+            return out;
+        case MatchPattern::Kind::Bool:
+            out.kind = Pat::Kind::Ctor;
+            out.ctor = pat.bool_val ? 1 : 0;
+            return out;
+        case MatchPattern::Kind::Value:
+            out.kind = Pat::Kind::Range;
+            for (const auto& value : pat.values) {
+                out.ranges.emplace_back(Wide(*value.low->constant), value.last());
+            }
+            return out;
+        case MatchPattern::Kind::Tuple:
+        case MatchPattern::Kind::Struct: {
+            const Structure* product = structure(type);
+            if (!product) {
+                return out;
+            }
+            out.kind = Pat::Kind::Ctor;
+            out.subs.resize(product->fields.size());
+            for (const auto& entry : pat.entries) {
+                size_t index = 0;
+                if (pat.kind == MatchPattern::Kind::Tuple) {
+                    index = std::stoul(entry.key);
+                } else {
+                    index = static_cast<size_t>(
+                        std::ranges::find_if(product->fields,
+                                             [&](const Field& f) { return f.name == entry.key; }) -
+                        product->fields.begin());
+                }
+                if (index < out.subs.size()) {
+                    out.subs[index] = lower(*entry.sub, product->fields[index].type);
+                }
+            }
+            return out;
+        }
+        }
+        return out;
+    }
+    // A witness value no row matches (one rendered pattern per column), or nullopt when the rows
+    // cover every value of `columns`.
+    std::optional<std::vector<std::string>> missing(const std::vector<Row>& rows,
+                                                    std::span<const Type> columns) const {
+        if (columns.empty()) {
+            return rows.empty() ? std::optional<std::vector<std::string>>(std::in_place)
+                                : std::nullopt;
+        }
+        const Type& head = columns.front();
+        const auto rest = columns.subspan(1);
+        std::vector<Ctor> present, absent;
+        const bool named = constructors(head, rows, present, absent);
+        if (!absent.empty()) {
+            std::vector<Row> defaults;
+            for (const auto& row : rows) {
+                if (row.front().kind == Pat::Kind::Wild) {
+                    defaults.emplace_back(row.begin() + 1, row.end());
+                }
+            }
+            auto witness = missing(defaults, rest);
+            if (witness) {
+                const auto arity = fields(head, absent.front()).size();
+                witness->insert(witness->begin(), named
+                                                      ? render(head, absent.front(),
+                                                               std::vector<std::string>(arity, "_"))
+                                                      : "_");
+            }
+            return witness;
+        }
+        for (const auto& ctor : present) {
+            const auto sub_types = fields(head, ctor);
+            std::vector<Row> specialized;
+            for (const auto& row : rows) {
+                const Pat& first = row.front();
+                Row next;
+                if (first.kind == Pat::Kind::Wild) {
+                    next.resize(sub_types.size());
+                } else if (!covers(first, ctor)) {
+                    continue;
+                } else {
+                    next = first.subs;
+                }
+                next.insert(next.end(), row.begin() + 1, row.end());
+                specialized.push_back(std::move(next));
+            }
+            std::vector<Type> next_columns = sub_types;
+            next_columns.insert(next_columns.end(), rest.begin(), rest.end());
+            auto witness = missing(specialized, next_columns);
+            if (witness) {
+                std::vector<std::string> parts(
+                    witness->begin(), witness->begin() + static_cast<ptrdiff_t>(sub_types.size()));
+                witness->erase(witness->begin(),
+                               witness->begin() + static_cast<ptrdiff_t>(sub_types.size()));
+                witness->insert(witness->begin(), render(head, ctor, parts));
+                return witness;
+            }
+        }
+        return std::nullopt;
+    }
+
+  private:
+    const Program& program;
+    const Structure* structure(const Type& type) const {
+        if (const Structure* tuple = is_tuple(program, type)) {
+            return tuple;
+        }
+        if (type.form != Type::Named || !type.traits || type.traits->enumeration ||
+            !program.structures) {
+            return nullptr;
+        }
+        const auto found = program.structures->find(type.name.str());
+        return found != program.structures->end() ? found->second : nullptr;
+    }
+    const Enumeration* enumeration(const Type& type) const {
+        if (!type.traits || !type.traits->enumeration || !program.enumerations) {
+            return nullptr;
+        }
+        const auto found = program.enumerations->find(type.name.str());
+        return found != program.enumerations->end() ? found->second : nullptr;
+    }
+    static bool covers(const Pat& pat, const Ctor& ctor) {
+        if (pat.kind == Pat::Kind::Range) {
+            return std::ranges::any_of(pat.ranges, [&](const auto& r) {
+                return r.first <= ctor.value && ctor.value <= r.second;
+            });
+        }
+        return pat.ctor == ctor.index;
+    }
+    // The constructors of `type`, split by whether a row's first pattern names them. With only
+    // `_` heads nothing is enumerated: one absent placeholder sends the caller to the defaults
+    // (and the result is false: the witness there is `_`).
+    bool constructors(const Type& type, const std::vector<Row>& rows, std::vector<Ctor>& present,
+                      std::vector<Ctor>& absent) const {
+        std::vector<Ctor> all;
+        std::vector<const Pat*> heads;
+        for (const auto& row : rows) {
+            if (row.front().kind != Pat::Kind::Wild) {
+                heads.push_back(&row.front());
+            }
+        }
+        if (heads.empty()) {
+            absent.push_back({});
+            return false;
+        }
+        if (type == Type{"bool"}) {
+            all = {{0, 0}, {1, 0}};
+        } else if (type.integer() || type.character()) {
+            const bool character = type.character();
+            const Wide low = character ? Wide{0} : minimum(type);
+            const Wide high = character ? Wide{0x10FFFF} : maximum(type);
+            std::vector<Wide> cuts{low};
+            if (character) {
+                cuts.insert(cuts.end(), {Wide{0xD800}, Wide{0xE000}});
+            }
+            for (const Pat* pat : heads) {
+                for (const auto& [first, last] : pat->ranges) {
+                    cuts.push_back(first);
+                    cuts.push_back(last + 1);
+                }
+            }
+            std::ranges::sort(cuts);
+            cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+            for (const Wide cut : cuts) {
+                const bool hole = character && cut >= 0xD800 && cut <= 0xDFFF;
+                if (cut >= low && cut <= high && !hole) {
+                    all.push_back({0, cut});
+                }
+            }
+        } else if (structure(type)) {
+            all = {{0, 0}};
+        } else if (const Enumeration* sum = enumeration(type)) {
+            for (size_t v = 0; v < sum->variants.size(); ++v) {
+                if (!sum->variants[v].inactive) {
+                    all.push_back({v, 0});
+                }
+            }
+        }
+        if (all.empty()) { // opaque type: only `_` rows count (conservative)
+            absent.push_back({});
+            return false;
+        }
+        for (const auto& ctor : all) {
+            const bool named =
+                std::ranges::any_of(heads, [&](const Pat* pat) { return covers(*pat, ctor); });
+            (named ? present : absent).push_back(ctor);
+        }
+        return true;
+    }
+    std::vector<Type> fields(const Type& type, const Ctor& ctor) const {
+        std::vector<Type> out;
+        const std::vector<Field>* list = nullptr;
+        if (const Structure* product = structure(type)) {
+            list = &product->fields;
+        } else if (const Enumeration* sum = enumeration(type);
+                   sum && ctor.index < sum->variants.size()) {
+            list = &sum->variants[ctor.index].fields;
+        }
+        if (list) {
+            for (const auto& field : *list) {
+                out.push_back(field.type);
+            }
+        }
+        return out;
+    }
+    static std::string character_text(Wide value) {
+        if (value >= 0x20 && value < 0x7F && value != '\'' && value != '\\') {
+            return std::string{'\'', static_cast<char>(value), '\''};
+        }
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string hex;
+        for (auto v = static_cast<uint32_t>(value); hex.empty() || v != 0; v >>= 4) {
+            hex.insert(hex.begin(), digits[v & 0xF]);
+        }
+        return "'\\u{" + hex + "}'";
+    }
+    // `{ a: x, b: y }` naming only the non-`_` fields (`{ .. }` when none).
+    static std::string field_list(const std::vector<Field>& list,
+                                  const std::vector<std::string>& parts, bool rest) {
+        std::string text;
+        bool omitted = false;
+        for (size_t i = 0; i < parts.size() && i < list.size(); ++i) {
+            if (parts[i] == "_") {
+                omitted = true;
+                continue;
+            }
+            text += (text.empty() ? "" : ", ") + list[i].name + ": " + parts[i];
+        }
+        if (omitted && rest) {
+            text += text.empty() ? ".." : ", ..";
+        }
+        return "{ " + text + " }";
+    }
+    std::string render(const Type& type, const Ctor& ctor,
+                       const std::vector<std::string>& parts) const {
+        if (type == Type{"bool"}) {
+            return ctor.index ? "true" : "false";
+        }
+        if (type.character()) {
+            return character_text(ctor.value);
+        }
+        if (type.integer()) {
+            return wide_decimal(ctor.value);
+        }
+        if (const Structure* product = structure(type)) {
+            if (product->tuple) {
+                std::string text = "(";
+                for (size_t i = 0; i < parts.size(); ++i) {
+                    text += (i ? ", " : "") + parts[i];
+                }
+                return text + ")";
+            }
+            return product->name + ' ' + field_list(product->fields, parts, true);
+        }
+        if (const Enumeration* sum = enumeration(type); sum && ctor.index < sum->variants.size()) {
+            const Variant& variant = sum->variants[ctor.index];
+            if (type.form == Type::Result) {
+                return variant.name + '(' + (parts.empty() ? "" : parts.front()) + ')';
+            }
+            if (std::ranges::all_of(parts, [](const std::string& p) { return p == "_"; })) {
+                return '.' + variant.name;
+            }
+            return '.' + variant.name + ' ' + field_list(variant.fields, parts, false);
+        }
+        return "_";
+    }
+};
+} // namespace exhaustive
 // R6a.7 slice 3: a `c enum` crosses the C boundary as its integer representation; R6a.9b: so
 // does any `distinct D: T` over an integer (bind-c handles, `distinct VkBuffer: u64`).
 bool c_distinct_value(const Program& program, const Type& t) {
@@ -6294,10 +6605,12 @@ class Checker {
     }
     void check_struct_match(Expr& e, const Type& type, bool borrowed, std::optional<Type> expected,
                             bool statement_context) {
-        bool covered = false;
+        bool covered = false; // an irrefutable arm seen: later arms are unreachable (E0311)
         bool all_return = true;
         std::optional<Type> common = std::move(expected);
         const Type::Form ref_form = e.args[0]->type.form;
+        const exhaustive::Space space(program);
+        std::vector<exhaustive::Row> rows; // unguarded arms, for E0310
         for (auto& arm : e.arms) {
             if (covered) {
                 s.fail("E0311", "a match arm after an exhaustive pattern is unreachable",
@@ -6322,6 +6635,7 @@ class Checker {
                 }
                 if (!arm->guard) {
                     covered = true;
+                    rows.push_back({exhaustive::Pat{}});
                 }
             } else if (arm->is_struct_pattern && arm->pattern) {
                 bool refutable = false;
@@ -6329,8 +6643,9 @@ class Checker {
                 check_match_subpattern(*arm, *arm->pattern, type, borrowed, ref_form, {}, refutable,
                                        leaf_bindings);
                 arm->bindings = std::move(leaf_bindings);
-                if (!refutable && !arm->guard) {
-                    covered = true;
+                if (!arm->guard) {
+                    covered = covered || !refutable;
+                    rows.push_back({space.lower(*arm->pattern, type)});
                 }
             } else {
                 s.fail("E0102",
@@ -6342,10 +6657,12 @@ class Checker {
             scopes.pop_back();
         }
         if (!covered) {
-            s.fail("E0310",
-                   "match on '" + display_type(type) +
-                       "' is not exhaustive; add an irrefutable or `_` arm",
-                   e.span);
+            if (const auto witness = space.missing(rows, std::span(&type, 1))) {
+                s.fail("E0310",
+                       "match on '" + display_type(type) + "' is not exhaustive (missing `" +
+                           witness->front() + "`); add the missing arm or a `_` arm",
+                       e.span);
+            }
         }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
@@ -6427,6 +6744,8 @@ class Checker {
         }
         const auto& enumeration = *program.enumerations->at(type.name);
         std::set<size_t> covered;
+        const exhaustive::Space space(program);
+        std::vector<exhaustive::Row> rows; // unguarded arms, for E0310
         bool wildcard = false;
         bool all_return = true;
         std::optional<Type> common = std::move(expected);
@@ -6455,6 +6774,9 @@ class Checker {
                     }
                 }
                 wildcard = !arm->guard;
+                if (wildcard) {
+                    rows.push_back({exhaustive::Pat{}});
+                }
             } else {
                 if (!arm->values.empty() || arm->is_struct_pattern) {
                     s.fail("E0102",
@@ -6484,6 +6806,9 @@ class Checker {
                            arm->span);
                 }
                 const bool has_subpatterns = !arm->payload_patterns.empty();
+                exhaustive::Pat arm_pattern{
+                    exhaustive::Pat::Kind::Ctor, arm->variant_index, {}, {}};
+                arm_pattern.subs.resize(enumeration.variants[arm->variant_index].fields.size());
                 if (has_subpatterns) {
                     arm->field_paths.clear();
                     arm->field_tests.clear();
@@ -6503,6 +6828,8 @@ class Checker {
                         check_match_subpattern(*arm, *arm->payload_patterns[i], field->type,
                                                borrowed, e.args[0]->type.form, {index}, refutable,
                                                leaf_bindings);
+                        arm_pattern.subs[index] =
+                            space.lower(*arm->payload_patterns[i], field->type);
                     }
                     arm->bindings = std::move(leaf_bindings);
                     const auto& payload = enumeration.variants[arm->variant_index].fields;
@@ -6579,17 +6906,23 @@ class Checker {
                         }
                     }
                 }
+                if (!arm->guard) {
+                    rows.push_back({std::move(arm_pattern)});
+                }
             }
             match_guard(*arm);
             match_arm_body(*arm, common, statement_context, all_return);
             scopes.pop_back();
         }
-        // H5.4b: exhaustive per configuration: inactive variants need no arm.
-        const auto active = static_cast<size_t>(
-            std::count_if(enumeration.variants.begin(), enumeration.variants.end(),
-                          [](const Variant& variant) { return !variant.inactive; }));
-        if (!wildcard && covered.size() != active) {
-            s.fail("E0310", "enum match must cover every variant or include a catch-all", e.span);
+        // H5.4b: exhaustive per configuration: inactive variants need no arm. Payload
+        // sub-patterns cover a variant together (`.f { on: true }` + `.f { on: false }`).
+        if (!wildcard) {
+            if (const auto witness = space.missing(rows, std::span(&type, 1))) {
+                s.fail("E0310",
+                       "enum match must cover every variant or include a catch-all (missing `" +
+                           witness->front() + "`)",
+                       e.span);
+            }
         }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
@@ -6690,21 +7023,6 @@ class Checker {
             }
         }
         all_return = all_return && arm.terminates;
-    }
-    static std::string wide_decimal(Wide n) {
-        if (n == 0) {
-            return "0";
-        }
-        const bool negative = n < 0;
-        std::string digits;
-        for (; n != 0; n /= 10) {
-            auto digit = static_cast<int>(n % 10);
-            digits.push_back(static_cast<char>('0' + (digit < 0 ? -digit : digit)));
-        }
-        if (negative) {
-            digits.push_back('-');
-        }
-        return {digits.rbegin(), digits.rend()};
     }
     // Integer / char match (R2.2, D539-D543): literal, inclusive-range and or-patterns. Patterns
     // never overlap (E0311), so lowering may test them in any order; without `_` the patterns

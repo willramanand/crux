@@ -35285,6 +35285,107 @@ fn main(): i32 {
         )
         self.reject("module main; struct P { x: i32; }\nfn main(): i32 { return match (1, 2) { P { x } => x, }; }\n", "E0102")
 
+    def test_l2_match_exhaustive_pattern_matrix(self):
+        # E0310 is pattern-matrix usefulness over tuple / struct / bool / integer columns and enum
+        # payload sub-patterns: refutable arms cover together, no irrefutable arm is needed.
+        # Old checker: any match without an irrefutable arm was E0310.
+        program = (
+            "module main;\n"
+            "struct Pt { x: i32; on: bool; }\n"
+            "enum E { fail }\n"
+            "enum Msg { flag { on: bool, n: i32 }, none }\n"
+            "fn pair(a: bool, b: bool): i32 {\n"
+            "    return match (a, b) { (true, true) => 3, (true, false) => 2, (false, _) => 1, };\n"
+            "}\n"
+            "fn nest(p: ((bool, bool), bool)): i32 {\n"
+            "    return match p {\n"
+            "        ((true, true), _) => 1,\n"
+            "        ((true, false), true) => 2,\n"
+            "        ((true, false), false) => 3,\n"
+            "        ((false, x), true) => 4,\n"
+            "        ((false, _), false) => 5,\n"
+            "    };\n"
+            "}\n"
+            "fn msg(m: Msg): i32 {\n"
+            "    return match m { .flag { on: true, n } => n, .flag { on: false, n } => 0 - n, .none => 0, };\n"
+            "}\n"
+            "fn ints(p: (u8, bool)): i32 {\n"
+            "    return match p { (0..=127, true) => 1, (128..=255, true) => 2, (_, false) => 3, };\n"
+            "}\n"
+            "fn point(p: &Pt): i32 {\n"
+            "    return match p { { x: 0, .. } => 10, Pt { x, on: true } => *x, { on: false, .. } => 20, };\n"
+            "}\n"
+            "fn flagged(b: bool, n: i32): (bool, i32) fails E {\n"
+            "    if (n < 0) { return err(E.fail); }\n"
+            "    return ok((b, n));\n"
+            "}\n"
+            "fn res(b: bool, n: i32): i32 {\n"
+            "    return match flagged(b, n) { ok((true, v)) => v, ok((false, v)) => 0 - v, err(_) => 99, };\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    if (pair(true, true) != 3) { return 1; }\n"
+            "    if (pair(true, false) != 2) { return 2; }\n"
+            "    if (pair(false, true) != 1) { return 3; }\n"
+            "    if (pair(false, false) != 1) { return 4; }\n"
+            "    if (nest(((true, false), false)) != 3) { return 5; }\n"
+            "    if (nest(((false, true), true)) != 4) { return 6; }\n"
+            "    if (nest(((false, false), false)) != 5) { return 7; }\n"
+            "    if (msg(Msg.flag { on: false, n: 4 }) != -4) { return 8; }\n"
+            "    if (msg(Msg.flag { on: true, n: 6 }) != 6) { return 9; }\n"
+            "    if (ints((200, true)) != 2) { return 10; }\n"
+            "    if (ints((127, true)) != 1) { return 11; }\n"
+            "    if (ints((5, false)) != 3) { return 12; }\n"
+            "    let p = Pt { x: 7, on: false };\n"
+            "    if (point(&p) != 20) { return 13; }\n"
+            "    if (res(false, 5) != -5) { return 14; }\n"
+            "    if (res(true, -1) != 99) { return 15; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+        def missing(text, witness):
+            data = self.reject("module main;\n" + text, "E0310")
+            messages = [d["message"] for d in data["diagnostics"] if d["code"] == "E0310"]
+            self.assertTrue(any("`" + witness + "`" in m for m in messages), messages)
+
+        missing(
+            "fn f(a: bool, b: bool): i32 { return match (a, b) { (true, true) => 1, (false, false) => 0, }; }\n",
+            "(false, true)",
+        )
+        missing(
+            "fn f(p: ((bool, bool), bool)): i32 {\n"
+            "    return match p { ((true, _), _) => 1, ((false, true), _) => 2, ((false, false), true) => 3, };\n"
+            "}\n",
+            "((false, false), false)",
+        )
+        missing("fn f(p: (u8, bool)): i32 { return match p { (0..=127, true) => 1, (_, false) => 3, }; }\n", "(128, true)")
+        missing("fn f(p: (char, i32)): i32 { return match p { ('a', _) => 1, }; }\n", "('\\u{0}', _)")
+        missing(
+            "struct Pt { x: i32; on: bool; }\n"
+            "fn f(p: Pt): i32 { return match p { { on: true, .. } => 1, { x: 0, on: false } => 2, }; }\n",
+            "Pt { x: -2147483648, on: false }",
+        )
+        # Enum variants: a missing variant, and a variant whose payload sub-patterns leave a gap.
+        enum = "enum Msg { flag { on: bool, n: i32 }, ping { up: bool }, none }\n"
+        missing(
+            enum + "fn f(m: Msg): i32 { return match m { .flag { on: true, n } => n, .flag { on: false, n } => n,"
+            " .none => 0, }; }\n",
+            ".ping",
+        )
+        missing(
+            enum + "fn f(m: Msg): i32 { return match m { .flag { on: true, n } => n, .ping { up } => 1,"
+            " .none => 0, }; }\n",
+            ".flag { on: false }",
+        )
+        missing(
+            "enum E { fail } fn g(): (bool, i32) fails E { return ok((true, 1)); }\n"
+            "fn f(): i32 { return match g() { ok((true, v)) => v, err(_) => 0, }; }\n",
+            "ok((false, _))",
+        )
+
     def test_l2_generic_match_wildcard_drops(self):
         # L2 review blocker: a wildcard / unlisted element / omitted payload field whose type is
         # a generic parameter must drop in the instance where it needs cleanup. Old code recorded
