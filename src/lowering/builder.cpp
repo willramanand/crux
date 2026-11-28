@@ -766,6 +766,18 @@ void ModuleBuilder::test_entry_point(const std::vector<Callee>& tests, const std
     counted.instructions += 2;
     sink.test_entry_point(tests, list, every_function);
 }
+void ModuleBuilder::bench_entry_point(const std::vector<Callee>& benches, const std::string& list) {
+    for (const auto& bench : benches) {
+        if (bench.params.size() != 1 || bench.params[0] != types.ptr() || bench.sret ||
+            bench.result != types.void_type()) {
+            type_mismatch("bench @" + bench.name, "(ptr) -> void",
+                          bench.result ? bench.result.text() : "nothing", "main");
+        }
+    }
+    ++counted.functions;
+    counted.instructions += 2;
+    sink.bench_entry_point(benches, list, every_function);
+}
 void ModuleBuilder::fuzz_entry_point(const Callee& target) {
     // A Slice<u8> view is one `{ ptr, i64 }` value (Passing::Scalar).
     const auto* view = target.params.size() == 1 ? types.fields(target.params[0]) : nullptr;

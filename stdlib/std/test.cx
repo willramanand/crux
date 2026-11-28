@@ -4,6 +4,10 @@ module std::test;
 import std::io;
 import std::process;
 import std::string::StringView;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
 
 /// Ends the running test as skipped (not passed, not failed): `crux test` reports it with
 /// `reason` and counts it apart (`N skipped`, JSON `"status": "skipped"`). Use it when the
@@ -15,4 +19,52 @@ pub fn skip(reason: StringView): never {
     discard io::print("crux-test-skip ");
     discard io::println(reason);
     process::exit(77);
+}
+
+/// Iteration handle for `bench "name" (b: &mut test::Bencher) { ... }` (VG, G1b).
+/// Layout matches `CruxBencher` in `runtime/panic.c`.
+pub c struct Bencher {
+    pub remaining: u64;
+    pub iters: u64;
+    pub bytes_per_iter: u64;
+    pub start_ns: u64;
+    pub end_ns: u64;
+    pub start_cpu_ns: u64;
+    pub end_cpu_ns: u64;
+    pub state: u64;
+}
+
+/// Advances one benchmark iteration; returns `false` when the batch completes.
+/// Clocks start on the first call to `next()` (after any pre-loop setup) and
+/// stop when the loop exits.
+pub fn Bencher.next(self: &mut Self): bool {
+    if (self.state == 1) {
+        if (self.remaining > 0) {
+            self.remaining = self.remaining - 1;
+            return true;
+        }
+        self.end_ns = sys::monotonic_nanos();
+        self.end_cpu_ns = sys::process_cpu_nanos();
+        self.state = 2;
+        return false;
+    }
+    if (self.state == 0) {
+        self.state = 1;
+        self.start_cpu_ns = sys::process_cpu_nanos();
+        self.start_ns = sys::monotonic_nanos();
+        if (self.remaining > 0) {
+            self.remaining = self.remaining - 1;
+            return true;
+        }
+        self.end_ns = self.start_ns;
+        self.end_cpu_ns = self.start_cpu_ns;
+        self.state = 2;
+        return false;
+    }
+    return false;
+}
+
+/// Records `per_iteration` bytes processed per iteration for MB/s reporting.
+pub fn Bencher.bytes(self: &mut Self, per_iteration: u64) {
+    self.bytes_per_iter = per_iteration;
 }

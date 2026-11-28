@@ -887,6 +887,54 @@ void LlvmSink::test_entry_point(const std::vector<lowering::Callee>& tests, cons
     auto* status = api.LLVMBuildCall2(builder, runner_type, runner, args, 5, local_name("%status"));
     api.LLVMBuildRet(builder, status);
 }
+void LlvmSink::bench_entry_point(const std::vector<lowering::Callee>& benches,
+                                 const std::string& list, const lowering::Attributes& attributes) {
+    if (di) {
+        di_scopes.clear();
+        api.LLVMSetCurrentDebugLocation2(builder, nullptr);
+    }
+    auto* i32 = api.LLVMIntTypeInContext(context, 32);
+    auto* i64 = api.LLVMIntTypeInContext(context, 64);
+    auto* ptr = api.LLVMPointerTypeInContext(context, 0);
+    const auto constant_global = [&](const char* name, LLVMTypeRef global_type, LLVMValueRef val) {
+        auto* variable = api.LLVMAddGlobal(module, global_type, name);
+        api.LLVMSetInitializer(variable, val);
+        api.LLVMSetLinkage(variable, LLVMPrivateLinkage);
+        api.LLVMSetUnnamedAddress(variable, LLVMGlobalUnnamedAddr);
+        api.LLVMSetGlobalConstant(variable, 1);
+        return variable;
+    };
+    std::vector<LLVMValueRef> functions;
+    functions.reserve(benches.size());
+    for (const auto& bench : benches) {
+        functions.push_back(function(bench));
+    }
+    auto* table_type = api.LLVMArrayType2(ptr, functions.size());
+    auto* table = constant_global(
+        ".bench.table", table_type,
+        functions.empty() ? api.LLVMConstNull(table_type)
+                          : api.LLVMConstArray2(ptr, functions.data(), functions.size()));
+    auto* text = constant_global(
+        ".bench.list", api.LLVMArrayType2(api.LLVMIntTypeInContext(context, 8), list.size() + 1),
+        api.LLVMConstStringInContext2(context, list.data(), list.size(), 0));
+    LLVMTypeRef runner_params[] = {i32, ptr, i64, ptr, ptr};
+    auto* runner_type = api.LLVMFunctionType(i32, runner_params, 5, 0);
+    auto* runner = api.LLVMAddFunction(module, "crux_bench_main", runner_type);
+    LLVMTypeRef main_params[] = {i32, ptr};
+    auto* shim = api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, main_params, 2, 0));
+    add_attributes(shim, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex), attributes);
+    api.LLVMPositionBuilderAtEnd(builder,
+                                 api.LLVMAppendBasicBlockInContext(context, shim, "entry"));
+    artificial_subprogram(shim, "main");
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto* spelled = local_name(i == 0 ? "%argc" : "%argv");
+        api.LLVMSetValueName2(api.LLVMGetParam(shim, i), spelled, std::strlen(spelled));
+    }
+    LLVMValueRef args[] = {api.LLVMGetParam(shim, 0), api.LLVMGetParam(shim, 1),
+                           api.LLVMConstInt(i64, benches.size(), 0), table, text};
+    auto* status = api.LLVMBuildCall2(builder, runner_type, runner, args, 5, local_name("%status"));
+    api.LLVMBuildRet(builder, status);
+}
 void LlvmSink::fuzz_entry_point(const lowering::Callee& target,
                                 const lowering::Attributes& attributes) {
     if (di) {

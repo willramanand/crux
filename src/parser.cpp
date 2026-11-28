@@ -693,7 +693,7 @@ class Parser {
         return f.name.find('.') == std::string::npos && f.name != "main" &&
                f.destructor_target.empty() && !f.conformance_statement && !f.receiver &&
                !f.method_type && f.generics.empty() && f.owner_generics == 0 && !f.const_fn &&
-               !f.async_function && !f.generator && !f.closure && !f.test &&
+               !f.async_function && !f.generator && !f.closure && !f.test && !f.bench &&
                f.c_abi == Function::CAbi::None && !f.builtin;
     }
     bool at_lazy_body() const {
@@ -4010,6 +4010,12 @@ class Parser {
                         test_declaration(m, declaration_start, std::move(conditions)));
                     continue;
                 }
+                if (at("bench") && pos + 1 < ts.size() && ts[pos + 1].kind == Token::Text &&
+                    ts[pos + 1].text.front() == '"') {
+                    m.functions.push_back(
+                        bench_declaration(m, declaration_start, std::move(conditions)));
+                    continue;
+                }
                 Function f;
                 f.span = peek().span;
                 f.span.start = declaration_start;
@@ -4860,6 +4866,54 @@ class Parser {
         f.name = "$test" + std::to_string(tests);
         const size_t resyncs_before = resyncs;
         f.body = block();
+        f.partial_body = resyncs != resyncs_before;
+        f.span.end = f.body->span.end;
+        return f;
+    }
+    // VG (G1b): `bench "name" (b: &mut test::Bencher) { body }` at module scope.
+    Function bench_declaration(const Module& m, size_t start,
+                               std::vector<TargetPredicate> conditions) {
+        Function f;
+        f.bench = true;
+        f.span = {start, start};
+        f.target_conditions = std::move(conditions);
+        take(); // `bench`
+        const auto literal = take();
+        f.test_name = decode_text(s, literal);
+        if (f.test_name.empty() || std::ranges::any_of(f.test_name, [](char c) {
+                return static_cast<unsigned char>(c) < 0x20 || c == 0x7f;
+            })) {
+            s.fail("E0880", "a bench name is a non-empty string without control characters",
+                   literal.span);
+        }
+        size_t benches = 0;
+        for (const auto& other : m.functions) {
+            benches += other.bench ? 1 : 0;
+            if (other.bench && other.test_name == f.test_name) {
+                s.fail("E0880", "duplicate bench name '" + f.test_name + "' in this module",
+                       literal.span);
+            }
+        }
+        f.name = "$bench" + std::to_string(benches);
+        signature(f);
+        if (!f.generics.empty() || f.parameters.size() != 1 || f.result.form != Type::Named ||
+            f.result.name != "void") {
+            s.fail("E0880",
+                   "a bench takes one parameter `(b: &mut test::Bencher)` and returns void",
+                   literal.span);
+        }
+        const auto saved_locals = local_names;
+        local_names.push_back(f.parameters[0].name);
+        const size_t resyncs_before = resyncs;
+        try {
+            f.body = block();
+        } catch (...) {
+            local_names = saved_locals;
+            type_parameter_names.clear();
+            throw;
+        }
+        local_names = saved_locals;
+        type_parameter_names.clear();
         f.partial_body = resyncs != resyncs_before;
         f.span.end = f.body->span.end;
         return f;

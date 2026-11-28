@@ -95,6 +95,10 @@ class Sink {
     // line per test) to the runtime's `crux_test_main`, returning its status.
     virtual void test_entry_point(const std::vector<Callee>& tests, const std::string& list,
                                   const Attributes& attributes) = 0;
+    // VG (G1b): `define i32 @main(i32, ptr)` passing argc / argv, the bench count, a private
+    // `[N x ptr]` table of the `benches` (each `(ptr) -> void`) and NUL-terminated `list`.
+    virtual void bench_entry_point(const std::vector<Callee>& benches, const std::string& list,
+                                   const Attributes& attributes) = 0;
 
     // Function. `define` writes the header of a registered signature; `open` starts the body;
     // `close` ends it. Entry-block slots come before the body, in creation order. `linkage` is
@@ -256,6 +260,8 @@ class TextSink final : public Sink {
     void fuzz_entry_point(const Callee& target, const Attributes& attributes) override;
     void test_entry_point(const std::vector<Callee>& tests, const std::string& list,
                           const Attributes& attributes) override;
+    void bench_entry_point(const std::vector<Callee>& benches, const std::string& list,
+                           const Attributes& attributes) override;
     void define(const std::string& linkage, const Callee& callee,
                 const std::vector<Parameter>& parameters, const Attributes& attributes) override;
     void open(const std::string& name, IrType result) override;

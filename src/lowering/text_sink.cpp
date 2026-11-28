@@ -193,6 +193,24 @@ void TextSink::test_entry_point(const std::vector<Callee>& tests, const std::str
          << " {\nentry:\n  %status = call i32 @crux_test_main(i32 %argc, ptr %argv, i64 " << count
          << ", ptr @.test.table, ptr @.test.list)\n  ret i32 %status\n}\n";
 }
+void TextSink::bench_entry_point(const std::vector<Callee>& benches, const std::string& list,
+                                 const Attributes& attributes) {
+    const auto count = std::to_string(benches.size());
+    globals << "@.bench.table = private unnamed_addr constant [" << count << " x ptr] ";
+    if (benches.empty()) {
+        globals << "zeroinitializer";
+    }
+    for (size_t i = 0; i < benches.size(); ++i) {
+        globals << (i ? ", " : "[") << "ptr " << function_name(benches[i].name);
+    }
+    globals << (benches.empty() ? "\n" : "]\n");
+    global("@.bench.list", "private unnamed_addr constant",
+           types.array(list.size() + 1, types.i8()), Init::bytes(list));
+    declarations << "declare i32 @crux_bench_main(i32, ptr, i64, ptr, ptr)\n";
+    code << "define i32 @main(i32 %argc, ptr %argv)" << spaced(attributes)
+         << " {\nentry:\n  %status = call i32 @crux_bench_main(i32 %argc, ptr %argv, i64 " << count
+         << ", ptr @.bench.table, ptr @.bench.list)\n  ret i32 %status\n}\n";
+}
 void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attributes) {
     const auto view = target.params[0].text();
     code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size)" << spaced(attributes)

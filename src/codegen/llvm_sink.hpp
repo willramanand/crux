@@ -46,6 +46,8 @@ class LlvmSink final : public lowering::Sink {
                      const lowering::StartupHooks& hooks) override;
     void test_entry_point(const std::vector<lowering::Callee>& tests, const std::string& list,
                           const lowering::Attributes& attributes) override;
+    void bench_entry_point(const std::vector<lowering::Callee>& benches, const std::string& list,
+                           const lowering::Attributes& attributes) override;
     void fuzz_entry_point(const lowering::Callee& target,
                           const lowering::Attributes& attributes) override;
     void define(const std::string& linkage, const lowering::Callee& callee,

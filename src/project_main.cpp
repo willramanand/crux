@@ -324,6 +324,14 @@ struct TestResult {
 struct UnitTestResult {
     std::string module, name, expected_panic, status, out, err, message;
 };
+// VG (G1b): one `bench "name" (b: &mut test::Bencher) { }` measurement.
+struct BenchCaseResult {
+    std::string module, name;
+    size_t samples = 0;
+    uint64_t iters_per_sample = 0;
+    double median_ns = 0, p95_ns = 0, min_ns = 0, mad_ns = 0, cpu_wall_ratio = 1.0;
+    std::optional<double> mb_per_sec, ratio_median, ratio_min, ratio_max;
+};
 struct Report {
     std::string command;
     bool json = false, locked = false, offline = false;
@@ -335,6 +343,8 @@ struct Report {
     std::vector<UnitTestResult> unit_tests;
     size_t unit_filtered = 0;
     bool unit_ran = false;
+    std::vector<BenchCaseResult> bench_cases;
+    bool bench_ran = false;
     void emit(int code, const std::string& diagnostic = {}, const std::string& message = {}) const {
         crux::progress::stop(); // the report never lands on the progress line
         if (!json) {
@@ -418,6 +428,33 @@ struct Report {
             std::cout << "],\"test_summary\":{\"passed\":" << passed
                       << ",\"failed\":" << unit_tests.size() - passed - skipped
                       << ",\"skipped\":" << skipped << ",\"filtered\":" << unit_filtered << '}';
+        }
+        if (bench_ran) {
+            auto opt_num = [](const std::optional<double>& v) -> std::string {
+                if (!v) {
+                    return "null";
+                }
+                std::ostringstream oss;
+                oss << *v;
+                return oss.str();
+            };
+            std::cout << ",\"bench_cases\":[";
+            first = true;
+            for (const auto& b : bench_cases) {
+                std::cout << (first ? "" : ",") << "{\"module\":" << crux::json_string(b.module)
+                          << ",\"name\":" << crux::json_string(b.name)
+                          << ",\"samples\":" << b.samples
+                          << ",\"iters_per_sample\":" << b.iters_per_sample
+                          << ",\"median_ns\":" << b.median_ns << ",\"p95_ns\":" << b.p95_ns
+                          << ",\"min_ns\":" << b.min_ns << ",\"mad_ns\":" << b.mad_ns
+                          << ",\"mb_per_sec\":" << opt_num(b.mb_per_sec)
+                          << ",\"cpu_wall_ratio\":" << b.cpu_wall_ratio
+                          << ",\"ratio_median\":" << opt_num(b.ratio_median)
+                          << ",\"ratio_min\":" << opt_num(b.ratio_min)
+                          << ",\"ratio_max\":" << opt_num(b.ratio_max) << '}';
+                first = false;
+            }
+            std::cout << ']';
         }
         std::cout << ",\"diagnostics\":[";
         if (!diagnostic.empty()) {
@@ -762,6 +799,233 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     }
     return 0;
 }
+struct BenchEntry {
+    std::string module, name;
+    size_t index = 0;
+};
+struct BenchSampleRun {
+    std::vector<double> ns_per_iter;
+    uint64_t iters = 0, total_wall_ns = 0, total_cpu_ns = 0, bytes_per_iter = 0;
+};
+std::vector<BenchEntry> list_bench_entries(const fs::path& binary) {
+    const auto listing =
+        crux::capture_process({binary.string(), "--crux-bench-list"}, program_output_limit);
+    if (listing.exit_code) {
+        throw cp::Error("PKG0010", "bench binary did not list its benches: " + listing.err);
+    }
+    std::vector<BenchEntry> entries;
+    std::istringstream lines(listing.out);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos) {
+            throw cp::Error("PKG0010", "bench binary listed a malformed line");
+        }
+        entries.push_back({line.substr(0, tab), line.substr(tab + 1), entries.size()});
+    }
+    return entries;
+}
+BenchSampleRun run_bench_process(const fs::path& binary, size_t index, size_t warmup_ms,
+                                 size_t samples) {
+    auto res = crux::capture_process({binary.string(), "--crux-bench-run", std::to_string(index),
+                                      "--warmup-ms", std::to_string(warmup_ms), "--samples",
+                                      std::to_string(samples)},
+                                     program_output_limit);
+    if (res.exit_code != 0) {
+        throw cp::Error("PKG0010", "bench #" + std::to_string(index) + " failed: " + res.err);
+    }
+    BenchSampleRun out;
+    std::istringstream lines(res.out);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.starts_with("crux-bench-sample ")) {
+            std::istringstream ls(line.substr(18));
+            size_t idx = 0;
+            uint64_t iters = 0, wall = 0;
+            if (ls >> idx >> iters >> wall && idx == index && iters > 0) {
+                out.iters = iters;
+                out.total_wall_ns += wall;
+                out.ns_per_iter.push_back(static_cast<double>(wall) / static_cast<double>(iters));
+            }
+        } else if (line.starts_with("crux-bench-end ")) {
+            std::istringstream ls(line.substr(15));
+            size_t idx = 0;
+            uint64_t cpu = 0, bpi = 0;
+            if (ls >> idx >> cpu >> bpi && idx == index) {
+                out.total_cpu_ns = cpu;
+                out.bytes_per_iter = bpi;
+            }
+        }
+    }
+    if (out.ns_per_iter.empty()) {
+        throw cp::Error("PKG0010", "bench #" + std::to_string(index) + " produced no samples");
+    }
+    return out;
+}
+double bench_median(std::vector<double> vals) {
+    std::sort(vals.begin(), vals.end());
+    const size_t n = vals.size();
+    return (n % 2 == 1) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
+}
+template <class Compile>
+int run_benchmarks(Report& report, Compile& compile, bool& bench_build, const fs::path& root,
+                   bool release, const std::string& filter, const fs::path& save_path,
+                   const fs::path& ab_path, const std::optional<double>& max_ratio) {
+    const auto& entry = report.graph->packages.at(report.graph->entry);
+    const auto binary = root / ".crux/build" / (release ? "release" : "dev") / "bench" /
+                        (entry.name + "-bench" + executable_suffix);
+    bench_build = true;
+    const int built = compile(*report.graph, binary);
+    bench_build = false;
+    if (built) {
+        report.emit(built);
+        return built;
+    }
+    if (!report.json && report.compiler) {
+        relay(std::cout, report.compiler->out);
+        relay(std::cerr, report.compiler->err);
+    }
+    report.compiler.reset();
+    const auto all = list_bench_entries(binary);
+    std::vector<BenchEntry> pending;
+    for (const auto& e : all) {
+        if (filter.empty() || (e.module + "::" + e.name).find(filter) != std::string::npos) {
+            pending.push_back(e);
+        }
+    }
+    std::vector<BenchEntry> ab_entries;
+    if (!ab_path.empty()) {
+        if (!fs::exists(ab_path)) {
+            throw cp::Error("PKG0001", "--ab binary not found: " + ab_path.string());
+        }
+        ab_entries = list_bench_entries(ab_path);
+    }
+    report.bench_ran = true;
+    bool ratio_exceeded = false;
+    for (const auto& b : pending) {
+        const auto run = run_bench_process(binary, b.index, 300, 25);
+        std::vector<double> sorted = run.ns_per_iter;
+        std::sort(sorted.begin(), sorted.end());
+        const size_t n = sorted.size();
+        const double med = (n % 2 == 1) ? sorted[n / 2] : 0.5 * (sorted[n / 2 - 1] + sorted[n / 2]);
+        const size_t p95_idx = std::min(n - 1, (n * 95) / 100);
+        const double p95 = sorted[p95_idx];
+        const double min_v = sorted.front();
+        std::vector<double> abs_dev;
+        abs_dev.reserve(n);
+        for (double x : sorted) {
+            abs_dev.push_back(x >= med ? x - med : med - x);
+        }
+        const double mad = bench_median(std::move(abs_dev));
+        const double cw = run.total_wall_ns > 0 ? static_cast<double>(run.total_cpu_ns) /
+                                                      static_cast<double>(run.total_wall_ns)
+                                                : 1.0;
+        std::optional<double> mbps;
+        if (run.bytes_per_iter > 0 && med > 0.0) {
+            mbps = (static_cast<double>(run.bytes_per_iter) * 1000.0) / med;
+        }
+        BenchCaseResult row{b.module, b.name, n, run.iters, med, p95, min_v, mad, cw, mbps};
+        if (cw < 0.9 && !report.json) {
+            std::cerr << "crux: warning: bench " << b.module << "::" << b.name
+                      << " cpu/wall = " << cw << " (< 0.9, possible machine contention)\n";
+        }
+        if (!ab_path.empty()) {
+            const BenchEntry* other = nullptr;
+            for (const auto& candidate : ab_entries) {
+                if (candidate.module == b.module && candidate.name == b.name) {
+                    other = &candidate;
+                    break;
+                }
+            }
+            if (!other) {
+                for (const auto& candidate : ab_entries) {
+                    if (candidate.name == b.name) {
+                        other = &candidate;
+                        break;
+                    }
+                }
+            }
+            if (!other) {
+                throw cp::Error("PKG0010", "--ab binary has no matching bench '" + b.module +
+                                               "::" + b.name + "'");
+            }
+            constexpr size_t rounds = 10;
+            std::vector<double> ratios;
+            ratios.reserve(rounds);
+            for (size_t r = 0; r < rounds; ++r) {
+                BenchSampleRun sa, sb;
+                if ((r & 1) == 0) {
+                    sa = run_bench_process(binary, b.index, 80, 5);
+                    sb = run_bench_process(ab_path, other->index, 80, 5);
+                } else {
+                    sb = run_bench_process(ab_path, other->index, 80, 5);
+                    sa = run_bench_process(binary, b.index, 80, 5);
+                }
+                const double ma = bench_median(sa.ns_per_iter);
+                const double mb = bench_median(sb.ns_per_iter);
+                if (mb > 0.0) {
+                    ratios.push_back(ma / mb);
+                }
+            }
+            if (!ratios.empty()) {
+                std::sort(ratios.begin(), ratios.end());
+                row.ratio_min = ratios.front();
+                row.ratio_max = ratios.back();
+                const size_t rn = ratios.size();
+                row.ratio_median =
+                    (rn % 2 == 1) ? ratios[rn / 2] : 0.5 * (ratios[rn / 2 - 1] + ratios[rn / 2]);
+                if (max_ratio && *row.ratio_median > *max_ratio) {
+                    ratio_exceeded = true;
+                }
+            }
+        }
+        if (!report.json) {
+            std::cout << "bench " << row.module << "::" << row.name << " ... " << row.median_ns
+                      << " ns/iter (p95=" << row.p95_ns << ", min=" << row.min_ns
+                      << ", mad=" << row.mad_ns << ", cpu/wall=" << row.cpu_wall_ratio << ")";
+            if (row.mb_per_sec) {
+                std::cout << " [" << *row.mb_per_sec << " MB/s]";
+            }
+            if (row.ratio_median) {
+                std::cout << " [A/B median=" << *row.ratio_median << "x, range=" << *row.ratio_min
+                          << ".." << *row.ratio_max << "x]";
+            }
+            std::cout << '\n';
+        }
+        report.bench_cases.push_back(std::move(row));
+    }
+    if (!save_path.empty()) {
+        std::ostringstream saved;
+        saved << "{\"bench_cases\":[";
+        for (size_t i = 0; i < report.bench_cases.size(); ++i) {
+            const auto& b = report.bench_cases[i];
+            if (i) {
+                saved << ',';
+            }
+            saved << "{\"module\":" << crux::json_string(b.module)
+                  << ",\"name\":" << crux::json_string(b.name) << ",\"samples\":" << b.samples
+                  << ",\"iters_per_sample\":" << b.iters_per_sample
+                  << ",\"median_ns\":" << b.median_ns << ",\"p95_ns\":" << b.p95_ns
+                  << ",\"min_ns\":" << b.min_ns << ",\"mad_ns\":" << b.mad_ns
+                  << ",\"cpu_wall_ratio\":" << b.cpu_wall_ratio << '}';
+        }
+        saved << "]}\n";
+        crux::write_file(save_path, saved.str());
+    }
+    if (ratio_exceeded) {
+        report.emit(1, "PKG0010", "benchmark A/B median ratio exceeded --max-ratio");
+        return 1;
+    }
+    report.emit(0);
+    return 0;
+}
 double elapsed(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
         .count();
@@ -790,6 +1054,7 @@ void help() {
            "dir; a differing object / executable is an error with a repro dump)\n"
            "  crux test [FILTER] [--release]  (`test` declarations whose module::name contains "
            "FILTER, then standalone tests/*.cx programs; zero means success)\n"
+           "  crux bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
            "  crux build|run|test [--opt-level=0|1|2]  (1 = fast-dev; default: "
@@ -955,8 +1220,10 @@ int run_project(int argc, char** argv) {
     const crux::progress::Session progress_session; // every exit clears the progress line
     Report report;
     report.command = argc > 1 ? argv[1] : "help";
-    for (int i = 2; i + 1 < argc; ++i) {
-        if (std::string_view(argv[i]) == "--format" && std::string_view(argv[i + 1]) == "json") {
+    for (int i = 2; i < argc; ++i) {
+        if ((i + 1 < argc && std::string_view(argv[i]) == "--format" &&
+             std::string_view(argv[i + 1]) == "json") ||
+            std::string_view(argv[i]) == "--json") {
             report.json = true;
         }
     }
@@ -989,6 +1256,9 @@ int run_project(int argc, char** argv) {
         // `--progress=auto|always|never` (progress.hpp): this driver's own line (`crux test`)
         // and, through CRUX_PROGRESS, cruxc's stages.
         std::string progress_flag;
+        fs::path bench_save, bench_ab;
+        std::optional<double> bench_max_ratio;
+        bool bench_dev = false;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             if (passthrough) {
@@ -1012,6 +1282,28 @@ int run_project(int argc, char** argv) {
                     throw cp::Error("PKG0001", "supported formats are human and json");
                 }
                 report.json = format == "json";
+            } else if (arg == "--json") {
+                report.json = true;
+            } else if (arg == "--dev") {
+                bench_dev = true;
+            } else if (arg == "--save") {
+                bench_save = value();
+            } else if (arg == "--ab") {
+                bench_ab = value();
+            } else if (arg == "--max-ratio") {
+                const auto s_val = value();
+                try {
+                    size_t pos = 0;
+                    const double r = std::stod(s_val, &pos);
+                    if (pos != s_val.size() || !(r > 0.0)) {
+                        throw cp::Error("PKG0001", "--max-ratio takes a positive number");
+                    }
+                    bench_max_ratio = r;
+                } catch (const cp::Error&) {
+                    throw;
+                } catch (...) {
+                    throw cp::Error("PKG0001", "--max-ratio takes a positive number");
+                }
             } else if (arg == "--manifest-path") {
                 manifest = value();
             } else if (arg == "--locked") {
@@ -1171,7 +1463,7 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"fmt\","
+                   "\"build\",\"run\",\"test\",\"bench\",\"fuzz\",\"plan\",\"doc\",\"fmt\","
                    "\"lsp\",\"symbolize\",\"bind-c\",\"update\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"supported\",\"registry\":"
@@ -1199,8 +1491,12 @@ int run_project(int argc, char** argv) {
             return 0;
         }
         const bool fuzz = report.command == "fuzz";
+        const bool bench_cmd = report.command == "bench";
+        if (bench_cmd && !bench_dev && profile.empty()) {
+            release = true;
+        }
         if ((report.command == "build" || report.command == "run" || report.command == "test" ||
-             fuzz) &&
+             bench_cmd || fuzz) &&
             !crux::native_target_available(*selected)) {
             throw cp::Error("PKG0901",
                             "target is unavailable in this native host toolchain: " + target);
@@ -1215,10 +1511,12 @@ int run_project(int argc, char** argv) {
             // RF2.d.6 (F-043): `crux check --release` / `--profile release` checks as the
             // release build does (cruxc check --release; the panic gate sees release lowering).
             ((release && report.command != "check" && !executable_command &&
-              report.command != "test" && !fuzz) ||
+              report.command != "test" && !bench_cmd && !fuzz) ||
              ((!debug.empty() || !sanitize.empty() || !opt_level.empty()) && !executable_command &&
-              report.command != "test" && !fuzz)) ||
-            (passthrough && !fuzz) ||
+              report.command != "test" && !bench_cmd && !fuzz)) ||
+            ((bench_dev || !bench_save.empty() || !bench_ab.empty() || bench_max_ratio) &&
+             !bench_cmd) ||
+            (bench_max_ratio && bench_ab.empty()) || (passthrough && !fuzz) ||
             ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
@@ -1288,14 +1586,14 @@ int run_project(int argc, char** argv) {
             report.emit(0);
             return 0;
         }
-        static const std::set<std::string> graph_commands = {"fetch", "check", "build", "run",
-                                                             "test",  "plan",  "doc",   "fuzz"};
+        static const std::set<std::string> graph_commands = {
+            "fetch", "check", "build", "run", "test", "bench", "plan", "doc", "fuzz"};
         if (report.command == "bind-c" && !vendor) {
             throw cp::Error("PKG0001", "crux bind-c project mode is crux bind-c --vendor");
         }
         // L3 (D639): `crux test [FILTER]` runs the tests whose name contains FILTER.
         std::string test_filter;
-        if (report.command == "test" && positional.size() == 1) {
+        if ((report.command == "test" || report.command == "bench") && positional.size() == 1) {
             test_filter = positional[0];
             positional.clear();
         }
@@ -1374,8 +1672,9 @@ int run_project(int argc, char** argv) {
             throw cp::Error("PKG0001", "a library package builds no executable (crux build "
                                        "checks it): -o / --timings do not apply");
         }
-        // L3 (D639): set while compile() builds the `cruxc --test` runner binary.
+        // L3 (D639): set while compile() builds the `cruxc --test` or `cruxc --bench` binary.
         bool unit_tests = false;
+        bool bench_build = false;
         auto compile = [&](const cp::Graph& graph, fs::path destination) {
             const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
@@ -1400,9 +1699,10 @@ int run_project(int argc, char** argv) {
                 report_path = fs::absolute(timings);
                 guard_metadata(report_path, "timings report");
             }
-            // RF2.a2: the root's `[lib]` kind on `crux build` (never the test runners).
+            // RF2.a2: the root's `[lib]` kind on `crux build` (never the test/bench runners).
             const std::string library_kind =
-                report.command == "build" && !unit_tests ? entry.lib_kind : std::string();
+                report.command == "build" && !unit_tests && !bench_build ? entry.lib_kind
+                                                                         : std::string();
             const bool windows_target = std::string_view(selected->os) == "windows";
             // RF2.b1: `[lib] header` (inside the package, project.cpp) -> `--emit-header`.
             std::string header;
@@ -1476,9 +1776,10 @@ int run_project(int argc, char** argv) {
             std::string sanitize_key =
                 fuzz ? sanitize_set + " target=" + fuzz_target : sanitize_set;
             std::vector<std::string> test_modules;
-            if (unit_tests) {
-                sanitize_key += sanitize_key.empty() ? "test" : " test"; // as cruxc --test keys
-                // Modules nothing imports still run their tests: cruxc loads each as well.
+            if (unit_tests || bench_build) {
+                const std::string tag = bench_build ? "bench" : "test";
+                sanitize_key += sanitize_key.empty() ? tag : " " + tag;
+                // Modules nothing imports still run their tests/benches: cruxc loads each as well.
                 test_modules = test_module_names(entry);
                 if (!test_modules.empty()) {
                     std::string joined;
@@ -1604,7 +1905,7 @@ int run_project(int argc, char** argv) {
                     command.push_back("--fuzz-target=" + fuzz_target);
                 }
                 // RF2.d.5 (F-040): the panic gate, flags first, else the root's [lib] fields.
-                if (!unit_tests && !fuzz) {
+                if (!unit_tests && !bench_build && !fuzz) {
                     const bool flags = !deny_panic_from.empty();
                     const auto& entries = flags ? deny_panic_from : entry.lib_deny_panic_from;
                     if (!entries.empty()) {
@@ -1625,8 +1926,8 @@ int run_project(int argc, char** argv) {
                         command.insert(command.end(), {"--emit-header", header}); // RF2.b1
                     }
                 }
-                if (unit_tests) {
-                    command.push_back("--test");
+                if (unit_tests || bench_build) {
+                    command.push_back(bench_build ? "--bench" : "--test");
                     if (!test_modules.empty()) {
                         std::string listed;
                         for (const auto& name : test_modules) {
@@ -1682,8 +1983,8 @@ int run_project(int argc, char** argv) {
             if (report.compiler->exit_code) {
                 return report.compiler->exit_code;
             }
-            if (unit_tests) {
-                return 0; // L3: run_unit_tests drives the binary
+            if (unit_tests || bench_build) {
+                return 0; // L3 / G1b: run_unit_tests / run_benchmarks drives the binary
             }
             if (report.command == "run" || report.command == "test") {
                 start = std::chrono::steady_clock::now();
@@ -1854,6 +2155,12 @@ int run_project(int argc, char** argv) {
             }
             report.emit(0);
             return 0;
+        }
+        if (report.command == "bench") {
+            return run_benchmarks(report, compile, bench_build, root, release, test_filter,
+                                  bench_save.empty() ? fs::path() : fs::absolute(bench_save),
+                                  bench_ab.empty() ? fs::path() : fs::absolute(bench_ab),
+                                  bench_max_ratio);
         }
         const int code = compile(*report.graph, output);
         report.emit(code);

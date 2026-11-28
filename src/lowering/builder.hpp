@@ -440,6 +440,8 @@ class ModuleBuilder {
     void fuzz_entry_point(const Callee& target);
     // L3 (D639): the test runner's `main` over `tests` (each takes nothing, returns void).
     void test_entry_point(const std::vector<Callee>& tests, const std::string& list);
+    // VG (G1b): the benchmark runner's `main` over `benches` (each takes ptr, returns void).
+    void bench_entry_point(const std::vector<Callee>& benches, const std::string& list);
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
     Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
     // R6a.7 slice 4: `name = external [dllimport] global T`, defined by C code.

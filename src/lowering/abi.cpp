@@ -507,11 +507,12 @@ void Backend::emit_entry_point() {
         module.fuzz_entry_point(module.callee(options.fuzz_target));
         return;
     }
-    if (options.test) {
-        // L3 (D639): every test of the root package's modules, in unit then declaration order.
-        // The list line per test: `<module>\t<expected panic or ->\t<name>\n`.
-        std::vector<Callee> tests;
+    if (options.test || options.bench) {
+        // L3 (D639): every test (and bench smoke under --test, D-GX.2) or bench (under --bench)
+        // of the root package's modules, in unit then declaration order.
+        std::vector<Callee> entries;
         std::string list;
+        size_t smoke_index = 0;
         const auto& root = *program.units[0];
         for (const auto& unit : program.units) {
             if (unit->shipped_std || unit->package_id != root.package_id) {
@@ -527,14 +528,43 @@ void Backend::emit_entry_point() {
                 spelled += c == '.' ? std::string("::") : std::string(1, c);
             }
             for (const auto& f : unit->module.functions) {
-                if (f.test) {
-                    tests.push_back(module.callee(f.link_name));
+                if (options.test && f.test) {
+                    entries.push_back(module.callee(f.link_name));
                     list += spelled + '\t' + (f.test_panics.empty() ? "-" : f.test_panics) + '\t' +
                             f.test_name + '\n';
+                } else if (options.test && f.bench) {
+                    Callee smoke{"$bench.smoke." + std::to_string(smoke_index++),
+                                 types.void_type(),
+                                 {},
+                                 {},
+                                 {}};
+                    module.declare(smoke);
+                    fn.define("internal", smoke, {}, {});
+                    if (debug()) {
+                        sink.debug_artificial(smoke.name);
+                    }
+                    const auto bencher_ir = types.array(8, types.i64());
+                    auto slot = fn.stack_slot("%bencher", bencher_ir);
+                    fn.memset0(slot);
+                    const auto one = fn.integer(types.i64(), "1");
+                    fn.store(one, fn.element(slot, fn.integer(types.i64(), "0"), true));
+                    fn.store(one, fn.element(slot, fn.integer(types.i64(), "1"), true));
+                    fn.call(module.callee(f.link_name), {Arg{slot.value(types)}});
+                    fn.ret();
+                    fn.close();
+                    entries.push_back(smoke);
+                    list += spelled + "\t-\tbench " + f.test_name + '\n';
+                } else if (options.bench && f.bench) {
+                    entries.push_back(module.callee(f.link_name));
+                    list += spelled + '\t' + f.test_name + '\n';
                 }
             }
         }
-        module.test_entry_point(tests, list);
+        if (options.bench) {
+            module.bench_entry_point(entries, list);
+        } else {
+            module.test_entry_point(entries, list);
+        }
         return;
     }
     // R6a.3 (D982 / D844): POSIX startup hooks only for programs importing std::env (argv) /

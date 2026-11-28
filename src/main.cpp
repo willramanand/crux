@@ -489,6 +489,8 @@ static int run_compiler(int argc, char** argv) {
     std::vector<std::string> link_libraries;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
     bool test_build = false;
+    // VG (G1b): `--bench` builds the bench runner executable (LoweringOptions::bench).
+    bool bench_build = false;
     // P2 b8 kill switch: `--no-incremental` / CRUX_NO_INCREMENTAL=1 reads no cache (input-manifest
     // no-op, module summaries, CGU manifest), so every CGU is built and linked as a clean build
     // would; the records are still written.
@@ -693,6 +695,8 @@ static int run_compiler(int argc, char** argv) {
                 header_path = fs::absolute(value()).lexically_normal();
             } else if (arg == "--test") {
                 test_build = true;
+            } else if (arg == "--bench") {
+                bench_build = true;
             } else if (arg == "--no-incremental") {
                 no_incremental = true;
             } else if (arg == "--verify-incremental") {
@@ -819,11 +823,16 @@ static int run_compiler(int argc, char** argv) {
         if (emit_obj && command != "build") {
             source.fail("E0005", "--emit-obj is a build option (objects, no link or run)", {0, 0});
         }
+        if (test_build && bench_build) {
+            source.fail("E0005", "--test and --bench cannot be combined", {0, 0});
+        }
         // RF2.a1 (D-C379): a library is a build mode; nothing to run, no test / fuzz entry.
         const bool library = !library_kind.empty();
-        if (library && (command != "build" || emit_obj || test_build || !sanitize.empty())) {
+        if (library &&
+            (command != "build" || emit_obj || test_build || bench_build || !sanitize.empty())) {
             source.fail("E0005",
-                        "--lib is a build option and takes no --emit-obj, --test or --sanitize",
+                        "--lib is a build option and takes no --emit-obj, --test, --bench or "
+                        "--sanitize",
                         {0, 0});
         }
         if (!header_path.empty() && !library) {
@@ -838,10 +847,11 @@ static int run_compiler(int argc, char** argv) {
                         "(CRUX_FRONTEND_CX=ON)",
                         {0, 0});
         }
-        if (emit_obj && (emit_llvm || !sanitize.empty() || test_build)) {
-            source.fail("E0005",
-                        "--emit-obj takes no --emit-llvm, --sanitize or --test (objects only)",
-                        {0, 0});
+        if (emit_obj && (emit_llvm || !sanitize.empty() || test_build || bench_build)) {
+            source.fail(
+                "E0005",
+                "--emit-obj takes no --emit-llvm, --sanitize, --test or --bench (objects only)",
+                {0, 0});
         }
         if (command == "run" && json) {
             source.fail(
@@ -928,8 +938,8 @@ static int run_compiler(int argc, char** argv) {
             fuzz_target.empty() ? sanitize : sanitize + " target=" + fuzz_target;
         // L3 (D639): a test build lowers the tests and its own entry: keyed apart.
         if (!test_modules_path.empty()) {
-            if (!test_build) {
-                source.fail("E0005", "--test-modules needs --test", {0, 0});
+            if (!test_build && !bench_build) {
+                source.fail("E0005", "--test-modules needs --test or --bench", {0, 0});
             }
             auto listed = read_bounded(test_modules_path, metadata_size_limit());
             if (listed.status != BoundedRead::Ok || listed.text.size() > metadata_size_limit()) {
@@ -945,8 +955,9 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
         }
-        if (test_build) {
-            sanitize_key += sanitize_key.empty() ? "test" : " test";
+        if (test_build || bench_build) {
+            const std::string tag = bench_build ? "bench" : "test";
+            sanitize_key += sanitize_key.empty() ? tag : " " + tag;
             if (!test_modules.empty()) {
                 // The extra modules change what is built, and a new file is no logged input.
                 std::string joined;
@@ -1235,6 +1246,7 @@ static int run_compiler(int argc, char** argv) {
             summaries->read = !summaries_retry() && !no_incremental; // still recorded
             summaries->context = compiler_identity + "\n" + target_description_json(*selected) +
                                  "\ncommand=" + command + (test_build ? " test" : "") +
+                                 (bench_build ? " bench" : "") +
                                  "\nconditions=" + build_conditions_key(build) +
                                  "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
                                  "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") +
@@ -1306,8 +1318,9 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "layout report must not overwrite an input source", {0, 0});
         }
         active = "types";
-        timings.measure("resolve_and_typecheck",
-                        [&] { check(program, command != "check" && !test_build && !library); });
+        timings.measure("resolve_and_typecheck", [&] {
+            check(program, command != "check" && !test_build && !bench_build && !library);
+        });
         timings.counters.modules_checked = program.units.size();
         if (library && !syntax_failed) {
             // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
@@ -1829,6 +1842,7 @@ static int run_compiler(int argc, char** argv) {
                 fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string(),
                 unsafe_checks,
                 test_build,
+                bench_build,
                 library_kind == "shared" && std::string_view(selected->os) == "windows",
                 header_abi_symbol};
             const bool check_sinks_enabled =

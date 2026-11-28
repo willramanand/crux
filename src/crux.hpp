@@ -1684,6 +1684,7 @@ struct Function {
     // named `$test<n>` (no user can name it), checked in every build, lowered only by
     // `cruxc --test` (LoweringOptions::test). `test_panics` = the expected panic code (D640).
     bool test = false;
+    bool bench = false;
     std::string test_name, test_panics;
 };
 struct Constant {
@@ -2811,6 +2812,9 @@ struct LoweringOptions {
     // runs them through the runtime's crux_test_main (the root module's own `main` is not the
     // entry). Off = tests are not lowered, IR byte-identical.
     bool test = false;
+    // VG (G1b): `cruxc --bench`: `bench` declarations are lowered and `main` runs
+    // `crux_bench_main`.
+    bool bench = false;
     // RF2.a1 (library-output.md, D-C380): `--lib shared` on Windows: every `export C fn` gets
     // the `dllexport` storage class (lld-link builds the DLL export table + import library).
     // Off = IR byte-identical.

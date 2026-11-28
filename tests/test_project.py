@@ -2754,5 +2754,61 @@ fn main(): i32 {
         os.symlink('/proc/kallsyms',app/'crux.toml')
         self.manifest_limit(app)
 
+    def test_vg_g1b_bench_runner_and_ab(self):
+        app = self.new('bench-app')
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::hint;\n'
+            'import std::test;\n'
+            'fn main(): i32 { return 0; }\n'
+            'bench "sum_loop" (b: &mut test::Bencher) {\n'
+            '    b.bytes(64);\n'
+            '    var seed: u64 = 1;\n'
+            '    while (b.next()) {\n'
+            '        var acc: u64 = seed;\n'
+            '        for (i in 0..32) {\n'
+            '            acc = acc +% hint::black_box((i as u64) * 3 + 1);\n'
+            '        }\n'
+            '        seed = hint::black_box(acc);\n'
+            '    }\n'
+            '}\n'
+        )
+        # D-GX.2: `crux test` smoke-runs each `bench` once (N=1).
+        test_rep = self.invoke('test', '--manifest-path', app / 'crux.toml', '--offline')
+        self.assertEqual(test_rep['test_summary'], {'passed': 1, 'failed': 0, 'skipped': 0, 'filtered': 0})
+        self.assertEqual(test_rep['test_cases'][0]['name'], 'bench sum_loop')
+
+        # `crux bench --json --save <file>` builds release, calibrates, collects samples.
+        saved_json = self.root / 'saved-bench.json'
+        bench_rep = self.invoke('bench', 'sum_loop', '--manifest-path', app / 'crux.toml',
+                                '--offline', '--save', str(saved_json))
+        self.assertEqual(len(bench_rep['bench_cases']), 1, bench_rep)
+        row = bench_rep['bench_cases'][0]
+        self.assertEqual(row['module'], 'main')
+        self.assertEqual(row['name'], 'sum_loop')
+        self.assertEqual(row['samples'], 25)
+        self.assertGreater(row['iters_per_sample'], 0)
+        self.assertGreater(row['median_ns'], 0.0)
+        self.assertGreaterEqual(row['p95_ns'], row['median_ns'])
+        self.assertGreater(row['mb_per_sec'], 0.0)
+        self.assertTrue(saved_json.exists())
+
+        # `crux bench --ab <other_bin> --max-ratio`: pass on loose threshold, fail on impossible threshold.
+        built_bin = app / '.crux/build/release/bench/bench-app-bench.exe'
+        other_bin = self.root / 'other-bench.exe'
+        if os.name != 'nt':
+            built_bin = app / '.crux/build/release/bench/bench-app-bench'
+            other_bin = self.root / 'other-bench'
+        shutil.copy2(built_bin, other_bin)
+        ab_ok = self.invoke('bench', 'sum_loop', '--manifest-path', app / 'crux.toml',
+                            '--offline', '--ab', str(other_bin), '--max-ratio', '10.0')
+        ab_row = ab_ok['bench_cases'][0]
+        self.assertIsNotNone(ab_row['ratio_median'], ab_row)
+        self.assertLessEqual(ab_row['ratio_min'], ab_row['ratio_median'])
+        self.assertGreaterEqual(ab_row['ratio_max'], ab_row['ratio_median'])
+
+        self.invoke('bench', 'sum_loop', '--manifest-path', app / 'crux.toml',
+                    '--offline', '--ab', str(other_bin), '--max-ratio', '0.0001', expected=1)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

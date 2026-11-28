@@ -433,7 +433,7 @@ Addr Backend::static_storage(const GlobalDeclaration& g, bool define) {
         // and the image gets no TLS directory at all (garbage per-thread data).
         const auto& root = program.units[0]->module.functions;
         const bool executable =
-            options.test || !options.fuzz_target.empty() ||
+            options.test || options.bench || !options.fuzz_target.empty() ||
             std::ranges::any_of(root, [](const auto& f) { return f.name == "main"; });
         const bool windows = std::string_view{program.target->os} == "windows";
         tls = executable && !windows ? ThreadLocal::local_exec : ThreadLocal::general_dynamic;

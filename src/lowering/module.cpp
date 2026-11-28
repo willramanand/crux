@@ -521,10 +521,11 @@ void Backend::run() {
         const Function& f = *cgu.fns[i].function;
         // R6a.1: an `extern C fn` is declared on first call (ModuleBuilder::callee), so the
         // sink prints its foreign declaration only when the CGU uses it.
-        if ((f.test && !options.test) || f.c_abi == Function::CAbi::Extern || f.builtin) {
+        if ((f.test && !options.test) || (f.bench && !options.bench && !options.test) ||
+            f.c_abi == Function::CAbi::Extern || f.builtin) {
             continue;
         }
-        if (lazy && f.c_abi != Function::CAbi::Export && !f.test) {
+        if (lazy && f.c_abi != Function::CAbi::Export && !f.test && !f.bench) {
             lazy_pending.emplace(f.link_name, i);
             continue;
         }
@@ -693,8 +694,8 @@ namespace crux {
 namespace {
 // P2 a3 (D-P2.30): a body another CGU can lower as its own `internal` copy (import_body).
 bool copyable(const Function& f) {
-    return f.body && !f.builtin && !f.test && f.c_abi == Function::CAbi::None && !f.async_op &&
-           !f.async_body && !f.async_poll;
+    return f.body && !f.builtin && !f.test && !f.bench && f.c_abi == Function::CAbi::None &&
+           !f.async_op && !f.async_body && !f.async_poll;
 }
 // Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes
 // (hash_map's probe helpers, SipHash, Layout, utf8::validate), so a CGU never re-lowers a large
@@ -716,7 +717,7 @@ bool cgu_visible(const Partition& partition, const Function& f, size_t buckets) 
     // exist). Never with cross_unit_inline (O2 keeps instance copies).
     const bool type_argument_callee =
         partition.instances_owned && (f.closure || f.async_body != nullptr);
-    return buckets > 1 || f.public_symbol || f.test || type_argument_callee ||
+    return buckets > 1 || f.public_symbol || f.test || f.bench || type_argument_callee ||
            !f.destructor_target.empty() || partition.exported.contains(&f) ||
            (partition.cross_unit_inline && !copyable(f));
 }

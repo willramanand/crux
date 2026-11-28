@@ -8,6 +8,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 #ifdef __linux__
@@ -641,6 +642,140 @@ int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
         tests[index]();
         crux_rt_flush_stdout(); // the case's std::io output before the end marker (R6a.4f)
         printf("\ncrux-test-end %llu\n", (unsigned long long)index);
+        fflush(stdout);
+    }
+    return 0;
+}
+// VG (G1b): `main` of a `cruxc --bench` build. Matches `std::test::Bencher` in stdlib/std/test.cx.
+typedef struct {
+    uint64_t remaining;
+    uint64_t iters;
+    uint64_t bytes_per_iter;
+    uint64_t start_ns;
+    uint64_t end_ns;
+    uint64_t start_cpu_ns;
+    uint64_t end_cpu_ns;
+    uint64_t state;
+} CruxBencher;
+typedef void (*CruxBench)(CruxBencher*);
+static uint64_t crux_bench_now_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    if (!QueryPerformanceFrequency(&f) || !QueryPerformanceCounter(&c) || f.QuadPart <= 0) {
+        return 0;
+    }
+    uint64_t ticks = (uint64_t)c.QuadPart;
+    uint64_t freq = (uint64_t)f.QuadPart;
+    return (ticks / freq) * 1000000000ULL + ((ticks % freq) * 1000000000ULL) / freq;
+#else
+    struct timespec ts;
+#if defined(__APPLE__)
+    clockid_t clk = CLOCK_MONOTONIC;
+#else
+    clockid_t clk = CLOCK_MONOTONIC;
+#endif
+    if (clock_gettime(clk, &ts) != 0) {
+        return 0;
+    }
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+int crux_bench_main(int argc, char** argv, uint64_t count, const CruxBench* benches,
+                    const char* list) {
+    crux_rt_record_main_thread();
+#ifndef _WIN32
+    crux_rt_set_args(argc, argv);
+#endif
+    if (argc == 2 && strcmp(argv[1], "--crux-bench-list") == 0) {
+        fputs(list, stdout);
+        fflush(stdout);
+        return 0;
+    }
+    int has_run = 0;
+    uint64_t target_index = 0;
+    uint64_t warmup_ms = 300;
+    uint64_t samples = 25;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--crux-bench-run") == 0 && i + 1 < argc) {
+            has_run = 1;
+            target_index = strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--warmup-ms") == 0 && i + 1 < argc) {
+            warmup_ms = strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--samples") == 0 && i + 1 < argc) {
+            samples = strtoull(argv[++i], NULL, 10);
+            if (samples < 1) {
+                samples = 1;
+            }
+        } else {
+            fprintf(stderr, "crux bench binary: usage: [--crux-bench-list | --crux-bench-run I "
+                            "[--warmup-ms M] [--samples S]]\n");
+            return 2;
+        }
+    }
+    if (has_run && target_index >= count) {
+        fprintf(stderr, "crux bench binary: no bench %llu\n", (unsigned long long)target_index);
+        return 2;
+    }
+    uint64_t start_idx = has_run ? target_index : 0;
+    uint64_t end_idx = has_run ? (target_index + 1) : count;
+    for (uint64_t idx = start_idx; idx < end_idx; ++idx) {
+        // Warmup + calibration: scale N until one batch >= 10 ms (capped for zero-work benches).
+        uint64_t n = 1;
+        uint64_t warmup_budget = warmup_ms * 1000000ULL;
+        uint64_t target_sample_ns = 10000000ULL;
+        uint64_t warmup_start = crux_bench_now_ns();
+        for (;;) {
+            CruxBencher b = {n, n, 0, 0, 0, 0, 0, 0};
+            benches[idx](&b);
+            uint64_t dt = b.end_ns >= b.start_ns ? b.end_ns - b.start_ns : 0;
+            uint64_t elapsed = crux_bench_now_ns() - warmup_start;
+            if (dt >= target_sample_ns || n >= (1ULL << 30)) {
+                if (dt > target_sample_ns * 2 && n > 1) {
+                    uint64_t scaled = (n * target_sample_ns) / dt;
+                    n = scaled > 0 ? scaled : 1;
+                }
+                break;
+            }
+            if (elapsed >= warmup_budget && n >= 16) {
+                if (dt > 0) {
+                    uint64_t est = (n * target_sample_ns) / dt;
+                    if (est > n) {
+                        n = est > (1ULL << 30) ? (1ULL << 30) : est;
+                    }
+                }
+                break;
+            }
+            uint64_t next_n = n * 2;
+            if (dt > 0 && dt < target_sample_ns / 8) {
+                next_n = (n * target_sample_ns) / dt;
+                if (next_n <= n) {
+                    next_n = n * 2;
+                }
+                if (next_n > n * 64) {
+                    next_n = n * 64;
+                }
+            }
+            n = next_n > (1ULL << 30) ? (1ULL << 30) : next_n;
+        }
+        printf("crux-bench-begin %llu\n", (unsigned long long)idx);
+        fflush(stdout);
+        uint64_t total_cpu_ns = 0;
+        uint64_t bytes_per_iter = 0;
+        for (uint64_t s = 0; s < samples; ++s) {
+            CruxBencher b = {n, n, 0, 0, 0, 0, 0, 0};
+            benches[idx](&b);
+            uint64_t wall_ns = b.end_ns >= b.start_ns ? b.end_ns - b.start_ns : 0;
+            uint64_t cpu_ns = b.end_cpu_ns >= b.start_cpu_ns ? b.end_cpu_ns - b.start_cpu_ns : 0;
+            total_cpu_ns += cpu_ns;
+            if (b.bytes_per_iter > 0) {
+                bytes_per_iter = b.bytes_per_iter;
+            }
+            printf("crux-bench-sample %llu %llu %llu\n", (unsigned long long)idx,
+                   (unsigned long long)n, (unsigned long long)wall_ns);
+        }
+        crux_rt_flush_stdout();
+        printf("crux-bench-end %llu %llu %llu\n", (unsigned long long)idx,
+               (unsigned long long)total_cpu_ns, (unsigned long long)bytes_per_iter);
         fflush(stdout);
     }
     return 0;

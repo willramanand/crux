@@ -10150,7 +10150,8 @@ class Checker {
         // `extern <abi> unsafe fn` (H6.1) is the same: its pointer type is an `extern` one.
         if ((f.unsafe_function && f.c_abi != Function::CAbi::Extern &&
              f.c_abi != Function::CAbi::Local) ||
-            f.dyn_interface || f.bound_interface || !f.destructor_target.empty() || f.test) {
+            f.dyn_interface || f.bound_interface || !f.destructor_target.empty() || f.test ||
+            f.bench) {
             s.fail("E0901", "function '" + f.name + "' cannot become a function pointer", span);
         }
         if (std::ranges::find(f.replaces_parameters, true) != f.replaces_parameters.end()) {
@@ -19942,6 +19943,21 @@ class Checker {
             if (!f.target_features.empty()) {
                 recover(s, [&] { target_feature_declaration(f); });
             }
+            if (f.bench && !f.poisoned) {
+                if (f.parameters.size() != 1 ||
+                    f.parameters[0].type.form != Type::MutableReference ||
+                    !f.parameters[0].type.element ||
+                    f.parameters[0].type.element->form != Type::Named) {
+                    s.fail("E0880", "a bench takes one parameter `(b: &mut std::test::Bencher)`",
+                           f.span);
+                }
+                const auto st = program.structures->find(f.parameters[0].type.element->name.str());
+                if (st == program.structures->end() || st->second->module_name != "std.test" ||
+                    st->second->name != "Bencher") {
+                    s.fail("E0880", "a bench parameter must have type `&mut std::test::Bencher`",
+                           f.parameters[0].span);
+                }
+            }
             if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
                 continue; // R6a.1: an `extern C fn` (or a builtin) has no body to check
             }
@@ -25921,11 +25937,11 @@ void projection_spell(const Function& f, const Expr& e, std::string& out) {
 }
 } // namespace
 const Expr* inline_projection(const Function& f) {
-    if (f.test || f.builtin || f.placeholder || f.poisoned || f.partial_body || f.closure ||
-        f.instance || f.never_result || f.unsafe_function || f.c_abi != Function::CAbi::None ||
-        !f.generics.empty() || f.owner_generics != 0 || f.inline_hint == "noinline" || !f.body ||
-        f.body->kind != Stmt::Block || f.body->statements.size() != 1 || f.result.needs_cleanup() ||
-        f.result.name == "void") {
+    if (f.test || f.bench || f.builtin || f.placeholder || f.poisoned || f.partial_body ||
+        f.closure || f.instance || f.never_result || f.unsafe_function ||
+        f.c_abi != Function::CAbi::None || !f.generics.empty() || f.owner_generics != 0 ||
+        f.inline_hint == "noinline" || !f.body || f.body->kind != Stmt::Block ||
+        f.body->statements.size() != 1 || f.result.needs_cleanup() || f.result.name == "void") {
         return nullptr;
     }
     const auto& only = *f.body->statements[0];
