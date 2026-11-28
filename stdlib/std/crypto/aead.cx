@@ -1,0 +1,327 @@
+/// Authenticated encryption with associated data (AES-GCM, ChaCha20-Poly1305, AES-GCM-SIV)
+/// over AWS-LC (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os.
+module std::crypto::aead;
+
+import std::crypto;
+import std::crypto::error::Error;
+import std::fmt;
+import std::memory;
+import std::ops::Eq;
+import std::string::StringView;
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+const MAX_U64: u64 = 0xFFFFFFFFFFFFFFFF;
+
+/// Supported AEAD algorithms backed by AWS-LC.
+pub enum Algorithm impl Eq {
+    aes_128_gcm,
+    aes_256_gcm,
+    chacha20_poly1305,
+    xchacha20_poly1305,
+    aes_128_gcm_siv,
+    aes_256_gcm_siv,
+}
+
+fn alg_id(alg: Algorithm): u32 {
+    return match alg {
+        .aes_128_gcm => 0,
+        .aes_256_gcm => 1,
+        .chacha20_poly1305 => 2,
+        .xchacha20_poly1305 => 3,
+        .aes_128_gcm_siv => 4,
+        .aes_256_gcm_siv => 5,
+    };
+}
+
+/// Equality check for AEAD algorithm tags.
+pub fn Algorithm.Eq.eq(self: &Self, other: &Self): bool {
+    return alg_id(*self) == alg_id(*other);
+}
+
+/// Required key length in bytes for `self`.
+pub fn Algorithm.key_len(self: &Self): usize {
+    return match self {
+        .aes_128_gcm => 16,
+        .aes_256_gcm => 32,
+        .chacha20_poly1305 => 32,
+        .xchacha20_poly1305 => 32,
+        .aes_128_gcm_siv => 16,
+        .aes_256_gcm_siv => 32,
+    };
+}
+
+/// Required nonce length in bytes for `self` (12 bytes for GCM/ChaCha20-Poly1305/GCM-SIV, 24 bytes
+/// for XChaCha20-Poly1305).
+pub fn Algorithm.nonce_len(self: &Self): usize {
+    return match self {
+        .xchacha20_poly1305 => 24,
+        _ => 12,
+    };
+}
+
+/// Authentication tag overhead in bytes appended to sealed ciphertexts (16 bytes for all supported
+/// algorithms).
+pub fn Algorithm.tag_len(self: &Self): usize {
+    discard self;
+    return 16;
+}
+
+fn evp_aead(alg: Algorithm): (const sys::EVP_AEAD*)? {
+    unsafe {
+        return match alg {
+            .aes_128_gcm => sys::EVP_aead_aes_128_gcm(),
+            .aes_256_gcm => sys::EVP_aead_aes_256_gcm(),
+            .chacha20_poly1305 => sys::EVP_aead_chacha20_poly1305(),
+            .xchacha20_poly1305 => sys::EVP_aead_xchacha20_poly1305(),
+            .aes_128_gcm_siv => sys::EVP_aead_aes_128_gcm_siv(),
+            .aes_256_gcm_siv => sys::EVP_aead_aes_256_gcm_siv(),
+        };
+    }
+}
+
+fn slice_u8_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe { return &raw EMPTY_BYTE; }
+    }
+    unsafe { return &raw bytes[0]; }
+}
+
+/// Configured AEAD key schedule backed by AWS-LC `EVP_AEAD_CTX`.
+///
+/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and cleanses its inline key schedule
+/// state on drop. Moving a `Key` may leave prior stack/register copies behind.
+pub struct Key impl fmt::Describe {
+    ctx: sys::EVP_AEAD_CTX;
+    alg: Algorithm;
+}
+
+drop fn Key(self: &mut Key) {
+    unsafe {
+        sys::EVP_AEAD_CTX_cleanup(&raw mut self.ctx);
+        sys::OPENSSL_cleanse(
+            (&raw mut self.ctx).cast<void>(),
+            memory::size_of<sys::EVP_AEAD_CTX>() as c_size
+        );
+    }
+}
+
+/// Prints `"Key(redacted)"` so AEAD key schedules cannot enter logs or traces.
+pub fn Key.description(self: &Self): StringView {
+    discard self;
+    return "Key(redacted)";
+}
+
+/// Initializes an AEAD key schedule for `algorithm` from raw key `bytes`.
+/// Fails `Error.invalid_length` if `bytes.len() != algorithm.key_len()`.
+pub fn Key.new(algorithm: Algorithm, bytes: Slice<u8>): Self fails Error {
+    if (bytes.len() != algorithm.key_len()) {
+        return err(Error.invalid_length);
+    }
+    var ctx = memory::c_zeroed<sys::EVP_AEAD_CTX>();
+    var ok_init: c_int = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::EVP_AEAD_CTX_zero(&raw mut ctx);
+        ok_init = sys::EVP_AEAD_CTX_init(
+            &raw mut ctx,
+            evp_aead(algorithm),
+            slice_u8_ptr(bytes),
+            bytes.len() as c_size,
+            0,
+            null
+        );
+    }
+    if (ok_init != 1) {
+        unsafe {
+            sys::OPENSSL_cleanse(
+                (&raw mut ctx).cast<void>(),
+                memory::size_of<sys::EVP_AEAD_CTX>() as c_size
+            );
+        }
+        return err(Error.unsupported);
+    }
+    return ok(Key { ctx: move ctx, alg: algorithm });
+}
+
+/// Returns the algorithm configured for this key.
+pub fn Key.algorithm(self: &Self): Algorithm {
+    return self.alg;
+}
+
+/// Encrypts and authenticates `plain` with `nonce` and associated data `aad`, writing ciphertext
+/// plus tag into `out` and returning total bytes written (`plain.len() + tag_len`).
+pub fn Key.seal(
+    self: &Self,
+    nonce: Slice<u8>,
+    aad: Slice<u8>,
+    plain: Slice<u8>,
+    out: SliceMut<u8>
+): usize fails Error {
+    if (nonce.len() != self.alg.nonce_len()) {
+        return err(Error.invalid_length);
+    }
+    let tag_len = self.alg.tag_len();
+    if (out.len() < plain.len() || out.len() - plain.len() < tag_len) {
+        return err(Error.invalid_length);
+    }
+    var out_len: c_size = 0;
+    var ok_seal: c_int = 0;
+    unsafe {
+        ok_seal = sys::EVP_AEAD_CTX_seal(
+            &raw self.ctx,
+            &raw mut out[0],
+            &raw mut out_len,
+            out.len() as c_size,
+            slice_u8_ptr(nonce),
+            nonce.len() as c_size,
+            slice_u8_ptr(plain),
+            plain.len() as c_size,
+            slice_u8_ptr(aad),
+            aad.len() as c_size
+        );
+    }
+    if (ok_seal != 1) {
+        return err(Error.invalid_length);
+    }
+    return ok(out_len as usize);
+}
+
+/// Authenticates and decrypts `sealed` with `nonce` and associated data `aad`, writing plaintext
+/// into `out` and returning its byte length. On any failure, wipes `out` to all zeros before
+/// returning `Error.authentication_failed` or `Error.invalid_length`.
+pub fn Key.open(
+    self: &Self,
+    nonce: Slice<u8>,
+    aad: Slice<u8>,
+    sealed: Slice<u8>,
+    out: SliceMut<u8>
+): usize fails Error {
+    if (nonce.len() != self.alg.nonce_len()) {
+        crypto::cleanse(out);
+        return err(Error.invalid_length);
+    }
+    let tag_len = self.alg.tag_len();
+    if (sealed.len() < tag_len) {
+        crypto::cleanse(out);
+        return err(Error.authentication_failed);
+    }
+    if (out.len() < sealed.len() - tag_len) {
+        crypto::cleanse(out);
+        return err(Error.invalid_length);
+    }
+    var out_len: c_size = 0;
+    var ok_open: c_int = 0;
+    var empty_out: u8 = 0;
+    unsafe {
+        var out_ptr: u8*? = &raw mut empty_out;
+        if (out.len() != 0) {
+            out_ptr = &raw mut out[0];
+        }
+        ok_open = sys::EVP_AEAD_CTX_open(
+            &raw self.ctx,
+            out_ptr,
+            &raw mut out_len,
+            out.len() as c_size,
+            slice_u8_ptr(nonce),
+            nonce.len() as c_size,
+            slice_u8_ptr(sealed),
+            sealed.len() as c_size,
+            slice_u8_ptr(aad),
+            aad.len() as c_size
+        );
+    }
+    if (ok_open != 1) {
+        crypto::cleanse(out);
+        return err(Error.authentication_failed);
+    }
+    return ok(out_len as usize);
+}
+
+/// Stateful monotonic 96-bit counter-nonce AEAD sealer (`[prefix(4B), counter(8B)]`).
+///
+/// Refuses to seal once `counter` reaches `u64::MAX` (`0xFFFFFFFFFFFFFFFF`) rather than wrapping.
+/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and cleanses state on drop.
+pub struct Sealer impl fmt::Describe {
+    aead_key: Key;
+    prefix: u32;
+    count: u64;
+}
+
+drop fn Sealer(self: &mut Sealer) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.prefix).cast<void>(), 4);
+        sys::OPENSSL_cleanse((&raw mut self.count).cast<void>(), 8);
+    }
+}
+
+/// Prints `"Sealer(redacted)"` so sealed key/counter state cannot leak into logs.
+pub fn Sealer.description(self: &Self): StringView {
+    discard self;
+    return "Sealer(redacted)";
+}
+
+/// Creates a `Sealer` starting at counter 0 with a 32-bit `prefix` for 96-bit nonce algorithms.
+pub fn Sealer.new(key: Key, prefix: u32): Self {
+    return Sealer { aead_key: move key, prefix: prefix, count: 0 };
+}
+
+/// Creates a `Sealer` starting at `start_counter` with a 32-bit `prefix` (useful for tests or
+/// persisted epoch counters).
+pub fn Sealer.from_counter(key: Key, prefix: u32, start_counter: u64): Self {
+    return Sealer { aead_key: move key, prefix: prefix, count: start_counter };
+}
+
+/// Borrows the underlying AEAD `Key`.
+pub fn Sealer.key(self: &Self): &Key from self {
+    return &self.aead_key;
+}
+
+/// Returns the next counter value that will be assigned.
+pub fn Sealer.counter(self: &Self): u64 {
+    return self.count;
+}
+
+fn encode_nonce96(prefix: u32, counter: u64): u8[12] {
+    var n: u8[12] = [0; 12];
+    n[0] = ((prefix >> 24) & 0xFF) as u8;
+    n[1] = ((prefix >> 16) & 0xFF) as u8;
+    n[2] = ((prefix >> 8) & 0xFF) as u8;
+    n[3] = (prefix & 0xFF) as u8;
+    n[4] = ((counter >> 56) & 0xFF) as u8;
+    n[5] = ((counter >> 48) & 0xFF) as u8;
+    n[6] = ((counter >> 40) & 0xFF) as u8;
+    n[7] = ((counter >> 32) & 0xFF) as u8;
+    n[8] = ((counter >> 24) & 0xFF) as u8;
+    n[9] = ((counter >> 16) & 0xFF) as u8;
+    n[10] = ((counter >> 8) & 0xFF) as u8;
+    n[11] = (counter & 0xFF) as u8;
+    return n;
+}
+
+/// Seals `plain` with `aad` using the next unique 96-bit nonce, writes that nonce into
+/// `out_nonce`, writes ciphertext + tag into `out`, and advances the counter.
+/// Fails `Error.unsupported` for non-96-bit nonce algorithms and `Error.params_out_of_range`
+/// once the counter reaches `u64::MAX` (never wraps).
+pub fn Sealer.seal(
+    self: &mut Self,
+    aad: Slice<u8>,
+    plain: Slice<u8>,
+    out_nonce: &mut u8[12],
+    out: SliceMut<u8>
+): usize fails Error {
+    if (self.aead_key.alg.nonce_len() != 12) {
+        return err(Error.unsupported);
+    }
+    if (self.count == MAX_U64) {
+        return err(Error.params_out_of_range);
+    }
+    let nonce = encode_nonce96(self.prefix, self.count);
+    let written = try self.aead_key.seal(&nonce[..], aad, plain, out);
+    *out_nonce = nonce;
+    self.count += 1;
+    return ok(written);
+}

@@ -1,0 +1,23 @@
+# Allow-list for `scripts/gen_vendor_bindings.py` (docs/architecture/vortex-net-crypto.md NC.4).
+module = "std::sys::vendor::argon2"
+out = "stdlib/std/sys/vendor/argon2.cx"
+headers = ["argon2.h"]
+
+types = [
+  "allocate_fptr",
+  "deallocate_fptr",
+  "Argon2_Context",
+  "argon2_context",
+  "Argon2_type",
+  "argon2_type",
+  "Argon2_version",
+  "argon2_version",
+  "Argon2_ErrorCodes",
+  "argon2_error_codes",
+]
+
+functions = [
+  "argon2_ctx",
+  "argon2_type2string",
+  "argon2_error_message",
+]

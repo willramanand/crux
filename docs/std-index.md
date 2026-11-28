@@ -23,12 +23,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::compress::zstd` (33 items, `stdlib/std/compress/zstd.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
 - `std::crypto` (3 items, `stdlib/std/crypto.cx`)
+- `std::crypto::aead` (18 items, `stdlib/std/crypto/aead.cx`)
 - `std::crypto::blake2` (6 items, `stdlib/std/crypto/blake2.cx`)
 - `std::crypto::blake3` (13 items, `stdlib/std/crypto/blake3.cx`)
 - `std::crypto::ed25519` (15 items, `stdlib/std/crypto/ed25519.cx`)
 - `std::crypto::error` (2 items, `stdlib/std/crypto/error.cx`)
 - `std::crypto::hkdf` (3 items, `stdlib/std/crypto/hkdf.cx`)
 - `std::crypto::hmac` (10 items, `stdlib/std/crypto/hmac.cx`)
+- `std::crypto::kdf` (18 items, `stdlib/std/crypto/kdf.cx`)
+- `std::crypto::password` (6 items, `stdlib/std/crypto/password.cx`)
 - `std::crypto::sha2` (24 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (24 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
@@ -103,7 +106,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
-- `std::sys::vendor::awslc` (13 items, `stdlib/std/sys/vendor/awslc.cx`)
+- `std::sys::vendor::argon2` (7 items, `stdlib/std/sys/vendor/argon2.cx`)
+- `std::sys::vendor::awslc` (15 items, `stdlib/std/sys/vendor/awslc.cx`)
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
@@ -408,6 +412,29 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `constant_time_eq` | fn | `pub fn constant_time_eq(a: Slice<u8>, b: Slice<u8>): bool` | Compares `a` and `b` in time independent of byte contents (delegates to AWS-LC `CRYPTO_memcmp`). |
 | `cleanse` | fn | `pub fn cleanse(bytes: SliceMut<u8>)` | Wipes `bytes` in place using AWS-LC `OPENSSL_cleanse` so the compiler preserves the scrub. |
 
+## `std::crypto::aead`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Algorithm` | enum | `pub enum Algorithm impl Eq` | Supported AEAD algorithms backed by AWS-LC. |
+| `Algorithm.Eq.eq` | fn | `pub fn Algorithm.Eq.eq(self: &Self, other: &Self): bool` | Equality check for AEAD algorithm tags. |
+| `Algorithm.key_len` | fn | `pub fn Algorithm.key_len(self: &Self): usize` | Required key length in bytes for `self`. |
+| `Algorithm.nonce_len` | fn | `pub fn Algorithm.nonce_len(self: &Self): usize` | Required nonce length in bytes for `self` (12 bytes for GCM/ChaCha20-Poly1305/GCM-SIV, 24 bytes for XChaCha20-Poly1305). |
+| `Algorithm.tag_len` | fn | `pub fn Algorithm.tag_len(self: &Self): usize` | Authentication tag overhead in bytes appended to sealed ciphertexts (16 bytes for all supported algorithms). |
+| `Key` | struct | `pub struct Key impl fmt::Describe` | Configured AEAD key schedule backed by AWS-LC `EVP_AEAD_CTX`. |
+| `Key.description` | fn | `pub fn Key.description(self: &Self): StringView` | Prints `"Key(redacted)"` so AEAD key schedules cannot enter logs or traces. |
+| `Key.new` | fn | `pub fn Key.new(algorithm: Algorithm, bytes: Slice<u8>): Self fails Error` | Initializes an AEAD key schedule for `algorithm` from raw key `bytes`. |
+| `Key.algorithm` | fn | `pub fn Key.algorithm(self: &Self): Algorithm` | Returns the algorithm configured for this key. |
+| `Key.seal` | fn | `pub fn Key.seal(self: &Self, nonce: Slice<u8>, aad: Slice<u8>, plain: Slice<u8>, out: SliceMut<u8> ): usize fails Error` | Encrypts and authenticates `plain` with `nonce` and associated data `aad`, writing ciphertext plus tag into `out` and returning total bytes written (`plain.len() + tag_len`). |
+| `Key.open` | fn | `pub fn Key.open(self: &Self, nonce: Slice<u8>, aad: Slice<u8>, sealed: Slice<u8>, out: SliceMut<u8> ): usize fails Error` | Authenticates and decrypts `sealed` with `nonce` and associated data `aad`, writing plaintext into `out` and returning its byte length. |
+| `Sealer` | struct | `pub struct Sealer impl fmt::Describe` | Stateful monotonic 96-bit counter-nonce AEAD sealer (`[prefix(4B), counter(8B)]`). |
+| `Sealer.description` | fn | `pub fn Sealer.description(self: &Self): StringView` | Prints `"Sealer(redacted)"` so sealed key/counter state cannot leak into logs. |
+| `Sealer.new` | fn | `pub fn Sealer.new(key: Key, prefix: u32): Self` | Creates a `Sealer` starting at counter 0 with a 32-bit `prefix` for 96-bit nonce algorithms. |
+| `Sealer.from_counter` | fn | `pub fn Sealer.from_counter(key: Key, prefix: u32, start_counter: u64): Self` | Creates a `Sealer` starting at `start_counter` with a 32-bit `prefix` (useful for tests or persisted epoch counters). |
+| `Sealer.key` | fn | `pub fn Sealer.key(self: &Self): &Key from self` | Borrows the underlying AEAD `Key`. |
+| `Sealer.counter` | fn | `pub fn Sealer.counter(self: &Self): u64` | Returns the next counter value that will be assigned. |
+| `Sealer.seal` | fn | `pub fn Sealer.seal(self: &mut Self, aad: Slice<u8>, plain: Slice<u8>, out_nonce: &mut u8[12], out: SliceMut<u8> ): usize fails Error` | Seals `plain` with `aad` using the next unique 96-bit nonce, writes that nonce into `out_nonce`, writes ciphertext + tag into `out`, and advances the counter. |
+
 ## `std::crypto::blake2`
 
 | Item | Kind | Signature | Doc |
@@ -486,6 +513,40 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Hmac.verify` | fn | `pub fn Hmac.verify(self: &mut Self, tag: Slice<u8>) fails Error` | Finalizes the MAC tag, resets state for reuse, and checks equality against `tag` in constant time. |
 | `mac` | fn | `pub fn mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, out: SliceMut<u8>): usize fails Error` | One-shot HMAC calculation into `out`, returning the tag length in bytes. |
 | `verify_mac` | fn | `pub fn verify_mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, tag: Slice<u8>) fails Error` | One-shot constant-time HMAC verification against `tag`. |
+
+## `std::crypto::kdf`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Argon2` | enum | `pub enum Argon2 impl Eq` | Argon2 variant (`Argon2d`, `Argon2i`, `Argon2id`). |
+| `Argon2.Eq.eq` | fn | `pub fn Argon2.Eq.eq(self: &Self, other: &Self): bool` | Equality check for Argon2 variants. |
+| `Params` | struct | `pub struct Params impl Eq` | Work parameters (or verification upper caps) for Argon2 and PHC password hashing. |
+| `Params.Eq.eq` | fn | `pub fn Params.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `Params`. |
+| `Params.new` | fn | `pub fn Params.new(m_cost_kib: u32, t_cost: u32, p: u32): Self` | Creates Argon2 `Params` with multi-threaded lane execution enabled (`threads = true`). |
+| `Params.single_threaded` | fn | `pub fn Params.single_threaded(m_cost_kib: u32, t_cost: u32, p: u32): Self` | Creates Argon2 `Params` with single-threaded lane execution (`threads = false`). |
+| `Params.default` | fn | `pub fn Params.default(): Self` | Default Argon2id hashing parameters (`m = 65536 KiB` = 64 MiB, `t = 3`, `p = 4`). |
+| `Params.default_caps` | fn | `pub fn Params.default_caps(): Self` | Default upper caps accepted by `password::verify` (`m <= 256 MiB`, `t <= 10`, `p <= 16`). |
+| `Params.validate` | fn | `pub fn Params.validate(self: &Self) fails Error` | Validates RFC 9106 / libargon2 invariants (`t >= 1`, `1 <= p <= 0xFFFFFF`, `m >= 8 * p`). |
+| `Params.within` | fn | `pub fn Params.within(self: &Self, caps: Params): bool` | Checks whether `self` satisfies `validate()` and does not exceed any cost field of `caps`. |
+| `argon2` | fn | `pub fn argon2(variant: Argon2, password: Slice<u8>, salt: Slice<u8>, secret: Slice<u8>, data: Slice<u8>, params: Params, out: SliceMut<u8> ) fails Error` | Derives `out.len()` bytes using RFC 9106 Argon2 (`d`, `i`, or `id`) with optional `secret` key `K` and associated `data` `X`. |
+| `argon2_using` | fn | `pub fn argon2_using(variant: Argon2, password: Slice<u8>, salt: Slice<u8>, secret: Slice<u8>, data: Slice<u8>, params: Params, out: SliceMut<u8>, allocator: AllocRef ) fails Error` | Like `argon2`, routing libargon2's working-memory allocations through `allocator` (serialized across custom-allocator callers because libargon2 callbacks carry no context pointer). |
+| `pbkdf2` | fn | `pub fn pbkdf2(algorithm: hmac::Algorithm, password: Slice<u8>, salt: Slice<u8>, iterations: u32, out: SliceMut<u8> ) fails Error` | Derives `out` via PBKDF2-HMAC (RFC 8018) using `algorithm` and `iterations`. |
+| `ScryptParams` | struct | `pub struct ScryptParams impl Eq` | Parameters and memory cap for scrypt (`RFC 7914`). |
+| `ScryptParams.Eq.eq` | fn | `pub fn ScryptParams.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ScryptParams`. |
+| `ScryptParams.new` | fn | `pub fn ScryptParams.new(log_n: u8, r: u32, p: u32): Self` | Creates scrypt parameters with AWS-LC's default 32 MiB (`33554432` byte) memory cap. |
+| `ScryptParams.with_max_mem` | fn | `pub fn ScryptParams.with_max_mem(log_n: u8, r: u32, p: u32, max_mem: usize): Self` | Creates scrypt parameters with an explicit `max_mem` cap in bytes (0 fails `.params_out_of_range`). |
+| `scrypt` | fn | `pub fn scrypt(password: Slice<u8>, salt: Slice<u8>, params: ScryptParams, out: SliceMut<u8> ) fails Error` | Derives `out` via RFC 7914 scrypt over AWS-LC, respecting `params.max_mem`. |
+
+## `std::crypto::password`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Argon2` | re-export | `pub import std::crypto::kdf::Argon2` |  |
+| `Params` | re-export | `pub import std::crypto::kdf::Params` |  |
+| `hash` | fn | `pub fn hash(password: Slice<u8>, params: Params, out: &mut String) fails Error` | Hashes `password` with Argon2id using a fresh 16-byte CSPRNG salt and appends a PHC string (`$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`) to `out`. |
+| `hash_with_salt` | fn | `pub fn hash_with_salt(variant: Argon2, password: Slice<u8>, salt: Slice<u8>, params: Params, out: &mut String ) fails Error` | Deterministic variant of `hash` accepting an explicit caller-supplied `salt` (8..=64 bytes). |
+| `verify` | fn | `pub fn verify(password: Slice<u8>, phc: StringView, caps: Params) fails Error` | Verifies `password` against a bounded PHC string `phc` without exceeding `caps`. |
+| `verify_using` | fn | `pub fn verify_using(password: Slice<u8>, phc: StringView, caps: Params, allocator: AllocRef ) fails Error` | Like `verify`, routing libargon2's working-memory allocations through `allocator` so callers or tests (for example with `std::memory::testing::Counting`) can enforce zero allocation on over-cap rej... |
 
 ## `std::crypto::sha2`
 
@@ -2490,6 +2551,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Once.get` | fn | `pub fn Once.get(self: &Self): (&T)? from self` | The value when one is made, else null; never blocks or runs anything (Rust `OnceLock::get`). |
 | `Once.set` | fn | `pub fn Once.set(self: &Self, value: T): T?` | Stores `value` when the cell is empty and returns null; else gives `value` back. |
 
+## `std::sys::vendor::argon2`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `argon2_error_codes` | type | `pub type argon2_error_codes = Argon2_ErrorCodes` |  |
+| `allocate_fptr` | type | `pub type allocate_fptr = extern C fn(u8**?, c_size): c_int` |  |
+| `deallocate_fptr` | type | `pub type deallocate_fptr = extern C fn(u8*?, c_size)` |  |
+| `Argon2_Context` | c struct | `pub c struct Argon2_Context` |  |
+| `argon2_context` | type | `pub type argon2_context = Argon2_Context` |  |
+| `argon2_type` | type | `pub type argon2_type = Argon2_type` |  |
+| `argon2_version` | type | `pub type argon2_version = Argon2_version` |  |
+
 ## `std::sys::vendor::awslc`
 
 | Item | Kind | Signature | Doc |
@@ -2499,6 +2572,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `env_md_ctx_st` | c struct | `pub c struct env_md_ctx_st` |  |
 | `EVP_MD_CTX` | type | `pub type EVP_MD_CTX = env_md_ctx_st` |  |
 | `EVP_MD` | type | `pub type EVP_MD = env_md_st` |  |
+| `evp_aead_ctx_st` | c struct | `pub c struct evp_aead_ctx_st` |  |
+| `EVP_AEAD_CTX` | type | `pub type EVP_AEAD_CTX = evp_aead_ctx_st` |  |
 | `md5_state_st` | c struct | `pub c struct md5_state_st` |  |
 | `sha_state_st` | c struct | `pub c struct sha_state_st` |  |
 | `sha256_state_st` | c struct | `pub c struct sha256_state_st` |  |

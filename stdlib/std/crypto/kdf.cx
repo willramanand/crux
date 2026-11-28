@@ -1,0 +1,395 @@
+/// Key derivation functions: Argon2 (RFC 9106 via vendored libargon2), PBKDF2-HMAC (RFC 8018
+/// via AWS-LC), and scrypt (RFC 7914 via AWS-LC) (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os.
+module std::crypto::kdf;
+
+import std::atomic::Atomic;
+import std::crypto::error::Error;
+import std::crypto::hmac;
+import std::memory;
+import std::memory::AllocRef;
+import std::memory::Layout;
+import std::ops::Eq;
+import std::sync::Mutex;
+import std::sync::Once;
+import std::sys::vendor::argon2 as a2;
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+const MAX_LANES: u32 = 0xFFFFFF;
+
+const ARGON2_V13: u32 = 19;
+
+const DEFAULT_SCRYPT_MAX_MEM: usize = 33554432;
+
+static ALLOC_LOCK: Once<Mutex<u8>> = Once.new();
+
+static ACTIVE_ALLOC: Atomic<usize> = Atomic<usize>.new(0);
+
+/// Argon2 variant (`Argon2d`, `Argon2i`, `Argon2id`).
+pub enum Argon2 impl Eq {
+    d,
+    i,
+    id,
+}
+
+fn argon2_id(v: Argon2): u32 {
+    return match v {
+        .d => 0,
+        .i => 1,
+        .id => 2,
+    };
+}
+
+/// Equality check for Argon2 variants.
+pub fn Argon2.Eq.eq(self: &Self, other: &Self): bool {
+    return argon2_id(*self) == argon2_id(*other);
+}
+
+fn to_sys_argon2_type(v: Argon2): a2::argon2_type {
+    return match v {
+        .d => a2::Argon2_type.Argon2_d,
+        .i => a2::Argon2_type.Argon2_i,
+        .id => a2::Argon2_type.Argon2_id,
+    };
+}
+
+/// Work parameters (or verification upper caps) for Argon2 and PHC password hashing.
+pub struct Params impl Eq {
+    pub m_cost_kib: u32;
+    pub t_cost: u32;
+    pub p: u32;
+    pub threads: bool;
+}
+
+/// Equality check for `Params`.
+pub fn Params.Eq.eq(self: &Self, other: &Self): bool {
+    return self.m_cost_kib == other.m_cost_kib
+        && self.t_cost == other.t_cost
+        && self.p == other.p
+        && self.threads == other.threads;
+}
+
+/// Creates Argon2 `Params` with multi-threaded lane execution enabled (`threads = true`).
+pub fn Params.new(m_cost_kib: u32, t_cost: u32, p: u32): Self {
+    return Params { m_cost_kib: m_cost_kib, t_cost: t_cost, p: p, threads: true };
+}
+
+/// Creates Argon2 `Params` with single-threaded lane execution (`threads = false`).
+pub fn Params.single_threaded(m_cost_kib: u32, t_cost: u32, p: u32): Self {
+    return Params { m_cost_kib: m_cost_kib, t_cost: t_cost, p: p, threads: false };
+}
+
+/// Default Argon2id hashing parameters (`m = 65536 KiB` = 64 MiB, `t = 3`, `p = 4`).
+pub fn Params.default(): Self {
+    return Params { m_cost_kib: 65536, t_cost: 3, p: 4, threads: true };
+}
+
+/// Default upper caps accepted by `password::verify` (`m <= 256 MiB`, `t <= 10`, `p <= 16`).
+pub fn Params.default_caps(): Self {
+    return Params { m_cost_kib: 262144, t_cost: 10, p: 16, threads: true };
+}
+
+/// Validates RFC 9106 / libargon2 invariants (`t >= 1`, `1 <= p <= 0xFFFFFF`, `m >= 8 * p`).
+pub fn Params.validate(self: &Self) fails Error {
+    if (self.t_cost == 0 || self.p == 0 || self.p > MAX_LANES) {
+        return err(Error.params_out_of_range);
+    }
+    let min_m = self.p * 8;
+    if (self.m_cost_kib < min_m) {
+        return err(Error.params_out_of_range);
+    }
+    return ok();
+}
+
+/// Checks whether `self` satisfies `validate()` and does not exceed any cost field of `caps`.
+pub fn Params.within(self: &Self, caps: Params): bool {
+    if (self.t_cost == 0 || self.p == 0 || self.p > MAX_LANES) {
+        return false;
+    }
+    let min_m = self.p * 8;
+    if (self.m_cost_kib < min_m) {
+        return false;
+    }
+    return self.m_cost_kib <= caps.m_cost_kib && self.t_cost <= caps.t_cost && self.p <= caps.p;
+}
+
+extern C fn argon2_alloc_cb(out_mem: u8**?, bytes: c_size): c_int {
+    let raw_ptr = ACTIVE_ALLOC.load_explicit(.acquire);
+    if (raw_ptr == 0) {
+        return -22;
+    }
+    let layout = match Layout.from_size_align(bytes as usize, 64) {
+        ok(l) => l,
+        err(_) => { return -22; },
+    };
+    if let mem_slot = out_mem {
+        unsafe {
+            let aref = memory::with_exposed_provenance<AllocRef>(raw_ptr);
+            let blk = match (*aref).alloc(layout) {
+                ok(p) => p,
+                err(_) => { return -22; },
+            };
+            *mem_slot = blk;
+        }
+        return 0;
+    }
+    return -22;
+}
+
+extern C fn argon2_free_cb(block: u8*?, bytes: c_size) {
+    let raw_ptr = ACTIVE_ALLOC.load_explicit(.acquire);
+    if (raw_ptr == 0) {
+        return;
+    }
+    let layout = match Layout.from_size_align(bytes as usize, 64) {
+        ok(l) => l,
+        err(_) => { return; },
+    };
+    if let blk_ptr = block {
+        unsafe {
+            let aref = memory::with_exposed_provenance<AllocRef>(raw_ptr);
+            (*aref).free(blk_ptr, layout);
+        }
+    }
+}
+
+fn slice_opt_mut_ptr(bytes: Slice<u8>): u8*? {
+    if (bytes.len() == 0) {
+        return null;
+    }
+    unsafe { return (&raw bytes[0]).cast_mut(); }
+}
+
+fn argon2_impl(
+    variant: Argon2,
+    password: Slice<u8>,
+    salt: Slice<u8>,
+    secret: Slice<u8>,
+    data: Slice<u8>,
+    params: Params,
+    out: SliceMut<u8>,
+    alloc_cb: a2::allocate_fptr?,
+    free_cb: a2::deallocate_fptr?
+) fails Error {
+    if (out.len() < 4 || out.len() > 0xFFFFFFFF) {
+        return err(Error.invalid_length);
+    }
+    if (salt.len() < 8 || salt.len() > 0xFFFFFFFF) {
+        return err(Error.invalid_length);
+    }
+    if (password.len() > 0xFFFFFFFF || secret.len() > 0xFFFFFFFF || data.len() > 0xFFFFFFFF) {
+        return err(Error.invalid_length);
+    }
+    try params.validate();
+    var threads: u32 = 1;
+    if (params.threads) {
+        threads = params.p;
+    }
+    var out_ptr: u8*? = null;
+    unsafe {
+        out_ptr = &raw mut out[0];
+    }
+    var ctx = a2::Argon2_Context {
+        out: out_ptr,
+        outlen: out.len() as u32,
+        pwd: slice_opt_mut_ptr(password),
+        pwdlen: password.len() as u32,
+        salt: slice_opt_mut_ptr(salt),
+        saltlen: salt.len() as u32,
+        secret: slice_opt_mut_ptr(secret),
+        secretlen: secret.len() as u32,
+        ad: slice_opt_mut_ptr(data),
+        adlen: data.len() as u32,
+        t_cost: params.t_cost,
+        m_cost: params.m_cost_kib,
+        lanes: params.p,
+        threads: threads,
+        version: ARGON2_V13,
+        allocate_cbk: alloc_cb,
+        free_cbk: free_cb,
+        flags: 0,
+    };
+    var rc: c_int = 0;
+    unsafe {
+        rc = a2::argon2_ctx(&raw mut ctx, to_sys_argon2_type(variant));
+    }
+    if (rc != 0) {
+        return err(Error.params_out_of_range);
+    }
+    return ok();
+}
+
+/// Derives `out.len()` bytes using RFC 9106 Argon2 (`d`, `i`, or `id`) with optional `secret`
+/// key `K` and associated `data` `X`.
+pub fn argon2(
+    variant: Argon2,
+    password: Slice<u8>,
+    salt: Slice<u8>,
+    secret: Slice<u8>,
+    data: Slice<u8>,
+    params: Params,
+    out: SliceMut<u8>
+) fails Error {
+    return argon2_impl(variant, password, salt, secret, data, params, out, null, null);
+}
+
+/// Like `argon2`, routing libargon2's working-memory allocations through `allocator` (serialized
+/// across custom-allocator callers because libargon2 callbacks carry no context pointer).
+pub fn argon2_using(
+    variant: Argon2,
+    password: Slice<u8>,
+    salt: Slice<u8>,
+    secret: Slice<u8>,
+    data: Slice<u8>,
+    params: Params,
+    out: SliceMut<u8>,
+    allocator: AllocRef
+) fails Error {
+    if (out.len() < 4 || out.len() > 0xFFFFFFFF || salt.len() < 8 || salt.len() > 0xFFFFFFFF) {
+        return err(Error.invalid_length);
+    }
+    try params.validate();
+    let lock = ALLOC_LOCK.get_or_init(fn(): Mutex<u8> => Mutex<u8>.new(0));
+    var _guard = lock.lock();
+    var exposed: usize = 0;
+    unsafe {
+        exposed = (&raw allocator).expose_provenance();
+    }
+    ACTIVE_ALLOC.store_explicit(exposed, .release);
+    let res = argon2_impl(
+        variant,
+        password,
+        salt,
+        secret,
+        data,
+        params,
+        out,
+        argon2_alloc_cb,
+        argon2_free_cb
+    );
+    ACTIVE_ALLOC.store_explicit(0, .release);
+    return res;
+}
+
+fn evp_md(alg: hmac::Algorithm): (const sys::EVP_MD*)? {
+    unsafe {
+        return match alg {
+            .sha256 => sys::EVP_sha256(),
+            .sha384 => sys::EVP_sha384(),
+            .sha512 => sys::EVP_sha512(),
+        };
+    }
+}
+
+fn slice_u8_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe { return &raw EMPTY_BYTE; }
+    }
+    unsafe { return &raw bytes[0]; }
+}
+
+fn slice_cchar_ptr(bytes: Slice<u8>): (const c_char*)? {
+    if (bytes.len() == 0) {
+        unsafe { return (&raw EMPTY_BYTE).cast<c_char>(); }
+    }
+    unsafe { return (&raw bytes[0]).cast<c_char>(); }
+}
+
+/// Derives `out` via PBKDF2-HMAC (RFC 8018) using `algorithm` and `iterations`.
+pub fn pbkdf2(
+    algorithm: hmac::Algorithm,
+    password: Slice<u8>,
+    salt: Slice<u8>,
+    iterations: u32,
+    out: SliceMut<u8>
+) fails Error {
+    if (iterations == 0) {
+        return err(Error.params_out_of_range);
+    }
+    if (out.len() == 0) {
+        return err(Error.invalid_length);
+    }
+    var ok_kdf: c_int = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        ok_kdf = sys::PKCS5_PBKDF2_HMAC(
+            slice_cchar_ptr(password),
+            password.len() as c_size,
+            slice_u8_ptr(salt),
+            salt.len() as c_size,
+            iterations,
+            evp_md(algorithm),
+            out.len() as c_size,
+            &raw mut out[0]
+        );
+    }
+    if (ok_kdf != 1) {
+        return err(Error.params_out_of_range);
+    }
+    return ok();
+}
+
+/// Parameters and memory cap for scrypt (`RFC 7914`). `N` is `1 << log_n`.
+pub struct ScryptParams impl Eq {
+    pub log_n: u8;
+    pub r: u32;
+    pub p: u32;
+    pub max_mem: usize;
+}
+
+/// Equality check for `ScryptParams`.
+pub fn ScryptParams.Eq.eq(self: &Self, other: &Self): bool {
+    return self.log_n == other.log_n
+        && self.r == other.r
+        && self.p == other.p
+        && self.max_mem == other.max_mem;
+}
+
+/// Creates scrypt parameters with AWS-LC's default 32 MiB (`33554432` byte) memory cap.
+pub fn ScryptParams.new(log_n: u8, r: u32, p: u32): Self {
+    return ScryptParams { log_n: log_n, r: r, p: p, max_mem: DEFAULT_SCRYPT_MAX_MEM };
+}
+
+/// Creates scrypt parameters with an explicit `max_mem` cap in bytes (0 fails `.params_out_of_range`).
+pub fn ScryptParams.with_max_mem(log_n: u8, r: u32, p: u32, max_mem: usize): Self {
+    return ScryptParams { log_n: log_n, r: r, p: p, max_mem: max_mem };
+}
+
+/// Derives `out` via RFC 7914 scrypt over AWS-LC, respecting `params.max_mem`.
+pub fn scrypt(
+    password: Slice<u8>,
+    salt: Slice<u8>,
+    params: ScryptParams,
+    out: SliceMut<u8>
+) fails Error {
+    if (params.log_n == 0 || params.log_n > 31 || params.r == 0 || params.p == 0 || params.max_mem == 0) {
+        return err(Error.params_out_of_range);
+    }
+    if (out.len() == 0) {
+        return err(Error.invalid_length);
+    }
+    let n: u64 = (1 as u64) << (params.log_n as u64);
+    var ok_kdf: c_int = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        ok_kdf = sys::EVP_PBE_scrypt(
+            slice_cchar_ptr(password),
+            password.len() as c_size,
+            slice_u8_ptr(salt),
+            salt.len() as c_size,
+            n,
+            params.r as u64,
+            params.p as u64,
+            params.max_mem as c_size,
+            &raw mut out[0],
+            out.len() as c_size
+        );
+    }
+    if (ok_kdf != 1) {
+        return err(Error.params_out_of_range);
+    }
+    return ok();
+}

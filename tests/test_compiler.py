@@ -38959,6 +38959,355 @@ fn main(): i32 {
                 self.assertNotIn("SSL_new", syms)
                 self.assertNotIn("library_init_constructor", syms)
 
+    def test_nc4_crypto_aead_kdf_password(self):
+        # NC.4 (vortex-net-crypto.md): aead + Sealer, kdf (pbkdf2, scrypt, argon2 d/i/id),
+        # password (PHC hash/verify, caps before alloc via Counting, 10^6 PHC fuzz), secret rules.
+        def u8_const(name: str, hex_str: str) -> str:
+            raw = bytes.fromhex(hex_str)
+            vals = ", ".join(str(b) for b in raw)
+            return f"    let {name}: u8[{len(raw)}] = [{vals}];"
+
+        aead_vecs = json.loads((ROOT / "tests/vectors/aead_vectors.json").read_text(encoding="utf-8"))
+        kdf_vecs = json.loads((ROOT / "tests/vectors/kdf_vectors.json").read_text(encoding="utf-8"))
+
+        aead_body = []
+        v_id = 0
+        for alg, cases in aead_vecs.items():
+            for c in cases:
+                pt = bytes.fromhex(c["in"])
+                sealed_want = bytes.fromhex(c["ct"]) + bytes.fromhex(c["tag"])
+                aead_body.append(u8_const(f"ak_{v_id}", c["key"]))
+                aead_body.append(u8_const(f"an_{v_id}", c["nonce"]))
+                aead_body.append(u8_const(f"ap_{v_id}", c["in"]))
+                aead_body.append(u8_const(f"aa_{v_id}", c["ad"]))
+                aead_body.append(u8_const(f"aw_{v_id}", sealed_want.hex()))
+                out_len = max(len(sealed_want), 1)
+                open_len = max(len(pt), 1)
+                aead_body.append(
+                    f"    let key_{v_id} = match aead::Key.new(.{alg}, &ak_{v_id}[..]) {{ ok(k) => move k, err(_) => {{ return {10 + v_id}; }} }};\n"
+                    f"    var sealed_{v_id}: u8[{out_len}] = [0; {out_len}];\n"
+                    f"    let slen_{v_id} = match key_{v_id}.seal(&an_{v_id}[..], &aa_{v_id}[..], &ap_{v_id}[..], &mut sealed_{v_id}[0..{len(sealed_want)}]) {{ ok(n) => n, err(_) => {{ return {100 + v_id}; }} }};\n"
+                    f"    if (slen_{v_id} != {len(sealed_want)} || !eq_arr(&sealed_{v_id}[0..slen_{v_id}], &aw_{v_id}[..])) {{ return {200 + v_id}; }}\n"
+                    f"    var plain_{v_id}: u8[{open_len}] = [0; {open_len}];\n"
+                    f"    let plen_{v_id} = match key_{v_id}.open(&an_{v_id}[..], &aa_{v_id}[..], &aw_{v_id}[..], &mut plain_{v_id}[0..{len(pt)}]) {{ ok(n) => n, err(_) => {{ return {300 + v_id}; }} }};\n"
+                    f"    if (plen_{v_id} != {len(pt)} || !eq_arr(&plain_{v_id}[0..plen_{v_id}], &ap_{v_id}[..])) {{ return {400 + v_id}; }}\n"
+                )
+                v_id += 1
+
+        aead_body.append(
+            "    // Byte-flip tamper loop across ciphertext, tag, aad, and nonce -> .authentication_failed + out all zero.\n"
+            "    let tkey_b: u8[32] = [0x42; 32];\n"
+            "    let tkey = match aead::Key.new(.chacha20_poly1305, &tkey_b[..]) { ok(k) => move k, err(_) => { return 500; } };\n"
+            "    var tnonce: u8[12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];\n"
+            "    var taad: u8[7] = [9, 8, 7, 6, 5, 4, 3];\n"
+            "    let tplain = \"secret-payload\".bytes();\n"
+            "    var tsealed: u8[30] = [0; 30];\n"
+            "    let tslen = match tkey.seal(&tnonce[..], &taad[..], tplain, &mut tsealed[..]) { ok(n) => n, err(_) => { return 501; } };\n"
+            "    if (tslen != 30) { return 502; }\n"
+            "    var tout: u8[14] = [0xAA; 14];\n"
+            "    var bi: usize = 0;\n"
+            "    while (bi < 30) {\n"
+            "        var mut_s = tsealed; mut_s[bi] = mut_s[bi] ^ 0xFF;\n"
+            "        var k: usize = 0; while (k < 14) { tout[k] = 0xAA; k += 1; }\n"
+            "        if (!expect_auth_fail(tkey.open(&tnonce[..], &taad[..], &mut_s[..], &mut tout[..])) || !all_zero(&tout[..])) { return 503; }\n"
+            "        bi += 1;\n"
+            "    }\n"
+            "    bi = 0;\n"
+            "    while (bi < 7) {\n"
+            "        var mut_a = taad; mut_a[bi] = mut_a[bi] ^ 1;\n"
+            "        var k: usize = 0; while (k < 14) { tout[k] = 0xAA; k += 1; }\n"
+            "        if (!expect_auth_fail(tkey.open(&tnonce[..], &mut_a[..], &tsealed[..], &mut tout[..])) || !all_zero(&tout[..])) { return 504; }\n"
+            "        bi += 1;\n"
+            "    }\n"
+            "    bi = 0;\n"
+            "    while (bi < 12) {\n"
+            "        var mut_n = tnonce; mut_n[bi] = mut_n[bi] ^ 1;\n"
+            "        var k: usize = 0; while (k < 14) { tout[k] = 0xAA; k += 1; }\n"
+            "        if (!expect_auth_fail(tkey.open(&mut_n[..], &taad[..], &tsealed[..], &mut tout[..])) || !all_zero(&tout[..])) { return 505; }\n"
+            "        bi += 1;\n"
+            "    }\n"
+            "    // Wrong lengths + truncated tag.\n"
+            "    let short_k: u8[15] = [0; 15];\n"
+            "    if (!expect_len_err_key(aead::Key.new(.aes_128_gcm, &short_k[..]))) { return 506; }\n"
+            "    let bad_nonce: u8[11] = [0; 11];\n"
+            "    if (!expect_len_err(tkey.seal(&bad_nonce[..], &taad[..], tplain, &mut tsealed[..]))) { return 507; }\n"
+            "    var small_out: u8[29] = [0; 29];\n"
+            "    if (!expect_len_err(tkey.seal(&tnonce[..], &taad[..], tplain, &mut small_out[..]))) { return 508; }\n"
+            "    var k2: usize = 0; while (k2 < 14) { tout[k2] = 0xAA; k2 += 1; }\n"
+            "    if (!expect_auth_fail(tkey.open(&tnonce[..], &taad[..], &tsealed[0..15], &mut tout[..])) || !all_zero(&tout[..])) { return 509; }\n"
+            "    // Sealer sequential + max-counter refusal (never wraps) + xchacha unsupported.\n"
+            "    let sk1 = match aead::Key.new(.aes_256_gcm_siv, &tkey_b[..]) { ok(k) => move k, err(_) => { return 510; } };\n"
+            "    var sealer = aead::Sealer.from_counter(move sk1, 0x0A0B0C0D, 0xFFFFFFFFFFFFFFFE);\n"
+            "    var n_out: u8[12] = [0; 12];\n"
+            "    var s_out: u8[30] = [0; 30];\n"
+            "    let n1 = match sealer.seal(&taad[..], tplain, &mut n_out, &mut s_out[..]) { ok(n) => n, err(_) => { return 511; } };\n"
+            "    if (n1 != 30 || sealer.counter() != 0xFFFFFFFFFFFFFFFF || n_out[0] != 0x0A || n_out[11] != 0xFE) { return 512; }\n"
+            "    var dec_s: u8[14] = [0; 14];\n"
+            "    let dl = match sealer.key().open(&n_out[..], &taad[..], &s_out[..], &mut dec_s[..]) { ok(n) => n, err(_) => { return 513; } };\n"
+            "    if (dl != 14 || !eq_arr(&dec_s[..], tplain)) { return 514; }\n"
+            "    var wrapped_refused = false;\n"
+            "    match sealer.seal(&taad[..], tplain, &mut n_out, &mut s_out[..]) {\n"
+            "        ok(_) => {}, err(e) => { match e { .params_out_of_range => { wrapped_refused = true; }, _ => {} } }\n"
+            "    }\n"
+            "    if (!wrapped_refused) { return 515; }\n"
+            "    let xk = match aead::Key.new(.xchacha20_poly1305, &tkey_b[..]) { ok(k) => move k, err(_) => { return 516; } };\n"
+            "    var xsealer = aead::Sealer.new(move xk, 1);\n"
+            "    var xunsup = false;\n"
+            "    match xsealer.seal(&taad[..], tplain, &mut n_out, &mut s_out[..]) {\n"
+            "        ok(_) => {}, err(e) => { match e { .unsupported => { xunsup = true; }, _ => {} } }\n"
+            "    }\n"
+            "    if (!xunsup) { return 517; }\n"
+        )
+
+        kdf_body = []
+        for idx, c in enumerate(kdf_vecs["argon2"]):
+            v = c["variant"]
+            kdf_body.append(u8_const(f"a2p_{idx}", c["password"]))
+            kdf_body.append(u8_const(f"a2s_{idx}", c["salt"]))
+            kdf_body.append(u8_const(f"a2k_{idx}", c["secret"]))
+            kdf_body.append(u8_const(f"a2d_{idx}", c["data"]))
+            kdf_body.append(u8_const(f"a2w_{idx}", c["tag"]))
+            kdf_body.append(
+                f"    var a2o_{idx}: u8[32] = [0; 32];\n"
+                f"    match kdf::argon2(.{v}, &a2p_{idx}[..], &a2s_{idx}[..], &a2k_{idx}[..], &a2d_{idx}[..], kdf::Params.new({c['m_cost']}, {c['t_cost']}, {c['p']}), &mut a2o_{idx}[..]) {{ ok() => {{}}, err(_) => {{ return {600 + idx}; }} }}\n"
+                f"    if (!eq_arr(&a2o_{idx}[..], &a2w_{idx}[..])) {{ return {610 + idx}; }}\n"
+                f"    var a2os_{idx}: u8[32] = [0; 32];\n"
+                f"    match kdf::argon2(.{v}, &a2p_{idx}[..], &a2s_{idx}[..], &a2k_{idx}[..], &a2d_{idx}[..], kdf::Params.single_threaded({c['m_cost']}, {c['t_cost']}, {c['p']}), &mut a2os_{idx}[..]) {{ ok() => {{}}, err(_) => {{ return {620 + idx}; }} }}\n"
+                f"    if (!eq_arr(&a2os_{idx}[..], &a2w_{idx}[..])) {{ return {630 + idx}; }}\n"
+            )
+        for idx, c in enumerate(kdf_vecs["scrypt"]):
+            klen = len(bytes.fromhex(c["key"]))
+            kdf_body.append(u8_const(f"scp_{idx}", c["password"]))
+            kdf_body.append(u8_const(f"scs_{idx}", c["salt"]))
+            kdf_body.append(u8_const(f"scw_{idx}", c["key"]))
+            kdf_body.append(
+                f"    var sco_{idx}: u8[{klen}] = [0; {klen}];\n"
+                f"    match kdf::scrypt(&scp_{idx}[..], &scs_{idx}[..], kdf::ScryptParams.new({c['log_n']}, {c['r']}, {c['p']}), &mut sco_{idx}[..]) {{ ok() => {{}}, err(_) => {{ return {640 + idx}; }} }}\n"
+                f"    if (!eq_arr(&sco_{idx}[..], &scw_{idx}[..])) {{ return {650 + idx}; }}\n"
+            )
+        for idx, c in enumerate(kdf_vecs["pbkdf2"]):
+            klen = len(bytes.fromhex(c["key"]))
+            kdf_body.append(u8_const(f"pbp_{idx}", c["password"]))
+            kdf_body.append(u8_const(f"pbs_{idx}", c["salt"]))
+            kdf_body.append(u8_const(f"pbw_{idx}", c["key"]))
+            kdf_body.append(
+                f"    var pbo_{idx}: u8[{klen}] = [0; {klen}];\n"
+                f"    match kdf::pbkdf2(.{c['alg']}, &pbp_{idx}[..], &pbs_{idx}[..], {c['iterations']}, &mut pbo_{idx}[..]) {{ ok() => {{}}, err(_) => {{ return {660 + idx}; }} }}\n"
+                f"    if (!eq_arr(&pbo_{idx}[..], &pbw_{idx}[..])) {{ return {670 + idx}; }}\n"
+            )
+        kdf_body.append(
+            "    var sc_over: u8[32] = [0; 32];\n"
+            "    var sc_cap = false;\n"
+            "    match kdf::scrypt(\"p\".bytes(), \"s\".bytes(), kdf::ScryptParams.with_max_mem(14, 8, 1, 1024), &mut sc_over[..]) {\n"
+            "        ok() => {}, err(e) => { match e { .params_out_of_range => { sc_cap = true; }, _ => {} } }\n"
+            "    }\n"
+            "    if (!sc_cap) { return 680; }\n"
+            "    var pb_zero = false;\n"
+            "    match kdf::pbkdf2(.sha256, \"p\".bytes(), \"s\".bytes(), 0, &mut sc_over[..]) {\n"
+            "        ok() => {}, err(e) => { match e { .params_out_of_range => { pb_zero = true; }, _ => {} } }\n"
+            "    }\n"
+            "    if (!pb_zero) { return 681; }\n"
+        )
+
+        code = (
+            "module nc4_vectors;\n"
+            "import std::crypto::aead;\n"
+            "import std::crypto::error::Error;\n"
+            "import std::crypto::kdf;\n"
+            "import std::crypto::password;\n"
+            "import std::fmt;\n"
+            "import std::memory::AllocRef;\n"
+            "import std::memory::Heap;\n"
+            "import std::memory::testing::Counting;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "import std::sync::AtomicShared;\n\n"
+            "fn eq_arr(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) { return false; }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != b[i]) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn all_zero(a: Slice<u8>): bool {\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != 0) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn err_code(e: Error): u8 {\n"
+            "    return match e {\n"
+            "        .params_out_of_range => 1,\n"
+            "        .malformed => 2,\n"
+            "        .unsupported => 3,\n"
+            "        .authentication_failed => 4,\n"
+            "        .invalid_length => 5,\n"
+            "        _ => 9,\n"
+            "    };\n"
+            "}\n"
+            "fn expect_auth_fail(res: Result<usize, Error>): bool {\n"
+            "    return match res { ok(_) => false, err(e) => err_code(e) == 4, };\n"
+            "}\n"
+            "fn expect_len_err(res: Result<usize, Error>): bool {\n"
+            "    return match res { ok(_) => false, err(e) => err_code(e) == 5, };\n"
+            "}\n"
+            "fn expect_len_err_key(res: Result<aead::Key, Error>): bool {\n"
+            "    return match move res { ok(_) => false, err(e) => err_code(e) == 5, };\n"
+            "}\n"
+            "fn expect_phc_err(res: Result<void, Error>, want: u8): bool {\n"
+            "    return match res { ok() => false, err(e) => err_code(e) == want, };\n"
+            "}\n"
+            "fn check_aead(): i32 {\n" + "\n".join(aead_body) + "\n    return 0;\n}\n"
+            "fn check_kdf(): i32 {\n" + "\n".join(kdf_body) + "\n    return 0;\n}\n"
+            "fn check_password_and_counting(): i32 {\n"
+            "    let caps = kdf::Params.new(64, 4, 4);\n"
+            "    var encoded = String.new();\n"
+            "    match password::hash(\"correct-horse-battery-staple\".bytes(), kdf::Params.new(32, 2, 2), &mut encoded) {\n"
+            "        ok() => {}, err(_) => { return 700; }\n"
+            "    }\n"
+            "    match password::verify(\"correct-horse-battery-staple\".bytes(), encoded.view(), caps) {\n"
+            "        ok() => {}, err(_) => { return 701; }\n"
+            "    }\n"
+            "    if (!expect_phc_err(password::verify(\"wrong-password\".bytes(), encoded.view(), caps), 4)) { return 702; }\n"
+            "    let shared_c = AtomicShared.new(Counting<Heap>.new(Heap {}));\n"
+            "    let over_m = \"$argon2id$v=19$m=1048576,t=2,p=2$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\";\n"
+            "    let over_t = \"$argon2id$v=19$m=32,t=99,p=2$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\";\n"
+            "    let over_p = \"$argon2id$v=19$m=64,t=2,p=8$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\";\n"
+            "    if (!expect_phc_err(password::verify_using(\"pw\".bytes(), over_m, caps, AllocRef.shared(shared_c.clone())), 1)) { return 703; }\n"
+            "    if (!expect_phc_err(password::verify_using(\"pw\".bytes(), over_t, caps, AllocRef.shared(shared_c.clone())), 1)) { return 704; }\n"
+            "    if (!expect_phc_err(password::verify_using(\"pw\".bytes(), over_p, caps, AllocRef.shared(shared_c.clone())), 1)) { return 705; }\n"
+            "    if (shared_c.get().allocations() != 0 || shared_c.get().peak_bytes() != 0) { return 706; }\n"
+            "    var s_bad = String.using(AllocRef.shared(shared_c.clone()));\n"
+            "    if (!expect_phc_err(password::hash(\"pw\".bytes(), kdf::Params.new(8, 1, 2), &mut s_bad), 1)) { return 707; }\n"
+            "    if (shared_c.get().allocations() != 0 || s_bad.len() != 0) { return 708; }\n"
+            "    match password::verify_using(\"correct-horse-battery-staple\".bytes(), encoded.view(), caps, AllocRef.shared(shared_c.clone())) {\n"
+            "        ok() => {}, err(_) => { return 709; }\n"
+            "    }\n"
+            "    if (shared_c.get().peak_bytes() < 32 * 1024 || shared_c.get().live_bytes() != 0) { return 710; }\n"
+            "    if (!expect_phc_err(password::verify(\"pw\".bytes(), \"$argon2id$v=16$m=32,t=1,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\", caps), 3)) { return 711; }\n"
+            "    if (!expect_phc_err(password::verify(\"pw\".bytes(), \"$argon2x$v=19$m=32,t=1,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\", caps), 3)) { return 712; }\n"
+            "    if (!expect_phc_err(password::verify(\"pw\".bytes(), \"$argon2id$v=19$m=032,t=1,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\", caps), 2)) { return 713; }\n"
+            "    if (!expect_phc_err(password::verify(\"pw\".bytes(), \"$argon2id$v=19$m=32,t=1,p=1$c29tZXNhbHQ=$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\", caps), 2)) { return 714; }\n"
+            "    if (!expect_phc_err(password::verify(\"pw\".bytes(), \"$argon2id$v=19$m=32,t=1,p=1$c29tZQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG\", caps), 2)) { return 715; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn check_redact(): i32 {\n"
+            "    var storage: u8[64] = [0; 64]; var buf = fmt::Buffer.over(&mut storage[..]);\n"
+            "    let k16: u8[16] = [9; 16];\n"
+            "    let k = match aead::Key.new(.aes_128_gcm, &k16[..]) { ok(v) => move v, err(_) => { return 720; } };\n"
+            "    discard buf.try_write($\"{k}\");\n"
+            "    if (!eq_arr(buf.as_bytes(), \"Key(redacted)\".bytes())) { return 721; }\n"
+            "    buf.clear();\n"
+            "    let sl = aead::Sealer.new(move k, 42);\n"
+            "    discard buf.try_write($\"{sl}\");\n"
+            "    if (!eq_arr(buf.as_bytes(), \"Sealer(redacted)\".bytes())) { return 722; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var r = check_aead(); if (r != 0) { return r; }\n"
+            "    r = check_kdf(); if (r != 0) { return r; }\n"
+            "    r = check_password_and_counting(); if (r != 0) { return r; }\n"
+            "    return check_redact();\n"
+            "}\n"
+        )
+        exe = ".exe" if os.name == "nt" else ""
+        src = self.fixture(code, name="nc4_vectors.cx")
+        for dbg_flag in ("--debug=full", "--release"):
+            out_exe = src.with_name(f"nc4_{'rel' if dbg_flag == '--release' else 'dbg'}{exe}")
+            r = self.invoke("build", src, dbg_flag, "-o", out_exe, "--format", "json")
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, f"{dbg_flag} rc={run.returncode} stderr={run.stderr}")
+
+        # 10^6 bounded PHC parser/verifier fuzz test at -O2 (never crashes/panics or accepts bogus PHC).
+        fuzz_code = (
+            "module nc4_phc_fuzz;\n"
+            "import std::crypto::kdf;\n"
+            "import std::crypto::password;\n"
+            "import std::string::StringView;\n"
+            "fn main(): i32 {\n"
+            "    let seed_str = \"$argon2id$v=19$m=999,t=1,p=1$c29tZXNhbHQxMjM0$RdescudvJCsgt3ub+b+dWRWJTmaaJObG1234567890A\".bytes();\n"
+            "    let caps = kdf::Params.new(64, 1, 1);\n"
+            "    var buf: u8[160] = [0; 160];\n"
+            "    var state: u64 = 0x9E3779B97F4A7C15;\n"
+            "    var iter: usize = 0;\n"
+            "    while (iter < 1000000) {\n"
+            "        state = state *% 6364136223846793005 +% 1442695040888963407;\n"
+            "        var n: usize = 0;\n"
+            "        if ((iter & 3) == 0) {\n"
+            "            // Structured mutation of valid-looking PHC.\n"
+            "            var i: usize = 0;\n"
+            "            while (i < seed_str.len()) { buf[i] = seed_str[i]; i += 1; }\n"
+            "            let pos = ((state >> 16) as usize) % seed_str.len();\n"
+            "            buf[pos] = ((state >> 24) & 0x7F) as u8;\n"
+            "            n = ((state >> 32) as usize) % seed_str.len();\n"
+            "            if (n == 0) { n = seed_str.len(); }\n"
+            "        } else {\n"
+            "            // ASCII pseudo-random byte stream.\n"
+            "            n = ((state >> 12) as usize) % 150;\n"
+            "            var j: usize = 0;\n"
+            "            while (j < n) {\n"
+            "                state = state *% 6364136223846793005 +% 1;\n"
+            "                buf[j] = 0x20 + ((((state >> 28) & 0xFF) as u8) % 95);\n"
+            "                j += 1;\n"
+            "            }\n"
+            "        }\n"
+            "        unsafe {\n"
+            "            let view = StringView.from_utf8_unchecked(&buf[0..n]);\n"
+            "            match password::verify(\"pw\".bytes(), view, caps) {\n"
+            "                ok() => { return 99; },\n"
+            "                err(_) => {},\n"
+            "            }\n"
+            "        }\n"
+            "        iter += 1;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fuzz_src = self.fixture(fuzz_code, name="nc4_phc_fuzz.cx")
+        fuzz_exe = fuzz_src.with_name(f"nc4_phc_fuzz{exe}")
+        fr = self.invoke("build", fuzz_src, "--release", "-o", fuzz_exe, "--format", "json")
+        self.assertEqual(fr.returncode, 0, self.envelope(fr))
+        frun = subprocess.run([str(fuzz_exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(frun.returncode, 0, f"PHC fuzz rc={frun.returncode} stderr={frun.stderr}")
+
+        # Negative compile checks: aead::Key and aead::Sealer refuse ==.
+        no_eq_nc4 = [
+            ("aead_key", "import std::crypto::aead;\nfn f(): bool { let b: u8[16] = [1; 16]; if let ok(a) = aead::Key.new(.aes_128_gcm, &b[..]) { if let ok(c) = aead::Key.new(.aes_128_gcm, &b[..]) { return a == c; } } return false; }"),
+            ("aead_sealer", "import std::crypto::aead;\nfn f(): bool { let b: u8[16] = [1; 16]; if let ok(ka) = aead::Key.new(.aes_128_gcm, &b[..]) { if let ok(kb) = aead::Key.new(.aes_128_gcm, &b[..]) { let a = aead::Sealer.new(move ka, 1); let c = aead::Sealer.new(move kb, 1); return a == c; } } return false; }"),
+        ]
+        for label, body in no_eq_nc4:
+            neg = self.fixture(f"module neg_{label};\n{body}\nfn main(): i32 {{ return 0; }}\n", name=f"neg_{label}.cx")
+            nr = self.invoke("check", neg, "--format", "json")
+            self.assertNotEqual(nr.returncode, 0, f"{label} should refuse ==")
+            env_json = self.envelope(nr)
+            self.assertTrue(any(d.get("code", "").startswith("E") for d in env_json.get("diagnostics", [])), env_json)
+
+        # -O2 IR cleanse check on aead::Key + Sealer + link hygiene (aead only has aws-lc, not argon2).
+        aead_only = self.fixture(
+            "module aead_hygiene;\n"
+            "import std::crypto::aead;\n"
+            "fn main(): i32 {\n"
+            "    let b: u8[16] = [3; 16];\n"
+            "    let k = match aead::Key.new(.aes_128_gcm, &b[..]) { ok(v) => move v, err(_) => { return 1; } };\n"
+            "    let n: u8[12] = [0; 12];\n"
+            "    var out: u8[16] = [0; 16];\n"
+            "    discard k.seal(&n[..], &b[0..0], &b[0..0], &mut out[..]);\n"
+            "    return 0;\n"
+            "}\n",
+            name="aead_hygiene.cx",
+        )
+        aead_cache = aead_only.with_name("aead_cache")
+        aead_exe = aead_only.with_name(f"aead_hygiene{exe}")
+        ar = self.invoke("build", aead_only, "--opt-level=2", "--emit-llvm", "--cache-root", aead_cache, "-o", aead_exe, "--format", "json")
+        self.assertEqual(ar.returncode, 0, self.envelope(ar))
+        aead_ir = "\n".join(p.read_text(encoding="utf-8") for p in aead_cache.rglob("*.ll"))
+        self.assertIn("crux_aws_lc_5_12_OPENSSL_cleanse", aead_ir)
+        aead_notices = aead_exe.parent / (aead_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertIn("==== aws-lc ====", aead_notices.read_text(encoding="utf-8"))
+        self.assertNotIn("==== argon2 ====", aead_notices.read_text(encoding="utf-8"))
+        pw_notices = src.with_name(f"nc4_rel{exe}.THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
+        self.assertIn("==== argon2 ====", pw_notices)
+        self.assertIn("==== aws-lc ====", pw_notices)
+
     def test_ua1_user_annotations(self):
         # UA.1: @meta::annotation declarations, attachment on struct / enum / field / variant / fn,
         # const-eval (scalars, char, StringView literal, payload-free enum, arrays, nested structs,

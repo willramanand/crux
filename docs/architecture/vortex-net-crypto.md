@@ -255,8 +255,8 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
    - `vendor-blake3` refuses a non-ISA `source_flags` entry;
    - safe-vs-raw <= 1.02 (SHA-256 64 B / 1 MiB, BLAKE3, Ed25519 sign + verify); Rust sha2 / blake3 / ring and Go
      numbers recorded (informational); dudect `constant_time_eq` |t| < 4.5 (Linux, informational).
-4. [O] crypto II: aead + Sealer, kdf (pbkdf2, scrypt, argon2), password (PHC). **Security review: crypto, steps
-   3-4.**
+4. [X] crypto II: aead + Sealer, kdf (pbkdf2, scrypt, argon2), password (PHC). **Security review: crypto, steps
+   3-4.** (`docs/audits/2026-11-28-nc-crypto-security.md`)
    Check:
    - Wycheproof aes_gcm, chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, pbkdf2 (where the pin has them);
    - RFC 8439 sec 2.8.2, RFC 8452 App. C, RFC 7914 sec 11-12, RFC 9106 sec 5.1-5.3 (d, i, id exact);

@@ -1,0 +1,32 @@
+# phc-winner-argon2 20190702 recipe (docs/architecture/vortex-net-crypto.md NC.4).
+std = "c11"
+extract_paths = ["LICENSE", "include", "src"]
+sources = [
+  "src/argon2.c",
+  "src/core.c",
+  "src/blake2/blake2b.c",
+  "src/encoding.c",
+  "src/thread.c",
+]
+asm_windows_x86_64 = ["src/opt.c"]
+asm_unix_x86_64 = ["src/opt.c"]
+asm_windows_aarch64 = ["src/ref.c"]
+asm_unix_aarch64 = ["src/ref.c"]
+include_dirs = ["include", "src"]
+defines = ["A2_VISCTL=1"]
+defines_windows = ["WIN32_LEAN_AND_MEAN", "NOMINMAX"]
+public_root = "include"
+public_headers = ["include/argon2.h"]
+allowed_undefined = [
+  "CloseHandle",
+  "WaitForSingleObject",
+  "_beginthreadex",
+  "_endthreadex",
+  "explicit_bzero",
+  "pthread_create",
+  "pthread_exit",
+  "pthread_join",
+]
+
+[source_flags]
+"src/opt.c" = ["-msse2"]

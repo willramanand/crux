@@ -34,6 +34,23 @@ pub type EVP_MD_CTX = env_md_ctx_st;
 
 pub type EVP_MD = env_md_st;
 
+pub c opaque EVP_AEAD;
+
+pub c union evp_aead_ctx_st_state {
+    pub opaque: u8[564];
+    pub alignment: u64;
+    pub ptr: void*?;
+}
+
+pub c struct evp_aead_ctx_st {
+    pub aead: (const EVP_AEAD*)?;
+    pub state: evp_aead_ctx_st_state;
+    pub state_offset: u8;
+    pub tag_len: u8;
+}
+
+pub type EVP_AEAD_CTX = evp_aead_ctx_st;
+
 pub c opaque hmac_methods_st;
 
 pub c struct md5_state_st {
@@ -150,6 +167,12 @@ pub extern C fn CRYPTO_memcmp(a: (const void*)?, b: (const void*)?, len: c_size)
 @link::name("crux_aws_lc_5_12_CRYPTO_library_init")
 pub extern C fn CRYPTO_library_init();
 
+@link::name("crux_aws_lc_5_12_EVP_sha1")
+pub extern C fn EVP_sha1(): (const EVP_MD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_sha224")
+pub extern C fn EVP_sha224(): (const EVP_MD*)?;
+
 @link::name("crux_aws_lc_5_12_EVP_sha256")
 pub extern C fn EVP_sha256(): (const EVP_MD*)?;
 
@@ -263,6 +286,57 @@ pub extern C fn HKDF_extract(out_key: u8*?, out_len: c_size*?, digest: (const EV
 
 @link::name("crux_aws_lc_5_12_HKDF_expand")
 pub extern C fn HKDF_expand(out_key: u8*?, out_len: c_size, digest: (const EVP_MD*)?, prk: (const u8*)?, prk_len: c_size, info: (const u8*)?, info_len: c_size): c_int;
+
+@link::name("crux_aws_lc_5_12_EVP_aead_aes_128_gcm")
+pub extern C fn EVP_aead_aes_128_gcm(): (const EVP_AEAD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_aead_aes_256_gcm")
+pub extern C fn EVP_aead_aes_256_gcm(): (const EVP_AEAD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_aead_chacha20_poly1305")
+pub extern C fn EVP_aead_chacha20_poly1305(): (const EVP_AEAD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_aead_xchacha20_poly1305")
+pub extern C fn EVP_aead_xchacha20_poly1305(): (const EVP_AEAD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_aead_aes_128_gcm_siv")
+pub extern C fn EVP_aead_aes_128_gcm_siv(): (const EVP_AEAD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_aead_aes_256_gcm_siv")
+pub extern C fn EVP_aead_aes_256_gcm_siv(): (const EVP_AEAD*)?;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_key_length")
+pub extern C fn EVP_AEAD_key_length(aead: (const EVP_AEAD*)?): c_size;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_nonce_length")
+pub extern C fn EVP_AEAD_nonce_length(aead: (const EVP_AEAD*)?): c_size;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_max_overhead")
+pub extern C fn EVP_AEAD_max_overhead(aead: (const EVP_AEAD*)?): c_size;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_max_tag_len")
+pub extern C fn EVP_AEAD_max_tag_len(aead: (const EVP_AEAD*)?): c_size;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_CTX_zero")
+pub extern C fn EVP_AEAD_CTX_zero(ctx: EVP_AEAD_CTX*?);
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_CTX_init")
+pub extern C fn EVP_AEAD_CTX_init(ctx: EVP_AEAD_CTX*?, aead: (const EVP_AEAD*)?, key: (const u8*)?, key_len: c_size, tag_len: c_size, impl_: ENGINE*?): c_int;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_CTX_cleanup")
+pub extern C fn EVP_AEAD_CTX_cleanup(ctx: EVP_AEAD_CTX*?);
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_CTX_seal")
+pub extern C fn EVP_AEAD_CTX_seal(ctx: (const EVP_AEAD_CTX*)?, out: u8*?, out_len: c_size*?, max_out_len: c_size, nonce: (const u8*)?, nonce_len: c_size, in: (const u8*)?, in_len: c_size, ad: (const u8*)?, ad_len: c_size): c_int;
+
+@link::name("crux_aws_lc_5_12_EVP_AEAD_CTX_open")
+pub extern C fn EVP_AEAD_CTX_open(ctx: (const EVP_AEAD_CTX*)?, out: u8*?, out_len: c_size*?, max_out_len: c_size, nonce: (const u8*)?, nonce_len: c_size, in: (const u8*)?, in_len: c_size, ad: (const u8*)?, ad_len: c_size): c_int;
+
+@link::name("crux_aws_lc_5_12_PKCS5_PBKDF2_HMAC")
+pub extern C fn PKCS5_PBKDF2_HMAC(password: (const c_char*)?, password_len: c_size, salt: (const u8*)?, salt_len: c_size, iterations: u32, digest: (const EVP_MD*)?, key_len: c_size, out_key: u8*?): c_int;
+
+@link::name("crux_aws_lc_5_12_EVP_PBE_scrypt")
+pub extern C fn EVP_PBE_scrypt(password: (const c_char*)?, password_len: c_size, salt: (const u8*)?, salt_len: c_size, N: u64, r: u64, p: u64, max_mem: c_size, out_key: u8*?, key_len: c_size): c_int;
 
 @link::name("crux_aws_lc_5_12_X25519")
 pub extern C fn X25519(out_shared_key: c_uchar*?, private_key: (const c_uchar*)?, peer_public_value: (const c_uchar*)?): c_int;

@@ -1,0 +1,10 @@
+# Pinned phc-winner-argon2 20190702 (docs/architecture/vortex-net-crypto.md NC.4).
+name = argon2
+version = 2019.07.02
+url = https://github.com/P-H-C/phc-winner-argon2/archive/refs/tags/20190702.tar.gz
+sha256 = daf972a89577f8772602bf2eb38b6a3dd3d922bf5724d45e7f9589b5e830442c
+max_bytes = 2097152
+archive_root = phc-winner-argon2-20190702
+license = CC0-1.0 OR Apache-2.0
+license_file = LICENSE
+license_sha256 = 220f8736a89ff51c92ef3d497f413b48e6cf1df3d6278bc909c6308c78e1718e
