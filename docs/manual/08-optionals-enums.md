@@ -121,6 +121,10 @@ fn main(): i32 {
 }
 ```
 
+Variant patterns nest anywhere a pattern goes: `(true, .ping)`, `(.flag { on: true, n }, k)`,
+`.wrap { inner: .ping }`, `ok(.pong)`; `E0310` names the missing combination (`(false, .pong)`). `let` / `for`
+reject them (use `if let`).
+
 A non-copyable enum must be matched with `match move value`: the whole value is consumed and each arm owns
 the fields it binds.
 

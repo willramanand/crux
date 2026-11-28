@@ -521,7 +521,10 @@ Calls:
   `check_match_subpattern`, `src/borrowing.cpp`, `src/lowering/expressions.cpp`, `src/codegen/instances.cpp`):
   recursive `MatchPattern` supports tuple `(p1, p2, ..)`, untyped `{ f, f: p, .. }`, and typed `T { f, .. }`
   patterns (plus nested subpatterns inside `.var { .. }` / `ok(p)` / `err(p)`), with refutability/value-range
-  field tests, borrow narrowing per field path, and reverse-order cleanup for unconsumed elements.
+  field tests, borrow narrowing per field path, and reverse-order cleanup for unconsumed elements. Variant
+  sub-patterns (`MatchPattern::Kind::Variant`, 2026-11-28 fix): `(true, .ping)` / `(.v { f: p }, _)` / `(ok(x), _)`
+  = a tag field test + path step `MatchArm::match_variant_step | v` then the payload field; a c enum element = a
+  raw-value test; E0310 sees the enum column.
 - `H7.7` `sin_cos()` & `fast::sin_cos()` (`src/checker.cpp`, `src/lowering/expressions.cpp`,
   `src/lowering/math_fast.cpp`, `stdlib/std/math/fast.cx`): switched from `T[2]` to `(T, T)` `(sin, cos)` per
   D921.
