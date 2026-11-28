@@ -605,3 +605,17 @@ opaque alias). Carry: instance-bounds (satisfies_bound + markers), type-lang (St
 (rebase on P3.2c), display-based E0204 / linear E0102 (punt instance-borrow / instance-linear),
 const args (punt). Tuples landed after the P3.2c rebase: make_tuple port, a tuple = templateless instance
 (`tuple_nom`); corpus 1610 checked, 222 tail (instance-bounds 97), 0 diffs. Next: s5 carry, then s4.
+
+s5 carry built (p3-4b6): satisfies_bound for param args (template frames map to pool params `sc_tp`;
+bounds pass keeps per pool param Copy / Plain / Share / Transfer marks + written interface bounds with
+scalar args -> E0102 / E0832 / E0863 / E0414 + C++ "has no `U: X` bound" text); lang types
+(StringView / CStr / WStr via builtin imports + ty_nom); resolution.cpp display port (`display_type`)
+-> E0204 instance-borrow + E0102 instance-linear messages. Corpus 1610 checked, 86 tail
+(fields-annotation 33, array-length 21, fields-c-layout 12, type-form 6, type-fn 5, type-foreign 5,
+fields-variant 2, c-scalar 1, projection 1), 0 diffs; instance-bounds 97 -> 0, type-lang 39 -> 0.
+Tests: test_frontend_cx `INSTANCE_BOUND_FILES`, `LANG_FILES` (fail on db4c4c56). Still punting (0 in
+corpus): concrete args of bounded templates (`instance-bounds`, needs conformances = s7), non-scalar
+interface bound args, linear_of 2 (`instance-linear`), display failure (`type-display`). Carry: const
+type args (fold_length_value, rides s6), s4 fn signatures + fn bounds + globals, s6 const items + named
+lengths (array-length), fields-annotation (`@layout::align` etc., all std.sys.windows: port layout
+annotation checks), s7 conformances / instance requests, s8 c6 + c7, `p_` path display, bound-foreign.
