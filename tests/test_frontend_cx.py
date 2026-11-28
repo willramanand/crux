@@ -13,6 +13,8 @@
   hook (token dump), lex errors / E0002 nesting identical to C++, skipping + lazy-body lexes hooked.
 - P3.2 AST dump: CRUX_INTERNAL_DUMP=ast:<path> writes one `crux-ast-1` block per parsed module,
   byte-identical across runs.
+- P3.2 importer: CRUX_INTERNAL_AST_ROUNDTRIP=1 (C++ parse -> arena -> Module) keeps the ast dump
+  and diagnostics; selftest `ast` / `ast:<case>`: every Reader bound is E9000.
 """
 import json
 import os
@@ -170,6 +172,72 @@ def ast_dump(cruxc, work):
     check(dumps[0] != b"" and dumps[0] == dumps[1], "ast dump is byte-identical across runs")
 
 
+# ast_import.cpp ast_selftest_cases(): one tampered view per Reader bound, each with the words its
+# E9000 must name.
+AST_BOUNDS = {
+    "root": "root", "kind": "kind out of range", "pairs": "pairs out of bounds",
+    "child": "out of bounds", "child-kind": "has kind", "string": "text out of bounds",
+    "string-ends": "string", "span": "span out of bounds", "span-past": "span out of bounds",
+    "tag": "unknown tag", "tag-range": "out of range", "duplicate": "repeated", "cycle": "contains itself",
+    "depth": "deeper than", "enum": "out of range", "flag": "bool value", "type": "lacks a part",
+    "recipe": "recipe", "ref": "outside the tree", "diag": "past its words",
+    "diag-text": "diagnostic text out of bounds", "diag-code": "diagnostic code",
+    "null-column": "without node columns",
+}
+
+
+def ast_blocks(dump):
+    """The dump's blocks without the header's parser field, sorted (pool-thread order)."""
+    if not dump.exists():
+        return []
+    text = dump.read_text(encoding="utf-8", errors="replace")
+    blocks = []
+    for block in re.split(r"(?m)^file ", text)[1:]:
+        head, _, body = block.partition("\n")
+        blocks.append(head.rpartition(" ")[0] + "\n" + body)
+    return sorted(blocks)
+
+
+def ast_import(cruxc, work):
+    """P3.2 importer: the C++ parse exported to the arena and imported back is the same Module
+    (CRUX_INTERNAL_AST_ROUNDTRIP=1), error replay included; every Reader bound is E9000."""
+    program = work / "shapes.cx"
+    program.write_text(AST_PROGRAM, encoding="utf-8")
+    broken = work / "broken.cx"
+    broken.write_text("module broken;\nfn main(): i32 {\n    let = 1;\n    return 0\n}\n",
+                      encoding="utf-8")
+    for path in (program, broken):
+        dumps = {}
+        results = {}
+        for side in ("cxx", "crux"):
+            dump = work / f"roundtrip-{side}.dump"
+            dump.unlink(missing_ok=True)
+            results[side] = run([cruxc, "check", path, f"--frontend={side}", "--format", "json",
+                                 "--cache-root", work / ("cache-rt-" + side)], work,
+                                CRUX_INTERNAL_DUMP=f"ast:{dump}", CRUX_INTERNAL_AST_ROUNDTRIP="1",
+                                CRUX_INTERNAL_PARSE_STATS="1")
+            dumps[side] = ast_blocks(dump)
+        cxx, crux = results["cxx"], results["crux"]
+        fallback = re.search(r"parse fallback (\d+) of (\d+)", crux.stderr)
+        check(cxx.returncode == crux.returncode and cxx.stdout == crux.stdout,
+              f"ast round trip {path.name}: same exit + diagnostics", crux)
+        check(dumps["cxx"] == dumps["crux"] and (path == broken or dumps["crux"] != []),
+              f"ast round trip {path.name}: same ast dump")
+        check(fallback is not None and fallback.group(1) == "0" and int(fallback.group(2)) > 0,
+              f"ast round trip {path.name}: every file parse went through the hook", crux)
+
+    hello = work / "hello.cx"
+    result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="ast")
+    check(result.returncode == 0 and "cxfront selftest ast: ok" in result.stderr,
+          "selftest ast (sample imports, every tampered view refused)", result)
+    for case, words in AST_BOUNDS.items():
+        result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                     CRUX_INTERNAL_FRONTEND_SELFTEST="ast:" + case)
+        check(result.returncode == 1 and "E9000: internal compiler error: Crux AST" in result.stderr
+              and words in result.stderr, f"ast bound {case} is E9000", result)
+
+
 def main():
     cruxc, crux, work =Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     shutil.rmtree(work, ignore_errors=True)
@@ -248,6 +316,7 @@ def main():
 
     lexer(cruxc, work)
     ast_dump(cruxc, work)
+    ast_import(cruxc, work)
 
     for failure in failures:
         print("FAIL", failure)
