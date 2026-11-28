@@ -23,6 +23,18 @@
 (for_in_statement
   pattern: (identifier) @local.definition)
 
+(tuple_binding_pattern
+  name: (identifier) @local.definition)
+
+(field_binding
+  name: (field_identifier) @local.definition .)
+
+(field_binding
+  (identifier) @local.definition)
+
+(tuple_pattern
+  (identifier) @local.definition)
+
 (capture
   name: (identifier) @local.definition)
 

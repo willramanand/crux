@@ -22,6 +22,7 @@
   name: (identifier) @variable.parameter)
 
 (wildcard_pattern) @variable.special
+(rest_pattern) @operator
 
 ; ------------------------------------------------------------------ declarations
 

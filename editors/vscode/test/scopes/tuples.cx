@@ -1,0 +1,20 @@
+// SYNTAX TEST "source.crux" "tuples, destructuring, and for-in tuple patterns"
+fn pair(a: (i32, bool)): (i32, i32) {
+// <- storage.type.function.crux
+//         ^ punctuation.brackets.round.crux
+//          ^^^ storage.type.primitive.crux
+//               ^^^^ storage.type.primitive.crux
+    let (x, var y) = (1, 2);
+//  ^^^ storage.type.binding.crux
+//          ^^^ storage.type.binding.crux
+//                   ^ punctuation.brackets.round.crux
+    let { u, v: w, .. } = p;
+//                 ^^ keyword.operator.range.crux
+    for ((i, elem) in xs.enumerate()) {
+//  ^^^ keyword.control.loop.crux
+//                 ^^ keyword.control.loop.crux
+        discard i;
+        discard elem;
+    }
+    return (x + u, y + w);
+}

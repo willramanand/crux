@@ -1,0 +1,152 @@
+================================================================================
+Tuples, destructuring, and pattern matching
+================================================================================
+
+type Pair = (i32, Point);
+
+fn make(p: Point): (i32, (Point, bool)) {
+    let (a, (var b, ok_)) = (1, (p, true));
+    let { x, y: py } = p;
+    let Point { x: qx, .. } = b;
+    let v = (1, 2).0 + ((10, 20), p).0.1 + ((10, 20), p).1.x;
+    for ((i, elem) in xs.enumerate()) {
+        discard i;
+        discard elem;
+    }
+    match (a, py) {
+        (-1, _) => 1,
+        { x: mx, .. } => mx,
+    }
+    if let (0, q) = opt {
+        return (q, (p, false));
+    }
+    return (v + qx, (p, ok_));
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_alias_declaration
+    name: (type_identifier)
+    type: (tuple_type
+      (type_identifier)
+      (type_identifier)))
+  (function_declaration
+    name: (identifier)
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (tuple_type
+      (type_identifier)
+      (tuple_type
+        (type_identifier)
+        (type_identifier)))
+    body: (block
+      (let_declaration
+        pattern: (tuple_binding_pattern
+          name: (identifier)
+          (tuple_binding_pattern
+            name: (identifier)
+            name: (identifier)))
+        value: (tuple_expression
+          (integer_literal)
+          (tuple_expression
+            (identifier)
+            (boolean_literal))))
+      (let_declaration
+        pattern: (struct_binding_pattern
+          (field_binding_list
+            (field_binding
+              name: (field_identifier))
+            (field_binding
+              name: (field_identifier)
+              name: (identifier))))
+        value: (identifier))
+      (let_declaration
+        pattern: (struct_binding_pattern
+          type: (type_identifier)
+          (field_binding_list
+            (field_binding
+              name: (field_identifier)
+              name: (identifier))
+            (rest_pattern)))
+        value: (identifier))
+      (let_declaration
+        name: (identifier)
+        value: (binary_expression
+          left: (binary_expression
+            left: (member_expression
+              object: (tuple_expression
+                (integer_literal)
+                (integer_literal))
+              member: (integer_literal))
+            right: (member_expression
+              object: (tuple_expression
+                (tuple_expression
+                  (integer_literal)
+                  (integer_literal))
+                (identifier))
+              member: (float_literal)))
+          right: (member_expression
+            object: (tuple_expression
+              (tuple_expression
+                (integer_literal)
+                (integer_literal))
+              (identifier))
+            member: (float_literal))))
+      (for_in_statement
+        pattern: (tuple_binding_pattern
+          name: (identifier)
+          name: (identifier))
+        value: (call_expression
+          function: (member_expression
+            object: (identifier)
+            member: (field_identifier))
+          arguments: (arguments))
+        body: (block
+          (discard_statement
+            (identifier))
+          (discard_statement
+            (identifier))))
+      (expression_statement
+        (match_expression
+          value: (tuple_expression
+            (identifier)
+            (identifier))
+          body: (match_block
+            (match_arm
+              pattern: (tuple_pattern
+                (negative_literal
+                  (integer_literal))
+                (wildcard_pattern))
+              value: (integer_literal))
+            (match_arm
+              pattern: (struct_pattern
+                (field_pattern_list
+                  (field_pattern
+                    name: (field_identifier)
+                    pattern: (identifier))
+                  (rest_pattern)))
+              value: (identifier)))))
+      (if_statement
+        condition: (let_condition
+          pattern: (tuple_pattern
+            (integer_literal)
+            (identifier))
+          value: (identifier))
+        consequence: (block
+          (return_statement
+            (tuple_expression
+              (identifier)
+              (tuple_expression
+                (identifier)
+                (boolean_literal))))))
+      (return_statement
+        (tuple_expression
+          (binary_expression
+            left: (identifier)
+            right: (identifier))
+          (tuple_expression
+            (identifier)
+            (identifier)))))))

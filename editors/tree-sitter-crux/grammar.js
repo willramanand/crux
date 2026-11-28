@@ -84,8 +84,13 @@ module.exports = grammar({
     [$._scrutinee, $.struct_expression],
     // `export C const NAME: T = v;` vs `export C const fn f()`.
     [$.function_modifiers, $.const_declaration],
-    // `a < b` comparison vs `f<T>(..)` type arguments (D560): GLR keeps both.
+    // `a < b` comparison vs `f<T>(..)` type arguments (D560) vs `for (S<T> { .. } in ..)`: GLR keeps both.
     [$._scrutinee, $.generic_expression],
+    [$._scrutinee, $.generic_expression, $._type_identifier],
+    [$.struct_expression, $._type_identifier],
+    [$._binding_element, $._scrutinee],
+    [$.field_binding_list, $.initializer_list],
+    [$.scoped_identifier, $._type_identifier],
     // `x as T.name` is a cast then a member access; `Self.Unit` in a type slot is an associated type.
     [$._atom_type, $.associated_type_path],
     // `&raw;` / `&raw.f` / `&raw - 1` borrow a name `raw`; `&raw x` / `&raw *p` / `&raw(x)` take a raw
@@ -486,6 +491,7 @@ module.exports = grammar({
       $.generic_type,
       $.associated_type_path,
       $.parenthesized_type,
+      $.tuple_type,
       $.function_type,
     ),
 
@@ -516,6 +522,8 @@ module.exports = grammar({
     ),
 
     parenthesized_type: $ => seq('(', $._type, ')'),
+
+    tuple_type: $ => seq('(', $._type, ',', commaSep1($._type), ')'),
 
     // Function pointer `fn(Type, Type): Result` (R4d d2); C function pointer
     // `extern C fn(..): R` (R6a.7). The result takes the suffixes (D743: `fn(): i32[2]`).
@@ -560,7 +568,58 @@ module.exports = grammar({
       optional(seq('=', field('value', $._expression))),
     ),
 
-    let_declaration: $ => seq($._binding, ';'),
+    let_declaration: $ => seq(
+      choice(
+        $._binding,
+        seq(
+          choice('let', 'var'),
+          field('pattern', choice($.tuple_binding_pattern, $.struct_binding_pattern)),
+          optional(seq(':', field('type', $._type))),
+          '=',
+          field('value', $._expression),
+        ),
+      ),
+      ';',
+    ),
+
+    tuple_binding_pattern: $ => seq(
+      '(',
+      $._binding_element,
+      ',',
+      choice(
+        seq($.rest_pattern, optional(',')),
+        seq($._binding_element, repeat(seq(',', $._binding_element)), optional(seq(',', optional(seq($.rest_pattern, optional(',')))))),
+      ),
+      ')',
+    ),
+
+    _binding_element: $ => choice(
+      $.wildcard_pattern,
+      seq(optional('var'), field('name', $.identifier)),
+      $.tuple_binding_pattern,
+      $.struct_binding_pattern,
+    ),
+
+    struct_binding_pattern: $ => seq(
+      optional(field('type', choice($._type_identifier, $.scoped_type_identifier, $.generic_type))),
+      $.field_binding_list,
+    ),
+
+    field_binding_list: $ => seq(
+      '{',
+      optional(choice(
+        seq($.rest_pattern, optional(',')),
+        seq(sep1($.field_binding, ','), optional(seq(',', optional(seq($.rest_pattern, optional(',')))))),
+      )),
+      '}',
+    ),
+
+    field_binding: $ => choice(
+      seq(optional('var'), field('name', $._field_identifier)),
+      seq(field('name', $._field_identifier), ':', field('binding', $._binding_element)),
+    ),
+
+    rest_pattern: _ => '..',
 
     expression_statement: $ => choice(
       seq($._expression, ';'),
@@ -611,12 +670,12 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    // L1: `for (x in a..b)` / `for (x in xs)` / `for (x in &mut xs)` / `for (x in it)`.
+    // L1 / L2: `for (x in a..b)` / `for ((i, x) in xs.enumerate())` / `for ({ x, y } in pts)`.
     for_in_statement: $ => seq(
       optional($._loop_label),
       'for',
       '(',
-      field('pattern', $.identifier),
+      field('pattern', choice($.identifier, $.tuple_binding_pattern, $.struct_binding_pattern)),
       'in',
       field('value', $._expression),
       ')',
@@ -668,6 +727,7 @@ module.exports = grammar({
       $.boolean_literal,
       $.null_literal,
       $.parenthesized_expression,
+      $.tuple_expression,
       $.array_expression,
       $.array_repeat_expression,
       $.initializer_list,
@@ -717,6 +777,8 @@ module.exports = grammar({
     )),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
+
+    tuple_expression: $ => seq('(', $._expression, ',', commaSep1($._expression), ')'),
 
     // prec.dynamic(-2): see raw_address_expression.
     array_expression: $ => prec.dynamic(-2, seq('[', commaSep($._expression), ']')),
@@ -809,7 +871,7 @@ module.exports = grammar({
     member_expression: $ => prec(PREC.postfix, seq(
       field('object', choice($._expression, $.generic_expression)),
       '.',
-      field('member', $._field_identifier),
+      field('member', choice($._field_identifier, $.integer_literal, $.float_literal)),
     )),
 
     index_expression: $ => prec(PREC.postfix, seq(
@@ -982,6 +1044,8 @@ module.exports = grammar({
       $.identifier,
       $.variant_pattern,
       $.constructor_pattern,
+      $.tuple_pattern,
+      $.struct_pattern,
       $.integer_literal,
       $.char_literal,
       $.negative_literal,
@@ -1017,7 +1081,30 @@ module.exports = grammar({
       optional(field('fields', $.field_pattern_list)),
     ),
 
-    field_pattern_list: $ => seq('{', commaSep($.field_pattern), '}'),
+    tuple_pattern: $ => seq(
+      '(',
+      $._pattern,
+      ',',
+      choice(
+        seq($.rest_pattern, optional(',')),
+        seq($._pattern, repeat(seq(',', $._pattern)), optional(seq(',', optional(seq($.rest_pattern, optional(',')))))),
+      ),
+      ')',
+    ),
+
+    struct_pattern: $ => seq(
+      optional(field('type', choice($._type_identifier, $.scoped_type_identifier, $.generic_type))),
+      $.field_pattern_list,
+    ),
+
+    field_pattern_list: $ => seq(
+      '{',
+      optional(choice(
+        seq($.rest_pattern, optional(',')),
+        seq(sep1($.field_pattern, ','), optional(seq(',', optional(seq($.rest_pattern, optional(',')))))),
+      )),
+      '}',
+    ),
 
     field_pattern: $ => seq(
       field('name', $._field_identifier),

@@ -278,6 +278,7 @@
 (mutable_specifier) @keyword.modifier
 (raw_specifier) @keyword.modifier
 (wildcard_pattern) @variable.builtin
+(rest_pattern) @operator
 
 (struct_declaration layout: _ @keyword.modifier)
 (enum_declaration layout: _ @keyword.modifier)

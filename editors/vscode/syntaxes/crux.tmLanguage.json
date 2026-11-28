@@ -280,7 +280,7 @@
         { "name": "keyword.control.conditional.crux", "match": "\\b(if|else|match)\\b" },
         { "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*(?=(?:while|for)\\b)", "captures": { "1": { "name": "entity.name.label.crux" }, "2": { "name": "punctuation.separator.colon.crux" } } },
         { "match": "\\b(break|continue)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*;)", "captures": { "1": { "name": "keyword.control.loop.crux" }, "2": { "name": "entity.name.label.crux" } } },
-        { "comment": "L1 `for (x in ..)` head: `in` is a keyword only here (contextual).", "match": "\\b(for)\\s*(\\()\\s*([A-Za-z_][A-Za-z0-9_]*)\\s+(in)\\b", "captures": { "1": { "name": "keyword.control.loop.crux" }, "2": { "name": "punctuation.brackets.round.crux" }, "3": { "name": "variable.other.crux" }, "4": { "name": "keyword.control.loop.crux" } } },
+        { "comment": "L1/L2 `for (PATTERN in ..)` head: `in` is a keyword inside a `for (...)` header without `;`.", "begin": "\\b(for)\\s*(\\()(?!\\s*(?:let|var)\\b|[^;{}]*;)", "beginCaptures": { "1": { "name": "keyword.control.loop.crux" }, "2": { "name": "punctuation.brackets.round.crux" } }, "end": "(?=\\{|;)", "patterns": [ { "name": "keyword.control.loop.crux", "match": "\\bin\\b" }, { "include": "$self" } ] },
         { "name": "keyword.control.loop.crux", "match": "\\b(for|while|break|continue)\\b" },
         { "name": "keyword.control.flow.return.crux", "match": "\\breturn\\b" },
         { "name": "keyword.control.exception.crux", "match": "\\b(fails|try)\\b" },
