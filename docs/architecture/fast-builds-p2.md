@@ -360,6 +360,13 @@ re-walks each operand subtree, Type / shared_ptr copies, `local_root` substr).
   `crux-deep-12` -> 13. Guard: `test_early_cutoff_surface_completeness` (table, loose + project per row,
   incremental == clean, gap rows stale on old), `test_early_cutoff_surface_ignores_docs_and_tests`. Fuzz
   `--static` overlay (provider `pub static SROOT` of an origin struct, field-order op).
+- Verifier fix (`p2-b4s2`): a conformance const without `pub` (`const S.N`) is read by importers through a
+  bound (`T.N` in an instance main builds) -> printed whatever its visibility (dotted name = conformance
+  const), ` private` marks it (pub -> private edit still rekeys `b::S.N` users). Stale on d34a3b01 (4 vs 5,
+  loose + project). Siblings checked: assoc type defs already printed for every visibility (guard row);
+  impl methods of a pub interface for a pub type must be `pub` (E0417), bodies not surface (plain one in b's
+  object, generic one via providers fold; guard rows). Keys `crux-iface-3` -> 4, `crux-deep-13` -> 14. Fuzz
+  `--conform` overlay (private `const Cnfs.N` read by main's `cnf_get<T: Cnf>`, value-toggle op).
 
   | Kind | Covered | How |
   |---|---|---|
@@ -374,7 +381,8 @@ re-walks each operand subtree, Type / shared_ptr copies, `local_root` substr).
   | interface (assoc types, consts, reqs) | fixed | generics, bounds, `const N:type`, req generics / params / borrow / flags |
   | generic params (bounds, defaults, const) | fixed | generic_names: `const`, `:type`, bounds + args, fn bounds, `=T` |
   | conformance list / markers | yes | conformance lines |
-  | conformance assoc defs (`pub const S.N`) | yes | assoc lines |
+  | conformance assoc consts (`const S.N`, pub or not) | fixed | const line; non-pub ones too (` private`) |
+  | conformance assoc types (`type S.Name`, pub or not) | yes | assoc lines |
   | alias | yes | alias line |
   | const | yes | const line (type + value) |
   | pub static / c extern let | fixed | globals block `static|extern name:type link var tls` + directives; size / align set later by static_value (not signature phase) -> left out, layout via type |
