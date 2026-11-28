@@ -98,7 +98,10 @@ P2a (measure, creep, O2):
   Linux / Win <= 1.25x, else recorded. Done (D-P2.33, D-P2.34, Notes `### a5`): old 2x = whole-program CGU (gone
   with a3); today 1M O2 1.24x wall, -j1 0.77x; ours = glibc mmap_lock storm (fixed, 0.87x), rest = WSL2 VM
   all-core throughput (recorded); Windows EcoQoS E-core-only state found + opted out.
-- a6 [O] Fast-dev O1 profile (old 20b). Gate: 100k one-body 1-2 s; kernels <= 2x O2; budgets row.
+- a6 [O] Fast-dev O1 profile (old 20b). Gate: 100k one-body 1-2 s; kernels <= 2x O2; budgets row. Done
+  (D-P2.35..D-P2.38, Notes `### a6`): `--opt-level=0|1|2` + `[profile.*] opt-level`; O1 = `default<O1>` + CodeGen
+  Less + unrolling; 100k one-body 0.46 s, kernels + map twin <= 1.08x O2 (map 1.21x worst row); cold only
+  0.92-1.0x O2 (a3 made O2 cheap); LLVM O1 cliff found (unrolling off -> 22x codegen, clang -O1 too).
 - a7 [O] Phase end: gates, security review (a4), budgets re-fit (tighten only), phase_bench, ask user re 1M O2.
 
 P2b (O0 floor, Vortex gate, sign-off):
@@ -214,6 +217,23 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - D-P2.34 (a5) Windows crux + cruxc opt out of EcoQoS (`ProcessPowerThrottling`, execution speed off = high QoS):
   Windows put a build from a background terminal on the E-cores only (1M O2 38-41 s vs 19-21 s). Alt: leave the OS
   heuristic (battery-friendly for builds nobody waits on); a later `--background` flag could opt back in.
+- D-P2.35 (a6) Optimization level = its own setting, orthogonal to the profile: `--opt-level=0|1|2` (cruxc + crux)
+  and `[profile.dev|release] opt-level = 0..2` (flag > manifest > default dev 0 / release 2), cargo's spelling.
+  `--release` keeps picking the profile (unsafe-checks default, source-plan chain, `@build::profile`); the level
+  picks CGU strategy + copies, runtime variant, keys and recipe. O1 = "fast-dev": `opt-level = 1` under
+  `[profile.dev]` gives checked dev builds at ~O2 speed. Keys: O0 / O2 spellings unchanged (caches survive), O1 =
+  `-O1` (+ `[recipe]` under `CRUX_INTERNAL_O1_PIPELINE`, the A/B hook). Alt: a third `--fast-dev` profile (one
+  more profile name for one knob; cargo users expect opt-level), O1 as the dev default (O0 cold 1.35 s vs O1 2.0 s
+  at 100k and debuggability -> opt-in).
+- D-P2.36 (a6) O1 recipe = `default<O1>` + CodeGenOpt::Less + PassBuilder LoopUnrolling on (vectorizers +
+  interleave off). Unrolling off = LLVM cliff on our IR: 100k codegen 705 s summed vs 26 s (22x; clang++ -O1 on the
+  C++ twin hits it too: 41 s cold vs -O2 5.3 s); with it on, kernels + map twin ~= O2. Rejected: CodeGen None
+  (~O0 compile, array_param 2.5x / simd_dot 4.8x), light `inline + sroa + early-cse + simplifycfg + instcombine`
+  (0.78x cold wall, 0.59x codegen CPU, enum_match 2.25x: branch not cmov + kept overflow check; map 3.1x).
+- D-P2.37 (a6, a5 nit) `M_TOP_PAD` pins glibc's mmap threshold at 128 KiB (no_dyn_threshold): measured no cost
+  (100k + 1M: faults / sys / wall same with `mmap_threshold` = 32 MiB, Notes `### a6`) -> no extra mallopt.
+- D-P2.38 (a6, a5 nit) The lld child gets the same EcoQoS opt-out (`process(.., tool = true)`: spawn no-wait,
+  `tune_child`, wait). Never the user's program (`crux run`). Cost: one syscall per link.
 
 ## Format-bump plan
 
@@ -608,3 +628,61 @@ wall + stage ratios, not CPU across OS. No `perf` in WSL (agents never install) 
   CPU 298-305 s both arms, contended). Untested: the opt-out against the inferred state (cannot trigger on demand).
 - Measurement lesson: `Win32_Processor.LoadPercentage` read 1-20 % while cruxc used 15 cores -> use the
   `\Processor(_Total)\% Processor Time` counter for quiet checks. WSL wall clock jumped once (user > 32 x wall).
+
+### a6 fast-dev O1 (2026-11-27, Win, Release, `--debug=none`; shared host 30-90 % CPU -> every row CONTENDED)
+
+Data: `benchmarks/performance/2026-11-27/p2-a6-o1-windows.json` (kernel min / median per recipe, 100k scenario
+rows, paired cold rounds, map twin rows, Linux mmap A/B). Design D-P2.35..D-P2.38. Recipes via the A/B hook
+`CRUX_INTERNAL_O1_PIPELINE=<pipeline>;cg=none|less|default;vec;slp;interleave;unroll` (keyed, so no cache mix-up).
+
+Runtime, variant / O2 min-of-5 (interleaved rounds, kernels pinned to one CPU):
+
+| Kernel      | O1 shipped (O1 IR, cg Less, unroll) | cg None | cg None + unroll | light inline pipeline |
+|-------------|------:|------:|------:|------:|
+| hash        | 0.93 | 0.93 | 0.93 | 1.02 |
+| particle    | 1.07 | 1.86 | 1.29 | 1.05 |
+| struct_step | 0.99 | 1.98 | 2.03 | 0.94 |
+| result_try  | 1.00 | 1.53 | 1.52 | 1.11 |
+| optional    | 1.00 | 1.34 | 1.29 | 1.05 |
+| enum_match  | 1.02 | 0.95 | 0.95 | 2.14-2.25 |
+| array_param | 1.06 | 2.53 | 2.59 | 1.03 |
+| simd_dot    | 1.03 | 4.80 | 1.84 | 1.01 |
+| simd_saxpy  | 1.01 | 2.24 | 1.54 | 1.27 |
+| simd_utf8   | 0.92 | 1.32 | 1.16 | 0.67 |
+| simd_matmul | 1.01 | 2.50 | 1.28 | 1.58 |
+| map twin (30 rows, geomean / worst) | 1.01 / 1.21 | - | - | 3.14 / 4.50 |
+
+- Earlier round (O1 IR + cg Less, unrolling off = the first draft): saxpy 1.67x, matmul 1.49x; vectorizers (`vec`,
+  `slp`) changed nothing until `unroll` + `interleave` came in; `unroll` alone closes it. O0 map twin = 11.8x.
+- enum_match under the light pipeline: random-parity branch where O2 forms a cmov, and the loop keeps its overflow
+  check (no indvars); `gvn`, `jump-threading`, `licm` added one at a time: still 2.2x.
+
+Compile, 100k (gen_project), ms:
+
+| Paired cold, 5 rounds, median | wall | codegen CPU (summed object_generation) |
+|-------------------------------|-----:|------:|
+| O0                            | 1375 | 4287  |
+| O1 shipped                    | 2465 | 28487 |
+| O2                            | 2451 | 32938 |
+| light inline pipeline         | 1921 | 19540 |
+| per-pair O1 / O2              | 0.93x | 0.86x |
+
+| benchmark_builds 100k, min of 3 | O0 | O1 | O2 | clang++ -O1 twin | clang++ -O2 twin |
+|---------------------------------|---:|---:|---:|---:|---:|
+| one-body                        | 366 | 461 | 439 | 1503 | 437 |
+| public                          | 402 | 559 | 569 | 5288 | 582 |
+| cold                            | 1329 | 1987 | 2157 | 41366 | 5334 |
+| no-op / link-only               | 60 / 392 | 96 / 434 | 38 / 343 | 28 / 145 | 13 / 115 |
+
+- Gate: one-body 0.46 s (1-2 s gate met); kernels <= 1.08x O2 (<= 2x met); budgets row = O2 cells (fast-builds.md).
+- The LLVM O1 cliff: `default<O1>` with PassBuilder LoopUnrolling off -> SelectionDAG time 705 s summed at 100k
+  (vs 26 s with it on; cg None 13 s). clang++ -O1 on the C++ twin shows the same (cold 41 s vs -O2 5.3 s), so the
+  cause is upstream O1 IR shape, not our lowering. Not bisected to a pass (fast mode; debt).
+- Honest read: since a3 (per-module CGUs) O2 is already cheap at 100k -> O1 buys only ~7 % wall / ~14 % codegen
+  CPU. Its value = optimized dev builds with dev checks (`[profile.dev] opt-level = 1`), not speed over O2. The
+  cheap levels that would beat O2 by 25-40 % (cg None, light pipeline) fail the 2x runtime gate.
+- a5 nit 1 (D-P2.37), Linux, p2-a5 Release binaries (M_TOP_PAD on), arms pad vs pad + `mmap_threshold` 32 MiB:
+  100k x 5: minor faults 9.1 k / 9.0 k, sys 0.22 / 0.22 s, wall 2.25 / 2.28 s. 1M x 3: faults 30.0 k / 27.7 k
+  (-8 %), sys 1.84 / 1.71 s, wall 22.8 / 22.8 s, RSS 4.88 GB both. The pinned 128 KiB threshold costs nothing
+  measurable -> no extra mallopt.
+- a5 nit 2 (D-P2.38): lld opted out of EcoQoS like crux / cruxc; untested against the inferred state (as a5).

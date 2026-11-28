@@ -2587,6 +2587,14 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - owed: final quiet Win / Linux 1M O2 pair on tip (last try contended 97-99 %); estimate 1.24x -> ~1.08x | fast-builds-p2.md Notes `### a5`.
 - gap: EcoQoS opt-out (D-P2.34) measured only vs forced EcoQoS + high-QoS state, not vs the inferred background state | src/process_tuning.cpp.
 - skipped: no unit test for tune_process (mallopt effect not observable in-process; proof = fault counts in A/B logs) | src/process_tuning.cpp.
-- gap: lld child process not tuned (residual ~30 k faults include link) | src/process_tuning.cpp.
+- gap: lld child process not tuned (residual ~30 k faults include link) | src/process_tuning.cpp. (a6: Windows EcoQoS opt-out done, D-P2.38; Linux lld's glibc tuning stays out of reach, `GLIBC_TUNABLES` in its env = later option.)
 - skipped: no `perf` profile (perf absent in WSL, no install); per-stage --timings + rusage instead | benchmarks/performance/2026-11-27/p2-a5-linux-gap.json.
 - skipped: `CRUX_INTERNAL_O2_CGUS=whole` not re-profiled on Linux | fast-builds-p2.md Notes `### a5`.
+
+## P2 a6 fast-dev O1 (`p2-a6`, fast mode)
+- gap: LLVM O1 cliff (unrolling off -> 22x SelectionDAG time) not bisected to a pass / IR shape; no upstream report | fast-builds-p2.md Notes `### a6`.
+- owed: every a6 number ran on a contended host (30-90 % CPU); quiet paired O1 / O2 rows at the P2 a7 phase end | benchmarks/performance/2026-11-27/p2-a6-o1-windows.json.
+- skipped: O1 only at 100k on Windows; no 1M / Linux / Vortex-shape O1 compile rows, no O1 fuzz (`incremental_fuzz.py`) | scripts/benchmark_builds.py.
+- skipped: no test for the `CRUX_INTERNAL_O1_PIPELINE` parser (malformed -> E9001 smoke only) or `benchmark_runtime.py --crux-variant` | src/codegen/emit.cpp opt_recipe.
+- gap: lld EcoQoS opt-out (D-P2.38) untested against the inferred background state (as a5) | src/source.cpp process.
+- skipped: intermediate commits built only as the stack tip (G1 on the tip), not one by one | git log p2-a6.

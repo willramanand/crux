@@ -1036,6 +1036,10 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       with a3); tip 1M O2 cold Linux / Win 1.24x, `-j 1` 0.77x; ours = glibc mmap_lock storm -> `M_TOP_PAD` 64 MiB
       (D-P2.33, 1M wall 0.87x, faults 1.2 M -> 30 k); rest = WSL2 all-core VM throughput (recorded); Windows EcoQoS
       E-core-only state (1M 40 vs 20 s) -> opted out (D-P2.34). Owed: quiet final Win / Linux pair (lead window)
+- [x] P2 a6 fast-dev O1 (fast-builds-p2.md a6; done `p2-a6`, Notes `### a6`): `--opt-level=0|1|2` + `[profile.*]
+      opt-level` (D-P2.35); O1 = `default<O1>` + CodeGen Less + unrolling (D-P2.36; unrolling off = LLVM 22x codegen
+      cliff, clang -O1 too); 100k one-body 0.46 s, kernels <= 1.08x O2, map twin 1.01x; cold 0.93x O2; budgets 100k
+      O1 = O2 cells; a5 nits: mmap threshold no cost (D-P2.37), lld EcoQoS opt-out (D-P2.38)
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel
