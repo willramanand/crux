@@ -1,0 +1,47 @@
+# zstd 1.5.7 recipe (lib/ only, BSD-3-Clause; single-threaded, no legacy decoders).
+std = "c11"
+extract_paths = ["LICENSE", "lib"]
+sources = [
+  "lib/common/debug.c",
+  "lib/common/entropy_common.c",
+  "lib/common/error_private.c",
+  "lib/common/fse_decompress.c",
+  "lib/common/pool.c",
+  "lib/common/threading.c",
+  "lib/common/xxhash.c",
+  "lib/common/zstd_common.c",
+  "lib/compress/fse_compress.c",
+  "lib/compress/hist.c",
+  "lib/compress/huf_compress.c",
+  "lib/compress/zstd_compress.c",
+  "lib/compress/zstd_compress_literals.c",
+  "lib/compress/zstd_compress_sequences.c",
+  "lib/compress/zstd_compress_superblock.c",
+  "lib/compress/zstd_double_fast.c",
+  "lib/compress/zstd_fast.c",
+  "lib/compress/zstd_lazy.c",
+  "lib/compress/zstd_ldm.c",
+  "lib/compress/zstd_opt.c",
+  "lib/compress/zstd_preSplit.c",
+  "lib/decompress/huf_decompress.c",
+  "lib/decompress/zstd_ddict.c",
+  "lib/decompress/zstd_decompress.c",
+  "lib/decompress/zstd_decompress_block.c",
+  "lib/dictBuilder/cover.c",
+  "lib/dictBuilder/divsufsort.c",
+  "lib/dictBuilder/fastcover.c",
+  "lib/dictBuilder/zdict.c",
+]
+asm_unix_x86_64 = ["lib/decompress/huf_decompress_amd64.S"]
+include_dirs = ["lib", "lib/common", "lib/compress", "lib/decompress", "lib/dictBuilder"]
+defines = ["ZSTD_LEGACY_SUPPORT=0"]
+defines_windows = ["ZSTD_DISABLE_ASM"]
+noasm_defines = ["ZSTD_DISABLE_ASM"]
+public_root = "lib"
+public_headers = ["lib/zstd.h", "lib/zdict.h", "lib/zstd_errors.h"]
+allowed_undefined = ["clock"]
+
+[[generate]]
+input = "lib/common/zstd_common.c"
+output = "lib/common/zstd_common.c"
+replace = { "#undef ZSTD_isError   /* defined within zstd_internal.h */" = "#undef ZSTD_isError\n#ifdef CRUX_ZSTD_PREFIX_INTERNAL_H\n#define ZSTD_isError crux_zstd_1_5_ZSTD_isError\n#endif" }

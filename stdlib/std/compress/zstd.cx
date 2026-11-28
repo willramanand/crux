@@ -1,0 +1,995 @@
+/// Safe wrappers over Zstandard 1.5.7 (`docs/architecture/vortex-net-crypto.md`, NC.2).
+///
+/// Layer: os.
+module std::compress::zstd;
+
+import std::collection::ArrayList;
+import std::compress::error::Error;
+import std::compress::error::Limits;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::Write;
+import std::sys::vendor::zstd as sys;
+
+const FRAME_OUT_CHUNK: usize = 131072;
+const FRAME_IN_CHUNK: usize = 131072;
+
+fn oom_err(): Error {
+    return Error.io {
+        error: IoError { kind: IoErrorKind.out_of_memory, code: 0 },
+    };
+}
+
+fn map_zstd_code(res: c_size): Error {
+    unsafe {
+        let code = sys::ZSTD_getErrorCode(res).raw();
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_frameParameter_windowTooLarge.raw()) {
+            return Error.limit_exceeded;
+        }
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_checksum_wrong.raw()) {
+            return Error.checksum_mismatch;
+        }
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_dstSize_tooSmall.raw() ||
+            code == sys::ZSTD_ErrorCode.ZSTD_error_noForwardProgress_destFull.raw()) {
+            return Error.output_too_small;
+        }
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_memory_allocation.raw()) {
+            return oom_err();
+        }
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_version_unsupported.raw() ||
+            code == sys::ZSTD_ErrorCode.ZSTD_error_frameParameter_unsupported.raw() ||
+            code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_unsupported.raw() ||
+            code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_combination_unsupported.raw() ||
+            code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_outOfBound.raw()) {
+            return Error.unsupported;
+        }
+    }
+    return Error.corrupt;
+}
+
+fn valid_level(level: i32): bool {
+    unsafe {
+        let min_l = sys::ZSTD_minCLevel() as i32;
+        let max_l = sys::ZSTD_maxCLevel() as i32;
+        return level >= min_l && level <= max_l;
+    }
+}
+
+fn write_inner_all_slice<W: Write>(inner: &mut W, data: Slice<u8>) fails IoError {
+    var done: usize = 0;
+    while (done < data.len()) {
+        let n = try (*inner).write(data[done..data.len()]);
+        if (n == 0) {
+            return err(IoError { kind: IoErrorKind.write_zero, code: 0 });
+        }
+        done += n;
+    }
+    return ok();
+}
+
+fn read_inner_slice<R: Read>(reader: &mut R, buf: SliceMut<u8>): usize fails IoError {
+    return (*reader).read(buf);
+}
+
+/// Owned Zstandard dictionary buffer usable across `Encoder`, `Decoder`, and frame streams.
+pub struct Dictionary {
+    data: ArrayList<u8>;
+}
+
+/// Wraps an existing dictionary byte slice by copying it into an owned `Dictionary`.
+pub fn Dictionary.from_bytes(bytes: Slice<u8>): Self fails Error {
+    if (bytes.len() == 0) {
+        return err(Error.corrupt);
+    }
+    var buf = ArrayList<u8>.new();
+    match buf.try_extend_from_slice(bytes) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    return ok(Dictionary { data: move buf });
+}
+
+/// Trains a Zstandard dictionary up to `max_size` bytes from sample slices via `ZDICT_trainFromBuffer`.
+pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails Error {
+    if (samples.len() == 0 || max_size < 256) {
+        return err(Error.unsupported);
+    }
+    var flat = ArrayList<u8>.new();
+    var sizes = ArrayList<c_size>.new();
+    var non_empty: usize = 0;
+    var i: usize = 0;
+    while (i < samples.len()) {
+        let s = samples[i];
+        if (s.len() > 0) {
+            match flat.try_extend_from_slice(s) {
+                ok() => {},
+                err(_) => { return err(oom_err()); },
+            }
+            match sizes.try_push(s.len() as c_size) {
+                ok() => {},
+                err(_) => { return err(oom_err()); },
+            }
+            non_empty += 1;
+        }
+        i += 1;
+    }
+    if (non_empty == 0 || flat.len() == 0) {
+        return err(Error.corrupt);
+    }
+    var dict_buf = ArrayList<u8>.new();
+    match dict_buf.try_resize_zeroed(max_size) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    unsafe {
+        let dp = (&raw mut dict_buf.as_mut_slice()[0]).cast<void>();
+        let sp = (&raw flat.as_slice()[0]).cast<void>();
+        let lp = &raw sizes.as_slice()[0];
+        let res = sys::ZDICT_trainFromBuffer(
+            dp,
+            max_size as c_size,
+            sp,
+            lp,
+            non_empty as c_uint,
+        );
+        if (sys::ZDICT_isError(res) != 0) {
+            return err(Error.corrupt);
+        }
+        dict_buf.truncate(res as usize);
+    }
+    return ok(Dictionary { data: move dict_buf });
+}
+
+/// Returns the raw dictionary bytes.
+pub fn Dictionary.bytes(self: &Self): Slice<u8> from self {
+    return self.data.as_slice();
+}
+
+/// Returns the worst-case compressed size for a single Zstandard frame of `len` bytes.
+pub fn compress_bound(len: usize): usize {
+    unsafe {
+        return sys::ZSTD_compressBound(len as c_size) as usize;
+    }
+}
+
+/// Compresses `src` into `dst` at `level` (`-7..22`), returning the compressed byte count.
+pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: i32): usize fails Error {
+    if (!valid_level(level)) {
+        return err(Error.unsupported);
+    }
+    var enc = try Encoder.new(level);
+    return enc.compress(src, dst);
+}
+
+/// Compresses `src` at `level` and appends the resulting Zstandard frame onto `out`.
+pub fn compress_to(src: Slice<u8>, out: &mut ArrayList<u8>, level: i32) fails Error {
+    if (!valid_level(level)) {
+        return err(Error.unsupported);
+    }
+    var enc = try Encoder.new(level);
+    return enc.compress_to(src, out);
+}
+
+/// Decompresses a Zstandard payload `src` into fixed buffer `dst`, enforcing `limits`.
+pub fn decompress(src: Slice<u8>, dst: SliceMut<u8>, limits: Limits): usize fails Error {
+    var dec = try Decoder.new(limits);
+    return dec.decompress(src, dst);
+}
+
+/// Decompresses one or more concatenated/skippable Zstandard frames in `src`, appending onto `out`
+/// while checking `limits` before allocating and across streaming output.
+pub fn decompress_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limits) fails Error {
+    var dec = try Decoder.new(limits);
+    return dec.decompress_to(src, out);
+}
+
+/// Reusable Zstandard compressor context with optional dictionary, checksum, and window-log settings.
+pub struct Encoder {
+    cctx: sys::ZSTD_CCtx*?;
+    cdict: sys::ZSTD_CDict*?;
+    custom_wlog: bool;
+}
+
+drop fn Encoder(self: &mut Encoder) {
+    unsafe {
+        if let p = self.cctx {
+            discard sys::ZSTD_freeCCtx(p);
+        }
+        if let d = self.cdict {
+            discard sys::ZSTD_freeCDict(d);
+        }
+    }
+}
+
+/// Creates an `Encoder` configured with compression `level`.
+pub fn Encoder.new(level: i32): Self fails Error {
+    if (!valid_level(level)) {
+        return err(Error.unsupported);
+    }
+    unsafe {
+        let raw = sys::ZSTD_createCCtx();
+        if let cctx = raw {
+            let r = sys::ZSTD_CCtx_setParameter(
+                cctx,
+                sys::ZSTD_cParameter.ZSTD_c_compressionLevel,
+                level as c_int,
+            );
+            if (sys::ZSTD_isError(r) != 0) {
+                discard sys::ZSTD_freeCCtx(cctx);
+                return err(map_zstd_code(r));
+            }
+            return ok(Encoder { cctx: raw, cdict: null, custom_wlog: false });
+        }
+    }
+    return err(oom_err());
+}
+
+/// Creates an `Encoder` referencing an owned compiled `CDict` from `dict`.
+pub fn Encoder.with_dictionary(level: i32, dict: &Dictionary): Self fails Error {
+    if (!valid_level(level)) {
+        return err(Error.unsupported);
+    }
+    let db = dict.bytes();
+    var dummy: u8 = 0;
+    unsafe {
+        let raw_cctx = sys::ZSTD_createCCtx();
+        if (raw_cctx == null) {
+            return err(oom_err());
+        }
+        var dp = (&raw dummy).cast<void>();
+        if (db.len() > 0) {
+            dp = (&raw db[0]).cast<void>();
+        }
+        let raw_cd = sys::ZSTD_createCDict(dp, db.len() as c_size, level as c_int);
+        if let cd = raw_cd {
+            let cd_c: const sys::ZSTD_CDict* = cd;
+            let r = sys::ZSTD_CCtx_refCDict(raw_cctx, cd_c);
+            if (sys::ZSTD_isError(r) != 0) {
+                discard sys::ZSTD_freeCDict(cd);
+                discard sys::ZSTD_freeCCtx(raw_cctx);
+                return err(map_zstd_code(r));
+            }
+            return ok(Encoder { cctx: raw_cctx, cdict: raw_cd, custom_wlog: false });
+        }
+        discard sys::ZSTD_freeCCtx(raw_cctx);
+        return err(Error.corrupt);
+    }
+}
+
+/// Sets the LZ77 window log (`0` resets to default, or `10..31`) written into subsequent frames.
+pub fn Encoder.set_window_log(self: &mut Self, window_log: u8) fails Error {
+    if let cctx = self.cctx {
+        unsafe {
+            let r = sys::ZSTD_CCtx_setParameter(
+                cctx,
+                sys::ZSTD_cParameter.ZSTD_c_windowLog,
+                window_log as c_int,
+            );
+            if (sys::ZSTD_isError(r) != 0) {
+                return err(map_zstd_code(r));
+            }
+        }
+        self.custom_wlog = window_log != 0;
+        return ok();
+    }
+    return err(Error.unsupported);
+}
+
+/// Enables or disables 64-bit content checksum (xxHash64 low 32 bits) on subsequent frames.
+pub fn Encoder.set_checksum(self: &mut Self, enabled: bool) fails Error {
+    if let cctx = self.cctx {
+        var flag: c_int = 0;
+        if (enabled) {
+            flag = 1;
+        }
+        unsafe {
+            let r = sys::ZSTD_CCtx_setParameter(
+                cctx,
+                sys::ZSTD_cParameter.ZSTD_c_checksumFlag,
+                flag,
+            );
+            if (sys::ZSTD_isError(r) != 0) {
+                return err(map_zstd_code(r));
+            }
+        }
+        return ok();
+    }
+    return err(Error.unsupported);
+}
+
+/// Compresses `src` into `dst`, returning the compressed byte count.
+pub fn Encoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error {
+    if let cctx = self.cctx {
+        var dummy: u8 = 0;
+        unsafe {
+            let rr = sys::ZSTD_CCtx_reset(cctx, sys::ZSTD_ResetDirective.ZSTD_reset_session_only);
+            if (sys::ZSTD_isError(rr) != 0) {
+                return err(map_zstd_code(rr));
+            }
+            var sp = (&raw dummy).cast<void>();
+            if (src.len() > 0) {
+                sp = (&raw src[0]).cast<void>();
+            }
+            var dp = (&raw mut dummy).cast<void>();
+            if (dst.len() > 0) {
+                dp = (&raw mut dst[0]).cast<void>();
+            }
+            if (!self.custom_wlog) {
+                let res = sys::ZSTD_compress2(cctx, dp, dst.len() as c_size, sp, src.len() as c_size);
+                if (sys::ZSTD_isError(res) != 0) {
+                    return err(map_zstd_code(res));
+                }
+                return ok(res as usize);
+            }
+            // When custom windowLog is set explicitly, pass ZSTD_e_flush before ZSTD_e_end so
+            // source size is unknown when the frame header is emitted and zstd writes Window_Descriptor.
+            var in_buf = sys::ZSTD_inBuffer { src: sp, size: src.len() as c_size, pos: 0 };
+            var out_buf = sys::ZSTD_outBuffer { dst: dp, size: dst.len() as c_size, pos: 0 };
+            let r1 = sys::ZSTD_compressStream2(
+                cctx,
+                &raw mut out_buf,
+                &raw mut in_buf,
+                sys::ZSTD_EndDirective.ZSTD_e_flush,
+            );
+            if (sys::ZSTD_isError(r1) != 0) {
+                return err(map_zstd_code(r1));
+            }
+            if ((in_buf.pos as usize) < src.len()) {
+                return err(Error.output_too_small);
+            }
+            var empty_in = sys::ZSTD_inBuffer { src: sp, size: 0, pos: 0 };
+            let ret = sys::ZSTD_compressStream2(
+                cctx,
+                &raw mut out_buf,
+                &raw mut empty_in,
+                sys::ZSTD_EndDirective.ZSTD_e_end,
+            );
+            if (sys::ZSTD_isError(ret) != 0) {
+                return err(map_zstd_code(ret));
+            }
+            if (ret != 0) {
+                return err(Error.output_too_small);
+            }
+            return ok(out_buf.pos as usize);
+        }
+    }
+    return err(Error.unsupported);
+}
+
+/// Compresses `src` and appends the frame onto `out`.
+pub fn Encoder.compress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayList<u8>) fails Error {
+    let bound = compress_bound(src.len()) + 32;
+    let start = out.len();
+    match out.try_resize_zeroed(start + bound) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    match self.compress(src, out.as_mut_slice()[start..(start + bound)]) {
+        ok(n) => {
+            out.truncate(start + n);
+            return ok();
+        },
+        err(e) => {
+            out.truncate(start);
+            return err(e);
+        },
+    }
+}
+
+/// Reusable Zstandard decoder context enforcing `Limits` across single and concatenated frames.
+pub struct Decoder {
+    dctx: sys::ZSTD_DCtx*?;
+    ddict: sys::ZSTD_DDict*?;
+    limits: Limits;
+}
+
+drop fn Decoder(self: &mut Decoder) {
+    unsafe {
+        if let p = self.dctx {
+            discard sys::ZSTD_freeDCtx(p);
+        }
+        if let d = self.ddict {
+            discard sys::ZSTD_freeDDict(d);
+        }
+    }
+}
+
+/// Creates a `Decoder` enforcing `limits`.
+pub fn Decoder.new(limits: Limits): Self fails Error {
+    unsafe {
+        let raw = sys::ZSTD_createDCtx();
+        if let dctx = raw {
+            let r = sys::ZSTD_DCtx_setParameter(
+                dctx,
+                sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
+                limits.window_log_max as c_int,
+            );
+            if (sys::ZSTD_isError(r) != 0) {
+                discard sys::ZSTD_freeDCtx(dctx);
+                return err(map_zstd_code(r));
+            }
+            return ok(Decoder { dctx: raw, ddict: null, limits: limits });
+        }
+    }
+    return err(oom_err());
+}
+
+/// Creates a `Decoder` enforcing `limits` and referencing `dict`.
+pub fn Decoder.with_dictionary(limits: Limits, dict: &Dictionary): Self fails Error {
+    let db = dict.bytes();
+    var dummy: u8 = 0;
+    unsafe {
+        let raw_dctx = sys::ZSTD_createDCtx();
+        if (raw_dctx == null) {
+            return err(oom_err());
+        }
+        let rw = sys::ZSTD_DCtx_setParameter(
+            raw_dctx,
+            sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
+            limits.window_log_max as c_int,
+        );
+        if (sys::ZSTD_isError(rw) != 0) {
+            discard sys::ZSTD_freeDCtx(raw_dctx);
+            return err(map_zstd_code(rw));
+        }
+        var dp = (&raw dummy).cast<void>();
+        if (db.len() > 0) {
+            dp = (&raw db[0]).cast<void>();
+        }
+        let raw_dd = sys::ZSTD_createDDict(dp, db.len() as c_size);
+        if let dd = raw_dd {
+            let dd_c: const sys::ZSTD_DDict* = dd;
+            let r = sys::ZSTD_DCtx_refDDict(raw_dctx, dd_c);
+            if (sys::ZSTD_isError(r) != 0) {
+                discard sys::ZSTD_freeDDict(dd);
+                discard sys::ZSTD_freeDCtx(raw_dctx);
+                return err(map_zstd_code(r));
+            }
+            return ok(Decoder { dctx: raw_dctx, ddict: raw_dd, limits: limits });
+        }
+        discard sys::ZSTD_freeDCtx(raw_dctx);
+        return err(Error.corrupt);
+    }
+}
+
+/// Decompresses a Zstandard frame `src` into fixed caller buffer `dst`.
+pub fn Decoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error {
+    if (src.len() == 0) {
+        return err(Error.corrupt);
+    }
+    if let dctx = self.dctx {
+        var dummy: u8 = 0;
+        unsafe {
+            let rr = sys::ZSTD_DCtx_reset(dctx, sys::ZSTD_ResetDirective.ZSTD_reset_session_only);
+            if (sys::ZSTD_isError(rr) != 0) {
+                return err(map_zstd_code(rr));
+            }
+            let sp = (&raw src[0]).cast<void>();
+            let fcs = sys::ZSTD_getFrameContentSize(sp, src.len() as c_size) as u64;
+            if (fcs == sys::ZSTD_CONTENTSIZE_ERROR) {
+                return err(Error.corrupt);
+            }
+            if (fcs != sys::ZSTD_CONTENTSIZE_UNKNOWN && fcs > self.limits.max_output) {
+                return err(Error.limit_exceeded);
+            }
+            if ((dst.len() as u64) > self.limits.max_output &&
+                fcs != sys::ZSTD_CONTENTSIZE_UNKNOWN && fcs > (dst.len() as u64)) {
+                return err(Error.output_too_small);
+            }
+            var dp = (&raw mut dummy).cast<void>();
+            if (dst.len() > 0) {
+                dp = (&raw mut dst[0]).cast<void>();
+            }
+            let res = sys::ZSTD_decompressDCtx(dctx, dp, dst.len() as c_size, sp, src.len() as c_size);
+            if (sys::ZSTD_isError(res) != 0) {
+                return err(map_zstd_code(res));
+            }
+            if ((res as u64) > self.limits.max_output) {
+                return err(Error.limit_exceeded);
+            }
+            return ok(res as usize);
+        }
+    }
+    return err(Error.unsupported);
+}
+
+/// Streams and decompresses `src` (handling single, unknown-size, skippable, and concatenated frames)
+/// onto `out`, checking `limits` before allocation and at every output chunk.
+pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayList<u8>) fails Error {
+    if (src.len() == 0) {
+        return err(Error.corrupt);
+    }
+    if let dctx = self.dctx {
+        unsafe {
+            let rr = sys::ZSTD_DCtx_reset(dctx, sys::ZSTD_ResetDirective.ZSTD_reset_session_only);
+            if (sys::ZSTD_isError(rr) != 0) {
+                return err(map_zstd_code(rr));
+            }
+            let sp = (&raw src[0]).cast<void>();
+            let fcs = sys::ZSTD_getFrameContentSize(sp, src.len() as c_size) as u64;
+            if (fcs == sys::ZSTD_CONTENTSIZE_ERROR) {
+                return err(Error.corrupt);
+            }
+            if (fcs != sys::ZSTD_CONTENTSIZE_UNKNOWN) {
+                if (fcs > self.limits.max_output) {
+                    return err(Error.limit_exceeded);
+                }
+                if (fcs > 0) {
+                    match out.try_reserve(fcs as usize) {
+                        ok() => {},
+                        err(_) => { return err(oom_err()); },
+                    }
+                }
+            }
+
+            var scratch: u8[65536] = [0; 65536];
+            var in_buf = sys::ZSTD_inBuffer { src: sp, size: src.len() as c_size, pos: 0 };
+            var total_out: u64 = 0;
+            var in_frame = false;
+
+            while ((in_buf.pos as usize) < src.len() || in_frame) {
+                var out_buf = sys::ZSTD_outBuffer {
+                    dst: (&raw mut scratch[0]).cast<void>(),
+                    size: 65536 as c_size,
+                    pos: 0,
+                };
+                let ret = sys::ZSTD_decompressStream(dctx, &raw mut out_buf, &raw mut in_buf);
+                if (sys::ZSTD_isError(ret) != 0) {
+                    return err(map_zstd_code(ret));
+                }
+                let wrote = out_buf.pos as usize;
+                if ((wrote as u64) > self.limits.max_output - total_out) {
+                    return err(Error.limit_exceeded);
+                }
+                if (wrote > 0) {
+                    match out.try_extend_from_slice(scratch[0..wrote]) {
+                        ok() => {},
+                        err(_) => { return err(oom_err()); },
+                    }
+                    total_out += wrote as u64;
+                }
+                if (ret == 0) {
+                    in_frame = false;
+                } else {
+                    in_frame = true;
+                    if ((in_buf.pos as usize) >= src.len() && wrote == 0) {
+                        return err(Error.corrupt);
+                    }
+                }
+            }
+            return ok();
+        }
+    }
+    return err(Error.unsupported);
+}
+
+/// Streaming Zstandard encoder implementing `std::io::Write`.
+pub struct FrameWriter<W: Write> impl Write {
+    inner: W;
+    cctx: sys::ZSTD_CCtx*?;
+    cdict: sys::ZSTD_CDict*?;
+    out_buf: ArrayList<u8>;
+    finished: bool;
+    failed: bool;
+}
+
+drop fn FrameWriter(self: &mut Self) {
+    if (!self.finished && !self.failed) {
+        discard self.finish();
+    }
+    unsafe {
+        if let p = self.cctx {
+            discard sys::ZSTD_freeCCtx(p);
+        }
+        if let d = self.cdict {
+            discard sys::ZSTD_freeCDict(d);
+        }
+    }
+}
+
+fn init_writer_buf(): ArrayList<u8> fails Error {
+    var out_buf = ArrayList<u8>.new();
+    var cap = FRAME_OUT_CHUNK;
+    unsafe {
+        let rec = sys::ZSTD_CStreamOutSize() as usize;
+        if (rec > cap) {
+            cap = rec;
+        }
+    }
+    match out_buf.try_resize_zeroed(cap) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    return ok(move out_buf);
+}
+
+/// Creates a `FrameWriter` writing Zstandard frames at `level` to `inner`.
+pub fn FrameWriter.new(inner: W, level: i32): Self fails Error {
+    if (!valid_level(level)) {
+        return err(Error.unsupported);
+    }
+    var out_buf = try init_writer_buf();
+    unsafe {
+        let raw = sys::ZSTD_createCCtx();
+        if let cctx = raw {
+            let r = sys::ZSTD_CCtx_setParameter(
+                cctx,
+                sys::ZSTD_cParameter.ZSTD_c_compressionLevel,
+                level as c_int,
+            );
+            if (sys::ZSTD_isError(r) != 0) {
+                discard sys::ZSTD_freeCCtx(cctx);
+                return err(map_zstd_code(r));
+            }
+            return ok(FrameWriter<W> {
+                inner: move inner,
+                cctx: raw,
+                cdict: null,
+                out_buf: move out_buf,
+                finished: false,
+                failed: false,
+            });
+        }
+    }
+    return err(oom_err());
+}
+
+/// Creates a `FrameWriter` using `dict` at compression `level`.
+pub fn FrameWriter.with_dictionary(inner: W, level: i32, dict: &Dictionary): Self fails Error {
+    if (!valid_level(level)) {
+        return err(Error.unsupported);
+    }
+    var out_buf = try init_writer_buf();
+    let db = dict.bytes();
+    var dummy: u8 = 0;
+    unsafe {
+        let raw_cctx = sys::ZSTD_createCCtx();
+        if (raw_cctx == null) {
+            return err(oom_err());
+        }
+        var dp = (&raw dummy).cast<void>();
+        if (db.len() > 0) {
+            dp = (&raw db[0]).cast<void>();
+        }
+        let raw_cd = sys::ZSTD_createCDict(dp, db.len() as c_size, level as c_int);
+        if let cd = raw_cd {
+            let cd_c: const sys::ZSTD_CDict* = cd;
+            let r = sys::ZSTD_CCtx_refCDict(raw_cctx, cd_c);
+            if (sys::ZSTD_isError(r) != 0) {
+                discard sys::ZSTD_freeCDict(cd);
+                discard sys::ZSTD_freeCCtx(raw_cctx);
+                return err(map_zstd_code(r));
+            }
+            return ok(FrameWriter<W> {
+                inner: move inner,
+                cctx: raw_cctx,
+                cdict: raw_cd,
+                out_buf: move out_buf,
+                finished: false,
+                failed: false,
+            });
+        }
+        discard sys::ZSTD_freeCCtx(raw_cctx);
+        return err(Error.corrupt);
+    }
+}
+
+fn FrameWriter.pump(self: &mut Self, bytes: Slice<u8>, op: sys::ZSTD_EndDirective): Error? {
+    if let cctx = self.cctx {
+        var dummy: u8 = 0;
+        unsafe {
+            var sp = (&raw dummy).cast<void>();
+            if (bytes.len() > 0) {
+                sp = (&raw bytes[0]).cast<void>();
+            }
+            var in_buf = sys::ZSTD_inBuffer { src: sp, size: bytes.len() as c_size, pos: 0 };
+            while (true) {
+                let cap = self.out_buf.len() as c_size;
+                var out_buf = sys::ZSTD_outBuffer {
+                    dst: (&raw mut self.out_buf.as_mut_slice()[0]).cast<void>(),
+                    size: cap,
+                    pos: 0,
+                };
+                let rem = sys::ZSTD_compressStream2(cctx, &raw mut out_buf, &raw mut in_buf, op);
+                if (sys::ZSTD_isError(rem) != 0) {
+                    self.failed = true;
+                    return map_zstd_code(rem);
+                }
+                let produced = out_buf.pos as usize;
+                if (produced > 0) {
+                    match write_inner_all_slice(&mut self.inner, self.out_buf.as_slice()[0..produced]) {
+                        ok() => {},
+                        err(e) => {
+                            self.failed = true;
+                            return Error.io { error: e };
+                        },
+                    }
+                }
+                if (op.raw() == sys::ZSTD_EndDirective.ZSTD_e_continue.raw()) {
+                    if ((in_buf.pos as usize) >= bytes.len()) {
+                        break;
+                    }
+                } else {
+                    if (rem == 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+    return Error.unsupported;
+}
+
+/// Implements `std::io::Write`, streaming compressed blocks into the inner sink.
+pub fn FrameWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    if (self.finished) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+    }
+    if let e = self.pump(bytes, sys::ZSTD_EndDirective.ZSTD_e_continue) {
+        match e {
+            .io { error } => { return err(error); },
+            _ => { return err(IoError { kind: IoErrorKind.invalid_input, code: 0 }); },
+        }
+    }
+    return ok(bytes.len());
+}
+
+/// Flushes pending frame data cleanly so a reader can consume everything written so far.
+pub fn FrameWriter.flush(self: &mut Self) fails Error {
+    if (self.finished) {
+        return ok();
+    }
+    let empty: u8[0] = [];
+    if let e = self.pump(&empty, sys::ZSTD_EndDirective.ZSTD_e_flush) {
+        return err(e);
+    }
+    return ok();
+}
+
+/// Ends the Zstandard frame and writes the final bytes + optional checksum.
+pub fn FrameWriter.finish(self: &mut Self) fails Error {
+    if (self.finished) {
+        return ok();
+    }
+    self.finished = true;
+    let empty: u8[0] = [];
+    if let e = self.pump(&empty, sys::ZSTD_EndDirective.ZSTD_e_end) {
+        return err(e);
+    }
+    return ok();
+}
+
+/// Returns a shared reference to the underlying writer.
+pub fn FrameWriter.get_ref(self: &Self): &W from self {
+    return &self.inner;
+}
+
+/// Streaming Zstandard decoder implementing `std::io::Read`.
+pub struct FrameReader<R: Read> impl Read {
+    inner: R;
+    dctx: sys::ZSTD_DCtx*?;
+    ddict: sys::ZSTD_DDict*?;
+    limits: Limits;
+    in_buf: ArrayList<u8>;
+    in_pos: usize;
+    in_len: usize;
+    total_out: u64;
+    in_frame: bool;
+    eof: bool;
+    init_error: bool;
+}
+
+drop fn FrameReader(self: &mut Self) {
+    unsafe {
+        if let p = self.dctx {
+            discard sys::ZSTD_freeDCtx(p);
+        }
+        if let d = self.ddict {
+            discard sys::ZSTD_freeDDict(d);
+        }
+    }
+}
+
+fn init_reader_buf(): ArrayList<u8> fails Error {
+    var in_buf = ArrayList<u8>.new();
+    var cap = FRAME_IN_CHUNK;
+    unsafe {
+        let rec = sys::ZSTD_DStreamInSize() as usize;
+        if (rec > cap) {
+            cap = rec;
+        }
+    }
+    match in_buf.try_resize_zeroed(cap) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    return ok(move in_buf);
+}
+
+/// Creates a `FrameReader` reading from `inner` while enforcing `limits`.
+pub fn FrameReader.new(inner: R, limits: Limits): Self {
+    var raw_dctx: sys::ZSTD_DCtx*? = null;
+    var init_err = false;
+    unsafe {
+        let raw = sys::ZSTD_createDCtx();
+        if (raw == null) {
+            init_err = true;
+        } else {
+            let rw = sys::ZSTD_DCtx_setParameter(
+                raw,
+                sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
+                limits.window_log_max as c_int,
+            );
+            if (sys::ZSTD_isError(rw) != 0) {
+                discard sys::ZSTD_freeDCtx(raw);
+                init_err = true;
+            } else {
+                raw_dctx = raw;
+            }
+        }
+    }
+    var in_buf = ArrayList<u8>.new();
+    match init_reader_buf() {
+        ok(b) => { in_buf = move b; },
+        err(_) => { init_err = true; },
+    }
+    return FrameReader<R> {
+        inner: move inner,
+        dctx: raw_dctx,
+        ddict: null,
+        limits: limits,
+        in_buf: move in_buf,
+        in_pos: 0,
+        in_len: 0,
+        total_out: 0,
+        in_frame: false,
+        eof: false,
+        init_error: init_err,
+    };
+}
+
+/// Creates a `FrameReader` reading with `dict` and enforcing `limits`.
+pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary): Self {
+    var raw_dctx: sys::ZSTD_DCtx*? = null;
+    var raw_ddict: sys::ZSTD_DDict*? = null;
+    var init_err = false;
+    let db = dict.bytes();
+    var dummy: u8 = 0;
+    unsafe {
+        let raw = sys::ZSTD_createDCtx();
+        if (raw == null) {
+            init_err = true;
+        } else {
+            let rw = sys::ZSTD_DCtx_setParameter(
+                raw,
+                sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
+                limits.window_log_max as c_int,
+            );
+            var dp = (&raw dummy).cast<void>();
+            if (db.len() > 0) {
+                dp = (&raw db[0]).cast<void>();
+            }
+            let dd_opt = sys::ZSTD_createDDict(dp, db.len() as c_size);
+            if (sys::ZSTD_isError(rw) != 0) {
+                if let dd = dd_opt { discard sys::ZSTD_freeDDict(dd); }
+                discard sys::ZSTD_freeDCtx(raw);
+                init_err = true;
+            } else if let dd = dd_opt {
+                let dd_c: const sys::ZSTD_DDict* = dd;
+                let rd = sys::ZSTD_DCtx_refDDict(raw, dd_c);
+                if (sys::ZSTD_isError(rd) != 0) {
+                    discard sys::ZSTD_freeDDict(dd);
+                    discard sys::ZSTD_freeDCtx(raw);
+                    init_err = true;
+                } else {
+                    raw_dctx = raw;
+                    raw_ddict = dd_opt;
+                }
+            } else {
+                discard sys::ZSTD_freeDCtx(raw);
+                init_err = true;
+            }
+        }
+    }
+    var in_buf = ArrayList<u8>.new();
+    match init_reader_buf() {
+        ok(b) => { in_buf = move b; },
+        err(_) => { init_err = true; },
+    }
+    return FrameReader<R> {
+        inner: move inner,
+        dctx: raw_dctx,
+        ddict: raw_ddict,
+        limits: limits,
+        in_buf: move in_buf,
+        in_pos: 0,
+        in_len: 0,
+        total_out: 0,
+        in_frame: false,
+        eof: false,
+        init_error: init_err,
+    };
+}
+
+fn FrameReader.refill(self: &mut Self): bool fails IoError {
+    if (self.in_pos < self.in_len) {
+        return ok(true);
+    }
+    self.in_pos = 0;
+    self.in_len = 0;
+    if (self.eof) {
+        return ok(false);
+    }
+    let n = try read_inner_slice(&mut self.inner, self.in_buf.as_mut_slice());
+    if (n == 0) {
+        self.eof = true;
+        return ok(false);
+    }
+    self.in_len = n;
+    return ok(true);
+}
+
+/// Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`.
+pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (self.init_error) {
+        return err(IoError { kind: IoErrorKind.out_of_memory, code: 0 });
+    }
+    if (buf.len() == 0) {
+        return ok(0);
+    }
+    if let dctx = self.dctx {
+        while (true) {
+            let has_in = try self.refill();
+            if (!has_in) {
+                if (self.in_frame) {
+                    return err(IoError { kind: IoErrorKind.unexpected_eof, code: 0 });
+                }
+                if (self.total_out == 0) {
+                    return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                }
+                return ok(0);
+            }
+            unsafe {
+                var in_b = sys::ZSTD_inBuffer {
+                    src: (&raw self.in_buf.as_slice()[0]).cast<void>(),
+                    size: self.in_len as c_size,
+                    pos: self.in_pos as c_size,
+                };
+                var out_b = sys::ZSTD_outBuffer {
+                    dst: (&raw mut buf[0]).cast<void>(),
+                    size: buf.len() as c_size,
+                    pos: 0,
+                };
+                let ret = sys::ZSTD_decompressStream(dctx, &raw mut out_b, &raw mut in_b);
+                self.in_pos = in_b.pos as usize;
+                if (sys::ZSTD_isError(ret) != 0) {
+                    return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                }
+                let wrote = out_b.pos as usize;
+                if ((wrote as u64) > self.limits.max_output - self.total_out) {
+                    return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                }
+                self.total_out += wrote as u64;
+                if (ret == 0) {
+                    self.in_frame = false;
+                } else {
+                    self.in_frame = true;
+                }
+                if (wrote > 0) {
+                    return ok(wrote);
+                }
+            }
+        }
+    }
+    return err(IoError { kind: IoErrorKind.out_of_memory, code: 0 });
+}
+
+/// Returns a shared reference to the underlying reader.
+pub fn FrameReader.get_ref(self: &Self): &R from self {
+    return &self.inner;
+}

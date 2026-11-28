@@ -2167,11 +2167,12 @@ class Generator {
             return;
         }
         std::string reason;
-        // A typedef of an incomplete record (`typedef struct T_s T;` after `struct T_s*` was
-        // seen) aliases the opaque type and stays pointer-only.
-        const bool opaque_alias =
-            underlying.kind == CXType_Record &&
-            invalid(clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(underlying)));
+        // A typedef of an incomplete record (`typedef struct T_s T;`, or chained `typedef T U;`)
+        // aliases the opaque type and stays pointer-only.
+        const CXType canon_underlying = clang_.clang_getCanonicalType(underlying);
+        const bool opaque_alias = canon_underlying.kind == CXType_Record &&
+                                  invalid(clang_.clang_getCursorDefinition(
+                                      clang_.clang_getTypeDeclaration(canon_underlying)));
         const auto mapped = map_type(underlying, opaque_alias ? Use::Pointee : Use::Alias, reason);
         if (!mapped) {
             typedefs_[where] = "";

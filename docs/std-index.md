@@ -20,6 +20,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
 - `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
+- `std::compress::zstd` (33 items, `stdlib/std/compress/zstd.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
@@ -91,6 +92,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
+- `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
 - `std::task::local` (13 items, `stdlib/std/task/local.cx`)
@@ -332,6 +334,44 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrameWriter.get_ref` | fn | `pub fn FrameWriter.get_ref(self: &Self): &W from self` | Returns a shared reference to the underlying writer. |
 | `FrameReader` | struct | `pub struct FrameReader<R: Read> impl Read` | Streaming LZ4 frame decoder implementing `std::io::Read`. |
 | `FrameReader.new` | fn | `pub fn FrameReader.new(inner: R, limits: Limits): Self` | Creates a new `FrameReader` reading from `inner` under `limits`. |
+| `FrameReader.Read.read` | fn | `pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`. |
+| `FrameReader.get_ref` | fn | `pub fn FrameReader.get_ref(self: &Self): &R from self` | Returns a shared reference to the underlying reader. |
+
+## `std::compress::zstd`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Dictionary` | struct | `pub struct Dictionary` | Owned Zstandard dictionary buffer usable across `Encoder`, `Decoder`, and frame streams. |
+| `Dictionary.from_bytes` | fn | `pub fn Dictionary.from_bytes(bytes: Slice<u8>): Self fails Error` | Wraps an existing dictionary byte slice by copying it into an owned `Dictionary`. |
+| `Dictionary.train` | fn | `pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails Error` | Trains a Zstandard dictionary up to `max_size` bytes from sample slices via `ZDICT_trainFromBuffer`. |
+| `Dictionary.bytes` | fn | `pub fn Dictionary.bytes(self: &Self): Slice<u8> from self` | Returns the raw dictionary bytes. |
+| `compress_bound` | fn | `pub fn compress_bound(len: usize): usize` | Returns the worst-case compressed size for a single Zstandard frame of `len` bytes. |
+| `compress` | fn | `pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: i32): usize fails Error` | Compresses `src` into `dst` at `level` (`-7..22`), returning the compressed byte count. |
+| `compress_to` | fn | `pub fn compress_to(src: Slice<u8>, out: &mut ArrayList<u8>, level: i32) fails Error` | Compresses `src` at `level` and appends the resulting Zstandard frame onto `out`. |
+| `decompress` | fn | `pub fn decompress(src: Slice<u8>, dst: SliceMut<u8>, limits: Limits): usize fails Error` | Decompresses a Zstandard payload `src` into fixed buffer `dst`, enforcing `limits`. |
+| `decompress_to` | fn | `pub fn decompress_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limits) fails Error` | Decompresses one or more concatenated/skippable Zstandard frames in `src`, appending onto `out` while checking `limits` before allocating and across streaming output. |
+| `Encoder` | struct | `pub struct Encoder` | Reusable Zstandard compressor context with optional dictionary, checksum, and window-log settings. |
+| `Encoder.new` | fn | `pub fn Encoder.new(level: i32): Self fails Error` | Creates an `Encoder` configured with compression `level`. |
+| `Encoder.with_dictionary` | fn | `pub fn Encoder.with_dictionary(level: i32, dict: &Dictionary): Self fails Error` | Creates an `Encoder` referencing an owned compiled `CDict` from `dict`. |
+| `Encoder.set_window_log` | fn | `pub fn Encoder.set_window_log(self: &mut Self, window_log: u8) fails Error` | Sets the LZ77 window log (`0` resets to default, or `10..31`) written into subsequent frames. |
+| `Encoder.set_checksum` | fn | `pub fn Encoder.set_checksum(self: &mut Self, enabled: bool) fails Error` | Enables or disables 64-bit content checksum (xxHash64 low 32 bits) on subsequent frames. |
+| `Encoder.compress` | fn | `pub fn Encoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error` | Compresses `src` into `dst`, returning the compressed byte count. |
+| `Encoder.compress_to` | fn | `pub fn Encoder.compress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayList<u8>) fails Error` | Compresses `src` and appends the frame onto `out`. |
+| `Decoder` | struct | `pub struct Decoder` | Reusable Zstandard decoder context enforcing `Limits` across single and concatenated frames. |
+| `Decoder.new` | fn | `pub fn Decoder.new(limits: Limits): Self fails Error` | Creates a `Decoder` enforcing `limits`. |
+| `Decoder.with_dictionary` | fn | `pub fn Decoder.with_dictionary(limits: Limits, dict: &Dictionary): Self fails Error` | Creates a `Decoder` enforcing `limits` and referencing `dict`. |
+| `Decoder.decompress` | fn | `pub fn Decoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error` | Decompresses a Zstandard frame `src` into fixed caller buffer `dst`. |
+| `Decoder.decompress_to` | fn | `pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayList<u8>) fails Error` | Streams and decompresses `src` (handling single, unknown-size, skippable, and concatenated frames) onto `out`, checking `limits` before allocation and at every output chunk. |
+| `FrameWriter` | struct | `pub struct FrameWriter<W: Write> impl Write` | Streaming Zstandard encoder implementing `std::io::Write`. |
+| `FrameWriter.new` | fn | `pub fn FrameWriter.new(inner: W, level: i32): Self fails Error` | Creates a `FrameWriter` writing Zstandard frames at `level` to `inner`. |
+| `FrameWriter.with_dictionary` | fn | `pub fn FrameWriter.with_dictionary(inner: W, level: i32, dict: &Dictionary): Self fails Error` | Creates a `FrameWriter` using `dict` at compression `level`. |
+| `FrameWriter.Write.write` | fn | `pub fn FrameWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Implements `std::io::Write`, streaming compressed blocks into the inner sink. |
+| `FrameWriter.flush` | fn | `pub fn FrameWriter.flush(self: &mut Self) fails Error` | Flushes pending frame data cleanly so a reader can consume everything written so far. |
+| `FrameWriter.finish` | fn | `pub fn FrameWriter.finish(self: &mut Self) fails Error` | Ends the Zstandard frame and writes the final bytes + optional checksum. |
+| `FrameWriter.get_ref` | fn | `pub fn FrameWriter.get_ref(self: &Self): &W from self` | Returns a shared reference to the underlying writer. |
+| `FrameReader` | struct | `pub struct FrameReader<R: Read> impl Read` | Streaming Zstandard decoder implementing `std::io::Read`. |
+| `FrameReader.new` | fn | `pub fn FrameReader.new(inner: R, limits: Limits): Self` | Creates a `FrameReader` reading from `inner` while enforcing `limits`. |
+| `FrameReader.with_dictionary` | fn | `pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary): Self` | Creates a `FrameReader` reading with `dict` and enforcing `limits`. |
 | `FrameReader.Read.read` | fn | `pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`. |
 | `FrameReader.get_ref` | fn | `pub fn FrameReader.get_ref(self: &Self): &R from self` | Returns a shared reference to the underlying reader. |
 
@@ -2166,6 +2206,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `LZ4F_HEADER_SIZE_MIN:` | const | `pub const LZ4F_HEADER_SIZE_MIN: c_int = 7` |  |
 | `LZ4F_HEADER_SIZE_MAX:` | const | `pub const LZ4F_HEADER_SIZE_MAX: c_int = 19` |  |
 | `LZ4F_MAGICNUMBER:` | const | `pub const LZ4F_MAGICNUMBER: c_uint = 407708164` |  |
+
+## `std::sys::vendor::zstd`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ZSTD_inBuffer_s` | c struct | `pub c struct ZSTD_inBuffer_s` |  |
+| `ZSTD_inBuffer` | type | `pub type ZSTD_inBuffer = ZSTD_inBuffer_s` |  |
+| `ZSTD_outBuffer_s` | c struct | `pub c struct ZSTD_outBuffer_s` |  |
+| `ZSTD_outBuffer` | type | `pub type ZSTD_outBuffer = ZSTD_outBuffer_s` |  |
+| `ZSTD_DStream` | type | `pub type ZSTD_DStream = ZSTD_DCtx` |  |
+| `ZSTD_VERSION_NUMBER:` | const | `pub const ZSTD_VERSION_NUMBER: c_int = 10507` |  |
+| `ZSTD_CLEVEL_DEFAULT:` | const | `pub const ZSTD_CLEVEL_DEFAULT: c_int = 3` |  |
+| `ZSTD_CONTENTSIZE_UNKNOWN:` | const | `pub const ZSTD_CONTENTSIZE_UNKNOWN: u64 = 18446744073709551615` |  |
+| `ZSTD_CONTENTSIZE_ERROR:` | const | `pub const ZSTD_CONTENTSIZE_ERROR: u64 = 18446744073709551614` |  |
 
 ## `std::sys::windows::cmdline`
 

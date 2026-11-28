@@ -118,6 +118,11 @@ def read_recipe(directory):
     if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)
                                               for n in names):
         raise Refused(f"{path}: allowed_undefined must be a list of C identifiers")
+    extract_paths = recipe.get("extract_paths")
+    if extract_paths is not None:
+        if not isinstance(extract_paths, list) or not extract_paths \
+                or not all(isinstance(p, str) and not p.endswith("/") and safe_relative(p) for p in extract_paths):
+            raise Refused(f"{path}: extract_paths must be a non-empty list of safe relative paths")
     for rel in sources + [s for entry in extra for s in entry["sources"]] \
             + [g.get("output", "") for g in recipe.get("generate", [])]:
         if not safe_relative(rel):
@@ -207,8 +212,11 @@ def fetch(name, cache_arg=None, url=None, offline=False):
     return target
 
 
-def safe_extract(tarball, dest, archive_root):
-    """Extract only regular files + directories under archive_root/ into dest (root stripped)."""
+def safe_extract(tarball, dest, archive_root, only_paths=None):
+    """Extract only regular files + directories under archive_root/ into dest (root stripped).
+    When `only_paths` is set, only members matching or under those relative paths are unpacked
+    (while every member still undergoes path-traversal checks, and symlinks/devices inside
+    selected paths are still refused)."""
     dest = Path(dest).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     total = 0
@@ -221,8 +229,6 @@ def safe_extract(tarball, dest, archive_root):
             name = member.name
             if member.type == tarfile.XGLTYPE or member.name == "pax_global_header":
                 continue
-            if not (member.isfile() or member.isdir()):
-                raise Refused(f"archive member {name!r} is not a regular file or directory")
             if name.startswith(("/", "\\")) or "\\" in name or re.match(r"^[A-Za-z]:", name) or "\0" in name:
                 raise Refused(f"archive member {name!r} has an absolute or non-portable path")
             parts = PurePosixPath(name).parts
@@ -239,6 +245,12 @@ def safe_extract(tarball, dest, archive_root):
             rel = PurePosixPath(*parts[1:]) if len(parts) > 1 else None
             if rel is None:
                 continue
+            if only_paths is not None:
+                rel_posix = rel.as_posix()
+                if not any(rel_posix == p or rel_posix.startswith(p + "/") for p in only_paths):
+                    continue
+            if not (member.isfile() or member.isdir()):
+                raise Refused(f"archive member {name!r} is not a regular file or directory")
             path = (dest / rel).resolve()
             if dest not in path.parents:
                 raise Refused(f"archive member {name!r} escapes the extraction directory")
@@ -739,7 +751,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None,
     src = out / "src"
     if src.exists():
         shutil.rmtree(src)
-    safe_extract(tarball, src, manifest["archive_root"])
+    safe_extract(tarball, src, manifest["archive_root"], only_paths=recipe.get("extract_paths"))
     license_path = src / manifest["license_file"]
     if not license_path.is_file() or sha256_file(license_path) != manifest["license_sha256"]:
         raise Refused(f"upstream {manifest['license_file']} differs from the MANIFEST license_sha256")

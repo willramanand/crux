@@ -1640,8 +1640,9 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
 std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std) {
     // `links = [...]` of shipped std modules (vendored-c.md step 6, D-C35): module -> vendored
     // libraries (names under lib/crux/vendor).
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> std_links{{
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 2> std_links{{
         {"std.compress.lz4", "lz4"},
+        {"std.compress.zstd", "zstd"},
     }};
     std::vector<std::string> libs;
     if (shipped_std) {

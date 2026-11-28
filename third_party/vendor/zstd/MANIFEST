@@ -1,0 +1,10 @@
+# Pinned zstd 1.5.7 (docs/architecture/vortex-net-crypto.md NC.2).
+name = zstd
+version = 1.5.7
+url = https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+sha256 = eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+max_bytes = 4194304
+archive_root = zstd-1.5.7
+license = BSD-3-Clause
+license_file = LICENSE
+license_sha256 = 7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8

@@ -379,6 +379,13 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
   identically on Windows and Linux without host SDK drift; `vendor_root()` in `src/codegen/link.cpp`
   falls back to `<exe_dir>/vendor-stage` (`CRUX_VENDOR_STAGE`) when `<prefix>/lib/crux/vendor` is
   absent, leaving `vendor_root_for()` unchanged.
+- D-GX.76 `vendor_c.py` `recipe.toml` supports optional `extract_paths` (`["LICENSE", "lib"]` for
+  zstd 1.5.7, whose `tests/cli-tests/bin/{unzstd,zstdcat}` ship symlinks) so unused non-library
+  directories are skipped while path-traversal checks run on all members and symlinks/devices inside
+  selected paths remain strictly refused.
+- D-GX.77 `third_party/vendor/zstd/recipe.toml` allows `"clock"` (used by `dictBuilder/{cover,fastcover}.c`)
+  and restores `crux_zstd_1_5_ZSTD_isError` after `zstd_common.c`'s `#undef ZSTD_isError` via `[[generate]]`
+  when `CRUX_ZSTD_PREFIX_INTERNAL_H` is active in pass 2.
 
 ## Implementation notes
 (filled when done)
