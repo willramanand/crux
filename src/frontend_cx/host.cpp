@@ -69,10 +69,10 @@ uint32_t host_predicate(void* /*context*/, const uint8_t* name, uint64_t name_le
     if (mode == 3) { // `name` = "space::name", `value` = a text: 1 = one of the entry's choices
         const auto spelled = host_bytes(name, name_len);
         const auto split = spelled.find("::");
-        const auto* entry = split == std::string_view::npos
-                                ? nullptr
-                                : annotations::find(spelled.substr(0, split),
-                                                    spelled.substr(split + 2));
+        const auto* entry =
+            split == std::string_view::npos
+                ? nullptr
+                : annotations::find(spelled.substr(0, split), spelled.substr(split + 2));
         if (!entry) {
             return 0;
         }
