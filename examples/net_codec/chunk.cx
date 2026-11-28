@@ -1,0 +1,170 @@
+module chunk;
+
+import net;
+
+pub struct Chunk impl net::Encode, net::Decode {
+    pub blocks: u16[64];
+}
+
+pub struct ChunkWire {
+    @net::Bits { bits: 5 }
+    pub palette_len: u32;
+    @net::Bits { bits: 4 }
+    pub bits_per_entry: u32;
+    @net::Bits { bits: 7 }
+    pub run_count: u32;
+}
+
+pub fn Chunk.encode(self: &Self, w: &mut net::BitWriter) {
+    var palette: u16[16] = [0; 16];
+    var palette_len: u32 = 0;
+    var overflow = false;
+
+    var i: usize = 0;
+    while (i < 64) {
+        let blk = self.blocks[i];
+        var found = false;
+        var p: u32 = 0;
+        while (p < palette_len) {
+            if (palette[p as usize] == blk) {
+                found = true;
+                break;
+            }
+            p += 1;
+        }
+        if (!found) {
+            if (palette_len < 16) {
+                palette[palette_len as usize] = blk;
+                palette_len += 1;
+            } else {
+                overflow = true;
+                break;
+            }
+        }
+        i += 1;
+    }
+
+    if (overflow) {
+        let raw_hdr = ChunkWire { palette_len: 0, bits_per_entry: 0, run_count: 64 };
+        net::write(w, &raw_hdr, 1);
+        i = 0;
+        while (i < 64) {
+            w.u16(self.blocks[i]);
+            i += 1;
+        }
+        return;
+    }
+
+    var bits_per_entry: u32 = 0;
+    if (palette_len > 8) {
+        bits_per_entry = 4;
+    } else if (palette_len > 4) {
+        bits_per_entry = 3;
+    } else if (palette_len > 2) {
+        bits_per_entry = 2;
+    } else if (palette_len > 1) {
+        bits_per_entry = 1;
+    }
+
+    var run_pidx: u32[64] = [0; 64];
+    var run_len: u32[64] = [0; 64];
+    var run_count: u32 = 0;
+
+    i = 0;
+    while (i < 64) {
+        let blk = self.blocks[i];
+        var idx: u32 = 0;
+        var p: u32 = 0;
+        while (p < palette_len) {
+            if (palette[p as usize] == blk) {
+                idx = p;
+                break;
+            }
+            p += 1;
+        }
+        if (run_count > 0 && run_pidx[(run_count - 1) as usize] == idx) {
+            run_len[(run_count - 1) as usize] += 1;
+        } else {
+            run_pidx[run_count as usize] = idx;
+            run_len[run_count as usize] = 1;
+            run_count += 1;
+        }
+        i += 1;
+    }
+
+    let hdr = ChunkWire {
+        palette_len: palette_len,
+        bits_per_entry: bits_per_entry,
+        run_count: run_count,
+    };
+    net::write(w, &hdr, 1);
+
+    var p: u32 = 0;
+    while (p < palette_len) {
+        w.u16(palette[p as usize]);
+        p += 1;
+    }
+
+    var r_idx: u32 = 0;
+    while (r_idx < run_count) {
+        if (bits_per_entry > 0) {
+            w.bits(run_pidx[r_idx as usize], bits_per_entry as u8);
+        }
+        w.bits(run_len[r_idx as usize] - 1, 6);
+        r_idx += 1;
+    }
+}
+
+pub fn Chunk.decode(self: &mut Self, r: &mut net::BitReader) fails net::DecodeError {
+    var hdr = ChunkWire { palette_len: 0, bits_per_entry: 0, run_count: 0 };
+    try net::read(r, &mut hdr, 1);
+
+    if (hdr.palette_len == 0) {
+        if (hdr.bits_per_entry != 0 || hdr.run_count != 64) {
+            return err(net::DecodeError.InvalidChunk);
+        }
+        var i: usize = 0;
+        while (i < 64) {
+            self.blocks[i] = try r.u16();
+            i += 1;
+        }
+        return ok();
+    }
+
+    if (hdr.palette_len > 16 || hdr.bits_per_entry > 4 || hdr.run_count == 0 || hdr.run_count > 64) {
+        return err(net::DecodeError.InvalidChunk);
+    }
+
+    var palette: u16[16] = [0; 16];
+    var p: u32 = 0;
+    while (p < hdr.palette_len) {
+        palette[p as usize] = try r.u16();
+        p += 1;
+    }
+
+    var written: u32 = 0;
+    var r_idx: u32 = 0;
+    while (r_idx < hdr.run_count) {
+        var pidx: u32 = 0;
+        if (hdr.bits_per_entry > 0) {
+            pidx = try r.bits(hdr.bits_per_entry as u8);
+        }
+        let rlen = (try r.bits(6)) + 1;
+        if (pidx >= hdr.palette_len || written + rlen > 64) {
+            return err(net::DecodeError.InvalidChunk);
+        }
+        let blk = palette[pidx as usize];
+        var k: u32 = 0;
+        while (k < rlen) {
+            self.blocks[(written + k) as usize] = blk;
+            k += 1;
+        }
+        written += rlen;
+        r_idx += 1;
+    }
+
+    if (written != 64) {
+        return err(net::DecodeError.InvalidChunk);
+    }
+    return ok();
+}

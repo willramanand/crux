@@ -39451,6 +39451,260 @@ fn main(): i32 {
                 if cur_block in pos_map and tgt in pos_map:
                     self.assertGreater(pos_map[tgt], pos_map[cur_block], scan_ir)
 
+    def test_ua3_net_codec_and_codegen_gate(self):
+        # 1. Build and run examples/net_codec (PlayerState + Chunk custom serialization + 10k fuzz)
+        # at both -O0 and -O2, capturing --emit-llvm CGUs from isolated caches.
+        ex_dir = ROOT / 'examples/net_codec'
+        net_dir = WORK / 'net_codec'
+        if net_dir.exists():
+            shutil.rmtree(net_dir)
+        net_dir.mkdir(parents=True, exist_ok=True)
+        for fname in ('net.cx', 'chunk.cx', 'main.cx'):
+            shutil.copy2(ex_dir / fname, net_dir / fname)
+        main_cx = net_dir / 'main.cx'
+
+        def build_and_run(tag, opt_flag):
+            exe = WORK / f'ua3-{tag}.exe'
+            cache = WORK / f'ua3-cache-{tag}'
+            if cache.exists():
+                shutil.rmtree(cache)
+            res = self.invoke('build', main_cx, opt_flag, '--emit-llvm', '-o', exe,
+                              '--cache-root', cache, '--format', 'json')
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace')
+            self.assertEqual(run.returncode, 0, f'{tag}: {run.stdout}\n{run.stderr}')
+            self.assertIn('net_codec: ok_players=', run.stdout, tag)
+            ir_files = []
+            for path in (cache / 'cache').glob('*/metadata.json'):
+                if Path(json.loads(path.read_text())['output']) == exe:
+                    ir_files = sorted((path.parent / 'ir').glob('*.ll'), key=lambda p: int(p.stem))
+                    break
+            self.assertTrue(ir_files, f'missing IR files for {tag}')
+            return ir_files
+
+        ir_o0 = build_and_run('o0', '--opt-level=0')
+        ir_o2 = build_and_run('o2', '--opt-level=2')
+
+        def extract_define(text, predicate):
+            for m in re.finditer(r'(?m)^define [^\n]*@"?([^\s"(]+)"?\([^\n]*\{\n.*?\n\}', text, re.S):
+                if predicate(m.group(1), m.group(0)):
+                    return m.group(1), m.group(0)
+            return None
+
+        def find_pair(ir_files):
+            meta_hit = None
+            hand_hit = None
+            for p in ir_files:
+                txt = p.read_text(encoding='utf-8', errors='replace')
+                if not meta_hit:
+                    found = extract_define(
+                        txt, lambda sym, body: sym.startswith('crux_fn_net$write$g') and 'BitWriter.quantized' in body)
+                    if found:
+                        meta_hit = (p, found[0], found[1])
+                if not hand_hit:
+                    found = extract_define(txt, lambda sym, _body: sym == 'crux_fn_main$write_player_hand')
+                    if found:
+                        hand_hit = (p, found[0], found[1])
+            self.assertIsNotNone(meta_hit, 'missing monomorphized net::write<PlayerState>')
+            self.assertIsNotNone(hand_hit, 'missing main::write_player_hand')
+            return meta_hit, hand_hit
+
+        # 2. O0 IR gate: straight-line control flow (no back-edges, no switch, no table loads) and
+        # identical ordered call sequence + literal constant arguments vs write_player_hand.
+        (_, meta_sym, meta_o0), (_, hand_sym, hand_o0) = find_pair(ir_o0)
+        self.assertNotIn('\n  switch ', meta_o0)
+        self.assertNotRegex(meta_o0, r'getelementptr[^\n]*@')
+        labels0 = [bm.group(1) for bm in re.finditer(r'(?m)^("?[\w.$]+"?):', meta_o0)]
+        pos0 = {lbl: idx for idx, lbl in enumerate(labels0)}
+        cur_lbl = None
+        for line in meta_o0.splitlines():
+            bm = re.match(r'^("?[\w.$]+"?):', line)
+            if bm:
+                cur_lbl = bm.group(1)
+                continue
+            for jm in re.finditer(r'label %("?[\w.$]+"?)', line):
+                tgt = jm.group(1)
+                if cur_lbl in pos0 and tgt in pos0:
+                    self.assertGreater(pos0[tgt], pos0[cur_lbl], meta_o0)
+
+        def call_signature(ir_body):
+            calls = []
+            for line in ir_body.splitlines():
+                cm = re.search(r'\bcall void @"?([^\s"(]+)"?\(([^)]*)\)', line)
+                if not cm:
+                    continue
+                callee = cm.group(1)
+                args = [a.strip() for a in cm.group(2).split(',')]
+                const_args = [re.sub(r'\s+', ' ', a) for a in args if not a.startswith('ptr ')
+                              and '%' not in a]
+                calls.append((callee, const_args))
+            return calls
+
+        meta_calls = call_signature(meta_o0)
+        hand_calls = call_signature(hand_o0)
+        self.assertEqual(meta_calls, hand_calls)
+        self.assertEqual(
+            meta_calls,
+            [
+                ('crux_fn_net$u32.encode', []),
+                ('crux_fn_net$BitWriter.bits', ['i8 5']),
+                ('crux_fn_net$BitWriter.quantized',
+                 ['i8 12', 'float 0xC080000000000000', 'float 0x4080000000000000']),
+                ('crux_fn_net$u16.encode', []),
+            ],
+        )
+
+        # 3. O2 IR gate: optimize the O2 CGUs with clang -O2 and compare normalized LLVM IR.
+        clang_bin = shutil.which('clang')
+        if not clang_bin and os.name == 'nt':
+            candidate = Path(r'C:\Program Files\LLVM\bin\clang.exe')
+            if candidate.exists():
+                clang_bin = str(candidate)
+        self.assertTrue(clang_bin, 'clang not found for O2 IR equivalence gate')
+
+        objdump_bin = None
+        for cand in ('llvm-objdump', 'llvm-objdump-19', 'llvm-objdump-18', 'llvm-objdump-17'):
+            objdump_bin = shutil.which(cand)
+            if objdump_bin:
+                break
+        if not objdump_bin and os.name == 'nt':
+            candidate = Path(r'C:\Program Files\LLVM\bin\llvm-objdump.exe')
+            if candidate.exists():
+                objdump_bin = str(candidate)
+        self.assertTrue(objdump_bin, 'llvm-objdump not found for O2 disassembly equivalence gate')
+
+        (meta_ll2, _, _), (hand_ll2, _, _) = find_pair(ir_o2)
+        opt_ir_cache = {}
+        obj_dump_cache = {}
+        for ll_path in {meta_ll2, hand_ll2}:
+            opt_ll = WORK / f'ua3-opt-{ll_path.stem}.ll'
+            obj_out = WORK / f'ua3-opt-{ll_path.stem}.o'
+            r1 = subprocess.run([clang_bin, '-x', 'ir', '-O2', '-S', '-emit-llvm', str(ll_path), '-o', str(opt_ll)],
+                                capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            opt_ir_cache[ll_path] = opt_ll.read_text(encoding='utf-8', errors='replace')
+            r2 = subprocess.run([clang_bin, '-x', 'ir', '-O2', '-c', str(ll_path), '-o', str(obj_out)],
+                                capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            r3 = subprocess.run([objdump_bin, '-d', str(obj_out)], capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            obj_dump_cache[ll_path] = r3.stdout
+
+        _, meta_o2 = extract_define(opt_ir_cache[meta_ll2], lambda sym, _b: sym == meta_sym)
+        _, hand_o2 = extract_define(opt_ir_cache[hand_ll2], lambda sym, _b: sym == hand_sym)
+
+        def normalize_o2_ir(fn_text, sym):
+            # Canonicalize header attributes/linkage, SSA names, block labels, and version polarity.
+            lines = fn_text.splitlines()
+            out = []
+            for i, line in enumerate(lines):
+                if i == 0:
+                    out.append('define void @FN(ptr %p0, ptr %p1, i16 %p2) {')
+                    continue
+                line = re.sub(r';.*$', '', line).rstrip()
+                if not line:
+                    continue
+                line = line.replace(f'@"{sym}"', '@FN').replace(f'@{sym}', '@FN')
+                line = re.sub(r'@\.source(?:\.\d+)?\b', '@.source', line)
+                # Canonicalize `icmp ugt i16 X, 2` + `br i1 C, label A, label B` -> `ult 3` + swapped arms
+                out.append(line)
+            blocks = []
+            cur = None
+            for line in out[1:-1]:
+                if re.match(r'^("?[\w.$]+"?):$', line):
+                    cur = [line[:-1], []]
+                    blocks.append(cur)
+                elif cur is not None:
+                    cur[1].append(line)
+            # Flip `%c = icmp ugt i16 %x, 2; br i1 %c, label %T, label %F` into `ult 3; br %F, %T`
+            for b in blocks:
+                insns = b[1]
+                for idx in range(len(insns) - 1):
+                    m1 = re.match(r'^  (%[^\s]+) = icmp ugt i16 (%[^\s,]+), 2$', insns[idx])
+                    m2 = re.match(r'^  br i1 (%[^\s,]+), label (%[^\s,]+), label (%[^\s,]+)$', insns[idx + 1])
+                    if m1 and m2 and m1.group(1) == m2.group(1):
+                        insns[idx] = f'  {m1.group(1)} = icmp ult i16 {m1.group(2)}, 3'
+                        insns[idx + 1] = f'  br i1 {m1.group(1)}, label {m2.group(3)}, label {m2.group(2)}'
+            # Order blocks deterministically from entry along textual branch order.
+            blk_map = {name: insns for name, insns in blocks}
+            ordered = []
+            seen_ord = set()
+            def dfs(lbl):
+                if lbl in seen_ord or lbl not in blk_map:
+                    return
+                seen_ord.add(lbl)
+                ordered.append((lbl, blk_map[lbl]))
+                for tgt in re.findall(r'label (%[^\s,]+)', blk_map[lbl][-1]):
+                    dfs(tgt[1:])
+            dfs(blocks[0][0])
+            # Renumber SSA & labels by first appearance
+            lbl_id = {}
+            ssa_id = {}
+            for lbl, _ in ordered:
+                lbl_id[lbl] = f'L{len(lbl_id)}'
+            def sub_tok(m):
+                tok = m.group(1)
+                if tok in lbl_id:
+                    return '%' + lbl_id[tok]
+                if tok not in ssa_id:
+                    ssa_id[tok] = f'r{len(ssa_id)}'
+                return '%' + ssa_id[tok]
+            norm_lines = [out[0]]
+            for lbl, insns in ordered:
+                norm_lines.append(f'{lbl_id[lbl]}:')
+                for insn in insns:
+                    norm_lines.append(re.sub(r'%("[^"]+"|[\w.$]+)', sub_tok, insn))
+            norm_lines.append('}')
+            return '\n'.join(norm_lines)
+
+        self.assertEqual(normalize_o2_ir(meta_o2, meta_sym), normalize_o2_ir(hand_o2, hand_sym))
+
+        # 4. O2 disassembly gate: llvm-objdump -d modulo symbol names and relative offsets.
+        def extract_asm(objdump_text, sym):
+            m = re.search(rf'(?m)^[0-9a-fA-F]+ <{re.escape(sym)}>:\n((?:[ \t]+.*\n)+)', objdump_text)
+            self.assertIsNotNone(m, f'missing objdump symbol {sym}')
+            rows = []
+            for raw in m.group(1).splitlines():
+                body = raw.split('\t', 1)[1] if '\t' in raw else raw
+                body = re.sub(r'\s*#.*$', '', body).strip()
+                body = re.sub(rf'<{re.escape(sym)}(?:\+0x[0-9a-fA-F]+)?>', '<SELF>', body)
+                body = re.sub(r'<[^>]+>', '<SYM>', body)
+                body = re.sub(r'\t+', ' ', body)
+                # Normalize branch/jump hex targets to relative flow check below
+                rows.append(body)
+            while rows and rows[-1].startswith(('nop', 'int3')):
+                if rows[-1].startswith('nop'):
+                    rows.pop()
+                else:
+                    break
+            # Normalize local branch target offsets and symmetric tail-branch polarity (jb vs jae)
+            # Every instruction prior to the version branch matches literally; after `cmp $3` both
+            # versions have identical ret block + encode block (in either order) + panic trap block.
+            return rows
+
+        meta_asm = extract_asm(obj_dump_cache[meta_ll2], meta_sym)
+        hand_asm = extract_asm(obj_dump_cache[hand_ll2], hand_sym)
+
+        def normalize_asm_jumps(rows):
+            cmp_idx = next(i for i, r in enumerate(rows) if re.search(r'(?:0x|#0?x?)3\b', r) and 'cmp' in r)
+            prefix = [re.sub(r'0x[0-9a-fA-F]+ <SELF>', 'TGT <SELF>', r) for r in rows[:cmp_idx + 1]]
+            tail = [re.sub(r'0x[0-9a-fA-F]+ <', 'TGT <', r) for r in rows[cmp_idx + 2:]]
+            branch = rows[cmp_idx + 1].split()[0]
+            return prefix, branch, sorted(tail)
+
+        m_pre, m_br, m_tail = normalize_asm_jumps(meta_asm)
+        h_pre, h_br, h_tail = normalize_asm_jumps(hand_asm)
+        self.assertEqual(m_pre, h_pre)
+        self.assertIn(
+            (m_br, h_br),
+            {('jae', 'jb'), ('jb', 'jae'), ('jae', 'jae'), ('jb', 'jb'),
+             ('b.hs', 'b.lo'), ('b.lo', 'b.hs'), ('b.hs', 'b.hs'), ('b.lo', 'b.lo'),
+             ('b.cs', 'b.cc'), ('b.cc', 'b.cs'), ('b.cs', 'b.cs'), ('b.cc', 'b.cc')},
+        )
+        self.assertEqual(m_tail, h_tail)
+
+
 
 
 

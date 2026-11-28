@@ -1,0 +1,342 @@
+module net;
+
+import std::memory::core as memory;
+import std::meta;
+
+pub enum DecodeError {
+    Truncated,
+    InvalidQuant,
+    InvalidChunk,
+    Overflow,
+}
+
+@meta::annotation("field")
+pub struct Bits {
+    pub bits: u8;
+}
+
+@meta::annotation("field")
+pub struct Quant {
+    pub bits: u8;
+    pub min: f32;
+    pub max: f32;
+}
+
+@meta::annotation("field")
+pub struct Skip {}
+
+@meta::annotation("field", "struct")
+pub struct Since {
+    pub version: u16;
+}
+
+pub struct BitWriter {
+    pub buf: u8[4096];
+    pub len: usize;
+    pub accum: u64;
+    pub bits_used: u8;
+    pub overflow: bool;
+}
+
+pub fn BitWriter.new(): BitWriter {
+    return BitWriter {
+        buf: [0; 4096],
+        len: 0,
+        accum: 0,
+        bits_used: 0,
+        overflow: false,
+    };
+}
+
+pub fn BitWriter.bits(self: &mut BitWriter, value: u32, count: u8) {
+    if (count == 0) {
+        return;
+    }
+    var c: u8 = count;
+    if (c > 32) {
+        c = 32;
+    }
+    var masked: u64 = value as u64;
+    if (c < 32) {
+        let mask: u64 = ((1 as u64) << (c as u64)) - 1;
+        masked = masked & mask;
+    }
+    self.accum = self.accum | (masked << (self.bits_used as u64));
+    self.bits_used += c;
+    while (self.bits_used >= 8) {
+        if (self.len < 4096) {
+            self.buf[self.len] = (self.accum & 255) as u8;
+            self.len += 1;
+        } else {
+            self.overflow = true;
+        }
+        self.accum = self.accum >> 8;
+        self.bits_used -= 8;
+    }
+}
+
+pub fn BitWriter.flush(self: &mut BitWriter) {
+    if (self.bits_used > 0) {
+        if (self.len < 4096) {
+            self.buf[self.len] = (self.accum & 255) as u8;
+            self.len += 1;
+        } else {
+            self.overflow = true;
+        }
+        self.accum = 0;
+        self.bits_used = 0;
+    }
+}
+
+pub fn BitWriter.as_slice(self: &BitWriter): Slice<u8> from self {
+    return self.buf[0..self.len];
+}
+
+pub fn BitWriter.u8(self: &mut BitWriter, v: u8) {
+    self.bits(v as u32, 8);
+}
+
+pub fn BitWriter.u16(self: &mut BitWriter, v: u16) {
+    self.bits(v as u32, 16);
+}
+
+pub fn BitWriter.u32(self: &mut BitWriter, v: u32) {
+    self.bits(v, 32);
+}
+
+pub fn BitWriter.f32(self: &mut BitWriter, v: f32) {
+    self.bits(memory::bitcast<u32>(v), 32);
+}
+
+pub fn BitWriter.quantized(self: &mut BitWriter, value: f32, bits: u8, min: f32, max: f32) {
+    if (bits == 0 || bits > 32 || !(max > min)) {
+        return;
+    }
+    let span: f64 = (max as f64) - (min as f64);
+    if ((span - span) != 0.0) {
+        return;
+    }
+    let max_q: u64 = ((1 as u64) << (bits as u64)) - 1;
+    var q: u32 = 0;
+    if (!(value >= min)) {
+        q = 0;
+    } else if (value >= max) {
+        q = max_q as u32;
+    } else {
+        let norm: f64 = ((value as f64) - (min as f64)) / span;
+        var scaled: f64 = norm * (max_q as f64) + 0.5;
+        if (scaled < 0.0) {
+            scaled = 0.0;
+        }
+        if (scaled > (max_q as f64)) {
+            scaled = max_q as f64;
+        }
+        q = scaled as u32;
+    }
+    self.bits(q, bits);
+}
+
+pub ref struct BitReader {
+    pub data: Slice<u8>;
+    pub pos: usize;
+    pub accum: u64;
+    pub bits_left: u8;
+}
+
+pub fn BitReader.new(data: Slice<u8>): BitReader {
+    return BitReader {
+        data: data,
+        pos: 0,
+        accum: 0,
+        bits_left: 0,
+    };
+}
+
+pub fn BitReader.bits(self: &mut BitReader, count: u8): u32 fails DecodeError {
+    if (count == 0) {
+        return ok(0);
+    }
+    if (count > 32) {
+        return err(DecodeError.InvalidQuant);
+    }
+    while (self.bits_left < count) {
+        if (self.pos >= self.data.len()) {
+            return err(DecodeError.Truncated);
+        }
+        let byte = self.data[self.pos] as u64;
+        self.pos += 1;
+        self.accum = self.accum | (byte << (self.bits_left as u64));
+        self.bits_left += 8;
+    }
+    var val: u64 = self.accum;
+    if (count < 32) {
+        let mask: u64 = ((1 as u64) << (count as u64)) - 1;
+        val = val & mask;
+    } else {
+        val = val & 0xFFFFFFFF;
+    }
+    self.accum = self.accum >> (count as u64);
+    self.bits_left -= count;
+    return ok(val as u32);
+}
+
+pub fn BitReader.u8(self: &mut BitReader): u8 fails DecodeError {
+    let v = try self.bits(8);
+    return ok(v as u8);
+}
+
+pub fn BitReader.u16(self: &mut BitReader): u16 fails DecodeError {
+    let v = try self.bits(16);
+    return ok(v as u16);
+}
+
+pub fn BitReader.u32(self: &mut BitReader): u32 fails DecodeError {
+    return self.bits(32);
+}
+
+pub fn BitReader.f32(self: &mut BitReader): f32 fails DecodeError {
+    let bits = try self.bits(32);
+    return ok(memory::bitcast<f32>(bits));
+}
+
+pub fn BitReader.quantized(self: &mut BitReader, bits: u8, min: f32, max: f32): f32 fails DecodeError {
+    if (bits == 0 || bits > 32 || !(max > min)) {
+        return err(DecodeError.InvalidQuant);
+    }
+    let span: f64 = (max as f64) - (min as f64);
+    if ((span - span) != 0.0) {
+        return err(DecodeError.InvalidQuant);
+    }
+    let raw = try self.bits(bits);
+    let max_q: f64 = (((1 as u64) << (bits as u64)) - 1) as f64;
+    let val: f64 = (min as f64) + ((raw as f64) / max_q) * span;
+    return ok(val as f32);
+}
+
+pub interface Encode {
+    fn encode(self: &Self, w: &mut BitWriter);
+}
+
+pub interface Decode {
+    fn decode(self: &mut Self, r: &mut BitReader) fails DecodeError;
+}
+
+u8 impl Encode, Decode;
+u16 impl Encode, Decode;
+u32 impl Encode, Decode;
+i32 impl Encode, Decode;
+f32 impl Encode, Decode;
+bool impl Encode, Decode;
+
+pub fn u8.encode(self: &u8, w: &mut BitWriter) {
+    w.u8(*self);
+}
+
+pub fn u8.decode(self: &mut u8, r: &mut BitReader) fails DecodeError {
+    *self = try r.u8();
+    return ok();
+}
+
+pub fn u16.encode(self: &u16, w: &mut BitWriter) {
+    w.u16(*self);
+}
+
+pub fn u16.decode(self: &mut u16, r: &mut BitReader) fails DecodeError {
+    *self = try r.u16();
+    return ok();
+}
+
+pub fn u32.encode(self: &u32, w: &mut BitWriter) {
+    w.u32(*self);
+}
+
+pub fn u32.decode(self: &mut u32, r: &mut BitReader) fails DecodeError {
+    *self = try r.u32();
+    return ok();
+}
+
+pub fn i32.encode(self: &i32, w: &mut BitWriter) {
+    w.u32(memory::bitcast<u32>(*self));
+}
+
+pub fn i32.decode(self: &mut i32, r: &mut BitReader) fails DecodeError {
+    let raw = try r.u32();
+    *self = memory::bitcast<i32>(raw);
+    return ok();
+}
+
+pub fn f32.encode(self: &f32, w: &mut BitWriter) {
+    w.f32(*self);
+}
+
+pub fn f32.decode(self: &mut f32, r: &mut BitReader) fails DecodeError {
+    *self = try r.f32();
+    return ok();
+}
+
+pub fn bool.encode(self: &bool, w: &mut BitWriter) {
+    var bit: u32 = 0;
+    if (*self) {
+        bit = 1;
+    }
+    w.bits(bit, 1);
+}
+
+pub fn bool.decode(self: &mut bool, r: &mut BitReader) fails DecodeError {
+    let b = try r.bits(1);
+    *self = b != 0;
+    return ok();
+}
+
+pub fn write<T: meta::Record>(w: &mut BitWriter, v: &T, version: u16) {
+    const for <F: Encode>(f in meta::fields<T>()) {
+        if (f.has<Skip>()) {
+            continue;
+        }
+        if let s = f.annotation<Since>() {
+            if (version < s.version) {
+                continue;
+            }
+        }
+        if let q = f.annotation<Quant>() {
+            if let x = f.get_if<f32>(v) {
+                w.quantized(*x, q.bits, q.min, q.max);
+                continue;
+            }
+        }
+        if let b = f.annotation<Bits>() {
+            if let x = f.get_if<u32>(v) {
+                w.bits(*x, b.bits);
+                continue;
+            }
+        }
+        f.get(v).encode(w);
+    }
+}
+
+pub fn read<T: meta::Record>(r: &mut BitReader, v: &mut T, version: u16) fails DecodeError {
+    const for <F: Decode>(f in meta::fields<T>()) {
+        if (f.has<Skip>()) {
+            continue;
+        }
+        if let s = f.annotation<Since>() {
+            if (version < s.version) {
+                continue;
+            }
+        }
+        if let q = f.annotation<Quant>() {
+            if let x = f.get_mut_if<f32>(v) {
+                *x = try r.quantized(q.bits, q.min, q.max);
+                continue;
+            }
+        }
+        if let b = f.annotation<Bits>() {
+            if let x = f.get_mut_if<u32>(v) {
+                *x = try r.bits(b.bits);
+                continue;
+            }
+        }
+        try f.get_mut(v).decode(r);
+    }
+    return ok();
+}

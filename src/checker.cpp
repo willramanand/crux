@@ -6591,6 +6591,7 @@ class Checker {
     std::unordered_set<int> foreign_symbols;
     // UA.2: binding ids of active `const for` handles (`std::meta::Field`).
     std::unordered_set<int> const_for_symbols;
+    std::vector<const GenericParam*> const_for_params;
     bool allow_meta_receiver = false;
 
   public:
@@ -8889,10 +8890,10 @@ class Checker {
     // (owner params included): its bound param, else nullptr (a local `T` wins).
     const GenericParam* static_bound_param(const std::string& name) const {
         const auto dot = name.find('.');
-        if (!current_function || dot == std::string::npos || local_root(name)) {
+        if (dot == std::string::npos || local_root(name)) {
             return nullptr;
         }
-        for (const auto& p : current_function->generics) {
+        auto match_in = [&](const GenericParam& p) -> const GenericParam* {
             if (!p.const_type && name.compare(0, dot, p.name) == 0 && p.name.size() == dot) {
                 // R4-2: `T.Dev.make(..)` on a bounded projection calls Dev's bound.
                 for (const auto& q : p.projections) {
@@ -8902,6 +8903,20 @@ class Checker {
                     }
                 }
                 return &p;
+            }
+            return nullptr;
+        };
+        for (auto it = const_for_params.rbegin(); it != const_for_params.rend(); ++it) {
+            if (const auto* hit = match_in(**it)) {
+                return hit;
+            }
+        }
+        if (!current_function) {
+            return nullptr;
+        }
+        for (const auto& p : current_function->generics) {
+            if (const auto* hit = match_in(p)) {
+                return hit;
             }
         }
         return nullptr;
@@ -9170,7 +9185,13 @@ class Checker {
     Function* bound_method(const Type& type, const std::string& name, Span span,
                            const std::string* qualified = nullptr) {
         const GenericParam* param = nullptr;
-        if (current_function) {
+        for (auto it = const_for_params.rbegin(); it != const_for_params.rend(); ++it) {
+            if ((*it)->name == type.name) {
+                param = *it;
+                break;
+            }
+        }
+        if (!param && current_function) {
             each_named_parameter(&current_function->generics, type.name.str(),
                                  [&](const GenericParam& p) { param = &p; });
         }
@@ -19456,10 +19477,19 @@ class Checker {
             struct SymCleanup {
                 std::unordered_set<int>& set;
                 int sym;
+                std::vector<const GenericParam*>& cf_params;
+                bool has_param = false;
                 ~SymCleanup() {
                     set.erase(sym);
+                    if (has_param) {
+                        cf_params.pop_back();
+                    }
                 }
-            } sym_cleanup{const_for_symbols, st.symbol};
+            } sym_cleanup{const_for_symbols, st.symbol, const_for_params, false};
+            if (!st.const_for->bounds.empty()) {
+                const_for_params.push_back(&st.const_for->bounds[0]);
+                sym_cleanup.has_param = true;
+            }
             loop_breaks.push_back({false, false, st.label});
             try {
                 statement(*st.body);

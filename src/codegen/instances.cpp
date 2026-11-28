@@ -389,6 +389,8 @@ class Instantiator {
     Span request_span{};
     size_t request_unit = 0;
     bool expanding_concrete = false;
+    bool preserve_place = false;
+    std::map<int, const Expr*> const_struct_bindings;
     // UA.2: active `const for` expansion scopes and per-iteration symbol remapping.
     struct MetaScope {
         int var_symbol = -1;
@@ -1093,6 +1095,8 @@ class Instantiator {
         return n;
     }
     E clone(const Expr& e) {
+        const bool keep_place = preserve_place;
+        preserve_place = false;
         if (e.kind == Expr::PointerMethod && e.text == "meta_has_hidden") {
             const Type sub_t = substitute(e.cast_type);
             const bool hidden =
@@ -1120,6 +1124,28 @@ class Instantiator {
                 return rewrite_meta_field_call(e, e.instance_call->generic->name, *scope);
             }
         }
+        if (e.kind == Expr::Member && !keep_place && e.args.size() == 1 &&
+            e.args[0]->kind == Expr::Name) {
+            const int bound_sym = remap_symbol(e.args[0]->symbol);
+            if (const auto found = const_struct_bindings.find(bound_sym);
+                found != const_struct_bindings.end()) {
+                const Expr* init = found->second;
+                std::optional<size_t> idx;
+                if (!e.field_indices.empty() && e.field_indices[0] < init->args.size()) {
+                    idx = e.field_indices[0];
+                } else {
+                    for (size_t i = 0; i < init->field_names.size() && i < init->args.size(); ++i) {
+                        if (init->field_names[i] == e.text) {
+                            idx = i;
+                            break;
+                        }
+                    }
+                }
+                if (idx) {
+                    return clone_constant_expr(*init->args[*idx], e.span);
+                }
+            }
+        }
         static const std::map<std::string, std::string, std::less<>> ordering_tests = {
             {"is_lt", "<"}, {"is_le", "<="}, {"is_gt", ">"}, {"is_ge", ">="}};
         const auto test = (e.kind == Expr::Call || e.kind == Expr::MethodCall) &&
@@ -1141,8 +1167,13 @@ class Instantiator {
         }
         const bool wrapped_compare = &e == ordering_compare;
         auto c = clone_node(e);
-        for (const auto& a : e.args) {
-            c->args.push_back(clone(*a));
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            if (i == 0 && (e.kind == Expr::Borrow ||
+                           (keep_place && (e.kind == Expr::Member || e.kind == Expr::Index)))) {
+                preserve_place = true;
+            }
+            c->args.push_back(clone(*e.args[i]));
+            preserve_place = false;
         }
         if (std_ops_call(e) && scalar_receiver(*c) && !statement_conformance(e, *c)) {
             static const std::map<std::string, std::string, std::less<>> operators = {
@@ -1632,11 +1663,37 @@ class Instantiator {
                         : s.symbol;
         c->expr = s.expr ? clone(*s.expr) : nullptr;
         c->condition = s.condition ? clone(*s.condition) : nullptr;
-        c->place = s.place ? clone(*s.place) : nullptr;
+        if (s.place) {
+            preserve_place = (s.kind == Stmt::Assign);
+            c->place = clone(*s.place);
+            preserve_place = false;
+        }
         for (const auto& child : s.statements) {
             c->statements.push_back(clone(*child));
         }
-        c->body = s.body ? clone(*s.body) : nullptr;
+        if (s.body) {
+            bool bound_const_struct = false;
+            std::optional<const Expr*> prev_binding;
+            if (s.kind == Stmt::IfLet && !s.mutable_binding && c->condition &&
+                c->condition->kind == Expr::Present && !c->condition->type.reference() &&
+                c->condition->args.size() == 1 &&
+                c->condition->args[0]->kind == Expr::Initializer) {
+                if (const auto prev = const_struct_bindings.find(c->symbol);
+                    prev != const_struct_bindings.end()) {
+                    prev_binding = prev->second;
+                }
+                const_struct_bindings[c->symbol] = c->condition->args[0].get();
+                bound_const_struct = true;
+            }
+            c->body = clone(*s.body);
+            if (bound_const_struct) {
+                if (prev_binding) {
+                    const_struct_bindings[c->symbol] = *prev_binding;
+                } else {
+                    const_struct_bindings.erase(c->symbol);
+                }
+            }
+        }
         c->otherwise = s.otherwise ? clone(*s.otherwise) : nullptr;
         c->init = s.init ? clone(*s.init) : nullptr;
         c->increment = s.increment ? clone(*s.increment) : nullptr;
