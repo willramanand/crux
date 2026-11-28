@@ -1597,10 +1597,26 @@ fn main(): i32 {
 }
 
 
-def types_parity(cruxc, work, name, files, want, tails=()):
+ARENA_FILES = {
+    "main.cx": """module main;
+
+import std::memory::arena;
+
+fn broken(x: Nope): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
-    named signature `tails` still carried (P3.4b), and it holds every `want`."""
+    named signature `tails` still carried (P3.4b), and it holds every `want` (std units: every
+    `std_want`)."""
     project = work / name
     project.mkdir()
     for file, text in files.items():
@@ -1626,6 +1642,9 @@ def types_parity(cruxc, work, name, files, want, tails=()):
     missing = [w for w in want if w not in text]
     check(not missing and " unsupported " not in text and "unsupported-tail" not in text,
           f"types {name}: sample covers {missing or want}")
+    std_text = "".join(b for u, b in dump_units(crux_text) if u.startswith("std"))
+    std_missing = [w for w in std_want if w not in std_text]
+    check(not std_missing, f"types {name}: std units cover {std_missing or std_want}")
 
 
 def dump_units(text):
@@ -1755,6 +1774,11 @@ def crux_checker(cruxc, work):
         'sig "Slice.first_or" 1', 'sig "Option.or_else" 1', 'sig "u32.twice" 1', 'sig "main" 0',
         "methods on the built-in type Slice are sealed (only std defines them); write a free function `fn first_or(..)` instead",
         "methods on the built-in type Option are sealed", "methods on the built-in type u32 are sealed"])
+    # The sealed arena carriers' results: a ref struct's referent, fresh under a shared loan.
+    types_parity(cruxc, work, "arena-carriers", ARENA_FILES, [
+        'sig "main" 0', 'sig "broken" 1', "unknown type 'Nope'"], std_want=[
+        'sig "Arena.create" 0', 'result "&mut (T)" 0', 'sig "Arena.try_create" 0',
+        'sig "ArenaList.get" 0'])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

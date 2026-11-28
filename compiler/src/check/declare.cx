@@ -4688,9 +4688,6 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     if (view::count(v, node, CxfTag.borrow_from_fields) != 0) {
         return punt(c, "sig-from-field");
     }
-    if (slice::eq<u8>(c.names.bytes_of(c.module_name), "std.memory.arena".bytes())) {
-        return punt(c, "sig-arena");
-    }
     let onode = c.s.fn_owner[k];
     if (onode == no_index) {
         return punt(c, "sig-owner-generics");
@@ -4947,7 +4944,13 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         }
         result = c.rt;
     }
-    if (references_borrowing(c, result)) {
+    // R4-5 slice 3 (D1032 / D1034): the sealed arena carriers return a ref struct's referent.
+    let self_first = c.s.p_name.len() != 0 && c.s.p_name[0] == c.names.intern("self".bytes());
+    let carrier = c.u_std[c.unit as usize] == 1 && self_first &&
+        slice::eq<u8>(c.names.bytes_of(c.module_name), "std.memory.arena".bytes()) &&
+        (slice::eq<u8>(name, "Arena.create".bytes()) || slice::eq<u8>(name, "Arena.try_create".bytes()) ||
+        slice::eq<u8>(name, "ArenaList.get".bytes()));
+    if (references_borrowing(c, result) && !carrier) {
         return sig_span_fail(c, "E0902", "returning a reference to a ref struct is not supported yet", fstart, fend);
     }
     if (cabi) {
@@ -5342,7 +5345,15 @@ fn sig_borrows(c: &mut C, v: &View, node: u32, receiver: bool, result: u32, fsta
     if (wants == 2 || exclusive == 2) {
         return punt(c, "sig-mutable-borrow");
     }
-    if (exclusive == 0) {
+    // R5.6a (D838): the sealed audited arena results (fresh_loan / carried_view) are fresh
+    // places under a shared loan on the receiver.
+    let name = view::name(v, node);
+    let arena = c.u_std[c.unit as usize] == 1 && receiver &&
+        slice::eq<u8>(c.names.bytes_of(c.module_name), "std.memory.arena".bytes()) &&
+        c.types.kind(c.s.p_type[0]) == table::k_shared;
+    let fresh = arena && !from && (slice::eq<u8>(name, "Arena.create".bytes()) || slice::eq<u8>(name, "Arena.try_create".bytes()));
+    let carried = arena && slice::eq<u8>(name, "ArenaList.get".bytes());
+    if (exclusive == 0 && !fresh && !carried) {
         return sig_span_fail(c, "E0204", "a mutable returned borrow requires an exclusive input", fstart, fend);
     }
     return ok;
