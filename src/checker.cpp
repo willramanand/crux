@@ -6249,6 +6249,12 @@ class Checker {
                 if (listed[idx]) {
                     s.fail("E0102", "field '" + entry.key + "' is listed twice", entry.span);
                 }
+                if (entry.sub->kind != MatchPattern::Kind::Binding ||
+                    entry.sub->name != entry.key) {
+                    if (const auto* owner = unit_named(structure.module_name)) {
+                        index_link(entry.span, describe(*owner, structure, *it));
+                    }
+                }
                 listed[idx] = true;
                 auto next_path = path;
                 next_path.push_back(idx);
@@ -12823,6 +12829,12 @@ class Checker {
                 s.fail("E0102", message, pattern.spans[i]);
             }
             listed[index] = true;
+            if (pattern.names[i] != pattern.fields[i]) {
+                if (const auto* owner = unit_named(structure.module_name)) {
+                    index_link(pattern.spans[i],
+                               describe(*owner, structure, structure.fields[index]));
+                }
+            }
             if (!by_ref && pattern.names[i] == "_") {
                 if (structure.fields[index].type.contains_linear()) {
                     s.fail("E0208",
@@ -17950,6 +17962,19 @@ class Checker {
         }
         auto found = program.structures->find(e.args[0]->type.name);
         if (found == program.structures->end()) {
+            return;
+        }
+        if (found->second->tuple) {
+            if (e.span.end >= e.span.start + f.name.size()) {
+                const Span field_span{e.span.end - f.name.size(), e.span.end};
+                if (s.text.compare(field_span.start, f.name.size(), f.name) == 0) {
+                    SymbolReference ref;
+                    ref.kind = SymbolReference::Field;
+                    ref.detail =
+                        display_type(e.args[0]->type) + "." + f.name + ": " + display_type(f.type);
+                    index_link(field_span, std::move(ref));
+                }
+            }
             return;
         }
         if (const auto* owner = unit_named(found->second->module_name)) {

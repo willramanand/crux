@@ -1755,6 +1755,9 @@ Json Server::type_definition(Document& document, const Json& params) {
         at = end;
         std::string module, name;
         for (const auto& [key, structure] : *program.structures) {
+            if (structure->tuple) {
+                continue;
+            }
             if (display_name(key) == word) {
                 module = structure->module_name;
                 name = key.substr(module.size() + 1);

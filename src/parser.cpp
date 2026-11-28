@@ -3499,7 +3499,8 @@ class Parser {
             auto moved = synthetic(Expr::Move, "move", f.span);
             moved->args.push_back(std::move(member));
             if (f.sub->kind == BindingPattern::Kind::Name) {
-                auto binding = hidden_binding(f.sub->name, f.sub->mut, std::move(moved), f.span);
+                auto binding =
+                    hidden_binding(f.sub->name, f.sub->mut, std::move(moved), f.sub->span);
                 binding->destructure_part = true;
                 if (record_locals) {
                     local_names.push_back(f.sub->name);

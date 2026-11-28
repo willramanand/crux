@@ -177,6 +177,17 @@ std::vector<std::string> probe_texts(const std::string& text, size_t start, size
     }
     if (std::find(lexical.open.begin(), lexical.open.end(), '{') != lexical.open.end()) {
         texts.push_back(head + closers + ";" + tail);
+        if (!closers.empty() && closers.find(')') != std::string::npos) {
+            texts.push_back(head + closers + " {}" + tail);
+            size_t tail_after = 0;
+            while (tail_after < tail.size() &&
+                   std::isspace(static_cast<unsigned char>(tail[tail_after]))) {
+                ++tail_after;
+            }
+            if (tail_after < tail.size() && tail[tail_after] == ')') {
+                texts.push_back(head + closers + " {}" + tail.substr(tail_after + 1));
+            }
+        }
     }
     std::vector<std::string> unique;
     for (auto& candidate : texts) {
@@ -332,7 +343,11 @@ std::optional<std::string> type_slot(const std::string& text, size_t start) {
                 ++parens;
                 break;
             case '(':
-                parens -= parens > 0 ? 1 : 0; // unmatched: `(T)?` continues outward
+                if (parens == 0) {
+                    commas = 0; // tuple type slots `(A, |)` reset commas to the enclosing `(`
+                } else {
+                    --parens; // unmatched: `(T)?` continues outward
+                }
                 break;
             case ']':
                 ++brackets;
@@ -676,6 +691,12 @@ class Collector {
                  "fn len(): usize",
                  {},
                  snippets && call_snippets ? "len()$0" : ""});
+            add({"enumerate",
+                 MethodItem,
+                 Items,
+                 "fn enumerate() (for-in head)",
+                 {},
+                 snippets && call_snippets ? "enumerate()$0" : ""});
         } // L1 (D-C205): no `slice` method; `xs[a..b]` slices
         if (!static_only) {
             sealed_members(key, array);
@@ -685,6 +706,16 @@ class Collector {
             return;
         }
         const auto& structure = *found->second;
+        if (structure.tuple) {
+            if (!static_only) {
+                const auto owner_name = display_type(structure.type);
+                for (const auto& field : structure.fields) {
+                    add(entry(field.name, FieldItem, Items,
+                              owner_name + "." + field.name + ": " + display_type(field.type)));
+                }
+            }
+            return;
+        }
         const auto* owner = unit_of(structure.module_name);
         if (!owner || !visible(*owner, structure.public_symbol)) {
             return;
@@ -696,6 +727,14 @@ class Collector {
                                   describe(*owner, structure, field));
                 }
             }
+        }
+        if (!static_only && (structure.name == "Slice" || structure.name == "SliceMut")) {
+            add({"enumerate",
+                 MethodItem,
+                 Items,
+                 "fn enumerate() (for-in head)",
+                 {},
+                 snippets && call_snippets ? "enumerate()$0" : ""});
         }
         const auto prefix = structure.name + '.';
         for (const auto& item : owner->module.functions) {

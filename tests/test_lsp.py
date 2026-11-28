@@ -7076,6 +7076,91 @@ class LspTests(unittest.TestCase):
                                                      'end':position(text,call+3,False)}])
         self.assertEqual(client.stop(),0)
 
+    def test_l2_3_tuples_hover_and_completion(self):
+        project=self.root/'tuples_lsp'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        main=project/'src/main.cx'
+        text=('module main;\n\n'
+              'struct Point {\n'
+              '    pub x: i32;\n'
+              '    pub y: i32;\n'
+              '}\n\n'
+              'fn pair(): (Point, i32) {\n'
+              '    return (Point { x: 1, y: 2 }, 3);\n'
+              '}\n\n'
+              'fn main(): i32 {\n'
+              '    let p = pair();\n'
+              '    let n = ((10, 20), p.0);\n'
+              '    let { x, y: py } = p.0;\n'
+              '    let v = n.0.1 + p.1;\n'
+              '    var xs: i32[2] = [x, py];\n'
+              '    var sum: i32 = v;\n'
+              '    for ((i, elem) in xs.enumerate()) {\n'
+              '        sum += (i as i32) + *elem;\n'
+              '    }\n'
+              '    match p {\n'
+              '        ({ x: mx, .. }, k) => { sum += mx + k; }\n'
+              '    }\n'
+              '    return sum;\n'
+              '}\n')
+        main.write_text(text,encoding='utf-8')
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+
+        def hover_value(needle,offset=0):
+            idx=text.index(needle)+offset
+            res=client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},
+                                                    'position':position(text,idx,False)})
+            self.assertIsNotNone(res,f'no hover at {needle}')
+            return res['contents']['value']
+
+        self.assertIn('let p: (main::Point, i32)',hover_value('p = pair()'))
+        self.assertIn('(main::Point, i32).0: main::Point',hover_value('p.0;\n',2))
+        self.assertIn('(i32, i32).1: i32',hover_value('n.0.1',4))
+        self.assertIn('Point.pub y: i32',hover_value('y: py'))
+        self.assertIn('let py: i32',hover_value('py }'))
+        self.assertIn('let i: usize',hover_value('(i, elem)',1))
+        self.assertIn('let elem: &i32',hover_value('elem) in'))
+        self.assertIn('let mx: i32',hover_value('mx, ..'))
+        self.assertIn('let k: i32',hover_value('k) =>'))
+
+        def edit(version,new_text):
+            client.notify('textDocument/didChange',{
+                'textDocument':{'uri':uri(main),'version':version},
+                'contentChanges':[{'text':new_text}],
+            })
+
+        # Dot completion on tuple variable offers element indices with types.
+        dot_text=text.replace('return sum;','let _peek = p.;\n    return sum;')
+        edit(2,dot_text)
+        dot_pos=position(dot_text,dot_text.index('p.;')+2,False)
+        dot_items=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                           'position':dot_pos})['items']
+        by_label={item['label']:item.get('detail','') for item in dot_items}
+        self.assertIn('0',by_label)
+        self.assertIn('main::Point',by_label['0'])
+        self.assertIn('1',by_label)
+        self.assertIn('i32',by_label['1'])
+
+        # Tuple return type slot completes user struct names after `,`.
+        type_text=text.replace('fn pair(): (Point, i32)','fn other(): (i32, P)\nfn pair(): (Point, i32)')
+        edit(3,type_text)
+        type_pos=position(type_text,type_text.index('(i32, P)')+7,False)
+        type_items=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                            'position':type_pos})['items']
+        self.assertIn('Point',[item['label'] for item in type_items])
+
+        # `for ((i, elem) in xs.|)` head completion offers slice/array members.
+        for_text=text.replace('for ((i, elem) in xs.enumerate())','for ((i, elem) in xs.)')
+        edit(4,for_text)
+        for_pos=position(for_text,for_text.index('xs.)')+3,False)
+        for_items=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                           'position':for_pos})['items']
+        self.assertIn('enumerate',[item['label'] for item in for_items])
+        self.assertIn('len',[item['label'] for item in for_items])
+        self.assertEqual(client.stop(),0)
+
     def at_range(self,r):
         return (r['start']['line'],r['start']['character'],r['end']['character'])
 
