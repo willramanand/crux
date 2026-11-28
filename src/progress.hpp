@@ -71,7 +71,7 @@ inline void add(std::atomic<uint64_t>& counter, uint64_t count = 1) {
 // Starts `stage` (the previous one ends first: its plain line prints). `total` 0 = unknown.
 void begin(Stage stage, uint64_t total);
 // Ends `stage` when it is still the current one (plain mode prints its line); drops its item.
-void end(Stage stage);
+void end(Stage stage) noexcept;
 // RAII stage: begin on construction, end on destruction (exceptions included), so no item
 // pointer outlives the units it points into.
 class Scope {
@@ -109,7 +109,7 @@ bool stderr_terminal();
 // when that device cannot be opened (progress stays off).
 bool start(Mode mode, bool console = false);
 // Clears the line, ends the stage, stops the ticker; progress is off afterwards. Idempotent.
-void stop();
+void stop() noexcept;
 Mode mode();
 // Whether the terminal line is drawn on this process's stderr (children inherit it).
 bool draws_on_stderr();

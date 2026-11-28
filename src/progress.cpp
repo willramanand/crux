@@ -264,6 +264,7 @@ bool truthy_environment(const char* name) {
     const auto value = environment_value(name);
     return value && !value->empty() && *value != "0" && *value != "false";
 }
+void stop_progress();
 } // namespace
 
 bool valid_value(std::string_view value) {
@@ -342,7 +343,16 @@ bool start(Mode mode, bool console) {
     }
     return true;
 }
-void stop() {
+// Destructors call stop() / end(): a lock or join failure there only loses the last redraw.
+void stop() noexcept {
+    try {
+        stop_progress();
+    } catch (...) {
+        state.on.store(false, std::memory_order_relaxed);
+    }
+}
+namespace {
+void stop_progress() {
     if (!enabled()) {
         return;
     }
@@ -372,6 +382,7 @@ void stop() {
     }
 #endif
 }
+} // namespace
 Mode mode() {
     auto& r = renderer();
     const std::lock_guard lock(r.mutex);
@@ -392,14 +403,19 @@ void begin(Stage stage, uint64_t total) {
     r.stage_start = Clock::now();
     state.stage.store(static_cast<uint8_t>(stage), std::memory_order_relaxed);
 }
-void end(Stage stage) {
+void end(Stage stage) noexcept {
     if (!enabled()) {
         return;
     }
-    auto& r = renderer();
-    const std::lock_guard lock(r.mutex);
-    if (state.stage.load(std::memory_order_relaxed) == static_cast<uint8_t>(stage)) {
-        finish_locked(r);
+    try {
+        auto& r = renderer();
+        const std::lock_guard lock(r.mutex);
+        if (state.stage.load(std::memory_order_relaxed) == static_cast<uint8_t>(stage)) {
+            finish_locked(r);
+        }
+    } catch (...) {
+        state.stage.store(static_cast<uint8_t>(Stage::none), std::memory_order_relaxed);
+        state.item.store(nullptr, std::memory_order_relaxed);
     }
 }
 bool draws_on_stderr() {
@@ -434,9 +450,12 @@ Hold::~Hold() {
     if (!active_) {
         return;
     }
-    auto& r = renderer();
-    const std::lock_guard lock(r.mutex);
-    r.holds = std::max(0, r.holds - 1);
+    try {
+        auto& r = renderer();
+        const std::lock_guard lock(r.mutex);
+        r.holds = std::max(0, r.holds - 1);
+    } catch (...) { // NOLINT(bugprone-empty-catch): a failed unlock only stops redraws
+    }
 }
 void print_line(const std::string& line) {
     auto& r = renderer();
