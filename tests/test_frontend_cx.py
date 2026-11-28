@@ -1626,6 +1626,31 @@ fn main(): i32 {
 """,
 }
 
+C_SCALAR_FILES = {
+    "main.cx": """module main;
+
+struct c_thing {
+    x: i32;
+}
+
+fn f(x: c_int, y: &c_char, z: c_bool): c_long {
+    return 0;
+}
+
+fn g(x: c_size[2], t: c_thing): c_ulonglong {
+    return 0;
+}
+
+fn bad(x: c_nope): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 ARENA_FILES = {
     "main.cx": """module main;
 
@@ -1811,7 +1836,11 @@ def crux_checker(cruxc, work):
     # A target-gated fn's signature checks as any other (inactive ones never reach the checker).
     types_parity(cruxc, work, "target-gated", TARGET_FILES, [
         'sig "pick" 0', 'result "i32" 0', 'sig "gated" 1', "parameters cannot have type void"])
-
+    # Target C scalars resolve to their fixed-width type (format 4 target word); other c_ names
+    # resolve as written.
+    types_parity(cruxc, work, "c-scalars", C_SCALAR_FILES, [
+        'sig "f" 0', 'param "x" "i32"', 'param "z" "bool"', 'param "x" "usize[2]"',
+        'param "t" "main.c_thing"', 'result "u64" 0', 'sig "bad" 1', "unknown type 'c_nope'"])
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="check")

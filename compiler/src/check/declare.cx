@@ -31,7 +31,12 @@ pub const checked: u32 = 0;
 pub const invalid: u32 = 1;
 
 /// The facts format this pass reads (word 0).
-pub const facts_format: u32 = 3;
+pub const facts_format: u32 = 4;
+/// Format 4 target word bits (target.cpp c_scalar_type: Windows is LLP64, plain char is
+/// unsigned on AArch64 Linux; none = the program has no target, C scalars do not resolve).
+const c_long_32: u32 = 1;
+const c_char_unsigned: u32 = 2;
+const c_has_target: u32 = 4;
 /// Units past this count are refused.
 pub const unit_limit: u32 = 0x0fffffff;
 
@@ -62,6 +67,8 @@ pub struct C {
     types: Table;
     /// Facts: limits and budgets.
     error_limit: u64;
+    /// Format 4: the target's C scalar facts (c_long_32 | c_char_unsigned | c_has_target).
+    c_target: u32;
     type_name_budget: u64;
     alias_result_budget: u64;
     unit_count: u32;
@@ -518,6 +525,7 @@ pub fn C.new(): C {
         names: Interner.new(),
         types: Table.new(),
         error_limit: 0,
+        c_target: 0,
         type_name_budget: 0,
         alias_result_budget: 0,
         unit_count: 0,
@@ -663,6 +671,7 @@ fn C.reset(self: &mut C) {
     self.names.reset();
     self.types.reset();
     self.error_limit = 0;
+    self.c_target = 0;
     self.type_name_budget = 0;
     self.alias_result_budget = 0;
     self.unit_count = 0;
@@ -777,6 +786,7 @@ pub fn set_units(c: &mut C, units: (const CxfAst*)?, count: u64) {
 ///        symbol_paths key): the keys imported_symbol finds (aliases, then paths no alias
 ///        shadows), logical module name (start, end; may be empty), import path count P, P x
 ///        (start, end, target unit < U)
+///   format 4: the target word (c_long_32 | c_char_unsigned | c_has_target, at most 7)
 pub fn begin(c: &mut C, w: Slice<u32>, bytes: Slice<u8>, units: u64): bool {
     c.reset();
     if (!read(c, w, bytes) || units != c.unit_count as u64) {
@@ -974,6 +984,11 @@ fn read(c: &mut C, w: Slice<u32>, bytes: Slice<u8>): bool {
             at += 3;
         }
     }
+    if (n - at < 1 || w[at] > 7) {
+        return false;
+    }
+    c.c_target = w[at];
+    at += 1;
     if (at == n) {
         c.source.extend_from_slice(bytes);
     }
@@ -3208,6 +3223,42 @@ fn bits(n: Slice<u8>): u32 {
     return 0;
 }
 
+// target.cpp c_scalar_type: the fixed-width type C scalar `name` is on the target ("" = not a
+// C scalar, or no target).
+fn c_scalar(target: u32, name: Slice<u8>): Slice<u8> {
+    if ((target & c_has_target) == 0 || !has_prefix(name, "c_")) {
+        return "".bytes();
+    }
+    if (slice::eq<u8>(name, "c_char".bytes())) {
+        if ((target & c_char_unsigned) != 0) {
+            return "u8".bytes();
+        }
+        return "i8".bytes();
+    }
+    if (slice::eq<u8>(name, "c_long".bytes())) {
+        if ((target & c_long_32) != 0) {
+            return "i32".bytes();
+        }
+        return "i64".bytes();
+    }
+    if (slice::eq<u8>(name, "c_ulong".bytes())) {
+        if ((target & c_long_32) != 0) {
+            return "u32".bytes();
+        }
+        return "u64".bytes();
+    }
+    let c_names: Slice<u8>[11] = ["c_schar".bytes(), "c_uchar".bytes(), "c_short".bytes(), "c_ushort".bytes(),
+        "c_int".bytes(), "c_uint".bytes(), "c_longlong".bytes(), "c_ulonglong".bytes(), "c_size".bytes(),
+        "c_ptrdiff".bytes(), "c_bool".bytes()];
+    let fixed: Slice<u8>[11] = ["i8".bytes(), "u8".bytes(), "i16".bytes(), "u16".bytes(), "i32".bytes(),
+        "u32".bytes(), "i64".bytes(), "u64".bytes(), "usize".bytes(), "isize".bytes(), "bool".bytes()];
+    for (var i: usize = 0; i < 11; i += 1) {
+        if (slice::eq<u8>(name, c_names[i])) {
+            return fixed[i];
+        }
+    }
+    return "".bytes();
+}
 fn floating(n: Slice<u8>): bool {
     return slice::eq<u8>(n, "f32".bytes()) || slice::eq<u8>(n, "f64".bytes()) ||
         slice::eq<u8>(n, "f16".bytes()) || slice::eq<u8>(n, "bf16".bytes());
@@ -6135,8 +6186,12 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         c.rt = c.types.make(table::k_scalar, id, 0);
         return ok;
     }
-    if (has_prefix(name, "c_")) {
-        return punt(c, "type-c-scalar");
+    // R6a.1 (spec 14): a target C scalar is its fixed-width type on this target.
+    let fixed = c_scalar(c.c_target, name);
+    if (fixed.len() != 0) {
+        let id = c.names.intern(fixed);
+        c.rt = c.types.make(table::k_scalar, id, 0);
+        return ok;
     }
     if (slice::eq<u8>(name, "never".bytes())) {
         msg_start(c);

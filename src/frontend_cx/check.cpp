@@ -17,7 +17,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 3;
+constexpr uint32_t facts_format = 4;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -111,6 +111,14 @@ Facts program_facts(const Program& program, const std::vector<Exported>& arenas)
             facts.words.push_back(narrow(target));
         }
     }
+    // Format 4: the target's C scalar facts (target.cpp c_scalar_type): 1 = LLP64 `long`,
+    // 2 = unsigned plain `char`, 4 = a target (none: C scalar names do not resolve).
+    uint32_t target = 0;
+    if (program.target) {
+        const std::string_view os = program.target->os, arch = program.target->arch;
+        target = 4U | (os == "windows" ? 1U : 0U) | (arch == "aarch64" && os == "linux" ? 2U : 0U);
+    }
+    facts.words.push_back(target);
     return facts;
 }
 
@@ -206,6 +214,7 @@ Facts sample_facts() {
     facts.words.push_back(1);                            // 34: import paths
     facts.global("lib");                                 // 35, 36 (25..28)
     facts.words.push_back(0);                            // 37: path target unit
+    facts.words.push_back(4);                            // 38: target (format 4)
     return facts;
 }
 
@@ -293,6 +302,7 @@ bool check_selftest() {
         {36, 200},        // an import path past the bytes
         {35, 28},         // an empty import path (28..28)
         {37, 1},          // an import path target past the units
+        {38, 8},          // target bits past 7
     };
     for (const auto& bad : cases) {
         auto facts = sample;
