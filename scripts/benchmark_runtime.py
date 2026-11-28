@@ -587,7 +587,20 @@ def main():
     parser.add_argument("--callgrind", type=Path, metavar="VALGRIND",
                         help="struct_step: also run each binary once under this valgrind launcher (Linux) and "
                              "record exact step calls + retired instructions per iteration (slow: ~1 min per variant)")
+    parser.add_argument("--crux-variant", action="append", default=[], metavar="NAME=ARG[,ARG..][,env:K=V]",
+                        help="P2 a6: one more crux variant `crux_checked_NAME`, built with these extra cruxc "
+                             "arguments, timed interleaved; a last `env:K=V` item (V may hold commas: LLVM "
+                             "pipelines) sets K for that build only")
     args = parser.parse_args()
+    crux_variants = []
+    for text in args.crux_variant:
+        variant_name, _, items = text.partition("=")
+        if not re.fullmatch(r"[a-z0-9_]+", variant_name):
+            parser.error("--crux-variant NAME: lowercase letters, digits, '_'")
+        items, env_marker, env_item = items.partition("env:")
+        extra = [item for item in items.split(",") if item]
+        variant_env = dict([env_item.split("=", 1)]) if env_marker else {}
+        crux_variants.append((variant_name, extra, variant_env))
     if not 3 <= args.samples <= 31 or not 0 <= args.warmup <= 5:
         parser.error("samples must be 3..31; warmup 0..5")
     if not all(1 <= count <= 1_000_000_000 for count in (args.hash_iterations, args.particle_iterations, args.aggregate_iterations)):
@@ -659,10 +672,11 @@ def main():
             base = "c" if language.startswith("c_") else language
             if texts.get(language) is None or (language == "rust" and not rust):
                 continue
-            modes=[(True,False)] if language=="crux" else [(False,False),(True,False)]
-            if language=="rust" and os.name=="nt":modes += [(False,True),(True,True)]
-            for checked,static_crt in modes:
-                name = language + ("_checked" if checked else "_ordinary") + ("_static_crt" if static_crt else "")
+            modes=[(True,False,None)] if language=="crux" else [(False,False,None),(True,False,None)]
+            if language=="rust" and os.name=="nt":modes += [(False,True,None),(True,True,None)]
+            if language=="crux":modes += [(True,False,variant) for variant in crux_variants]
+            for checked,static_crt,variant in modes:
+                name = language + ("_checked" if checked else "_ordinary") + ("_static_crt" if static_crt else "") + ("_" + variant[0] if variant else "")
                 folder = work / kind / name
                 folder.mkdir(parents=True, exist_ok=True)
                 source = folder / ("main." + {"crux": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[base])
@@ -670,8 +684,9 @@ def main():
                 binary = folder / ("program.exe" if os.name == "nt" else "program")
                 obj = folder / "kernel.o"
                 commands = []
+                variant_env = dict(env, **variant[2]) if variant else env
                 if language == "crux":
-                    commands.append([compiler, "build", source, "-o", binary, "--release", "--format", "json"])
+                    commands.append([compiler, "build", source, "-o", binary, "--release", "--format", "json", *(variant[1] if variant else [])])
                 elif base in ("c", "cpp"):
                     driver = clang if base == "c" else cpp
                     commands += [[driver, "-O2", "-march=x86-64", "-ffp-contract=off", "-fno-lto", "-ffunction-sections", "-fdata-sections", *(["-DCHECKED"] if checked else []), "-c", source, "-o", obj],
@@ -682,12 +697,16 @@ def main():
                                      "-C", "overflow-checks=" + ("on" if checked else "off"), *(["--cfg", "checked"] if checked else []),
                                      *(["-C", "target-feature=+crt-static"] if static_crt else []),
                                      *(["-C", "linker=" + str(clang.with_name("lld-link.exe"))] if os.name == "nt" else (["-C","linker="+str(clang),"-C","link-arg=--ld-path="+selected_lld] if selected_lld else []))])
-                logs = [execute(command, work, env) for command in commands]
+                logs = [execute(command, work, variant_env) for command in commands]
                 if language == "crux":
                     metadata = next(path for path in (work / ".crux/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
-                    # --release: per-module CGUs (D-P2.30); cgus[0] = unit 0, the kernel source.
-                    cgu = json.loads(metadata.read_text())["cgus"][0]
-                    shutil.copyfile(metadata.parent.parent.parent / "objects" / (cgu["key"] + ".o"), obj)
+                    # --release: per-module CGUs (D-P2.30); unit order follows imports, so take the
+                    # CGU object that defines the kernel (an importing kernel is not cgus[0]).
+                    objects = metadata.parent.parent.parent / "objects"
+                    for cgu in json.loads(metadata.read_text())["cgus"]:
+                        shutil.copyfile(objects / (cgu["key"] + ".o"), obj)
+                        if re.search(r"(?m)^\s*[0-9a-f]+ <[^>]*kernel", execute([objdump, "-d", obj], folder, env)):
+                            break
                 evidence = retained_kernel(objdump, obj, folder, env)
                 if kind == "struct_step":
                     evidence["call_site"] = call_site_evidence((folder / "assembly.txt").read_text(encoding="utf-8"), count)

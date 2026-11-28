@@ -91,7 +91,7 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
 
 Usage (Windows: run from a VS x64 environment or pass --include / --lib for clang):
   python -I scripts/benchmark_builds.py --crux PATH/crux.exe [--baseline-crux PATH/crux.exe]
-      --work DIR [--sizes 10k,100k] [--opts O0,O2] [--opts-1m O0] [--jobs N] [--samples 5] [--samples-1m 1]
+      --work DIR [--sizes 10k,100k] [--opts O0,O2 (O1: crux + C / C++ twins only)] [--opts-1m O0] [--jobs N] [--samples 5] [--samples-1m 1]
       [--check]
   --opts-1m: opt levels at 1M (default O0; 1M O2 builds take ~5 min Windows / ~9 min Linux each).
   Under WSL, --wait-idle needs the Windows load (powershell.exe interop): unreadable at startup -> exit 2
@@ -472,10 +472,12 @@ class Crux(Tool):
         # with cached / older baselines) unless a --crux-arg names a level.
         if self.debug_flag and not any(arg.startswith("--debug") for arg in self.extra_args):
             command.append("--debug=none")
-        return command + (["--release"] if self.opt == "O2" else []) + self.extra_args
+        # P2 a6 (D-P2.35): O1 = the fast-dev level on the release profile (`--release --opt-level=1`).
+        level = {"O2": ["--release"], "O1": ["--release", "--opt-level=1"]}.get(self.opt, [])
+        return command + level + self.extra_args
 
     def exe(self):
-        out = self.app() / ".crux" / "build" / ("release" if self.opt == "O2" else "dev")
+        out = self.app() / ".crux" / "build" / ("dev" if self.opt == "O0" else "release")
         return out / "tests" / ("app-tests" + EXE) if self.tests else out / ("app" + EXE)
 
     def clean(self):
@@ -1701,8 +1703,8 @@ def main(argv=None):
     if "test-body" in args.scenarios and not tests:
         parser.error("scenario test-body needs --command test (a build-only run never compiles the tests)")
     sizes = ("vortex",) if vortex else gen_project.SIZES
-    for value, allowed, name in ((args.sizes, sizes, "size"), (args.opts, ("O0", "O2"), "opt"),
-                                 (args.opts_1m, ("O0", "O2"), "opt"),
+    for value, allowed, name in ((args.sizes, sizes, "size"), (args.opts, ("O0", "O1", "O2"), "opt"),
+                                 (args.opts_1m, ("O0", "O1", "O2"), "opt"),
                                  (args.scenarios, SCENARIOS, "scenario"), (selected, TOOLS, "tool")):
         bad = [v for v in value if v not in allowed]
         if bad:
