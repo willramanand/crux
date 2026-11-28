@@ -1,0 +1,177 @@
+"""Differential harness: `--frontend=cxx` vs `--frontend=crux` in the same cruxc (P3,
+docs/architecture/frontend-crux.md "Differential harness").
+
+  frontend_diff.py CRUXC --mode MODE [--corpus DIR ...] [--scratch DIR] [--limit N] [--jobs N]
+                   [--pending FILE] [--list]
+
+Modes:
+  version   the ABI handshake + the 8-thread selftest (CRUX_INTERNAL_FRONTEND_SELFTEST=threads),
+            the corpus collected (counts per source), pending.txt parsed. Works from P3.0.
+  diags     `check <file> --format json` under both frontends: stdout + exit status identical.
+            Until a stage is ported both run the C++ frontend, so this proves the plumbing.
+  tokens, ast, resolve, types, summaries
+            the per-stage dumps; stubs until their step (P3.1 tokens, P3.2 ast, P3.3 resolve +
+            summaries, P3.4 types): print "not ported" and exit 0.
+
+Corpus (stable ids, sorted): every case of docs/{conformance,syntax_adjustment,c_interop}_cases.json
+(`case:<file>/<id>`, materialized under --scratch as first_diag_parity.py does), every .cx under
+stdlib/, examples/, tools/fmt-cx/, compiler/ and tests/fuzz/*/ (repo-relative path), and every
+*/main.cx under each --corpus DIR (a tests/test_compiler.py run dir; `corpus:<n>/<rel>`). The
+generated 10k / 100k / Vortex shapes join from P3.1 (--gen, not yet).
+
+pending.txt: one known diff per line, `<mode> <corpus id> <port-queue feature>`; `#` comments.
+A compare mode fails on any diff not listed and on any listed entry of that mode that no longer
+differs or is not in the corpus (stale). Exit 0 = clean, 1 = diffs / stale, 2 = usage / setup.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from first_diag_parity import case_fixtures  # noqa: E402
+
+STUB_MODES = {"tokens": "P3.1", "ast": "P3.2", "resolve": "P3.3", "summaries": "P3.3",
+              "types": "P3.4"}
+TREES = ["stdlib", "examples", "tools/fmt-cx", "compiler"]
+PENDING = ROOT / "tests" / "frontend_diff" / "pending.txt"
+
+
+def collect(scratch, corpora):
+    """[(id, path)] sorted by id, plus counts per source."""
+    items, counts = [], {}
+    cases = case_fixtures(scratch)
+    for path in cases:
+        rel = path.relative_to(scratch).parent.as_posix()
+        items.append(("case:" + rel, path))
+    counts["cases"] = len(cases)
+    for tree in TREES:
+        found = [p for p in sorted((ROOT / tree).rglob("*.cx")) if ".crux" not in p.parts]
+        items += [(p.relative_to(ROOT).as_posix(), p) for p in found]
+        counts[tree] = len(found)
+    seeds = sorted((ROOT / "tests" / "fuzz").glob("*/*.cx"))
+    items += [(p.relative_to(ROOT).as_posix(), p) for p in seeds]
+    counts["tests/fuzz"] = len(seeds)
+    for n, corpus in enumerate(corpora):
+        found = [p for p in sorted(Path(corpus).rglob("main.cx")) if ".crux" not in p.parts]
+        items += [(f"corpus:{n}/{p.relative_to(corpus).as_posix()}", p) for p in found]
+        counts[f"corpus:{n}"] = len(found)
+    items.sort(key=lambda item: item[0])
+    return items, counts
+
+
+def read_pending(path):
+    entries = []
+    if not path.exists():
+        return entries
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = line.split("#", 1)[0].strip()
+        if not text:
+            continue
+        parts = text.split(None, 2)
+        if len(parts) != 3 or (parts[0] not in STUB_MODES and parts[0] != "diags"):
+            raise ValueError(f"{path}:{number}: want '<mode> <corpus id> <port-queue feature>'")
+        entries.append(tuple(parts))
+    return entries
+
+
+def run(cruxc, path, frontend, scratch, env=None):
+    # Each run gets its own cache root so the two frontends never meet in one cache.
+    cache = Path(scratch) / "cache" / frontend
+    result = subprocess.run(
+        [cruxc, "check", str(path), "--format", "json", f"--frontend={frontend}",
+         "--cache-root", str(cache)],
+        cwd=path.parent, capture_output=True, timeout=300, env=env)
+    return result.returncode, result.stdout
+
+
+def mode_version(args, items, counts, scratch):
+    hello = Path(scratch) / "hello" / "hello.cx"
+    hello.parent.mkdir(parents=True, exist_ok=True)
+    hello.write_text("module hello;\nfn main(): i32 {\n    return 0;\n}\n", encoding="utf-8")
+    env = dict(os.environ, CRUX_INTERNAL_FRONTEND_SELFTEST="threads")
+    result = subprocess.run([args.cruxc, "check", str(hello), "--frontend=crux"], cwd=hello.parent,
+                            capture_output=True, text=True, timeout=120, env=env)
+    ok = result.returncode == 0 and "cxfront selftest threads: ok" in result.stderr
+    print(f"frontend_diff: handshake + 8-thread selftest {'ok' if ok else 'FAILED'}")
+    if not ok:
+        print(result.stdout + result.stderr)
+    total = sum(counts.values())
+    print("frontend_diff: corpus " + str(total) + " (" +
+          ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
+    return 0 if ok and total > 0 else 1
+
+
+def mode_compare(args, items, scratch, pending):
+    limit = items[:args.limit] if args.limit else items
+    ids = {item_id for item_id, _ in items}
+    known = {(e[0], e[1]) for e in pending if e[0] == args.mode}
+
+    def one(item):
+        item_id, path = item
+        cxx = run(args.cruxc, path, "cxx", scratch)
+        crux = run(args.cruxc, path, "crux", scratch)
+        return item_id, cxx != crux, cxx, crux
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        results = list(pool.map(one, limit))
+    new, still = [], set()
+    for item_id, differs, cxx, crux in results:
+        if not differs:
+            continue
+        if (args.mode, item_id) in known:
+            still.add((args.mode, item_id))
+            continue
+        new.append(item_id)
+        print(f"DIFF {args.mode} {item_id}: cxx exit {cxx[0]}, crux exit {crux[0]}")
+    checked = {item_id for item_id, _ in limit}
+    stale = [key for key in sorted(known) if key not in still and
+             (key[1] not in ids or key[1] in checked)]
+    for mode, item_id in stale:
+        print(f"STALE pending.txt entry: {mode} {item_id}")
+    print(f"frontend_diff: {args.mode} {len(results)} compared, {len(new)} new diffs, "
+          f"{len(still)} pending, {len(stale)} stale")
+    return 1 if new or stale else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("cruxc")
+    parser.add_argument("--mode", required=True, choices=["version", "diags", *STUB_MODES])
+    parser.add_argument("--corpus", action="append", default=[])
+    parser.add_argument("--scratch")
+    parser.add_argument("--limit", type=int, default=0, help="compare the first N ids only")
+    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--pending", type=Path, default=PENDING)
+    parser.add_argument("--list", action="store_true", help="print the corpus ids and exit")
+    args = parser.parse_args()
+    if not Path(args.cruxc).exists():
+        print(f"frontend_diff: no compiler at {args.cruxc}", file=sys.stderr)
+        return 2
+    try:
+        pending = read_pending(args.pending)
+    except ValueError as error:
+        print(f"frontend_diff: {error}", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory(prefix="frontend-diff-") as temp:
+        scratch = Path(args.scratch) if args.scratch else Path(temp)
+        scratch.mkdir(parents=True, exist_ok=True)
+        items, counts = collect(scratch / "cases", args.corpus)
+        if args.list:
+            for item_id, _ in items:
+                print(item_id)
+            return 0
+        if args.mode in STUB_MODES:
+            print(f"frontend_diff: mode {args.mode} not ported until {STUB_MODES[args.mode]}")
+            return 0
+        if args.mode == "version":
+            return mode_version(args, items, counts, scratch)
+        return mode_compare(args, items, scratch, pending)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

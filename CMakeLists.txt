@@ -1081,6 +1081,12 @@ if(BUILD_TESTING)
     add_test(NAME frontend-cx COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frontend_cx.py"
       "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-cx")
     set_tests_properties(frontend-cx PROPERTIES LABELS fast TIMEOUT 300)
+    add_test(NAME frontend-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
+      "$<TARGET_FILE:cruxc>" --mode version --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff")
+    set_tests_properties(frontend-diff PROPERTIES LABELS fast TIMEOUT 300)
+    add_test(NAME frontend-diff-full COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
+      "$<TARGET_FILE:cruxc>" --mode diags --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-full")
+    set_tests_properties(frontend-diff-full PROPERTIES TIMEOUT 900)
   endif()
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
