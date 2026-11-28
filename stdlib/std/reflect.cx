@@ -35,6 +35,25 @@ import std::string::StringView;
 @runtime::builtin fn reflect_descriptor<T>(): StringView;
 // The FieldKind code of `V`.
 @runtime::builtin fn reflect_kind<V>(): u32;
+/// 128-bit structural layout identity returned by `reflect::layout_id<T>()`.
+pub struct LayoutId impl ops::Eq, hash::Hash {
+    pub hi: u64;
+    pub lo: u64;
+}
+
+/// Equality check between two structural layout identifiers.
+pub fn LayoutId.eq(self: &Self, other: &LayoutId): bool {
+    return self.hi == other.hi && self.lo == other.lo;
+}
+
+/// Feeds both halves of `LayoutId` into `state`.
+pub fn LayoutId.hash(self: &Self, state: &mut hash::SipHash13) {
+    state.write_u64(self.hi);
+    state.write_u64(self.lo);
+}
+
+/// Returns the deterministic 128-bit structural layout ID of `T` (independent of module/CGU).
+@runtime::builtin pub fn layout_id<T>(): LayoutId;
 
 /// The closed kind of a reflected field (`isize` / `usize` are the fixed-width kind of the
 /// target's pointer width).

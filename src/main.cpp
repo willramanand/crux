@@ -705,8 +705,9 @@ static int run_compiler(int argc, char** argv) {
                 remap.emplace_back(pair.substr(0, split), pair.substr(split + 1));
             } else if (arg == "--lib") {
                 library_kind = value();
-                if (library_kind != "shared" && library_kind != "static") {
-                    source.fail("E0005", "--lib takes shared or static", {0, 0});
+                if (library_kind != "shared" && library_kind != "static" &&
+                    library_kind != "reloadable") {
+                    source.fail("E0005", "--lib takes shared, static, or reloadable", {0, 0});
                 }
             } else if (arg == "--emit-header") {
                 header_path = fs::absolute(value()).lexically_normal();
@@ -855,7 +856,11 @@ static int run_compiler(int argc, char** argv) {
                         {0, 0});
         }
         if (!header_path.empty() && !library) {
-            source.fail("E0005", "--emit-header needs --lib shared|static", {0, 0});
+            source.fail("E0005", "--emit-header needs --lib shared|static|reloadable", {0, 0});
+        }
+        if (library_kind == "reloadable" && release) {
+            source.fail("E0005", "--lib reloadable is dev-only and cannot be used with --release",
+                        {0, 0});
         }
         if (frontend != "cxx" && frontend != "crux") {
             source.fail("E0005", "--frontend / CRUX_FRONTEND must be cxx or crux", {0, 0});
@@ -1101,7 +1106,7 @@ static int run_compiler(int argc, char** argv) {
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
             // crux-link-4 (VG G3a/G3b): + [c-source] archives and C++ runtime flag.
-            link_identity = "crux-link-4\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+            link_identity = "crux-link-5\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
             if (library) {
                 link_identity += "\nlibrary=" + library_kind; // RF2.a1: another link line
@@ -1505,7 +1510,7 @@ static int run_compiler(int argc, char** argv) {
         if (output.empty() && library) {
             // RF2.a1: `<name>.dll` / `<name>.lib` on Windows, `lib<name>.so` / `lib<name>.a`.
             const bool windows = std::string_view(selected->os) == "windows";
-            const bool shared = library_kind == "shared";
+            const bool shared = library_kind == "shared" || library_kind == "reloadable";
             output = fs::path(".crux") / "build" /
                      ((windows ? "" : "lib") + entry_module.name +
                       (windows ? (shared ? ".dll" : ".lib") : (shared ? ".so" : ".a")));
@@ -1878,7 +1883,8 @@ static int run_compiler(int argc, char** argv) {
                 unsafe_checks,
                 test_build,
                 bench_build,
-                library_kind == "shared" && std::string_view(selected->os) == "windows",
+                (library_kind == "shared" || library_kind == "reloadable") &&
+                    std::string_view(selected->os) == "windows",
                 header_abi_symbol};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
@@ -2207,12 +2213,18 @@ static int run_compiler(int argc, char** argv) {
             // then moves it to a response file in staging (link-checked, under the output lock).
             // H1.1: a debug build on Windows links its CodeView into `<output>.pdb` (ELF keeps
             // DWARF in the executable). H1.3 makes the PDB a recorded product (D76).
+            const bool is_reloadable = library_kind == "reloadable";
+            const std::string reload_nonce = is_reloadable ? unique_suffix() : std::string();
             std::vector<std::string> link_extra;
             if (debug_level != LoweringOptions::Debug::None &&
                 std::string_view(selected->os) == "windows") {
                 // The executable records the published PDB name, not the staged one.
                 auto pdb_name = output.filename();
-                pdb_name.replace_extension(".pdb");
+                if (is_reloadable) {
+                    pdb_name = fs::path(output.stem().string() + "-" + reload_nonce + ".pdb");
+                } else {
+                    pdb_name.replace_extension(".pdb");
+                }
                 // H1.3b (D500): the Crux natvis views (fixed + this program's payload enums)
                 // go into the PDB; they change the PDB only, never the objects or the exe code.
                 const auto natvis = staging.path / "crux.natvis";
@@ -2283,13 +2295,17 @@ static int run_compiler(int argc, char** argv) {
                             "was found when the compiler was configured",
                             {0, 0});
             }
-            if (library_kind == "shared") {
+            if (library_kind == "shared" || library_kind == "reloadable") {
                 if (windows_os) {
                     // The DLL links under its staged name; a name-only module definition makes
                     // the export table and import library name the published file (exports
                     // still come from dllexport, D-C380).
                     const auto definition = staging.path / "library.def";
-                    write_file(definition, "LIBRARY \"" + output.filename().string() + "\"\n");
+                    std::string def_text = "LIBRARY \"" + output.filename().string() + "\"\n";
+                    if (is_reloadable) {
+                        def_text += "EXPORTS\n  crux_rt_bind_host\n";
+                    }
+                    write_file(definition, def_text);
                     link_extra.push_back("/DEF:" + definition.string());
                     link_extra.push_back("/IMPLIB:" + staged_implib.path.string());
                 } else {
@@ -2304,6 +2320,10 @@ static int run_compiler(int argc, char** argv) {
                     if (!header_abi_symbol.empty()) {
                         script += "    " + header_abi_symbol + ";\n";
                     }
+                    if (is_reloadable) {
+                        script += "    crux_rt_bind_host;\n";
+                        link_extra.push_back("--undefined=crux_rt_bind_host");
+                    }
                     script += "  local: *;\n};\n";
                     const auto exports = staging.path / "exports.map";
                     write_file(exports, script);
@@ -2314,7 +2334,7 @@ static int run_compiler(int argc, char** argv) {
             const auto link_args =
                 library_kind == "static"
                     ? archive_command(link_inputs, staged_output.path, staging.path / "link.rsp")
-                : library_kind == "shared"
+                : (library_kind == "shared" || library_kind == "reloadable")
                     ? shared_link_command(link_inputs, staged_output.path,
                                           staging.path / "link.rsp", link_extra)
                     : link_command(link_inputs, staged_output.path, staging.path / "link.rsp",
@@ -2401,11 +2421,15 @@ static int run_compiler(int argc, char** argv) {
             // link-only experiments.
             publish_file(staged_runtime, runtime_object);
             {
-                auto pdb = output;
-                pdb.replace_extension(".pdb");
+                auto pdb = is_reloadable ? output.parent_path() / (output.stem().string() + "-" +
+                                                                   reload_nonce + ".pdb")
+                                         : output;
+                if (!is_reloadable) {
+                    pdb.replace_extension(".pdb");
+                }
                 if (fs::exists(staged_pdb.path, ignored)) {
                     publish_file(staged_pdb.path, pdb);
-                } else if (std::string_view(selected->os) == "windows") {
+                } else if (!is_reloadable && std::string_view(selected->os) == "windows") {
                     // A debug-off build retires the PDB an earlier debug build left.
                     fs::remove(pdb, ignored);
                 }
@@ -2427,6 +2451,11 @@ static int run_compiler(int argc, char** argv) {
                 publish_file(staged_implib.path, implib);
             }
             publish_file(staged_output.path, output);
+            if (is_reloadable) {
+                const auto staged_stamp = staging.path / "reload.stamp";
+                write_file(staged_stamp, reload_nonce + "\n" + output.filename().string() + "\n");
+                publish_file(staged_stamp, fs::path(output.string() + ".reload"));
+            }
             // D-C8 / D-C34: `<output>.THIRD_PARTY_NOTICES.txt` when vendored C linked; a build
             // without it retires the one an earlier build wrote.
             if (std::string notices_error;

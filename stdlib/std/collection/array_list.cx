@@ -41,6 +41,9 @@ ArrayList<T: Share> impl unsafe Share;
 /// Transfer (D860 carry: an `AtomicShared` count), so moving the list moves its elements with it.
 ArrayList<T: Transfer> impl unsafe Transfer;
 
+/// ReloadSafe invariant: the list holds no DLL-local code pointers and owns its heap block cleanly when `T: ReloadSafe`.
+ArrayList<T: ReloadSafe> impl unsafe ReloadSafe;
+
 type ArrayList.Output = T;
 
 /// A dangling pointer aligned for `T` (no block; never read or written for a non-zero `T`).

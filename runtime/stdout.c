@@ -11,6 +11,11 @@ static void (*crux_stdout_flush)(void);
 // blocks: it skips while another thread holds the buffer or this thread is inside a buffer
 // operation (a panic there), so a flush that fails or re-enters is dropped.
 void crux_rt_flush_stdout(void) {
+    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
+    if (host && host->flush_stdout && host->flush_stdout != crux_rt_flush_stdout) {
+        host->flush_stdout();
+        return;
+    }
     void (*flush)(void) = __atomic_load_n(&crux_stdout_flush, __ATOMIC_ACQUIRE);
     if (flush != NULL) {
         flush();

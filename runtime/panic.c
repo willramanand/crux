@@ -309,8 +309,26 @@ typedef struct {
 } CruxPanicInfo;
 
 typedef void (*CruxPanicHook)(const CruxPanicInfo*);
+typedef struct {
+    uint32_t version;
+    void* (*allocate)(size_t, size_t, const char*, const char*, unsigned, unsigned);
+    void (*deallocate)(void*, size_t, size_t, const char*);
+    void (*note_drop)(const char*);
+    void (*flush_stdout)(void);
+    void (*panic)(const char*, const char*, unsigned, unsigned);
+    uint64_t (*main_thread)(void);
+    uint64_t (*claim_main_thread)(uint64_t);
+} CruxHostRt;
+
 static int crux_executable = 0;
 static CruxPanicHook crux_panic_hook = NULL;
+static const CruxHostRt* crux_host_rt = NULL;
+
+void crux_rt_bind_host(const CruxHostRt* host) {
+    if (host && host->version == 1) {
+        __atomic_store_n(&crux_host_rt, host, __ATOMIC_RELEASE);
+    }
+}
 
 void crux_rt_mark_executable(void) {
     crux_executable = 1;
@@ -349,6 +367,11 @@ _Noreturn void crux_rt_panic_exit(void) {
 }
 
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
+    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
+    if (host && host->panic && host->panic != crux_panic) {
+        host->panic(category, file, line, column);
+        crux_panic_exit();
+    }
     // RO.4: Always serialize concurrent panics across threads (even C-spawned threads when
     // std::thread was never imported), so panic output never interleaves.
     const uint64_t self = crux_os_thread_id();
@@ -588,6 +611,10 @@ void* crux_try_allocate(size_t bytes, size_t align, const char* type) {
 }
 void* crux_allocate(size_t bytes, size_t align, const char* type, const char* file, unsigned line,
                     unsigned column) {
+    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
+    if (host && host->allocate && host->allocate != crux_allocate) {
+        return host->allocate(bytes, align, type, file, line, column);
+    }
     if (!bytes) {
         bytes = 1;
     }
@@ -624,6 +651,11 @@ void* crux_allocate(size_t bytes, size_t align, const char* type, const char* fi
 #endif
 }
 void crux_deallocate(void* pointer, size_t bytes, size_t align, const char* type) {
+    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
+    if (host && host->deallocate && host->deallocate != crux_deallocate) {
+        host->deallocate(pointer, bytes, align, type);
+        return;
+    }
 #if CRUX_TRACE_RESOURCES
     char* payload = pointer;
     uint64_t id;
@@ -673,6 +705,11 @@ void* crux_rt_reallocate(void* pointer, size_t old_size, size_t align, size_t ne
     return moved;
 }
 void crux_note_drop(const char* type) {
+    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
+    if (host && host->note_drop && host->note_drop != crux_note_drop) {
+        host->note_drop(type);
+        return;
+    }
 #if CRUX_TRACE_RESOURCES
     fprintf(stderr, "crux.drop %s\n", type);
 #else
@@ -870,3 +907,17 @@ int crux_bench_main(int argc, char** argv, uint64_t count, const CruxBench* benc
 #include "cpu.c"
 // RO.6: crash dump / report handler + P0007 stack overflow guard (unloaded until std::crash).
 #include "crash.c"
+
+const CruxHostRt* crux_rt_host_table(void) {
+    static const CruxHostRt table = {
+        1,
+        crux_allocate,
+        crux_deallocate,
+        crux_note_drop,
+        crux_rt_flush_stdout,
+        crux_panic,
+        crux_rt_main_thread,
+        crux_rt_claim_main_thread,
+    };
+    return &table;
+}

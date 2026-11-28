@@ -1383,18 +1383,12 @@ void each_named_parameter(const std::vector<GenericParam>* scope, const std::str
         }
     }
 }
-// (type name, share) pairs whose parts are being checked (marker_rule's coinductive set).
-using MarkerOpen = std::set<std::pair<std::string, bool>>;
-// H4.1 (spec 12 rules 6-7, memory-model.md E): whether `t` is Share (`share`) or Transfer.
-// Structural, computed on demand like Plain: scalars, bool, char, floats, fn pointers and
-// payload-free enums have both; raw pointers, InteriorMut, interface references / owners have
-// neither; `&T` is Share and Transfer iff T is Share; `&mut T` is Share iff T is Share and
-// Transfer iff T is Transfer; owners, arrays, views, optionals, results, struct fields and enum
-// payloads (private too, generic instances after substitution) need every part. A declaration's
-// `impl unsafe Share` / `impl unsafe Transfer` grants it for every instance. A type reached again
-// while its own fields are checked counts as holding the marker (coinductive, like Rust's auto
-// traits): the other parts decide. `why` (when asked) gets the path to the first failing part.
-bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& open,
+// (type name, MarkerKind) pairs whose parts are being checked (marker_rule's coinductive set).
+enum class MarkerKind : uint8_t { Share = 0, Transfer = 1, ReloadSafe = 2 };
+using MarkerOpen = std::set<std::pair<std::string, uint8_t>>;
+// H4.1 (spec 12 rules 6-7) + RO.7 (`ReloadSafe`): whether `t` satisfies `Share`, `Transfer`,
+// or `ReloadSafe`. Unified coinductive structural walk.
+bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerOpen& open,
                  std::string* why) {
     const auto fail = [&](auto&& reason) {
         if (why) {
@@ -1403,11 +1397,16 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         return false;
     };
     const auto shown = [&] { return "`" + display_type(t) + "`"; };
-    const char* marker = share ? "Share" : "Transfer";
+    const char* marker = kind == MarkerKind::Share      ? "Share"
+                         : kind == MarkerKind::Transfer ? "Transfer"
+                                                        : "ReloadSafe";
+    const uint8_t kind_id = static_cast<uint8_t>(kind);
     switch (t.form) {
     case Type::Parameter:
         if (const auto* p = scope_type_parameter(program, t);
-            p && (share ? p->share_bound : p->transfer_bound)) {
+            p && (kind == MarkerKind::Share      ? p->share_bound
+                  : kind == MarkerKind::Transfer ? p->transfer_bound
+                                                 : p->reload_safe_bound)) {
             return true;
         }
         return fail(
@@ -1418,16 +1417,22 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
     case Type::Interface:
         return fail([&] { return shown() + " is an interface (dynamic type unknown)"; });
     case Type::FnPointer:
+        if (kind == MarkerKind::ReloadSafe) {
+            return fail([&] { return shown() + " is a function pointer"; });
+        }
         return true;
     case Type::SharedReference:
     case Type::MutableReference: {
+        if (kind == MarkerKind::ReloadSafe) {
+            return fail([&] { return shown() + " is a borrowed reference"; });
+        }
         if (t.element->form == Type::Interface) {
             return fail([&] { return shown() + " is an interface reference"; });
         }
         // `&T`: both need T Share; `&mut T`: the same marker of T.
-        const bool inner_share = share || t.form == Type::SharedReference;
+        const MarkerKind inner_kind = t.form == Type::SharedReference ? MarkerKind::Share : kind;
         std::string inner;
-        if (marker_rule(program, *t.element, inner_share, open, why ? &inner : nullptr)) {
+        if (marker_rule(program, *t.element, inner_kind, open, why ? &inner : nullptr)) {
             return true;
         }
         return fail([&] { return "its referent " + inner; });
@@ -1440,17 +1445,17 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
     case Type::Array:
     case Type::Optional: {
         std::string inner;
-        if (marker_rule(program, *t.element, share, open, why ? &inner : nullptr)) {
+        if (marker_rule(program, *t.element, kind, open, why ? &inner : nullptr)) {
             return true;
         }
         return fail([&] { return "its element " + inner; });
     }
     case Type::Result: {
         std::string inner;
-        if (!marker_rule(program, *t.element, share, open, why ? &inner : nullptr)) {
+        if (!marker_rule(program, *t.element, kind, open, why ? &inner : nullptr)) {
             return fail([&] { return "its value " + inner; });
         }
-        if (!marker_rule(program, *t.error, share, open, why ? &inner : nullptr)) {
+        if (!marker_rule(program, *t.error, kind, open, why ? &inner : nullptr)) {
             return fail([&] { return "its error " + inner; });
         }
         return true;
@@ -1459,7 +1464,7 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         if (t.params) {
             for (const auto& elem : *t.params) {
                 std::string inner;
-                if (!marker_rule(program, elem, share, open, why ? &inner : nullptr)) {
+                if (!marker_rule(program, elem, kind, open, why ? &inner : nullptr)) {
                     return fail([&] { return "its element " + inner; });
                 }
             }
@@ -1469,14 +1474,18 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
     case Type::Named:
         break;
     }
-    if (t.traits && t.traits->interior_root) {
+    if (t.traits && t.traits->interior_root && kind != MarkerKind::ReloadSafe) {
         return fail([&] { return shown() + " is InteriorMut (mutable behind `&`)"; });
     }
     const std::string name = t.name.str();
+    if (kind == MarkerKind::ReloadSafe && ((t.traits && t.traits->borrows) || t.ref_struct() ||
+                                           name.find("$closure") != std::string::npos)) {
+        return fail([&] { return shown() + " carries borrows or closure state"; });
+    }
     const auto fields_hold = [&](const std::vector<Field>& fields, const std::string& owner) {
         for (const auto& field : fields) {
             std::string inner;
-            if (!marker_rule(program, field.type, share, open, why ? &inner : nullptr)) {
+            if (!marker_rule(program, field.type, kind, open, why ? &inner : nullptr)) {
                 return fail([&] {
                     std::string text = "`";
                     text += owner;
@@ -1492,23 +1501,30 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         }
         return true;
     };
-    // H4.1b: an opt-in holds for every instance (no needs) or for one whose arguments have the
-    // markers the conditional statement's head names; an unmet need fails, no field fallback.
     const auto override_holds = [&](const std::vector<GenericParam>& generics,
                                     const std::vector<uint8_t>& needs,
                                     const std::vector<Type>& args) {
+        static constexpr std::pair<MarkerKind, uint8_t> table[] = {
+            {MarkerKind::Share, marker_need_share},
+            {MarkerKind::Transfer, marker_need_transfer},
+            {MarkerKind::ReloadSafe, marker_need_reload_safe},
+        };
         for (size_t i = 0; i < needs.size() && i < args.size(); ++i) {
-            for (const bool need_share : {true, false}) {
-                if (!(needs[i] & (need_share ? marker_need_share : marker_need_transfer))) {
+            for (const auto& [req_kind, bit] : table) {
+                if (!(needs[i] & bit)) {
                     continue;
                 }
                 std::string inner;
-                if (!marker_rule(program, args[i], need_share, open, why ? &inner : nullptr)) {
+                if (!marker_rule(program, args[i], req_kind, open, why ? &inner : nullptr)) {
                     return fail([&] {
+                        const char* req_name = req_kind == MarkerKind::Share      ? "Share"
+                                               : req_kind == MarkerKind::Transfer ? "Transfer"
+                                                                                  : "ReloadSafe";
                         std::string text = shown();
                         text += " opts in only when its parameter '";
                         text += i < generics.size() ? generics[i].name : std::string("?");
-                        text += need_share ? "' is Share" : "' is Transfer";
+                        text += "' is ";
+                        text += req_name;
                         text += "; its argument ";
                         text += inner;
                         return text;
@@ -1522,16 +1538,20 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         if (auto found = program.structures->find(name); found != program.structures->end()) {
             const auto& s = *found->second;
             const auto* root = s.instance_of ? s.instance_of : &s;
-            if (share ? root->unsafe_share : root->unsafe_transfer) {
-                return override_holds(root->generics,
-                                      share ? root->share_needs : root->transfer_needs,
-                                      s.instance_args);
+            const bool opted = kind == MarkerKind::Share      ? root->unsafe_share
+                               : kind == MarkerKind::Transfer ? root->unsafe_transfer
+                                                              : root->unsafe_reload_safe;
+            if (opted) {
+                const auto& needs = kind == MarkerKind::Share      ? root->share_needs
+                                    : kind == MarkerKind::Transfer ? root->transfer_needs
+                                                                   : root->reload_safe_needs;
+                return override_holds(root->generics, needs, s.instance_args);
             }
-            if (!open.insert({name, share}).second) {
+            if (!open.insert({name, kind_id}).second) {
                 return true;
             }
             const bool holds = fields_hold(s.fields, display_type(t));
-            open.erase({name, share});
+            open.erase({name, kind_id});
             return holds;
         }
     }
@@ -1539,12 +1559,16 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         if (auto found = program.enumerations->find(name); found != program.enumerations->end()) {
             const auto& e = *found->second;
             const auto* root = e.instance_of ? e.instance_of : &e;
-            if (share ? root->unsafe_share : root->unsafe_transfer) {
-                return override_holds(root->generics,
-                                      share ? root->share_needs : root->transfer_needs,
-                                      e.instance_args);
+            const bool opted = kind == MarkerKind::Share      ? root->unsafe_share
+                               : kind == MarkerKind::Transfer ? root->unsafe_transfer
+                                                              : root->unsafe_reload_safe;
+            if (opted) {
+                const auto& needs = kind == MarkerKind::Share      ? root->share_needs
+                                    : kind == MarkerKind::Transfer ? root->transfer_needs
+                                                                   : root->reload_safe_needs;
+                return override_holds(root->generics, needs, e.instance_args);
             }
-            if (!open.insert({name, share}).second) {
+            if (!open.insert({name, kind_id}).second) {
                 return true;
             }
             bool holds = true;
@@ -1554,23 +1578,29 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
                     break;
                 }
             }
-            open.erase({name, share});
+            open.erase({name, kind_id});
             return holds;
         }
     }
     // Scalars, bool, char, void and the other builtin leaves.
     return true;
 }
-bool marker_type(const Program& program, const Type& t, bool share) {
+bool marker_type(const Program& program, const Type& t, MarkerKind kind) {
     MarkerOpen open;
-    return marker_rule(program, t, share, open, nullptr);
+    return marker_rule(program, t, kind, open, nullptr);
 }
-// The E0863 tail: ": <path to the failing part>" or nothing.
-std::string marker_failure_tail(const Program& program, const Type& t, bool share) {
+bool marker_type(const Program& program, const Type& t, bool share) {
+    return marker_type(program, t, share ? MarkerKind::Share : MarkerKind::Transfer);
+}
+// The E0863/E0864 tail: ": <path to the failing part>" or nothing.
+std::string marker_failure_tail(const Program& program, const Type& t, MarkerKind kind) {
     MarkerOpen open;
     std::string why;
-    marker_rule(program, t, share, open, &why);
+    marker_rule(program, t, kind, open, &why);
     return why.empty() ? std::string() : ": " + why;
+}
+std::string marker_failure_tail(const Program& program, const Type& t, bool share) {
+    return marker_failure_tail(program, t, share ? MarkerKind::Share : MarkerKind::Transfer);
 }
 // R4-10 (D1010): why `t` does not copy, naming the first failing part ("" when it copies or
 // no part explains it). Mirrors copy eligibility (spec 9): linear, owners, `&mut`, a
@@ -1651,6 +1681,9 @@ std::string bound_failure_tail(const Program& program, const std::string& bound_
     }
     if (bound_name == "Share" || bound_name == "Transfer") {
         return marker_failure_tail(program, argument, bound_name == "Share");
+    }
+    if (bound_name == "ReloadSafe") {
+        return marker_failure_tail(program, argument, MarkerKind::ReloadSafe);
     }
     return {};
 }
@@ -2431,6 +2464,168 @@ std::string crux::instance_link_name(const std::string& base, const std::vector<
 std::pair<uint64_t, uint64_t> crux::reflect_type_id(const Type& t) {
     std::string key = "crux-type-id-1\n";
     canonical_type_text(t, key);
+    const Digest digest = hash_bytes(key);
+    auto read_be64 = [&](size_t at) -> uint64_t {
+        uint64_t v = 0;
+        for (size_t i = 0; i < 8; ++i) {
+            v = (v << 8) | static_cast<uint64_t>(digest[at + i]);
+        }
+        return v;
+    };
+    return {read_be64(0), read_be64(8)};
+}
+namespace crux {
+namespace {
+void structural_layout_key(const Program& program, const Type& t, std::set<std::string>& open,
+                           std::string& out) {
+    switch (t.form) {
+    case Type::Optional:
+        out += "?(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::SharedReference:
+        out += "&(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::MutableReference:
+        out += "&mut(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::Owner:
+        out += "own(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::Pointer:
+        out += "ptr(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::ConstPointer:
+        out += "cptr(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::Result:
+        out += "res(";
+        structural_layout_key(program, *t.element, open, out);
+        out += ',';
+        structural_layout_key(program, *t.error, open, out);
+        out += ')';
+        return;
+    case Type::Array:
+        out += "arr[";
+        out += std::to_string(t.length);
+        out += "](";
+        structural_layout_key(program, *t.element, open, out);
+        out += ')';
+        return;
+    case Type::Tuple:
+        out += "tup(";
+        if (t.params) {
+            for (size_t i = 0; i < t.params->size(); ++i) {
+                if (i) {
+                    out += ',';
+                }
+                structural_layout_key(program, (*t.params)[i], open, out);
+            }
+        }
+        out += ')';
+        return;
+    case Type::FnPointer:
+        out += "fn(";
+        if (t.params) {
+            for (size_t i = 0; i < t.params->size(); ++i) {
+                if (i) {
+                    out += ',';
+                }
+                structural_layout_key(program, (*t.params)[i], open, out);
+            }
+        }
+        out += "):";
+        structural_layout_key(program, *t.element, open, out);
+        return;
+    case Type::Interface:
+        out += "iface:";
+        out += t.name.str();
+        return;
+    case Type::Parameter:
+        out += "param:";
+        out += t.name.str();
+        return;
+    case Type::Named:
+        break;
+    }
+    const std::string key = t.name.str();
+    if (program.structures) {
+        if (auto found = program.structures->find(key); found != program.structures->end()) {
+            const auto& s = *found->second;
+            if (!open.insert(key).second) {
+                out += "cycle:" + s.name;
+                return;
+            }
+            out += s.c_union ? "cunion{" : s.c_layout ? "cstruct{" : "struct{";
+            out += s.name;
+            if (program.nominal_layouts) {
+                if (auto laid = program.nominal_layouts->find(key);
+                    laid != program.nominal_layouts->end()) {
+                    out += "#";
+                    out += std::to_string(laid->second.size);
+                    out += "/";
+                    out += std::to_string(laid->second.align);
+                }
+            }
+            out += ';';
+            for (const auto& f : s.fields) {
+                out += f.name;
+                out += ':';
+                structural_layout_key(program, f.type, open, out);
+                out += ';';
+            }
+            out += '}';
+            open.erase(key);
+            return;
+        }
+    }
+    if (program.enumerations) {
+        if (auto found = program.enumerations->find(key); found != program.enumerations->end()) {
+            const auto& e = *found->second;
+            if (!open.insert(key).second) {
+                out += "cycle:" + e.name;
+                return;
+            }
+            out += "enum{";
+            out += e.name;
+            out += ';';
+            for (const auto& v : e.variants) {
+                out += v.name;
+                out += '(';
+                for (size_t i = 0; i < v.fields.size(); ++i) {
+                    if (i) {
+                        out += ',';
+                    }
+                    out += v.fields[i].name;
+                    out += ':';
+                    structural_layout_key(program, v.fields[i].type, open, out);
+                }
+                out += ");";
+            }
+            out += '}';
+            open.erase(key);
+            return;
+        }
+    }
+    out += key;
+}
+} // namespace
+} // namespace crux
+std::pair<uint64_t, uint64_t> crux::reflect_layout_id(const Program& program, const Type& t) {
+    std::string key = "crux-layout-id-1\n";
+    std::set<std::string> open;
+    structural_layout_key(program, t, open, key);
     const Digest digest = hash_bytes(key);
     auto read_be64 = [&](size_t at) -> uint64_t {
         uint64_t v = 0;
@@ -3638,6 +3833,9 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         if (p.transfer_bound && !marker_type(program, argument, false)) {
             unmet("Transfer", "E0863");
         }
+        if (p.reload_safe_bound && !marker_type(program, argument, MarkerKind::ReloadSafe)) {
+            unmet("ReloadSafe", "E0864");
+        }
         for (size_t j = 0; j < p.interfaces.size(); ++j) {
             const auto* interface = p.interfaces[j].second;
             const auto& written =
@@ -3719,7 +3917,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         bool bounded = false;
         for (const auto& p : generics) {
             bounded = bounded || p.copy_bound || p.plain_bound || p.share_bound ||
-                      p.transfer_bound || !p.interfaces.empty();
+                      p.transfer_bound || p.reload_safe_bound || !p.interfaces.empty();
         }
         bool concrete = true;
         for (const auto& a : args) {
@@ -9491,6 +9689,9 @@ class Checker {
             if (p.transfer_bound && !marker_type(program, argument, false)) {
                 unmet("Transfer", "E0863");
             }
+            if (p.reload_safe_bound && !marker_type(program, argument, MarkerKind::ReloadSafe)) {
+                unmet("ReloadSafe", "E0864");
+            }
             // H9.2 (spec 14): a dylib symbol is a C code pointer or a raw data pointer; any other
             // F would read the address as a value of the wrong shape. A parameter argument (a
             // generic body) is checked where its instance is made.
@@ -13655,16 +13856,19 @@ class Checker {
         }
         e->kind = Expr::PointerMethod;
         e->text = name;
-        if (name == "type_id") {
+        if (name == "type_id" || name == "layout_id") {
+            const char* want = name == "layout_id" ? "LayoutId" : "TypeId";
             Type tid;
             for (const auto& [sname, st] : *program.structures) {
-                if (st->module_name == "std.reflect" && st->name == "TypeId") {
+                if (st->module_name == "std.reflect" && st->name == want) {
                     tid = Type{sname};
                     break;
                 }
             }
             if (tid.name == "void") {
-                s.fail("E9000", "internal error: std::reflect::TypeId not loaded", e->span);
+                s.fail("E9000",
+                       std::string("internal error: std::reflect::") + want + " not loaded",
+                       e->span);
             }
             e->type = std::move(tid);
         } else {
@@ -14070,7 +14274,7 @@ class Checker {
             return true;
         }
         if (name == "reflect_descriptor" || name == "reflect_kind" || name == "type_id" ||
-            name == "type_name") {
+            name == "layout_id" || name == "type_name") {
             reflect_builtin(e, name);
             return true;
         }
@@ -22256,10 +22460,11 @@ class Phases {
                 }
             } restore{program, scope};
             resolve_bounds(owner, a.bound, false);
-            if (a.bound.front().linear_bound) {
-                owner.source->fail(
-                    "E0901", "a linear bound on associated type '" + a.name + "' is not supported",
-                    a.span);
+            if (a.bound.front().linear_bound || a.bound.front().reload_safe_bound) {
+                owner.source->fail("E0901",
+                                   "a linear / ReloadSafe bound on associated type '" + a.name +
+                                       "' is not supported",
+                                   a.span);
             }
         }
         return &a.bound.front();
@@ -22383,8 +22588,8 @@ class Phases {
     // H4.1: a conformance to the builtin marker `Share` / `Transfer` (not a user item so named).
     static bool marker_override(const Unit& unit, const ConformanceDecl& decl) {
         const std::string path = decl.interface_type.name;
-        return (path == "Share" || path == "Transfer") && !decl.interface_type.args &&
-               !scope_item(unit, path);
+        return (path == "Share" || path == "Transfer" || path == "ReloadSafe") &&
+               !decl.interface_type.args && !scope_item(unit, path);
     }
     void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics,
                         bool function_bounds = false) {
@@ -22395,7 +22600,7 @@ class Phases {
             p.fn_signature.reset();
             p.fn_bound_mutable = p.fn_bound_once = false;
             p.copy_bound = p.plain_bound = false;
-            p.share_bound = p.transfer_bound = false;
+            p.share_bound = p.transfer_bound = p.reload_safe_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
             if (p.default_type) {
@@ -22479,8 +22684,11 @@ class Phases {
                 // H4.1: `Share` / `Transfer` = builtin marker bounds, satisfied exactly when
                 // the structural property holds (marker_type) or the type opts in unsafely. A
                 // user item of that name in scope (declared or imported) is not the builtin.
-                if ((path == "Share" || path == "Transfer") && !scope_item(unit, path)) {
-                    bool& flag = path == "Share" ? p.share_bound : p.transfer_bound;
+                if ((path == "Share" || path == "Transfer" || path == "ReloadSafe") &&
+                    !scope_item(unit, path)) {
+                    bool& flag = path == "Share"      ? p.share_bound
+                                 : path == "Transfer" ? p.transfer_bound
+                                                      : p.reload_safe_bound;
                     if (flag) {
                         source.fail("E0101", "duplicate bound '" + path + "'", p.span);
                     }
@@ -23469,7 +23677,7 @@ class Phases {
     void register_marker_overrides(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
-        std::set<std::pair<std::string, bool>> seen; // (type, share) already opted in
+        std::set<std::pair<std::string, uint8_t>> seen; // (type, marker) already opted in
         for (auto& decl : module.conformances) {
             const std::string path = decl.interface_type.name;
             if (!marker_override(unit, decl)) {
@@ -23479,13 +23687,14 @@ class Phases {
                                     "a bounded statement head (`Box<T: ops::Eq> impl ops::Eq;`) "
                                     "names a generic struct / enum of this module and all its "
                                     "parameters in order, or is `impl unsafe Share` / "
-                                    "`impl unsafe Transfer`",
+                                    "`impl unsafe Transfer` / `impl unsafe ReloadSafe`",
                                     decl.target_span);
                     });
                 }
                 continue;
             }
             each(source, decl, [&] {
+                const char* err_code = path == "ReloadSafe" ? "E0864" : "E0863";
                 if (!decl.unsafe_marker) {
                     std::string message = "'";
                     message += path;
@@ -23493,9 +23702,9 @@ class Phases {
                                "it safe anyway writes `impl unsafe ";
                     message += path;
                     message += "` with a `///` comment stating that invariant";
-                    source.fail("E0863", message, decl.interface_span);
+                    source.fail(err_code, message, decl.interface_span);
                 }
-                const bool share = path == "Share";
+                const uint8_t kind_id = path == "Share" ? 0 : path == "Transfer" ? 1 : 2;
                 const std::string target = decl.target.name.str();
                 Structure* structure = nullptr;
                 Enumeration* enumeration = nullptr;
@@ -23528,7 +23737,7 @@ class Phases {
                     structure = &module.structures[*decl.owner];
                     owner_span = structure->span;
                 }
-                if (!seen.insert({target, share}).second) {
+                if (!seen.insert({target, kind_id}).second) {
                     std::string message = "'";
                     message += target;
                     message += "' already opts in to ";
@@ -23547,7 +23756,7 @@ class Phases {
                     message += decl.statement ? "statement" : "declaration";
                     message += " stating the invariant that makes it ";
                     message += path;
-                    source.fail("E0863", message, decl.span);
+                    source.fail(err_code, message, decl.span);
                 }
                 const auto& generics = structure ? structure->generics : enumeration->generics;
                 std::vector<uint8_t> needs;
@@ -23555,12 +23764,27 @@ class Phases {
                     needs = marker_needs(unit, decl, generics);
                 }
                 if (structure) {
-                    (share ? structure->unsafe_share : structure->unsafe_transfer) = true;
-                    (share ? structure->share_needs : structure->transfer_needs) = std::move(needs);
+                    if (kind_id == 0) {
+                        structure->unsafe_share = true;
+                        structure->share_needs = std::move(needs);
+                    } else if (kind_id == 1) {
+                        structure->unsafe_transfer = true;
+                        structure->transfer_needs = std::move(needs);
+                    } else {
+                        structure->unsafe_reload_safe = true;
+                        structure->reload_safe_needs = std::move(needs);
+                    }
                 } else {
-                    (share ? enumeration->unsafe_share : enumeration->unsafe_transfer) = true;
-                    (share ? enumeration->share_needs : enumeration->transfer_needs) =
-                        std::move(needs);
+                    if (kind_id == 0) {
+                        enumeration->unsafe_share = true;
+                        enumeration->share_needs = std::move(needs);
+                    } else if (kind_id == 1) {
+                        enumeration->unsafe_transfer = true;
+                        enumeration->transfer_needs = std::move(needs);
+                    } else {
+                        enumeration->unsafe_reload_safe = true;
+                        enumeration->reload_safe_needs = std::move(needs);
+                    }
                 }
             });
         }
@@ -23580,17 +23804,19 @@ class Phases {
                 names.emplace_back(p.name, p.span);
                 uint8_t need = 0;
                 for (const auto& bound : p.bounds) {
-                    if ((bound != "Share" && bound != "Transfer") || scope_item(unit, bound) ||
-                        p.const_type) {
+                    if ((bound != "Share" && bound != "Transfer" && bound != "ReloadSafe") ||
+                        scope_item(unit, bound) || p.const_type) {
                         std::string message = "a marker statement bounds its parameters by "
-                                              "`Share` / `Transfer` only; '";
+                                              "`Share` / `Transfer` / `ReloadSafe` only; '";
                         message += p.name;
                         message += ": ";
                         message += bound;
                         message += "' is not a marker condition";
                         source.fail("E0863", message, p.span);
                     }
-                    need |= bound == "Share" ? marker_need_share : marker_need_transfer;
+                    need |= bound == "Share"      ? marker_need_share
+                            : bound == "Transfer" ? marker_need_transfer
+                                                  : marker_need_reload_safe;
                 }
                 any = any || need != 0;
                 needs.push_back(need);
@@ -24287,7 +24513,7 @@ class Phases {
         conditions.reserve(decl.statement_generics.size());
         for (const auto& p : decl.statement_generics) {
             if (p.copy_bound || p.plain_bound || p.share_bound || p.transfer_bound ||
-                p.fn_signature || (p.linear_bound && !p.linear)) {
+                p.reload_safe_bound || p.fn_signature || (p.linear_bound && !p.linear)) {
                 unit.source->fail("E0901",
                                   "a conditional conformance bound is an interface; marker and "
                                   "closure bounds are not implemented here",

@@ -671,8 +671,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             fn.store(pointer_method(e, nullptr), fn.field(dest, 0));
             return;
         }
-        if (e.text == "type_id") {
-            const auto [hi, lo] = reflect_type_id(e.cast_type);
+        if (e.text == "type_id" || e.text == "layout_id") {
+            const auto [hi, lo] = e.text == "layout_id" ? reflect_layout_id(program, e.cast_type)
+                                                        : reflect_type_id(e.cast_type);
             fn.store(fn.integer(types.i64(), std::to_string(hi)), fn.field(dest, 0));
             fn.store(fn.integer(types.i64(), std::to_string(lo)), fn.field(dest, 1));
             return;
@@ -1592,8 +1593,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     if (op == "type_name") {
         return text_view(reflect_type_name(e.cast_type));
     }
-    if (op == "type_id") {
-        const auto [hi, lo] = reflect_type_id(e.cast_type);
+    if (op == "type_id" || op == "layout_id") {
+        const auto [hi, lo] = op == "layout_id" ? reflect_layout_id(program, e.cast_type)
+                                                : reflect_type_id(e.cast_type);
         const auto i64 = types.i64();
         auto val = fn.poison(ir(e.type));
         val = fn.insert(val, fn.integer(i64, std::to_string(hi)), 0);

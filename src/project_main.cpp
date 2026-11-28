@@ -1755,6 +1755,11 @@ int run_project(int argc, char** argv) {
             const std::string library_kind =
                 report.command == "build" && !unit_tests && !bench_build ? entry.lib_kind
                                                                          : std::string();
+            if (library_kind == "reloadable" && release) {
+                throw cp::Error("PKG0001",
+                                "[lib] kind = \"reloadable\" is dev-only and cannot be built "
+                                "with --release");
+            }
             const bool windows_target = std::string_view(selected->os) == "windows";
             // RF2.b1: `[lib] header` (inside the package, project.cpp) -> `--emit-header`.
             std::string header;
@@ -1765,7 +1770,7 @@ int run_project(int argc, char** argv) {
             if (!checking) {
                 if (destination.empty() && !library_kind.empty()) {
                     const auto& stem = entry.lib_name.empty() ? entry.name : entry.lib_name;
-                    const bool shared = library_kind == "shared";
+                    const bool shared = library_kind == "shared" || library_kind == "reloadable";
                     destination =
                         root / ".crux/build" /
                         (profile_chain.empty() ? (release ? "release" : "dev")

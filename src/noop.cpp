@@ -377,13 +377,18 @@ bool library_products_missing(const TargetDescription& target, const std::string
     if (library == "static") {
         return false;
     }
-    if (library == "shared" && std::string_view(target.os) == "windows") {
+    if ((library == "shared" || library == "reloadable") &&
+        std::string_view(target.os) == "windows") {
         auto implib = output;
         implib.replace_extension(".lib");
         std::error_code ignored;
         if (!fs::is_regular_file(implib, ignored)) {
             return true;
         }
+    }
+    if (library == "reloadable") {
+        std::error_code ignored;
+        return !fs::is_regular_file(fs::path(output.string() + ".reload"), ignored);
     }
     return debug_pdb_missing(target, debug, output);
 }

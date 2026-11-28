@@ -984,7 +984,7 @@ struct GenericParam {
     // H2.3b (D575): the builtin marker bound `Plain` (spec section 15 Raw memory rule 7).
     bool plain_bound = false;
     // H4.1: the builtin marker bounds `Share` / `Transfer` (spec 12 rule 7), structural.
-    bool share_bound = false, transfer_bound = false;
+    bool share_bound = false, transfer_bound = false, reload_safe_bound = false;
     // c7 slice 5 (D737): a bound's written interface args (`T: ops::Mul<f32>`), parallel to
     // `bounds` (null = none written); the checker's resolved ones parallel `interfaces`
     // (leading written args only; the rest take the interface defaults, `Self` = the type).
@@ -1835,11 +1835,11 @@ struct Structure {
     bool c_opaque = false;
     // H4.1 (spec 12 rule 7, memory-model.md E): `impl unsafe Share` / `impl unsafe Transfer` in
     // the declaration's list: every instance has the marker whatever its fields hold.
-    bool unsafe_share = false, unsafe_transfer = false;
+    bool unsafe_share = false, unsafe_transfer = false, unsafe_reload_safe = false;
     // H4.1b (D-H4.2): the conditional statement `S<T: Transfer> impl unsafe Share;` grants the
     // marker to an instance whose argument i has the markers needs[i] names (MarkerNeed bits).
     // Empty with the flag set = every instance (the list form).
-    std::vector<uint8_t> share_needs = {}, transfer_needs = {};
+    std::vector<uint8_t> share_needs = {}, transfer_needs = {}, reload_safe_needs = {};
 };
 struct Variant {
     std::string name;
@@ -1890,11 +1890,15 @@ struct Enumeration {
     bool root_seen = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     // H4.1: as Structure (`enum E impl unsafe Share { .. }`); H4.1b conditions too.
-    bool unsafe_share = false, unsafe_transfer = false;
-    std::vector<uint8_t> share_needs = {}, transfer_needs = {};
+    bool unsafe_share = false, unsafe_transfer = false, unsafe_reload_safe = false;
+    std::vector<uint8_t> share_needs = {}, transfer_needs = {}, reload_safe_needs = {};
 };
 // H4.1b: the markers a conditional override needs of one type argument.
-enum MarkerNeed : uint8_t { marker_need_share = 1, marker_need_transfer = 2 };
+enum MarkerNeed : uint8_t {
+    marker_need_share = 1,
+    marker_need_transfer = 2,
+    marker_need_reload_safe = 4,
+};
 struct GlobalDeclaration {
     std::string name;
     Span span;
@@ -3000,6 +3004,7 @@ std::optional<std::string> reflect_descriptor(const Program& program, const Type
 uint32_t reflect_kind(const Program& program, const Type& t);
 // VG (G11): deterministic 128-bit BLAKE3 TypeId (hi, lo) and human type name of `t`.
 std::pair<uint64_t, uint64_t> reflect_type_id(const Type& t);
+std::pair<uint64_t, uint64_t> reflect_layout_id(const Program& program, const Type& t);
 std::string reflect_type_name(const Type& t);
 // DF.4a (E0208): how to end a value of `type`, which holds a linear value: names the first
 // linear type inside it and its consumers (`; consume it by moving it, or with L.finish`).

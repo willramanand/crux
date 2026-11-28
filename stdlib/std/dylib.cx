@@ -68,6 +68,22 @@ pub struct Library {
     handle: usize;
 }
 
+extern C fn crux_rt_host_table(): const void*;
+
+/// Binds this process's runtime allocator, stdout, and panic hooks into a reloadable library
+/// built with `--lib reloadable` (`crux_rt_bind_host`). Safe no-op if the library does not
+/// export `crux_rt_bind_host`.
+pub unsafe fn Library.bind_host_runtime(self: &Self) {
+    unsafe {
+        match self.symbol<extern C fn(const void*)>("crux_rt_bind_host") {
+            ok(sym) => {
+                sym.get()(crux_rt_host_table());
+            },
+            err(_) => {},
+        }
+    }
+}
+
 /// A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872).
 /// It borrows the library, so the library stays loaded while the symbol is in use.
 pub ref struct Symbol<F> {

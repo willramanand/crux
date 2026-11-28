@@ -621,8 +621,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             }
             const std::string& v = text->get();
             if (field.str() == "kind") {
-                if (v != "shared" && v != "static") {
-                    fail("PKG0001", "[lib] kind must be \"shared\" or \"static\"");
+                if (v != "shared" && v != "static" && v != "reloadable") {
+                    fail("PKG0001", "[lib] kind must be \"shared\", \"static\", or \"reloadable\"");
                 }
                 package.lib_kind = v;
             } else if (field.str() == "name") {
@@ -648,7 +648,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
             }
         }
         if (package.lib_kind.empty()) {
-            fail("PKG0001", "[lib] needs kind = \"shared\" or \"static\"");
+            fail("PKG0001", "[lib] needs kind = \"shared\", \"static\", or \"reloadable\"");
         }
     }
     // R6a.8 (D988): `[target.<alias>] libraries = ["user32"]`. Untrusted input: known target

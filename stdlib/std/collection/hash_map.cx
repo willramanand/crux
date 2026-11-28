@@ -163,6 +163,9 @@ Map<K: Share, V: Share> impl unsafe Share;
 /// `alloc` is Transfer (D860 carry), so moving the map moves its entries with it.
 Map<K: Transfer, V: Transfer> impl unsafe Transfer;
 
+/// ReloadSafe invariant: the map holds no DLL-local code pointers and owns its heap blocks cleanly when `K: ReloadSafe` and `V: ReloadSafe`.
+Map<K: ReloadSafe, V: ReloadSafe> impl unsafe ReloadSafe;
+
 /// The most entries `room` slots hold before a rebuild (7/8 load factor).
 fn limit(room: usize): usize {
     return room - room / 8;

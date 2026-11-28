@@ -37586,6 +37586,173 @@ fn main(): i32 {
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def test_ro7_reload_toolchain_layout_id_and_reload_safe(self):
+        # 1. reflect::layout_id<T>() invariance and sensitivity rows.
+        lid_dir = Path(tempfile.mkdtemp(dir=str(Path(self.fixture("module dummy;\nfn main(): i32 { return 0; }\n")).parent)))
+        try:
+            (lid_dir / "mod_a.cx").write_text(
+                "module mod_a;\n"
+                "pub struct State { pub a: i32; pub b: u64; }\n",
+                encoding="utf-8",
+            )
+            (lid_dir / "mod_b.cx").write_text(
+                "module mod_b;\n"
+                "pub struct State { pub a: i32; pub b: u64; }\n",
+                encoding="utf-8",
+            )
+            (lid_dir / "main.cx").write_text(
+                "module main;\n"
+                "import std::reflect;\n"
+                "import mod_a;\n"
+                "import mod_b;\n"
+                "struct Reordered { b: u64; a: i32; }\n"
+                "struct Retyped { a: i64; b: u64; }\n"
+                "struct Renamed { x: i32; b: u64; }\n"
+                "struct SameInner { a: i32; b: u64; }\n"
+                "fn main(): i32 {\n"
+                "    let la = reflect::layout_id<mod_a::State>();\n"
+                "    let lb = reflect::layout_id<mod_b::State>();\n"
+                "    if (la != lb) { return 1; }\n"
+                "    if (reflect::layout_id<Reordered>() == reflect::layout_id<SameInner>()) { return 2; }\n"
+                "    if (reflect::layout_id<Retyped>() == reflect::layout_id<SameInner>()) { return 3; }\n"
+                "    if (reflect::layout_id<Renamed>() == reflect::layout_id<SameInner>()) { return 4; }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            lid_exe = lid_dir / ("lid.exe" if os.name == "nt" else "lid")
+            res = self.invoke("build", lid_dir / "main.cx", "-o", lid_exe, "--format", "json")
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            self.assertEqual(subprocess.run([str(lid_exe)], capture_output=True, timeout=10 * SCALE).returncode, 0)
+        finally:
+            shutil.rmtree(lid_dir, ignore_errors=True)
+
+        # 2. ReloadSafe accepts primitives + owned containers, rejects fn ptr / ref / StringView / raw ptr.
+        good_rs = (
+            "module main;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::Map;\n"
+            "import std::string::String;\n"
+            "/// Safe opaque handle wrapper.\n"
+            "struct RawHandle impl unsafe ReloadSafe { ptr: u8*; }\n"
+            "struct GameState {\n"
+            "    tick: u64;\n"
+            "    name: String;\n"
+            "    items: ArrayList<u32>;\n"
+            "    scores: Map<i32, String>;\n"
+            "    handle: RawHandle;\n"
+            "}\n"
+            "fn assert_rs<T: ReloadSafe>() {}\n"
+            "fn main(): i32 {\n"
+            "    assert_rs<GameState>();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        self.accept(good_rs)
+
+        for bad_ty in (
+            "fn(i32): i32",
+            "std::string::StringView",
+            "u8*",
+            "&i32",
+        ):
+            bad_rs = (
+                "module main;\n"
+                "import std::string::StringView;\n"
+                f"ref struct Bad {{ f: {bad_ty}; }}\n"
+                "fn assert_rs<ref T: ReloadSafe>() {}\n"
+                "fn main(): i32 { assert_rs<Bad>(); return 0; }\n"
+            )
+            self.reject(bad_rs, "E0864")
+
+        iface_rs = (
+            "module main;\n"
+            "interface I { fn ping(self: &Self): i32; }\n"
+            "fn assert_rs<ref T: ReloadSafe>() {}\n"
+            "fn main(): i32 { assert_rs<&I>(); return 0; }\n"
+        )
+        self.reject(iface_rs, "E0864")
+
+        # 3. --lib reloadable refuses --release; builds unique PDB + .reload stamp even if old PDB locked.
+        rel_src = self.fixture(
+            "module guest;\n"
+            "import std::memory::core as memory;\n"
+            "struct BoxVal { pub v: u64; }\n"
+            "type BoxPtr = BoxVal*;\n"
+            "type MagicOwn = own BoxVal;\n"
+            "export C fn guest_alloc_magic(): u8* {\n"
+            "    unsafe {\n"
+            "        let o: MagicOwn = new BoxVal { v: 0x12345678 };\n"
+            "        return memory::transmute<u8*>(move o);\n"
+            "    }\n"
+            "}\n"
+            "export C fn guest_version(): i32 { return 11; }\n"
+        )
+        dll_out = rel_src.parent / ("guest.dll" if os.name == "nt" else "libguest.so")
+        rel_bad = self.invoke("build", rel_src, "--lib", "reloadable", "--release", "-o", dll_out, "--format", "json")
+        self.assertNotEqual(rel_bad.returncode, 0)
+        self.assertIn("E0005", rel_bad.stdout + rel_bad.stderr)
+
+        r1 = self.invoke("build", rel_src, "--lib", "reloadable", "--debug=full", "--trace-resources", "-o", dll_out, "--format", "json")
+        self.assertEqual(r1.returncode, 0, self.envelope(r1))
+        stamp = Path(str(dll_out) + ".reload")
+        self.assertTrue(stamp.exists())
+        nonce1 = stamp.read_text(encoding="utf-8").splitlines()[0].strip()
+
+        if os.name == "nt":
+            pdb1 = rel_src.parent / f"guest-{nonce1}.pdb"
+            self.assertTrue(pdb1.exists(), f"missing {pdb1}")
+            # Hold PDB open without delete sharing while modifying source and re-linking.
+            with open(pdb1, "rb") as _locked:
+                rel_src.write_text(
+                    rel_src.read_text(encoding="utf-8").replace("return 11;", "return 22;"),
+                    encoding="utf-8",
+                )
+                r2 = self.invoke("build", rel_src, "--lib", "reloadable", "--debug=full", "--trace-resources", "--no-incremental", "-o", dll_out, "--format", "json")
+                self.assertEqual(r2.returncode, 0, self.envelope(r2))
+            nonce2 = stamp.read_text(encoding="utf-8").splitlines()[0].strip()
+            self.assertNotEqual(nonce1, nonce2)
+            self.assertTrue((rel_src.parent / f"guest-{nonce2}.pdb").exists())
+
+        # 4. Host + reloadable DLL share runtime allocator table cleanly under --trace-resources.
+        host_src = self.fixture(
+            "module host;\n"
+            "import std::dylib::Library;\n"
+            "import std::memory::core as memory;\n"
+            "struct BoxVal { pub v: u64; }\n"
+            "type MagicOwn = own BoxVal;\n"
+            "fn main(): i32 {\n"
+            "    unsafe {\n"
+            f"        let lib = match Library.open(\"{str(dll_out).replace(chr(92), chr(92)*2)}\") {{\n"
+            "            ok(v) => move v,\n"
+            "            err(_) => { return 1; },\n"
+            "        };\n"
+            "        lib.bind_host_runtime();\n"
+            "        let ver = match lib.symbol<extern C fn(): i32>(\"guest_version\") {\n"
+            "            ok(s) => s.get(),\n"
+            "            err(_) => { return 3; },\n"
+            "        };\n"
+            "        if (ver() != 22 && ver() != 11) { return 4; }\n"
+            "        let mk = match lib.symbol<extern C fn(): u8*>(\"guest_alloc_magic\") {\n"
+            "            ok(s) => s.get(),\n"
+            "            err(_) => { return 5; },\n"
+            "        };\n"
+            "        let owned: MagicOwn = memory::transmute<MagicOwn>(mk());\n"
+            "        if (owned.v != 0x12345678) { return 6; }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        host_exe = host_src.parent / ("host.exe" if os.name == "nt" else "host")
+        h_res = self.invoke("build", host_src, "--trace-resources", "-o", host_exe, "--format", "json")
+        self.assertEqual(h_res.returncode, 0, self.envelope(h_res))
+        host_run = subprocess.run([str(host_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(host_run.returncode, 0, host_run.stderr)
+        allocs = [l for l in host_run.stderr.splitlines() if l.startswith("crux.alloc ")]
+        frees = [l for l in host_run.stderr.splitlines() if l.startswith("crux.free ")]
+        self.assertEqual(len(allocs), 1, host_run.stderr)
+        self.assertEqual(len(frees), 1, host_run.stderr)
+
 
 
 
