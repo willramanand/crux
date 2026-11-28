@@ -36,9 +36,9 @@ Partition partition(const Program& program, bool optimize) {
     const bool cross_unit = optimize && o2_cgus() == O2Cgus::module;
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];
-        for (const auto& f : unit->module.functions) {
+        auto add_fn = [&](const Function& f) {
             if (!f.generics.empty()) {
-                continue; // D115: generic bodies lower per instance (R4c c4)
+                return; // D115: generic bodies lower per instance (R4c c4)
             }
             result.functions.emplace(f.link_name, &f);
             if (cross_unit) {
@@ -48,6 +48,12 @@ Partition partition(const Program& program, bool optimize) {
                 // R9 step 4: an async fn's state-machine poll lowers beside it.
                 result.functions.emplace(f.async_poll->link_name, f.async_poll);
             }
+        };
+        for (const auto& f : unit->module.functions) {
+            add_fn(f);
+        }
+        for (const auto& fp : unit->module.synthesized_methods) {
+            add_fn(*fp);
         }
         for (const auto& c : unit->module.constants) {
             result.constants.emplace(c.link_name, &c);
@@ -75,6 +81,13 @@ Partition partition(const Program& program, bool optimize) {
                 if (f.async_poll) {
                     whole.fns.push_back({index, f.async_poll});
                 }
+            }
+            for (const auto& fp : program.units[index]->module.synthesized_methods) {
+                const auto& f = *fp;
+                if (!f.generics.empty()) {
+                    continue;
+                }
+                whole.fns.push_back({index, &f});
             }
         }
         result.cgus.push_back(std::move(whole));
@@ -115,11 +128,20 @@ Partition partition(const Program& program, bool optimize) {
                 result.cgus[first + bucket].fns.push_back({index, f.async_poll});
             }
         }
+        for (const auto& fp : unit.module.synthesized_methods) {
+            const auto& f = *fp;
+            if (!f.generics.empty()) {
+                continue;
+            }
+            const size_t bucket = static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
+            result.cgus[first + bucket].fns.push_back({index, &f});
+        }
         if (buckets > 1) {
             // Empty buckets are dropped, except that a unit without any function keeps its
             // (empty) bucket 0, so every unit still has a CGU. H4.3: a unit that declares a
             // static also keeps bucket 0, which defines it.
-            const bool any_function = !functions.empty();
+            const bool any_function =
+                !functions.empty() || !unit.module.synthesized_methods.empty();
             const bool has_static =
                 std::any_of(unit.module.globals.begin(), unit.module.globals.end(),
                             [](const auto& g) { return g.is_static; });
@@ -163,6 +185,11 @@ Partition partition(const Program& program, bool optimize) {
         for (const auto& f : unit->module.functions) {
             if (f.conformance_statement && f.generics.empty()) {
                 result.exported.insert(&f);
+            }
+        }
+        for (const auto& fp : unit->module.synthesized_methods) {
+            if (fp->conformance_statement && fp->generics.empty()) {
+                result.exported.insert(fp.get());
             }
         }
     }

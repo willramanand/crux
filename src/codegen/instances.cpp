@@ -30,7 +30,7 @@ static_assert(sizeof(Stmt) == 728, "Stmt changed: copy the new field in Instanti
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
 // D1106: package_only is checker-only visibility (skipped, like public_symbol).
 // UA.1: user_annotations (+32 bytes) copied in create().
-static_assert(sizeof(Function) == 2056,
+static_assert(sizeof(Function) == 2072,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -231,9 +231,9 @@ std::unordered_set<const Function*> expanding_generics(const Program& program) {
     using Node = std::pair<const Function*, size_t>;
     std::map<Node, std::vector<std::pair<Node, bool>>> edges;
     for (const auto& unit : program.units) {
-        for (const auto& f : unit->module.functions) {
+        auto add_edges = [&](const Function& f) {
             if (f.generics.empty() || !f.body) {
-                continue;
+                return;
             }
             auto visit = [&](const Expr& e) {
                 if (!e.instance_call) {
@@ -250,6 +250,12 @@ std::unordered_set<const Function*> expanding_generics(const Program& program) {
                 }
             };
             walk_stmt(*f.body, visit);
+        };
+        for (const auto& f : unit->module.functions) {
+            add_edges(f);
+        }
+        for (const auto& fp : unit->module.synthesized_methods) {
+            add_edges(*fp);
         }
     }
     std::unordered_set<const Function*> expanding;
@@ -295,6 +301,10 @@ class Instantiator {
                     unit_of.emplace(f.async_poll, u);
                     unit_of_link.emplace(f.async_poll->link_name, u);
                 }
+            }
+            for (const auto& fp : program.units[u]->module.synthesized_methods) {
+                unit_of.emplace(fp.get(), u);
+                unit_of_link.emplace(fp->link_name, u);
             }
         }
     }
@@ -718,6 +728,16 @@ class Instantiator {
                 continue;
             }
             for (const auto& f : unit->module.functions) {
+                if (f.name == qualified && f.owner_generics == f.generics.size() &&
+                    f.owner_generics == args->size()) {
+                    auto call = std::make_shared<InstanceCall>();
+                    call->generic = &f;
+                    call->args = *args;
+                    return call;
+                }
+            }
+            for (const auto& fp : unit->module.synthesized_methods) {
+                const auto& f = *fp;
                 if (f.name == qualified && f.owner_generics == f.generics.size() &&
                     f.owner_generics == args->size()) {
                     auto call = std::make_shared<InstanceCall>();
@@ -1804,8 +1824,19 @@ void place_instances_in(const Program& program, Partition& result) {
                             result.exported.insert(&g);
                         }
                     }
+                    for (const auto& gp : program.units[u]->module.synthesized_methods) {
+                        if (gp->generics.empty()) {
+                            result.exported.insert(gp.get());
+                        }
+                    }
                     break;
                 }
+            }
+        }
+        for (const auto& fp : program.units[u]->module.synthesized_methods) {
+            if (!fp->generics.empty() || (fp->body && contains_const_for_tree(*fp->body))) {
+                any = true;
+                break;
             }
         }
     }

@@ -1669,6 +1669,12 @@ struct Function {
     // SA.6 slice 3 (D-C296): `@runtime::builtin fn f(..);` in shipped std: no body, the
     // compiler provides the semantics (std::memory intrinsics); calls bind by this flag.
     bool builtin = false;
+    // UA.4 (L7 / D648): generic `$default$I.m` body template synthesized from an interface method
+    // with `{ .. }`, and per-conformance `default_needs_record` when `Self` hits `meta::Record`.
+    bool default_body_template = false;
+    bool default_needs_record = false;
+    bool has_default_body = false;
+    Function* default_template = nullptr;
     // Parser recovery (R3b.2, D227). placeholder: the signature failed to parse; the name is
     // kept (poisoned) so uses abort silently instead of reporting an unknown name. partial_body:
     // the body needed a resync; the signature checks and stays callable, the body is not checked.
@@ -2090,6 +2096,9 @@ struct TypeAlias {
 struct Module {
     std::string name;
     std::vector<Function> functions;
+    // UA.4: per-conformance forwarding methods synthesized for inherited interface default bodies
+    // (heap-allocated so Function* never invalidates after creation).
+    std::vector<std::unique_ptr<Function>> synthesized_methods;
     std::vector<Constant> constants;
     std::vector<TypeAlias> aliases;
     std::vector<Import> imports;

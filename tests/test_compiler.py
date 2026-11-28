@@ -39704,6 +39704,318 @@ fn main(): i32 {
         )
         self.assertEqual(m_tail, h_tail)
 
+    def test_ua4_default_bodies_and_derivation(self):
+        # 1. Standard L7 default bodies (calls another requirement method) across struct, enum,
+        # statement impl on a primitive, and hand override winning over default body.
+        l7_src = (
+            'module main;\n'
+            'interface Eq {\n'
+            '    fn eq(self: &Self, other: &Self): bool;\n'
+            '    fn ne(self: &Self, other: &Self): bool {\n'
+            '        return !self.eq(other);\n'
+            '    }\n'
+            '}\n'
+            'struct Point impl Eq {\n'
+            '    pub x: i32;\n'
+            '    pub y: i32;\n'
+            '}\n'
+            'fn Point.eq(self: &Point, other: &Point): bool {\n'
+            '    return self.x == other.x && self.y == other.y;\n'
+            '}\n'
+            'struct AlwaysDiff impl Eq {\n'
+            '    pub v: i32;\n'
+            '}\n'
+            'fn AlwaysDiff.eq(self: &AlwaysDiff, other: &AlwaysDiff): bool { return self.v == other.v; }\n'
+            'fn AlwaysDiff.ne(self: &AlwaysDiff, other: &AlwaysDiff): bool { return true; }\n'
+            'enum Color impl Eq { Red, Blue }\n'
+            'fn Color.eq(self: &Color, other: &Color): bool {\n'
+            '    match (self) {\n'
+            '        .Red => { match (other) { .Red => { return true; }, .Blue => { return false; } } },\n'
+            '        .Blue => { match (other) { .Red => { return false; }, .Blue => { return true; } } },\n'
+            '    }\n'
+            '}\n'
+            'i32 impl Eq;\n'
+            'fn i32.eq(self: &i32, other: &i32): bool { return *self == *other; }\n'
+            'fn main(): i32 {\n'
+            '    let p1 = Point { x: 1, y: 2 };\n'
+            '    let p2 = Point { x: 1, y: 3 };\n'
+            '    if (!p1.ne(&p2)) { return 1; }\n'
+            '    if (p1.ne(&p1)) { return 2; }\n'
+            '    let d = AlwaysDiff { v: 5 };\n'
+            '    if (!d.ne(&d)) { return 3; }\n'
+            '    let r = Color.Red;\n'
+            '    let b = Color.Blue;\n'
+            '    if (!r.ne(&b) || r.ne(&r)) { return 4; }\n'
+            '    let x: i32 = 7;\n'
+            '    let y: i32 = 8;\n'
+            '    if (!x.ne(&y) || x.ne(&x)) { return 5; }\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        for tag, opt_flag in (('O0', '--opt-level=0'), ('O2', '--opt-level=2')):
+            l7_exe = WORK / f'ua4-l7-{tag}.exe'
+            p = self.module_fixture({'main.cx': l7_src})
+            r = self.invoke('build', p, opt_flag, '-o', l7_exe, '--format', 'json')
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            self.assertEqual(subprocess.run([str(l7_exe)]).returncode, 0, tag)
+
+        # 2. Derived `const for` default bodies + nested structs (zero per-struct code) + hand
+        # impl override on Chunk nested inside a derived Packet + generic struct conformance +
+        # cross-module inheritance + dyn dispatch (`&Packet as &net::Encode`).
+        net_cx = (
+            'module net;\n'
+            'import std::meta;\n'
+            'pub enum DecodeError { Truncated, Invalid }\n'
+            '@meta::annotation("field") pub struct Bits { pub bits: u8; }\n'
+            '@meta::annotation("field") pub struct Skip {}\n'
+            'pub struct Buf {\n'
+            '    pub data: u8[256];\n'
+            '    pub len: usize;\n'
+            '    pub pos: usize;\n'
+            '}\n'
+            'pub fn Buf.new(): Buf { return Buf { data: [0; 256], len: 0, pos: 0 }; }\n'
+            'pub fn Buf.push_u8(self: &mut Buf, v: u8) {\n'
+            '    if (self.len < 256) { self.data[self.len] = v; self.len += 1; }\n'
+            '}\n'
+            'pub fn Buf.pop_u8(self: &mut Buf): u8 fails DecodeError {\n'
+            '    if (self.pos >= self.len) { return err(DecodeError.Truncated); }\n'
+            '    let out = self.data[self.pos];\n'
+            '    self.pos += 1;\n'
+            '    return ok(out);\n'
+            '}\n'
+            'pub interface Encode {\n'
+            '    fn encode(self: &Self, w: &mut Buf) {\n'
+            '        const for <F: Encode>(f in meta::fields<Self>()) {\n'
+            '            if (f.has<Skip>()) { continue; }\n'
+            '            if let b = f.annotation<Bits>() {\n'
+            '                if let x = f.get_if<u32>(self) {\n'
+            '                    w.push_u8(((*x) & (((1 as u32) << (b.bits as u32)) - 1)) as u8);\n'
+            '                    continue;\n'
+            '                }\n'
+            '            }\n'
+            '            f.get(self).encode(w);\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+            'pub interface Decode {\n'
+            '    fn decode(self: &mut Self, r: &mut Buf) fails DecodeError {\n'
+            '        return read<Self>(r, self);\n'
+            '    }\n'
+            '}\n'
+            'pub fn read<T: meta::Record>(r: &mut Buf, v: &mut T) fails DecodeError {\n'
+            '    const for <F: Decode>(f in meta::fields<T>()) {\n'
+            '        if (f.has<Skip>()) { continue; }\n'
+            '        if let b = f.annotation<Bits>() {\n'
+            '            if let x = f.get_mut_if<u32>(v) {\n'
+            '                let raw = try r.pop_u8();\n'
+            '                *x = (raw as u32) & (((1 as u32) << (b.bits as u32)) - 1);\n'
+            '                continue;\n'
+            '            }\n'
+            '        }\n'
+            '        try f.get_mut(v).decode(r);\n'
+            '    }\n'
+            '    return ok();\n'
+            '}\n'
+            'u8 impl Encode, Decode;\n'
+            'u16 impl Encode, Decode;\n'
+            'u32 impl Encode, Decode;\n'
+            'pub fn u8.encode(self: &u8, w: &mut Buf) { w.push_u8(*self); }\n'
+            'pub fn u8.decode(self: &mut u8, r: &mut Buf) fails DecodeError { *self = try r.pop_u8(); return ok(); }\n'
+            'pub fn u16.encode(self: &u16, w: &mut Buf) {\n'
+            '    w.push_u8(((*self) & 255) as u8);\n'
+            '    w.push_u8((((*self) >> 8) & 255) as u8);\n'
+            '}\n'
+            'pub fn u16.decode(self: &mut u16, r: &mut Buf) fails DecodeError {\n'
+            '    let lo = (try r.pop_u8()) as u16;\n'
+            '    let hi = (try r.pop_u8()) as u16;\n'
+            '    *self = lo | (hi << 8);\n'
+            '    return ok();\n'
+            '}\n'
+            'pub fn u32.encode(self: &u32, w: &mut Buf) {\n'
+            '    w.push_u8(((*self) & 255) as u8);\n'
+            '    w.push_u8((((*self) >> 8) & 255) as u8);\n'
+            '    w.push_u8((((*self) >> 16) & 255) as u8);\n'
+            '    w.push_u8((((*self) >> 24) & 255) as u8);\n'
+            '}\n'
+            'pub fn u32.decode(self: &mut u32, r: &mut Buf) fails DecodeError {\n'
+            '    let b0 = (try r.pop_u8()) as u32;\n'
+            '    let b1 = (try r.pop_u8()) as u32;\n'
+            '    let b2 = (try r.pop_u8()) as u32;\n'
+            '    let b3 = (try r.pop_u8()) as u32;\n'
+            '    *self = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);\n'
+            '    return ok();\n'
+            '}\n'
+        )
+        model_cx = (
+            'module model;\n'
+            'import net;\n'
+            'pub struct Inner impl net::Encode, net::Decode {\n'
+            '    @net::Bits { bits: 5 } pub flags: u32;\n'
+            '    pub seq: u16;\n'
+            '}\n'
+            'pub struct Chunk impl net::Encode, net::Decode {\n'
+            '    pub blocks: u16[4];\n'
+            '}\n'
+            'pub fn Chunk.encode(self: &Self, w: &mut net::Buf) {\n'
+            '    // Hand override: write run-length tag (0xAA) + uniform block or raw 4 blocks.\n'
+            '    w.push_u8(0xAA);\n'
+            '    var i: usize = 0;\n'
+            '    while (i < 4) { self.blocks[i].encode(w); i += 1; }\n'
+            '}\n'
+            'pub fn Chunk.decode(self: &mut Self, r: &mut net::Buf) fails net::DecodeError {\n'
+            '    let marker = try r.pop_u8();\n'
+            '    if (marker != 0xAA) { return err(net::DecodeError.Invalid); }\n'
+            '    var i: usize = 0;\n'
+            '    while (i < 4) { try self.blocks[i].decode(r); i += 1; }\n'
+            '    return ok();\n'
+            '}\n'
+            'pub struct Packet impl net::Encode, net::Decode {\n'
+            '    pub id: u32;\n'
+            '    pub inner: Inner;\n'
+            '    @net::Skip pub cached: u32;\n'
+            '    pub chunk: Chunk;\n'
+            '}\n'
+            'pub struct Pair<T> impl net::Encode, net::Decode {\n'
+            '    pub first: T;\n'
+            '    pub second: T;\n'
+            '}\n'
+        )
+        main_cx = (
+            'module main;\n'
+            'import model;\n'
+            'import net;\n'
+            'fn encode_dyn(item: &net::Encode, w: &mut net::Buf) { item.encode(w); }\n'
+            'fn main(): i32 {\n'
+            '    let src = model::Packet {\n'
+            '        id: 0x12345678,\n'
+            '        inner: model::Inner { flags: 19, seq: 513 },\n'
+            '        cached: 999,\n'
+            '        chunk: model::Chunk { blocks: [11, 22, 33, 44] },\n'
+            '    };\n'
+            '    var w = net::Buf.new();\n'
+            '    encode_dyn(&src, &mut w);\n'
+            '    var dst = model::Packet {\n'
+            '        id: 0,\n'
+            '        inner: model::Inner { flags: 0, seq: 0 },\n'
+            '        cached: 4242,\n'
+            '        chunk: model::Chunk { blocks: [0, 0, 0, 0] },\n'
+            '    };\n'
+            '    match dst.decode(&mut w) {\n'
+            '        ok() => {},\n'
+            '        err(_) => { return 1; },\n'
+            '    }\n'
+            '    if (dst.id != src.id || dst.inner.flags != 19 || dst.inner.seq != 513) { return 2; }\n'
+            '    if (dst.cached != 4242) { return 3; }\n'
+            '    if (dst.chunk.blocks[0] != 11 || dst.chunk.blocks[3] != 44) { return 4; }\n'
+            '    let pair = model::Pair<u32> { first: 100, second: 200 };\n'
+            '    var w2 = net::Buf.new();\n'
+            '    pair.encode(&mut w2);\n'
+            '    var p2 = model::Pair<u32> { first: 0, second: 0 };\n'
+            '    match p2.decode(&mut w2) {\n'
+            '        ok() => {},\n'
+            '        err(_) => { return 5; },\n'
+            '    }\n'
+            '    if (p2.first != 100 || p2.second != 200) { return 6; }\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        derive_src = self.module_fixture({'net.cx': net_cx, 'model.cx': model_cx, 'main.cx': main_cx})
+        for tag, opt_flag in (('O0', '--opt-level=0'), ('O2', '--opt-level=2')):
+            d_exe = WORK / f'ua4-derive-{tag}.exe'
+            r = self.invoke('build', derive_src, opt_flag, '-o', d_exe, '--format', 'json')
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            self.assertEqual(subprocess.run([str(d_exe)]).returncode, 0, tag)
+
+        # 3a. Error-at-conformance: E0806 lands on `struct Bad impl net::Encode` even if uncalled.
+        bad_field_cx = (
+            'module main;\n'
+            'import net;\n'
+            'struct Blob { pub x: u8; }\n'
+            'struct Bad impl net::Encode {\n'
+            '    pub blob: Blob;\n'
+            '}\n'
+            'fn main() {}\n'
+        )
+        bf_src = self.module_fixture({'net.cx': net_cx, 'main.cx': bad_field_cx})
+        bf_res = self.invoke('check', bf_src, '--format', 'json')
+        self.assertNotEqual(bf_res.returncode, 0)
+        bf_diags = json.loads(bf_res.stdout)['diagnostics']
+        self.assertEqual(bf_diags[0]['code'], 'E0806')
+        self.assertEqual(bf_diags[0]['primary_span']['start_line'], 4)
+
+        # 3b. Error-at-conformance: enum inheriting `const for` default body fails E0102 at impl.
+        bad_enum_cx = (
+            'module main;\n'
+            'import net;\n'
+            'enum BadKind impl net::Decode { A, B }\n'
+            'fn main() {}\n'
+        )
+        be_src = self.module_fixture({'net.cx': net_cx, 'main.cx': bad_enum_cx})
+        be_res = self.invoke('check', be_src, '--format', 'json')
+        self.assertNotEqual(be_res.returncode, 0)
+        be_diags = json.loads(be_res.stdout)['diagnostics']
+        self.assertEqual(be_diags[0]['code'], 'E0102')
+        self.assertIn('meta::Record', be_diags[0]['message'])
+        self.assertEqual(be_diags[0]['primary_span']['start_line'], 3)
+
+        # 3c. Check-once error inside a default body reported with zero conformances.
+        self.reject(
+            'module main;\n'
+            'interface BadIface {\n'
+            '    fn m(self: &Self): i32 { let n: i32 = "bad"; return n; }\n'
+            '}\n'
+            'fn main() {}\n',
+            'E0102', 'error')
+
+        # 3d. E0416 when two interfaces both provide a default body for the same method name.
+        self.reject(
+            'module main;\n'
+            'interface A { fn ping(self: &Self): i32 { return 1; } }\n'
+            'interface B { fn ping(self: &Self): i32 { return 2; } }\n'
+            'struct S impl A, B {}\n'
+            'fn main() {}\n',
+            'E0416', 'error')
+
+        # 4. Cache invalidation: editing a default body rekeys builds reusing --cache-root.
+        rekey_dir = WORK / 'ua4_rekey'
+        if rekey_dir.exists():
+            shutil.rmtree(rekey_dir)
+        rekey_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = WORK / 'ua4_rekey_cache'
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir)
+        iface_p = rekey_dir / 'iface.cx'
+        rmain_p = rekey_dir / 'main.cx'
+        iface_p.write_text(
+            'module iface;\n'
+            'pub interface Tag {\n'
+            '    fn code(self: &Self): i32 { return 10; }\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        rmain_p.write_text(
+            'module main;\n'
+            'import iface;\n'
+            'struct S impl iface::Tag {}\n'
+            'fn main(): i32 { let s = S {}; return s.code(); }\n',
+            encoding='utf-8',
+        )
+        rekey_exe = WORK / 'ua4-rekey.exe'
+        r1 = self.invoke('build', rmain_p, '-o', rekey_exe, '--cache-root', cache_dir, '--format', 'json')
+        self.assertEqual(r1.returncode, 0, self.envelope(r1))
+        self.assertEqual(subprocess.run([str(rekey_exe)]).returncode, 10)
+        iface_p.write_text(
+            'module iface;\n'
+            'pub interface Tag {\n'
+            '    fn code(self: &Self): i32 { return 20; }\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        r2 = self.invoke('build', rmain_p, '-o', rekey_exe, '--cache-root', cache_dir, '--format', 'json')
+        self.assertEqual(r2.returncode, 0, self.envelope(r2))
+        self.assertEqual(subprocess.run([str(rekey_exe)]).returncode, 20)
+
+
 
 
 

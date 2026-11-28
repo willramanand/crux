@@ -6308,6 +6308,9 @@ void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& 
                        bool function_bounds) {
     auto& source = *unit.source;
     for (auto& p : generics) {
+        if (!p.interfaces.empty() && p.bounds.empty()) {
+            continue;
+        }
         p.interfaces.clear();
         p.interface_args.clear();
         p.fn_signature.reset();
@@ -6608,10 +6611,24 @@ class Checker {
         Unit* unit = nullptr;
         Span call_span;
     };
+    struct GenericCallEdge {
+        const Function* caller = nullptr;
+        const Function* callee = nullptr;
+        std::vector<Type> args;
+    };
 
   private:
     std::vector<ConstForReq> fn_const_for_reqs;
     std::vector<ConcreteGenericCall> concrete_generic_calls;
+    std::vector<GenericCallEdge> generic_call_edges;
+    bool is_self_record_ok(const Type& t) {
+        if (current_function && current_function->default_body_template &&
+            t.form == Type::Parameter && t.name == "Self") {
+            const_cast<Function*>(current_function)->default_needs_record = true;
+            return true;
+        }
+        return false;
+    }
     // The `extern C let / var` binding id at the root of place `e`, or -1.
     int foreign_root(const Expr& e) const {
         const Expr* root = &e;
@@ -10146,7 +10163,8 @@ class Checker {
             if (p.reload_safe_bound && !marker_type(program, argument, MarkerKind::ReloadSafe)) {
                 unmet("ReloadSafe", "E0864");
             }
-            if (p.record_bound && !is_meta_record(program, argument)) {
+            if (p.record_bound && !is_meta_record(program, argument) &&
+                !is_self_record_ok(argument)) {
                 unmet("meta::Record", "E0102");
             }
             // H9.2 (spec 14): a dylib symbol is a C code pointer or a raw data pointer; any other
@@ -10253,6 +10271,9 @@ class Checker {
             if (!program.navigating && !f.builtin) {
                 concrete_generic_calls.push_back({&f, call->args, &unit, e->span});
             }
+        } else if (current_function && !current_function->generics.empty() && !program.navigating &&
+                   !f.builtin) {
+            generic_call_edges.push_back({current_function, &f, call->args});
         }
         e->instance_call = std::move(call);
         ++program.body_effects; // P2 b4
@@ -10300,28 +10321,39 @@ class Checker {
         std::vector<Function*> qualified;
         const Module* qualified_home = nullptr;
         for (auto* home : homes) {
-            for (auto& g : home->functions) {
-                if (!g.conformance_statement || !g.method_type || *g.method_type != type ||
-                    g.name.substr(g.name.rfind('.') + 1) != name || &g == match) {
-                    continue;
-                }
-                if (g.conformance_qualifier) {
-                    if (std::ranges::find(qualified, &g) == qualified.end()) {
-                        qualified.push_back(&g);
-                        qualified_home = qualified_home ? qualified_home : home;
+            auto scan_impl = [&](auto& list) {
+                for (auto& item : list) {
+                    Function& g = [&]() -> Function& {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
+                            return item;
+                        } else {
+                            return *item;
+                        }
+                    }();
+                    if (!g.conformance_statement || !g.method_type || *g.method_type != type ||
+                        g.name.substr(g.name.rfind('.') + 1) != name || &g == match) {
+                        continue;
                     }
-                    continue;
+                    if (g.conformance_qualifier) {
+                        if (std::ranges::find(qualified, &g) == qualified.end()) {
+                            qualified.push_back(&g);
+                            qualified_home = qualified_home ? qualified_home : home;
+                        }
+                        continue;
+                    }
+                    if (match) {
+                        s.fail("E0101",
+                               "method '" + name + "' of " + display_type(type) +
+                                   " is ambiguous: impls in modules " + match_home->name + " and " +
+                                   home->name,
+                               span);
+                    }
+                    match = &g;
+                    match_home = home;
                 }
-                if (match) {
-                    s.fail("E0101",
-                           "method '" + name + "' of " + display_type(type) +
-                               " is ambiguous: impls in modules " + match_home->name + " and " +
-                               home->name,
-                           span);
-                }
-                match = &g;
-                match_home = home;
-            }
+            };
+            scan_impl(home->functions);
+            scan_impl(home->synthesized_methods);
         }
         if (!match && !qualified.empty() && qualified_home) {
             if (auto* f = qualified_candidate(qualified, *qualified_home, display_type(type), name,
@@ -10354,26 +10386,43 @@ class Checker {
                 continue;
             }
             std::vector<Function*> qualified;
-            for (auto& f : target->module.functions) {
-                // An instance also takes its template's impl methods (local only, D479).
-                if ((f.conformance_statement && !e->second->instance_of) ||
-                    f.name != qualified_name) {
-                    continue;
+            Function* direct = nullptr;
+            auto scan_enum = [&](auto& list) {
+                for (auto& item : list) {
+                    Function& f = [&]() -> Function& {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
+                            return item;
+                        } else {
+                            return *item;
+                        }
+                    }();
+                    // An instance also takes its template's impl methods (local only, D479).
+                    if ((f.conformance_statement && !e->second->instance_of) ||
+                        f.name != qualified_name) {
+                        continue;
+                    }
+                    if (e->second->module_name != module.name && !e->second->public_symbol) {
+                        s.fail("E0111",
+                               "containing type is private to module " + named->module_name, span);
+                    }
+                    // A qualified member (IS1 A6) answers `v.m()` like find_method's (D719).
+                    if (f.conformance_qualifier) {
+                        qualified.push_back(&f);
+                        continue;
+                    }
+                    if (&target->module != &module &&
+                        (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
+                        s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                    }
+                    if (!direct) {
+                        direct = usable(&f);
+                    }
                 }
-                if (e->second->module_name != module.name && !e->second->public_symbol) {
-                    s.fail("E0111", "containing type is private to module " + named->module_name,
-                           span);
-                }
-                // A qualified member (IS1 A6) answers `v.m()` like find_method's (D719).
-                if (f.conformance_qualifier) {
-                    qualified.push_back(&f);
-                    continue;
-                }
-                if (&target->module != &module &&
-                    (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
-                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
-                }
-                return usable(&f);
+            };
+            scan_enum(target->module.functions);
+            scan_enum(target->module.synthesized_methods);
+            if (direct) {
+                return direct;
             }
             if (auto* f = qualified_candidate(qualified, target->module, named->name, name, span)) {
                 return f;
@@ -10606,19 +10655,36 @@ class Checker {
             // IS1 A6 (D701): qualified members `fn T.I<A>.m` answer `v.m()` only when one
             // is the sole candidate; two -> E0416 naming the qualified call.
             std::vector<Function*> qualified;
-            for (auto& f : target->module.functions) {
-                if (f.name != qualified_name) {
-                    continue;
+            Function* direct = nullptr;
+            auto scan_struct = [&](auto& list) {
+                for (auto& item : list) {
+                    Function& f = [&]() -> Function& {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
+                            return item;
+                        } else {
+                            return *item;
+                        }
+                    }();
+                    if (f.name != qualified_name) {
+                        continue;
+                    }
+                    if (f.conformance_qualifier) {
+                        qualified.push_back(&f);
+                        continue;
+                    }
+                    if (&target->module != &module &&
+                        (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
+                        s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                    }
+                    if (!direct) {
+                        direct = usable(&f);
+                    }
                 }
-                if (f.conformance_qualifier) {
-                    qualified.push_back(&f);
-                    continue;
-                }
-                if (&target->module != &module &&
-                    (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
-                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
-                }
-                return usable(&f);
+            };
+            scan_struct(target->module.functions);
+            scan_struct(target->module.synthesized_methods);
+            if (direct) {
+                return direct;
             }
             if (auto* f = qualified_candidate(qualified, target->module, named->name, name, span)) {
                 return f;
@@ -12152,6 +12218,12 @@ class Checker {
                 if (f.name == named->name + '.' + name && !f.parameters.empty() &&
                     f.parameters[0].name == "self") {
                     return f.parameters[0].type.form == Type::MutableReference;
+                }
+            }
+            for (const auto& fp : target->module.synthesized_methods) {
+                if (fp->name == named->name + '.' + name && !fp->parameters.empty() &&
+                    fp->parameters[0].name == "self") {
+                    return fp->parameters[0].type.form == Type::MutableReference;
                 }
             }
         }
@@ -14373,7 +14445,7 @@ class Checker {
                    e->span);
         }
         const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
-        if (!is_meta_record(program, t)) {
+        if (!is_meta_record(program, t) && !is_self_record_ok(t)) {
             s.fail("E0102",
                    "type " + display_type(t) +
                        " does not implement meta::Record (expected a `struct` or `c struct`)",
@@ -19375,7 +19447,7 @@ class Checker {
             }
             const Type target =
                 resolve_local((*st.expr->type_args)[0].type, (*st.expr->type_args)[0].span);
-            if (!is_meta_record(program, target)) {
+            if (!is_meta_record(program, target) && !is_self_record_ok(target)) {
                 s.fail("E0102",
                        "type " + display_type(target) +
                            " does not implement meta::Record (expected a `struct` or `c struct`)",
@@ -20890,6 +20962,9 @@ class Checker {
     }
     const std::vector<ConcreteGenericCall>& concrete_calls() const {
         return concrete_generic_calls;
+    }
+    const std::vector<GenericCallEdge>& generic_edges() const {
+        return generic_call_edges;
     }
     // Bodies, one recovery each (D201): a failed body restores the checker's block state and
     // the next function starts clean. Functions whose signature failed are skipped.
@@ -22831,10 +22906,21 @@ class Phases {
             }
             if (types_dump) {
                 end_fields_unit(program, *types_dump, index);
+            }
+        }
+        // Requirement types and default body templates resolve across every unit BEFORE any
+        // unit's functions, statements, or conformances run (units_in_index_order starts at unit
+        // 0).
+        for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
+            auto& unit = program.units[index];
+            if (types_dump) {
+                // P3.4b s4: this unit's requirement diagnostics join its signatures section.
                 begin_fields_dump(program, *types_dump, index);
             }
-            // Requirement types resolve at the interface, implemented or not (c2 slice 3).
-            for (auto& interface : unit->module.interfaces) {
+            std::vector<std::tuple<size_t, size_t, size_t>> default_templates;
+            for (size_t iface_idx = 0; iface_idx < unit->module.interfaces.size(); ++iface_idx) {
+                auto& interface = unit->module.interfaces[iface_idx];
                 each(*unit->source, interface, [&] {
                     for (const auto& r : interface.requirements) {
                         for (const auto& parameter : r.parameters) {
@@ -22849,7 +22935,79 @@ class Phases {
                         associated_type_bound(*unit, a); // R4-2: bounds resolve, used or not
                     }
                 });
+                if (interface.poisoned) {
+                    continue;
+                }
+                for (size_t req_idx = 0; req_idx < interface.requirements.size(); ++req_idx) {
+                    auto& r = interface.requirements[req_idx];
+                    if (!r.body) {
+                        continue;
+                    }
+                    Function tmpl;
+                    tmpl.name = "$default$" + interface.name + '.' + r.name;
+                    tmpl.link_name = "crux_fn_" + unit->module.name + "$$default$" +
+                                     interface.name + '.' + r.name;
+                    tmpl.span = r.span;
+                    tmpl.public_symbol = interface.public_symbol;
+                    tmpl.unsafe_function = r.unsafe_function;
+                    tmpl.receiver = !r.parameters.empty() && r.parameters[0].name == "self";
+                    tmpl.default_body_template = true;
+                    tmpl.target_conditions = interface.target_conditions;
+                    tmpl.borrow_from = r.borrow_from;
+                    tmpl.borrow_from_more = r.borrow_from_more;
+                    tmpl.borrow_from_fields = r.borrow_from_fields;
+                    tmpl.borrow_carried = r.borrow_carried;
+                    GenericParam self_p;
+                    self_p.name = "Self";
+                    self_p.span = interface.span;
+                    self_p.type = Type{"Self"};
+                    self_p.type.form = Type::Parameter;
+                    self_p.interfaces.emplace_back(unit.get(), &interface);
+                    std::vector<Type> self_iargs;
+                    self_iargs.reserve(interface.generics.size());
+                    for (const auto& g : interface.generics) {
+                        Type gp{g.name};
+                        gp.form = Type::Parameter;
+                        self_iargs.push_back(std::move(gp));
+                    }
+                    self_p.interface_args.push_back(std::move(self_iargs));
+                    for (const auto& a : interface.types) {
+                        const auto* bound = associated_type_bound(*unit, a);
+                        if (!bound) {
+                            continue;
+                        }
+                        GenericParam q;
+                        q.name = "Self." + a.name;
+                        q.span = interface.span;
+                        q.type = projection_type(self_p.type, a.name, a.ref);
+                        q.interfaces = bound->interfaces;
+                        q.interface_args = bound->interface_args;
+                        self_p.projections.push_back(std::move(q));
+                    }
+                    tmpl.generics.push_back(std::move(self_p));
+                    for (const auto& g : interface.generics) {
+                        GenericParam gp = g;
+                        gp.default_type.reset();
+                        gp.type = Type{gp.name};
+                        gp.type.form = Type::Parameter;
+                        tmpl.generics.push_back(std::move(gp));
+                    }
+                    tmpl.result = r.result;
+                    tmpl.parameters = r.parameters;
+                    tmpl.body = std::move(r.body);
+                    const size_t fn_idx = unit->module.functions.size();
+                    unit->module.functions.push_back(std::move(tmpl));
+                    default_templates.emplace_back(iface_idx, req_idx, fn_idx);
+                }
             }
+            for (const auto& [iface_idx, req_idx, fn_idx] : default_templates) {
+                unit->module.interfaces[iface_idx].requirements[req_idx].default_template =
+                    &unit->module.functions[fn_idx];
+            }
+        }
+        for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
+            auto& unit = program.units[index];
             // Impl targets first: their methods' signatures need the implementing type.
             for (auto& impl : unit->module.statement_records) {
                 each(*unit->source, impl,
@@ -22990,7 +23148,7 @@ class Phases {
                         return;
                     }
                     auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
-                    if (dot != std::string::npos) {
+                    if (dot != std::string::npos && !f.default_body_template) {
                         auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
                         auto found = program.structures->find(unit->module.name + '.' + owner);
                         // c5 slice 4: inherent methods on an enum (generic or not) in its module.
@@ -23385,6 +23543,12 @@ class Phases {
             if (types_dump) {
                 end_signatures_unit(program, *types_dump, index);
             }
+        }
+        // Conformances (including default-body method synthesis) run after every unit's
+        // function and default-body template signatures are resolved.
+        for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
+            auto& unit = program.units[index];
             check_statements(*unit);
             check_conformances(*unit);
             if (types_dump) {
@@ -23598,6 +23762,9 @@ class Phases {
                         bool function_bounds = false) {
         auto& source = *unit.source;
         for (auto& p : generics) {
+            if (!p.interfaces.empty() && p.bounds.empty()) {
+                continue;
+            }
             p.interfaces.clear();
             p.interface_args.clear();
             p.fn_signature.reset();
@@ -25509,6 +25676,25 @@ class Phases {
                 }
                 for (const auto& r : interface->requirements) {
                     if (!implemented.contains(r.name)) {
+                        if (r.default_template) {
+                            const std::string link = "crux_fn_" + unit.module.name + "$stmt$" +
+                                                     std::to_string(index) + '$' + key + '.' +
+                                                     r.name;
+                            Function* fn = synthesize_default_method(
+                                unit, *interface, r, target, impl.target.name.str(), link,
+                                impl.span, exposed, nullptr, lists.back(), c.types, index);
+                            program.conformance_methods[{interface, key, arguments_text, r.name}] =
+                                {fn, &module};
+                            if (auto st_it = program.structures->find(key);
+                                st_it != program.structures->end()) {
+                                if (!st_it->second->interface_methods) {
+                                    st_it->second->interface_methods = std::make_unique<std::map<
+                                        std::string, std::pair<Function*, const Module*>>>();
+                                }
+                                (*st_it->second->interface_methods)[r.name] = {fn, &module};
+                            }
+                            continue;
+                        }
                         source.fail("E0412", what + " is missing method '" + r.name + "'",
                                     impl.span);
                     }
@@ -25619,6 +25805,131 @@ class Phases {
                         f.span);
         }
     }
+    struct DefaultConformanceUse {
+        Unit* unit = nullptr;
+        Span span;
+        Type target;
+        const Interface* interface = nullptr;
+        std::string method;
+        Function* default_template = nullptr;
+        std::vector<Type> interface_args;
+    };
+    std::vector<DefaultConformanceUse> default_conformance_uses;
+
+    static Type substitute_default_type(Program& program, const Function& tmpl, const Type& t,
+                                        const std::vector<std::optional<Type>>& bound,
+                                        const std::map<std::string, Type>& assoc_types) {
+        if (t.form == Type::Parameter && t.name.starts_with("Self.")) {
+            const auto found = assoc_types.find(t.name.str().substr(5));
+            if (found != assoc_types.end()) {
+                return found->second;
+            }
+        }
+        return substitute_generic(program, tmpl, t, bound);
+    }
+
+    Function* synthesize_default_method(
+        Unit& unit, const Interface& interface, const Function& r, const Type& target,
+        const std::string& target_spelling, const std::string& link_name, Span conformance_span,
+        bool exposed, const std::vector<GenericParam>* owner_generics,
+        const std::vector<Type>& interface_args, const std::map<std::string, Type>& assoc_types,
+        std::optional<size_t> conformance_statement = std::nullopt) {
+        Function* tmpl = r.default_template;
+        auto made = std::make_unique<Function>();
+        made->name = target_spelling + '.' + r.name;
+        made->link_name = link_name;
+        made->span = conformance_span;
+        made->public_symbol = exposed;
+        made->unsafe_function = r.unsafe_function;
+        made->receiver = !r.parameters.empty() && r.parameters[0].name == "self";
+        made->method_type = target;
+        made->conformance_statement = conformance_statement;
+        made->inline_hint = "inline";
+        if (owner_generics && !owner_generics->empty()) {
+            made->generics = *owner_generics;
+            made->owner_generics = owner_generics->size();
+        }
+        std::vector<Type> ic_args;
+        ic_args.reserve(1 + interface_args.size());
+        ic_args.push_back(target);
+        for (const auto& a : interface_args) {
+            ic_args.push_back(a);
+        }
+        std::vector<std::optional<Type>> bound;
+        bound.reserve(ic_args.size());
+        for (const auto& a : ic_args) {
+            bound.push_back(a);
+        }
+        made->parameters = tmpl->parameters;
+        for (size_t i = 0; i < made->parameters.size(); ++i) {
+            made->parameters[i].type = substitute_default_type(
+                program, *tmpl, tmpl->parameters[i].type, bound, assoc_types);
+            made->parameters[i].symbol = static_cast<int>(i);
+        }
+        made->result = substitute_default_type(program, *tmpl, tmpl->result, bound, assoc_types);
+        made->never_result = tmpl->never_result;
+        if (made->result.form == Type::Result &&
+            !program.enumerations->contains(made->result.name)) {
+            made->result = result_shape(program, unit, made->result, conformance_span);
+        }
+        made->borrow_from = tmpl->borrow_from;
+        made->borrow_from_more = tmpl->borrow_from_more;
+        made->borrow_from_fields = tmpl->borrow_from_fields;
+        made->borrow_source = tmpl->borrow_source;
+        made->borrow_sources_more = tmpl->borrow_sources_more;
+        made->borrow_field = tmpl->borrow_field;
+        made->borrow_carried = tmpl->borrow_carried;
+        made->store_into = store_plan(program, *made);
+
+        auto call = std::make_unique<Expr>();
+        call->kind = Expr::Call;
+        call->span = conformance_span;
+        call->text = tmpl->name;
+        call->type = made->result;
+        auto ic = std::make_shared<InstanceCall>();
+        ic->generic = tmpl;
+        ic->args = ic_args;
+        if (!type_mentions_parameter(target)) {
+            call->link_name = instance_link_name(tmpl->link_name, ic->args);
+        }
+        call->instance_call = std::move(ic);
+        for (size_t i = 0; i < made->parameters.size(); ++i) {
+            auto arg = std::make_unique<Expr>();
+            arg->kind = Expr::Name;
+            arg->span = conformance_span;
+            arg->text = made->parameters[i].name;
+            arg->type = made->parameters[i].type;
+            arg->symbol = made->parameters[i].symbol;
+            arg->is_place = true;
+            if (!made->parameters[i].type.copyable()) {
+                auto mv = std::make_unique<Expr>();
+                mv->kind = Expr::Move;
+                mv->span = conformance_span;
+                mv->text = "move";
+                mv->type = made->parameters[i].type;
+                mv->args.push_back(std::move(arg));
+                call->args.push_back(std::move(mv));
+            } else {
+                call->args.push_back(std::move(arg));
+            }
+        }
+        auto stmt = std::make_unique<Stmt>();
+        stmt->kind = made->result.name == "void" ? Stmt::Expression : Stmt::Return;
+        stmt->span = conformance_span;
+        stmt->expr = std::move(call);
+        auto blk = std::make_unique<Stmt>();
+        blk->kind = Stmt::Block;
+        blk->span = conformance_span;
+        blk->statements.push_back(std::move(stmt));
+        made->body = std::move(blk);
+
+        Function* raw = made.get();
+        unit.module.synthesized_methods.push_back(std::move(made));
+        default_conformance_uses.push_back(
+            {&unit, conformance_span, target, &interface, r.name, tmpl, interface_args});
+        return raw;
+    }
+
     // IS1 A2 (spec 11): list conformances `struct T impl I, J` / `enum E impl I` (T's module by
     // construction, so coherence holds) and module-scope `type T.Name = X;`. Requirement `m`
     // of (I, T) is the inherent `fn T.m`; one method may meet several interfaces. Runs after
@@ -25903,6 +26214,12 @@ class Phases {
                            e != program.enumerations->end()) {
                     type_public = e->second->public_symbol;
                 }
+                const std::vector<GenericParam>* owner_generics = nullptr;
+                if (decl.owner) {
+                    owner_generics = decl.owner_enumeration
+                                         ? &module.enumerations[*decl.owner].generics
+                                         : &module.structures[*decl.owner].generics;
+                }
                 const bool exposed = interface.public_symbol && type_public;
                 const auto owned = methods.find(decl.target.name.str());
                 for (const auto& r : interface.requirements) {
@@ -25917,6 +26234,60 @@ class Phases {
                         if (auto m = owned->second.find(r.name); m != owned->second.end()) {
                             f = m->second;
                         }
+                    }
+                    if (!f && r.default_template) {
+                        for (const auto& other : list) {
+                            if (&other == &entry || other.decl->poisoned ||
+                                other.decl->target.name != decl.target.name ||
+                                !other.interface.interface) {
+                                continue;
+                            }
+                            if (qualified.contains({decl.target.name.str(),
+                                                    other.interface.interface, other.arguments,
+                                                    r.name})) {
+                                continue;
+                            }
+                            for (const auto& o : other.interface.interface->requirements) {
+                                if (o.name == r.name && o.default_template) {
+                                    source.fail(
+                                        "E0416",
+                                        "'" + r.name +
+                                            "' has colliding default implementations from " + path +
+                                            " and " + other.decl->interface_type.name.str() +
+                                            " for " + display_type(target) + "; implement `fn " +
+                                            decl.target.name.str() + '.' + r.name +
+                                            "` or qualified members explicitly",
+                                        decl.span);
+                                }
+                            }
+                        }
+                        const std::string link = "crux_fn_" + unit.module.name + '$' +
+                                                 decl.target.name.str() + '.' + r.name;
+                        f = synthesize_default_method(
+                            unit, interface, r, target, decl.target.name.str(), link, decl.span,
+                            exposed, owner_generics, entry.interface.instance_arguments,
+                            entry.c.types);
+                        if (auto st_it = program.structures->find(entry.key);
+                            st_it != program.structures->end()) {
+                            if (!st_it->second->interface_methods) {
+                                st_it->second->interface_methods = std::make_unique<
+                                    std::map<std::string, std::pair<Function*, const Module*>>>();
+                            }
+                            (*st_it->second->interface_methods)[r.name] = {f, &module};
+                            if (!type_mentions_parameter(target) && st_it->second->linear &&
+                                !f->parameters.empty() && f->parameters[0].name == "self" &&
+                                !f->parameters[0].type.reference() &&
+                                f->parameters[0].type.form != Type::Owner) {
+                                f->linear_consumer = true;
+                                auto& consumers = st_it->second->linear_consumers;
+                                if (std::ranges::find(consumers, f->name) == consumers.end()) {
+                                    consumers.push_back(f->name);
+                                }
+                            }
+                        }
+                        program.conformance_methods[{&interface, entry.key, entry.arguments,
+                                                     r.name}] = {f, &module};
+                        continue;
                     }
                     if (!f) {
                         requirement_site({"E0412",
@@ -26548,14 +26919,131 @@ class Phases {
                 });
             }
         }
-        // UA.2: eager E0806 check for concrete generic calls reaching `const for <Bounds>`.
+        // UA.2 & UA.4: eager E0806 / meta::Record check for concrete generic calls and
+        // derived interface default bodies (errors reported at call / conformance site).
         std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
+        std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>> edges_by_fn;
         for (size_t index : units_in_order()) {
             if (!checkers[index]) {
                 continue;
             }
             for (const auto& req : checkers[index]->const_for_reqs()) {
                 reqs_by_fn[req.fn].push_back(req);
+            }
+            for (const auto& edge : checkers[index]->generic_edges()) {
+                edges_by_fn[edge.caller].push_back(edge);
+            }
+        }
+        if (!default_conformance_uses.empty()) {
+            for (const auto& use : default_conformance_uses) {
+                if (type_mentions_parameter(use.target)) {
+                    continue;
+                }
+                std::vector<Type> start_args;
+                start_args.reserve(1 + use.interface_args.size());
+                start_args.push_back(use.target);
+                for (const auto& a : use.interface_args) {
+                    start_args.push_back(a);
+                }
+                std::vector<std::pair<const Function*, std::vector<Type>>> worklist{
+                    {use.default_template, std::move(start_args)}};
+                std::set<std::pair<const Function*, std::string>> visited;
+                recover(*use.unit->source, [&] {
+                    for (size_t pos = 0; pos < worklist.size(); ++pos) {
+                        const auto [fn, cur_args] = worklist[pos];
+                        std::string args_key;
+                        for (const auto& a : cur_args) {
+                            args_key += display_type(a) + ',';
+                        }
+                        if (!visited.emplace(fn, args_key).second) {
+                            continue;
+                        }
+                        if (fn->default_needs_record && !cur_args.empty() &&
+                            !type_mentions_parameter(cur_args[0]) &&
+                            !is_meta_record(program, cur_args[0])) {
+                            use.unit->source->fail("E0102",
+                                                   "in conformance " + display_type(use.target) +
+                                                       " impl " + use.interface->name + ": type " +
+                                                       display_type(cur_args[0]) +
+                                                       " does not implement meta::Record (expected "
+                                                       "a `struct` or `c struct`)",
+                                                   use.span);
+                        }
+                        std::vector<std::optional<Type>> bound;
+                        bound.reserve(cur_args.size());
+                        for (const auto& a : cur_args) {
+                            bound.push_back(a);
+                        }
+                        if (const auto found_reqs = reqs_by_fn.find(fn);
+                            found_reqs != reqs_by_fn.end()) {
+                            for (const auto& req : found_reqs->second) {
+                                const Type sub_target =
+                                    substitute_generic(program, *fn, req.target, bound);
+                                if (type_mentions_parameter(sub_target)) {
+                                    continue;
+                                }
+                                if (!is_meta_record(program, sub_target)) {
+                                    use.unit->source->fail(
+                                        "E0102",
+                                        "in conformance " + display_type(use.target) + " impl " +
+                                            use.interface->name + ": type " +
+                                            display_type(sub_target) +
+                                            " does not implement meta::Record (expected a `struct` "
+                                            "or `c struct`)",
+                                        use.span);
+                                }
+                                const auto st = program.structures->find(sub_target.name);
+                                if (st == program.structures->end()) {
+                                    continue;
+                                }
+                                for (const auto& field : st->second->fields) {
+                                    if (!meta_field_visible(*st->second, field, req.site_module)) {
+                                        continue;
+                                    }
+                                    if (const auto why =
+                                            const_for_bound_miss(program, req.bound, field.type);
+                                        !why.empty()) {
+                                        use.unit->source->fail(
+                                            "E0806",
+                                            "in conformance " + display_type(use.target) +
+                                                " impl " + use.interface->name + ": field '" +
+                                                field.name + "' of " + display_type(sub_target) +
+                                                " does not satisfy `const for` bound '" +
+                                                req.bound.name + "': " + why,
+                                            use.span);
+                                    }
+                                }
+                            }
+                        }
+                        if (const auto found_edges = edges_by_fn.find(fn);
+                            found_edges != edges_by_fn.end()) {
+                            for (const auto& edge : found_edges->second) {
+                                std::vector<Type> next_args;
+                                next_args.reserve(edge.args.size());
+                                for (const auto& a : edge.args) {
+                                    next_args.push_back(substitute_generic(program, *fn, a, bound));
+                                }
+                                for (size_t k = 0;
+                                     k < next_args.size() && k < edge.callee->generics.size();
+                                     ++k) {
+                                    if (edge.callee->generics[k].record_bound &&
+                                        !type_mentions_parameter(next_args[k]) &&
+                                        !is_meta_record(program, next_args[k])) {
+                                        use.unit->source->fail(
+                                            "E0102",
+                                            "in conformance " + display_type(use.target) +
+                                                " impl " + use.interface->name + ": type " +
+                                                display_type(next_args[k]) +
+                                                " does not implement meta::Record (expected a "
+                                                "`struct` or `c struct`)",
+                                            use.span);
+                                    }
+                                }
+                                worklist.emplace_back(edge.callee, std::move(next_args));
+                            }
+                        }
+                    }
+                });
             }
         }
         if (!reqs_by_fn.empty()) {
@@ -27351,7 +27839,8 @@ std::string interface_text(const Module& module) {
                 out << '.' << field;
             }
             out << " unsafe=" << r.unsafe_function << " never=" << r.never_result
-                << " async=" << r.async_function << r.generator << ';';
+                << " async=" << r.async_function << r.generator
+                << (r.has_default_body ? "=default;" : ";");
         }
         out << "}\n";
     }

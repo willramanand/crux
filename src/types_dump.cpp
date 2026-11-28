@@ -379,7 +379,10 @@ void begin_fields_dump(const Program& program, TypesDump& dump, size_t unit) {
     if (!dump.active || dump.crux || unit >= program.units.size()) {
         return;
     }
-    dump.field_starts.assign(program.units.size(), program.units[unit]->source->diagnostics.size());
+    // Only this unit's mark: Phases::signatures resolves every unit's requirements before any
+    // unit's fns, so the marks of several units are live at once.
+    dump.field_starts.resize(program.units.size());
+    dump.field_starts[unit] = program.units[unit]->source->diagnostics.size();
 }
 
 // P3.4b s3: one unit's struct / enum field types after its field loops (a poisoned
@@ -424,6 +427,9 @@ void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit) {
     }
     auto& out = dump.sections[unit];
     for (const auto& f : program.units[unit]->module.functions) {
+        if (f.default_body_template) {
+            continue; // UA step 4: synthesized from an interface default body, not declared
+        }
         out += "  sig " + quote_text(f.name) + (f.poisoned ? " 1\n" : " 0\n");
         if (f.poisoned) {
             continue;

@@ -8159,16 +8159,16 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
         auto& unit = *program.units[index];
         const progress::Step step(&unit.module.name);
         const bool skipped = summaries && summaries->skips(index);
-        for (auto& function : unit.module.functions) {
+        auto check_fn = [&](Function& function) {
             if (function.c_abi == Function::CAbi::Extern || function.builtin) {
                 // R6a.1: no body; C never replaces a Crux owner through a parameter.
                 function.replaces_parameters.assign(function.parameters.size(), false);
                 function.replacement_spans.assign(function.parameters.size(), Span{});
-                continue;
+                return;
             }
             const bool plain = summaries && summary_plain_function(function);
             if (plain && skipped && function.summary_skipped) {
-                continue; // a4b: a skipped unit's copied bodies are still walked
+                return; // a4b: a skipped unit's copied bodies are still walked
             }
             const size_t first = unit.source->diagnostics.size();
             const size_t warned = unit.source->warnings.size();
@@ -8195,6 +8195,12 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
             if (log) {
                 log->record(*unit.source, function, first, borrow_work(), replay);
             }
+        };
+        for (auto& function : unit.module.functions) {
+            check_fn(function);
+        }
+        for (auto& function : unit.module.synthesized_methods) {
+            check_fn(*function);
         }
     };
     // P2 b3 (D-P2.42): units on the frontend pool. A body writes only its own Function's
@@ -8269,19 +8275,25 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     std::vector<std::pair<Function*, size_t>> pending;
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];
-        for (auto& function : unit->module.functions) {
+        auto note_edges = [&](Function& function) {
             for (size_t i = 0; i < function.replaces_parameters.size(); ++i) {
                 if (function.replaces_parameters[i]) {
                     pending.emplace_back(&function, i);
                 }
             }
             if (!visits(index)) {
-                continue;
+                return;
             }
             for (const auto& edge : function.replacement_calls) {
                 callers[{edge.callee, edge.callee_parameter}].push_back(
                     {&function, edge.parameter, edge.span});
             }
+        };
+        for (auto& function : unit->module.functions) {
+            note_edges(function);
+        }
+        for (auto& function : unit->module.synthesized_methods) {
+            note_edges(*function);
         }
     }
     // Every parameter bit changes at most once, including through mutually recursive calls.

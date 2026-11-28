@@ -4699,18 +4699,32 @@ class Parser {
                                        "a `params` interface requirement is not supported yet",
                                        requirement.parameters.back().span);
                             }
-                            // A requirement's `<T>` scopes its own signature only.
+                            if (at("{")) {
+                                requirement.body = block();
+                                requirement.has_default_body = true;
+                                requirement.span.end = requirement.body->span.end;
+                            } else {
+                                requirement.span.end = need(";").span.end;
+                            }
+                            // A requirement's `<T>` scopes its own signature/body, keeping
+                            // interface generics.
                             type_parameter_names.clear();
-                            requirement.span.end = need(";").span.end;
+                            for (const auto& g : interface.generics) {
+                                type_parameter_names.push_back(g.name);
+                            }
                             interface.requirements.push_back(std::move(requirement));
                         } catch (const Stop&) {
                             // c2 slice 4: a failed member resyncs to the next one; the
                             // interface stays poisoned so impls and uses of it stay quiet.
                             type_parameter_names.clear();
+                            for (const auto& g : interface.generics) {
+                                type_parameter_names.push_back(g.name);
+                            }
                             recover_member(open, member_start);
                             interface.poisoned = interface.placeholder = true;
                         }
                     }
+                    type_parameter_names.clear();
                     // An interface cut off by the end of input stays by name, poisoned (D227).
                     if (!at("}")) {
                         interface.poisoned = interface.placeholder = true;
