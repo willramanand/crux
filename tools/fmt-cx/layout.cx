@@ -2243,12 +2243,18 @@ fn typed_struct_pattern_follows(src: StringView, p: &mut Layout): bool {
         (is(src, next, "{") || is(src, next, "::") || is(src, next, "<"));
 }
 
+// `ok(` / `err(`: the positional result variant form (C++ `result_pattern_follows`).
+fn result_pattern_follows(src: StringView, p: &mut Layout): bool {
+    let next = following(src, p);
+    return (at(src, p, "ok") || at(src, p, "err")) && is(src, next, "(");
+}
+
 // Nested match subpattern starter (C++ `sub_pattern_follows`).
 fn sub_pattern_follows(src: StringView, p: &mut Layout): bool {
     let kind = lex::code(p.tok.kind);
     return at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p) ||
         at(src, p, "true") || at(src, p, "false") || at(src, p, "-") ||
-        kind == 1 || kind == 6;
+        kind == 1 || kind == 6 || at(src, p, ".") || result_pattern_follows(src, p);
 }
 
 // Recursive match pattern (C++ `parse_match_pattern`).
@@ -2333,6 +2339,38 @@ fn sub_match_pattern(src: StringView, p: &mut Layout) {
             }
         }
         need(src, p, "}");
+        p.depth -= 1;
+        return;
+    }
+    if (result_pattern_follows(src, p)) {
+        // `ok(p)` / `err(p)` / `ok()` variant sub-pattern.
+        take(src, p);
+        mark_need(src, p, "(", tight);
+        if (at(src, p, ")") == false) {
+            sub_match_pattern(src, p);
+        }
+        need(src, p, ")");
+        p.depth -= 1;
+        return;
+    }
+    if (at(src, p, ".")) {
+        // `.v` / `.v { f, f: p }` variant sub-pattern.
+        mark_need(src, p, ".", prefix);
+        identifier(src, p);
+        if (at(src, p, "{")) {
+            mark_here(p, list);
+            take(src, p);
+            while (p.failed == 0 && at(src, p, "}") == false) {
+                identifier(src, p);
+                if (eat(src, p, ":")) {
+                    sub_match_pattern(src, p);
+                }
+                if (eat(src, p, ",") == false) {
+                    break;
+                }
+            }
+            need(src, p, "}");
+        }
         p.depth -= 1;
         return;
     }
@@ -3221,6 +3259,10 @@ fn assignment(src: StringView, p: &mut Layout): bool {
 fn binding_element(src: StringView, p: &mut Layout, default_mut: bool) {
     if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
         binding_pattern(src, p, default_mut);
+        return;
+    }
+    if (at(src, p, ".") || result_pattern_follows(src, p)) {
+        fail(p); // C++ E0003: a variant pattern can fail to match
         return;
     }
     let saw_var = eat(src, p, "var");
