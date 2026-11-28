@@ -7,6 +7,7 @@
 #include "codegen/pool.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
+#include "progress.hpp"
 #include "summary.hpp"
 
 #include <algorithm>
@@ -8149,6 +8150,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
             spent = borrow_work() > UINT64_MAX - spent ? UINT64_MAX : spent + borrow_work();
         };
         auto& unit = *program.units[index];
+        const progress::Step step(&unit.module.name);
         const bool skipped = summaries && summaries->skips(index);
         for (auto& function : unit.module.functions) {
             if (function.c_abi == Function::CAbi::Extern || function.builtin) {
@@ -8196,6 +8198,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     // serial loop reruns them, so the outcome is always the serial one.
     static const bool liveness_report =
         environment_value("CRUX_INTERNAL_LIVENESS_WORK").value_or("") == "1";
+    const progress::Scope stage(progress::Stage::borrow, order.size());
     const size_t workers = frontend_workers(order.size());
     const bool parallel = workers > 1 && !log && !borrow_facts_sink() && !engine_override() &&
                           !liveness_report && !thread_scopes_bound();
@@ -8237,6 +8240,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
         }
     }
     if (!done) {
+        progress::reset_counts(order.size()); // the serial rerun counts every unit again
         for (size_t index : order) {
             uint64_t spent = 0;
             struct Add {

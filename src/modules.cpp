@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "crux.hpp"
 #include "memory_ops.hpp"
+#include "progress.hpp"
 #include "stage_timer.hpp"
 #include "utf8.h"
 
@@ -839,6 +840,7 @@ class Loader {
         const size_t dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];
+        progress::advance(&target.source->path);
         if (hit) {
             target.module = std::move(hit->module);
             adopt_failures(*target.source); // numbered on the worker; renumber in walk order
@@ -1238,6 +1240,9 @@ class Loader {
     Program run(bool keep_partial = false) {
         partial = keep_partial;
         const size_t entry_start = entry.diagnostics.size();
+        // Total unknown until the walk ends; the entry unit is loaded already.
+        const progress::Scope stage(progress::Stage::load, 0);
+        progress::reset_counts(0, program.units.size());
         try {
             prefetch();
             visit(0);

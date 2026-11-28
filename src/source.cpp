@@ -2,6 +2,7 @@
 #include "crux.hpp"
 #include "hash.hpp"
 #include "process_tuning.hpp"
+#include "progress.hpp"
 #include "utf8.h"
 
 #include <algorithm>
@@ -744,6 +745,11 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
 void Source::report(bool json, const std::map<std::string, std::string>& checks,
                     const std::string& command, const std::string& target, std::ostream& out,
                     std::ostream& err) const {
+    // The final report to the terminal: the progress line is cleared for good first, so no
+    // diagnostic lands mid-line (a report formatted into a buffer keeps progress running).
+    if (&err == &std::cerr) {
+        progress::stop();
+    }
     // Errors first, then warnings (same shape, severity from the list).
     std::vector<std::pair<const Diagnostic*, const char*>> all;
     all.reserve(diagnostics.size() + warnings.size());

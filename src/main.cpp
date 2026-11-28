@@ -21,6 +21,7 @@
 #include "natvis.hpp"
 #include "noop.hpp"
 #include "process_tuning.hpp"
+#include "progress.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
 #include "summary.hpp"
@@ -98,7 +99,9 @@ void help() {
                  "thread), --no-incremental (build: read no cache, like a clean build; "
                  "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
                  "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
-                 "--frontend=cxx|crux (default cxx; CRUX_FRONTEND)\n";
+                 "--frontend=cxx|crux (default cxx; CRUX_FRONTEND), "
+                 "--progress=auto|always|never (stage progress on stderr; default auto = a "
+                 "terminal only; CRUX_PROGRESS)\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -514,6 +517,9 @@ static int run_compiler(int argc, char** argv) {
     std::string cpu;
     std::vector<std::string> target_feature_changes;
     std::vector<std::pair<std::string, std::string>> remap;
+    // `--progress=auto|always|never` (progress.hpp); empty = CRUX_PROGRESS, else auto.
+    std::string progress_flag;
+    const progress::Session progress_session; // every exit clears the progress line
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--format" && std::string(argv[i + 1]) == "json") {
@@ -732,6 +738,11 @@ static int run_compiler(int argc, char** argv) {
                 }
                 jobs = *count;
                 set_frontend_jobs(jobs); // P2 b3: the loader's prefetch too
+            } else if (arg.starts_with("--progress=")) {
+                progress_flag = arg.substr(11);
+                if (!progress::valid_value(progress_flag)) {
+                    source.fail("E0005", "--progress takes auto, always or never", {0, 0});
+                }
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -840,6 +851,14 @@ static int run_compiler(int argc, char** argv) {
         }
         if (input.empty()) {
             source.fail("E0005", "provide a .cx source file; use crux for manifest builds", {0, 0});
+        }
+        // Under `crux` (stderr captured) the driver decides: CRUX_PROGRESS=always plus
+        // CRUX_INTERNAL_PROGRESS_CONSOLE=1 = draw on the terminal itself.
+        if (const auto mode = progress::resolve(progress_flag, json)) {
+            const bool console =
+                *mode == progress::Mode::plain &&
+                environment_value("CRUX_INTERNAL_PROGRESS_CONSOLE").value_or("") == "1";
+            progress::start(console ? progress::Mode::tty : *mode, console);
         }
         source.path = fs::absolute(input).lexically_normal().string();
         const auto* selected = find_target(target);
@@ -2009,6 +2028,8 @@ static int run_compiler(int argc, char** argv) {
                 outcome.object_generation_ms = elapsed_ms(started);
                 return outcome.emit_error.empty();
             };
+            const progress::Scope codegen_stage(progress::Stage::codegen, misses.size());
+            progress::add(progress::state.cached, cgu_count - misses.size());
             if (!misses.empty()) {
                 // P2 b7 (D-P2.53): the instance shards first. Each holds ~5x a unit CGU's
                 // functions, so started last they are the pool's tail.
@@ -2018,8 +2039,10 @@ static int run_compiler(int argc, char** argv) {
                     jobs ? std::min(jobs, misses.size()) : default_workers(misses.size());
                 std::vector<std::exception_ptr> escaped;
                 timings.measure("cgu_codegen", [&] {
-                    escaped = run_pool(workers, misses.size(),
-                                       [&](size_t miss) { return build_cgu(misses[miss]); });
+                    escaped = run_pool(workers, misses.size(), [&](size_t miss) {
+                        const progress::Step step(nullptr);
+                        return build_cgu(misses[miss]);
+                    });
                 });
                 for (size_t miss = 0; miss < misses.size(); ++miss) {
                     const size_t cgu = misses[miss];
@@ -2239,7 +2262,16 @@ static int run_compiler(int argc, char** argv) {
                 write_file(*line_file, line);
             }
             ++timings.counters.processes_spawned;
-            status = timings.measure("link", [&] { return process(link_args, 0, true); });
+            const progress::Scope link_stage(progress::Stage::link, 1);
+            {
+                // The linker writes to this stderr: no progress line over its messages.
+                std::optional<progress::Hold> quiet;
+                if (progress::draws_on_stderr()) {
+                    quiet.emplace();
+                }
+                status = timings.measure("link", [&] { return process(link_args, 0, true); });
+            }
+            progress::advance();
             if (status) {
                 source.fail(
                     "E9002",

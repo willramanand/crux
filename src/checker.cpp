@@ -6,6 +6,7 @@
 #include "layout.hpp"
 #include "lowering/layout.hpp"
 #include "memory_ops.hpp"
+#include "progress.hpp"
 #include "stack.hpp"
 #include "stage_timer.hpp"
 #include "summary.hpp"
@@ -24671,9 +24672,12 @@ class Phases {
         program.checking_phase = Program::phase_bodies;
         program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
         check_associated_markers();
-        for (size_t index : units_in_order()) {
+        const auto order = units_in_order();
+        progress::reset_counts(order.size());
+        for (size_t index : order) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];
+            const progress::Step step(&unit.module.name);
             for (auto& structure : unit.module.structures) {
                 if (!structure.generics.empty()) {
                     // R4c c5: templates have no storage; instances are checked by use. A
@@ -24945,8 +24949,10 @@ void run_phases(Program& program, bool executable, bool root_only) {
         // P2 a0: --timings splits resolve_and_typecheck per phase (no-op without a report).
         const auto timed = [](const char* name, auto&& phase) {
             StageScope scope(std::string("resolve_and_typecheck.") + name);
+            progress::phase(name);
             phase();
         };
+        const progress::Scope stage(progress::Stage::check, program.units.size());
         auto types_dump = begin_types_dump(program, root_only);
         timed("prepare", [&] { phases.prepare(); });
         spent.counting = true;
