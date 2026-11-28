@@ -452,6 +452,14 @@ struct Generic {
     i_field_pool: ArrayList<u32>;
     /// Instance TypeId -> its instance index + 1 (0 = none).
     ty_inst: ArrayList<u32>;
+    /// Per fn pointer type: its params (first into `f_pool`), result, `fn_*` flags; fn pointer
+    /// TypeId -> its index + 1 (0 = none).
+    f_first: ArrayList<u32>;
+    f_count: ArrayList<u32>;
+    f_result: ArrayList<u32>;
+    f_flags: ArrayList<u8>;
+    f_pool: ArrayList<u32>;
+    ty_fn: ArrayList<u32>;
     name_bytes: u64;
     /// Resolved type args (a stack: nested instantiations push above), a build's field types.
     args: ArrayList<u32>;
@@ -527,6 +535,12 @@ fn Generic.new(): Generic {
         i_arg_pool: ArrayList<u32>.new(),
         i_field_pool: ArrayList<u32>.new(),
         ty_inst: ArrayList<u32>.new(),
+        f_first: ArrayList<u32>.new(),
+        f_count: ArrayList<u32>.new(),
+        f_result: ArrayList<u32>.new(),
+        f_flags: ArrayList<u8>.new(),
+        f_pool: ArrayList<u32>.new(),
+        ty_fn: ArrayList<u32>.new(),
         name_bytes: 0,
         args: ArrayList<u32>.new(),
         fields: ArrayList<u32>.new(),
@@ -579,6 +593,12 @@ fn Generic.reset(self: &mut Generic) {
     self.i_arg_pool.clear();
     self.i_field_pool.clear();
     self.ty_inst.clear();
+    self.f_first.clear();
+    self.f_count.clear();
+    self.f_result.clear();
+    self.f_flags.clear();
+    self.f_pool.clear();
+    self.ty_fn.clear();
     self.name_bytes = 0;
     self.args.clear();
     self.fields.clear();
@@ -4780,14 +4800,10 @@ fn storage_fit(c: &mut C, v: &View, t: u32, written: u32): u8 {
         let inner = c.types.operand(t);
         return storage_fit(c, v, inner, element);
     }
-    if (k == table::k_ptr || k == table::k_cptr) {
+    if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
         return fit_yes;
     }
-    if (k == table::k_optional) {
-        let e = c.types.kind(c.types.operand(t));
-        if (e == table::k_ptr || e == table::k_cptr) {
-            return fit_yes;
-        }
+    if (k == table::k_optional || k == table::k_fn) {
         return fit_no;
     }
     if (k == table::k_scalar) {
@@ -6009,18 +6025,14 @@ fn sig_destructor(c: &mut C, v: &View, node: u32, target: Slice<u8>, fstart: u32
 // result pass; a native `bool` / `char` is E0609; records, C scalars, nullable and fn pointers punt.
 fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, end: u32): u8 {
     let k = c.types.kind(t);
-    if (k == table::k_ptr || k == table::k_cptr) {
+    // c_nullable: `T*?` / `(const T*)?` / `(extern C fn(..))?` is one pointer word, a null niche.
+    if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
         return ok;
     }
     if (k == table::k_struct || k == table::k_enum) {
         return punt(c, "sig-c-record");
     }
     if (k == table::k_optional) {
-        // c_nullable: `T*?` / `(const T*)?` is one pointer word with a null niche.
-        let e = c.types.kind(c.types.operand(t));
-        if (e == table::k_ptr || e == table::k_cptr) {
-            return ok;
-        }
         return punt(c, "sig-c-optional");
     }
     if (k != table::k_scalar) {
@@ -6579,18 +6591,11 @@ fn c_integer(n: Slice<u8>): bool {
 // a distinct, an optional of a non-pointer niche).
 fn c_compat(c: &mut C, t: u32): u8 {
     let k = c.types.kind(t);
-    if (k == table::k_ptr || k == table::k_cptr) {
+    if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
         return fit_yes;
     }
-    if (k == table::k_optional) {
-        let e = c.types.kind(c.types.operand(t));
-        if (e == table::k_ptr || e == table::k_cptr) {
-            return fit_yes;
-        }
-        if (e > table::k_result) {
-            return fit_punt; // a fn pointer's null niche
-        }
-        return fit_no;
+    if (k == table::k_optional || k == table::k_fn) {
+        return fit_no; // a native `fn(..)` has the Crux convention
     }
     if (k == table::k_array) {
         if (c.types.second(t) == table::unsized) {
@@ -7061,6 +7066,12 @@ fn resolve_shape(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         c.g.args.truncate(base);
         return r;
     }
+    if (sub == ast::ty_fn_pointer) {
+        let base = c.g.args.len();
+        let r = fn_pointer(c, v, t, start, end, base);
+        c.g.args.truncate(base);
+        return r;
+    }
     if (sub != ast::ty_named || view::num(v, t, CxfTag.form, 0) != 0) {
         return punt(c, "type-form");
     }
@@ -7077,7 +7088,7 @@ const form_const_pointer: u32 = 9;
 fn compose(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let form = view::num(v, t, CxfTag.form, 0);
     let element = sub_type(c, v, t, CxfTag.element);
-    if (element != 0 && (v.subs[element as usize] == ast::ty_fn_interface || v.subs[element as usize] == ast::ty_fn_pointer) &&
+    if (element != 0 && v.subs[element as usize] == ast::ty_fn_interface &&
         form != form_optional && form != form_pointer && form != form_const_pointer) {
         return punt(c, "type-fn");
     }
@@ -7154,6 +7165,219 @@ fn compose(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         return ok;
     }
     return punt(c, "type-form");
+}
+
+// Generic.f_flags bits.
+const fn_c: u8 = 1;
+const fn_variadic: u8 = 2;
+const fn_parametric: u8 = 4;
+// The rest = the AST's abi number (0 C, 1 sysv64 .. 4 vectorcall).
+const fn_abi_shift: u8 = 3;
+
+// checker.cpp resolve_type_shape's fn pointer (R4d d2, R6a.7): `fn(A): R` / `extern <abi>
+// fn(A, ...): R`, a thin code pointer named by its whole signature (Type::function_pointer:
+// params joined by `,`, `...`, `:R` unless void). The parts of a C one cross the C boundary.
+fn fn_pointer(c: &mut C, v: &View, t: u32, start: u32, end: u32, base: usize): u8 {
+    let count = view::count(v, t, CxfTag.params);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let e = child(c, v, t, CxfTag.params, i, ast::k_type);
+        if (e == 0) {
+            return stop;
+        }
+        let r = resolve(c, v, e, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let rt = c.rt;
+        if (is_void(c, rt)) {
+            msg_start(c);
+            msg_text(c, "a function pointer parameter must be a value type");
+            return fail(c, "E0102", start, end);
+        }
+        c.g.args.push(rt);
+    }
+    let written_result = sub_type(c, v, t, CxfTag.element);
+    let rr = resolve(c, v, written_result, start, end);
+    if (rr != ok) {
+        return rr;
+    }
+    let result = c.rt;
+    let cabi = view::num(v, t, CxfTag.c_abi, 0) != 0;
+    let variadic = view::num(v, t, CxfTag.variadic, 0) != 0;
+    let abi = view::num(v, t, CxfTag.abi, 0);
+    if (cabi) {
+        for (var i: u32 = 0; i < count; i += 1) {
+            let e = child(c, v, t, CxfTag.params, i, ast::k_type);
+            let part = c.g.args[base + i as usize];
+            let r = fn_c_part(c, v, part, e, false, start, end);
+            if (r != ok) {
+                return r;
+            }
+        }
+        let r = fn_c_part(c, v, result, written_result, true, start, end);
+        if (r != ok) {
+            return r;
+        }
+        if (abi != 0 && (c.c_target & 4) != 0) {
+            return punt(c, "type-fn-abi"); // abi_supported's target table is not ported
+        }
+    }
+    c.tname.clear();
+    if (cabi) {
+        c.tname.extend_from_slice("extern ".bytes());
+        c.tname.extend_from_slice(abi_name(abi));
+        c.tname.extend_from_slice(" fn(".bytes());
+    } else {
+        c.tname.extend_from_slice("fn(".bytes());
+    }
+    var parametric = mentions_param(c, result);
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        if (i != base) {
+            c.tname.push(b',');
+        }
+        let arg = c.g.args[i];
+        type_text(c, arg);
+        parametric = parametric || mentions_param(c, arg);
+    }
+    if (variadic) {
+        if (c.g.args.len() == base) {
+            c.tname.extend_from_slice("...".bytes());
+        } else {
+            c.tname.extend_from_slice(",...".bytes());
+        }
+    }
+    c.tname.push(b')');
+    if (!is_void(c, result)) {
+        c.tname.push(b':');
+        type_text(c, result);
+    }
+    if (cabi && parametric) {
+        msg_start(c);
+        msg_text(c, "C function pointer types over generic parameters are not implemented");
+        return fail(c, "E0901", start, end);
+    }
+    if (contains_borrow(c, result)) {
+        msg_start(c);
+        msg_text(c, "a function pointer returning a borrow is not implemented (R4d d3 closures)");
+        return fail(c, "E0901", start, end);
+    }
+    let id = c.names.intern(c.tname.as_slice());
+    let tid = c.types.make(table::k_fn, id, 0);
+    if (fn_of(c, tid) != 0) {
+        c.rt = tid;
+        return ok;
+    }
+    c.g.name_bytes = saturating_add(c.g.name_bytes, c.tname.len() as u64);
+    if (c.g.name_bytes > c.type_name_budget) {
+        return punt(c, "instance-budget");
+    }
+    let k = c.g.f_first.len();
+    c.g.f_first.push(c.g.f_pool.len() as u32);
+    c.g.f_count.push((c.g.args.len() - base) as u32);
+    c.g.f_result.push(result);
+    var flags: u8 = 0;
+    if (cabi) {
+        flags |= fn_c;
+    }
+    if (variadic) {
+        flags |= fn_variadic;
+    }
+    if (parametric) {
+        flags |= fn_parametric;
+    }
+    flags |= ((abi & 7) as u8) << fn_abi_shift;
+    c.g.f_flags.push(flags);
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        let arg = c.g.args[i];
+        c.g.f_pool.push(arg);
+    }
+    while (c.g.ty_fn.len() <= tid as usize) {
+        c.g.ty_fn.push(0);
+    }
+    c.g.ty_fn[tid as usize] = (k + 1) as u32;
+    c.rt = tid;
+    return ok;
+}
+
+// A fn pointer TypeId's index + 1 into the Generic.f_* tables (0 = not a fn pointer).
+fn fn_of(c: &mut C, t: u32): usize {
+    if (c.types.kind(t) != table::k_fn || t as usize >= c.g.ty_fn.len()) {
+        return 0;
+    }
+    return c.g.ty_fn[t as usize] as usize;
+}
+
+// Type::c_fn_pointer: an `extern <abi> fn(..)` pointer.
+fn c_fn(c: &mut C, t: u32): bool {
+    let f = fn_of(c, t);
+    return f != 0 && (c.g.f_flags[f - 1] & fn_c) != 0;
+}
+
+// Type::null_niche: `T*?`, `(const T*)?`, `(extern C fn(..))?` (zero = None).
+fn null_niche(c: &mut C, t: u32): bool {
+    if (c.types.kind(t) != table::k_optional) {
+        return false;
+    }
+    let e = c.types.operand(t);
+    return is_pointer(c, e) || c_fn(c, e);
+}
+
+// resolve_type_shape's `c_part` for an `extern C fn(..)` part (`written` = its spelling:
+// native `bool` is refused, `c_bool` is the C one). Records / distincts punt (c_record /
+// c_distinct_value need the c layout facts).
+fn fn_c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, end: u32): u8 {
+    let k = c.types.kind(t);
+    if (is_pointer(c, t) || c_fn(c, t) || null_niche(c, t)) {
+        return ok;
+    }
+    if (k == table::k_scalar) {
+        let name = c.names.bytes_of(c.types.operand(t));
+        let n = bits(name);
+        let is_char = slice::eq<u8>(name, "char".bytes());
+        if (result && slice::eq<u8>(name, "void".bytes())) {
+            return ok;
+        }
+        if (slice::eq<u8>(name, "bool".bytes())) {
+            var native = true;
+            if (written != 0 && v.subs[written as usize] == ast::ty_named && !view::has(v, written, CxfTag.args)) {
+                let w = view::name(v, written);
+                if (slice::eq<u8>(w, "c_bool".bytes()) && c_scalar(c.c_target, w).len() != 0 &&
+                    !local_alias(c, v, w)) {
+                    native = false;
+                } else if (!slice::eq<u8>(w, "bool".bytes())) {
+                    return punt(c, "type-fn-spelling");
+                }
+            }
+            if (!native) {
+                return ok;
+            }
+        } else if (n != 0 && !is_char) {
+            return ok; // fixed-width numbers (i128 / u128 too)
+        }
+    } else if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i != 0 && c.g.i_nom[i - 1] == tuple_nom) {
+            msg_start(c);
+            msg_text(c, "tuple type '");
+            if (!display_type(c, t)) {
+                return punt(c, "type-display");
+            }
+            msg_text(c, "' cannot be exposed in a C function pointer type; use a `c struct`");
+            return fail(c, "E0609", start, end);
+        }
+        return punt(c, "type-fn-c-record");
+    }
+    msg_start(c);
+    msg_text(c, "native type '");
+    c.tname.clear();
+    type_text(c, t);
+    var spelled = ArrayList<u8>.new();
+    spelled.extend_from_slice(c.tname.as_slice());
+    if (!display_name(c, spelled.as_slice())) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, "' cannot be exposed in a C function pointer type; use C scalars, raw pointers or c struct");
+    return fail(c, "E0609", start, end);
 }
 
 // checker.cpp reference_interface: whether a `&X` / `&mut X` referent names an interface (a
@@ -7744,6 +7968,20 @@ fn expand_alias(c: &mut C, v: &View, a: usize): u8 {
 }
 
 fn type_depth(c: &mut C, t: u32): u32 {
+    let f = fn_of(c, t);
+    if (f != 0) {
+        let result = c.g.f_result[f - 1];
+        var most = type_depth(c, result);
+        let first = c.g.f_first[f - 1] as usize;
+        for (var i = first; i < first + c.g.f_count[f - 1] as usize; i += 1) {
+            let p = c.g.f_pool[i];
+            let d = type_depth(c, p);
+            if (d > most) {
+                most = d;
+            }
+        }
+        return most + 1;
+    }
     if (!has_element(c, t)) {
         return 1;
     }
@@ -7760,6 +7998,11 @@ fn type_depth(c: &mut C, t: u32): u32 {
 }
 
 fn result_positions(c: &mut C, t: u32): u64 {
+    let f = fn_of(c, t);
+    if (f != 0) {
+        let result = c.g.f_result[f - 1];
+        return result_positions(c, result); // its element = the result
+    }
     if (!has_element(c, t)) {
         return 0;
     }
@@ -8387,8 +8630,7 @@ fn atomic_lock_free(c: &mut C, value: u32): bool {
         return true;
     }
     if (k == table::k_optional) {
-        let element = c.types.operand(value);
-        return is_pointer(c, element);
+        return null_niche(c, value);
     }
     if (k != table::k_scalar) {
         return false;
@@ -8473,6 +8715,20 @@ fn instance_nesting(c: &mut C, t: u32): u32 {
         }
         return 0;
     }
+    let f = fn_of(c, t);
+    if (f != 0) {
+        let result = c.g.f_result[f - 1];
+        var most = instance_nesting(c, result);
+        let first = c.g.f_first[f - 1] as usize;
+        for (var i = first; i < first + c.g.f_count[f - 1] as usize; i += 1) {
+            let p = c.g.f_pool[i];
+            let d = instance_nesting(c, p);
+            if (d > most) {
+                most = d;
+            }
+        }
+        return most;
+    }
     if (!has_element(c, t)) {
         return 0;
     }
@@ -8498,6 +8754,10 @@ fn mentions_param(c: &mut C, t: u32): bool {
         let i = instance_of(c, t);
         return i != 0 && c.g.i_params[i - 1] == 1;
     }
+    let f = fn_of(c, t);
+    if (f != 0) {
+        return (c.g.f_flags[f - 1] & fn_parametric) != 0;
+    }
     if (!has_element(c, t)) {
         return false;
     }
@@ -8511,6 +8771,21 @@ fn linear_of(c: &mut C, t: u32): u8 {
     let k = c.types.kind(t);
     if (k == table::k_scalar || is_pointer(c, t) || is_reference(c, t)) {
         return 0;
+    }
+    if (k == table::k_fn) {
+        // holds_linear_parameter walks a fn pointer's element (its result): a parametric
+        // result answers through it; a parameter-free one reads type_facts (contains_linear =
+        // false) only once some check made them, so a linear result is unknown here.
+        let f = fn_of(c, t);
+        if (f == 0) {
+            return 2;
+        }
+        let result = c.g.f_result[f - 1];
+        let linear = linear_of(c, result);
+        if (linear == 0 || mentions_param(c, result)) {
+            return linear;
+        }
+        return 2;
     }
     if (k == table::k_param) {
         // A scope parameter declared `linear` whose type (its bound arg in an instance) is t.
@@ -9020,13 +9295,13 @@ fn references_borrowing(c: &mut C, t: u32): bool {
 fn type_text(c: &mut C, t: u32) {
     let k = c.types.kind(t);
     let a = c.types.operand(t);
-    if (k >= table::k_struct && k <= table::k_scalar) {
+    if ((k >= table::k_struct && k <= table::k_scalar) || k == table::k_fn) {
         c.tname.extend_from_slice(c.names.bytes_of(a));
         return;
     }
     let ek = c.types.kind(a);
     if (k == table::k_optional) {
-        let group = ek == table::k_optional || ek == table::k_cptr;
+        let group = ek == table::k_optional || ek == table::k_cptr || ek == table::k_fn;
         grouped(c, a, group);
         c.tname.push(b'?');
     } else if (k == table::k_shared || k == table::k_mut) {
@@ -9062,7 +9337,8 @@ fn type_text(c: &mut C, t: u32) {
         grouped(c, a, group);
         c.tname.push(b'*');
     } else if (k == table::k_array) {
-        let group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner;
+        let group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner ||
+            ek == table::k_fn;
         grouped(c, a, group);
         c.tname.push(b'[');
         let length = c.types.second(t);
@@ -9119,9 +9395,12 @@ fn display_type(c: &mut C, t: u32): bool {
         }
         return true;
     }
+    if (k == table::k_fn) {
+        return display_fn(c, t);
+    }
     let ek = c.types.kind(a);
     if (k == table::k_optional) {
-        let group = ek == table::k_optional || ek == table::k_cptr;
+        let group = ek == table::k_optional || ek == table::k_cptr || ek == table::k_fn;
         if (group) {
             c.msg.push(b'(');
         }
@@ -9178,7 +9457,8 @@ fn display_type(c: &mut C, t: u32): bool {
         return true;
     }
     if (k == table::k_array) {
-        let group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner;
+        let group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner ||
+            ek == table::k_fn;
         if (group) {
             c.msg.push(b'(');
         }
@@ -9210,6 +9490,40 @@ fn display_type(c: &mut C, t: u32): bool {
         return true;
     }
     return false;
+}
+
+// display_type's FnPointer: `extern C fn(A, B): R` (`, ` between params; no `...`).
+fn display_fn(c: &mut C, t: u32): bool {
+    let f = fn_of(c, t);
+    if (f == 0) {
+        return false;
+    }
+    let flags = c.g.f_flags[f - 1];
+    if ((flags & fn_c) != 0) {
+        msg_text(c, "extern ");
+        c.msg.extend_from_slice(abi_name((flags >> fn_abi_shift) as u32));
+        msg_text(c, " fn(");
+    } else {
+        msg_text(c, "fn(");
+    }
+    let first = c.g.f_first[f - 1] as usize;
+    let count = c.g.f_count[f - 1] as usize;
+    for (var i = first; i < first + count; i += 1) {
+        if (i != first) {
+            msg_text(c, ", ");
+        }
+        let p = c.g.f_pool[i];
+        if (!display_type(c, p)) {
+            return false;
+        }
+    }
+    c.msg.push(b')');
+    let result = c.g.f_result[f - 1];
+    if (!is_void(c, result)) {
+        msg_text(c, ": ");
+        return display_type(c, result);
+    }
+    return true;
 }
 
 fn grouped(c: &mut C, t: u32, group: bool) {

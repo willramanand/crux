@@ -23,6 +23,9 @@ pub const k_ptr: u8 = 9;
 pub const k_cptr: u8 = 10;
 pub const k_array: u8 = 11;
 pub const k_result: u8 = 12;
+/// A function pointer (`fn(A): R`, `extern C fn(..)`): a = its C++ Type name id (the whole
+/// signature, so it is the identity), b = 0; the checker keeps its parts beside the table.
+pub const k_fn: u8 = 13;
 pub const unsized: u32 = 0xffffffff;
 
 /// TypeId k (1-based) = (kinds[k - 1], a[k - 1], b[k - 1]); 0 = no type. Open addressing over

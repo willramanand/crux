@@ -2097,6 +2097,81 @@ fn main(): i32 {
 """,
 }
 
+# Fn pointer types (R4d d2, R6a.7): native and C pointers in fields / aliases / sigs / C
+# layouts / statics, their names (`extern C fn(void*):u32`, `(fn():i32)[2]`), and each refusal.
+FN_POINTER_FILES = {
+    "main.cx": """module main;
+
+type Start = extern C fn(void*): u32;
+
+struct Table {
+    run: fn(i32, u8): i32;
+    done: fn();
+    start: Start;
+    maybe: (extern C fn(i32): i32)?;
+    many: (fn(): i32)[2];
+    nested: fn(fn(i32): i32): bool;
+    owned: own fn(): u8;
+    print: extern C fn(const u8*, ...): i32;
+    wide: extern C fn(i128, c_bool): u64;
+}
+
+c struct Callbacks {
+    on: extern C fn(i32);
+    off: (extern C fn())?;
+}
+
+c struct BadCallback {
+    f: fn(i32);
+}
+
+struct VoidParam {
+    f: fn(void);
+}
+
+struct NativeBool {
+    f: extern C fn(bool): i32;
+}
+
+struct NativeChar {
+    f: extern C fn(): char;
+}
+
+struct TupleArg {
+    f: extern C fn((i32, u8));
+}
+
+struct RefArg {
+    f: extern C fn(&i32);
+}
+
+struct Generic<T> {
+    f: extern C fn(T*);
+    g: fn(T): T;
+}
+
+struct Lends {
+    f: fn(): &i32;
+}
+
+static HOOK: (extern C fn(i32))? = null;
+
+fn call(f: fn(i32): i32, x: i32): i32 {
+    return f(x);
+}
+
+fn peek(f: &fn(): u8): u8 {
+    return (*f)();
+}
+
+extern C fn take(cb: extern C fn(void*): u32, maybe: (extern C fn())?): i32;
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -2318,6 +2393,20 @@ def crux_checker(cruxc, work):
         "c struct field 'flag' has type bool, which has no C layout", "c struct field 'n' has type ",
         "c struct field 't' has tuple type (i32, u8); use a `c struct`",
         "@layout::bits attaches to fields of struct, c struct"])
+    types_parity(cruxc, work, "fn-pointers", FN_POINTER_FILES, [
+        'field "run" "fn(i32,u8):i32"', 'field "done" "fn()"', 'field "start" "extern C fn(void*):u32"',
+        'field "maybe" "(extern C fn(i32):i32)?"', 'field "many" "(fn():i32)[2]"',
+        'field "nested" "fn(fn(i32):i32):bool"', 'field "owned" "own (fn():u8)"',
+        'field "print" "extern C fn(const u8*,...):i32"', 'field "on" "extern C fn(i32)"',
+        'param "f" "&(fn():u8)"', 'param "cb" "extern C fn(void*):u32"',
+        'storage "HOOK" 0 "crux_static_main$HOOK" "(extern C fn(i32))?" 0',
+        "c struct field 'f' has type fn(i32), which has no C layout",
+        "a function pointer parameter must be a value type",
+        "native type 'bool' cannot be exposed in a C function pointer type",
+        "native type 'char' cannot be exposed", "native type '&(i32)' cannot be exposed",
+        "tuple type '(i32, u8)' cannot be exposed in a C function pointer type; use a `c struct`",
+        "C function pointer types over generic parameters are not implemented",
+        "a function pointer returning a borrow is not implemented (R4d d3 closures)"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
