@@ -8266,7 +8266,12 @@ class Checker {
                                 bound_signature_type(*want.error, self, owner, span, bound));
         }
         if (want.form == Type::Array) {
-            s.fail("E0901", "arrays of Self in interfaces are not implemented", span);
+            // RF2.d.7 (F-047): `Slice<Self.Item>` / `Self.Item[N]` (requirement_type refused a
+            // bare `Self` element); the length folds in the interface's unit.
+            const auto length = want.length == Type::unsized || !want.length_expr
+                                    ? want.length
+                                    : fold_length(program, owner, *want.length_expr, nullptr);
+            return Type::array(std::move(element), length);
         }
         return Type::compose(want.form, std::move(element));
     }
@@ -22192,6 +22197,23 @@ class Phases {
     // Non-Self requirement parts resolved once by requirement_type, keyed by the written part
     // (parser-owned, stable), so conformance compares without resolving (or reporting) again.
     std::map<const Type*, Type> requirement_parts;
+    // RF2.d.7 (F-047): a Self-mentioning requirement array's folded length, keyed like the parts.
+    std::map<const Type*, uint64_t> requirement_lengths;
+    // A bare `Self` anywhere in `t` (not a `Self.Name` projection).
+    static bool spells_bare_self(const Type& t) {
+        if (t.form == Type::Named && t.name == "Self") {
+            return true;
+        }
+        if (t.params && std::ranges::any_of(*t.params, spells_bare_self)) {
+            return true;
+        }
+        if (t.args &&
+            std::ranges::any_of(*t.args, [](const auto& a) { return spells_bare_self(a.type); })) {
+            return true;
+        }
+        return (t.element && spells_bare_self(*t.element)) ||
+               (t.error && spells_bare_self(*t.error));
+    }
     // A requirement's written type: every non-Self part resolves, `Self.Name` names one of the
     // interface's associated types.
     // R4-14 s3: a requirement's `from` names follow the module-fn rules (each a distinct
@@ -22254,7 +22276,16 @@ class Phases {
             return;
         }
         if (t.form == Type::Array) {
-            unit.source->fail("E0901", "arrays of Self in interfaces are not implemented", span);
+            // RF2.d.7 (F-047): arrays / slices of associated types or interface parameters
+            // (`Slice<Self.Item>`) check like their element; a bare `Self` element stays E0901.
+            if (spells_bare_self(*t.element)) {
+                unit.source->fail("E0901", "arrays of Self in interfaces are not implemented",
+                                  span);
+            }
+            if (t.length != Type::unsized && t.length_expr) {
+                requirement_lengths.insert_or_assign(
+                    &t, fold_length(program, unit, *t.length_expr, nullptr));
+            }
         }
         if (t.error) {
             requirement_type(unit, interface, *t.error, span);
@@ -22330,9 +22361,16 @@ class Phases {
             }
             return true;
         }
-        if (want.form == Type::Array) {
-            c.owner->source->fail("E0901", "arrays of Self in interfaces are not implemented",
-                                  span);
+        if (want.form == Type::Array) { // RF2.d.7 (F-047): same length, matching element
+            uint64_t length = want.length;
+            if (want.length != Type::unsized && want.length_expr) {
+                const auto found = requirement_lengths.find(&want);
+                length = found != requirement_lengths.end()
+                             ? found->second
+                             : fold_length(program, *c.owner, *want.length_expr, nullptr);
+            }
+            return got.form == Type::Array && got.element && got.length == length &&
+                   requirement_matches(*want.element, *got.element, c, span);
         }
         if (want.form != got.form || !got.element) {
             return false;

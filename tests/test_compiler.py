@@ -10991,6 +10991,36 @@ fn main(): i32 {
         self.reject("module main;\ninterface I { type Item; }\nstruct Pass<B> { raw: B.Item; }\n"
                     "type PassFn<B: I> = &Fn(&mut Pass<B>);\nfn main(): i32 { return 0; }\n", "E0100")
 
+    def test_interface_slices_of_associated_types(self):
+        # RF2.d.7 (Rhift F-047): `fn submit(xs: Slice<Self.Item>);` in an interface was E0901
+        # "arrays of Self in interfaces are not implemented" (`Slice<T>` is a view of `T[]`).
+        # Slices and fixed arrays of an associated type now check against the impl (element and
+        # length) and call through a bound; a bare `Self` element stays E0901.
+        source = ("module main;\nconst N: usize = 2;\ninterface Sink {\n    type Item;\n"
+                  "    fn total(xs: Slice<Self.Item>): i32;\n"
+                  "    fn pick(self: &Self, xs: Slice<Self.Item>, i: usize): Self.Item;\n"
+                  "    fn pair(self: &Self): Self.Item[N];\n}\n"
+                  "struct Ints impl Sink { base: i32; }\ntype Ints.Item = i32;\n"
+                  "fn Ints.total(xs: Slice<i32>): i32 { var t = 0; for (x in xs) { t += *x; } return t; }\n"
+                  "fn Ints.pick(self: &Ints, xs: Slice<i32>, i: usize): i32 { return xs[i] + self.base; }\n"
+                  "fn Ints.pair(self: &Ints): i32[2] { return [self.base, self.base]; }\n"
+                  "fn run<B: Sink>(b: &B, xs: Slice<B.Item>): i32 {\n"
+                  "    let p = b.pair();\n    return B.total(xs) + B.total(&p);\n}\n"
+                  "fn main(): i32 {\n    let a: i32[3] = [10, 20, 5];\n    let s = Ints { base: 1 };\n"
+                  "    return run(&s, &a) + s.pick(&a, 2);\n}\n")
+        self.native(source, exit_code=43)  # 35 + 2 + 6
+        self.native(source, exit_code=43, mode="release")
+        for bad in ("fn Ints.total(xs: Slice<i64>)", "fn Ints.total(xs: SliceMut<i32>)"):
+            with self.subTest(bad=bad):
+                self.reject(source.replace("fn Ints.total(xs: Slice<i32>)", bad), "E0413")
+        self.reject(source.replace("fn Ints.pair(self: &Ints): i32[2] { return [self.base, self.base]; }",
+                                   "fn Ints.pair(self: &Ints): i32[3] { return [self.base, self.base, 0]; }"),
+                    "E0413")
+        for bare in ("Slice<Self>", "Self[2]"):
+            with self.subTest(bare=bare):
+                self.reject("module main;\ninterface L { fn all(self: &Self): " + bare + "; }\n"
+                            "fn main(): i32 { return 0; }\n", "E0901", status="unsupported")
+
     def test_fn_types_over_generic_params(self):
         # RF2.d.2 (Rhift F-035): `type Callback<T> = &Fn(&mut Boxed<T>);` and `fn(&mut Boxed<T>)`
         # params were E0901 "function pointer types over generic parameters"; substitute / unify
