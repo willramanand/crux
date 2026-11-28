@@ -5212,7 +5212,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     let fend = v.ends[node as usize];
     let cabi = view::num(v, node, CxfTag.c_abi, 0) != 0;
     if (cabi && view::num(v, node, CxfTag.abi, 0) != 0) {
-        return punt(c, "sig-c-abi");
+        return punt(c, "sig-c-explicit");
     }
     let target = view::text(v, string(c, v, node, CxfTag.destructor_target));
     let destructor = target.len() != 0;
@@ -5941,6 +5941,17 @@ fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, e
     if (k == table::k_ptr || k == table::k_cptr) {
         return ok;
     }
+    if (k == table::k_struct || k == table::k_enum) {
+        return punt(c, "sig-c-record");
+    }
+    if (k == table::k_optional) {
+        // c_nullable: `T*?` / `(const T*)?` is one pointer word with a null niche.
+        let e = c.types.kind(c.types.operand(t));
+        if (e == table::k_ptr || e == table::k_cptr) {
+            return ok;
+        }
+        return punt(c, "sig-c-optional");
+    }
     if (k != table::k_scalar) {
         return punt(c, "sig-c-abi");
     }
@@ -5958,7 +5969,7 @@ fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, e
         if (number) {
             return ok;
         }
-        return punt(c, "sig-c-abi");
+        return punt(c, "sig-c-scalar");
     }
     msg_start(c);
     msg_text(c, "native type '");

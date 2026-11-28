@@ -1401,6 +1401,8 @@ extern C fn c_bool(b: bool);
 
 extern C fn c_char(): char;
 
+extern C fn c_null(p: (u8*)?, q: (const u8*)?): (u8*)?;
+
 fn ref_ref(v: &View?) {
 }
 
@@ -2180,7 +2182,8 @@ def crux_checker(cruxc, work):
         "a returned borrow requires a borrowed input",
         "a mutable returned borrow requires an exclusive input",
         "'from' must name a borrowed input", "'from' names an input more than once",
-        'sig "c_ok" 0', 'param "q" "const u8*"', "native type 'bool' cannot be exposed in a C signature; use `c_bool`",
+        'sig "c_ok" 0', 'param "q" "const u8*"', 'sig "c_null" 0', 'param "q" "(const u8*)?"',
+        "native type 'bool' cannot be exposed in a C signature; use `c_bool`",
         "native type 'char' cannot be exposed in a C signature; use C scalars",
         "interface has no associated type 'Missing'", "arrays of Self in interfaces are not implemented"])
     types_parity(cruxc, work, "destructors", DESTRUCTOR_FILES, [
