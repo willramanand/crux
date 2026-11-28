@@ -542,7 +542,7 @@ CHECK_FILES = {
 }
 
 # P3.4b signature tails these samples still carry (frontend-crux.md P3.4b carry).
-CARRY_SIG_TAILS = {"statements": ("sig-sealed",), "qualified": ("sig-member",)}
+CARRY_SIG_TAILS = {"statements": ("sig-member",), "qualified": ("sig-member",)}
 
 # P3.4a carry samples: (main.cx, dump lines it must hold).
 CARRY_FILES = {
@@ -1575,6 +1575,28 @@ fn main(): i32 {
 }
 
 
+SEALED_FILES = {
+    "main.cx": """module main;
+
+fn Slice.first_or(self: Self, d: T): T {
+    return d;
+}
+
+fn Option.or_else(self: Self, d: T): T {
+    return d;
+}
+
+fn u32.twice(self: u32): u32 {
+    return self;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want, tails=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -1728,6 +1750,11 @@ def crux_checker(cruxc, work):
         'sig "tup" 0', 'sig "tup_shared" 1', 'sig "tup_none" 1',
         "a mutable returned borrow requires an exclusive input",
         "a returned borrow requires a borrowed input"])
+    # Sealed built-in owners adopt `T` (view / optional) and refuse outside shipped std.
+    types_parity(cruxc, work, "sealed", SEALED_FILES, [
+        'sig "Slice.first_or" 1', 'sig "Option.or_else" 1', 'sig "u32.twice" 1', 'sig "main" 0',
+        "methods on the built-in type Slice are sealed (only std defines them); write a free function `fn first_or(..)` instead",
+        "methods on the built-in type Option are sealed", "methods on the built-in type u32 are sealed"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

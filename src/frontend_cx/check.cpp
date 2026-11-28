@@ -180,8 +180,8 @@ bool check_hook(const Program& program, std::string& body, std::string& error) {
 }
 
 // The selftest sample: one unit `m` (module alias `lib`, builtin `Vec` = `Slice`) with
-// `struct S` twice (E0101) and `fn Vec.len` (adopts the sealed owner's `T`). Word positions
-// below are what the bound checks mutate.
+// `struct S` twice (E0101) and `fn Vec.len` (adopts the sealed owner's `T`; E0415 outside
+// std). Word positions below are what the bound checks mutate.
 Facts sample_facts() {
     Facts facts;
     facts.words = {facts_format, 1};
@@ -247,12 +247,14 @@ bool check_selftest() {
     }
     const std::string dump(reinterpret_cast<const char*>(out.dump), out.dump_len);
     const bool expected =
-        out.diag_count == 1 && out.unsupported == 0 &&
+        out.diag_count == 2 && out.unsupported == 0 &&
         dump.find("budgets 67108864 4194304\nunits 1\nunit 0 \"m\"\n") != std::string::npos &&
         dump.find("  struct \"S\" \"m.S\" 0 0 0 0\n  struct \"S\" \"void\" - - 1 0\n") !=
             std::string::npos &&
         dump.find("  fn \"Vec.len\" \"crux_fn_m$Vec.len\" 0 0 1 \"T\"\n") != std::string::npos &&
         dump.find("  diag E0101 20..25 \"duplicate or reserved declaration name 'S'\"\n") !=
+            std::string::npos &&
+        dump.find("  diag E0415 30..40 \"methods on the built-in type Vec are sealed") !=
             std::string::npos;
     if (!expected) {
         return false;

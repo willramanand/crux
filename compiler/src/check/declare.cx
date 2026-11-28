@@ -53,6 +53,7 @@ const abi_local: u32 = 3;
 const sealed_none: u8 = 0;
 const sealed_view: u8 = 1;
 const sealed_scalar: u8 = 2;
+const sealed_optional: u8 = 3;
 
 /// The checker's tables, kept in the session between calls (capacity reuse).
 pub struct C {
@@ -263,6 +264,8 @@ struct Sig {
     /// While a fn's signature resolves: `Self` names `self_name` (0 = it does not resolve here).
     in_sig: bool;
     self_name: u32;
+    /// A sealed method's `Self` (`&T[]` / `&mut T[]` / `T?` / the scalar; 0 = none).
+    self_type: u32;
     /// The unit's sig pass ran to its end (its interfaces' poison is known).
     done: bool;
     /// One fn's parameter types and names (name id), in order.
@@ -289,6 +292,7 @@ fn Sig.new(): Sig {
         if_typed: ArrayList<u8>.new(),
         in_sig: false,
         self_name: 0,
+        self_type: 0,
         done: false,
         p_type: ArrayList<u32>.new(),
         p_name: ArrayList<u32>.new(),
@@ -310,6 +314,7 @@ fn Sig.reset(self: &mut Sig) {
     self.if_typed.clear();
     self.in_sig = false;
     self.self_name = 0;
+    self.self_type = 0;
     self.done = false;
     self.p_type.clear();
     self.p_name.clear();
@@ -2839,7 +2844,7 @@ fn adopt_owner_generics(c: &mut C, v: &View, root: u32, f: u32, member: bool): u
     }
     let bounds_start = view::num(v, f, CxfTag.owner_bounds_span, 0);
     let bounds_end = view::num(v, f, CxfTag.owner_bounds_span_end, 0);
-    if (params == 0 && sealed != sealed_view) {
+    if (params == 0 && sealed != sealed_view && sealed != sealed_optional) {
         if (bounded != 0 && !respell) {
             msg_start(c);
             msg_text(c, "`");
@@ -2961,6 +2966,10 @@ fn owner_bounds_fit(c: &mut C, v: &View, f: u32, adopted: Slice<u32>): bool {
 // owner_bounds_fit over local template `onode`'s parameters.
 fn respell_fits(c: &mut C, v: &View, f: u32, onode: u32): bool {
     var adopted = ArrayList<u32>.new();
+    if (onode == sealed_onode) {
+        adopted.push(0);
+        return owner_bounds_fit(c, v, f, adopted.as_slice());
+    }
     let count = view::count(v, onode, CxfTag.generics);
     for (var i: u32 = 0; i < count; i += 1) {
         let g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
@@ -2984,9 +2993,11 @@ fn builtin_owner(c: &mut C, owner: Slice<u8>): Slice<u8> from c, owner {
 }
 
 fn sealed_owner(owner: Slice<u8>): u8 {
-    if (slice::eq<u8>(owner, "Slice".bytes()) || slice::eq<u8>(owner, "SliceMut".bytes()) ||
-        slice::eq<u8>(owner, "Option".bytes())) {
+    if (slice::eq<u8>(owner, "Slice".bytes()) || slice::eq<u8>(owner, "SliceMut".bytes())) {
         return sealed_view;
+    }
+    if (slice::eq<u8>(owner, "Option".bytes())) {
+        return sealed_optional;
     }
     let n = bits(owner);
     let integer = n != 0 && !slice::eq<u8>(owner, "bool".bytes()) && !slice::eq<u8>(owner, "char".bytes());
@@ -3320,6 +3331,9 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
                 let t = owner_template(c, v, node);
                 if (t != 0 && view::count(v, t, CxfTag.generics) == c.d_owner[k]) {
                     onode = t;
+                } else if (t == 0 && c.d_owner[k] == 1) {
+                    // adopt_owner_generics' sealed view / optional owner: one plain `T`.
+                    onode = sealed_onode;
                 }
             }
         }
@@ -3327,7 +3341,15 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         var tp = no_index;
         if (node != 0 && onode != no_index && (onode != 0 || view::count(v, node, CxfTag.generics) != 0)) {
             tp = c.g.tp_name.len() as u32;
-            record_params(c, v, onode);
+            if (onode == sealed_onode) {
+                c.g.tp_name.push(c.names.intern("T".bytes()));
+                c.g.tp_flags.push(0);
+                c.g.tp_marks.push(0);
+                c.g.tp_if_first.push(c.g.bi_if.len() as u32);
+                c.g.tp_if_count.push(0);
+            } else {
+                record_params(c, v, onode);
+            }
             record_params(c, v, node);
         }
         c.s.fn_tp.push(tp);
@@ -3408,6 +3430,8 @@ fn record_bare(c: &mut C, start: usize) {
 }
 
 const no_index: u32 = 0xffffffff;
+/// fn_owner: a sealed view / optional owner's adopted `T` (no template node).
+const sealed_onode: u32 = 0xfffffffe;
 
 /// The index pass over the next unit (before any `unit`): its interface names. An arena
 /// that is not valid indexes nothing (`unit` refuses it).
@@ -4286,6 +4310,7 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
             r = sig_body(c, v, k);
             c.s.in_sig = false;
             c.s.self_name = 0;
+            c.s.self_type = 0;
         }
         if (c.punt) {
             sig_tail(c, diags_before);
@@ -4691,6 +4716,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     var owner_enum = false;
     var nested = false;
     var method_id: u32 = 0;
+    var sealed = sealed_none;
     if (destructor && onode != 0) {
         // adopt_owner_generics: `Self` in a generic owner's destructor is `Holder<T>` (a
         // non-generic one keeps `Self`).
@@ -4710,8 +4736,40 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             owner_n = registered(c, unit, owner_id, 1);
             owner_enum = owner_n != 0;
         }
-        if (owner_n == 0 && !nested && sealed_owner(builtin_owner(c, owner)) != sealed_none) {
+        if (owner_n == 0 && statement_target(c, v, owner)) {
+            // The statement pass made `fn bool.hash` a member of `bool impl Hash;`.
+            return punt(c, "sig-member");
+        }
+        if (owner_n == 0 && !nested) {
+            sealed = sealed_owner(builtin_owner(c, owner));
+        }
+        if ((sealed == sealed_view || sealed == sealed_optional) != (onode == sealed_onode)) {
             return punt(c, "sig-sealed");
+        }
+        if (sealed == sealed_view || sealed == sealed_optional) {
+            // adopt_owner_generics: `Self` is the parser's `&T[]` / `&mut T[]`, or `T?`.
+            let element = c.types.make(table::k_param, c.names.intern("T".bytes()), 0);
+            if (sealed == sealed_optional) {
+                c.s.self_type = c.types.make(table::k_optional, element, 0);
+            } else {
+                let array = c.types.make(table::k_array, element, table::unsized);
+                var form = table::k_shared;
+                if (slice::eq<u8>(owner, "SliceMut".bytes())) {
+                    form = table::k_mut;
+                }
+                c.s.self_type = c.types.make(form, array, 0);
+            }
+        } else if (sealed == sealed_scalar) {
+            // `Self` in `fn u32.m` is the owner as written (a built-in import resolves).
+            if (bits(owner) != 0) {
+                c.s.self_type = c.types.make(table::k_scalar, owner_id, 0);
+            } else {
+                let r = lang_type(c, owner, owner_id);
+                if (r != ok) {
+                    return r;
+                }
+                c.s.self_type = c.rt;
+            }
         }
         if (owner_n == 0 && local_owner(c, v, owner)) {
             return punt(c, "sig-owner");
@@ -4730,11 +4788,28 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     }
     // D476: an adopted owner's parameters lead (copies: bounds, const, linear, ref).
     var owners: u32 = 0;
-    if (onode != 0) {
+    if (onode == sealed_onode) {
+        // The sealed owner's plain T (sealed_view_params: no span, bounds or prefix).
+        owners = 1;
+        c.sc_name.clear();
+        c.sc_ref.clear();
+        c.sc_const.clear();
+        c.g.sc_bound.clear();
+        c.g.sc_linear.clear();
+        c.g.sc_tp.clear();
+        c.sc_name.push(c.names.intern("T".bytes()));
+        c.sc_ref.push(0);
+        c.sc_const.push(0);
+        c.g.sc_bound.push(0);
+        c.g.sc_linear.push(0);
+        c.g.sc_tp.push(tp);
+    } else if (onode != 0) {
         owners = view::count(v, onode, CxfTag.generics);
         if (!template_scope(c, v, onode, tp)) {
             return stop;
         }
+    }
+    if (onode != 0) {
         let mine = view::count(v, node, CxfTag.generics);
         for (var i: u32 = 0; i < mine; i += 1) {
             let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
@@ -4754,7 +4829,9 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         var g: u32 = 0;
         var w: u32 = 0;
         if (i < owners) {
-            g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+            if (onode != sealed_onode) {
+                g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+            }
             if (respelled != 0) {
                 w = child(c, v, node, CxfTag.owner_bounds, i, ast::k_generic);
                 if (w == 0) {
@@ -4768,10 +4845,32 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
                 if (linear) {
                     flags |= tp_linear;
                 }
-                if (view::count(v, g, CxfTag.bounds) + view::count(v, w, CxfTag.bounds) != 0) {
+                var owned: u32 = 0;
+                if (g != 0) {
+                    owned = view::count(v, g, CxfTag.bounds);
+                }
+                if (owned + view::count(v, w, CxfTag.bounds) != 0) {
                     flags |= tp_bounded;
                 }
                 c.g.tp_flags[p] = flags;
+            }
+            if (onode == sealed_onode) {
+                // The merged sealed T is the re-spell itself (the owner's adds nothing).
+                let mark = c.b_out.len();
+                var r = ok;
+                if (w != 0) {
+                    r = parameter_bounds(c, v, v.root, w, 0, tp as usize);
+                } else {
+                    c.bound_ifs.clear();
+                    keep_bounds(c, tp as usize, false, false, false, false);
+                    c.b_out.extend_from_slice("    bound \"T\" 0 0 0 0 0 -\n".bytes());
+                }
+                c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
+                c.b_out.truncate(mark);
+                if (r != ok) {
+                    return r;
+                }
+                continue;
             }
         } else {
             g = child(c, v, node, CxfTag.generics, i - owners, ast::k_generic);
@@ -4879,7 +4978,12 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     // The method rules.
     let self_id = c.names.intern("self".bytes());
     let receiver = method && c.s.p_name.len() != 0 && c.s.p_name[0] == self_id;
-    if (method) {
+    if (method && sealed != sealed_none) {
+        let r = sig_sealed(c, v, node, name, dot, sealed, receiver, fstart, fend);
+        if (r != ok) {
+            return r;
+        }
+    } else if (method) {
         if (nested || owner_n == 0) {
             return sig_span_fail(c, "E0111", "methods must be defined on a type in its defining module", fstart, fend);
         }
@@ -4922,6 +5026,89 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         return r;
     }
     sig_lines(c, result, never);
+    return ok;
+}
+
+// A statement `owner impl I;` of the unit (over-approximate: the target's written name).
+fn statement_target(c: &mut C, v: &View, owner: Slice<u8>): bool {
+    let root = v.root;
+    let n = view::count(v, root, CxfTag.conformances);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
+        if (d == 0) {
+            return true;
+        }
+        if (!flag(v, d, CxfTag.statement)) {
+            continue;
+        }
+        let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+        if (t == 0 || slice::eq<u8>(type_name(v, t), owner)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Phases::signatures' sealed std methods (R5c.1, D-R5c.10): only shipped std defines them
+// (E0415), `self` is the built-in (`T[]` / `T?` / the scalar, references stripped; E0102), the
+// view accessors stay built in (E0101); the receiver check reads that stripped type.
+fn sig_sealed(c: &mut C, v: &View, node: u32, name: Slice<u8>, dot: usize, sealed: u8, receiver: bool, fstart: u32, fend: u32): u8 {
+    let owner = name[0..dot];
+    let method = name[dot + 1..name.len()];
+    if (c.u_std[c.unit as usize] == 0) {
+        msg_start(c);
+        msg_text(c, "methods on the built-in type ");
+        c.msg.extend_from_slice(owner);
+        msg_text(c, " are sealed (only std defines them); write a free function `fn ");
+        c.msg.extend_from_slice(method);
+        msg_text(c, "(..)` instead");
+        return fail(c, "E0415", fstart, fend);
+    }
+    // 0 = the unresolved `Type{owner}` (no `self`).
+    var t: u32 = 0;
+    if (receiver) {
+        t = c.s.p_type[0];
+        while (is_reference(c, t)) {
+            t = c.types.operand(t);
+        }
+    }
+    var fits = false;
+    if (t == 0) {
+        fits = sealed == sealed_scalar && slice::eq<u8>(owner, builtin_owner(c, owner));
+    } else if (sealed == sealed_view) {
+        fits = c.types.kind(t) == table::k_array && c.types.second(t) == table::unsized;
+    } else if (sealed == sealed_optional) {
+        fits = c.types.kind(t) == table::k_optional;
+    } else {
+        fits = t == c.s.self_type;
+    }
+    if (!fits) {
+        msg_start(c);
+        msg_text(c, "a sealed method takes self: Self (the built-in ");
+        c.msg.extend_from_slice(owner);
+        msg_text(c, ")");
+        return fail(c, "E0102", fstart, fend);
+    }
+    if (sealed == sealed_view && (slice::eq<u8>(method, "len".bytes()) || slice::eq<u8>(method, "slice".bytes()) ||
+        slice::eq<u8>(method, "as_ptr".bytes()) || slice::eq<u8>(method, "as_mut_ptr".bytes()))) {
+        msg_start(c);
+        msg_text(c, "'");
+        c.msg.extend_from_slice(method);
+        msg_text(c, "' is a built-in method of ");
+        c.msg.extend_from_slice(owner);
+        msg_text(c, " and cannot be redefined");
+        return fail(c, "E0101", fstart, fend);
+    }
+    if (receiver) {
+        var once = c.s.p_type[0];
+        if (is_reference(c, once) || c.types.kind(once) == table::k_owner) {
+            once = c.types.operand(once);
+        }
+        if (once != t) {
+            let p = child(c, v, node, CxfTag.parameters, 0, ast::k_parameter);
+            return sig_span_fail(c, "E0102", "self must be the defining type or a reference to it", v.starts[p as usize], v.ends[p as usize]);
+        }
+    }
     return ok;
 }
 
@@ -5920,6 +6107,10 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         // s4: replace_self (declare) rewrote `Self` / the parser's self_spelled target to a
         // non-generic local owner; `Self.Name` reads the owner's associated definitions.
         let spelled = slice::eq<u8>(name, "Self".bytes()) || flag(v, t, CxfTag.self_spelled);
+        if (spelled && c.s.self_type != 0) {
+            c.rt = c.s.self_type;
+            return ok;
+        }
         if (spelled && c.s.self_name != 0) {
             return self_type(c);
         }
