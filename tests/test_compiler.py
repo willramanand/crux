@@ -36172,6 +36172,52 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_vg_g2b_random_os_normal_and_map_seed(self):
+        # Verify std::random::os entropy, Ziggurat normal_f64 sample mean/variance, and D-GX.9 Map random seed.
+        program = (
+            "module main;\n"
+            "import std::collection::Map;\n"
+            "import std::random;\n"
+            "import std::random::os;\n"
+            "fn main(): i32 {\n"
+            "    var a: u8[32] = [0; 32];\n"
+            "    var b: u8[32] = [0; 32];\n"
+            "    os::fill(&mut a[..]);\n"
+            "    os::fill(&mut b[..]);\n"
+            "    var differ = false;\n"
+            "    for (i in 0..32) {\n"
+            "        if (a[i as usize] != b[i as usize]) { differ = true; }\n"
+            "    }\n"
+            "    if (!differ) { return 1; }\n"
+            "    let s = os::seed_u64();\n"
+            "    var rng = random::Xoshiro256StarStar.from_seed(s ^ 0x123456789ABCDEF0);\n"
+            "    var sum: f64 = 0.0;\n"
+            "    var sum_sq: f64 = 0.0;\n"
+            "    let count: i32 = 4000;\n"
+            "    for (_ in 0..count) {\n"
+            "        let z = random::normal_f64<random::Xoshiro256StarStar>(&mut rng, 5.0, 2.0);\n"
+            "        let d = z - 5.0;\n"
+            "        sum = sum + d;\n"
+            "        sum_sq = sum_sq + d * d;\n"
+            "    }\n"
+            "    let mean_err = sum / (count as f64);\n"
+            "    let var_est = sum_sq / (count as f64);\n"
+            "    if (mean_err < -0.25 || mean_err > 0.25) { return 2; }\n"
+            "    if (var_est < 3.4 || var_est > 4.6) { return 3; }\n"
+            "    var m: Map<i32, i32> = Map.new();\n"
+            "    discard m.insert(10, 20);\n"
+            "    discard m.insert(30, 40);\n"
+            "    if (m.len() != 2) { return 4; }\n"
+            "    var ms: Map<i32, i32> = Map.with_seed(1, 2);\n"
+            "    discard ms.insert(7, 8);\n"
+            "    if (ms.len() != 1) { return 5; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
 
 
 

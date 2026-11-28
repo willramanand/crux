@@ -27,6 +27,7 @@
 /// - Dropping the map drops every key and value once, then frees both blocks.
 module std::collection::hash_map;
 
+import std::atomic::Atomic;
 import std::hash;
 import std::iter;
 import std::memory;
@@ -34,6 +35,7 @@ import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::ops;
+import std::random::os as os_rng;
 import std::slice;
 
 type SlotPtr<K, V> = KeyValue<K, V>*;
@@ -47,8 +49,36 @@ const DELETED: u8 = 0xfe;
 /// The smallest non-zero slot count.
 const MIN_SLOTS: usize = 8;
 /// The default SipHash key (D962) until std has OS randomness.
-const SEED0: u64 = 0x736f6d6570736575;
-const SEED1: u64 = 0x646f72616e646f6d;
+static DEFAULT_KEY_STATE: Atomic<u32> = Atomic.new(0);
+static DEFAULT_K0: Atomic<u64> = Atomic.new(0);
+static DEFAULT_K1: Atomic<u64> = Atomic.new(0);
+
+// Lazily initializes a per-process 128-bit SipHash key from the OS CSPRNG on first default-seeded Map.
+fn default_map_keys(): (u64, u64) {
+    if (DEFAULT_KEY_STATE.load_explicit(.acquire) == 2) {
+        return (DEFAULT_K0.load_explicit(.relaxed), DEFAULT_K1.load_explicit(.relaxed));
+    }
+    while (true) {
+        match DEFAULT_KEY_STATE.compare_exchange_weak_explicit(0, 1, .acq_rel, .acquire) {
+            ok(old) => {
+                discard old;
+                let (k0, k1) = os_rng::seed_u64x2();
+                DEFAULT_K0.store_explicit(k0, .relaxed);
+                DEFAULT_K1.store_explicit(k1, .relaxed);
+                DEFAULT_KEY_STATE.store_explicit(2, .release);
+                return (k0, k1);
+            },
+            err(cur) => {
+                if (cur == 2) {
+                    return (
+                        DEFAULT_K0.load_explicit(.relaxed),
+                        DEFAULT_K1.load_explicit(.relaxed)
+                    );
+                }
+            },
+        }
+    }
+}
 const MAX: usize = 18446744073709551615;
 /// Control bytes per probe group (one `u64`).
 const GROUP: usize = 8;
@@ -159,32 +189,34 @@ fn dangling<T>(): T* {
     }
 }
 
-/// An empty map on the global heap with the default key; nothing is allocated yet.
-pub fn Map.new(): Self {
-    return Map.using(AllocRef.heap());
-}
-
-/// An empty map whose blocks come from `allocator` (moved in), default key.
-pub fn Map.using(allocator: AllocRef): Self {
+fn Map.with_alloc_and_seed(allocator: AllocRef, k0: u64, k1: u64): Self {
     return Map<K, V> {
         ctrl: dangling<u8>(),
         slots: dangling<KeyValue<K, V>>(),
         room: 0,
         count: 0,
         tombs: 0,
-        k0: SEED0,
-        k1: SEED1,
+        k0: k0,
+        k1: k1,
         alloc: move allocator,
     };
+}
+
+/// An empty map on the global heap with a per-process random SipHash-1-3 key; nothing is allocated yet.
+pub fn Map.new(): Self {
+    return Map.using(AllocRef.heap());
+}
+
+/// An empty map whose blocks come from `allocator` (moved in), per-process random SipHash-1-3 key.
+pub fn Map.using(allocator: AllocRef): Self {
+    let (k0, k1) = default_map_keys();
+    return Map<K, V>.with_alloc_and_seed(move allocator, k0, k1);
 }
 
 /// An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a
 /// secret random key for maps that hold untrusted keys, a fixed one for reproducible output.
 pub fn Map.with_seed(k0: u64, k1: u64): Self {
-    var map = Map<K, V>.using(AllocRef.heap());
-    map.k0 = k0;
-    map.k1 = k1;
-    return move map;
+    return Map<K, V>.with_alloc_and_seed(AllocRef.heap(), k0, k1);
 }
 
 /// The number of entries.

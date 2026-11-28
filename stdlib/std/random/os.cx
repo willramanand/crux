@@ -1,0 +1,105 @@
+/// Operating-system cryptographic randomness source (VG, G2b; D-GX.8, D-GX.9).
+/// Failure of the OS CSPRNG panics rather than falling back silently.
+/// Layer: os.
+module std::random::os;
+
+@target::os("windows")
+extern C fn BCryptGenRandom(alg: c_size, buf: u8*, len: u32, flags: u32): i32;
+
+@target::os("linux")
+extern C fn getrandom(buf: u8*, len: c_size, flags: u32): c_ptrdiff;
+@target::os("linux")
+extern C fn __errno_location(): i32*;
+
+@target::os("macos")
+extern C fn arc4random_buf(buf: u8*, len: c_size);
+
+const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+const LINUX_EINTR: i32 = 4;
+
+/// Fills `out` with cryptographically strong random bytes from the host OS.
+/// Panics if the OS RNG fails.
+pub fn fill(out: SliceMut<u8>) {
+    let total = out.len();
+    if (total == 0) {
+        return;
+    }
+    let ptr = out.as_mut_ptr();
+    @target::os("windows") {
+        var offset: usize = 0;
+        while (offset < total) {
+            var chunk = total - offset;
+            if (chunk > 0x7FFFFFFF) {
+                chunk = 0x7FFFFFFF;
+            }
+            var status: i32 = -1;
+            // SAFETY: `ptr.add(offset)` is live and writable for `chunk` bytes.
+            unsafe {
+                status = BCryptGenRandom(
+                    0,
+                    ptr.add(offset),
+                    chunk as u32,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG
+                );
+            }
+            assert(status >= 0, "OS random source failed (BCryptGenRandom)");
+            offset = offset + chunk;
+        }
+        return;
+    }
+    @target::os("linux") {
+        var offset: usize = 0;
+        while (offset < total) {
+            var got: c_ptrdiff = -1;
+            // SAFETY: `ptr.add(offset)` is live and writable for `total - offset` bytes.
+            unsafe {
+                got = getrandom(ptr.add(offset), (total - offset) as c_size, 0);
+            }
+            if (got > 0) {
+                offset = offset + (got as usize);
+                continue;
+            }
+            if (got < 0) {
+                var err: i32 = 0;
+                // SAFETY: `__errno_location()` returns thread-local errno pointer on glibc/musl.
+                unsafe {
+                    err = *__errno_location();
+                }
+                if (err == LINUX_EINTR) {
+                    continue;
+                }
+            }
+            assert(false, "OS random source failed (getrandom)");
+        }
+        return;
+    }
+    @target::os("macos") {
+        // SAFETY: `ptr` is live and writable for `total` bytes.
+        unsafe {
+            arc4random_buf(ptr, total as c_size);
+        }
+        return;
+    }
+}
+
+fn decode_le_u64(bytes: Slice<u8>): u64 {
+    var v: u64 = 0;
+    for (i in 0..8) {
+        v = v | ((bytes[i as usize] as u64) << ((i * 8) as u64));
+    }
+    return v;
+}
+
+/// Returns a random 64-bit seed obtained from the OS CSPRNG.
+pub fn seed_u64(): u64 {
+    var buf: u8[8] = [0; 8];
+    fill(&mut buf[..]);
+    return decode_le_u64(&buf[..]);
+}
+
+/// Returns a 128-bit random seed pair `(k0, k1)` obtained in a single OS CSPRNG call.
+pub fn seed_u64x2(): (u64, u64) {
+    var buf: u8[16] = [0; 16];
+    fill(&mut buf[..]);
+    return (decode_le_u64(&buf[0..8]), decode_le_u64(&buf[8..16]));
+}

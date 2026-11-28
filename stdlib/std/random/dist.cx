@@ -2,6 +2,7 @@
 /// Layer: core.
 module std::random::dist;
 
+import std::random::normal_tables as normal_tables;
 import std::random::rng::Rng;
 import std::slice;
 
@@ -113,6 +114,51 @@ pub fn fill_bytes<R: Rng>(rng: &mut R, out: SliceMut<u8>) {
             out[i] = (word & 0xFF) as u8;
             word = word >> 8;
             i = i + 1;
+        }
+    }
+}
+
+/// Draws a normally distributed `f64` with `mean` and `std_dev` using the 256-level Ziggurat algorithm.
+/// Panics if `std_dev < 0.0` or NaN.
+pub fn normal_f64<R: Rng>(rng: &mut R, mean: f64, std_dev: f64): f64 {
+    assert(std_dev >= 0.0, "std::random::normal_f64 requires std_dev >= 0");
+    if (std_dev == 0.0) {
+        return mean;
+    }
+    while (true) {
+        let bits = rng.next_u64();
+        let level = (bits & 255) as usize;
+        var sign: f64 = 1.0;
+        if ((bits & 256) != 0) {
+            sign = -1.0;
+        }
+        let u = ((bits >> 11) as f64) * (1.0 / 9007199254740992.0);
+        let x = u * normal_tables::ZIG_NORM_X[level];
+        if (x < normal_tables::ZIG_NORM_X[level + 1]) {
+            return mean + std_dev * (sign * x);
+        }
+        if (level == 0) {
+            while (true) {
+                var u1 = unit_f64<R>(rng);
+                if (u1 == 0.0) {
+                    u1 = 1.0 / 9007199254740992.0;
+                }
+                var u2 = unit_f64<R>(rng);
+                if (u2 == 0.0) {
+                    u2 = 1.0 / 9007199254740992.0;
+                }
+                let tx = -u1.ln() / normal_tables::ZIG_NORM_R;
+                let ty = -u2.ln();
+                if (2.0 * ty > tx * tx) {
+                    return mean + std_dev * (sign * (normal_tables::ZIG_NORM_R + tx));
+                }
+            }
+        }
+        let y_min = normal_tables::ZIG_NORM_F[level];
+        let y_max = normal_tables::ZIG_NORM_F[level + 1];
+        let y = y_min + unit_f64<R>(rng) * (y_max - y_min);
+        if (y < (-0.5 * x * x).exp()) {
+            return mean + std_dev * (sign * x);
         }
     }
 }

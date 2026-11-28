@@ -5,6 +5,7 @@ module std::random;
 // Re-export only core leaves so importing `std::random` never links OS RNG libraries.
 pub import std::random::dist::below;
 pub import std::random::dist::fill_bytes;
+pub import std::random::dist::normal_f64;
 pub import std::random::dist::range_i64;
 pub import std::random::dist::range_u64;
 pub import std::random::dist::shuffle;

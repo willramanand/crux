@@ -1528,8 +1528,9 @@ static int run_compiler(int argc, char** argv) {
             active = "code_generation";
             const auto cgus = partition(program, optimize);
             const LoweringOptions lowering_options{
-                trace_resources, false, false,         false,         false, debug_level, remap,
-                false,           false, std::string(), unsafe_checks, false, false,       {}};
+                trace_resources, false, false, false, false,
+                debug_level,     remap, false, false, std::string(),
+                unsafe_checks,   false, false, false, {}};
             fs::create_directories(output);
             const LlvmFatalScope fatal_scope(llvm_api());
             settle_lowering_memos(program);
