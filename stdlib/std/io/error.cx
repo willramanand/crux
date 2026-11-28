@@ -32,6 +32,8 @@ pub enum ErrorKind {
     read_only_filesystem,
     /// The name is not a valid file name (or too long) for the OS.
     invalid_filename,
+    /// Data read from a stream or decoder was syntactically invalid or corrupted.
+    invalid_data,
     /// Another process holds the file (Windows sharing violation / lock, EBUSY).
     busy,
     /// The device failed the read or write (EIO; Windows CRC / read / write fault).
@@ -67,6 +69,7 @@ pub fn Error.description(self: &Self): StringView {
         .storage_full => "no space left on device",
         .read_only_filesystem => "read-only file system",
         .invalid_filename => "invalid file name",
+        .invalid_data => "invalid data",
         .busy => "resource busy",
         .device_error => "input/output error",
     };

@@ -20465,8 +20465,13 @@ class Phases {
                               span);
         }
         // R6a.3: std's own backends read runtime state through `crux_rt_*` (runtime/args.c).
+        // NC.1: shipped std vendor leaf modules (`std::sys::vendor::*`) import prefixed vendored C
+        // symbols (`crux_<lib>_...`) via `@link::name`.
         const bool runtime_hook = unit.shipped_std && name.starts_with("crux_rt_");
-        if (name == "main" || (name.starts_with("crux_") && !runtime_hook)) {
+        const bool vendor_hook = unit.shipped_std && import_unit != nullptr &&
+                                 unit.module.name.starts_with("std.sys.vendor.") &&
+                                 name.starts_with("crux_") && !name.starts_with("crux_fn_");
+        if (name == "main" || (name.starts_with("crux_") && !runtime_hook && !vendor_hook)) {
             unit.source->fail("E0611",
                               "C symbol '" + name +
                                   "' conflicts with the Crux runtime (`main`, `crux_*` reserved)",

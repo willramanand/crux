@@ -1,0 +1,10 @@
+/// Safe lossless compression facade (`docs/architecture/vortex-net-crypto.md`, NC.1–NC.2).
+///
+/// Import codec leaves directly (`std::compress::lz4`, `std::compress::zstd`) so programs only
+/// link the codecs they reach.
+///
+/// Layer: os.
+module std::compress;
+
+pub import std::compress::error::Error;
+pub import std::compress::error::Limits;

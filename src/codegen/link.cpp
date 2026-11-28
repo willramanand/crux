@@ -355,7 +355,17 @@ fs::path vendor_root() {
     if (const auto root = environment_value("CRUX_INTERNAL_VENDOR_ROOT"); root && !root->empty()) {
         return fs::path(*root);
     }
-    return vendor_root_for(executable_path());
+    const fs::path exe = executable_path();
+    const fs::path installed = vendor_root_for(exe);
+    std::error_code error;
+    if (fs::is_directory(installed, error)) {
+        return installed;
+    }
+    const fs::path staged = exe.parent_path() / "vendor-stage";
+    if (fs::is_directory(staged, error)) {
+        return staged;
+    }
+    return installed;
 }
 
 fs::path third_party_notices_path(const fs::path& output) {

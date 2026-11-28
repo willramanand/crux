@@ -17,6 +17,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::array_list` (32 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
+- `std::compress` (2 items, `stdlib/std/compress.cx`)
+- `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
+- `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
@@ -87,6 +90,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
+- `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
 - `std::task::local` (13 items, `stdlib/std/task/local.cx`)
@@ -282,6 +286,54 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Intersection.next` | fn | `pub fn Intersection.next(self: &mut Self): &T? from self.inner` | The next value also in the other set, or `null` at the end. |
 | `Difference` | ref struct | `pub ref struct Difference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are not in another (`Set.difference`). |
 | `Difference.next` | fn | `pub fn Difference.next(self: &mut Self): &T? from self.inner` | The next value not in the other set, or `null` at the end. |
+
+## `std::compress`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Error` | re-export | `pub import std::compress::error::Error` |  |
+| `Limits` | re-export | `pub import std::compress::error::Limits` |  |
+
+## `std::compress::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Error` | enum | `pub enum Error impl fmt::Describe` | Error returned by `std::compress` codecs when decoding or encoding fails. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | Human-readable description of a compression error. |
+| `Limits` | struct | `pub struct Limits` | Resource bounds checked before allocation and during streaming decompression. |
+| `Limits.new` | fn | `pub fn Limits.new(): Self` | Default safety limits (`max_output` = 1 GiB, `window_log_max` = 27). |
+
+## `std::compress::lz4`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Level` | enum | `pub enum Level` | Compression effort level for LZ4 block and linked-block streams. |
+| `Level.fast_default` | fn | `pub fn Level.fast_default(): Self` | Default fast compression level (`acceleration = 1`). |
+| `Level.high_default` | fn | `pub fn Level.high_default(): Self` | Default high-compression (LZ4 HC) level (`level = 9`). |
+| `FrameOptions` | struct | `pub struct FrameOptions` | Frame writer configuration. |
+| `FrameOptions.new` | fn | `pub fn FrameOptions.new(): Self` | Default frame options (`level = 0`, content checksum enabled, linked blocks, no block checksum). |
+| `compress_bound` | fn | `pub fn compress_bound(len: usize): usize` | Returns the worst-case compressed size for a raw LZ4 block of `len` bytes, or `0` if `len` exceeds LZ4's maximum single-block input size. |
+| `compress` | fn | `pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: Level): usize fails Error` | Compresses `src` as a single LZ4 block into `dst`, returning the number of bytes written. |
+| `compress_to` | fn | `pub fn compress_to(src: Slice<u8>, out: &mut ArrayList<u8>, level: Level) fails Error` | Compresses `src` as a single LZ4 block, appending the output bytes onto `out`. |
+| `decompress` | fn | `pub fn decompress(src: Slice<u8>, dst: SliceMut<u8>): usize fails Error` | Decompresses a single raw LZ4 block `src` into `dst`, returning the uncompressed length. |
+| `StreamEncoder` | struct | `pub struct StreamEncoder` | Linked-block LZ4 encoder keeping a 64 KiB rolling history independent of caller buffers. |
+| `StreamEncoder.new` | fn | `pub fn StreamEncoder.new(level: Level, dictionary: Slice<u8>): Self fails Error` | Creates a new linked-block `StreamEncoder` initialized with an optional `dictionary`. |
+| `StreamEncoder.compress` | fn | `pub fn StreamEncoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error` | Compresses the next linked block `src` into `dst`, returning the compressed byte count. |
+| `StreamDecoder` | struct | `pub struct StreamDecoder` | Linked-block LZ4 decoder keeping a 64 KiB rolling history independent of caller buffers. |
+| `StreamDecoder.new` | fn | `pub fn StreamDecoder.new(dictionary: Slice<u8>): Self fails Error` | Creates a new linked-block `StreamDecoder` initialized with an optional `dictionary`. |
+| `StreamDecoder.decompress` | fn | `pub fn StreamDecoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error` | Decompresses the next linked block `src` into `dst`, returning the uncompressed byte count. |
+| `compress_frame_to` | fn | `pub fn compress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, options: FrameOptions) fails Error` | Compresses `src` into an LZ4 frame, appending the frame onto `out`. |
+| `decompress_frame_to` | fn | `pub fn decompress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limits) fails Error` | Decompresses an LZ4 frame (or concatenated frames) in `src`, appending output onto `out` while enforcing `limits.max_output` before allocating. |
+| `FrameWriter` | struct | `pub struct FrameWriter<W: Write> impl Write` | Streaming LZ4 frame encoder implementing `std::io::Write`. |
+| `FrameWriter.new` | fn | `pub fn FrameWriter.new(inner: W, options: FrameOptions): Self fails Error` | Creates a new `FrameWriter` and writes the LZ4 frame header to `inner`. |
+| `FrameWriter.Write.write` | fn | `pub fn FrameWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Implements `std::io::Write` by compressing and buffering blocks into the underlying writer. |
+| `FrameWriter.flush` | fn | `pub fn FrameWriter.flush(self: &mut Self) fails Error` | Flushes buffered compressed blocks to the underlying writer. |
+| `FrameWriter.finish` | fn | `pub fn FrameWriter.finish(self: &mut Self) fails Error` | Finalizes the LZ4 frame (writing the endmark and optional content checksum) to the inner sink. |
+| `FrameWriter.get_ref` | fn | `pub fn FrameWriter.get_ref(self: &Self): &W from self` | Returns a shared reference to the underlying writer. |
+| `FrameReader` | struct | `pub struct FrameReader<R: Read> impl Read` | Streaming LZ4 frame decoder implementing `std::io::Read`. |
+| `FrameReader.new` | fn | `pub fn FrameReader.new(inner: R, limits: Limits): Self` | Creates a new `FrameReader` reading from `inner` under `limits`. |
+| `FrameReader.Read.read` | fn | `pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`. |
+| `FrameReader.get_ref` | fn | `pub fn FrameReader.get_ref(self: &Self): &R from self` | Returns a shared reference to the underlying reader. |
 
 ## `std::crash`
 
@@ -2084,6 +2136,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Once.get_or_init` | fn | `pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self` | The value: runs `f` to make it when no call has yet (other callers block meanwhile), else returns the stored one (`f` is dropped unrun). |
 | `Once.get` | fn | `pub fn Once.get(self: &Self): (&T)? from self` | The value when one is made, else null; never blocks or runs anything (Rust `OnceLock::get`). |
 | `Once.set` | fn | `pub fn Once.set(self: &Self, value: T): T?` | Stores `value` when the cell is empty and returns null; else gives `value` back. |
+
+## `std::sys::vendor::lz4`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `LZ4_stream_t_internal` | c struct | `pub c struct LZ4_stream_t_internal` |  |
+| `LZ4_stream_t` | type | `pub type LZ4_stream_t = LZ4_stream_u` |  |
+| `LZ4_streamDecode_t_internal` | c struct | `pub c struct LZ4_streamDecode_t_internal` |  |
+| `LZ4_streamDecode_t` | type | `pub type LZ4_streamDecode_t = LZ4_streamDecode_u` |  |
+| `LZ4_i8` | type | `pub type LZ4_i8 = i8` |  |
+| `LZ4_byte` | type | `pub type LZ4_byte = u8` |  |
+| `LZ4_u16` | type | `pub type LZ4_u16 = u16` |  |
+| `LZ4_u32` | type | `pub type LZ4_u32 = u32` |  |
+| `LZ4HC_CCtx_internal` | c struct | `pub c struct LZ4HC_CCtx_internal` |  |
+| `LZ4_streamHC_t` | type | `pub type LZ4_streamHC_t = LZ4_streamHC_u` |  |
+| `LZ4F_errorCode_t` | type | `pub type LZ4F_errorCode_t = c_size` |  |
+| `LZ4F_frameInfo_t` | c struct | `pub c struct LZ4F_frameInfo_t` |  |
+| `LZ4F_preferences_t` | c struct | `pub c struct LZ4F_preferences_t` |  |
+| `LZ4F_compressOptions_t` | c struct | `pub c struct LZ4F_compressOptions_t` |  |
+| `LZ4F_decompressOptions_t` | c struct | `pub c struct LZ4F_decompressOptions_t` |  |
+| `LZ4_VERSION_NUMBER:` | const | `pub const LZ4_VERSION_NUMBER: c_int = 11000` |  |
+| `LZ4_MAX_INPUT_SIZE:` | const | `pub const LZ4_MAX_INPUT_SIZE: c_int = 2113929216` |  |
+| `LZ4HC_CLEVEL_MIN:` | const | `pub const LZ4HC_CLEVEL_MIN: c_int = 2` |  |
+| `LZ4HC_CLEVEL_DEFAULT:` | const | `pub const LZ4HC_CLEVEL_DEFAULT: c_int = 9` |  |
+| `LZ4HC_CLEVEL_OPT_MIN:` | const | `pub const LZ4HC_CLEVEL_OPT_MIN: c_int = 10` |  |
+| `LZ4HC_CLEVEL_MAX:` | const | `pub const LZ4HC_CLEVEL_MAX: c_int = 12` |  |
+| `LZ4F_VERSION:` | const | `pub const LZ4F_VERSION: c_int = 100` |  |
+| `LZ4F_HEADER_SIZE_MIN:` | const | `pub const LZ4F_HEADER_SIZE_MIN: c_int = 7` |  |
+| `LZ4F_HEADER_SIZE_MAX:` | const | `pub const LZ4F_HEADER_SIZE_MAX: c_int = 19` |  |
+| `LZ4F_MAGICNUMBER:` | const | `pub const LZ4F_MAGICNUMBER: c_uint = 407708164` |  |
 
 ## `std::sys::windows::cmdline`
 

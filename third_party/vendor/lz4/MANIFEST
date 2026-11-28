@@ -1,0 +1,10 @@
+# Pinned LZ4 1.10.0 (docs/architecture/vortex-net-crypto.md NC.1).
+name = lz4
+version = 1.10.0
+url = https://github.com/lz4/lz4/archive/refs/tags/v1.10.0.tar.gz
+sha256 = 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b
+max_bytes = 524288
+archive_root = lz4-1.10.0
+license = BSD-2-Clause
+license_file = lib/LICENSE
+license_sha256 = 8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c

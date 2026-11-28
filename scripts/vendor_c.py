@@ -354,6 +354,7 @@ COMDAT_CONSTANT = re.compile(r"^(\?\?_C@_|__real@|__xmm@|__ymm@|__zmm@|"
 # C++ runtime / ABI markers: Itanium mangling, MSVC mangling (other than ??_C@ literals), EH runtime.
 CXX_SYMBOL = re.compile(r"^(_Z|\?|__cxa_|__gxx_personality|_Unwind_Resume$|_CxxThrowException$|"
                         r"__CxxFrameHandler|__std_terminate$|__C_specific_handler$)")
+SANITIZER_SYMBOL = re.compile(r"^(___?asan_|__sanitizer_|__sancov_|_asan_)")
 # Undefined references every vendored archive may make: C runtime + OS libraries the final link
 # already provides (libc / msvcrt-ucrt / kernel32 / ws2_32 names; zlib-ng + AWS-LC need no more).
 # A library needing more names lists them in its recipe `allowed_undefined` (D-C31 review carry):
@@ -569,7 +570,8 @@ def recipe_allowed_undefined(recipe):
     return frozenset(recipe.get("allowed_undefined", []))
 
 
-def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes=(), allowed_undefined=()):
+def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes=(), allowed_undefined=(),
+                  sanitize=False):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
     defined or referenced, every other undefined reference in ALLOWED_UNDEFINED or this library's
     `allowed_undefined` (recipe field), no COFF linker
@@ -600,13 +602,15 @@ def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes
                 and not (name in defined and header_only(name)):
             problems.append(f"C++ symbol {name}")
     for name in sorted(defined):
-        if not name.startswith(prefix) and not COMDAT_CONSTANT.match(name) and not CXX_SYMBOL.match(name):
+        if not name.startswith(prefix) and not COMDAT_CONSTANT.match(name) and not CXX_SYMBOL.match(name) \
+                and not (sanitize and SANITIZER_SYMBOL.match(name)):
             problems.append(f"unprefixed defined global {name}")
     allowed = ALLOWED_UNDEFINED | frozenset(allowed_undefined)
     for name in sorted(undefined):
         if name not in allowed and name.removeprefix(IMPORT_PREFIX) not in allowed \
                 and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
                 and not COMDAT_CONSTANT.match(name) \
+                and not (sanitize and SANITIZER_SYMBOL.match(name.removeprefix(IMPORT_PREFIX))) \
                 and not (allowed_prefixes and name.removeprefix(IMPORT_PREFIX).startswith(allowed_prefixes)):
             problems.append(f"undefined reference outside the allow-list {name}")
     return problems
@@ -711,7 +715,7 @@ def asm_prefix_header(symbols):
     return "\n".join(lines + ["#endif", ""])
 
 
-def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None):
+def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None, sanitize=False):
     directory = lib_dir(name)
     manifest = read_manifest(directory)
     recipe = read_recipe(directory)
@@ -786,9 +790,15 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
                 lang = ["-x", "c++", f"-std={entry.get('std', 'c++17') if entry else 'c++17'}", "-fno-rtti"]
             else:
                 lang = ["-x", "c", f"-std={recipe.get('std', 'c11')}"]
+            sanitize_flags = []
+            if sanitize:
+                sanitize_flags = ["-fsanitize=address", "-fno-omit-frame-pointer"]
+                if not windows:
+                    sanitize_flags.append("-fsanitize=fuzzer-no-link")
             command = [clang, f"--target={target}", *lang, "-O2",
                        *SECTION_FLAGS, "-fno-exceptions", prefix_map, "-I", str(src),
-                       *includes, *[f"-D{d}" for d in defines], *recipe.get("flags", []), *extra,
+                       *includes, *[f"-D{d}" for d in defines], *recipe.get("flags", []),
+                       *sanitize_flags, *extra,
                        "-c", str(src / rel), "-o", str(obj)]
             # COFF objects carry a build timestamp unless incremental-linker compatibility is off.
             command.insert(-4, "-mno-incremental-linker-compatible" if windows else "-fPIC")
@@ -825,9 +835,11 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
 
     include = out / "include"
     include_staging = out / "include.tmp"
+    sanitize_marker = out / ".sanitized"
     for path, _, _ in groups:
         if path.exists():
             path.unlink()  # a failed rebuild never leaves the previous archive looking current
+    sanitize_marker.unlink(missing_ok=True)
     for stale in (include, include_staging):
         if stale.exists():
             shutil.rmtree(stale)  # nor the previous build's headers (prefix header names old symbols)
@@ -894,11 +906,14 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
         shutil.rmtree(out / "obj-pass1")
         for (path, _, entry), staged in zip(groups, stagings):
             problems = check_symbols(staged, prefix, nm, entry.get("cxx_namespace") if entry else None,
-                                     dep_prefixes(recipe), recipe_allowed_undefined(recipe))
+                                     dep_prefixes(recipe), recipe_allowed_undefined(recipe),
+                                     sanitize=sanitize)
             if problems:
                 raise Refused(f"symbol check failed for {path}:\n  " + "\n  ".join(problems[:40]))
         for (path, _, _), staged in zip(groups, stagings):
             os.replace(staged, path)
+        if sanitize:
+            sanitize_marker.write_text("asan\n", encoding="utf-8", newline="\n")
     finally:
         for staged in stagings:
             if staged.exists():
@@ -947,6 +962,8 @@ def stage(name, built, into):
     manifest = read_manifest(directory)
     recipe = read_recipe(directory)
     built, dest = Path(built), Path(into) / manifest["name"]
+    if (built / ".sanitized").exists():
+        raise Refused(f"stage {name}: refusing to stage --sanitize archives from {built}")
     main_archive = built / f"{manifest['name']}-{manifest['version']}.a"
     archives = [built / f"{manifest['name']}-{e['name']}-{manifest['version']}.a" for e in recipe.get("archive", [])]
     archives.append(main_archive)
@@ -959,7 +976,7 @@ def stage(name, built, into):
         shutil.copyfile(path, dest / path.name)
     (dest / "ARCHIVES").write_text("".join(f"{p.name}\n" for p in archives), encoding="utf-8", newline="\n")
     (dest / "DEPS").write_text("".join(f"{d}\n" for d in recipe.get("deps", [])), encoding="utf-8", newline="\n")
-    license_text = (directory / manifest["license_file"]).read_text(encoding="utf-8", errors="replace")
+    license_text = (directory / Path(manifest["license_file"]).name).read_text(encoding="utf-8", errors="replace")
     (dest / "NOTICE.txt").write_text(f"{manifest['name']} {manifest['version']} ({manifest['license']}), "
                                      f"{manifest['url']}\n\n{license_text}", encoding="utf-8", newline="\n")
     print(f"vendor_c: staged {manifest['name']} {manifest['version']} -> {dest}")
@@ -1032,11 +1049,12 @@ def main(argv):
             clang = option(args, "--clang")
             ar = option(args, "--ar")
             asm = False if "--no-asm" in args else None
-            args = [a for a in args if a != "--no-asm"]
+            sanitize = "--sanitize" in args
+            args = [a for a in args if a not in ("--no-asm", "--sanitize")]
             if len(args) != 2 or not out:
                 raise Refused("usage: build <lib> --out DIR [--cache DIR] [--target T] [--clang P] [--ar P] "
-                              "[--no-asm]")
-            build(args[1], out, cache, target, clang, ar, asm)
+                              "[--no-asm] [--sanitize]")
+            build(args[1], out, cache, target, clang, ar, asm, sanitize=sanitize)
         else:
             print(__doc__)
             return 2

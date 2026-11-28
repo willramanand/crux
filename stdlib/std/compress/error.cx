@@ -1,0 +1,44 @@
+/// Shared compression error and safety-limit types (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os.
+module std::compress::error;
+
+import std::fmt;
+import std::io;
+import std::string::StringView;
+
+/// Error returned by `std::compress` codecs when decoding or encoding fails.
+pub enum Error impl fmt::Describe {
+    corrupt,
+    output_too_small,
+    limit_exceeded,
+    checksum_mismatch,
+    unsupported,
+    io { pub error: io::Error },
+}
+
+/// Human-readable description of a compression error.
+pub fn Error.description(self: &Self): StringView {
+    return match self {
+        .corrupt => "corrupt compressed data",
+        .output_too_small => "output buffer too small",
+        .limit_exceeded => "decompression limit exceeded",
+        .checksum_mismatch => "checksum mismatch",
+        .unsupported => "unsupported compression parameter or feature",
+        .io { error } => error.description(),
+    };
+}
+
+/// Resource bounds checked before allocation and during streaming decompression.
+pub struct Limits {
+    pub max_output: u64;
+    pub window_log_max: u8;
+}
+
+/// Default safety limits (`max_output` = 1 GiB, `window_log_max` = 27).
+pub fn Limits.new(): Self {
+    return Limits {
+        max_output: 1024 * 1024 * 1024,
+        window_log_max: 27,
+    };
+}

@@ -1,0 +1,11 @@
+# LZ4 1.10.0 recipe (lib/ only, BSD-2-Clause; GPL-2 programs/ omitted).
+std = "c11"
+sources = [
+  "lib/lz4.c",
+  "lib/lz4hc.c",
+  "lib/lz4frame.c",
+  "lib/xxhash.c",
+]
+include_dirs = ["lib"]
+public_root = "lib"
+public_headers = ["lib/lz4.h", "lib/lz4hc.h", "lib/lz4frame.h"]

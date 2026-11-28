@@ -65,6 +65,9 @@ struct Options {
     // sorted + unique specs `X` or `X:Base1,Base2` (D-C399: the bases QueryInterface also
     // answers), a vector so Options stays nothrow-constructible.
     std::vector<std::string> com_implement;
+    // NC.1 (vortex-net-crypto.md): strip a vendored-C symbol prefix (`crux_<lib>_<maj>_<min>_`)
+    // from bound Crux function names while keeping `@link::name("<prefixed>")`.
+    std::string strip_prefix;
 };
 
 struct Failure : std::runtime_error {
@@ -214,6 +217,15 @@ Options parse_options(int argc, char** argv) {
             }
         } else if (arg == "--clang-builtins" && !has_value) {
             options.clang_builtins = true;
+        } else if (arg == "--strip-prefix") {
+            if (!options.strip_prefix.empty()) {
+                throw Failure("--strip-prefix is given at most once");
+            }
+            const std::string prefix = take();
+            if (!ascii_c_identifier(prefix)) {
+                throw Failure("--strip-prefix takes a non-empty ASCII C identifier prefix");
+            }
+            options.strip_prefix = prefix;
         } else if (arg == "--out") {
             options.out = take();
         } else if (arg == "--timeout") {
@@ -282,10 +294,12 @@ class Generator {
   public:
     Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound,
               const Overlay* overlay, bool com,
-              std::map<std::string, std::vector<std::string>> implement = {})
+              std::map<std::string, std::vector<std::string>> implement = {},
+              std::string strip_prefix = {})
         : clang_(clang), windows_(std::string_view(target.os) == "windows"),
           long64_(!windows_ && target.pointer_bits == 64), bound_(std::move(bound)),
-          overlay_(overlay), com_(com), com_implement_(std::move(implement)) {}
+          overlay_(overlay), com_(com), com_implement_(std::move(implement)),
+          strip_prefix_(std::move(strip_prefix)) {}
 
     // H9.3a (D-C74): a SAL annotation and the overlay disagree (E0803).
     const std::vector<std::string>& conflicts() const {
@@ -1553,7 +1567,13 @@ class Generator {
             skip("function", name, "no external linkage (static / inline)");
             return;
         }
-        if (name == "main" || name.starts_with("crux_")) {
+        std::string logical = name;
+        const bool stripped = !strip_prefix_.empty() && logical.starts_with(strip_prefix_) &&
+                              logical.size() > strip_prefix_.size();
+        if (stripped) {
+            logical = logical.substr(strip_prefix_.size());
+        }
+        if (logical == "main" || logical.starts_with("crux_")) {
             skip("function", name, "symbol reserved by the Crux runtime");
             return;
         }
@@ -1682,7 +1702,7 @@ class Generator {
             }
             result = ": " + *mapped;
         }
-        const std::string crux = crux_name(name);
+        const std::string crux = crux_name(logical);
         if (!claim(crux, "function", name)) {
             return;
         }
@@ -3284,6 +3304,7 @@ class Generator {
     bool com_ = false;
     // H9.3d --com-implement: interface -> the bases QueryInterface also answers (D-C399)
     std::map<std::string, std::vector<std::string>> com_implement_;
+    std::string strip_prefix_;
     bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
     bool com_guid_ = false;   // the output names com::Guid (needs `import std::os::windows::com`)
     bool com_bstr_ = false;   // a wrapper uses bstr::Bstr (needs `import std::os::windows::bstr`)
@@ -3418,7 +3439,9 @@ void usage(std::ostream& out) {
            "  interfaces (DEFINE_GUID IID, member-form record returns, wrapper methods on X).\n"
            "  --com-implement X[:Base,..] (repeatable): also `XImpl` + `X.implement(value)`, a\n"
            "  Crux object COM callers reach through X's vtable (opt-in: each one costs compile\n"
-           "  time); QueryInterface also answers each listed base (a vtable prefix of X).\n";
+           "  time); QueryInterface also answers each listed base (a vtable prefix of X).\n"
+           "  --strip-prefix PREFIX: strip a vendored-C symbol prefix from bound function\n"
+           "  names while emitting `@link::name` to keep linking against the prefixed symbols.\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -3579,6 +3602,10 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
                 field(name);
             }
         }
+    }
+    if (!options.strip_prefix.empty()) {
+        field("strip-prefix");
+        field(options.strip_prefix);
     }
     field(libclang_digest());
     field(std::to_string(inputs.size()));
@@ -3870,7 +3897,8 @@ int generate(const Options& options, const Overlay* overlay) {
             at = comma;
         }
     }
-    Generator generator(*clang, *target, bound, overlay, options.com, std::move(implement));
+    Generator generator(*clang, *target, bound, overlay, options.com, std::move(implement),
+                        options.strip_prefix);
     if (options.com) {
         for (const auto& [root, relative] : inclusions.inside) {
             const BoundedRead bytes = read_bounded(roots[root] / relative, header_max_bytes);

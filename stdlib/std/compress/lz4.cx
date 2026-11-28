@@ -1,0 +1,1000 @@
+/// Safe wrappers over LZ4 1.10.0 (`docs/architecture/vortex-net-crypto.md`, NC.1).
+///
+/// Layer: os.
+module std::compress::lz4;
+
+import std::collection::ArrayList;
+import std::compress::error::Error;
+import std::compress::error::Limits;
+import std::ffi::CStr;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::Write;
+import std::string::StringView;
+import std::sys::vendor::lz4 as sys;
+
+const RING_HISTORY: usize = 65536;
+const FRAME_CHUNK: usize = 65536;
+
+/// Compression effort level for LZ4 block and linked-block streams.
+pub enum Level {
+    fast { pub acceleration: u32 },
+    high { pub level: u8 },
+}
+
+/// Default fast compression level (`acceleration = 1`).
+pub fn Level.fast_default(): Self {
+    return Level.fast { acceleration: 1 };
+}
+
+/// Default high-compression (LZ4 HC) level (`level = 9`).
+pub fn Level.high_default(): Self {
+    return Level.high { level: 9 };
+}
+
+/// Frame writer configuration. `FrameOptions.new()` enables content checksums and linked blocks.
+pub struct FrameOptions {
+    pub level: i32;
+    pub content_checksum: bool;
+    pub block_checksum: bool;
+    pub block_linked: bool;
+}
+
+/// Default frame options (`level = 0`, content checksum enabled, linked blocks, no block checksum).
+pub fn FrameOptions.new(): Self {
+    return FrameOptions {
+        level: 0,
+        content_checksum: true,
+        block_checksum: false,
+        block_linked: true,
+    };
+}
+
+fn oom_err(): Error {
+    return Error.io {
+        error: IoError { kind: IoErrorKind.out_of_memory, code: 0 },
+    };
+}
+
+fn copy_slice(dst: SliceMut<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < src.len()) {
+        dst[i] = src[i];
+        i += 1;
+    }
+}
+
+fn clamp_accel(acc: u32): c_int {
+    if (acc == 0) {
+        return 1;
+    }
+    if (acc > 65537) {
+        return 65537;
+    }
+    return acc as c_int;
+}
+
+fn frame_prefs(options: &FrameOptions): sys::LZ4F_preferences_t {
+    var mode = sys::LZ4F_blockMode_t.LZ4F_blockIndependent;
+    if (options.block_linked) {
+        mode = sys::LZ4F_blockMode_t.LZ4F_blockLinked;
+    }
+    var ccheck = sys::LZ4F_contentChecksum_t.LZ4F_noContentChecksum;
+    if (options.content_checksum) {
+        ccheck = sys::LZ4F_contentChecksum_t.LZ4F_contentChecksumEnabled;
+    }
+    var bcheck = sys::LZ4F_blockChecksum_t.LZ4F_noBlockChecksum;
+    if (options.block_checksum) {
+        bcheck = sys::LZ4F_blockChecksum_t.LZ4F_blockChecksumEnabled;
+    }
+    return sys::LZ4F_preferences_t {
+        frameInfo: sys::LZ4F_frameInfo_t {
+            blockSizeID: sys::LZ4F_blockSizeID_t.LZ4F_default,
+            blockMode: mode,
+            contentChecksumFlag: ccheck,
+            frameType: sys::LZ4F_frameType_t.LZ4F_frame,
+            contentSize: 0,
+            dictID: 0,
+            blockChecksumFlag: bcheck,
+        },
+        compressionLevel: options.level as c_int,
+        autoFlush: 0,
+        favorDecSpeed: 0,
+        reserved: [0, 0, 0],
+    };
+}
+
+fn classify_frame_error(code: sys::LZ4F_errorCode_t): Error {
+    unsafe {
+        if let name_ptr = sys::LZ4F_getErrorName(code) {
+            let anchor: u8 = 0;
+            if let cs = CStr.from_ptr_bounded(&anchor, name_ptr, 128) {
+                let b = cs.bytes();
+                // Match "Checksum" substring cleanly without extra helpers.
+                if (b.len() >= 8) {
+                    var i: usize = 0;
+                    while (i + 8 <= b.len()) {
+                        if (b[i] == 67 && b[i + 1] == 104 && b[i + 2] == 101 && b[i + 3] == 99 &&
+                            b[i + 4] == 107 && b[i + 5] == 115 && b[i + 6] == 117 && b[i + 7] == 109) {
+                            return Error.checksum_mismatch;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    return Error.corrupt;
+}
+
+/// Returns the worst-case compressed size for a raw LZ4 block of `len` bytes, or `0` if `len`
+/// exceeds LZ4's maximum single-block input size.
+pub fn compress_bound(len: usize): usize {
+    if (len > (sys::LZ4_MAX_INPUT_SIZE as usize)) {
+        return 0;
+    }
+    unsafe {
+        let bound = sys::LZ4_compressBound(len as c_int);
+        if (bound <= 0) {
+            return 0;
+        }
+        return bound as usize;
+    }
+}
+
+/// Compresses `src` as a single LZ4 block into `dst`, returning the number of bytes written.
+pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: Level): usize fails Error {
+    if (src.len() > (sys::LZ4_MAX_INPUT_SIZE as usize)) {
+        return err(Error.limit_exceeded);
+    }
+    var dst_cap: c_int = 2147483647;
+    if (dst.len() <= 2147483647) {
+        dst_cap = dst.len() as c_int;
+    }
+    var dummy: u8 = 0;
+    unsafe {
+        var sp = (&raw dummy).cast<c_char>();
+        if (src.len() > 0) {
+            sp = (&raw src[0]).cast<c_char>();
+        }
+        var dp = (&raw mut dummy).cast<c_char>();
+        if (dst.len() > 0) {
+            dp = (&raw mut dst[0]).cast<c_char>();
+        }
+        var written: c_int = 0;
+        match level {
+            .fast { acceleration } => {
+                written = sys::LZ4_compress_fast(sp, dp, src.len() as c_int, dst_cap, clamp_accel(acceleration));
+            },
+            .high { level: lvl } => {
+                if (lvl == 0 || lvl > 12) {
+                    return err(Error.unsupported);
+                }
+                written = sys::LZ4_compress_HC(sp, dp, src.len() as c_int, dst_cap, lvl as c_int);
+            },
+        }
+        if (written <= 0) {
+            return err(Error.output_too_small);
+        }
+        return ok(written as usize);
+    }
+}
+
+/// Compresses `src` as a single LZ4 block, appending the output bytes onto `out`.
+pub fn compress_to(src: Slice<u8>, out: &mut ArrayList<u8>, level: Level) fails Error {
+    let bound = compress_bound(src.len());
+    if (bound == 0) {
+        return err(Error.limit_exceeded);
+    }
+    let start = out.len();
+    match out.try_resize_zeroed(start + bound) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    match compress(src, out.as_mut_slice()[start..(start + bound)], level) {
+        ok(n) => {
+            out.truncate(start + n);
+            return ok();
+        },
+        err(e) => {
+            out.truncate(start);
+            return err(e);
+        },
+    }
+}
+
+/// Decompresses a single raw LZ4 block `src` into `dst`, returning the uncompressed length.
+pub fn decompress(src: Slice<u8>, dst: SliceMut<u8>): usize fails Error {
+    if (src.len() > (sys::LZ4_MAX_INPUT_SIZE as usize) || dst.len() > 2147483647) {
+        return err(Error.limit_exceeded);
+    }
+    var dummy: u8 = 0;
+    unsafe {
+        var sp = (&raw dummy).cast<c_char>();
+        if (src.len() > 0) {
+            sp = (&raw src[0]).cast<c_char>();
+        }
+        var dp = (&raw mut dummy).cast<c_char>();
+        if (dst.len() > 0) {
+            dp = (&raw mut dst[0]).cast<c_char>();
+        }
+        let n = sys::LZ4_decompress_safe(sp, dp, src.len() as c_int, dst.len() as c_int);
+        if (n < 0) {
+            return err(Error.corrupt);
+        }
+        return ok(n as usize);
+    }
+}
+
+/// Linked-block LZ4 encoder keeping a 64 KiB rolling history independent of caller buffers.
+pub struct StreamEncoder {
+    fast_stream: sys::LZ4_stream_t*?;
+    hc_stream: sys::LZ4_streamHC_t*?;
+    is_hc: bool;
+    accel: c_int;
+    hc_level: c_int;
+    dict_buf: ArrayList<u8>;
+}
+
+drop fn StreamEncoder(self: &mut StreamEncoder) {
+    unsafe {
+        if let s = self.fast_stream {
+            discard sys::LZ4_freeStream(s);
+        }
+        if let hc = self.hc_stream {
+            discard sys::LZ4_freeStreamHC(hc);
+        }
+    }
+}
+
+/// Creates a new linked-block `StreamEncoder` initialized with an optional `dictionary`.
+pub fn StreamEncoder.new(level: Level, dictionary: Slice<u8>): Self fails Error {
+    if (dictionary.len() > (sys::LZ4_MAX_INPUT_SIZE as usize)) {
+        return err(Error.limit_exceeded);
+    }
+    var dict_buf = ArrayList<u8>.new();
+    match dict_buf.try_resize_zeroed(RING_HISTORY) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    var dummy: u8 = 0;
+    unsafe {
+        var dp = (&raw dummy).cast<c_char>();
+        if (dictionary.len() > 0) {
+            dp = (&raw dictionary[0]).cast<c_char>();
+        }
+        let dlen = dictionary.len() as c_int;
+        let db_ptr = (&raw mut dict_buf.as_mut_slice()[0]).cast<c_char>();
+        match level {
+            .fast { acceleration } => {
+                let st = sys::LZ4_createStream();
+                if let ptr = st {
+                    if (dictionary.len() > 0) {
+                        discard sys::LZ4_loadDict(ptr, dp, dlen);
+                        discard sys::LZ4_saveDict(ptr, db_ptr, RING_HISTORY as c_int);
+                    }
+                    return ok(StreamEncoder {
+                        fast_stream: ptr,
+                        hc_stream: null,
+                        is_hc: false,
+                        accel: clamp_accel(acceleration),
+                        hc_level: 0,
+                        dict_buf: move dict_buf,
+                    });
+                }
+                return err(oom_err());
+            },
+            .high { level: lvl } => {
+                if (lvl == 0 || lvl > 12) {
+                    return err(Error.unsupported);
+                }
+                let hc = sys::LZ4_createStreamHC();
+                if let ptr = hc {
+                    sys::LZ4_resetStreamHC_fast(ptr, lvl as c_int);
+                    if (dictionary.len() > 0) {
+                        discard sys::LZ4_loadDictHC(ptr, dp, dlen);
+                        discard sys::LZ4_saveDictHC(ptr, db_ptr, RING_HISTORY as c_int);
+                    }
+                    return ok(StreamEncoder {
+                        fast_stream: null,
+                        hc_stream: ptr,
+                        is_hc: true,
+                        accel: 0,
+                        hc_level: lvl as c_int,
+                        dict_buf: move dict_buf,
+                    });
+                }
+                return err(oom_err());
+            },
+        }
+    }
+}
+
+/// Compresses the next linked block `src` into `dst`, returning the compressed byte count.
+pub fn StreamEncoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error {
+    if (src.len() > (sys::LZ4_MAX_INPUT_SIZE as usize)) {
+        return err(Error.limit_exceeded);
+    }
+    var dst_cap: c_int = 2147483647;
+    if (dst.len() <= 2147483647) {
+        dst_cap = dst.len() as c_int;
+    }
+    var dummy: u8 = 0;
+    unsafe {
+        var sp = (&raw dummy).cast<c_char>();
+        if (src.len() > 0) {
+            sp = (&raw src[0]).cast<c_char>();
+        }
+        var dp = (&raw mut dummy).cast<c_char>();
+        if (dst.len() > 0) {
+            dp = (&raw mut dst[0]).cast<c_char>();
+        }
+        let db_ptr = (&raw mut self.dict_buf.as_mut_slice()[0]).cast<c_char>();
+        if (self.is_hc) {
+            if let ptr = self.hc_stream {
+                let n = sys::LZ4_compress_HC_continue(ptr, sp, dp, src.len() as c_int, dst_cap);
+                if (n <= 0) {
+                    return err(Error.output_too_small);
+                }
+                discard sys::LZ4_saveDictHC(ptr, db_ptr, RING_HISTORY as c_int);
+                return ok(n as usize);
+            }
+        } else {
+            if let ptr = self.fast_stream {
+                let n = sys::LZ4_compress_fast_continue(ptr, sp, dp, src.len() as c_int, dst_cap, self.accel);
+                if (n <= 0) {
+                    return err(Error.output_too_small);
+                }
+                discard sys::LZ4_saveDict(ptr, db_ptr, RING_HISTORY as c_int);
+                return ok(n as usize);
+            }
+        }
+    }
+    return err(Error.unsupported);
+}
+
+/// Linked-block LZ4 decoder keeping a 64 KiB rolling history independent of caller buffers.
+pub struct StreamDecoder {
+    stream: sys::LZ4_streamDecode_t*?;
+    history: ArrayList<u8>;
+    hist_len: usize;
+}
+
+drop fn StreamDecoder(self: &mut StreamDecoder) {
+    unsafe {
+        if let ptr = self.stream {
+            discard sys::LZ4_freeStreamDecode(ptr);
+        }
+    }
+}
+
+/// Creates a new linked-block `StreamDecoder` initialized with an optional `dictionary`.
+pub fn StreamDecoder.new(dictionary: Slice<u8>): Self fails Error {
+    if (dictionary.len() > (sys::LZ4_MAX_INPUT_SIZE as usize)) {
+        return err(Error.limit_exceeded);
+    }
+    var history = ArrayList<u8>.new();
+    match history.try_resize_zeroed(RING_HISTORY) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    var tail_start: usize = 0;
+    if (dictionary.len() > RING_HISTORY) {
+        tail_start = dictionary.len() - RING_HISTORY;
+    }
+    let hlen = dictionary.len() - tail_start;
+    if (hlen > 0) {
+        copy_slice(history.as_mut_slice()[0..hlen], dictionary[tail_start..dictionary.len()]);
+    }
+    unsafe {
+        let dec = sys::LZ4_createStreamDecode();
+        if let ptr = dec {
+            let hp = (&raw history.as_slice()[0]).cast<c_char>();
+            discard sys::LZ4_setStreamDecode(ptr, hp, hlen as c_int);
+            return ok(StreamDecoder {
+                stream: ptr,
+                history: move history,
+                hist_len: hlen,
+            });
+        }
+    }
+    return err(oom_err());
+}
+
+/// Decompresses the next linked block `src` into `dst`, returning the uncompressed byte count.
+pub fn StreamDecoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error {
+    if (src.len() > (sys::LZ4_MAX_INPUT_SIZE as usize) || dst.len() > 2147483647) {
+        return err(Error.limit_exceeded);
+    }
+    var dummy: u8 = 0;
+    unsafe {
+        if let ptr = self.stream {
+            let hp = (&raw self.history.as_slice()[0]).cast<c_char>();
+            discard sys::LZ4_setStreamDecode(ptr, hp, self.hist_len as c_int);
+            var sp = (&raw dummy).cast<c_char>();
+            if (src.len() > 0) {
+                sp = (&raw src[0]).cast<c_char>();
+            }
+            var dp = (&raw mut dummy).cast<c_char>();
+            if (dst.len() > 0) {
+                dp = (&raw mut dst[0]).cast<c_char>();
+            }
+            let n = sys::LZ4_decompress_safe_continue(ptr, sp, dp, src.len() as c_int, dst.len() as c_int);
+            if (n < 0) {
+                return err(Error.corrupt);
+            }
+            let written = n as usize;
+            let hist_slice = self.history.as_mut_slice();
+            if (written >= RING_HISTORY) {
+                copy_slice(hist_slice[0..RING_HISTORY], dst[(written - RING_HISTORY)..written]);
+                self.hist_len = RING_HISTORY;
+            } else if (written > 0) {
+                var keep: usize = RING_HISTORY - written;
+                if (self.hist_len + written <= RING_HISTORY) {
+                    keep = self.hist_len;
+                }
+                if (keep > 0 && keep < self.hist_len) {
+                    let drop_n = self.hist_len - keep;
+                    var i: usize = 0;
+                    while (i < keep) {
+                        hist_slice[i] = hist_slice[drop_n + i];
+                        i += 1;
+                    }
+                }
+                copy_slice(hist_slice[keep..(keep + written)], dst[0..written]);
+                self.hist_len = keep + written;
+            }
+            return ok(written);
+        }
+    }
+    return err(Error.unsupported);
+}
+
+struct DctxGuard {
+    ptr: sys::LZ4F_dctx*?;
+}
+
+drop fn DctxGuard(self: &mut DctxGuard) {
+    unsafe {
+        if let p = self.ptr {
+            discard sys::LZ4F_freeDecompressionContext(p);
+        }
+    }
+}
+
+/// Compresses `src` into an LZ4 frame, appending the frame onto `out`.
+pub fn compress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, options: FrameOptions) fails Error {
+    var prefs = frame_prefs(&options);
+    unsafe {
+        let bound = sys::LZ4F_compressFrameBound(src.len() as c_size, &raw prefs) as usize;
+        let start = out.len();
+        match out.try_resize_zeroed(start + bound) {
+            ok() => {},
+            err(_) => { return err(oom_err()); },
+        }
+        var dummy: u8 = 0;
+        var sp = (&raw dummy).cast<void>();
+        if (src.len() > 0) {
+            sp = (&raw src[0]).cast<void>();
+        }
+        var dp = (&raw mut dummy).cast<void>();
+        if (bound > 0) {
+            dp = (&raw mut out.as_mut_slice()[start]).cast<void>();
+        }
+        let written = sys::LZ4F_compressFrame(dp, bound as c_size, sp, src.len() as c_size, &raw prefs);
+        if (sys::LZ4F_isError(written) != 0) {
+            out.truncate(start);
+            return err(classify_frame_error(written));
+        }
+        out.truncate(start + (written as usize));
+        return ok();
+    }
+}
+
+/// Decompresses an LZ4 frame (or concatenated frames) in `src`, appending output onto `out`
+/// while enforcing `limits.max_output` before allocating.
+pub fn decompress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limits) fails Error {
+    if (src.len() == 0) {
+        return err(Error.corrupt);
+    }
+    var raw_dctx: sys::LZ4F_dctx*? = null;
+    unsafe {
+        let rc = sys::LZ4F_createDecompressionContext(
+            (&raw mut raw_dctx).cast<sys::LZ4F_dctx*>(),
+            sys::LZ4F_VERSION as c_uint,
+        );
+        if (sys::LZ4F_isError(rc) != 0) {
+            return err(oom_err());
+        }
+    }
+    let guard = DctxGuard { ptr: raw_dctx };
+    if let dctx = guard.ptr {
+        var scratch: u8[65536] = [0; 65536];
+        let opts = sys::LZ4F_decompressOptions_t {
+            stableDst: 0,
+            skipChecksums: 0,
+            reserved1: 0,
+            reserved0: 0,
+        };
+        var pos: usize = 0;
+        var total_out: u64 = 0;
+
+        unsafe {
+            while (pos < src.len()) {
+                var info = sys::LZ4F_frameInfo_t {
+                    blockSizeID: sys::LZ4F_blockSizeID_t.LZ4F_default,
+                    blockMode: sys::LZ4F_blockMode_t.LZ4F_blockLinked,
+                    contentChecksumFlag: sys::LZ4F_contentChecksum_t.LZ4F_noContentChecksum,
+                    frameType: sys::LZ4F_frameType_t.LZ4F_frame,
+                    contentSize: 0,
+                    dictID: 0,
+                    blockChecksumFlag: sys::LZ4F_blockChecksum_t.LZ4F_noBlockChecksum,
+                };
+                var hdr_len = (src.len() - pos) as c_size;
+                let hret = sys::LZ4F_getFrameInfo(
+                    dctx,
+                    &raw mut info,
+                    (&raw src[pos]).cast<void>(),
+                    &raw mut hdr_len,
+                );
+                if (sys::LZ4F_isError(hret) != 0) {
+                    return err(classify_frame_error(hret));
+                }
+                if ((info.contentSize as u64) > limits.max_output - total_out) {
+                    return err(Error.limit_exceeded);
+                }
+                if (info.contentSize > 0) {
+                    match out.try_reserve(info.contentSize as usize) {
+                        ok() => {},
+                        err(_) => { return err(oom_err()); },
+                    }
+                }
+                pos += hdr_len as usize;
+
+                var hint = hret;
+                while (hint != 0) {
+                    if (pos >= src.len()) {
+                        return err(Error.corrupt);
+                    }
+                    var dst_cap = FRAME_CHUNK as c_size;
+                    var src_chunk = (src.len() - pos) as c_size;
+                    let dret = sys::LZ4F_decompress(
+                        dctx,
+                        (&raw mut scratch[0]).cast<void>(),
+                        &raw mut dst_cap,
+                        (&raw src[pos]).cast<void>(),
+                        &raw mut src_chunk,
+                        &raw opts,
+                    );
+                    if (sys::LZ4F_isError(dret) != 0) {
+                        return err(classify_frame_error(dret));
+                    }
+                    let wrote = dst_cap as usize;
+                    let consumed = src_chunk as usize;
+                    if ((wrote as u64) > limits.max_output - total_out) {
+                        return err(Error.limit_exceeded);
+                    }
+                    if (wrote > 0) {
+                        match out.try_extend_from_slice(scratch[0..wrote]) {
+                            ok() => {},
+                            err(_) => { return err(oom_err()); },
+                        }
+                        total_out += wrote as u64;
+                    }
+                    pos += consumed;
+                    hint = dret;
+                    if (hint != 0 && consumed == 0 && wrote == 0) {
+                        return err(Error.corrupt);
+                    }
+                }
+            }
+        }
+        return ok();
+    }
+    return err(oom_err());
+}
+
+/// Streaming LZ4 frame encoder implementing `std::io::Write`.
+pub struct FrameWriter<W: Write> impl Write {
+    inner: W;
+    cctx: sys::LZ4F_cctx*?;
+    prefs: sys::LZ4F_preferences_t;
+    out_buf: ArrayList<u8>;
+    finished: bool;
+    failed: bool;
+}
+
+drop fn FrameWriter(self: &mut Self) {
+    if (!self.finished && !self.failed) {
+        discard self.finish();
+    }
+    unsafe {
+        if let p = self.cctx {
+            discard sys::LZ4F_freeCompressionContext(p);
+        }
+    }
+}
+
+fn write_inner_all_slice<W: Write>(inner: &mut W, data: Slice<u8>) fails IoError {
+    var done: usize = 0;
+    while (done < data.len()) {
+        let n = try (*inner).write(data[done..data.len()]);
+        if (n == 0) {
+            return err(IoError { kind: IoErrorKind.write_zero, code: 0 });
+        }
+        done += n;
+    }
+    return ok();
+}
+
+/// Creates a new `FrameWriter` and writes the LZ4 frame header to `inner`.
+pub fn FrameWriter.new(inner: W, options: FrameOptions): Self fails Error {
+    var raw_cctx: sys::LZ4F_cctx*? = null;
+    var prefs = frame_prefs(&options);
+    var out_buf = ArrayList<u8>.new();
+    match out_buf.try_resize_zeroed(FRAME_CHUNK) {
+        ok() => {},
+        err(_) => { return err(oom_err()); },
+    }
+    unsafe {
+        let rc = sys::LZ4F_createCompressionContext(
+            (&raw mut raw_cctx).cast<sys::LZ4F_cctx*>(),
+            sys::LZ4F_VERSION as c_uint,
+        );
+        if (sys::LZ4F_isError(rc) != 0) {
+            return err(oom_err());
+        }
+    }
+    var w = FrameWriter<W> {
+        inner: move inner,
+        cctx: raw_cctx,
+        prefs: prefs,
+        out_buf: move out_buf,
+        finished: false,
+        failed: false,
+    };
+    unsafe {
+        if let cctx = w.cctx {
+            let cap = w.out_buf.len() as c_size;
+            var p_local = w.prefs;
+            let dst_p = (&raw mut w.out_buf.as_mut_slice()[0]).cast<void>();
+            let hdr = sys::LZ4F_compressBegin(cctx, dst_p, cap, &raw p_local);
+            if (sys::LZ4F_isError(hdr) != 0) {
+                w.failed = true;
+                return err(classify_frame_error(hdr));
+            }
+            if (hdr > 0) {
+                match write_inner_all_slice(&mut w.inner, w.out_buf.as_slice()[0..(hdr as usize)]) {
+                    ok() => {},
+                    err(e) => {
+                        w.failed = true;
+                        return err(Error.io { error: e });
+                    },
+                }
+            }
+        }
+    }
+    return ok(move w);
+}
+
+fn FrameWriter.write_compressed(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    if (self.finished) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+    }
+    if let cctx = self.cctx {
+        unsafe {
+            var pos: usize = 0;
+            while (pos < bytes.len()) {
+                var chunk: usize = bytes.len() - pos;
+                if (chunk > 32768) {
+                    chunk = 32768;
+                }
+                let need = sys::LZ4F_compressBound(chunk as c_size, &raw self.prefs) as usize;
+                if (self.out_buf.len() < need) {
+                    match self.out_buf.try_resize_zeroed(need) {
+                        ok() => {},
+                        err(_) => {
+                            self.failed = true;
+                            return err(IoError { kind: IoErrorKind.out_of_memory, code: 0 });
+                        },
+                    }
+                }
+                let copt = sys::LZ4F_compressOptions_t { stableSrc: 0, reserved: [0, 0, 0] };
+                let out_cap = self.out_buf.len() as c_size;
+                let dst_p = (&raw mut self.out_buf.as_mut_slice()[0]).cast<void>();
+                let src_p = (&raw bytes[pos]).cast<void>();
+                let ret = sys::LZ4F_compressUpdate(cctx, dst_p, out_cap, src_p, chunk as c_size, &raw copt);
+                if (sys::LZ4F_isError(ret) != 0) {
+                    self.failed = true;
+                    return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+                }
+                if (ret > 0) {
+                    match write_inner_all_slice(&mut self.inner, self.out_buf.as_slice()[0..(ret as usize)]) {
+                        ok() => {},
+                        err(e) => {
+                            self.failed = true;
+                            return err(e);
+                        },
+                    }
+                }
+                pos += chunk;
+            }
+        }
+        return ok(bytes.len());
+    }
+    return err(IoError { kind: IoErrorKind.other, code: 0 });
+}
+
+/// Implements `std::io::Write` by compressing and buffering blocks into the underlying writer.
+pub fn FrameWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    return self.write_compressed(bytes);
+}
+
+/// Flushes buffered compressed blocks to the underlying writer.
+pub fn FrameWriter.flush(self: &mut Self) fails Error {
+    if (self.finished) {
+        return ok();
+    }
+    if let cctx = self.cctx {
+        unsafe {
+            let need = sys::LZ4F_compressBound(0, &raw self.prefs) as usize;
+            if (self.out_buf.len() < need) {
+                match self.out_buf.try_resize_zeroed(need) {
+                    ok() => {},
+                    err(_) => { return err(oom_err()); },
+                }
+            }
+            let copt = sys::LZ4F_compressOptions_t { stableSrc: 0, reserved: [0, 0, 0] };
+            let out_cap = self.out_buf.len() as c_size;
+            let dst_p = (&raw mut self.out_buf.as_mut_slice()[0]).cast<void>();
+            let ret = sys::LZ4F_flush(cctx, dst_p, out_cap, &raw copt);
+            if (sys::LZ4F_isError(ret) != 0) {
+                self.failed = true;
+                return err(classify_frame_error(ret));
+            }
+            if (ret > 0) {
+                match write_inner_all_slice(&mut self.inner, self.out_buf.as_slice()[0..(ret as usize)]) {
+                    ok() => {},
+                    err(e) => {
+                        self.failed = true;
+                        return err(Error.io { error: e });
+                    },
+                }
+            }
+        }
+        return ok();
+    }
+    return err(Error.unsupported);
+}
+
+/// Finalizes the LZ4 frame (writing the endmark and optional content checksum) to the inner sink.
+pub fn FrameWriter.finish(self: &mut Self) fails Error {
+    if (self.finished) {
+        return ok();
+    }
+    self.finished = true;
+    if let cctx = self.cctx {
+        unsafe {
+            let need = sys::LZ4F_compressBound(0, &raw self.prefs) as usize;
+            if (self.out_buf.len() < need) {
+                match self.out_buf.try_resize_zeroed(need) {
+                    ok() => {},
+                    err(_) => { return err(oom_err()); },
+                }
+            }
+            let copt = sys::LZ4F_compressOptions_t { stableSrc: 0, reserved: [0, 0, 0] };
+            let out_cap = self.out_buf.len() as c_size;
+            let dst_p = (&raw mut self.out_buf.as_mut_slice()[0]).cast<void>();
+            let ret = sys::LZ4F_compressEnd(cctx, dst_p, out_cap, &raw copt);
+            if (sys::LZ4F_isError(ret) != 0) {
+                self.failed = true;
+                return err(classify_frame_error(ret));
+            }
+            if (ret > 0) {
+                match write_inner_all_slice(&mut self.inner, self.out_buf.as_slice()[0..(ret as usize)]) {
+                    ok() => {},
+                    err(e) => {
+                        self.failed = true;
+                        return err(Error.io { error: e });
+                    },
+                }
+            }
+        }
+        return ok();
+    }
+    return err(Error.unsupported);
+}
+
+/// Returns a shared reference to the underlying writer.
+pub fn FrameWriter.get_ref(self: &Self): &W from self {
+    return &self.inner;
+}
+
+/// Streaming LZ4 frame decoder implementing `std::io::Read`.
+pub struct FrameReader<R: Read> impl Read {
+    inner: R;
+    dctx: sys::LZ4F_dctx*?;
+    limits: Limits;
+    in_buf: ArrayList<u8>;
+    in_pos: usize;
+    in_len: usize;
+    total_out: u64;
+    need_header: bool;
+    eof: bool;
+    done_frame: bool;
+    init_error: bool;
+}
+
+drop fn FrameReader(self: &mut Self) {
+    unsafe {
+        if let p = self.dctx {
+            discard sys::LZ4F_freeDecompressionContext(p);
+        }
+    }
+}
+
+/// Creates a new `FrameReader` reading from `inner` under `limits`.
+pub fn FrameReader.new(inner: R, limits: Limits): Self {
+    var raw_dctx: sys::LZ4F_dctx*? = null;
+    var init_err = false;
+    unsafe {
+        let rc = sys::LZ4F_createDecompressionContext(
+            (&raw mut raw_dctx).cast<sys::LZ4F_dctx*>(),
+            sys::LZ4F_VERSION as c_uint,
+        );
+        if (sys::LZ4F_isError(rc) != 0) {
+            init_err = true;
+        }
+    }
+    var in_buf = ArrayList<u8>.new();
+    match in_buf.try_resize_zeroed(FRAME_CHUNK) {
+        ok() => {},
+        err(_) => { init_err = true; },
+    }
+    return FrameReader<R> {
+        inner: move inner,
+        dctx: raw_dctx,
+        limits: limits,
+        in_buf: move in_buf,
+        in_pos: 0,
+        in_len: 0,
+        total_out: 0,
+        need_header: true,
+        eof: false,
+        done_frame: false,
+        init_error: init_err,
+    };
+}
+
+fn read_inner_slice<R: Read>(reader: &mut R, buf: SliceMut<u8>): usize fails IoError {
+    return (*reader).read(buf);
+}
+
+fn FrameReader.refill(self: &mut Self): bool fails IoError {
+    if (self.in_pos < self.in_len) {
+        return ok(true);
+    }
+    self.in_pos = 0;
+    self.in_len = 0;
+    if (self.eof) {
+        return ok(false);
+    }
+    let n = try read_inner_slice(&mut self.inner, self.in_buf.as_mut_slice());
+    if (n == 0) {
+        self.eof = true;
+        return ok(false);
+    }
+    self.in_len = n;
+    return ok(true);
+}
+
+/// Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`.
+pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (self.init_error) {
+        return err(IoError { kind: IoErrorKind.out_of_memory, code: 0 });
+    }
+    if (buf.len() == 0) {
+        return ok(0);
+    }
+    if let dctx = self.dctx {
+        let opts = sys::LZ4F_decompressOptions_t {
+            stableDst: 0,
+            skipChecksums: 0,
+            reserved1: 0,
+            reserved0: 0,
+        };
+
+        while (true) {
+            if (self.done_frame) {
+                let has_more = try self.refill();
+                if (!has_more) {
+                    return ok(0);
+                }
+                self.done_frame = false;
+                self.need_header = true;
+            }
+            let has_in = try self.refill();
+            if (!has_in) {
+                if (self.need_header && self.total_out == 0) {
+                    return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                }
+                return err(IoError { kind: IoErrorKind.unexpected_eof, code: 0 });
+            }
+
+            if (self.need_header) {
+                unsafe {
+                    var info = sys::LZ4F_frameInfo_t {
+                        blockSizeID: sys::LZ4F_blockSizeID_t.LZ4F_default,
+                        blockMode: sys::LZ4F_blockMode_t.LZ4F_blockLinked,
+                        contentChecksumFlag: sys::LZ4F_contentChecksum_t.LZ4F_noContentChecksum,
+                        frameType: sys::LZ4F_frameType_t.LZ4F_frame,
+                        contentSize: 0,
+                        dictID: 0,
+                        blockChecksumFlag: sys::LZ4F_blockChecksum_t.LZ4F_noBlockChecksum,
+                    };
+                    var avail = (self.in_len - self.in_pos) as c_size;
+                    let hret = sys::LZ4F_getFrameInfo(
+                        dctx,
+                        &raw mut info,
+                        (&raw self.in_buf.as_slice()[self.in_pos]).cast<void>(),
+                        &raw mut avail,
+                    );
+                    if (sys::LZ4F_isError(hret) != 0) {
+                        return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                    }
+                    if ((info.contentSize as u64) > self.limits.max_output - self.total_out) {
+                        return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                    }
+                    self.in_pos += avail as usize;
+                    self.need_header = false;
+                    if (hret == 0) {
+                        self.done_frame = true;
+                        continue;
+                    }
+                }
+                if (!try self.refill()) {
+                    return err(IoError { kind: IoErrorKind.unexpected_eof, code: 0 });
+                }
+            }
+
+            unsafe {
+                var dst_cap = buf.len() as c_size;
+                var src_avail = (self.in_len - self.in_pos) as c_size;
+                let dret = sys::LZ4F_decompress(
+                    dctx,
+                    (&raw mut buf[0]).cast<void>(),
+                    &raw mut dst_cap,
+                    (&raw self.in_buf.as_slice()[self.in_pos]).cast<void>(),
+                    &raw mut src_avail,
+                    &raw opts,
+                );
+                if (sys::LZ4F_isError(dret) != 0) {
+                    return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                }
+                let wrote = dst_cap as usize;
+                let consumed = src_avail as usize;
+                self.in_pos += consumed;
+                if ((wrote as u64) > self.limits.max_output - self.total_out) {
+                    return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+                }
+                self.total_out += wrote as u64;
+                if (dret == 0) {
+                    self.done_frame = true;
+                }
+                if (wrote > 0) {
+                    return ok(wrote);
+                }
+            }
+        }
+    }
+    return err(IoError { kind: IoErrorKind.out_of_memory, code: 0 });
+}
+
+/// Returns a shared reference to the underlying reader.
+pub fn FrameReader.get_ref(self: &Self): &R from self {
+    return &self.inner;
+}
