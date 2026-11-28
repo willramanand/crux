@@ -1072,9 +1072,22 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
   - [x] b7 generic instance cost (`p2-b7`): one owner CGU per instance (64 global shards, O0 only); Vortex cold
         CPU 0.92x paired (contended), objects -21%, exe -2.4%, `instances_placed` 25170 -> 5836 (fast-builds-p2.md
         Notes `### b7`)
+  - [~] b8 phase end (`p2-b8`): [x] code part = public kill switch `--no-incremental` / `CRUX_NO_INCREMENTAL=1`,
+        `--verify-incremental` (clean shadow build, CGU digests + exe, repro dump), stale sweep (no new bug),
+        `scripts/p2_signoff.py` (smoke only, CONTENDED); [ ] final timing in a quiet window + sign-off below
+        (fast-builds-p2.md Notes `### b8`, D-P2.56-60)
 - [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
+  - Automated (quiet host: Vortex + other lanes closed, Release build of the tip):
+    `python -I scripts/p2_signoff.py --crux build-release/crux.exe --work C:/repos/tmp/p2-signoff` (+
+    `--baseline-crux <0.3.13 crux>` for the A/B) -> exit 0 = every row PASS, none CONTENDED: 100k O0 one-body
+    <= 150 ms + budgets.json 100k / 1M O0 rows, Vortex build / test / debug-full rows <= C++ twin (wall + CPU)
+  - Automated: `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G2,G3,G4,G8,G10` green on the tip
+  - Manual: Vortex-shape edit loop by hand (body edit, interface edit, add module) with `--verify-incremental`
+    on: each build prints "matches a clean build"; `--no-incremental` build runs and is slower
+  - Manual: read the verdict table + `benchmarks/performance/<date>/windows-builds-p2-b8-*.json`, note misses ->
+    P2c triggers (c1 codegen share, c2 link, c3 100k miss); Vortex go = user call
 
 ## P3 = S2 Frontend in Crux, data-oriented (user 2026-11-27; after P2 b3 + b4, parallel to Vortex)
 

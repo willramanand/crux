@@ -281,6 +281,22 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   Not in perf_gate COUNTERS (perf-gate project has 0 instances). Alt: redefine `instances`.
 - D-P2.55 (b7) `CRUX_INTERNAL_INSTANCES` not in the no-op / input-manifest fingerprint (internal A/B hook, like
   other CRUX_INTERNAL_*); CGU keys fold the mode, so only a no-op hit can mask a switch. Alt: fold env.
+- D-P2.56 (b8) Kill switch reads no incremental state but still writes it (input manifest, summaries, CGU
+  manifest + objects), as a clean build does: the next normal build reuses the fresh state. Env
+  `CRUX_NO_INCREMENTAL` = any value but empty / `0`. Alt: read-only cache (no writes) or a separate cache root.
+- D-P2.57 (b8) Windows debug builds: `--verify-incremental` does not compare the exe (PDB path differs per output
+  dir; CGU objects are identical) and forces the no-op off (`CRUX_INTERNAL_NOOP_CHECKED=miss`) so objects are
+  compared. Alt: build the shadow at the same output path (swap files) to compare exe + PDB bytes.
+- D-P2.58 (b8) Verify = two re-exec children of the same cruxc (incremental as asked, then `--no-incremental` +
+  fresh cache root + temp output under `%TEMP%`/`$TMPDIR` `crux-verify-<pid>-<ticks>`); match -> dir removed;
+  mismatch -> dir kept as repro dump. Costs one clean build. crux passes the flag through and skips its own
+  in-process no-op. Alt: in-process second session (needs global-state audit).
+- D-P2.59 (b8) Two failing builds compare exit codes only, not diagnostics text (b3 differential test covers
+  diagnostics order). Alt: compare normalized stderr.
+- D-P2.60 (b8) Build record (`CRUX_INTERNAL_BUILD_RECORD`, `crux-build-record-1`: output, noop, per CGU index /
+  name / key / digest / reused / object) = what verify compares; CGU objects by digest in CGU order, then exe.
+  Stale-cache mutant `CRUX_INTERNAL_CACHE_FAULT=stale-object` (test only) reuses the previous manifest's object
+  at a missing CGU's index. Alt: compare object bytes directly (digest already = content MAC).
 
 ## Format-bump plan
 
@@ -796,3 +812,22 @@ Compile, 100k (gen_project), ms:
   CGU and its key base carries `instances=copies`. Format: `crux-cgu-9` (b5 = 7, a3 = 8).
 - Tests: `test_generic_instances_owned` (copies vs owned counts, new instance rebuilds caller + shard only,
   one `<instances>` metadata CGU), `test_generic_instances_lowered` (`hidden` only), cache tests' counters.
+
+### b8 phase end (`p2-b8`, 2026-11-27, Win, Release, `--debug=none`)
+- Kill switch `--no-incremental` / `CRUX_NO_INCREMENTAL=1` (D-P2.56): no cache reads (no no-op, no summaries,
+  no CGU reuse; `cgus_reused` 0), writes kept, so the next normal build reuses the fresh state. Build still correct.
+- `--verify-incremental` (D-P2.58, D-P2.60): build as asked, then clean shadow build (`--no-incremental`, fresh
+  cache root, output under TEMP `crux-verify-<pid>-<n>/`); compares per-CGU digests in CGU order, then the exe.
+  Match -> prints "matches a clean build", dir removed. Mismatch -> exit 1 naming the CGU / module, dir kept as
+  repro dump. Costs one clean build. Two failing builds compare exit code only (D-P2.59). Windows debug exe not
+  compared (D-P2.57; PDB records output path; objects compared, no-op forced off).
+- `CRUX_VERIFY_INCREMENTAL=1` fix: crux passes it through and skips its own in-process no-op (it hid the verify).
+- Stale-bug sweep (`test_verify_incremental`): 7 probe cases (pub const, inline body, const fn, struct field
+  order, enum variant order, generic body, transitive const) all match a clean build; no new stale bug. Mutant
+  `CRUX_INTERNAL_CACHE_FAULT=stale-object` shows verify catches a stale object.
+- Carried (not fixed, see debt `## P2 b8`): D-P2.55 instances env outside no-op fingerprint; D-P2.20 textual
+  surface names; b4 hand-kept effect list; b4s2 surface audit (interface requirements / statics / struct
+  members); PDB checked by existence only; foreign-impl incremental test.
+- Sign-off script `scripts/p2_signoff.py` smoke only, CONTENDED (not a verdict): 100k noop 71 ms vs cpp 46 ms,
+  link-only 1067 ms vs 426 ms. Final timing waits for a quiet window (ROADMAP P2 Sign-off checklist).
+- Docs: TOOLCHAIN documents both flags.

@@ -2624,3 +2624,12 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - skipped: all A/B pairs contended (lane 1 on host); no quiet rerun | fast-builds-p2.md `### b7`.
 - skipped: 1M / 100k shapes not re-measured (0 instances there) | scripts/benchmark_builds.py.
 - skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run | scripts/gates.ps1.
+## P2 b8 (`p2-b8`, fast mode)
+- gap: Windows debug exe not compared by `--verify-incremental` (PDB records output path; objects compared, no-op forced off; D-P2.57) | src/verify_incremental.cpp `windows_debug_build`.
+- gap: two failing builds compared by exit code only, not diagnostics (D-P2.59) | src/verify_incremental.cpp `verify_incremental`.
+- gap: verify refuses `--emit-obj` / `--emit-llvm`; `cruxc run` / `check` not verified (build only) | src/main.cpp `--verify-incremental`.
+- gap: stale sweep items carried, not fixed: D-P2.55 `CRUX_INTERNAL_INSTANCES` outside no-op fingerprint; b5 textual interface surface naming (D-P2.20); b4 hand-kept effect list; b4s2 surface audit (interface requirements / statics / struct members); PDB checked by existence only; foreign-impl incremental test | fast-builds-p2.md `### b8`.
+- skipped: stale probe = 7 hand-written edit cases (pub const, inline body, const fn, struct field order, enum variant order, generic body, transitive const), all match; no generated / fuzzed edit sequences | tests/test_compiler.py `test_verify_incremental`.
+- skipped: final sign-off timing (smoke run only, CONTENDED; user quiet window) | scripts/p2_signoff.py.
+- skipped: security review of summaries / lld argv (b8 design text) not done in fast mode | docs/architecture/fast-builds-p2.md b8.
+- skipped: reviewer pass (fast mode); full G3 / G4 / G10 not run | scripts/gates.ps1.
