@@ -448,6 +448,48 @@ def crux_resolver(cruxc, crux, work):
     check(result.returncode == 0 and "cxfront selftest resolve: ok" in result.stderr,
           "selftest resolve (cxf_resolve facts bounds)", result)
 
+LOAD_PROJECTS = {
+    "symbols": {
+        "main.cx": "module main;\nimport lib;\nimport lib::g;\nimport nope;\nimport lib::f as f;\n"
+                   "import lib::f;\nimport std::nothere;\nimport std::io;\n\n"
+                   "fn main(): i32 {\n    return 0;\n}\n",
+        "lib.cx": "module lib;\npub fn f() {}\n",
+    },
+    "files": {
+        "main.cx": "module main;\nimport wrong;\nimport cyc_a;\nimport lib::hidden;\n"
+                   "import std::local;\npub import lib;\nimport gone::deep::x;\nimport gone;\n"
+                   "import broken;\n\nfn main(): i32 {\n    return 0;\n}\n",
+        "wrong.cx": "module other;\n",
+        "cyc_a.cx": "module cyc_a;\nimport cyc_b;\n",
+        "cyc_b.cx": "module cyc_b;\nimport cyc_a;\n",
+        "lib.cx": "module lib;\nfn hidden() {}\npub fn f() {}\n",
+        "broken.cx": "module broken;\nfn (\n",
+        "std/local.cx": "module std.local;\n",
+    },
+}
+
+
+def crux_load_walk(cruxc, work):
+    """P3.3b load walk (resolve.cx `run_load` over the C++ LoadHost): failing loads report the
+    C++ loader's E01xx diagnostics, also under a low error limit; the load selftest covers the
+    cxf_load facts + reply bounds."""
+    for label, files in LOAD_PROJECTS.items():
+        project = work / ("load-" + label)
+        for name, text in files.items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            (project / name).write_text(text, encoding="utf-8")
+        for extra in ((), ("--error-limit", "2")):
+            cxx, crux = both(cruxc, project / "main.cx", work, *extra)
+            check(cxx.returncode != 0 and "error E01" in cxx.stderr,
+                  f"load {label} {extra}: cxx reports E01xx", cxx)
+            check((crux.returncode, crux.stderr) == (cxx.returncode, cxx.stderr),
+                  f"load {label} {extra}: crux diagnostics == cxx", crux)
+    result = run([cruxc, "check", work / "hello.cx", "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="load")
+    check(result.returncode == 0 and "cxfront selftest load: ok" in result.stderr,
+          "selftest load (cxf_load walk + bounds)", result)
+
+
 CHECK_FILES = {
     "main.cx": (
         "module main;\n"
@@ -2367,6 +2409,7 @@ def main():
     ast_import(cruxc, work)
     crux_parser(cruxc, work)
     crux_resolver(cruxc, crux, work)
+    crux_load_walk(cruxc, work)
     crux_checker(cruxc, work)
 
     for failure in failures:
