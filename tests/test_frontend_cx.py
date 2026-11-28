@@ -1890,6 +1890,57 @@ pub extern C let shared_sym: i32;
 """,
 }
 
+# Named array lengths (s6 subset): literal const items, `-` and `+ - * /` over them, and the
+# fold_length_value refusals.
+LENGTH_FILES = {
+    "main.cx": """module main;
+
+const N: usize = 4;
+const Z: usize = 0;
+const H: u32 = 0x1_0;
+
+struct A {
+    a: u8[N];
+    b: u8[N * 2 + 1];
+    c: u8[N - 1];
+    d: u8[N / 2];
+    h: u16[H];
+}
+
+struct Div {
+    a: u8[N / Z];
+}
+
+struct Neg {
+    a: u8[Z - N];
+}
+
+struct Gone {
+    a: u8[Missing];
+}
+
+struct Mod {
+    a: u8[N % 2];
+}
+
+struct Minus {
+    a: u8[-N];
+}
+
+struct Flag {
+    a: u8[true];
+}
+
+fn pick(x: u8[N]): u8[N + 1] {
+    return [x[0], x[1], x[2], x[3], 0];
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -2092,6 +2143,12 @@ def crux_checker(cruxc, work):
         "a C global needs a plain ASCII C identifier as its name; '9bad'",
         "C symbol 'crux_mine' conflicts with the Crux runtime",
         "duplicate C symbol 'shared_sym' (also declared in module main)"])
+    types_parity(cruxc, work, "lengths", LENGTH_FILES, [
+        'field "a" "u8[4]"', 'field "b" "u8[9]"', 'field "c" "u8[3]"', 'field "d" "u8[2]"',
+        'field "h" "u16[16]"', 'param "x" "u8[4]"', 'result "u8[5]" 0', 'fields struct "Div" 1',
+        "invalid array length arithmetic: division by zero",
+        "invalid array length arithmetic: negative result", "unknown constant 'Missing' in array length",
+        "array length must be a constant expression of integer literals, const names and + - * /"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])

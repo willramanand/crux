@@ -8299,11 +8299,85 @@ fn joined_member(c: &mut C, base: u32, tail: Slice<u8>) {
     c.m_member = c.names.intern(c.member.as_slice());
 }
 
-// checker.cpp fold_length_value for a literal length (`c.length`); any other expression punts.
+const e_integer: u8 = 0;
+const e_float: u8 = 1;
+const e_boolean: u8 = 2;
+const e_name: u8 = 3;
+const e_unary: u8 = 5;
+const e_binary: u8 = 6;
+
+// checker.cpp fold_length_value (`c.length`): integer literals, this module's const items with
+// a literal value (s6), `-` and `+ - * /` over them. Calls, layout queries, dotted / imported
+// names, const parameters and computed constants punt.
 fn fold_length(c: &mut C, v: &View, x: u32): u8 {
     let start = v.starts[x as usize];
     let end = v.ends[x as usize];
-    if (v.subs[x as usize] != 0) {
+    let sub = v.subs[x as usize];
+    if (sub == e_name) {
+        return length_name(c, v, x, start, end);
+    }
+    if (sub == e_unary || sub == e_binary) {
+        let op = view::name(v, x);
+        let unary_minus = sub == e_unary && slice::eq<u8>(op, "-".bytes());
+        let arithmetic = sub == e_binary && op.len() == 1 &&
+            (op[0] == b'+' || op[0] == b'-' || op[0] == b'*' || op[0] == b'/');
+        if (unary_minus || arithmetic) {
+            let a = child(c, v, x, CxfTag.args, 0, ast::k_expr);
+            if (a == 0) {
+                return punt(c, "array-length");
+            }
+            let r = fold_length(c, v, a);
+            if (r != ok) {
+                return r;
+            }
+            let left = c.length;
+            if (unary_minus) {
+                c.length = 0;
+                if (left != 0) {
+                    return length_invalid(c, "negative result", start, end);
+                }
+                return ok;
+            }
+            let b = child(c, v, x, CxfTag.args, 1, ast::k_expr);
+            if (b == 0) {
+                return punt(c, "array-length");
+            }
+            let rb = fold_length(c, v, b);
+            if (rb != ok) {
+                return rb;
+            }
+            let right = c.length;
+            let max: u64 = 0xffffffffffffffff;
+            if (op[0] == b'+') {
+                if (left > max - right) {
+                    return length_invalid(c, "overflow", start, end);
+                }
+                c.length = left + right;
+            } else if (op[0] == b'-') {
+                if (left < right) {
+                    return length_invalid(c, "negative result", start, end);
+                }
+                c.length = left - right;
+            } else if (op[0] == b'*') {
+                if (right != 0 && left > max / right) {
+                    return length_invalid(c, "overflow", start, end);
+                }
+                c.length = left * right;
+            } else {
+                if (right == 0) {
+                    return length_invalid(c, "division by zero", start, end);
+                }
+                c.length = left / right;
+            }
+            return ok;
+        }
+    }
+    if (sub == e_float || sub == e_boolean || sub == e_unary || sub == e_binary) {
+        msg_start(c);
+        msg_text(c, "array length must be a constant expression of integer literals, const names and + - * /");
+        return fail(c, "E0102", start, end);
+    }
+    if (sub != e_integer) {
         return punt(c, "array-length");
     }
     let literal = view::num(v, x, CxfTag.literal, 0);
@@ -8365,6 +8439,154 @@ fn fold_length(c: &mut C, v: &View, x: u32): u8 {
         value = value * base + digit;
         previous = true;
         at += 1;
+    }
+    c.length = value;
+    return ok;
+}
+
+fn length_invalid(c: &mut C, what: StringView, start: u32, end: u32): u8 {
+    msg_start(c);
+    msg_text(c, "invalid array length arithmetic: ");
+    msg_text(c, what);
+    return fail(c, "E0501", start, end);
+}
+
+// fold_length_value's Name case for a plain name: a const parameter in scope, a symbol import
+// or a dotted path punts; else this module's const item (E0100 when none).
+fn length_name(c: &mut C, v: &View, x: u32, start: u32, end: u32): u8 {
+    let name = view::name(v, x);
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            return punt(c, "array-length");
+        }
+    }
+    let id = c.names.intern(name);
+    for (var i: usize = 0; i < c.sc_name.len(); i += 1) {
+        if (c.sc_name[i] == id) {
+            return punt(c, "array-length-param");
+        }
+    }
+    if (imported_kind(c, name) != 0) {
+        return punt(c, "array-length");
+    }
+    var found: u32 = 0;
+    let constants = view::count(v, v.root, CxfTag.constants);
+    for (var i: u32 = 0; i < constants; i += 1) {
+        let k = child(c, v, v.root, CxfTag.constants, i, ast::k_constant);
+        if (k == 0) {
+            return punt(c, "array-length");
+        }
+        if (slice::eq<u8>(view::name(v, k), name)) {
+            if (found != 0) {
+                return punt(c, "array-length-const");
+            }
+            found = k;
+        }
+    }
+    if (found == 0) {
+        msg_start(c);
+        msg_text(c, "unknown constant '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' in array length");
+        return fail(c, "E0100", start, end);
+    }
+    // Another item of the name: the constant's declare-time poison is not tracked here.
+    if (item_named(c, v, CxfTag.structures, ast::k_structure, name) ||
+        item_named(c, v, CxfTag.enumerations, ast::k_enumeration, name) ||
+        item_named(c, v, CxfTag.aliases, ast::k_alias, name) ||
+        item_named(c, v, CxfTag.functions, ast::k_function, name) ||
+        item_named(c, v, CxfTag.globals, ast::k_global, name) ||
+        item_named(c, v, CxfTag.interfaces, ast::k_interface, name)) {
+        return punt(c, "array-length-const");
+    }
+    return const_literal(c, v, found);
+}
+
+fn item_named(c: &mut C, v: &View, tag: CxfTag, kind: u8, name: Slice<u8>): bool {
+    let n = view::count(v, v.root, tag);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let k = child(c, v, v.root, tag, i, kind);
+        if (k == 0 || slice::eq<u8>(view::name(v, k), name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// s6 subset of checker.cpp constant(): a const item `NAME: <integer scalar> = <integer
+// literal>;` whose value fits its type has that value (`c.length`); anything else punts
+// (`array-length-const`), since its C++ value / poison needs expression checking.
+fn const_literal(c: &mut C, v: &View, k: u32): u8 {
+    if (flag(v, k, CxfTag.placeholder)) {
+        return punt(c, "array-length-const");
+    }
+    let t = child(c, v, k, CxfTag.type_, 0, ast::k_type);
+    let x = child(c, v, k, CxfTag.expr, 0, ast::k_expr);
+    if (t == 0 || x == 0 || v.subs[t as usize] != ast::ty_named || view::has(v, t, CxfTag.args) ||
+        view::num(v, t, CxfTag.form, 0) != 0 || v.subs[x as usize] != e_integer ||
+        view::num(v, x, CxfTag.literal, 0) != 0) {
+        return punt(c, "array-length-const");
+    }
+    let tname = view::name(v, t);
+    let width = bits(tname);
+    let signed = tname.len() != 0 && tname[0] == b'i';
+    if (width < 8 || (tname[0] != b'i' && tname[0] != b'u')) {
+        return punt(c, "array-length-const");
+    }
+    let text = view::name(v, x);
+    var base: u64 = 10;
+    var at: usize = 0;
+    if (has_prefix(text, "0x") || has_prefix(text, "0b")) {
+        base = 2;
+        if (text[1] == b'x') {
+            base = 16;
+        }
+        at = 2;
+    }
+    if (at == text.len()) {
+        return punt(c, "array-length-const");
+    }
+    var value: u64 = 0;
+    var previous = false;
+    let max: u64 = 0xffffffffffffffff;
+    while (at < text.len()) {
+        let ch = text[at];
+        if (ch == b'_') {
+            if (!previous || at + 1 == text.len()) {
+                return punt(c, "array-length-const");
+            }
+            previous = false;
+            at += 1;
+            continue;
+        }
+        var digit: u64 = 99;
+        if (ch >= b'0' && ch <= b'9') {
+            digit = (ch - b'0') as u64;
+        } else if (ch >= b'a' && ch <= b'f') {
+            digit = (ch - b'a') as u64 + 10;
+        } else if (ch >= b'A' && ch <= b'F') {
+            digit = (ch - b'A') as u64 + 10;
+        }
+        if (digit >= base || value > (max - digit) / base) {
+            return punt(c, "array-length-const");
+        }
+        value = value * base + digit;
+        previous = true;
+        at += 1;
+    }
+    // The type's range (i128 / u128 hold every u64).
+    if (width < 128) {
+        var top: u64 = max;
+        if (width < 64) {
+            let one: u64 = 1;
+            top = (one << (width as u64)) - 1;
+        }
+        if (signed) {
+            top = top >> 1;
+        }
+        if (value > top) {
+            return punt(c, "array-length-const");
+        }
     }
     c.length = value;
     return ok;
