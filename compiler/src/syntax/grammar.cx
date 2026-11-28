@@ -1219,7 +1219,8 @@ fn decode_text(g: &mut G, s: usize, e: usize): bool fails Stop {
     return decode_body(g, s + 1, e - 1, false);
 }
 
-/// The escapes of `src[from..stop)` (a `".."` body) decoded into `buf`; `braces` = an`n/// interpolated segment, where `{{` / `}}` is one brace (C++ `collapse_braces`).
+/// The escapes of `src[from..stop)` (a `".."` body) decoded into `buf`; `braces` = an
+/// interpolated segment, where `{{` / `}}` is one brace (C++ `collapse_braces`).
 fn decode_body(g: &mut G, from: usize, stop: usize, braces: bool): bool fails Stop {
     let e = stop + 1;
     var i = from;
@@ -1278,18 +1279,18 @@ fn decode_body(g: &mut G, from: usize, stop: usize, braces: bool): bool fails St
     return ok(true);
 }
 
-fn blank_only(g: &mut G, s: usize, e: usize): bool {
+fn blank_only(src: Slice<u8>, s: usize, e: usize): bool {
     for (var i = s; i < e; i += 1) {
-        if (g.src[i] != b' ' && g.src[i] != b'\t') {
+        if (src[i] != b' ' && src[i] != b'\t') {
             return false;
         }
     }
     return true;
 }
 
-fn line_end(g: &mut G, from: usize, e: usize): usize {
+fn line_end(src: Slice<u8>, from: usize, e: usize): usize {
     var i = from;
-    while (i < e && g.src[i] != b'\r' && g.src[i] != b'\n') {
+    while (i < e && src[i] != b'\r' && src[i] != b'\n') {
         i += 1;
     }
     return i;
@@ -1297,39 +1298,48 @@ fn line_end(g: &mut G, from: usize, e: usize): usize {
 
 /// C++ `decode_raw` (no hole marks): the body of a `"""` literal, its common indent removed.
 fn decode_raw(g: &mut G, s: usize, e: usize): bool fails Stop {
+    if (raw_value(g.src, s, e, &mut g.buf) == false) {
+        return err(bail(g));
+    }
+    return ok(true);
+}
+
+/// C++ `decode_raw` of the raw literal `src[s..e)` appended to `out`; false = an E0007 error
+/// (the C++ parser reports it). `src` may be a masked copy, each hole one U+0001 byte.
+fn raw_value(src: Slice<u8>, s: usize, e: usize, out: &mut ArrayList<u8>): bool {
     var quotes: usize = 0;
-    while (s + quotes < e && g.src[s + quotes] == b'"') {
+    while (s + quotes < e && src[s + quotes] == b'"') {
         quotes += 1;
     }
     if (s + quotes == e || e - s < 2 * quotes) {
-        return err(bail(g));
+        return false;
     }
     let bs = s + quotes;
     let be = e - quotes;
-    let first_break = line_end(g, bs, be);
+    let first_break = line_end(src, bs, be);
     if (first_break == be) {
         if (bs == be) {
-            return err(bail(g));
+            return false;
         }
-        g.buf.extend_from_slice(g.src[bs..be]);
-        return ok(true);
+        out.extend_from_slice(src[bs..be]);
+        return true;
     }
-    if (blank_only(g, bs, first_break) == false) {
-        return err(bail(g));
+    if (blank_only(src, bs, first_break) == false) {
+        return false;
     }
     // Lines after the first break: (start, end) pairs; the last is the closing indent.
     var lines = ArrayList<usize>.new();
     var at = first_break;
     while (at < be) {
-        if (g.src[at] == b'\r') {
-            if (at + 1 >= be || g.src[at + 1] != b'\n') {
-                return err(bail(g));
+        if (src[at] == b'\r') {
+            if (at + 1 >= be || src[at + 1] != b'\n') {
+                return false;
             }
             at += 2;
         } else {
             at += 1;
         }
-        let end = line_end(g, at, be);
+        let end = line_end(src, at, be);
         lines.push(at);
         lines.push(end);
         at = end;
@@ -1337,24 +1347,24 @@ fn decode_raw(g: &mut G, s: usize, e: usize): bool fails Stop {
     let n = lines.len() / 2;
     let is = lines[(n - 1) * 2];
     let ie = lines[(n - 1) * 2 + 1];
-    if (blank_only(g, is, ie) == false || n < 2) {
-        return err(bail(g));
+    if (blank_only(src, is, ie) == false || n < 2) {
+        return false;
     }
     let indent = ie - is;
     for (var k: usize = 0; k + 1 < n; k += 1) {
         let ls = lines[k * 2];
         let le = lines[k * 2 + 1];
-        if (le - ls >= indent && slice::eq<u8>(g.src[ls..ls + indent], g.src[is..ie])) {
-            g.buf.extend_from_slice(g.src[ls + indent..le]);
-        } else if (blank_only(g, ls, le) == false ||
-            slice::starts_with<u8>(g.src[is..ie], g.src[ls..le]) == false) {
-            return err(bail(g));
+        if (le - ls >= indent && slice::eq<u8>(src[ls..ls + indent], src[is..ie])) {
+            out.extend_from_slice(src[ls + indent..le]);
+        } else if (blank_only(src, ls, le) == false ||
+            slice::starts_with<u8>(src[is..ie], src[ls..le]) == false) {
+            return false;
         }
         if (k + 2 < n) {
-            g.buf.push(b'\n');
+            out.push(b'\n');
         }
     }
-    return ok(true);
+    return true;
 }
 
 /// C++ `decode_byte_text` of `b"..."` at `src[s..e]`, appended to `buf`.
@@ -1501,30 +1511,49 @@ fn set_depth(g: &mut G, id: u32, d: usize) fails Stop {
 }
 
 /// C++ `interpolated` of the `$".."` token [start, te): a left-nested `+` chain of text
-/// segments and hole expressions (each hole parsed alone, as C++ `Parser inner`). A raw
-/// `$"""` literal or any error: the C++ parser decides.
+/// segments and hole expressions (each hole parsed alone, as C++ `Parser inner`). Any error:
+/// the C++ parser decides.
 fn interpolated(g: &mut G, start: usize, te: usize): u32 fails Stop {
-    if (te - start < 3 || g.src[start + 1] != b'"' || g.src[start + 2] == b'"') {
+    if (te - start < 3 || g.src[start + 1] != b'"') {
+        return err(bail(g));
+    }
+    let raw = te - start >= 4 && g.src[start + 2] == b'"' && g.src[start + 3] == b'"';
+    if (raw == false && g.src[start + 2] == b'"') {
         return err(bail(g));
     }
     var holes = ArrayList<u32>.new();
     lex::holes(g.src, start, g.nesting, &mut holes);
     g.text_literals = true;
     let n = holes.len() / 3;
-    var at = start + 2;
+    // Each segment's decoded text (string ids) and whether it is empty, n + 1 of each.
+    var texts = ArrayList<u32>.new();
+    var empties = ArrayList<bool>.new();
+    if (raw) {
+        try raw_segments(g, start, te, &holes, &mut texts, &mut empties);
+    } else {
+        var at = start + 2;
+        for (var i: usize = 0; i <= n; i += 1) {
+            var to = te - 1;
+            if (i < n) {
+                to = holes[i * 3] as usize;
+            }
+            if (to < at) {
+                return err(bail(g));
+            }
+            buf_clear(g);
+            try decode_body(g, at, to, true);
+            empties.push(g.buf.len() == 0);
+            let text = buf_done(g);
+            texts.push(text);
+            if (i < n) {
+                at = holes[i * 3 + 2] as usize + 1;
+            }
+        }
+    }
     var result: u32 = 0;
     for (var i: usize = 0; i <= n; i += 1) {
-        var to = te - 1;
-        if (i < n) {
-            to = holes[i * 3] as usize;
-        }
-        if (to < at) {
-            return err(bail(g));
-        }
-        buf_clear(g);
-        try decode_body(g, at, to, true);
-        let empty = g.buf.len() == 0;
-        let text = buf_done(g);
+        let text = texts[i];
+        let empty = empties[i];
         if (i == 0 || empty == false) {
             let segment = expr_node(g, e_integer, start, te, text);
             add(g, segment, CxfTag.literal, lit_text);
@@ -1548,10 +1577,64 @@ fn interpolated(g: &mut G, start: usize, te: usize): u32 fails Stop {
                 add(g, result, CxfTag.field_indices, split as u32);
                 add(g, result, CxfTag.field_indices, close as u32);
             }
-            at = close + 1;
         }
     }
     return ok(result);
+}
+
+/// The segments of a raw `$"""` literal (C++ `decode_raw_masked`): each hole masked to one
+/// U+0001 byte, so the raw line rules see this level's own text; the value splits at the
+/// marks, `{{` / `}}` collapse to one brace.
+fn raw_segments(g: &mut G, start: usize, te: usize, holes: &ArrayList<u32>,
+    texts: &mut ArrayList<u32>, empties: &mut ArrayList<bool>): bool fails Stop {
+    let n = holes.len() / 3;
+    var masked = ArrayList<u8>.new();
+    var at = start + 1;
+    for (var i: usize = 0; i < n; i += 1) {
+        let open = holes[i * 3] as usize;
+        masked.extend_from_slice(g.src[at..open]);
+        masked.push(1);
+        at = holes[i * 3 + 2] as usize + 1;
+    }
+    masked.extend_from_slice(g.src[at..te]);
+    var marks: usize = 0;
+    for (var k: usize = 0; k < masked.len(); k += 1) {
+        if (masked[k] == 1) {
+            marks += 1;
+        }
+    }
+    var value = ArrayList<u8>.new();
+    if (marks != n || raw_value(masked.as_slice(), 0, masked.len(), &mut value) == false) {
+        return err(bail(g));
+    }
+    var from: usize = 0;
+    for (var i: usize = 0; i <= n; i += 1) {
+        var to = value.len();
+        if (i < n) {
+            to = from;
+            while (to < value.len() && value[to] != 1) {
+                to += 1;
+            }
+            if (to == value.len()) {
+                return err(bail(g));
+            }
+        }
+        buf_clear(g);
+        var k = from;
+        while (k < to) {
+            let c = value[k];
+            g.buf.push(c);
+            if ((c == b'{' || c == b'}') && k + 1 < to && value[k + 1] == c) {
+                k += 1;
+            }
+            k += 1;
+        }
+        empties.push(g.buf.len() == 0);
+        let text = buf_done(g);
+        texts.push(text);
+        from = to + 1;
+    }
+    return ok(true);
 }
 
 fn interpolation_join(g: &mut G, left: u32, right: u32, start: usize, te: usize): u32 fails Stop {

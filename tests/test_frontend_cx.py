@@ -333,6 +333,10 @@ fn main(): i32 {
         return 1;
     }
     let label = $"p={p.x} {{x}} \\u{41}{p.y,4:x}";
+    let raw = $\"\"\"
+        q{p.x}
+          {{s}} {p.y}
+        \"\"\";
     let blob = @build::embed("data.bin");
     let note = @build::embed_text("data.bin");
     let k = 1;
