@@ -5395,9 +5395,9 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     }
     // IS1 A6: a qualified member (`fn T.I<A>.m`) has no sealed owner.
     let qualified = view::has(v, node, CxfTag.conformance_qualifier);
-    if (flag(v, node, CxfTag.async_function)) {
-        return punt(c, "sig-async");
-    }
+    // An `async fn`'s signature checks as a plain fn's: its only signatures-phase difference is
+    // the operation's borrow sources (D1088), which the dump does not show; async_signature
+    // runs with the body.
     let onode = c.s.fn_owner[k];
     if (onode == no_index) {
         return punt(c, "sig-owner-generics");

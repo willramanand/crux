@@ -2480,6 +2480,24 @@ fn main(): i32 {
 """,
 }
 
+# P3.4b: `async fn` signatures check as plain ones (borrow sources are not dumped).
+ASYNC_FILES = {
+    "main.cx": """module main;
+
+async fn tick(n: &i32, m: &mut u8): i32 {
+    return 1;
+}
+
+async fn plain_from(a: &i32): i32 from a {
+    return 1;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
@@ -2755,6 +2773,9 @@ def crux_checker(cruxc, work):
         "variants 'a' and 'b' both wrap main::ReadError",
         "`wraps` needs a nominal error type; main::ReadError? (tuple, optional",
         "a variant wrapping type parameter E must be the enum's only `wraps` variant"])
+    types_parity(cruxc, work, "async-signatures", ASYNC_FILES, [
+        'sig "tick" 0\n    param "n" "&(i32)"\n    param "m" "&mut (u8)"\n    result "i32" 0',
+        'sig "plain_from" 1', "'from' requires a borrowed result"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
