@@ -2393,6 +2393,51 @@ pub distinct Flag: c_bool;
 """,
 }
 
+# P3.4b: associated type projections `T.Name` and `Self.Name` in requirement type arguments.
+PROJECTION_FILES = {
+    "main.cx": """module main;
+
+interface Op {
+    type Output;
+    ref type View;
+    fn poll(self: &mut Self): Maybe<Self.Output>;
+}
+
+interface Lend {
+    ref type View;
+    fn peek(self: &Self): Maybe<Self.View>;
+}
+
+interface Bad {
+    fn get(self: &Self): Maybe<Self.Nope>;
+}
+
+struct Maybe<T> {
+    value: T;
+}
+
+struct Task<O: Op> {
+    op: O;
+    output: O.Output?;
+}
+
+fn same<O: Op>(o: O.Output, v: O.View): O.Output {
+    return o;
+}
+
+fn spawned<O: Op>(t: &Task<O>): bool {
+    return true;
+}
+
+fn missing<T: Op>(x: T.Missing) {
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
@@ -2656,6 +2701,12 @@ def crux_checker(cruxc, work):
         "c struct 'main::Hollow' has size zero", "native type 'main::Wide' cannot be exposed",
         "native type 'main::Native' cannot be exposed", "native type 'main::Color' cannot be exposed",
         "tuple type '(i32, u8)' cannot be exposed in a C signature; use a `c struct`"])
+    types_parity(cruxc, work, "projections", PROJECTION_FILES, [
+        'field "output" "O.Output?"', 'param "o" "O.Output"', 'param "v" "O.View"',
+        'result "O.Output" 0', 'param "t" "&(main.Task<O>)"',
+        "type Self.View borrows, but 'T' in 'Maybe' does not admit borrowed types",
+        "type parameter 'Self' has no associated type 'Nope'",
+        "type parameter 'T' has no associated type 'Missing': no interface in its bounds declares `type Missing;`"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])

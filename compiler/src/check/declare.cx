@@ -318,6 +318,15 @@ struct Sig {
     probe_hit: bool;
     /// Per nominal (index; no_index = not recorded) its checked struct fields: first into
     /// `nf_name` / `nf_type` (`from p.field`, R4b b7), count.
+    /// sig_interface's interface (index + 1), and the same while its requirement type
+    /// arguments resolve with `Self` a parameter (resolve_self_args; 0 = not).
+    cur_if: u32;
+    req_if: u32;
+    /// Per interface its associated types (`at_*` from `if_at_first`): name id, `ref type`.
+    if_at_first: ArrayList<u32>;
+    if_at_count: ArrayList<u32>;
+    at_name: ArrayList<u32>;
+    at_ref: ArrayList<u8>;
     nf_at: ArrayList<u32>;
     nf_count: ArrayList<u32>;
     /// 1 = no annotation on the struct or a field (its C size is its fields' sizes).
@@ -362,6 +371,12 @@ fn Sig.new(): Sig {
         im_unknown: false,
         probe: 0,
         probe_hit: false,
+        cur_if: 0,
+        req_if: 0,
+        if_at_first: ArrayList<u32>.new(),
+        if_at_count: ArrayList<u32>.new(),
+        at_name: ArrayList<u32>.new(),
+        at_ref: ArrayList<u8>.new(),
         nf_at: ArrayList<u32>.new(),
         nf_count: ArrayList<u32>.new(),
         nf_plain: ArrayList<u8>.new(),
@@ -401,6 +416,12 @@ fn Sig.reset(self: &mut Sig) {
     self.im_nom.clear();
     self.im_method.clear();
     self.im_unknown = false;
+    self.cur_if = 0;
+    self.req_if = 0;
+    self.if_at_first.clear();
+    self.if_at_count.clear();
+    self.at_name.clear();
+    self.at_ref.clear();
     self.nf_at.clear();
     self.nf_count.clear();
     self.nf_plain.clear();
@@ -3488,10 +3509,16 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         let types = view::count(v, node, CxfTag.types);
         c.s.if_reqs.push(bit(view::count(v, node, CxfTag.requirements) + types != 0));
         var typed = false;
+        c.s.if_at_first.push(c.s.at_name.len() as u32);
         for (var a: u32 = 0; a < types; a += 1) {
             let t = child(c, v, node, CxfTag.types, a, ast::k_associated_type);
             typed = typed || t == 0 || view::count(v, t, CxfTag.bound) != 0;
+            if (t != 0) {
+                c.s.at_name.push(c.names.intern(view::name(v, t)));
+                c.s.at_ref.push(bit(flag(v, t, CxfTag.ref)));
+            }
         }
+        c.s.if_at_count.push(c.s.at_name.len() as u32 - c.s.if_at_first[c.s.if_at_first.len() - 1]);
         c.s.if_typed.push(bit(typed));
     }
     c.u_if_count[u] = c.if_name.len() as u32 - c.u_if_first[u];
@@ -4949,6 +4976,7 @@ fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
     if (c.s.if_typed[i] == 1) {
         return punt(c, "sig-assoc-bound");
     }
+    c.s.cur_if = (i + 1) as u32;
     clear_scope(c);
     let reqs = view::count(v, node, CxfTag.requirements);
     for (var j: u32 = 0; j < reqs; j += 1) {
@@ -5063,7 +5091,13 @@ fn requirement_type(c: &mut C, v: &View, iface: u32, t: u32, start: u32, end: u3
             return ok;
         }
         if (view::has(v, t, CxfTag.args)) {
-            return punt(c, "sig-self-args");
+            // R9 step 1: `Poll<Self.Output>`; the resolved type is not kept (C++ casts it away).
+            c.s.req_if = c.s.cur_if;
+            c.depth = 0;
+            c.pointee = false;
+            let r = resolve(c, v, t, start, end);
+            c.s.req_if = 0;
+            return r;
         }
         let assoc = name[5..name.len()];
         let types = view::count(v, iface, CxfTag.types);
@@ -6117,6 +6151,69 @@ fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, e
         msg_text(c, "; use C scalars (`c_int`, ..), fixed-width numbers or raw pointers");
     }
     return fail(c, "E0609", start, end);
+}
+
+// resolve_type's `T.Name` (R4c c5 slice 2, D475): an associated type of an interface in the
+// bounds of scope parameter `k` is the opaque projection leaf `T.Name` (a `ref type` one may
+// borrow); none declaring it is E0100. A bound parameter (an instance's argument), an operator
+// bound's `Output` (= T), a bounded associated type or bounds not kept yet punt.
+fn projection(c: &mut C, k: usize, name: Slice<u8>, dot: usize, start: u32, end: u32): u8 {
+    // An instance's parameter bound to another parameter (`Task<O>` in `fn f<O: ..>`) projects
+    // from the argument (projection_type(parameter.type, ..)); a concrete one does not punt here.
+    let bound = c.g.sc_bound[k];
+    if ((bound != 0 && c.types.kind(bound) != table::k_param) || k >= c.g.sc_tp.len()) {
+        return punt(c, "type-projection");
+    }
+    let tp = c.g.sc_tp[k] as usize;
+    if (tp >= c.g.tp_if_count.len() || c.g.tp_if_count[tp] == 0) {
+        return punt(c, "type-projection");
+    }
+    var assoc = ArrayList<u8>.new();
+    assoc.extend_from_slice(name[dot + 1..name.len()]);
+    let aid = c.names.intern(assoc.as_slice());
+    var declared = false;
+    var borrows = false;
+    let first = c.g.tp_if_first[tp] as usize;
+    let count = c.g.tp_if_count[tp] as usize;
+    for (var b = first; b < first + count; b += 1) {
+        let i = c.g.bi_if[b] as usize;
+        if (c.s.if_typed[i] == 1) {
+            return punt(c, "type-projection");
+        }
+        let at = c.s.if_at_first[i] as usize;
+        for (var a = at; a < at + c.s.if_at_count[i] as usize; a += 1) {
+            if (c.s.at_name[a] == aid) {
+                declared = true;
+                borrows = borrows || c.s.at_ref[a] == 1;
+            }
+        }
+        let home = interface_unit(c, i) as usize;
+        if (declared && slice::eq<u8>(assoc.as_slice(), "Output".bytes()) &&
+            slice::eq<u8>(c.names.bytes_of(c.u_module[home]), "std.ops".bytes())) {
+            return punt(c, "type-projection"); // output_is_self: `T.Output` is T
+        }
+    }
+    if (!declared) {
+        msg_start(c);
+        msg_text(c, "type parameter '");
+        c.msg.extend_from_slice(name[0..dot]);
+        msg_text(c, "' has no associated type '");
+        c.msg.extend_from_slice(assoc.as_slice());
+        msg_text(c, "': no interface in its bounds declares `type ");
+        c.msg.extend_from_slice(assoc.as_slice());
+        msg_text(c, ";`");
+        return fail(c, "E0100", start, end);
+    }
+    var id = c.names.intern(name);
+    if (bound != 0) {
+        var leaf = ArrayList<u8>.new();
+        leaf.extend_from_slice(c.names.bytes_of(c.types.operand(bound)));
+        leaf.push(b'.');
+        leaf.extend_from_slice(assoc.as_slice());
+        id = c.names.intern(leaf.as_slice());
+    }
+    c.rt = c.types.make(table::k_param, id, bit(borrows) as u32);
+    return ok;
 }
 
 // c_signature's nominal part: a distinct / c enum over an integer of at most 64 bits crosses
@@ -8031,6 +8128,9 @@ fn builtin_import(c: &mut C, id: u32): bool {
 
 fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let name = view::name(v, t);
+    if (c.s.req_if != 0 && (slice::eq<u8>(name, "Self".bytes()) || has_prefix(name, "Self."))) {
+        return self_arg(c, name, start, end);
+    }
     if (c.s.in_sig) {
         // s4: replace_self (declare) rewrote `Self` / the parser's self_spelled target to a
         // non-generic local owner; `Self.Name` reads the owner's associated definitions.
@@ -8098,7 +8198,7 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         let head = c.names.intern(name[0..first]);
         for (var k = c.g.sc_base; k < c.sc_name.len(); k += 1) {
             if (c.sc_name[k] == head && c.sc_const[k] == 0) {
-                return punt(c, "type-projection");
+                return projection(c, k, name, first, start, end);
             }
         }
     }
@@ -8164,6 +8264,45 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     }
     let n = s - 1;
     return use_nominal(c, n, name, target, "generic struct '", start, end);
+}
+
+// resolve_self_args: inside a requirement's type arguments (`Poll<Self.Output>`) `Self` is
+// one more type parameter bound by the interface (`c.s.req_if`), `Self.Name` its projection.
+fn self_arg(c: &mut C, name: Slice<u8>, start: u32, end: u32): u8 {
+    let id = c.names.intern(name);
+    if (name.len() == 4) {
+        c.rt = c.types.make(table::k_param, id, 0);
+        return ok;
+    }
+    let i = (c.s.req_if - 1) as usize;
+    var assoc = ArrayList<u8>.new();
+    assoc.extend_from_slice(name[5..name.len()]);
+    let aid = c.names.intern(assoc.as_slice());
+    var declared = false;
+    var borrows = false;
+    let at = c.s.if_at_first[i] as usize;
+    for (var a = at; a < at + c.s.if_at_count[i] as usize; a += 1) {
+        if (c.s.at_name[a] == aid) {
+            declared = true;
+            borrows = borrows || c.s.at_ref[a] == 1;
+        }
+    }
+    if (!declared) {
+        msg_start(c);
+        msg_text(c, "type parameter 'Self' has no associated type '");
+        c.msg.extend_from_slice(assoc.as_slice());
+        msg_text(c, "': no interface in its bounds declares `type ");
+        c.msg.extend_from_slice(assoc.as_slice());
+        msg_text(c, ";`");
+        return fail(c, "E0100", start, end);
+    }
+    let home = interface_unit(c, i) as usize;
+    if (slice::eq<u8>(assoc.as_slice(), "Output".bytes()) &&
+        slice::eq<u8>(c.names.bytes_of(c.u_module[home]), "std.ops".bytes())) {
+        return punt(c, "sig-self-args"); // output_is_self: `Self.Output` is Self
+    }
+    c.rt = c.types.make(table::k_param, id, bit(borrows) as u32);
+    return ok;
 }
 
 // `Self` in a method of the unit's non-generic struct / enum `self_name`.
