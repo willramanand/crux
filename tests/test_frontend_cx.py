@@ -333,6 +333,8 @@ fn main(): i32 {
         return 1;
     }
     let label = $"p={p.x} {{x}} \\u{41}{p.y,4:x}";
+    let blob = @build::embed("data.bin");
+    let note = @build::embed_text("data.bin");
     let k = 1;
     let twice = fn(x: i32): i32 => x * 2;
     let boxed = new fn [move k](x: i32): i32 {
@@ -353,6 +355,7 @@ def crux_parser(cruxc, work):
     """P3.2 parser (compiler/src/syntax/grammar.cx): the Crux parse is the C++ parse."""
     program = work / "decls.cx"
     program.write_text(DECLS_PROGRAM, encoding="utf-8")
+    (work / "data.bin").write_bytes(b"hi")
     dumps = {}
     results = {}
     for side in ("cxx", "crux"):

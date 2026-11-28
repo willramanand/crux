@@ -117,6 +117,8 @@ pub ref struct G {
     conds: ArrayList<u32>;
     /// H5.4 k_condition_block nodes (Module::condition_blocks), inner first.
     cond_blocks: ArrayList<u32>;
+    /// k_embed nodes (Module::embeds), in source order.
+    embeds: ArrayList<u32>;
     /// C++ `closures`: each `$closure<N>` Function node at index N (0 until it finishes).
     closures: ArrayList<u32>;
     /// C++ `enclosing_generics`: the current signature's GenericParam nodes.
@@ -179,6 +181,7 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         owner_names: ArrayList<u32>.new(),
         conds: ArrayList<u32>.new(),
         cond_blocks: ArrayList<u32>.new(),
+        embeds: ArrayList<u32>.new(),
         closures: ArrayList<u32>.new(),
         enclosing: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
@@ -1615,6 +1618,7 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         owner_names: ArrayList<u32>.new(),
         conds: ArrayList<u32>.new(),
         cond_blocks: ArrayList<u32>.new(),
+        embeds: ArrayList<u32>.new(),
         closures: ArrayList<u32>.new(),
         enclosing: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
@@ -1633,7 +1637,7 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         err(e) => 0,
     };
     // A closure in a hole: C++ `Parser inner` drops it from the module; the C++ parser decides.
-    if (value == 0 || peek_kind(&mut h) != lex::end || h.closures.len() != 0) {
+    if (value == 0 || peek_kind(&mut h) != lex::end || h.closures.len() != 0 || h.embeds.len() != 0) {
         return 0;
     }
     return value;
@@ -1964,6 +1968,52 @@ fn prefix(g: &mut G, sub: u8, text: u32, start: usize, named_initializer: bool):
     return ok(id);
 }
 
+/// C++ `embedding`: `@build::embed("p")` / `@build::embed_text("p")` (the `@` at `start` taken;
+/// expr checked `build`). An Integer literal holding the path, embed_pending, plus its k_embed
+/// site. Any error (E0801 / E0802 / E0901): the C++ parser decides.
+fn embedding(g: &mut G, start: usize): u32 fails Stop {
+    discard take(g);
+    discard try need(g, "::");
+    let name = try identifier(g);
+    let bytes = tok(g, name, "embed");
+    if (bytes == false && tok(g, name, "embed_text") == false) {
+        return err(bail(g));
+    }
+    discard try need(g, "(");
+    let path = g.pos;
+    let ps = start_at(g, path);
+    if (g.rem || kind_at(g, path) != lex::text || g.src[ps] != b'"') {
+        return err(bail(g));
+    }
+    discard take(g);
+    if (at(g, ",")) {
+        return err(bail(g));
+    }
+    discard try need(g, ")");
+    let pe = end_at(g, path);
+    buf_clear(g);
+    try decode_text(g, ps, pe);
+    let text = buf_done(g);
+    var literal = lit_bytes;
+    if (bytes == false) {
+        literal = lit_text;
+        g.text_literals = true;
+    }
+    let id = expr_node(g, e_integer, start, pe, text);
+    add(g, id, CxfTag.literal, literal);
+    add_flag(g, id, CxfTag.embed_pending, true);
+    let site = leaf(g, ast::k_embed, 0, 0, 0, 0);
+    add(g, site, CxfTag.node, id);
+    if (start != 0) {
+        add(g, site, CxfTag.start, (start & 0xffffffff) as u32);
+        if (start >> 32 != 0) {
+            add(g, site, CxfTag.start_hi, (start >> 32) as u32);
+        }
+    }
+    g.embeds.push(site);
+    return ok(id);
+}
+
 /// The primary expression at token `t` (already taken).
 fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
     let start = start_at(g, t);
@@ -1972,8 +2022,7 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
         return match_expr(g, start);
     }
     if (tok(g, t, "@")) {
-        // `@build::embed(..)` / a gated part: not ported yet.
-        return err(bail(g));
+        return embedding(g, start);
     }
     if (tok(g, t, "try")) {
         return prefix(g, e_try, 0, start, named_initializer);
@@ -3246,6 +3295,7 @@ struct Mark {
     hidden_destructures: usize;
     cond_blocks: usize;
     closures: usize;
+    embeds: usize;
     flags: u32;
 }
 
@@ -3256,14 +3306,14 @@ fn flag_bits(g: &mut G): u32 {
 
 fn body_mark(g: &mut G): Mark {
     let bits = flag_bits(g);
-    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, cond_blocks: g.cond_blocks.len(), closures: g.closures.len(), flags: bits };
+    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, cond_blocks: g.cond_blocks.len(), closures: g.closures.len(), embeds: g.embeds.len(), flags: bits };
 }
 
-/// C++ `body_unchanged` (closures / embeds / conditions / diagnostics cannot change here: any of
-/// them stops the parse).
+/// C++ `body_unchanged` (diagnostics cannot change here: any of them stops the parse).
 fn body_unchanged(g: &mut G, m: Mark): bool {
     if (g.hidden_loops != m.hidden_loops || g.hidden_destructures != m.hidden_destructures ||
-        g.cond_blocks.len() != m.cond_blocks || g.closures.len() != m.closures || flag_bits(g) != m.flags) {
+        g.cond_blocks.len() != m.cond_blocks || g.closures.len() != m.closures ||
+        g.embeds.len() != m.embeds || flag_bits(g) != m.flags) {
         return false;
     }
     for (var k = m.pos; k < g.pos && k < count(g); k += 1) {
@@ -5526,6 +5576,9 @@ fn module_file(g: &mut G): u32 fails Stop {
         m.imports.push(i);
     }
     let root = leaf(g, ast::k_module, 0, 0, 0, name);
+    var embed_sites = ArrayList<u32>.new();
+    embed_sites.extend_from_slice(g.embeds.as_slice());
+    add_all(g, root, CxfTag.embeds, &embed_sites);
     var blocks = ArrayList<u32>.new();
     blocks.extend_from_slice(g.cond_blocks.as_slice());
     add_all(g, root, CxfTag.condition_blocks, &blocks);
