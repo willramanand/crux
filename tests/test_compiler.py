@@ -10679,6 +10679,24 @@ fn main():i32{
         self.native(source, exit_code=31)
         self.native(source, exit_code=31, mode="release")
 
+    def test_static_call_through_imported_type_alias(self):
+        # RF2.d.2 rest (Rhift F-031): a module importing only the alias (`import sub::FeatureSet;`,
+        # neither `std::flags::Flags` nor `sub::P`) calls the target's static members through it;
+        # was E0100 "unknown function 'FeatureSet::empty'". The target's name stays out of scope.
+        sub = ("module sub;\nimport std::flags::Flags;\npub enum Feature { depth, compute, blend }\n"
+               "pub type FeatureSet = Flags<Feature>;\npub struct P { pub x: i32; }\n"
+               "pub fn P.make(x: i32): P { return P { x: x }; }\npub type Q = P;\n")
+        main = ("module main;\nimport sub::FeatureSet;\nimport sub::Q;\n"
+                "fn main(): i32 {\n    var b = FeatureSet.empty();\n    b.insert(.compute);\n"
+                "    var n = 0;\n    if (b.contains(.compute)) { n = n + 4; }\n"
+                "    if (!b.contains(.depth)) { n = n + 2; }\n    return n + Q.make(36).x;\n}\n")
+        self.import_program({"main.cx": main, "sub.cx": sub}, exit_code=42)
+        hidden = self.module_fixture({"main.cx": main.replace("return n + Q.make(36).x;",
+                                                              "return n + P.make(36).x;"),
+                                      "sub.cx": sub})
+        self.assertEqual(self.envelope(self.invoke("check", hidden, "--format", "json"))["status"],
+                         "error")
+
     def test_drop_fn_optional_linear_fields_and_linear_locks(self):
         # RF2.d.6 (Rhift F-044, D1092 / D1093): `CmdSlot { cmd: Cmd? }` with a `drop fn` was
         # linear, so `Mutex<ArrayList<CmdSlot>>` was E0102; Mutex / AtomicShared now admit a

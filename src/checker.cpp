@@ -47,6 +47,27 @@ uint64_t body_effect_mark(const Program& program, const Source& source) {
             program.tuple_structures.size() + program.const_functions.size();
     return mark;
 }
+// RF2.d.2 rest (F-031): a call through an imported type alias (`FeatureSet.empty()` with only
+// `import sub::FeatureSet;`) reaches the alias target's members though the caller imports
+// neither the target nor its module. The checker spells the target through this prefix: a
+// control byte + the unit index, which no source text can write, so no name becomes visible.
+constexpr char hidden_unit_marker = '\x01';
+std::string hidden_unit_prefix(size_t index) {
+    return std::string(1, hidden_unit_marker) + std::to_string(index);
+}
+std::optional<size_t> hidden_unit_index(const std::string& prefix) {
+    if (prefix.size() < 2 || prefix.size() > 20 || prefix[0] != hidden_unit_marker) {
+        return std::nullopt;
+    }
+    size_t index = 0;
+    for (size_t i = 1; i < prefix.size(); ++i) {
+        if (prefix[i] < '0' || prefix[i] > '9') {
+            return std::nullopt;
+        }
+        index = index * 10 + static_cast<size_t>(prefix[i] - '0');
+    }
+    return index;
+}
 } // namespace
 const Unit* exact_unit(const Program& program, const Unit& unit, const std::string& prefix) {
     auto logical = unit.module.name;
@@ -55,6 +76,9 @@ const Unit* exact_unit(const Program& program, const Unit& unit, const std::stri
     }
     if (prefix == logical) {
         return &unit;
+    }
+    if (const auto index = hidden_unit_index(prefix)) {
+        return *index < program.units.size() ? program.units[*index].get() : nullptr;
     }
     if (auto found = unit.imports.find(prefix); found != unit.imports.end()) {
         return program.units[found->second].get();
@@ -7598,6 +7622,12 @@ class Checker {
                 return spelled;
             }
         }
+        // F-031: reached through an alias only (neither the target nor its module imported).
+        for (size_t index = 0; index < program.units.size(); ++index) {
+            if (program.units[index]->module.name == module_name) {
+                return hidden_unit_prefix(index) + '.' + name;
+            }
+        }
         return {};
     }
     // D476 + RF2.d.2 (F-031): `Alias<A>.m()` / `Alias.m()` through a type alias calls the
@@ -7651,6 +7681,9 @@ class Checker {
                 return;
             }
             e->text = spelled + e->text.substr(dot);
+            if (hidden_unit_index(spelled.substr(0, spelled.find('.')))) {
+                e->module_segments = 1; // the hidden prefix is the module path
+            }
             if (args) {
                 auto rewritten = std::make_shared<TypeArguments>();
                 for (const auto& a : *args) {
