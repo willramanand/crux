@@ -915,10 +915,121 @@ pub struct NotI {
 """,
 }
 
+# P3.4b s3: field loops (resolve_type over each struct field / enum payload field).
+FIELDS_FILES = {
+    "main.cx": """module main;
+
+import util;
+
+c opaque Handle;
+
+struct Ok {
+    a: i32;
+    b: i32?;
+    c: i32*?;
+    d: u8[4];
+    e: Result<i32, util::Err>;
+    f: util::Pub;
+    g: const i32*;
+    h: Handle*;
+}
+
+ref struct View {
+    s: &i32;
+    t: &mut Ok;
+}
+
+struct Dup {
+    a: i32;
+    a: i32;
+}
+
+struct HoldsView {
+    v: View;
+}
+
+struct HoldsBorrow {
+    r: &i32;
+}
+
+struct Empty {
+    v: void;
+}
+
+struct Unknown {
+    x: Missing;
+}
+
+struct Private {
+    p: util::Hidden;
+}
+
+struct Box<T> {
+    t: T;
+}
+
+struct NeedsArgs {
+    b: Box;
+}
+
+struct BadPath {
+    q: nomod::Thing;
+}
+
+struct Opaque {
+    h: Handle;
+}
+
+struct BadLength {
+    a: u8["x"];
+}
+
+enum Event {
+    none,
+    count { value: i32, view: View? },
+}
+
+enum NoVariants {
+}
+
+enum DupVariant {
+    a,
+    a,
+}
+
+enum VoidPayload {
+    a { v: void },
+}
+
+ref enum RefEvent {
+    seen { v: View },
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub struct Pub {
+    x: i32;
+}
+
+struct Hidden {
+    x: i32;
+}
+
+pub enum Err {
+    bad,
+}
+""",
+}
+
 
 def types_parity(cruxc, work, name, files, want):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
-    `crux-types-2` dump equals the C++ one, no unit unsupported, and it holds every `want`."""
+    `crux-types-3` dump equals the C++ one, no unit (or unit tail) unsupported, and it holds
+    every `want`."""
     project = work / name
     project.mkdir()
     for file, text in files.items():
@@ -940,7 +1051,7 @@ def types_parity(cruxc, work, name, files, want):
     check(bodies == dumps["cxx"][0], f"types {name}: crux dump == cxx dump")
     text = "".join(bodies)
     missing = [w for w in want if w not in text]
-    check(not missing and " unsupported " not in text,
+    check(not missing and " unsupported " not in text and "unsupported-tail" not in text,
           f"types {name}: sample covers {missing or want}")
 
 
@@ -974,6 +1085,16 @@ def crux_checker(cruxc, work):
         "duplicate bound 'util::Eq2'", '"crux_fn_main$V.util::Mul2<f32>.mul"',
         "'util::NotI' is not an interface", 'generics struct "Scaled" 0',
         'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"])
+    # P3.4b s3: the field loops' resolved field types and diagnostics.
+    types_parity(cruxc, work, "fields", FIELDS_FILES, [
+        'fields struct "Ok" 0', 'field "c" "i32*?"', 'field "t" "&mut (main.Ok)"', 'field "e" "Result<i32,util.Err>"',
+        'field "g" "const i32*"', 'fields enum "RefEvent" 0', 'variant "seen"',
+        "declare `ref enum`", "duplicate field 'a'",
+        "a ref struct can only be a field of another ref struct",
+        "borrowed references can only be stored in ref struct fields",
+        "struct fields cannot have type void", "c opaque type 'Handle'",
+        "an enum requires at least one variant", "duplicate enum variant 'a'",
+        "enum payload fields cannot have type void", 'fields struct "Dup" 1'])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

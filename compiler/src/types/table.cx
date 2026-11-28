@@ -2,15 +2,28 @@
 // hash-consed types, one u32 TypeId per distinct (kind, operand a, operand b), so type equality
 // is an id compare (the C++ checker interns Type names per thread for the same effect). Slice 1
 // holds the nominal types the declare pass makes (`module.Name` for a struct / enum) and type
-// parameters; composite kinds (references, arrays, results, fn types) join with signatures.
+// parameters; P3.4b s3 adds the composite kinds field types resolve to (fn types later).
 module types::table;
 
 import std::collection::ArrayList;
 
-/// Type kinds. Operand a = a program name id (the checker's interner) for these three.
+/// Type kinds. Operand a = a program name id (the checker's interner) for these four; a type
+/// parameter's b = 1 for a `ref T` one (its value may borrow).
 pub const k_struct: u8 = 1;
 pub const k_enum: u8 = 2;
 pub const k_param: u8 = 3;
+pub const k_scalar: u8 = 4;
+/// Composites: a = the element TypeId; an array's b = its length (`unsized`), a result's b =
+/// the error TypeId.
+pub const k_optional: u8 = 5;
+pub const k_shared: u8 = 6;
+pub const k_mut: u8 = 7;
+pub const k_owner: u8 = 8;
+pub const k_ptr: u8 = 9;
+pub const k_cptr: u8 = 10;
+pub const k_array: u8 = 11;
+pub const k_result: u8 = 12;
+pub const unsized: u32 = 0xffffffff;
 
 /// TypeId k (1-based) = (kinds[k - 1], a[k - 1], b[k - 1]); 0 = no type. Open addressing over
 /// `slots` (0 = empty, else an id), kept at most half full.
@@ -84,6 +97,14 @@ pub fn Table.operand(self: &Table, id: u32): u32 {
         return 0;
     }
     return self.a[(id - 1) as usize];
+}
+
+/// Type `id`'s second operand (0 for no type).
+pub fn Table.second(self: &Table, id: u32): u32 {
+    if (id == 0 || id as usize > self.kinds.len()) {
+        return 0;
+    }
+    return self.b[(id - 1) as usize];
 }
 
 fn Table.grow(self: &mut Table) {

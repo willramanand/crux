@@ -225,6 +225,12 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   resolves `m::I` through `exact_member` when the home unit declares later (unit order = load order:
   `std.math.linalg` before `std.ops`). Messages show written paths via a `display_name` port (`.` -> `::`;
   a leading package identity `p_..` still punts: package spellings are not in the facts).
+- D-P3.37 (P3.4b s3) Fields point + tail punt: `crux-types-3` adds per unit, after the unit's struct /
+  enum field loops, `fields <struct|enum> <name> <poisoned>` + resolved `field` / `variant` lines + the
+  loops' diags. A construct the port lacks inside the field pass writes `unsupported-tail <reason>` and
+  stops that unit's section there; frontend_diff compares the prefix (declare + bounds stay exact) and
+  splices the C++ rest. Nominal poison crosses units: bounds / field failures poison, a punted or
+  undeclared unit's nominals are unknown and using one punts (never guesses a clean type).
 
 ## Format-bump plan
 
@@ -536,3 +542,25 @@ run after `Phases::constants` inside `Phases::signatures` / bodies, interleaved 
 constant evaluation, so they wait for P3.4a carry (b) (resolve_type, composite type kinds, constants,
 signatures) and (c) (expression checking for const items): plan that port first (planner), then
 fn bounds ride the signatures slice.
+
+Plan (`p3-4bc`, order = C++ `Phases::signatures` order; each slice its own commit + dump facts):
+- s3 (D-P3.37) fields point: `crux-types-3` writes at the end of the signatures unit loop; per unit
+  `fields <struct|enum> <name> <poisoned>` + `field <name> <type name>` + that loop's diags. resolve_type
+  core (scalars, void, never, params, local / imported / dotted nominals, privacy, poison, E0100 family,
+  `?` / `&` / `&mut` / `own` / `*` / `const *`, slices, literal-length arrays, results) + composite
+  kinds in `types/table.cx`; struct / enum field checks. Rest = tail punt `unsupported-tail <reason>`
+  (harness compares the prefix): aliases, type args, fn types, tuples, lang items, C scalars, SIMD,
+  projections, named lengths, C layout, directive constants, target conditions.
+- s4 fn signatures (params / result / `from`) + fn bounds (resolve_bounds function_bounds) +
+  interface requirement types + globals: `sig` lines.
+- s5 aliases (resolve_alias) + instances (instantiate_type names, deferred bound checks) + tuples.
+- s6 constants: const-item expression subset (c2 literals / arithmetic folding) -> named lengths.
+- s7 conformances: check_statements / check_conformances / instance requests (c5 rest).
+- s8 c6 (closures / fn pointers / dyn) then c7 (const fn / reflect / embed / statics).
+
+s3 built (D-P3.37): field loops over the resolve_type core. Units 1564 checked, 0 unsupported, 901 with
+full fields, 663 tail (type-args 456, type-foreign 132, fields-annotation 33, array-length 21,
+fields-c-layout 12, type-form 6, variant / c-scalar / projection 1 each); 0 diffs (types / diags /
+resolve / full). Test: test_frontend_cx `FIELDS_FILES` (clean struct of every covered form, ref struct +
+borrow rules, void, unknown / private / generic-without-args / bad path / opaque value / string length,
+enum variant rules, ref enum). Next: s5 type args first (biggest tail), then s4.

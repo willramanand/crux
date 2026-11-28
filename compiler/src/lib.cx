@@ -451,7 +451,7 @@ export C fn cxf_resolve(
 
 /// Runs the checker's declare pass over one program (P3.4a shadow, D-P3.33;
 /// src/frontend_cx/check.cpp): the program facts (check/declare.cx `begin` format) + one AST arena
-/// per unit in index order -> the `crux-types-2` dump in `out` (valid until the session's next
+/// per unit in index order -> the `crux-types-3` dump in `out` (valid until the session's next
 /// `cxf_check` or `cxf_close`). Bounds first: a null pointer, more than 2^32 - 1 words, bytes or
 /// units, facts past any bound, a unit count other than the facts', an exported unit with a null
 /// column or an arena that breaks the encoding (check/view.cx `valid`, a pair value past the
@@ -477,8 +477,8 @@ export C fn cxf_check(
                                     var status = declare::invalid;
                                     if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
                                         // P3.4b: every unit's interface names, then declare, then
-                                        // the template bounds once every unit declared.
-                                        for (var pass: u8 = 0; pass < 3; pass += 1) {
+                                        // the template bounds once every unit declared, then the field types.
+                                        for (var pass: u8 = 0; pass < 4; pass += 1) {
                                             for (var k: usize = 0; k < units.len(); k += 1) {
                                                 check_unit(&mut (*p).c, units[k], pass);
                                             }
@@ -548,6 +548,8 @@ fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
                                                     declare::index_unit(c, &v);
                                                 } else if (pass == 2) {
                                                     declare::bounds_unit(c, &v);
+                                                } else if (pass == 3) {
+                                                    declare::fields_unit(c, &v);
                                                 } else {
                                                     declare::unit(c, &v);
                                                 }
@@ -567,6 +569,8 @@ fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
         declare::index_skip(c);
     } else if (pass == 2) {
         declare::bounds_skip(c);
+    } else if (pass == 3) {
+        declare::fields_skip(c);
     } else {
         declare::skip(c);
     }

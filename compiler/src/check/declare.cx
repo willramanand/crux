@@ -6,7 +6,7 @@
 //
 // D-P3.33: shadow mode. The host (src/frontend_cx/check.cpp) exports every unit's C++ Module as
 // an AST arena before the checker runs and passes the program facts; this pass writes the
-// `crux-types-2` dump that src/types_dump.cpp writes from the C++ Program after declare, so
+// `crux-types-3` dump that src/types_dump.cpp writes from the C++ Program after declare, so
 // frontend_diff.py diffs them. A unit using a construct this slice does not port (explicit owner
 // args, conformance statements, marker overrides, qualified or bounded members, associated
 // definitions for an interface, a unit the host could not export) is `unsupported`: a counted
@@ -123,6 +123,49 @@ pub struct C {
     u_b_start: ArrayList<u64>;
     u_b_end: ArrayList<u64>;
     u_b_punt: ArrayList<u8>;
+    /// The fields pass (P3.4b s3): next unit, per unit its text in `f_out`. Every struct / enum
+    /// of a declared unit (index order): member name id, nominal type (0 = not registered),
+    /// 0 struct / 1 enum, public, poisoned (live: 2 = unknown, the C++ state this side cannot
+    /// tell), generic, c opaque, borrows (ref struct / ref enum), node; per unit first + count
+    /// (count no_index = a unit this side did not declare), its alias and pub(std) names.
+    next_field: u32;
+    f_out: ArrayList<u8>;
+    u_f_start: ArrayList<u64>;
+    u_f_end: ArrayList<u64>;
+    n_name: ArrayList<u32>;
+    n_type: ArrayList<u32>;
+    n_kind: ArrayList<u8>;
+    n_public: ArrayList<u8>;
+    n_poison: ArrayList<u8>;
+    n_generic: ArrayList<u8>;
+    n_opaque: ArrayList<u8>;
+    n_borrows: ArrayList<u8>;
+    n_node: ArrayList<u32>;
+    u_n_first: ArrayList<u32>;
+    u_n_count: ArrayList<u32>;
+    u_al_first: ArrayList<u32>;
+    u_al_count: ArrayList<u32>;
+    al_name: ArrayList<u32>;
+    u_so_first: ArrayList<u32>;
+    u_so_count: ArrayList<u32>;
+    so_name: ArrayList<u32>;
+    /// Nominal TypeId -> its nominal index + 1 (0 = none).
+    ty_nom: ArrayList<u32>;
+    /// resolve_type state: the result, nesting, the C++ opaque_pointee flag, the template's
+    /// parameters (name id, `ref`, const), a member name being built, one declaration's lines.
+    rt: u32;
+    m_unit: u32;
+    m_member: u32;
+    length: u64;
+    depth: u32;
+    pointee: bool;
+    sc_name: ArrayList<u32>;
+    sc_ref: ArrayList<u8>;
+    sc_const: ArrayList<u8>;
+    member: ArrayList<u8>;
+    f_tmp: ArrayList<u8>;
+    tname: ArrayList<u8>;
+    seen_names: ArrayList<u32>;
     /// One template parameter's interfaces (global interface index).
     bound_ifs: ArrayList<u32>;
     /// The index pass (before any declare): per unit its interface names (first, count;
@@ -250,6 +293,41 @@ pub fn C.new(): C {
         u_b_start: ArrayList<u64>.new(),
         u_b_end: ArrayList<u64>.new(),
         u_b_punt: ArrayList<u8>.new(),
+        next_field: 0,
+        f_out: ArrayList<u8>.new(),
+        u_f_start: ArrayList<u64>.new(),
+        u_f_end: ArrayList<u64>.new(),
+        n_name: ArrayList<u32>.new(),
+        n_type: ArrayList<u32>.new(),
+        n_kind: ArrayList<u8>.new(),
+        n_public: ArrayList<u8>.new(),
+        n_poison: ArrayList<u8>.new(),
+        n_generic: ArrayList<u8>.new(),
+        n_opaque: ArrayList<u8>.new(),
+        n_borrows: ArrayList<u8>.new(),
+        n_node: ArrayList<u32>.new(),
+        u_n_first: ArrayList<u32>.new(),
+        u_n_count: ArrayList<u32>.new(),
+        u_al_first: ArrayList<u32>.new(),
+        u_al_count: ArrayList<u32>.new(),
+        al_name: ArrayList<u32>.new(),
+        u_so_first: ArrayList<u32>.new(),
+        u_so_count: ArrayList<u32>.new(),
+        so_name: ArrayList<u32>.new(),
+        ty_nom: ArrayList<u32>.new(),
+        rt: 0,
+        m_unit: 0,
+        m_member: 0,
+        length: 0,
+        depth: 0,
+        pointee: false,
+        sc_name: ArrayList<u32>.new(),
+        sc_ref: ArrayList<u8>.new(),
+        sc_const: ArrayList<u8>.new(),
+        member: ArrayList<u8>.new(),
+        f_tmp: ArrayList<u8>.new(),
+        tname: ArrayList<u8>.new(),
+        seen_names: ArrayList<u32>.new(),
         bound_ifs: ArrayList<u32>.new(),
         next_index: 0,
         x_first: ArrayList<u32>.new(),
@@ -355,6 +433,28 @@ fn C.reset(self: &mut C) {
     self.u_b_start.clear();
     self.u_b_end.clear();
     self.u_b_punt.clear();
+    self.next_field = 0;
+    self.f_out.clear();
+    self.u_f_start.clear();
+    self.u_f_end.clear();
+    self.n_name.clear();
+    self.n_type.clear();
+    self.n_kind.clear();
+    self.n_public.clear();
+    self.n_poison.clear();
+    self.n_generic.clear();
+    self.n_opaque.clear();
+    self.n_borrows.clear();
+    self.n_node.clear();
+    self.u_n_first.clear();
+    self.u_n_count.clear();
+    self.u_al_first.clear();
+    self.u_al_count.clear();
+    self.al_name.clear();
+    self.u_so_first.clear();
+    self.u_so_count.clear();
+    self.so_name.clear();
+    self.ty_nom.clear();
     self.next_index = 0;
     self.x_first.clear();
     self.x_count.clear();
@@ -391,7 +491,7 @@ pub fn begin(c: &mut C, w: Slice<u32>, bytes: Slice<u8>, units: u64): bool {
         c.reset();
         return false;
     }
-    c.out.extend_from_slice("crux-types-2\nbudgets ".bytes());
+    c.out.extend_from_slice("crux-types-3\nbudgets ".bytes());
     number(&mut c.out, c.type_name_budget);
     c.out.push(b' ');
     number(&mut c.out, c.alias_result_budget);
@@ -416,11 +516,13 @@ pub fn finish(c: &mut C): u32 {
     return checked;
 }
 
-// Each unit's bounds text after its declare section; a unit the bounds pass punted becomes
+// Each unit's bounds text (then its fields text, s3) after its declare section; a unit the
+// bounds pass punted becomes
 // `unit <i> <name> unsupported <reason>` (its head line + the reason).
 fn splice_bounds(c: &mut C) {
     var spliced = ArrayList<u8>.new();
     var punted: u32 = 0;
+    let fields = c.next_field == c.unit_count && c.u_f_start.len() == c.unit_count as usize;
     spliced.extend_from_slice(c.out.as_slice()[0..c.u_sec_start[0] as usize]);
     for (var u: usize = 0; u < c.unit_count as usize; u += 1) {
         let section = c.out.as_slice()[c.u_sec_start[u] as usize..c.u_sec_end[u] as usize];
@@ -438,6 +540,9 @@ fn splice_bounds(c: &mut C) {
         } else {
             spliced.extend_from_slice(section);
             spliced.extend_from_slice(text);
+            if (fields) {
+                spliced.extend_from_slice(c.f_out.as_slice()[c.u_f_start[u] as usize..c.u_f_end[u] as usize]);
+            }
         }
     }
     let tail = c.u_sec_end[c.unit_count as usize - 1] as usize;
@@ -2863,6 +2968,7 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         record_template(c, v, structs + enums + constants + i, 2);
     }
     c.u_t_count[u] = c.t_node.len() as u32 - c.u_t_first[u];
+    record_nominals(c, v, u, structs, enums, structs + enums + constants, aliases);
     c.u_if_first[u] = c.if_name.len() as u32;
     let first = structs + enums + constants + aliases;
     for (var i: usize = 0; i < interfaces; i += 1) {
@@ -2909,6 +3015,12 @@ fn record_bare(c: &mut C, start: usize) {
     c.u_if_count.push(0);
     c.u_t_first.push(c.t_node.len() as u32);
     c.u_t_count.push(0);
+    c.u_n_first.push(c.n_name.len() as u32);
+    c.u_n_count.push(no_index);
+    c.u_al_first.push(c.al_name.len() as u32);
+    c.u_al_count.push(0);
+    c.u_so_first.push(c.so_name.len() as u32);
+    c.u_so_count.push(0);
 }
 
 const no_index: u32 = 0xffffffff;
@@ -3021,12 +3133,14 @@ fn bounds_run(c: &mut C, v: &View, u: u32) {
             c.b_out.truncate(start);
             c.b_out.extend_from_slice(c.punt_reason.as_slice());
             c.u_b_punt[u as usize] = 1;
+            forget_nominals(c, u, 0);
             c.diag_count = diags_before;
             return;
         }
         if (r != ok) {
             c.b_out.truncate(mark);
             generics_head(c, v, node, kind, true);
+            bounds_poisoned(c, u, node);
         }
         if (!recover(c, r)) {
             return;
@@ -3418,8 +3532,1162 @@ fn exact_member(c: &mut C, prefix: u32, member: u32): u64 {
     return ((found as u64) << 32) | member as u64;
 }
 
+// --- field types (P3.4b s3) ---------------------------------------------------------------------
+// A port of the struct / enum field loops of Phases::signatures (per unit in index order, after
+// fold_directive_constants): each field's resolve_type (signatures: traits not final, so no
+// storage validation or result charging) and the ref struct / borrow storage rules, under
+// `each` (a failure poisons the declaration; later uses of it stop silently). A construct this
+// slice does not port is a tail punt: the unit's fields text ends `unsupported-tail <reason>`
+// (frontend_diff.py takes the rest of the section from the C++ side) and the punted declaration
+// and every later one of the unit become poison-unknown (a use of one punts in turn).
+
+// After record_unit's tables: the unit's structs and enums, alias and pub(std) names.
+fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, alias_first: usize, aliases: usize) {
+    let root = v.root;
+    c.u_n_first[u] = c.n_name.len() as u32;
+    for (var k: usize = 0; k < structs + enums; k += 1) {
+        let node = c.d_node[k];
+        let structure = k < structs;
+        var borrows = node != 0 && flag(v, node, CxfTag.ref_enum);
+        if (structure) {
+            borrows = node != 0 && flag(v, node, CxfTag.ref_struct);
+        }
+        c.n_name.push(c.names.intern(view::name(v, node)));
+        c.n_type.push(c.d_type[k]);
+        c.n_kind.push(bit(!structure));
+        c.n_public.push(bit(node != 0 && flag(v, node, CxfTag.public_symbol)));
+        var poisoned = poisoned_of(c, k);
+        if (node == 0) {
+            poisoned = 2;
+        }
+        c.n_poison.push(poisoned);
+        c.n_generic.push(bit(node != 0 && view::count(v, node, CxfTag.generics) != 0));
+        c.n_opaque.push(bit(structure && node != 0 && flag(v, node, CxfTag.c_opaque)));
+        c.n_borrows.push(bit(borrows));
+        c.n_node.push(node);
+        let t = c.d_type[k];
+        if (t != 0) {
+            while (c.ty_nom.len() <= t as usize) {
+                c.ty_nom.push(0);
+            }
+            c.ty_nom[t as usize] = c.n_name.len() as u32;
+        }
+    }
+    c.u_n_count[u] = c.n_name.len() as u32 - c.u_n_first[u];
+    c.u_al_first[u] = c.al_name.len() as u32;
+    for (var i: usize = 0; i < aliases; i += 1) {
+        let node = c.d_node[alias_first + i];
+        if (node != 0) {
+            c.al_name.push(c.names.intern(view::name(v, node)));
+        }
+    }
+    c.u_al_count[u] = c.al_name.len() as u32 - c.u_al_first[u];
+    c.u_so_first[u] = c.so_name.len() as u32;
+    let std_only = view::count(v, root, CxfTag.std_only);
+    for (var i: u32 = 0; i < std_only; i += 1) {
+        let node = child(c, v, root, CxfTag.std_only, i, ast::k_std_only);
+        if (node != 0) {
+            c.so_name.push(c.names.intern(view::name(v, node)));
+        }
+    }
+    c.u_so_count[u] = c.so_name.len() as u32 - c.u_so_first[u];
+}
+
+// The bounds loop poisoned template `node` of unit `u` (a struct or enum one).
+fn bounds_poisoned(c: &mut C, u: u32, node: u32) {
+    let first = c.u_n_first[u as usize] as usize;
+    let count = c.u_n_count[u as usize];
+    if (count == no_index) {
+        return;
+    }
+    for (var k = first; k < first + count as usize; k += 1) {
+        if (c.n_node[k] == node) {
+            c.n_poison[k] = 1;
+        }
+    }
+}
+
+// Unit `u`'s nominals from the `from`-th on: their C++ poison state is unknown here.
+fn forget_nominals(c: &mut C, u: u32, from: usize) {
+    let first = c.u_n_first[u as usize] as usize;
+    let count = c.u_n_count[u as usize];
+    if (count == no_index) {
+        return;
+    }
+    for (var k = first + from; k < first + count as usize; k += 1) {
+        c.n_poison[k] = 2;
+    }
+}
+
+/// The fields pass over the next unit (index order) with its arena.
+pub fn fields_unit(c: &mut C, v: &View) {
+    let u = c.next_field;
+    c.next_field += 1;
+    if (u >= c.unit_count || u as usize >= c.u_ok.len() || u as usize >= c.u_b_punt.len()) {
+        c.bad = true;
+        return;
+    }
+    c.u_f_start.push(c.f_out.len() as u64);
+    if (c.u_ok[u as usize] == 1 && c.u_b_punt[u as usize] == 0 && !c.escaped && !c.bad) {
+        fields_run(c, v, u);
+    }
+    c.u_f_end.push(c.f_out.len() as u64);
+}
+
+/// The fields pass over a unit without an arena (nothing to resolve).
+pub fn fields_skip(c: &mut C) {
+    let u = c.next_field;
+    c.next_field += 1;
+    if (u >= c.unit_count) {
+        c.bad = true;
+        return;
+    }
+    c.u_f_start.push(c.f_out.len() as u64);
+    c.u_f_end.push(c.f_out.len() as u64);
+}
+
+fn fields_run(c: &mut C, v: &View, u: u32) {
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    c.errors = c.u_errors[u as usize];
+    c.diag_text.clear();
+    c.punt = false;
+    let diags_before = c.diag_count;
+    let first = c.u_n_first[u as usize] as usize;
+    let count = c.u_n_count[u as usize] as usize;
+    for (var k = first; k < first + count; k += 1) {
+        let node = c.n_node[k];
+        let structure = c.n_kind[k] == 0;
+        var r = ok;
+        c.f_tmp.clear();
+        if (c.n_poison[k] == 0) {
+            if (structure) {
+                r = struct_fields(c, v, k);
+            } else {
+                r = enum_fields(c, v, k);
+            }
+        }
+        if (c.punt) {
+            c.f_out.extend_from_slice("  unsupported-tail ".bytes());
+            c.f_out.extend_from_slice(c.punt_reason.as_slice());
+            c.f_out.push(b'\n');
+            c.diag_count = diags_before;
+            forget_nominals(c, u, k - first);
+            return;
+        }
+        if (r != ok) {
+            c.n_poison[k] = 1;
+        }
+        c.f_out.extend_from_slice("  fields ".bytes());
+        if (structure) {
+            c.f_out.extend_from_slice("struct ".bytes());
+        } else {
+            c.f_out.extend_from_slice("enum ".bytes());
+        }
+        quote(&mut c.f_out, view::name(v, node));
+        if (c.n_poison[k] != 0) {
+            c.f_out.extend_from_slice(" 1\n".bytes());
+        } else {
+            c.f_out.extend_from_slice(" 0\n".bytes());
+            c.f_out.extend_from_slice(c.f_tmp.as_slice());
+        }
+        if (!recover(c, r)) {
+            return;
+        }
+    }
+    c.f_out.extend_from_slice(c.diag_text.as_slice());
+    c.u_errors[u as usize] = c.errors;
+}
+
+// The template's parameters as resolve_type's `type_parameters` (TemplateFields).
+fn template_scope(c: &mut C, v: &View, node: u32): bool {
+    c.sc_name.clear();
+    c.sc_ref.clear();
+    c.sc_const.clear();
+    let count = view::count(v, node, CxfTag.generics);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        if (g == 0) {
+            return false;
+        }
+        c.sc_name.push(c.names.intern(view::name(v, g)));
+        c.sc_ref.push(bit(flag(v, g, CxfTag.ref)));
+        c.sc_const.push(bit(view::has(v, g, CxfTag.const_type)));
+    }
+    return true;
+}
+
+// A name already in `seen_names` (else it joins).
+fn repeated(c: &mut C, id: u32): bool {
+    for (var k: usize = 0; k < c.seen_names.len(); k += 1) {
+        if (c.seen_names[k] == id) {
+            return true;
+        }
+    }
+    c.seen_names.push(id);
+    return false;
+}
+
+fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
+    let node = c.n_node[k];
+    if (flag(v, node, CxfTag.c_layout) || flag(v, node, CxfTag.c_union) || flag(v, node, CxfTag.c_enum) ||
+        flag(v, node, CxfTag.distinct_)) {
+        return punt(c, "fields-c-layout");
+    }
+    if (view::count(v, node, CxfTag.target_conditions) != 0) {
+        return punt(c, "fields-target");
+    }
+    let annotations = view::count(v, node, CxfTag.annotations);
+    for (var i: u32 = 0; i < annotations; i += 1) {
+        let a = child(c, v, node, CxfTag.annotations, i, ast::k_annotation);
+        if (a == 0) {
+            return stop;
+        }
+        let space = view::text(v, string(c, v, a, CxfTag.space));
+        if (!slice::eq<u8>(space, "runtime".bytes()) || !slice::eq<u8>(view::name(v, a), "lang_item".bytes())) {
+            return punt(c, "fields-annotation");
+        }
+    }
+    if (!template_scope(c, v, node)) {
+        return stop;
+    }
+    let ref_struct = c.n_borrows[k] == 1;
+    let self_name = c.types.operand(c.n_type[k]);
+    c.seen_names.clear();
+    let fields = view::count(v, node, CxfTag.fields);
+    for (var i: u32 = 0; i < fields; i += 1) {
+        let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
+        if (f == 0) {
+            return stop;
+        }
+        if (view::count(v, f, CxfTag.annotations) != 0) {
+            return punt(c, "fields-annotation");
+        }
+        let start = v.starts[f as usize];
+        let end = v.ends[f as usize];
+        let name = view::name(v, f);
+        let fid = c.names.intern(name);
+        if (repeated(c, fid)) {
+            msg_start(c);
+            msg_text(c, "duplicate field '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
+        }
+        let r = field_type(c, v, f, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let t = c.rt;
+        if (!ref_struct && contains_ref_struct(c, t)) {
+            msg_start(c);
+            msg_text(c, "a ref struct can only be a field of another ref struct");
+            return fail(c, "E0207", start, end);
+        } else if (!ref_struct && stores_borrow(c, t)) {
+            msg_start(c);
+            msg_text(c, "borrowed references can only be stored in ref struct fields");
+            return fail(c, "E0204", start, end);
+        } else if (references_borrowing(c, t)) {
+            msg_start(c);
+            let kind = c.types.kind(t);
+            let element = c.types.operand(t);
+            let ek = c.types.kind(element);
+            if ((kind == table::k_shared || kind == table::k_mut) && ek >= table::k_struct && ek <= table::k_scalar &&
+                c.types.operand(element) == self_name) {
+                msg_text(c, "a ref struct cannot reference itself");
+            } else {
+                msg_text(c, "a ref struct field cannot reference a ref struct");
+            }
+            return fail(c, "E0207", start, end);
+        }
+        if (is_void(c, t)) {
+            msg_start(c);
+            msg_text(c, "struct fields cannot have type void");
+            return fail(c, "E0102", start, end);
+        }
+        field_line(c, "    field ", name, t);
+    }
+    return ok;
+}
+
+fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
+    let node = c.n_node[k];
+    if (view::count(v, node, CxfTag.target_conditions) != 0) {
+        return punt(c, "fields-target");
+    }
+    if (!template_scope(c, v, node)) {
+        return stop;
+    }
+    let ref_enum = c.n_borrows[k] == 1;
+    let variants = view::count(v, node, CxfTag.variants);
+    if (variants == 0) {
+        msg_start(c);
+        msg_text(c, "an enum requires at least one variant");
+        return fail(c, "E0102", v.starts[node as usize], v.ends[node as usize]);
+    }
+    var names = ArrayList<u32>.new();
+    for (var i: u32 = 0; i < variants; i += 1) {
+        let x = child(c, v, node, CxfTag.variants, i, ast::k_variant);
+        if (x == 0) {
+            return stop;
+        }
+        if (flag(v, x, CxfTag.wraps) || flag(v, x, CxfTag.inactive) || view::count(v, x, CxfTag.target_conditions) != 0) {
+            return punt(c, "fields-variant");
+        }
+        let vname = view::name(v, x);
+        let vid = c.names.intern(vname);
+        for (var n: usize = 0; n < names.len(); n += 1) {
+            if (names[n] == vid) {
+                msg_start(c);
+                msg_text(c, "duplicate enum variant '");
+                c.msg.extend_from_slice(vname);
+                msg_text(c, "'");
+                return fail(c, "E0101", v.starts[x as usize], v.ends[x as usize]);
+            }
+        }
+        names.push(vid);
+        c.f_tmp.extend_from_slice("    variant ".bytes());
+        quote(&mut c.f_tmp, vname);
+        c.f_tmp.push(b'\n');
+        c.seen_names.clear();
+        let fields = view::count(v, x, CxfTag.fields);
+        for (var j: u32 = 0; j < fields; j += 1) {
+            let f = child(c, v, x, CxfTag.fields, j, ast::k_field);
+            if (f == 0) {
+                return stop;
+            }
+            if (view::count(v, f, CxfTag.annotations) != 0) {
+                return punt(c, "fields-annotation");
+            }
+            let start = v.starts[f as usize];
+            let end = v.ends[f as usize];
+            let name = view::name(v, f);
+            let fid = c.names.intern(name);
+            if (repeated(c, fid)) {
+                msg_start(c);
+                msg_text(c, "duplicate enum payload field");
+                return fail(c, "E0101", start, end);
+            }
+            let r = field_type(c, v, f, start, end);
+            if (r != ok) {
+                return r;
+            }
+            let t = c.rt;
+            if (!ref_enum && contains_ref_struct(c, t)) {
+                // DF.3a nit: a `<ref T>` value is not spelled a ref struct.
+                var leaf = t;
+                while (!borrow_parameter(c, leaf) && !ref_struct(c, leaf) && has_element(c, leaf)) {
+                    let error = error_of(c, leaf);
+                    if (error != 0 && contains_ref_struct(c, error)) {
+                        leaf = error;
+                    } else {
+                        leaf = c.types.operand(leaf);
+                    }
+                }
+                msg_start(c);
+                if (borrow_parameter(c, leaf)) {
+                    msg_text(c, "a `ref T` value cannot be stored in a plain enum payload; declare `ref enum`");
+                } else {
+                    msg_text(c, "a ref struct cannot be stored in a plain enum payload; declare `ref enum`");
+                }
+                return fail(c, "E0207", start, end);
+            } else if (!ref_enum && stores_borrow(c, t)) {
+                msg_start(c);
+                msg_text(c, "borrowed references cannot be stored in plain enum payloads; declare `ref enum`");
+                return fail(c, "E0204", start, end);
+            }
+            if (is_void(c, t)) {
+                msg_start(c);
+                msg_text(c, "enum payload fields cannot have type void");
+                return fail(c, "E0102", start, end);
+            }
+            field_line(c, "      field ", name, t);
+        }
+    }
+    return ok;
+}
+
+fn field_line(c: &mut C, indent: StringView, name: Slice<u8>, t: u32) {
+    c.f_tmp.extend_from_slice(indent.bytes());
+    quote(&mut c.f_tmp, name);
+    c.f_tmp.push(b' ');
+    c.tname.clear();
+    type_text(c, t);
+    quote(&mut c.f_tmp, c.tname.as_slice());
+    c.f_tmp.push(b'\n');
+}
+
+fn field_type(c: &mut C, v: &View, f: u32, start: u32, end: u32): u8 {
+    let t = child(c, v, f, CxfTag.type_, 0, ast::k_type);
+    if (view::has(v, f, CxfTag.type_) && t == 0) {
+        return stop;
+    }
+    c.depth = 0;
+    c.pointee = false;
+    return resolve(c, v, t, start, end);
+}
+
+// --- resolve_type ---
+// checker.cpp resolve_type / resolve_type_shape: `c.rt` = the resolved TypeId on `ok`. Every
+// diagnostic carries the use's span (`start`, `end`), as the C++ one does.
+
+const depth_limit: u32 = 200;
+
+fn resolve(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    let pointee = c.pointee;
+    c.pointee = false;
+    if (c.depth >= depth_limit) {
+        return punt(c, "type-depth");
+    }
+    c.depth += 1;
+    let r = resolve_shape(c, v, t, start, end);
+    c.depth -= 1;
+    if (r != ok) {
+        return r;
+    }
+    if (!pointee && c.types.kind(c.rt) == table::k_struct) {
+        let rt = c.rt;
+        let n = nominal_of(c, rt);
+        if (n != 0 && c.n_opaque[n - 1] == 1) {
+            let name = c.n_name[n - 1];
+            msg_start(c);
+            msg_text(c, "c opaque type '");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, "' has no size or value; use it behind a pointer ('");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, "*')");
+            return fail(c, "E0607", start, end);
+        }
+    }
+    return ok;
+}
+
+fn nominal_of(c: &mut C, t: u32): usize {
+    if (t as usize >= c.ty_nom.len()) {
+        return 0;
+    }
+    return c.ty_nom[t as usize] as usize;
+}
+
+fn void_type(c: &mut C): u32 {
+    let id = c.names.intern("void".bytes());
+    return c.types.make(table::k_scalar, id, 0);
+}
+
+fn is_void(c: &mut C, t: u32): bool {
+    return t == void_type(c);
+}
+
+fn sub_type(c: &mut C, v: &View, t: u32, tag: CxfTag): u32 {
+    return child(c, v, t, tag, 0, ast::k_type);
+}
+
+fn resolve_shape(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    if (t == 0) {
+        c.rt = void_type(c);
+        return ok;
+    }
+    if (view::has(v, t, CxfTag.args)) {
+        return punt(c, "type-args");
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_result) {
+        let value_type = sub_type(c, v, t, CxfTag.element);
+        var r = resolve(c, v, value_type, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let value = c.rt;
+        let error_type = sub_type(c, v, t, CxfTag.error);
+        r = resolve(c, v, error_type, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let error = c.rt;
+        if (is_void(c, error)) {
+            msg_start(c);
+            msg_text(c, "a result requires a non-void error type");
+            return fail(c, "E0102", start, end);
+        }
+        c.rt = c.types.make(table::k_result, value, error);
+        return ok;
+    }
+    if (sub == ast::ty_array) {
+        let element_type = sub_type(c, v, t, CxfTag.element);
+        let r = resolve(c, v, element_type, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let element = c.rt;
+        if (is_void(c, element)) {
+            msg_start(c);
+            msg_text(c, "array elements must be value types");
+            return fail(c, "E0102", start, end);
+        }
+        let lo = view::num(v, t, CxfTag.length, 0);
+        let hi = view::num(v, t, CxfTag.length_hi, 0);
+        if (lo == table::unsized && hi == table::unsized) {
+            c.rt = c.types.make(table::k_array, element, table::unsized);
+            return ok;
+        }
+        var length = ((hi as u64) << 32) | lo as u64;
+        if (view::has(v, t, CxfTag.length_expr)) {
+            let x = child(c, v, t, CxfTag.length_expr, 0, ast::k_expr);
+            if (x == 0) {
+                return stop;
+            }
+            let folded = fold_length(c, v, x);
+            if (folded != ok) {
+                return folded;
+            }
+            length = c.length;
+        }
+        if (length >= table::unsized as u64) {
+            return punt(c, "array-length");
+        }
+        c.rt = c.types.make(table::k_array, element, length as u32);
+        return ok;
+    }
+    if (sub == ast::ty_compose) {
+        return compose(c, v, t, start, end);
+    }
+    if (sub != ast::ty_named || view::num(v, t, CxfTag.form, 0) != 0) {
+        return punt(c, "type-form");
+    }
+    return named(c, v, t, start, end);
+}
+
+const form_optional: u32 = 1;
+const form_shared: u32 = 2;
+const form_mut: u32 = 3;
+const form_owner: u32 = 4;
+const form_pointer: u32 = 8;
+const form_const_pointer: u32 = 9;
+
+fn compose(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    let form = view::num(v, t, CxfTag.form, 0);
+    let element = sub_type(c, v, t, CxfTag.element);
+    if (element != 0 && (v.subs[element as usize] == ast::ty_fn_interface || v.subs[element as usize] == ast::ty_fn_pointer) &&
+        form != form_optional && form != form_pointer && form != form_const_pointer) {
+        return punt(c, "type-fn");
+    }
+    if (form == form_optional) {
+        let r = resolve(c, v, element, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let rt = c.rt;
+        if (is_void(c, rt)) {
+            msg_start(c);
+            msg_text(c, "optional payload must be a value type");
+            return fail(c, "E0102", start, end);
+        }
+        c.rt = c.types.make(table::k_optional, c.rt, 0);
+        return ok;
+    }
+    if (form == form_shared || form == form_mut) {
+        let dyn = reference_interface(c, v, element);
+        if (dyn) {
+            return punt(c, "type-dyn");
+        }
+        let r = resolve(c, v, element, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let rt = c.rt;
+        if (is_void(c, rt)) {
+            msg_start(c);
+            msg_text(c, "reference payload must be a value type");
+            return fail(c, "E0102", start, end);
+        }
+        var kind = table::k_shared;
+        if (form == form_mut) {
+            kind = table::k_mut;
+        }
+        c.rt = c.types.make(kind, c.rt, 0);
+        return ok;
+    }
+    if (form == form_pointer || form == form_const_pointer) {
+        c.pointee = true;
+        let r = resolve(c, v, element, start, end);
+        if (r != ok) {
+            return r;
+        }
+        var kind = table::k_ptr;
+        if (form == form_const_pointer) {
+            kind = table::k_cptr;
+        }
+        c.rt = c.types.make(kind, c.rt, 0);
+        return ok;
+    }
+    if (form == form_owner) {
+        let r = resolve(c, v, element, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let e = c.rt;
+        if (contains_ref_struct(c, e)) {
+            msg_start(c);
+            msg_text(c, "a ref struct cannot be placed in owned storage");
+            return fail(c, "E0207", start, end);
+        } else if (stores_borrow(c, e)) {
+            msg_start(c);
+            msg_text(c, "owned storage cannot contain borrowed references");
+            return fail(c, "E0204", start, end);
+        }
+        if (is_void(c, e)) {
+            msg_start(c);
+            msg_text(c, "owning pointers require a value payload");
+            return fail(c, "E0102", start, end);
+        }
+        c.rt = c.types.make(table::k_owner, e, 0);
+        return ok;
+    }
+    return punt(c, "type-form");
+}
+
+// checker.cpp reference_interface: whether a `&X` / `&mut X` referent names an interface (a
+// fat interface reference this slice does not port; unknown = true, so it punts).
+fn reference_interface(c: &mut C, v: &View, element: u32): bool {
+    if (element == 0 || v.subs[element as usize] != ast::ty_named || view::num(v, element, CxfTag.form, 0) != 0) {
+        return false;
+    }
+    let name = view::name(v, element);
+    let dot = last_dot(name, name.len());
+    if (dot < name.len()) {
+        let prefix = c.names.intern(name[0..dot]);
+        let member = c.names.intern(name[dot + 1..name.len()]);
+        let found = exact_member(c, prefix, member);
+        let home = (found >> 32) as u32;
+        if (home == no_unit) {
+            return false;
+        }
+        return indexed_interface(c, home, found as u32) != written_no;
+    }
+    let id = c.names.intern(name);
+    let here = c.unit;
+    if (indexed_interface(c, here, id) != written_no) {
+        return true;
+    }
+    let k = find_symbol(c, here, id);
+    return k != 0 && c.s_kind[k - 1] as u32 == symbol_interface;
+}
+
+// The last `.` of name[0..before] (name.len() = none).
+fn last_dot(name: Slice<u8>, before: usize): usize {
+    var k = before;
+    while (k > 0) {
+        k -= 1;
+        if (name[k] == b'.') {
+            return k;
+        }
+    }
+    return name.len();
+}
+
+fn has_prefix(name: Slice<u8>, prefix: StringView): bool {
+    let p = prefix.bytes();
+    return name.len() >= p.len() && slice::eq<u8>(name[0..p.len()], p);
+}
+
+// H7.3 simd_alias spellings (`f32x4`): a punt (over-approximate: any scalar lane + digits).
+fn simd_like(name: Slice<u8>): bool {
+    if (name.len() > 8) {
+        return false;
+    }
+    for (var x: usize = 2; x + 1 < name.len(); x += 1) {
+        if (name[x] != b'x' || bits(name[0..x]) == 0) {
+            continue;
+        }
+        var digits = true;
+        for (var k = x + 1; k < name.len(); k += 1) {
+            digits = digits && name[k] >= b'0' && name[k] <= b'9';
+        }
+        if (digits) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn lang_name(name: Slice<u8>): bool {
+    return slice::eq<u8>(name, "std.string.view.StringView".bytes()) || slice::eq<u8>(name, "std.string.StringView".bytes()) ||
+        slice::eq<u8>(name, "std.ffi.cstr.CStr".bytes()) || slice::eq<u8>(name, "std.ffi.cstr.WStr".bytes()) ||
+        slice::eq<u8>(name, "std.ffi.CStr".bytes()) || slice::eq<u8>(name, "std.ffi.WStr".bytes());
+}
+
+fn builtin_import(c: &mut C, id: u32): bool {
+    let first = c.u_builtin_first[c.unit as usize] as usize;
+    for (var k = first; k < first + c.u_builtin_count[c.unit as usize] as usize; k += 1) {
+        if (c.b_alias[k] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    let name = view::name(v, t);
+    if (simd_like(name)) {
+        return punt(c, "type-simd");
+    }
+    if (bits(name) != 0 || slice::eq<u8>(name, "void".bytes())) {
+        let id = c.names.intern(name);
+        c.rt = c.types.make(table::k_scalar, id, 0);
+        return ok;
+    }
+    if (has_prefix(name, "c_")) {
+        return punt(c, "type-c-scalar");
+    }
+    if (slice::eq<u8>(name, "never".bytes())) {
+        msg_start(c);
+        msg_text(c, "`never` is valid only as a function result type");
+        return fail(c, "E0102", start, end);
+    }
+    let id = c.names.intern(name);
+    if (lang_name(name) || builtin_import(c, id)) {
+        return punt(c, "type-lang");
+    }
+    let dot = last_dot(name, name.len());
+    if (dot == name.len()) {
+        for (var k: usize = 0; k < c.sc_name.len(); k += 1) {
+            if (c.sc_name[k] == id && c.sc_const[k] == 0) {
+                c.rt = c.types.make(table::k_param, id, c.sc_ref[k] as u32);
+                return ok;
+            }
+        }
+    } else {
+        var first: usize = 0;
+        while (name[first] != b'.') {
+            first += 1;
+        }
+        let head = c.names.intern(name[0..first]);
+        for (var k: usize = 0; k < c.sc_name.len(); k += 1) {
+            if (c.sc_name[k] == head && c.sc_const[k] == 0) {
+                return punt(c, "type-projection");
+            }
+        }
+    }
+    var target = c.unit;
+    var member = id;
+    let selected = module_member(c, name);
+    if (c.punt) {
+        return stop;
+    }
+    if (selected) {
+        target = c.m_unit;
+        member = c.m_member;
+    } else if (dot != name.len()) {
+        msg_start(c);
+        msg_text(c, "unknown module qualification '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "'; '::' selects modules and '.' selects type members");
+        return fail(c, "E0110", start, end);
+    }
+    let tu = target as usize;
+    if (tu >= c.u_n_count.len() || c.u_n_count[tu] == no_index) {
+        return punt(c, "type-foreign");
+    }
+    let afirst = c.u_al_first[tu] as usize;
+    for (var k = afirst; k < afirst + c.u_al_count[tu] as usize; k += 1) {
+        if (c.al_name[k] == member) {
+            return punt(c, "type-alias");
+        }
+    }
+    if (c.u_std[c.unit as usize] == 0 && target != c.unit) {
+        let sfirst = c.u_so_first[tu] as usize;
+        for (var k = sfirst; k < sfirst + c.u_so_count[tu] as usize; k += 1) {
+            if (c.so_name[k] == member) {
+                msg_start(c);
+                msg_text(c, "'");
+                c.msg.extend_from_slice(name);
+                msg_text(c, "' is std-internal (pub(std)) in module ");
+                c.msg.extend_from_slice(c.names.bytes_of(c.u_module[tu]));
+                msg_text(c, "; use the public std API");
+                return fail(c, "E0111", start, end);
+            }
+        }
+    }
+    let e = registered(c, target, member, 1);
+    if (e != 0) {
+        return use_nominal(c, e - 1, name, target, "generic enum '", start, end);
+    }
+    let s = registered(c, target, member, 0);
+    if (s == 0) {
+        let string_view = slice::eq<u8>(c.names.bytes_of(member), "StringView".bytes());
+        let string = slice::eq<u8>(c.names.bytes_of(member), "String".bytes());
+        msg_start(c);
+        if (string_view) {
+            msg_text(c, "unknown type 'StringView': import it with `import std::string::StringView;` (string literals need no import)");
+            return fail(c, "E0100", start, end);
+        }
+        if (string) {
+            msg_text(c, "unknown type 'String': import it with `import std::string::String;`");
+            return fail(c, "E0100", start, end);
+        }
+        if (indexed_interface(c, target, member) == written_yes) {
+            msg_text(c, "interface '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "' used as an owned value type is not implemented; borrow it as `&");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "` or use a generic bound `T: ");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "`");
+            return fail(c, "E0901", start, end);
+        }
+        msg_text(c, "unknown type '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "'");
+        return fail(c, "E0100", start, end);
+    }
+    let n = s - 1;
+    if (lang_name(c.names.bytes_of(c.types.operand(c.n_type[n])))) {
+        return punt(c, "type-lang");
+    }
+    return use_nominal(c, n, name, target, "generic struct '", start, end);
+}
+
+// The registered struct (kind 0) / enum (1) `member` of unit `u`: its index + 1 (the last one,
+// as the C++ name map keeps the last registration), 0 = none.
+fn registered(c: &mut C, u: u32, member: u32, kind: u8): usize {
+    let first = c.u_n_first[u as usize] as usize;
+    var found: usize = 0;
+    for (var k = first; k < first + c.u_n_count[u as usize] as usize; k += 1) {
+        if (c.n_name[k] == member && c.n_kind[k] == kind && c.n_type[k] != 0) {
+            found = k + 1;
+        }
+    }
+    return found;
+}
+
+fn use_nominal(c: &mut C, n: usize, name: Slice<u8>, target: u32, generic: StringView, start: u32, end: u32): u8 {
+    if (target != c.unit && c.n_public[n] == 0) {
+        msg_start(c);
+        msg_text(c, "type '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' is private to module ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.u_module[target as usize]));
+        return fail(c, "E0111", start, end);
+    }
+    if (c.n_poison[n] == 2) {
+        return punt(c, "type-foreign");
+    }
+    if (c.n_poison[n] == 1) {
+        return poison;
+    }
+    if (c.n_generic[n] == 1) {
+        msg_start(c);
+        msg_text(c, generic);
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' needs type arguments");
+        return fail(c, "E0102", start, end);
+    }
+    c.rt = c.n_type[n];
+    return ok;
+}
+
+// checker.cpp module_member: the unit + member a dotted or imported name selects (`m_unit`,
+// `m_member`); false = none. A built-in type import's static member punts.
+fn module_member(c: &mut C, name: Slice<u8>): bool {
+    let whole = c.names.intern(name);
+    let here = c.unit;
+    let k = find_symbol(c, here, whole);
+    if (k != 0) {
+        c.m_unit = c.s_unit[k - 1];
+        c.m_member = c.s_name[k - 1];
+        return true;
+    }
+    var boundary = last_dot(name, name.len());
+    while (boundary < name.len()) {
+        let prefix = c.names.intern(name[0..boundary]);
+        let s = find_symbol(c, here, prefix);
+        if (s != 0) {
+            c.m_unit = c.s_unit[s - 1];
+            let head = c.s_name[s - 1];
+            joined_member(c, head, name[boundary..name.len()]);
+            return true;
+        }
+        let found = exact_unit(c, prefix);
+        if (found != no_unit) {
+            let rest = name[boundary + 1..name.len()];
+            var first: usize = 0;
+            while (first < rest.len() && rest[first] != b'.') {
+                first += 1;
+            }
+            c.m_unit = found;
+            c.m_member = c.names.intern(rest);
+            if (found != c.unit) {
+                let head = c.names.intern(rest[0..first]);
+                let sf = c.u_sym_first[found as usize] as usize;
+                for (var j = sf; j < sf + c.u_sym_count[found as usize] as usize; j += 1) {
+                    if (c.s_key[j] == head && (c.s_flags[j] & 2) == 0) {
+                        if ((c.s_flags[j] & 1) == 1) {
+                            c.m_unit = c.s_unit[j];
+                            let head_name = c.s_name[j];
+                            joined_member(c, head_name, rest[first..rest.len()]);
+                        }
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+        if (boundary == 0) {
+            break;
+        }
+        boundary = last_dot(name, boundary);
+    }
+    var root: usize = 0;
+    while (root < name.len() && name[root] != b'.') {
+        root += 1;
+    }
+    let root_id = c.names.intern(name[0..root]);
+    if (root < name.len() && builtin_import(c, root_id)) {
+        if (punt(c, "type-lang") == stop) {
+            return false;
+        }
+    }
+    return false;
+}
+
+// `m_member` = name `base` + `tail`.
+fn joined_member(c: &mut C, base: u32, tail: Slice<u8>) {
+    c.member.clear();
+    c.member.extend_from_slice(c.names.bytes_of(base));
+    c.member.extend_from_slice(tail);
+    c.m_member = c.names.intern(c.member.as_slice());
+}
+
+// checker.cpp fold_length_value for a literal length (`c.length`); any other expression punts.
+fn fold_length(c: &mut C, v: &View, x: u32): u8 {
+    let start = v.starts[x as usize];
+    let end = v.ends[x as usize];
+    if (v.subs[x as usize] != 0) {
+        return punt(c, "array-length");
+    }
+    let literal = view::num(v, x, CxfTag.literal, 0);
+    if (literal >= 3 && literal <= 6) {
+        msg_start(c);
+        msg_text(c, "an array length must be an integer, not a string literal");
+        return fail(c, "E0102", start, end);
+    }
+    if (literal == 1 || literal == 2) {
+        msg_start(c);
+        msg_text(c, "an array length must be an integer, not a character literal");
+        return fail(c, "E0102", start, end);
+    }
+    let text = view::name(v, x);
+    var base: u64 = 10;
+    var at: usize = 0;
+    if (has_prefix(text, "0x") || has_prefix(text, "0b")) {
+        base = 2;
+        if (text[1] == b'x') {
+            base = 16;
+        }
+        at = 2;
+    }
+    msg_start(c);
+    if (at == text.len()) {
+        msg_text(c, "integer literal requires digits");
+        return fail(c, "E0003", start, end);
+    }
+    var value: u64 = 0;
+    var previous = false;
+    while (at < text.len()) {
+        let ch = text[at];
+        if (ch == b'_') {
+            if (!previous || at + 1 == text.len()) {
+                msg_text(c, "numeric separators must occur between digits");
+                return fail(c, "E0003", start, end);
+            }
+            previous = false;
+            at += 1;
+            continue;
+        }
+        var digit: u64 = 99;
+        if (ch >= b'0' && ch <= b'9') {
+            digit = (ch - b'0') as u64;
+        } else if (ch >= b'a' && ch <= b'f') {
+            digit = (ch - b'a') as u64 + 10;
+        } else if (ch >= b'A' && ch <= b'F') {
+            digit = (ch - b'A') as u64 + 10;
+        }
+        if (digit >= base) {
+            msg_text(c, "invalid array length literal");
+            return fail(c, "E0003", start, end);
+        }
+        let max: u64 = 0xffffffffffffffff;
+        if (value > (max - digit) / base) {
+            msg_text(c, "invalid array length arithmetic: literal exceeds 2^64 - 1");
+            return fail(c, "E0501", start, end);
+        }
+        value = value * base + digit;
+        previous = true;
+        at += 1;
+    }
+    c.length = value;
+    return ok;
+}
+
+// --- type predicates (crux.hpp Type) ---
+
+fn has_element(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    return k >= table::k_optional && k <= table::k_result;
+}
+
+fn error_of(c: &mut C, t: u32): u32 {
+    if (c.types.kind(t) == table::k_result) {
+        return c.types.second(t);
+    }
+    return 0;
+}
+
+fn is_pointer(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    return k == table::k_ptr || k == table::k_cptr;
+}
+
+fn is_reference(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    return k == table::k_shared || k == table::k_mut;
+}
+
+fn ref_struct(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    if (k == table::k_param) {
+        return c.types.second(t) == 1;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let n = nominal_of(c, t);
+        return n != 0 && c.n_borrows[n - 1] == 1;
+    }
+    return false;
+}
+
+fn borrow_parameter(c: &mut C, t: u32): bool {
+    return c.types.kind(t) == table::k_param && c.types.second(t) == 1;
+}
+
+fn contains_ref_struct(c: &mut C, t: u32): bool {
+    if (ref_struct(c, t)) {
+        return true;
+    }
+    if (is_pointer(c, t) || !has_element(c, t)) {
+        return false;
+    }
+    let error = error_of(c, t);
+    let element = c.types.operand(t);
+    return contains_ref_struct(c, element) || (error != 0 && contains_ref_struct(c, error));
+}
+
+fn stores_borrow(c: &mut C, t: u32): bool {
+    if (is_pointer(c, t)) {
+        return false;
+    }
+    if (is_reference(c, t) || ref_struct(c, t)) {
+        return true;
+    }
+    if (!has_element(c, t)) {
+        return false;
+    }
+    let error = error_of(c, t);
+    let element = c.types.operand(t);
+    return stores_borrow(c, element) || (error != 0 && stores_borrow(c, error));
+}
+
+fn contains_borrow(c: &mut C, t: u32): bool {
+    return stores_borrow(c, t);
+}
+
+fn references_borrowing(c: &mut C, t: u32): bool {
+    if (is_pointer(c, t) || !has_element(c, t)) {
+        return false;
+    }
+    let element = c.types.operand(t);
+    if (is_reference(c, t) && contains_borrow(c, element)) {
+        return true;
+    }
+    let error = error_of(c, t);
+    return references_borrowing(c, element) || (error != 0 && references_borrowing(c, error));
+}
+
+// source.cpp Type names (`tname`): `&(X)`, `Slice<E>`, `X?`, `const X*`, `E[N]`, `Result<V,E>`.
+fn type_text(c: &mut C, t: u32) {
+    let k = c.types.kind(t);
+    let a = c.types.operand(t);
+    if (k >= table::k_struct && k <= table::k_scalar) {
+        c.tname.extend_from_slice(c.names.bytes_of(a));
+        return;
+    }
+    let ek = c.types.kind(a);
+    if (k == table::k_optional) {
+        let group = ek == table::k_optional || ek == table::k_cptr;
+        grouped(c, a, group);
+        c.tname.push(b'?');
+    } else if (k == table::k_shared || k == table::k_mut) {
+        if (ek == table::k_array && c.types.second(a) == table::unsized) {
+            if (k == table::k_shared) {
+                c.tname.extend_from_slice("Slice<".bytes());
+            } else {
+                c.tname.extend_from_slice("SliceMut<".bytes());
+            }
+            let inner = c.types.operand(a);
+            type_text(c, inner);
+            c.tname.push(b'>');
+        } else {
+            if (k == table::k_shared) {
+                c.tname.extend_from_slice("&(".bytes());
+            } else {
+                c.tname.extend_from_slice("&mut (".bytes());
+            }
+            type_text(c, a);
+            c.tname.push(b')');
+        }
+    } else if (k == table::k_owner) {
+        c.tname.extend_from_slice("own (".bytes());
+        type_text(c, a);
+        c.tname.push(b')');
+    } else if (k == table::k_ptr || k == table::k_cptr) {
+        let reference = ek == table::k_shared || ek == table::k_mut;
+        var group = ek == table::k_optional || reference || ek == table::k_owner;
+        if (k == table::k_cptr) {
+            c.tname.extend_from_slice("const ".bytes());
+            group = group || ek == table::k_ptr || ek == table::k_cptr;
+        }
+        grouped(c, a, group);
+        c.tname.push(b'*');
+    } else if (k == table::k_array) {
+        let group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner;
+        grouped(c, a, group);
+        c.tname.push(b'[');
+        let length = c.types.second(t);
+        if (length != table::unsized) {
+            number(&mut c.tname, length as u64);
+        }
+        c.tname.push(b']');
+    } else if (k == table::k_result) {
+        c.tname.extend_from_slice("Result<".bytes());
+        type_text(c, a);
+        c.tname.push(b',');
+        let error = c.types.second(t);
+        type_text(c, error);
+        c.tname.push(b'>');
+    }
+}
+
+fn grouped(c: &mut C, t: u32, group: bool) {
+    if (group) {
+        c.tname.push(b'(');
+    }
+    type_text(c, t);
+    if (group) {
+        c.tname.push(b')');
+    }
+}
+
 // --- dump ---------------------------------------------------------------------------------------
-// `crux-types-2` (src/types_dump.cpp writes the same from the C++ Program after the D478 loop):
+// `crux-types-3` (src/types_dump.cpp writes the same from the C++ Program, s3):
 //   budgets <type_name_budget> <alias_result_budget>
 //   units <n>
 //   unit <i> <module name> [unsupported]
@@ -3434,6 +4702,12 @@ fn exact_member(c: &mut C, prefix: u32, member: u32): u64 {
 //     generics <struct|enum|alias> <name> <poisoned>            (template bounds, P3.4b)
 //       bound <param> <copy> <plain> <share> <transfer> <linear> <traits> <interfaces..>
 //     diag <code> <span> <message>            (the bounds loop's diagnostics)
+//     fields <struct|enum> <name> <poisoned>                    (field types, P3.4b s3)
+//       field <name> <type name>                 (a struct's, unless poisoned)
+//       variant <name>                           (an enum's, unless poisoned)
+//         field <name> <type name>
+//     diag <code> <span> <message>            (the field loops' diagnostics)
+//     unsupported-tail <reason>                (a fields punt: the rest is the C++ text)
 //   escaped                                    (the error limit ended the check)
 
 fn write_unit(c: &mut C, v: &View, root: u32) {

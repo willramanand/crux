@@ -19,7 +19,7 @@ Modes:
             imported symbols / builtins, the import order), the Crux side from
             compiler/src/names/resolve.cx over the program's facts (shadow mode, D-P3.32).
   types     diags plus CRUX_INTERNAL_DUMP=types:<file> (P3.4a): what each full check's declare
-            pass set (src/types_dump.cpp `crux-types-2`: nominal types + traits, link names, fn
+            pass set (src/types_dump.cpp `crux-types-3`: nominal types + traits, link names, fn
             generics, poisoned / placeholder flags, the unit's diagnostics, the budgets), the Crux
             side from compiler/src/check/declare.cx (shadow mode, D-P3.33). A unit the Crux side
             marks `unsupported` takes the crux section on both sides (a counted skip, printed).
@@ -172,6 +172,17 @@ def splice_unsupported(cxx_blocks, crux_blocks, stats):
                 stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
                 if n < len(units):
                     units[n] = section
+                continue
+            # P3.4b s3: a fields punt; the cxx prefix up to that line must match, the rest of the
+            # section is the C++ one (a partial skip, counted by reason).
+            tail = next((k for k, line in enumerate(section)
+                         if line.startswith(b"  unsupported-tail ")), None)
+            if tail is not None:
+                stats["partial"] = stats.get("partial", 0) + 1
+                reason = "tail:" + section[tail].split(b" ", 3)[3].decode()
+                stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
+                if n < len(units):
+                    units[n] = units[n][:tail] + section[tail:]
         out.append(b"\n".join(head + [line for section in units for line in section]))
     return out
 
@@ -245,7 +256,8 @@ def mode_compare(args, items, scratch, pending):
               f"{stats['bytes'] / 1e6:.1f} MB over {stats['runs']} runs (cxx side)")
     if args.mode == "types":
         print(f"frontend_diff: types units: {stats['units'] - stats['unsupported']} checked, "
-              f"{stats['unsupported']} unsupported (taken from the crux side: " +
+              f"{stats['unsupported']} unsupported, {stats.get('partial', 0)} with a fields "
+              f"tail (counted skips: " +
               ", ".join(f"{k} {v}" for k, v in sorted(stats["reasons"].items())) + ")")
     new, still = [], set()
     for item_id, differs, cxx, crux, _ in results:

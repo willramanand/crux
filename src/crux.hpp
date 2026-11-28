@@ -2547,12 +2547,13 @@ void set_resolve_hook(ResolveHook hook);
 std::string resolution_text(const Program& program);
 void dump_resolution(const Program& program, const SourcePlan* plan, Source& diagnostics);
 // P3.4a test-only types dump (src/types_dump.cpp): with CRUX_INTERNAL_DUMP=types:<path>, each
-// full check appends what Phases::declare set plus the template bounds (P3.4b) as
-// `crux-types-2` text. run_phases calls begin before prepare and end after declare (keeps the
-// declare text); Phases::signatures calls begin_bounds / end_bounds around the D478 loop, and
-// end_bounds writes the block. A set CheckHook (frontend_cx/check.cpp under --frontend=crux)
-// runs the Crux checker at begin and its body is written instead; false + `error` = E9000 on
-// the entry source.
+// full check appends what Phases::declare set plus the template bounds (P3.4b) and the resolved
+// struct / enum fields as `crux-types-3` text. run_phases calls begin before prepare and end
+// after declare (keeps the declare text); Phases::signatures calls begin_bounds / end_bounds
+// around the D478 loop, begin_fields / end_fields_unit around each unit's field loops and
+// end_fields after the unit loop, which writes the block. A set CheckHook (frontend_cx/check.cpp
+// under --frontend=crux) runs the Crux checker at begin and its body is written instead; false +
+// `error` = E9000 on the entry source.
 using CheckHook = bool (*)(const Program& program, std::string& body, std::string& error);
 void set_check_hook(CheckHook hook);
 struct TypesDump {
@@ -2562,14 +2563,19 @@ struct TypesDump {
     // Each unit's diagnostic count at begin, then at begin_bounds.
     std::vector<size_t> starts;
     std::vector<size_t> bound_starts;
-    // The C++ side's head and per-unit declare sections (end_types_dump).
+    // Each unit's diagnostic count at begin_fields (one unit at a time).
+    std::vector<size_t> field_starts;
+    // The C++ side's head and per-unit sections (declare, then bounds, then fields).
     std::string head;
     std::vector<std::string> sections;
 };
 TypesDump begin_types_dump(const Program& program, bool root_only);
 void end_types_dump(const Program& program, TypesDump& dump);
 void begin_bounds_dump(const Program& program, TypesDump& dump);
-void end_bounds_dump(const Program& program, const TypesDump& dump);
+void end_bounds_dump(const Program& program, TypesDump& dump);
+void begin_fields_dump(const Program& program, TypesDump& dump, size_t unit);
+void end_fields_unit(const Program& program, TypesDump& dump, size_t unit);
+void end_fields_dump(const Program& program, const TypesDump& dump);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.
 bool parse_lazy_body(Source& source, Function& f);

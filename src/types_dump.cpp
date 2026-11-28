@@ -3,13 +3,14 @@
 // unit's struct / enum nominal types and traits, constant / global / fn link names, fn generics
 // with the adopted owner parameters, poisoned / placeholder flags and the unit's diagnostics
 // since the check began) plus the prepare budgets, then (P3.4b) each template's resolved bounds
-// after the D478 loop of Phases::signatures with that loop's diagnostics, as `crux-types-2`
-// text, so scripts/frontend_diff.py can diff the C++ checker against the Crux one
+// after the D478 loop of Phases::signatures with that loop's diagnostics, then (P3.4b s3) each
+// struct / enum's resolved field types after the unit's field loops with their diagnostics, as
+// `crux-types-3` text, so scripts/frontend_diff.py can diff the C++ checker against the Crux one
 // (compiler/src/check/declare.cx writes the same body; the hook below runs it before prepare).
-// The block is written at the bounds point: a check stopped before it writes none.
+// The block is written after the signatures unit loop: a check stopped before it writes none.
 //
 // Block: `file <entry path> program <frontend>`, then the body:
-//   crux-types-2
+//   crux-types-3
 //   budgets <type_name_budget> <alias_result_budget>
 //   units <n>
 //   unit <i> <module name>
@@ -24,6 +25,11 @@
 //     generics <struct|enum|alias> <name> <poisoned>     (each template with parameters)
 //       bound <param> <copy> <plain> <share> <transfer> <linear> <traits> <interfaces..>
 //     diag <code> <span> <message>                      (the bounds loop's diagnostics)
+//     fields <struct|enum> <name> <poisoned>              (each struct, then each enum)
+//       field <name> <type name>                          (a struct's, unless poisoned)
+//       variant <name>                                    (an enum's, unless poisoned)
+//         field <name> <type name>
+//     diag <code> <span> <message>                      (the field loops' diagnostics)
 // <traits> = `-` or the copyable / borrows / mutable_borrows digits; an interface prints as
 // `<owner module>.<name>`. Traits print `- -` while a type has none (declare stopped before
 // it). Strings are quoted as frontend_dump.cpp does. A check the error limit stops (E0002)
@@ -124,7 +130,7 @@ void bounds_of(std::string& out, const char* label, const Template& d) {
 
 // The head and each unit's declare section (after Phases::declare).
 void types_sections(const Program& program, TypesDump& dump) {
-    dump.head = "crux-types-2\nbudgets " + std::to_string(program.type_name_budget) + ' ' +
+    dump.head = "crux-types-3\nbudgets " + std::to_string(program.type_name_budget) + ' ' +
                 std::to_string(program.alias_result_budget) + "\nunits " +
                 std::to_string(program.units.size()) + '\n';
     dump.sections.clear();
@@ -204,7 +210,67 @@ void begin_bounds_dump(const Program& program, TypesDump& dump) {
     }
 }
 
-void end_bounds_dump(const Program& program, const TypesDump& dump) {
+void end_bounds_dump(const Program& program, TypesDump& dump) {
+    if (!dump.active || dump.crux) {
+        return;
+    }
+    for (size_t i = 0; i < program.units.size() && i < dump.sections.size(); ++i) {
+        const auto& unit = *program.units[i];
+        auto& out = dump.sections[i];
+        for (const auto& d : unit.module.structures) {
+            bounds_of(out, "struct", d);
+        }
+        for (const auto& d : unit.module.enumerations) {
+            bounds_of(out, "enum", d);
+        }
+        for (const auto& d : unit.module.aliases) {
+            bounds_of(out, "alias", d);
+        }
+        diagnostics_since(out, unit, dump.bound_starts, i);
+    }
+}
+
+void begin_fields_dump(const Program& program, TypesDump& dump, size_t unit) {
+    if (!dump.active || dump.crux || unit >= program.units.size()) {
+        return;
+    }
+    dump.field_starts.assign(program.units.size(), program.units[unit]->source->diagnostics.size());
+}
+
+// P3.4b s3: one unit's struct / enum field types after its field loops (a poisoned
+// declaration prints no fields: they stop where the failing one stopped them).
+void end_fields_unit(const Program& program, TypesDump& dump, size_t unit) {
+    if (!dump.active || dump.crux || unit >= dump.sections.size()) {
+        return;
+    }
+    auto& out = dump.sections[unit];
+    const auto field = [&](const char* indent, const Field& f) {
+        out += std::string(indent) + "field " + quote_text(f.name) + ' ' +
+               quote_text(f.type.name.str()) + '\n';
+    };
+    for (const auto& d : program.units[unit]->module.structures) {
+        out += "  fields struct " + quote_text(d.name) + (d.poisoned ? " 1\n" : " 0\n");
+        if (!d.poisoned) {
+            for (const auto& f : d.fields) {
+                field("    ", f);
+            }
+        }
+    }
+    for (const auto& d : program.units[unit]->module.enumerations) {
+        out += "  fields enum " + quote_text(d.name) + (d.poisoned ? " 1\n" : " 0\n");
+        if (!d.poisoned) {
+            for (const auto& v : d.variants) {
+                out += "    variant " + quote_text(v.name) + '\n';
+                for (const auto& f : v.fields) {
+                    field("      ", f);
+                }
+            }
+        }
+    }
+    diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
+}
+
+void end_fields_dump(const Program& program, const TypesDump& dump) {
     if (!dump.active) {
         return;
     }
@@ -213,19 +279,8 @@ void end_bounds_dump(const Program& program, const TypesDump& dump) {
         body = dump.body;
     } else {
         body = dump.head;
-        for (size_t i = 0; i < program.units.size() && i < dump.sections.size(); ++i) {
-            const auto& unit = *program.units[i];
-            body += dump.sections[i];
-            for (const auto& d : unit.module.structures) {
-                bounds_of(body, "struct", d);
-            }
-            for (const auto& d : unit.module.enumerations) {
-                bounds_of(body, "enum", d);
-            }
-            for (const auto& d : unit.module.aliases) {
-                bounds_of(body, "alias", d);
-            }
-            diagnostics_since(body, unit, dump.bound_starts, i);
+        for (const auto& section : dump.sections) {
+            body += section;
         }
     }
     const auto block = "file " + program.units[0]->source->path + " program " +

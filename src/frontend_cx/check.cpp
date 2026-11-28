@@ -1,6 +1,6 @@
 // P3.4a checker seam (docs/architecture/frontend-crux.md, D-P3.33): exports every unit's Module
 // as an AST arena, builds the program facts (compiler/src/check/declare.cx `begin` has the word
-// format) and runs cxf_check, whose `crux-types-2` dump body src/types_dump.cpp writes under
+// format) and runs cxf_check, whose `crux-types-3` dump body src/types_dump.cpp writes under
 // --frontend=crux. Shadow mode: the C++ checker still checks; a unit the arena format cannot
 // carry goes over as not exported (the Crux side counts it unsupported).
 #include "crux.hpp"

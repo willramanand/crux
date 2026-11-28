@@ -20572,6 +20572,9 @@ class Phases {
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
+            if (types_dump) {
+                begin_fields_dump(program, *types_dump, index);
+            }
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
                     TemplateFields scope(program, structure.generics);
@@ -20722,6 +20725,9 @@ class Phases {
                     }
                     check_wraps(*unit, enumeration);
                 });
+            }
+            if (types_dump) {
+                end_fields_unit(program, *types_dump, index);
             }
             // Requirement types resolve at the interface, implemented or not (c2 slice 3).
             for (auto& interface : unit->module.interfaces) {
@@ -21234,6 +21240,9 @@ class Phases {
             check_statements(*unit);
             check_conformances(*unit);
             check_unclaimed_consts(*unit);
+        }
+        if (types_dump) {
+            end_fields_dump(program, *types_dump);
         }
         check_associated_bounds();
         check_c_twins();
