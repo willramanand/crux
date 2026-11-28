@@ -320,6 +320,8 @@ struct Sig {
     /// `nf_name` / `nf_type` (`from p.field`, R4b b7), count.
     nf_at: ArrayList<u32>;
     nf_count: ArrayList<u32>;
+    /// 1 = no annotation on the struct or a field (its C size is its fields' sizes).
+    nf_plain: ArrayList<u8>;
     nf_name: ArrayList<u32>;
     nf_type: ArrayList<u32>;
 }
@@ -362,6 +364,7 @@ fn Sig.new(): Sig {
         probe_hit: false,
         nf_at: ArrayList<u32>.new(),
         nf_count: ArrayList<u32>.new(),
+        nf_plain: ArrayList<u8>.new(),
         nf_name: ArrayList<u32>.new(),
         nf_type: ArrayList<u32>.new(),
     };
@@ -400,6 +403,7 @@ fn Sig.reset(self: &mut Sig) {
     self.im_unknown = false;
     self.nf_at.clear();
     self.nf_count.clear();
+    self.nf_plain.clear();
     self.nf_name.clear();
     self.nf_type.clear();
 }
@@ -425,6 +429,9 @@ struct Generic {
     /// Per nominal (parallel to C.n_*): home unit, declared `linear`, parameters.
     n_unit: ArrayList<u32>;
     n_linear: ArrayList<u8>;
+    /// A distinct / c enum's written repr (repr_unknown / repr_c_value / repr_native): what a
+    /// C signature in an earlier unit sees before this unit's fields are checked.
+    n_repr: ArrayList<u8>;
     n_tp_first: ArrayList<u32>;
     n_tp_count: ArrayList<u32>;
     /// Per alias (parallel to C.al_name): node, home unit, public, state (al_*), the resolved
@@ -515,6 +522,7 @@ fn Generic.new(): Generic {
         bi_args: ArrayList<u32>.new(),
         n_unit: ArrayList<u32>.new(),
         n_linear: ArrayList<u8>.new(),
+        n_repr: ArrayList<u8>.new(),
         n_tp_first: ArrayList<u32>.new(),
         n_tp_count: ArrayList<u32>.new(),
         al_node: ArrayList<u32>.new(),
@@ -573,6 +581,7 @@ fn Generic.reset(self: &mut Generic) {
     self.bi_args.clear();
     self.n_unit.clear();
     self.n_linear.clear();
+    self.n_repr.clear();
     self.n_tp_first.clear();
     self.n_tp_count.clear();
     self.al_node.clear();
@@ -4283,6 +4292,43 @@ fn c_form(v: &View, node: u32): u8 {
     return 0;
 }
 
+const repr_unknown: u8 = 0;
+const repr_c_value: u8 = 1;
+const repr_native: u8 = 2;
+
+// c_distinct_value over a distinct / c enum's written `repr` (its first field): a C scalar
+// name but `c_bool`, or an integer of at most 64 bits, crosses C as it; another scalar does
+// not; any other spelling (an alias, a record) is repr_unknown.
+fn written_repr(c: &mut C, v: &View, node: u32): u8 {
+    let form = c_form(v, node);
+    if (form != n_distinct && form != n_c_enum) {
+        return repr_unknown;
+    }
+    let f = child(c, v, node, CxfTag.fields, 0, ast::k_field);
+    if (f == 0) {
+        return repr_unknown;
+    }
+    let t = child(c, v, f, CxfTag.type_, 0, ast::k_type);
+    if (t == 0 || !named_form(v, t) || v.subs[t as usize] != ast::ty_named || view::has(v, t, CxfTag.args)) {
+        return repr_unknown;
+    }
+    let name = view::name(v, t);
+    let fixed = c_scalar(c.c_target, name);
+    if (fixed.len() != 0) {
+        if (slice::eq<u8>(fixed, "bool".bytes())) {
+            return repr_native;
+        }
+        return repr_c_value;
+    }
+    if (bits(name) == 0) {
+        return repr_unknown;
+    }
+    if (c_integer(name) && bits(name) <= 64) {
+        return repr_c_value;
+    }
+    return repr_native;
+}
+
 // After record_unit's tables: the unit's structs and enums, alias and pub(std) names.
 fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, alias_first: usize, aliases: usize) {
     let root = v.root;
@@ -4311,6 +4357,8 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
         c.n_node.push(node);
         c.g.n_unit.push(u as u32);
         c.g.n_linear.push(bit(node != 0 && flag(v, node, CxfTag.linear)));
+        let repr = written_repr(c, v, node);
+        c.g.n_repr.push(repr);
         c.g.n_tp_first.push(c.g.tp_name.len() as u32);
         template_params(c, v, node, &mut t);
         c.g.n_tp_count.push(c.g.tp_name.len() as u32 - c.g.n_tp_first[c.g.n_tp_first.len() - 1]);
@@ -6035,7 +6083,7 @@ fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, e
         return ok;
     }
     if (k == table::k_struct || k == table::k_enum) {
-        return punt(c, "sig-c-record");
+        return c_record_part(c, t, start, end);
     }
     if (k == table::k_optional) {
         return punt(c, "sig-c-optional");
@@ -6069,6 +6117,228 @@ fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, e
         msg_text(c, "; use C scalars (`c_int`, ..), fixed-width numbers or raw pointers");
     }
     return fail(c, "E0609", start, end);
+}
+
+// c_signature's nominal part: a distinct / c enum over an integer of at most 64 bits crosses
+// as it (c_distinct_value); a c struct / c union by value per the target's c_aggregate_rule
+// (R6a.6); a tuple or a native record is E0609. The holds / unsupported-arch texts name the
+// target, which the facts do not carry: they punt.
+fn c_record_part(c: &mut C, t: u32, start: u32, end: u32): u8 {
+    let i = instance_of(c, t);
+    if (i != 0 && c.g.i_nom[i - 1] == tuple_nom) {
+        msg_start(c);
+        msg_text(c, "tuple type '");
+        if (!display_type(c, t)) {
+            return punt(c, "type-display");
+        }
+        msg_text(c, "' cannot be exposed in a C signature; use a `c struct`");
+        return fail(c, "E0609", start, end);
+    }
+    let n = nominal_of(c, t);
+    if (i != 0 || n == 0 || c.n_poison[n - 1] == 2 || c.n_opaque[n - 1] == 1) {
+        return punt(c, "sig-c-record");
+    }
+    let at = n - 1;
+    let form = c.n_c[at];
+    if (c.types.kind(t) == table::k_struct && (form == n_distinct || form == n_c_enum)) {
+        if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index) {
+            // A later unit's distinct: C++ reads its repr as written (fields not checked yet).
+            let written = c.g.n_repr[at];
+            if (written == repr_unknown) {
+                return punt(c, "sig-c-record");
+            }
+            if (written == repr_c_value) {
+                return ok;
+            }
+        } else if (c.s.nf_count[at] != 1) {
+            return punt(c, "sig-c-record");
+        } else {
+            let repr = c.s.nf_type[c.s.nf_at[at] as usize];
+            if (c.types.kind(repr) == table::k_scalar) {
+                let rn = c.names.bytes_of(c.types.operand(repr));
+                if (c_integer(rn) && bits(rn) <= 64) {
+                    return ok;
+                }
+            }
+        }
+    } else if (c.types.kind(t) == table::k_struct && (form == n_c_struct || form == n_c_union)) {
+        let zero = c_size_zero(c, t, 0);
+        if (zero == size_unknown) {
+            return punt(c, "sig-c-record");
+        }
+        let target = c.c_target;
+        if (zero == size_zero) {
+            return c_record_fail(c, t, form, "' has size zero and cannot pass by value in a C signature; pass a pointer", start, end);
+        }
+        if ((target & c_aarch64) != 0) {
+            return ok; // AAPCS64 passes f16 / bf16 and Simd records (HFA / HVA)
+        }
+        if ((target & c_x86_64) == 0) {
+            return punt(c, "sig-c-target"); // c_aggregate_rule Unsupported (or no target)
+        }
+        let held = c_record_holds(c, t, (target & c_long_32) == 0, 0);
+        if (held != 0) {
+            return punt(c, "sig-c-target"); // the "holds .." E0609 names the target
+        }
+        return ok;
+    }
+    var copy = ArrayList<u8>.new();
+    copy.extend_from_slice(c.names.bytes_of(c.types.operand(t)));
+    msg_start(c);
+    msg_text(c, "native type '");
+    if (!display_name(c, copy.as_slice())) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, "' cannot be exposed in a C signature; use C scalars (`c_int`, ..), fixed-width numbers or raw pointers");
+    return fail(c, "E0609", start, end);
+}
+
+fn c_record_fail(c: &mut C, t: u32, form: u8, tail: StringView, start: u32, end: u32): u8 {
+    var copy = ArrayList<u8>.new();
+    copy.extend_from_slice(c.names.bytes_of(c.types.operand(t)));
+    msg_start(c);
+    if (form == n_c_union) {
+        msg_text(c, "c union '");
+    } else {
+        msg_text(c, "c struct '");
+    }
+    if (!display_name(c, copy.as_slice())) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, tail);
+    return fail(c, "E0609", start, end);
+}
+
+const size_some: u8 = 0;
+const size_zero: u8 = 1;
+const size_unknown: u8 = 2;
+
+// Whether a C storage type lays out to zero bytes (laid_out's alloc_size): a `T[0]` array, a
+// c struct whose fields are all zero-sized (or none) and no annotation; size_unknown = a part
+// this side did not record (an instance, an unchecked nominal, a layout annotation).
+fn c_size_zero(c: &mut C, t: u32, depth: u32): u8 {
+    if (depth > 64) {
+        return size_unknown;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
+        return size_some;
+    }
+    if (k == table::k_scalar) {
+        if (bits(c.names.bytes_of(c.types.operand(t))) != 0) {
+            return size_some;
+        }
+        return size_unknown;
+    }
+    if (k == table::k_array) {
+        let length = c.types.second(t);
+        if (length == table::unsized) {
+            return size_unknown;
+        }
+        if (length == 0) {
+            return size_zero;
+        }
+        let element = c.types.operand(t);
+        return c_size_zero(c, element, depth + 1);
+    }
+    if (k != table::k_struct || instance_of(c, t) != 0) {
+        return size_unknown;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0 || c.n_poison[n - 1] == 2 || c.n_opaque[n - 1] == 1) {
+        return size_unknown;
+    }
+    let at = n - 1;
+    if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index) {
+        return size_unknown;
+    }
+    let form = c.n_c[at];
+    let first = c.s.nf_at[at] as usize;
+    let count = c.s.nf_count[at] as usize;
+    if (form == n_distinct || form == n_c_enum) {
+        if (count != 1) {
+            return size_unknown;
+        }
+        let repr = c.s.nf_type[first];
+        return c_size_zero(c, repr, depth + 1);
+    }
+    if (form != n_c_struct && form != n_c_union) {
+        return size_unknown;
+    }
+    var unknown = c.s.nf_plain[at] == 0;
+    for (var j: usize = 0; j < count; j += 1) {
+        let field = c.s.nf_type[first + j];
+        let r = c_size_zero(c, field, depth + 1);
+        if (r == size_some && c.s.nf_plain[at] == 1) {
+            return size_some;
+        }
+        if (r != size_zero) {
+            unknown = true;
+        }
+    }
+    if (unknown) {
+        return size_unknown;
+    }
+    return size_zero;
+}
+
+// c_record_holds: 1 = an f16 / bf16 (or, `simd` (SysV), a Simd) inside a c struct / c union /
+// fixed array, 2 = a part this side cannot see into (an unchecked record, an instance on
+// SysV), 0 = none. A distinct is not looked through (C++ walks c records and arrays only).
+fn c_record_holds(c: &mut C, t: u32, simd: bool, depth: u32): u8 {
+    if (depth > 64) {
+        return 2;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_scalar) {
+        let n = c.names.bytes_of(c.types.operand(t));
+        if (slice::eq<u8>(n, "f16".bytes()) || slice::eq<u8>(n, "bf16".bytes())) {
+            return 1;
+        }
+        return 0;
+    }
+    if (k == table::k_array) {
+        let element = c.types.operand(t);
+        return c_record_holds(c, element, simd, depth + 1);
+    }
+    if (k != table::k_struct) {
+        return 0;
+    }
+    if (instance_of(c, t) != 0) {
+        if (simd) {
+            return 2;
+        }
+        return 0;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0) {
+        return 2;
+    }
+    let at = n - 1;
+    let form = c.n_c[at];
+    if (form != n_c_struct && form != n_c_union) {
+        return 0;
+    }
+    if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index) {
+        return 2;
+    }
+    let first = c.s.nf_at[at] as usize;
+    let count = c.s.nf_count[at] as usize;
+    var unknown = false;
+    for (var j: usize = 0; j < count; j += 1) {
+        let field = c.s.nf_type[first + j];
+        let r = c_record_holds(c, field, simd, depth + 1);
+        if (r == 1) {
+            return 1;
+        }
+        if (r == 2) {
+            unknown = true;
+        }
+    }
+    if (unknown) {
+        return 2;
+    }
+    return 0;
 }
 
 fn c_number(name: Slice<u8>): bool {
@@ -6808,12 +7078,19 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     c.seen_names.clear();
     let fields = view::count(v, node, CxfTag.fields);
     let nf_first = c.s.nf_name.len() as u32;
+    var plain: u8 = 0;
+    if (annotations == 0) {
+        plain = 1;
+    }
     for (var i: u32 = 0; i < fields; i += 1) {
         let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
         if (f == 0) {
             return stop;
         }
         let field_annotations = view::count(v, f, CxfTag.annotations);
+        if (field_annotations != 0) {
+            plain = 0;
+        }
         for (var j: u32 = 0; j < field_annotations; j += 1) {
             let a = child(c, v, f, CxfTag.annotations, j, ast::k_annotation);
             if (a == 0) {
@@ -6892,9 +7169,11 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     while (c.s.nf_at.len() <= k) {
         c.s.nf_at.push(no_index);
         c.s.nf_count.push(0);
+        c.s.nf_plain.push(0);
     }
     c.s.nf_at[k] = nf_first;
     c.s.nf_count[k] = fields;
+    c.s.nf_plain[k] = plain;
     return ok;
 }
 

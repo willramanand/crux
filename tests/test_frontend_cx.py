@@ -2316,6 +2316,83 @@ pub interface Gen<T> {
 """,
 }
 
+# P3.4b: C records and distincts by value in a C signature (c_signature, R6a.6 / R6a.9b).
+C_RECORD_FILES = {
+    "main.cx": """module main;
+
+import util::Code;
+import util::Word;
+import util::Flag;
+
+c struct Point {
+    x: i32;
+    y: i32;
+}
+
+c union Bits {
+    i: u32;
+    f: f32;
+}
+
+c struct Empty {
+}
+
+c struct Hollow {
+    e: Empty;
+    none: u8[0];
+}
+
+c struct Nested {
+    p: Point;
+    e: Empty;
+}
+
+distinct Handle: u32;
+distinct Wide: i128;
+
+c enum Mode: u8 {
+    off = 0,
+    on = 1,
+}
+
+struct Native {
+    x: i32;
+}
+
+enum Color {
+    red,
+    green,
+}
+
+extern C fn take_point(p: Point): Point;
+extern C fn take_bits(b: Bits, n: Nested): Bits;
+export C fn take_handle(h: Handle, m: Mode): Handle {
+    return h;
+}
+extern C fn take_code(c: Code, w: Word): Code;
+extern C fn take_flag(f: Flag);
+extern C fn take_empty(e: Empty);
+extern C fn take_hollow(): Hollow;
+extern C fn take_wide(w: Wide);
+extern C fn take_native(n: Native);
+extern C fn take_color(c: Color);
+extern C fn take_tuple(t: (i32, u8));
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub c enum Code: u32 {
+    none = 0,
+}
+
+pub distinct Word: c_long;
+pub distinct Flag: c_bool;
+""",
+}
+
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
@@ -2571,6 +2648,14 @@ def crux_checker(cruxc, work):
         "a reference to generic interface 'Show' (dynamic dispatch) is not implemented",
         "a function pointer returning a borrow is not implemented",
         "c struct field 'f' has type own Fn(i32): i32, which has no C layout"])
+    types_parity(cruxc, work, "c-records-by-value", C_RECORD_FILES, [
+        'sig "take_point" 0\n    param "p" "main.Point"\n    result "main.Point" 0',
+        'param "n" "main.Nested"', 'param "m" "main.Mode"', 'param "w" "util.Word"',
+        "native type 'util::Flag' cannot be exposed in a C signature",
+        "c struct 'main::Empty' has size zero and cannot pass by value in a C signature",
+        "c struct 'main::Hollow' has size zero", "native type 'main::Wide' cannot be exposed",
+        "native type 'main::Native' cannot be exposed", "native type 'main::Color' cannot be exposed",
+        "tuple type '(i32, u8)' cannot be exposed in a C signature; use a `c struct`"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
