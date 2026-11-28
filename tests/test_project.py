@@ -1003,6 +1003,82 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('test result: ok. 1 passed; 0 failed; 2 skipped; 0 filtered out',human.stdout)
         self.assertNotIn('crux-test-skip',human.stdout)
 
+    def progress_app(self):
+        app=self.new('progress-lines')
+        (app/'src/geo').mkdir()
+        (app/'src/geo/area.cx').write_text(
+            'module geo::area; pub fn square(x: i32): i32 { return x * x; }'
+            'test "square" { assert(square(3) == 9); }')
+        (app/'src/main.cx').write_text(
+            'module main; import geo::area; import std::test::skip;'
+            'fn main(): i32 { if (area::square(2) == 4) { return 0; } return 1; }'
+            'test "one" { assert(true); } test "two fails" { assert(false); }'
+            'test "three skips" { skip("later"); }')
+        return app
+
+    def human(self,*args,env=None,expected=0):
+        run=subprocess.run([str(TOOL),*map(str,args)],cwd=self.root,capture_output=True,
+                           text=True,timeout=90*SLOW,env=env)
+        self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
+        return run
+
+    def test_progress_plain_stage_lines(self):
+        # `--progress=always` off a terminal = one plain line per finished stage on stderr
+        # (no `\r`), counts from the same units the --timings counters count.
+        app=self.progress_app()
+        env={k:v for k,v in os.environ.items() if k not in ('CRUX_PROGRESS','CI')}
+        timings=self.root/'progress-timings.json'
+        run=self.human('build','--manifest-path',app/'crux.toml','--offline','--progress=always',
+                       '--timings',timings,env=env)
+        self.assertNotIn('\r',run.stderr)
+        lines=re.findall(r'^progress: (\w+) (\d+)/(\d+) \d+ ms(.*)$',run.stderr,re.M)
+        self.assertEqual([l[0] for l in lines],['load','check','borrow','codegen','link'],run.stderr)
+        stages={key:(int(done),int(total),rest) for key,done,total,rest in lines}
+        counters=json.loads(timings.read_text())['counters']
+        units=counters['modules_checked']
+        self.assertGreater(units,2,counters) # main, geo::area and the std units they import
+        for key in ('load','check','borrow'):
+            self.assertEqual(stages[key][:2],(units,units),(key,run.stderr))
+        self.assertEqual(stages['codegen'][:2],(counters['cgus_built'],counters['cgus_built']))
+        self.assertEqual(stages['link'][:2],(1,1))
+        # A cached rebuild: no codegen stage (nothing to build), the reused CGUs on no line.
+        again=self.human('build','--manifest-path',app/'crux.toml','--offline','--progress=always',
+                         env=env)
+        self.assertNotIn('progress: codegen',again.stderr)
+        # `crux test`: the tests stage counts every run test, failed and skipped, then a summary.
+        tests=self.human('test','--manifest-path',app/'crux.toml','--offline','--progress=always',
+                         env=env,expected=1)
+        self.assertRegex(tests.stderr,r'(?m)^progress: tests 4/4 \d+ ms  1 failed  1 skipped$')
+        self.assertRegex(tests.stderr,r'(?m)^progress: tests done: 2 passed, 1 failed, 1 skipped '
+                         r'in (\d+ ms|\d+\.\ds); slowest: [^\n]+ (\d+ ms|\d+\.\ds)$')
+        self.assertIn('test result: FAILED. 2 passed; 1 failed; 1 skipped',tests.stdout)
+        self.assertNotIn('progress:',tests.stdout)
+        # CRUX_PROGRESS=always is the flag's twin; the flag wins over it.
+        self.assertIn('progress: tests done',self.human(
+            'test','--manifest-path',app/'crux.toml','--offline',
+            env={**env,'CRUX_PROGRESS':'always'},expected=1).stderr)
+        self.assertNotIn('progress:',self.human(
+            'test','--manifest-path',app/'crux.toml','--offline','--progress=never',
+            env={**env,'CRUX_PROGRESS':'always'},expected=1).stderr)
+        bad=self.human('build','--manifest-path',app/'crux.toml','--offline','--progress=loud',
+                       env=env,expected=1)
+        self.assertIn('--progress takes auto, always or never',bad.stdout+bad.stderr)
+
+    def test_progress_default_output_unchanged(self):
+        # Off a terminal the default (auto) shows nothing: stdout and stderr are byte-identical
+        # to `--progress=never` (a stray CRUX_PROGRESS value never changes that either).
+        app=self.progress_app()
+        env={k:v for k,v in os.environ.items() if k!='CRUX_PROGRESS'}
+        for command,expected in (('build',0),('test',1)):
+            args=(command,'--manifest-path',app/'crux.toml','--offline')
+            self.human(*args,env=env,expected=expected) # warm: every run below is a cache hit
+            never=self.human(*args,'--progress=never',env=env,expected=expected)
+            for variant in ({},{'CRUX_PROGRESS':'auto'},{'CRUX_PROGRESS':'bogus'}):
+                default=self.human(*args,env={**env,**variant},expected=expected)
+                self.assertEqual(default.stdout,never.stdout,variant)
+                self.assertEqual(default.stderr,never.stderr,variant)
+                self.assertNotIn('progress:',default.stderr)
+
     def test_unit_test_count_is_not_capped(self):
         # P2 a1 (Vortex shape, ~5000 root-package tests): one `--crux-test-run` argv with every
         # index overflowed the Windows command line ("PKG0002: cannot launch"); runs are now
