@@ -706,9 +706,81 @@ fn main(): i32 {
 }
 
 
+# P3.4b c5 slice 1: the D478 template bounds (resolve_bounds) across struct / enum / alias,
+# local, imported and dotted cross-module interfaces, and each refusal the loop reports.
+BOUNDS_FILES = {
+    "main.cx": """module main;
+import util;
+import util::Ord2;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+interface Pair2<A, B> {
+    fn pair(self: &Self): i32;
+}
+
+struct Plainly<T: Plain, U: Copy, ref R, W: Share + Transfer> {
+    t: T;
+}
+
+struct Shown<T: Show + util::Eq2 + Ord2> {
+    t: T;
+}
+
+enum Choice<T: Show> {
+    one { value: T },
+}
+
+struct Twice<T: Copy + Copy> {
+    t: T;
+}
+
+struct Defaulted<T = i32> {
+    t: T;
+}
+
+struct Closure<F: Fn> {
+    f: F;
+}
+
+struct Lin<T: Linear> {
+    t: T;
+}
+
+struct PlainLin<linear T: Plain> {
+    t: T;
+}
+
+struct Unknown<T: Missing> {
+    t: T;
+}
+
+struct Bare<T: Pair2> {
+    t: T;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub interface Eq2 {
+    fn eq2(self: &Self): bool;
+}
+
+pub interface Ord2 {
+    fn ord2(self: &Self): i32;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
-    `crux-types-1` dump equals the C++ one, no unit unsupported, and it holds every `want`."""
+    `crux-types-2` dump equals the C++ one, no unit unsupported, and it holds every `want`."""
     project = work / name
     project.mkdir()
     for file, text in files.items():
@@ -738,7 +810,7 @@ def crux_checker(cruxc, work):
     """P3.4a checker part 1 (compiler/src/check/declare.cx): the declare pass over duplicates,
     placeholders' namespace, struct / enum traits, lang items, type / fn generics (module alias,
     builtin shadow), owner generics adopted by `fn P.get`, interface members, C symbols (runtime
-    prefix, cross-module duplicate, generic) sets what the C++ one does (`crux-types-1` dump)."""
+    prefix, cross-module duplicate, generic) sets what the C++ one does (`crux-types-2` dump)."""
     want = ['struct "S" "void" - - 1 0', 'struct "R" "main.R" 1 0 0 0', 'struct "L" "main.L" 0 1',
             'struct "V" "main.V" 1 0 1 0', 'fn "P.get" "crux_fn_main$P.get" 0 0 1 "T"',
             "named like the module alias", "shadows a builtin type", "duplicate interface member",
@@ -749,6 +821,12 @@ def crux_checker(cruxc, work):
     # and marker overrides (register_marker_overrides over the unit's source text).
     for name, (text, want) in CARRY_FILES.items():
         types_parity(cruxc, work, name, {"main.cx": text}, want)
+    types_parity(cruxc, work, "bounds", BOUNDS_FILES, [
+        'generics struct "Plainly" 0', 'bound "T" 0 1 0 0 0 100', 'bound "U" 1 0 0 0 0 100',
+        'bound "W" 0 0 1 1 0 -', '"main.Show" "util.Eq2" "util.Ord2"',
+        'generics enum "Choice" 0', 'generics struct "Twice" 1', "duplicate bound 'Copy'",
+        "cannot have a default", "needs its signature", "'Linear' is not a bound",
+        "both Plain and Linear", "unknown interface 'Missing'", "needs its type argument(s)"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
