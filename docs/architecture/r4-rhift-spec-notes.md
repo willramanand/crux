@@ -841,3 +841,38 @@ Rows of ROADMAP `RF1` (frictions in the Rhift repo friction log, docs/crux-frict
   `match opt { _ => A, _ => B }`, which matches always, so accepting it would hide a presence bug.
   E0102 now says so and names `if (value != null)` / `if let x = value`. Alt: presence test (no
   binding), rejected: contradicts the `_` catch-all meaning.
+
+## RF2.d.7 Rhift adoption round 3 (`fric-assoc`)
+
+### F-048 bounded generic alias over a struct with a projection field
+- Module aliases resolve in `Phases::signatures()` right after template bounds (was the end of
+  `constants()`), so `type PassFn<B: I> = &Fn(&mut Pass<B>);` sees `Pass`'s `B: I` and its
+  `raw: B.Item` projects. An alias target naming an unbounded `struct Pass<B>` with `B.Item` stays
+  E0100.
+
+### F-047 arrays and slices of associated types in interface requirements
+- `Slice<Self.Item>`, `SliceMut<Self.Item>`, `Self.Item[N]`: checked against the impl (element +
+  length, `N` folded once in the interface's unit) and called through a bound.
+- **Calls:** D1102 [S] an array / slice whose element spells a bare `Self` (`Slice<Self>`,
+  `Self[2]`) stays E0901 (unsupported): parity with the Crux frontend (`declare.cx`
+  `requirement_type`, pinned by test_frontend_cx). Carry: the Crux frontend still refuses every
+  Self-mentioning array (incl. `Slice<Self.Item>`); lift it with P3.4b (no corpus file uses one,
+  frontend_diff 0).
+
+### F-049 marker bounds on associated types
+- `type Device: Copy + Share + Transfer;` (and `Plain`): the projection `B.Device` carries the
+  markers (copy reads of `self.raw`, `B.Device` meets `T: Copy + Share + Transfer`); unbounded
+  `type Device;` keeps moving (E0205 on a field read).
+- **Calls:** D1103 [S] every binding meets the markers, E0414 "associated type 'Device' of Backend
+  is `X`, which is not Copy (its bound in the interface): <failing part>". A concrete binding is
+  checked at the start of bodies (traits are final then: a `drop fn` clears Copy in the traits
+  phase); a generic one (`type W.Device = T;`) per instance that uses it (D1014 clone pass).
+  `type Dev: Linear;` stays E0102 (linear admission is a prefix, D-C216). Carry: a struct instance used only by value in
+  concrete code (`C<W<Owned>>` literal, no generic method / drop fn instantiated) is not checked,
+  as for interface bounds (D1014); no generic code relies on the marker there, so it stays sound.
+
+### Veyl: non-capturing literal over a type param
+- `fn(p: &mut Pass<B>) {..}` in `fn run<B: I>()` (generic over the fn's params, D755) named
+  no instance, so as a value it was E0901. It now takes the fn's own params as instance args
+  (`$closure<N><B..>`, D-C369 path): `&Fn`, `fn(..)` pointer, field. A literal over a
+  `const N` param keeps the E0901. Crux frontend: no change (no corpus closure hits it).

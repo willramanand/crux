@@ -110,6 +110,15 @@ RF2.d.6 slices 1-2 (`rf2e`, `rf2e2`). Rows from the Rhift friction file (2026-11
 | F-043 deny-panic-from friction | `583f8242` (D1094 gate ignores P0008 unsafe checks; D1095 project names `mod::fn` / `pkg::mod::fn`, `?:` entries match; D1096 `crux check --profile release`, masked / shift / mod cast fold) | `tools/check-capi-panic.py` -> `[lib] deny-panic-from` + `panic-allowlist`, `crux check --profile release` |
 | quirks | `81d4dad7` (D1097 `///` between annotations and an inline `impl unsafe` head; D1098 enum values + `match` in const fn; D1099 `static_assert` on const struct fields / elements; D1100 `if let _ = opt` stays E0102 with a presence-test hint) | `if let _ = opt` -> `if (opt != null)`; enum variants in const fn tables + `static_assert(K.f == ..)` written directly |
 
+## Round 3 (2026-11-28)
+RF2.d.7 (`fric-assoc`). Rows from the Rhift friction file (2026-11-28); each -> drop the `TEMP WORKAROUND` marker.
+| Row | Fixed in Crux | Workaround to drop (rhift file:line) |
+|---|---|---|
+| F-049 `type Device: Copy + Share + Transfer;` marker bounds (E0901 / E0205) | `da27f847` (D1103: markers ride on the projection, so `self.raw` reads copy; each binding checked, E0414) | `src/hal/backend.cx` `TEMP WORKAROUND (F-049)` `RawInstance`..`RawCommandList` -> `type Instance: Copy + Share + Transfer;` .. in `Backend`; each backend's `type X.Device = ..;` must now be Copy / Share / Transfer (E0414 names the failing part) |
+| F-048 bounded generic alias over a struct with a `B.Assoc` field (E0100) | `a172e47d` module aliases resolve after template bounds | `src/graph.cx` inlined `&Fn(&mut GraphRenderPass<B>, &Resolved)` -> `type RenderPassFn<B: Backend> = ..` (+ compute / command) |
+| F-047 `Slice<Self.Assoc>` in an interface method (E0901) | `ecbcc5a7` (D1102: fixed arrays + slices of an associated type in requirements; a bare `Self` element stays E0901) | `Backend.queue_submit_batch` -> `lists: Slice<Self.CommandList>` |
+| Veyl: non-capturing literal typed on a generic param (`fn(p: &mut GraphRenderPass<B>, r: &Resolved) {..}`, E0901) | `c6f9d5fc` (the literal is the enclosing fn's own instance, per instance) | `src/render/rhift_renderer_test.cx` dummy `discard w;` captures -> drop them |
+
 ## Report back
 Per repo: rows dropped (marker gone, tests green), rows kept + why, new friction rows (F-043+ / P-012+) with a
 <= 15-line repro. Cairn lead files each new row as RF2.d.N.
