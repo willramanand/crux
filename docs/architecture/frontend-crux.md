@@ -211,6 +211,10 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   `declare`. A unit using an unported construct (or unexportable) prints `unsupported <reason>` and the harness
   takes that section from the crux side (counted per reason, not a diff); later units with C fns follow
   (`c-symbols`: the program-wide C symbol table is no longer the C++ one).
+- D-P3.34 (P3.4a carry) Checker facts format 2: per unit + source text (doc-comment markers) + symbol imports as
+  `imported_symbol` sees them (alias keys, then path keys no alias shadows; key + `ImportedSymbol::Kind` 0..6), so
+  the pass reads interface-ness without the C++ tables. A unit whose spelling the pass cannot compare (alias /
+  import / path qualifier) punts: output rewinds to the unit mark, diag count restores, `unsupported <reason>`.
 
 ## Format-bump plan
 
@@ -459,8 +463,16 @@ unsupported (conformance-statement 320, owner-bounds 105, marker-override 61, qu
 owner-args 47, associated-definition 3). Tests: test_frontend_cx `crux_checker` (every declare diagnostic family +
 traits + owner generics, dump == C++, 0 unsupported) + selftest `check`; ctest `frontend-diff-types`.
 
-Carries (P3.4a): (a) unsupported constructs -> 0: `desugar_statements` (conformance statements), `register_marker_overrides`,
-`reject_explicit_owner_args`, qualified members (D701 / D721), owner bounds, associated definitions for an
-interface, statement-member loop; (b) Phases constants / signatures / layout_constants / layouts + composite type kinds
+Carry slice (a) built (`p3-4c`, D-P3.34): `desugar_statements` + statement-member loop, owner bounds,
+`reject_explicit_owner_args`, `register_marker_overrides` (doc comment marker port), qualified members (D701 / D721 /
+D726: declare under `Type.Interface<A>.member`, claim before unqualified fns, E0003 / E0413), associated definitions,
+c-symbols. Facts format 2 (+ source text, symbol imports key + kind; bounds: source past bytes / inverted, symbol
+count past words, key past bytes, empty key, kind > Static -> one selftest refusal each). Units 1563 checked, 1
+unsupported (qualified-display: `fn Vec2.ops::Mul<f32>.mul` in std/math/linalg.cx), 0 diffs. Test: test_frontend_cx
+`CARRY_FILES` (statements, owner_bounds, markers, qualified).
+
+Carries (P3.4a): (a) rest: path qualifiers (`exact_member` across modules), spellings via aliases / imports in
+`qualified_match` (punt qualified-statement / qualified-claim), foreign owner args, statement / marker display punts;
+(b) Phases constants / signatures / layout_constants / layouts + composite type kinds
 in `types/table.cx`; (c) c2-c4 body slices + the `types` dump's Expr type / instance_call; (d) Crux diagnostics
 replacing the C++ ones (shadow today: `diag` lines in the dump).
