@@ -542,7 +542,7 @@ run 2: a load-dependent race, pre-existing, debt row).
 - D-T2.9 RUN_SERIAL for litmus, borrow-scaling, lsp-rename-cap: each read the machine (thread rounds in a
   time box, a CPU ratio, a 100000-edit rename wait) and each failed once in the tip -j 8 G3 (3684 s, 183/186) beside
   the shards; alone they keep the same checks (9 / 17 / 21 s serial). borrow-scaling also flaked in older -j logs.
-- Tip G3 runs: first died on ENOSPC (C: 0 GB, every lane; 46 failures, not a verdict), second 183/186 (D-T2.9).
+- Tip G3 runs: first died on ENOSPC (C: 0 GB, every lane; 46 failures, not a verdict), second 183/186 (D-T2.9), third (with D-T2.9) 185/186 in 3459 s: only lsp-incremental-full `FAIL shapes root interface deleted` (the load race below; 4th sighting: G3 run 1 both lsp tests, tip G2 lsp-incremental, tip G3 run 3) -> incident-doctor, no reruns. Tip G2 389 s PASS 149/149.
 - Shard balance data: run_parallel prints the ten slowest batches. Pole = test_vendor_intrinsics_every_row
   (461 s alone; conformance-5 1027 s vs 400-550 s for the rest). Debt row: cost-balanced split.
 - Debt: hardening-debt.md `## T2 gate speed`.

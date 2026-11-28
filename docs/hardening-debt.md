@@ -2695,7 +2695,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: conformance-smoke shards uneven (contended 50 / 119 / 32 s); split is by name, not cost | tests/ctest_shard.py.
 - gap: 14 suite shards = 14 work dirs (~0.3 GB each, ~4.5 GB per Debug build vs 2 before); a tip G3 died on ENOSPC (C: 0 GB, all lanes) - shards could share one content-addressed cache | CMakeLists.txt conformance-* / ir-sink-equivalence-*.
 - gap: test_vendor_intrinsics_every_row (461 s) makes conformance-5 / ir-sink-equivalence-5 the suite poles (1027 / 907 s vs ~400); split by measured cost (run_parallel `slow:` lines) | tests/ctest_shard.py.
-- bug: lsp-incremental + lsp-incremental-full `FAIL shapes root lib bound back` under a 100%-busy host (G3 run 1); passes alone and in run 2 = load-dependent race, pre-existing | tests/test_lsp_incremental.py run_shapes, src/lsp.
+- bug: lsp-incremental + lsp-incremental-full `FAIL shapes root lib bound back` under a 100%-busy host (G3 run 1); 4 sightings in -j 8 G2 / G3 (labels differ: lib bound back, interface deleted, seq steps); never alone or 6x concurrent = load-dependent race, pre-existing; makes G2 / G3 red often -> doctor | tests/test_lsp_incremental.py run_shapes, src/lsp.
 - gap: fmt-cx-render (~150 s, 4 workers) is now the G2 pole; shard it or trim its fuzz count | tests/test_fmt_cx.py.
 - gap: heavy-gate slot covers G3 + full G8 only; G4 / G10 (WSL) and phase_end stages take no slot | scripts/heavy_gate_lock.ps1.
 - gap: no quiet-host G2 / G3 wall measured (host at 90-100% CPU all session); numbers in gate-speed-t1.md `### T2` are CONTENDED | docs/architecture/gate-speed-t1.md.
