@@ -36,9 +36,10 @@ G10 runs alone after both finished (D132: TSan wall-time-bound tests). Lines sti
 each gate's own seconds (D89). A failure under concurrency is a FAIL (no retry); for a load flake lower that gate's
 CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after another, as before.
 -Jobs (T2, gate-speed-t1.md `### T2`): ctest -j for G2 and G3; default $env:CRUX_GATE_JOBS, else a quarter of the
-logical CPUs (min 1). Tests that run their own workers declare them (CTest PROCESSORS: conformance-* and
-ir-sink-equivalence-* shards 2, borrow-diff / borrow-model / fmt-cx 4), so -j counts CPUs, not processes; ctest
-starts the longest tests first from its own Testing/Temporary/CTestCostData.txt. -Jobs 1 = the old serial G3.
+logical CPUs (min 1). Tests that run their own workers carry a CTest PROCESSORS weight (conformance-* and
+ir-sink-equivalence-* shards 2 = their worker count, borrow-diff / borrow-model / fmt-cx 4), so -j packs by CPU need,
+not process count; ctest starts the longest tests first (CTestCostData.txt history, else the CMake COST hints, D-T2.7).
+-Jobs 1 = the old serial G3.
 Heavy-gate slots (D-T2.5, scripts/heavy_gate_lock.ps1): G3 and full G8 (no -TidySince) each hold one machine-wide
 slot while they run (default 1 slot: lanes take turns; -HeavySlots / CRUX_HEAVY_GATE_SLOTS = 2 lets two overlap).
 A gate that waits prints one "heavy-gate: ... waiting" line; after -HeavyWaitMin (CRUX_HEAVY_GATE_WAIT_MIN, default

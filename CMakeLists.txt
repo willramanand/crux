@@ -651,18 +651,20 @@ if(BUILD_TESTING)
   target_link_libraries(crux-lex-probe PRIVATE crux_frontend)
   target_compile_options(crux-lex-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME fmt-cx-lexer COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux-lex-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-work")
-  set_tests_properties(fmt-cx-lexer PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
+  # T2 (D-T2.2): PROCESSORS 4 = ctest -j weight for a test with its own pool; the pools keep their own sizes
+  # (fmt-cx: all CPUs, borrow-model / borrow-diff: 8 / 4): capping fmt-cx at 4 workers made G2 slower.
+  set_tests_properties(fmt-cx-lexer PROPERTIES LABELS fast PROCESSORS 4)
   # S1 slice 3: Crux formatter layout parser (declarations) vs the C++ SyntaxLayout roles.
   add_test(NAME fmt-cx-layout COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --layout "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux-lex-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-layout-work")
-  set_tests_properties(fmt-cx-layout PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
+  set_tests_properties(fmt-cx-layout PROPERTIES LABELS fast PROCESSORS 4)
   # S1 slices 5-8: `fmt-cx` output bytes vs `crux fmt` (corpus x option sets), CLI behavior, and the
   # seeded fuzz differential over the crux-fuzz-formatter seeds.
   add_test(NAME fmt-cx-render COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --render "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CRUX_FMT_CX}" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-render-work")
-  set_tests_properties(fmt-cx-render PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
+  set_tests_properties(fmt-cx-render PROPERTIES LABELS fast PROCESSORS 4)
   add_test(NAME fmt-cx-cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --cli "${CRUX_FMT_CX}" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-cli-work")
   set_tests_properties(fmt-cx-cli PROPERTIES LABELS fast)
   add_test(NAME fmt-cx-fuzz COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --fuzz "${CRUX_FMT_CX}" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-fuzz-work")
-  set_tests_properties(fmt-cx-fuzz PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
+  set_tests_properties(fmt-cx-fuzz PROPERTIES LABELS fast PROCESSORS 4)
   # D-C263: a staged `cmake --install` ships fmt-cx beside crux and `crux fmt` runs it.
   add_test(NAME stage-install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/stage_install.py" "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test-stage-install" --config "$<CONFIG>")
   set_tests_properties(stage-install PROPERTIES LABELS fast)
@@ -1311,7 +1313,7 @@ if(BUILD_TESTING)
   # programs, Python model vs `cruxc check`. unsound (compiler accepts, model rejects) = 0;
   # imprecise / over-strict <= tests/borrow_model/baseline.json. Fast: 300 seeds; slow: 20k.
   add_test(NAME borrow-model COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
-    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-work" --tier fast --jobs 4)
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-work" --tier fast)
   set_tests_properties(borrow-model PROPERTIES LABELS fast PROCESSORS 4)
   # R4a+ sp1 harness (borrow-sparse.md): CRUX_INTERNAL_BORROW_LOG hook, tests/borrow_diff.py, borrow_shapes.py,
   # scripts/borrow_bench.py.
@@ -1328,7 +1330,7 @@ if(BUILD_TESTING)
     --oracle "$<TARGET_FILE:cruxc>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-diff-slow-work" --tier slow --jobs 4)
   set_tests_properties(borrow-diff-slow PROPERTIES LABELS slow TIMEOUT 3600 PROCESSORS 4)
   add_test(NAME borrow-model-slow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
-    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-slow-work" --tier slow --jobs 4)
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-slow-work" --tier slow)
   set_tests_properties(borrow-model-slow PROPERTIES LABELS slow TIMEOUT 1800 PROCESSORS 4)
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
@@ -1376,7 +1378,10 @@ if(BUILD_TESTING)
     ir-sink-equivalence-4 600 ir-sink-equivalence-5 600 ir-sink-equivalence-6 600 ir-sink-equivalence-7 600
     borrow-diff-slow 870 gen-project 535 lsp-incremental-full 500 vendor-repro-net 430
     vendor-aws-lc-upstream 370 bench-builds 350 borrow-harness 270 fmt-cx-layout 270 vendor-curl 265
-    project-tool-2 230 borrow-model-slow 200 bind-c-sdk 185)
+    project-tool-2 230 borrow-model-slow 200 bind-c-sdk 185
+    # G2 (fast) poles: the smoke shards finished last in a -j 8 G2 without hints.
+    borrow-harness 150 c-struct-twins 120 conformance-smoke-0 120 conformance-smoke-1 120 conformance-smoke-2 120
+    manual-doctest-0 100 manual-doctest-1 100 manual-doctest-2 100 manual-doctest-3 100 fmt-cx-render 100)
   while(crux_test_costs)
     list(POP_FRONT crux_test_costs crux_cost_name crux_cost_seconds)
     if(TEST ${crux_cost_name})
