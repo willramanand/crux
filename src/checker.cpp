@@ -6098,6 +6098,12 @@ class Checker {
         }
         return ranges;
     }
+    // A wildcard / unlisted element is dropped by the match arm. In a generic fn a parameter
+    // type may need cleanup in some instance: record it (instances substitute the type and
+    // lowering skips paths whose concrete type needs none).
+    static bool may_need_drop(const Type& t) {
+        return t.needs_cleanup() || type_mentions_parameter(t);
+    }
     void check_match_subpattern(MatchArm& arm, MatchPattern& pat, const Type& expected_type,
                                 bool borrowed, Type::Form ref_form, const std::vector<size_t>& path,
                                 bool& refutable, std::vector<std::string>& out_bindings) {
@@ -6113,7 +6119,7 @@ class Checker {
                            "a nested result must be bound and handled or explicitly discarded",
                            pat.span);
                 }
-                if (expected_type.needs_cleanup()) {
+                if (may_need_drop(expected_type)) {
                     arm.drop_paths.emplace_back(path, expected_type);
                 }
             }
@@ -6182,7 +6188,7 @@ class Checker {
                     s.fail("E0301", "`..` cannot drop a tuple element holding a result; bind it",
                            pat.span);
                 }
-                if (f.type.needs_cleanup()) {
+                if (may_need_drop(f.type)) {
                     auto drop_path = path;
                     drop_path.push_back(i);
                     arm.drop_paths.emplace_back(std::move(drop_path), f.type);
@@ -6278,7 +6284,7 @@ class Checker {
                 if (!borrowed && f.type.contains_result()) {
                     s.fail("E0301", "`..` cannot drop a field holding a result; bind it", pat.span);
                 }
-                if (!borrowed && f.type.needs_cleanup()) {
+                if (!borrowed && may_need_drop(f.type)) {
                     auto drop_path = path;
                     drop_path.push_back(i);
                     arm.drop_paths.emplace_back(std::move(drop_path), f.type);
@@ -6514,7 +6520,7 @@ class Checker {
                                                 "a linear payload field cannot be omitted from a "
                                                 "match pattern",
                                                 arm->span);
-                            } else if (payload[i].type.needs_cleanup()) {
+                            } else if (may_need_drop(payload[i].type)) {
                                 arm->drop_paths.push_back({{i}, payload[i].type});
                             }
                         }

@@ -2204,6 +2204,9 @@ Value Backend::matching_struct(const Expr& e, const Addr& dest) {
             if (!borrowed) {
                 for (size_t d = 0; d < arm.drop_paths.size(); ++d) {
                     const auto& [dpath, dty] = arm.drop_paths[d];
+                    if (!dty.needs_cleanup()) {
+                        continue;  // generic path; this instance's type needs no drop
+                    }
                     auto df = fn.flag(match_id + ".d" + std::to_string(arm_index) + "." +
                                       std::to_string(d));
                     fn.store(fn.boolean(true), df);
@@ -2377,6 +2380,9 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
             if (!borrowed) {
                 for (size_t d = 0; d < arm.drop_paths.size(); ++d) {
                     const auto& [dpath, dty] = arm.drop_paths[d];
+                    if (!dty.needs_cleanup()) {
+                        continue;  // generic path; this instance's type needs no drop
+                    }
                     auto df = fn.flag("%md" + std::to_string(arm_index) + "." + std::to_string(d));
                     fn.store(fn.boolean(true), df);
                     const Addr ptr = match_field_path(

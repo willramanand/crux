@@ -35195,6 +35195,49 @@ fn main(): i32 {
         )
         self.reject("module main; struct P { x: i32; }\nfn main(): i32 { return match (1, 2) { P { x } => x, }; }\n", "E0102")
 
+    def test_l2_generic_match_wildcard_drops(self):
+        # L2 review blocker: a wildcard / unlisted element / omitted payload field whose type is
+        # a generic parameter must drop in the instance where it needs cleanup. Old code recorded
+        # the drop path only when the template type needed cleanup (A: never) -> 1 drop, not 2.
+        item = "struct Item { v: i32; }\ndrop fn Item(self: &mut Item) {}\n"
+        programs = [
+            # Tuple: `(a, _)` drops the second element.
+            "fn first<A, B>(p: (A, B)): A { return match move p { (a, _) => move a, }; }\n"
+            "fn main(): i32 { let x = first((new Item { v: 40 }, new Item { v: 2 }));"
+            " return x.v + 2; }\n",
+            # Tuple: `(a, ..)` drops the unlisted element.
+            "fn first<A, B>(p: (A, B)): A { return match move p { (a, ..) => move a, }; }\n"
+            "fn main(): i32 { let x = first((new Item { v: 40 }, new Item { v: 2 }));"
+            " return x.v + 2; }\n",
+            # Struct: `{ a, .. }` drops the unlisted field.
+            "struct W<A, B> { a: A; b: B; }\n"
+            "fn fa<A, B>(w: W<A, B>): A { return match move w { { a, .. } => move a, }; }\n"
+            "fn main(): i32 { let w: W<own Item, own Item> = { a: new Item { v: 40 },"
+            " b: new Item { v: 2 } }; let x = fa(move w); return x.v + 2; }\n",
+            # Enum: `b: _` wildcard payload field.
+            "enum Two<A, B> { two { a: A, b: B, n: i32 } }\n"
+            "fn ea<A, B>(t: Two<A, B>): A { return match move t { .two { a, b: _, n: _ } => move a, }; }\n"
+            "fn main(): i32 { let t: Two<own Item, own Item> = Two.two { a: new Item { v: 40 },"
+            " b: new Item { v: 2 }, n: 5 }; let x = ea(move t); return x.v + 2; }\n",
+            # Enum: omitted payload field `b`.
+            "enum Two<A, B> { two { a: A, b: B, n: i32 } }\n"
+            "fn ea<A, B>(t: Two<A, B>): A { return match move t { .two { a, n: _ } => move a, }; }\n"
+            "fn main(): i32 { let t: Two<own Item, own Item> = Two.two { a: new Item { v: 40 },"
+            " b: new Item { v: 2 }, n: 5 }; let x = ea(move t); return x.v + 2; }\n",
+        ]
+        for mode in ("debug", "release"):
+            for body in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(item + body, exit_code=42, frees=[2, 1],
+                                   drops=["Item", "Item"], mode=mode)
+        # A non-cleanup instance of the same template keeps running (path skipped).
+        self.native(
+            "module main;\n"
+            "fn first<A, B>(p: (A, B)): A { return match move p { (a, _) => move a, }; }\n"
+            "fn main(): i32 { return first((40, 2)) + 2; }\n",
+            exit_code=42,
+        )
+
 
 
 
