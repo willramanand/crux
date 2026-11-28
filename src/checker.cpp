@@ -14735,7 +14735,7 @@ class Checker {
             return vendor_type(row->result); // H7.5 `x86_64::_mm_add_ps(a, b).repr()`
         }
         if (fast_math_arity(*e) > 0) {
-            const Type t = fast_math_type(e); // H7.8 `fast::sin(v).reduce_add()`
+            Type t = fast_math_type(e); // H7.8 `fast::sin(v).reduce_add()`
             if (module_member(program, unit, e->text)->second == "sin_cos") {
                 return program.navigating ? Type::tuple({t, t})
                                           : make_tuple(program, &unit, {t, t}, e->span);
