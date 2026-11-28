@@ -541,9 +541,6 @@ CHECK_FILES = {
     ),
 }
 
-# P3.4b signature tails these samples still carry (frontend-crux.md P3.4b carry).
-CARRY_SIG_TAILS = {"statements": ("sig-member",), "qualified": ("sig-member",)}
-
 # P3.4a carry samples: (main.cx, dump lines it must hold).
 CARRY_FILES = {
     "statements": ("""module main;
@@ -1666,6 +1663,136 @@ fn main(): i32 {
 """,
 }
 
+# Statement members (`T impl I;` + `fn T.m`): scalar / alias targets share one method table,
+# another module's struct clashes with its inherent methods and fields, a foreign generic
+# template is E0901; `from p.field` names a borrowed ref struct field.
+MEMBER_UTIL = """module util;
+
+pub struct Cell {
+    n: i32;
+}
+
+pub struct Other {
+    n: i32;
+}
+
+pub struct Fld {
+    show: i32;
+}
+
+pub struct G<T> {
+    x: T;
+}
+
+pub fn Other.show(self: &Self): i32 {
+    return 0;
+}
+"""
+
+MEMBER_FILES = {
+    "util.cx": MEMBER_UTIL,
+    "main.cx": """module main;
+
+import util;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+interface Tell {
+    fn show(self: &Self): i32;
+}
+
+type U16 = u16;
+
+u16 impl Show;
+
+U16 impl Tell;
+
+util::Cell impl Show;
+
+util::Other impl Show;
+
+util::Fld impl Show;
+
+util::G impl Show;
+
+fn u16.show(self: &Self): i32 {
+    return 1;
+}
+
+fn U16.show(self: &Self): i32 {
+    return 2;
+}
+
+fn util::Cell.show(self: &util::Cell): i32 {
+    return 5;
+}
+
+fn util::Other.show(self: &Self): i32 {
+    return 6;
+}
+
+fn util::Fld.show(self: &Self): i32 {
+    return 7;
+}
+
+ref struct View {
+    r: &i32;
+    m: &mut i32;
+    n: i32;
+}
+
+fn pick(p: &View): &i32 from p.r {
+    return p.r;
+}
+
+fn grab(p: &mut View): &mut i32 from p.m {
+    return &mut *p.m;
+}
+
+fn bad1(p: &View): &i32 from p.zz {
+    return p.r;
+}
+
+fn bad2(p: &View): &i32 from p.n {
+    return p.r;
+}
+
+fn bad3(p: &View): &mut i32 from p.m {
+    return &mut *p.m;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+# Qualified members (`fn T.I.m`): a statement's claims its target; one no statement owns is E0413.
+QUALIFIED_FILES = {
+    "main.cx": """module main;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+u32 impl Show;
+
+fn u32.Show.show(self: &Self): i32 {
+    return 3;
+}
+
+fn i64.Show.show(self: &i64): i32 {
+    return 4;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -1737,7 +1864,7 @@ def crux_checker(cruxc, work):
     # P3.4a carry: conformance statements (desugar_statements), bounded members (owner bounds)
     # and marker overrides (register_marker_overrides over the unit's source text).
     for name, (text, want) in CARRY_FILES.items():
-        types_parity(cruxc, work, name, {"main.cx": text}, want, CARRY_SIG_TAILS.get(name, ()))
+        types_parity(cruxc, work, name, {"main.cx": text}, want)
     types_parity(cruxc, work, "bounds", BOUNDS_FILES, [
         'generics struct "Plainly" 0', 'bound "T" 0 1 0 0 0 100', 'bound "U" 1 0 0 0 0 100',
         'bound "W" 0 0 1 1 0 -', '"main.Show" "util.Eq2" "util.Ord2"',
@@ -1752,8 +1879,7 @@ def crux_checker(cruxc, work):
         "bound util::Pair3 needs its type argument(s): write `T: util::Pair3<..>`",
         "duplicate bound 'util::Eq2'", '"crux_fn_main$V.util::Mul2<f32>.mul"',
         "'util::NotI' is not an interface", 'generics struct "Scaled" 0',
-        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"],
-        ("sig-member",))
+        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"])
     # P3.4b s3: the field loops' resolved field types and diagnostics.
     types_parity(cruxc, work, "fields", FIELDS_FILES, [
         'fields struct "Ok" 0', 'field "c" "i32*?"', 'field "t" "&mut (main.Ok)"', 'field "e" "Result<i32,util.Err>"',
@@ -1841,6 +1967,20 @@ def crux_checker(cruxc, work):
     types_parity(cruxc, work, "c-scalars", C_SCALAR_FILES, [
         'sig "f" 0', 'param "x" "i32"', 'param "z" "bool"', 'param "x" "usize[2]"',
         'param "t" "main.c_thing"', 'result "u64" 0', 'sig "bad" 1', "unknown type 'c_nope'"])
+    # Statement members and `from p.field` returned borrows (frontend-crux.md P3.4b s4 sig-member).
+    types_parity(cruxc, work, "members", MEMBER_FILES, [
+        'sig "u16.show" 0', 'param "self" "&(u16)"', 'sig "U16.show" 1', 'sig "util.Cell.show" 0',
+        'param "self" "&(util.Cell)"', 'sig "util.Other.show" 1', 'sig "util.Fld.show" 1',
+        'sig "pick" 0', 'result "&(i32)" 0', 'sig "grab" 0', 'sig "bad1" 1', 'sig "bad3" 1',
+        "impls for a generic type of another module are not implemented",
+        "method 'show' is already defined for u16 (another conformance)",
+        "already defined for util::Other (inherent, field or another conformance)",
+        "already defined for util::Fld (inherent, field or another conformance)",
+        "'from' field 'zz' is not a ref struct field", "'from' must name a borrowed field",
+        "a mutable returned borrow requires an exclusive input"])
+    types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
+        'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
+        "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="check")

@@ -284,6 +284,34 @@ struct Sig {
     part: u32;
     /// A C-ABI fn's written parameter types (c_signature's `written`).
     c_written: ArrayList<u32>;
+    /// Per fn (parallel to fn_node): a statement member (desugar_statements), its name id.
+    fn_member: ArrayList<u8>;
+    fn_name: ArrayList<u32>;
+    /// Per unit its statement records (first + count into `st_*`): the conformance node, the
+    /// resolved target (0 = poisoned / not resolved).
+    u_st_first: ArrayList<u32>;
+    u_st_count: ArrayList<u32>;
+    st_node: ArrayList<u32>;
+    st_type: ArrayList<u32>;
+    /// A statement member's `Self`: the statement's written target node (0 = none).
+    self_node: u32;
+    /// The unit's statement members with a non-struct method_type: (type, method name id).
+    sm_type: ArrayList<u32>;
+    sm_method: ArrayList<u32>;
+    /// Struct interface_methods (every unit so far): (nominal index, method name id); unknown
+    /// once a unit with statements did not run its sig pass to the end.
+    im_nom: ArrayList<u32>;
+    im_method: ArrayList<u32>;
+    im_unknown: bool;
+    /// `job_field`: the field name looked for, found.
+    probe: u32;
+    probe_hit: bool;
+    /// Per nominal (index; no_index = not recorded) its checked struct fields: first into
+    /// `nf_name` / `nf_type` (`from p.field`, R4b b7), count.
+    nf_at: ArrayList<u32>;
+    nf_count: ArrayList<u32>;
+    nf_name: ArrayList<u32>;
+    nf_type: ArrayList<u32>;
 }
 
 fn Sig.new(): Sig {
@@ -306,6 +334,24 @@ fn Sig.new(): Sig {
         more: ArrayList<u32>.new(),
         part: 0,
         c_written: ArrayList<u32>.new(),
+        fn_member: ArrayList<u8>.new(),
+        fn_name: ArrayList<u32>.new(),
+        u_st_first: ArrayList<u32>.new(),
+        u_st_count: ArrayList<u32>.new(),
+        st_node: ArrayList<u32>.new(),
+        st_type: ArrayList<u32>.new(),
+        self_node: 0,
+        sm_type: ArrayList<u32>.new(),
+        sm_method: ArrayList<u32>.new(),
+        im_nom: ArrayList<u32>.new(),
+        im_method: ArrayList<u32>.new(),
+        im_unknown: false,
+        probe: 0,
+        probe_hit: false,
+        nf_at: ArrayList<u32>.new(),
+        nf_count: ArrayList<u32>.new(),
+        nf_name: ArrayList<u32>.new(),
+        nf_type: ArrayList<u32>.new(),
     };
 }
 
@@ -326,6 +372,22 @@ fn Sig.reset(self: &mut Sig) {
     self.p_type.clear();
     self.p_name.clear();
     self.more.clear();
+    self.fn_member.clear();
+    self.fn_name.clear();
+    self.u_st_first.clear();
+    self.u_st_count.clear();
+    self.st_node.clear();
+    self.st_type.clear();
+    self.self_node = 0;
+    self.sm_type.clear();
+    self.sm_method.clear();
+    self.im_nom.clear();
+    self.im_method.clear();
+    self.im_unknown = false;
+    self.nf_at.clear();
+    self.nf_count.clear();
+    self.nf_name.clear();
+    self.nf_type.clear();
 }
 
 /// P3.4b s5 state: every unit's arena (another unit's template or alias resolves in its own
@@ -3374,6 +3436,16 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         let poisoned = poisoned_of(c, k);
         c.s.fn_node.push(node);
         c.s.fn_poison.push(poisoned);
+        var member: u8 = 0;
+        if (i < c.f_member.len()) {
+            member = c.f_member[i];
+        }
+        c.s.fn_member.push(member);
+        var fname: u32 = 0;
+        if (node != 0) {
+            fname = c.names.intern(view::name(v, node));
+        }
+        c.s.fn_name.push(fname);
         // The adopted owner template (its parameters lead the fn's), no_index = not here.
         var onode: u32 = 0;
         if (c.d_owner[k] != 0) {
@@ -3409,6 +3481,13 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
     if (c.s.u_fn_count[u] as usize != fns) {
         c.s.u_fn_count[u] = no_index;
     }
+    // desugar_statements' records (module.statement_records order).
+    c.s.u_st_first[u] = c.s.st_node.len() as u32;
+    for (var i: usize = 0; i < c.made_node.len(); i += 1) {
+        c.s.st_node.push(c.made_node[i]);
+        c.s.st_type.push(0);
+    }
+    c.s.u_st_count[u] = c.made_node.len() as u32;
 }
 
 // adopt_owner_generics' owner_params: the last generic local struct / enum named like the
@@ -3478,6 +3557,8 @@ fn record_bare(c: &mut C, start: usize) {
     c.u_so_count.push(0);
     c.s.u_fn_first.push(c.s.fn_node.len() as u32);
     c.s.u_fn_count.push(0);
+    c.s.u_st_first.push(c.s.st_node.len() as u32);
+    c.s.u_st_count.push(0);
 }
 
 const no_index: u32 = 0xffffffff;
@@ -4233,6 +4314,21 @@ pub fn fields_unit(c: &mut C, v: &View) {
     }
     if (!c.s.done) {
         forget_interfaces(c, u);
+        // Its statement members' interface_methods entries are unknown here.
+        let root = v.root;
+        // A unit the declare pass refused (or a refused view) is read no further.
+        var n: u32 = 0;
+        if (c.u_ok[u as usize] == 1 && !c.bad) {
+            n = view::count(v, root, CxfTag.conformances);
+        } else {
+            c.s.im_unknown = true;
+        }
+        for (var i: u32 = 0; i < n; i += 1) {
+            let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
+            if (d == 0 || flag(v, d, CxfTag.statement)) {
+                c.s.im_unknown = true;
+            }
+        }
     }
     c.u_f_end.push(c.f_out.len() as u64);
 }
@@ -4257,6 +4353,8 @@ pub fn fields_skip(c: &mut C) {
     }
     c.u_f_start.push(c.f_out.len() as u64);
     c.u_f_end.push(c.f_out.len() as u64);
+    // A unit without an arena: its statement members are unknown.
+    c.s.im_unknown = true;
 }
 
 fn fields_run(c: &mut C, v: &View, u: u32) {
@@ -4340,6 +4438,24 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
             return;
         }
     }
+    // Impl targets first: their methods' signatures need the implementing type.
+    c.s.sm_type.clear();
+    c.s.sm_method.clear();
+    let sfirst = c.s.u_st_first[u as usize] as usize;
+    for (var i = sfirst; i < sfirst + c.s.u_st_count[u as usize] as usize; i += 1) {
+        let d = c.s.st_node[i];
+        let r = statement_target_type(c, v, d);
+        if (c.punt) {
+            sig_tail(c, diags_before);
+            return;
+        }
+        if (r == ok) {
+            c.s.st_type[i] = c.rt;
+        }
+        if (!recover(c, r)) {
+            return;
+        }
+    }
     let count = c.s.u_fn_count[u as usize];
     if (count == no_index) {
         punt(c, "sig-records");
@@ -4362,6 +4478,7 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
             c.s.in_sig = false;
             c.s.self_name = 0;
             c.s.self_type = 0;
+            c.s.self_node = 0;
         }
         if (c.punt) {
             sig_tail(c, diags_before);
@@ -4727,14 +4844,13 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     }
     let target = view::text(v, string(c, v, node, CxfTag.destructor_target));
     let destructor = target.len() != 0;
-    if (view::has(v, node, CxfTag.conformance_statement) || view::has(v, node, CxfTag.conformance_qualifier)) {
+    if (view::has(v, node, CxfTag.conformance_statement)) {
         return punt(c, "sig-member");
     }
+    // IS1 A6: a qualified member (`fn T.I<A>.m`) has no sealed owner.
+    let qualified = view::has(v, node, CxfTag.conformance_qualifier);
     if (flag(v, node, CxfTag.async_function)) {
         return punt(c, "sig-async");
-    }
-    if (view::count(v, node, CxfTag.borrow_from_fields) != 0) {
-        return punt(c, "sig-from-field");
     }
     let onode = c.s.fn_owner[k];
     if (onode == no_index) {
@@ -4756,6 +4872,14 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             break;
         }
     }
+    // A statement member splits at its last dot (`fn sv.StringView.m`).
+    let member = c.s.fn_member[k] == 1;
+    if (member) {
+        if (onode != 0) {
+            return punt(c, "sig-member-owner");
+        }
+        dot = last_dot(name, name.len());
+    }
     let method = dot != name.len() && !destructor;
     var owner_n: usize = 0;
     var owner_enum = false;
@@ -4767,7 +4891,25 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         // non-generic one keeps `Self`).
         c.s.self_name = c.names.intern(target);
     }
-    if (method) {
+    var record = no_index;
+    if (method && member) {
+        // adopt_owner_generics: `Self` is the statement's written target (replace_self).
+        let owner_id = c.names.intern(name[0..dot]);
+        method_id = c.names.intern(name[dot + 1..name.len()]);
+        let first = c.s.u_st_first[c.unit as usize] as usize;
+        for (var i = first; i < first + c.s.u_st_count[c.unit as usize] as usize; i += 1) {
+            let d = c.s.st_node[i];
+            let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+            if (t != 0 && c.names.intern(type_name(v, t)) == owner_id) {
+                record = i as u32;
+                c.s.self_node = t;
+                break;
+            }
+        }
+        if (record == no_index) {
+            return punt(c, "sig-member-record");
+        }
+    } else if (method) {
         let owner = name[0..dot];
         let owner_id = c.names.intern(owner);
         let tail = name[dot + 1..name.len()];
@@ -4781,11 +4923,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             owner_n = registered(c, unit, owner_id, 1);
             owner_enum = owner_n != 0;
         }
-        if (owner_n == 0 && statement_target(c, v, owner, name[0..last_dot(name, name.len())])) {
-            // The statement pass made `fn bool.hash` a member of `bool impl Hash;`.
-            return punt(c, "sig-member");
-        }
-        if (owner_n == 0 && !nested) {
+        if (owner_n == 0 && !nested && !qualified) {
             sealed = sealed_owner(builtin_owner(c, owner));
         }
         if ((sealed == sealed_view || sealed == sealed_optional) != (onode == sealed_onode)) {
@@ -5029,12 +5167,40 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     // The method rules.
     let self_id = c.names.intern("self".bytes());
     let receiver = method && c.s.p_name.len() != 0 && c.s.p_name[0] == self_id;
-    if (method && sealed != sealed_none) {
+    if (method && member) {
+        let r = sig_member(c, v, record, method_id, qualified, fstart, fend);
+        if (r != ok) {
+            return r;
+        }
+        if (receiver) {
+            let method_type = c.rt;
+            var t = c.s.p_type[0];
+            if (is_reference(c, t) || c.types.kind(t) == table::k_owner) {
+                t = c.types.operand(t);
+            }
+            if (t != method_type) {
+                let p = child(c, v, node, CxfTag.parameters, 0, ast::k_parameter);
+                return sig_span_fail(c, "E0102", "self must be the defining type or a reference to it", v.starts[p as usize], v.ends[p as usize]);
+            }
+        }
+    } else if (method && sealed != sealed_none) {
         let r = sig_sealed(c, v, node, name, dot, sealed, receiver, fstart, fend);
         if (r != ok) {
             return r;
         }
     } else if (method) {
+        if ((nested || owner_n == 0) && qualified) {
+            // D721: no statement of the target reads like the qualifier.
+            msg_start(c);
+            msg_text(c, "'");
+            if (!qualified_name(c, v, node)) {
+                return punt(c, "qualified-display");
+            }
+            msg_text(c, "' is not a requirement of a conformance of ");
+            c.msg.extend_from_slice(name[0..dot]);
+            msg_text(c, " (qualifier names no conformance statement here)");
+            return fail(c, "E0413", fstart, fend);
+        }
         if (nested || owner_n == 0) {
             return sig_span_fail(c, "E0111", "methods must be defined on a type in its defining module", fstart, fend);
         }
@@ -5080,25 +5246,179 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     return ok;
 }
 
-// A statement `owner impl I;` of the unit, or of a statement member's `member` target (its last dot;
-// over-approximate: the target's written name).
-fn statement_target(c: &mut C, v: &View, owner: Slice<u8>, member: Slice<u8>): bool {
-    let root = v.root;
-    let n = view::count(v, root, CxfTag.conformances);
-    for (var i: u32 = 0; i < n; i += 1) {
-        let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
-        if (d == 0) {
-            return true;
+// checker.cpp statement_target / conformance_target: a statement's written target (a bare
+// named type; desugar_statements refused the rest) resolves, unless it names a generic struct
+// / enum template (find_template), which another module's is E0901 (a local one is E0415'd).
+fn statement_target_type(c: &mut C, v: &View, d: u32): u8 {
+    let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+    if (t == 0) {
+        return stop;
+    }
+    let start = view::num(v, d, CxfTag.target_span, 0);
+    let end = view::num(v, d, CxfTag.target_span_end, 0);
+    let name = type_name(v, t);
+    var target = c.unit;
+    var member = c.names.intern(name);
+    let selected = module_member(c, name);
+    if (c.punt) {
+        return stop;
+    }
+    var template = !(!selected && last_dot(name, name.len()) != name.len());
+    if (selected) {
+        target = c.m_unit;
+        member = c.m_member;
+    }
+    if (template) {
+        let tu = target as usize;
+        if (tu >= c.u_n_count.len() || c.u_n_count[tu] == no_index) {
+            return punt(c, "type-foreign");
         }
-        if (!flag(v, d, CxfTag.statement)) {
-            continue;
+        var n = registered(c, target, member, 0);
+        if (n == 0 || c.n_generic[n - 1] == 0) {
+            n = registered(c, target, member, 1);
         }
-        let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
-        if (t == 0 || slice::eq<u8>(type_name(v, t), owner) || slice::eq<u8>(type_name(v, t), member)) {
-            return true;
+        template = n != 0 && c.n_generic[n - 1] == 1;
+    }
+    if (template) {
+        if (target == c.unit) {
+            return punt(c, "sig-member-local");
+        }
+        msg_start(c);
+        msg_text(c, "impls for a generic type of another module are not implemented");
+        return fail(c, "E0901", start, end);
+    }
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    return resolve(c, v, t, start, end);
+}
+
+// Phases::signatures' statement member rules (statement_method_type / statement_structure):
+// a poisoned or unsupported target poisons quietly (check_statements names the statement); a
+// non-struct target is the method type (one method name per type and module, E0416); a struct
+// of another module written `m::S` takes the method into its interface_methods (E0416 on an
+// inherent method, field or another conformance's method of that name).
+fn sig_member(c: &mut C, v: &View, record: u32, method_id: u32, qualified: bool, fstart: u32, fend: u32): u8 {
+    let target = c.s.st_type[record as usize];
+    if (target == 0) {
+        return poison;
+    }
+    let kind = c.types.kind(target);
+    if (kind == table::k_struct) {
+        let n = nominal_of(c, target);
+        if (n == 0 || ((target as usize) < c.g.ty_inst.len() && c.g.ty_inst[target as usize] != 0)) {
+            return punt(c, "sig-member-instance");
+        }
+        let home = c.g.n_unit[n - 1];
+        if (home == c.unit || c.s.im_unknown || qualified) {
+            // A qualified member keys apart (D719): its interface_methods rules are not ported.
+            return punt(c, "sig-member-struct");
+        }
+        // names_struct: written `m::S` (last dot), `m` naming the struct's module exactly.
+        let d = c.s.st_node[record as usize];
+        let st = child(c, v, d, CxfTag.target, 0, ast::k_type);
+        let written = type_name(v, st);
+        let dot = last_dot(written, written.len());
+        if (dot == written.len() || c.names.intern(written[dot + 1..written.len()]) != c.n_name[n - 1]) {
+            return poison;
+        }
+        let prefix = c.names.intern(written[0..dot]);
+        let found = exact_unit(c, prefix);
+        if (found == no_unit || c.u_module[found as usize] != c.u_module[home as usize]) {
+            return poison;
+        }
+        var clash = false;
+        for (var i: usize = 0; i < c.s.im_nom.len(); i += 1) {
+            clash = clash || (c.s.im_nom[i] == (n - 1) as u32 && c.s.im_method[i] == method_id);
+        }
+        // Every unit of the struct's module: a fn `S.method`.
+        msg_start(c);
+        c.msg.extend_from_slice(c.names.bytes_of(c.n_name[n - 1]));
+        c.msg.push(b'.');
+        c.msg.extend_from_slice(c.names.bytes_of(method_id));
+        let inherent = c.names.intern(c.msg.as_slice());
+        for (var u: usize = 0; u < c.unit_count as usize; u += 1) {
+            if (c.u_module[u] != c.u_module[home as usize]) {
+                continue;
+            }
+            let count = c.s.u_fn_count[u];
+            if (c.u_ok[u] == 0 || count == no_index) {
+                return punt(c, "sig-member-home");
+            }
+            let first = c.s.u_fn_first[u] as usize;
+            for (var k = first; k < first + count as usize; k += 1) {
+                clash = clash || c.s.fn_name[k] == inherent;
+            }
+        }
+        c.s.probe = method_id;
+        c.s.probe_hit = false;
+        let r = at_unit(c, home, job_field, n - 1);
+        if (r != ok) {
+            return r;
+        }
+        clash = clash || c.s.probe_hit;
+        if (clash) {
+            msg_start(c);
+            msg_text(c, "method '");
+            c.msg.extend_from_slice(c.names.bytes_of(method_id));
+            msg_text(c, "' is already defined for ");
+            if (!display_type(c, target)) {
+                return punt(c, "type-display");
+            }
+            msg_text(c, " (inherent, field or another conformance); interfaces sharing a method name need distinct methods or an adapter type");
+            return fail(c, "E0416", fstart, fend);
+        }
+        c.s.im_nom.push((n - 1) as u32);
+        c.s.im_method.push(method_id);
+        c.rt = target;
+        return ok;
+    }
+    // impl_target: an enum or a number / bool / char.
+    if (kind == table::k_scalar) {
+        if (bits(c.names.bytes_of(c.types.operand(target))) == 0) {
+            return poison;
+        }
+    } else if (kind != table::k_enum) {
+        return poison;
+    }
+    // IS1 A6 slice 3: qualified members key apart (D719); same plain keys are E0416.
+    if (qualified) {
+        c.rt = target;
+        return ok;
+    }
+    for (var i: usize = 0; i < c.s.sm_type.len(); i += 1) {
+        if (c.s.sm_type[i] == target && c.s.sm_method[i] == method_id) {
+            msg_start(c);
+            msg_text(c, "method '");
+            c.msg.extend_from_slice(c.names.bytes_of(method_id));
+            msg_text(c, "' is already defined for ");
+            if (!display_type(c, target)) {
+                return punt(c, "type-display");
+            }
+            msg_text(c, " (another conformance); interfaces sharing a method name need distinct methods or an adapter type");
+            return fail(c, "E0416", fstart, fend);
         }
     }
-    return false;
+    c.s.sm_type.push(target);
+    c.s.sm_method.push(method_id);
+    c.rt = target;
+    return ok;
+}
+
+// `job_field`: nominal `n`'s struct node has a field named `c.s.probe` (`probe_hit`).
+fn field_named(c: &mut C, v: &View, n: usize): u8 {
+    let node = c.n_node[n];
+    let fields = view::count(v, node, CxfTag.fields);
+    for (var i: u32 = 0; i < fields; i += 1) {
+        let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
+        if (f == 0) {
+            return punt(c, "sig-member-field");
+        }
+        if (c.names.intern(view::name(v, f)) == c.s.probe) {
+            c.s.probe_hit = true;
+        }
+    }
+    return ok;
 }
 
 // Phases::signatures' sealed std methods (R5c.1, D-R5c.10): only shipped std defines them
@@ -5355,6 +5675,10 @@ fn sig_borrows(c: &mut C, v: &View, node: u32, receiver: bool, result: u32, fsta
             }
             c.s.more.push(index);
         }
+        let r = from_fields(c, v, node, source, result, fstart, fend);
+        if (r != ok) {
+            return r;
+        }
     } else if (receiver && contains_borrow(c, first)) {
         source = 0;
     } else {
@@ -5403,6 +5727,79 @@ fn sig_borrows(c: &mut C, v: &View, node: u32, receiver: bool, result: u32, fsta
     let fresh = arena && !from && (slice::eq<u8>(name, "Arena.create".bytes()) || slice::eq<u8>(name, "Arena.try_create".bytes()));
     let carried = arena && slice::eq<u8>(name, "ArenaList.get".bytes());
     if (exclusive == 0 && !fresh && !carried) {
+        return sig_span_fail(c, "E0204", "a mutable returned borrow requires an exclusive input", fstart, fend);
+    }
+    return ok;
+}
+
+// R4b b7: `from p.field` names the loans a ref struct field carries (each name a field of the
+// ref struct before it); a mutable result needs an exclusive outer path and field.
+fn from_fields(c: &mut C, v: &View, node: u32, source: u32, result: u32, fstart: u32, fend: u32): u8 {
+    let names = view::count(v, node, CxfTag.borrow_from_fields);
+    if (names == 0) {
+        return ok;
+    }
+    var t = c.s.p_type[source as usize];
+    var exclusive: u8 = 1;
+    if (is_reference(c, t)) {
+        exclusive = bit(c.types.kind(t) == table::k_mut);
+        t = c.types.operand(t);
+    }
+    for (var m: u32 = 0; m < names; m += 1) {
+        let text = view::text(v, view::str_of(v, view::nth(v, node, CxfTag.borrow_from_fields, m), &mut c.bad));
+        let id = c.names.intern(text);
+        var field: u32 = 0;
+        if (c.types.kind(t) == table::k_struct && ref_struct(c, t)) {
+            // The struct's checked fields (an instance: the template's names, its own types).
+            let i = instance_of(c, t);
+            var n: usize = 0;
+            if (i != 0) {
+                if (c.g.i_nom[i - 1] == tuple_nom || c.g.i_state[i - 1] != 0) {
+                    return punt(c, "sig-from-field");
+                }
+                n = c.g.i_nom[i - 1] as usize + 1;
+            } else {
+                n = nominal_of(c, t);
+            }
+            if (n == 0 || n - 1 >= c.s.nf_at.len() || c.s.nf_at[n - 1] == no_index) {
+                return punt(c, "sig-from-field");
+            }
+            let first = c.s.nf_at[n - 1] as usize;
+            let count = c.s.nf_count[n - 1] as usize;
+            if (i != 0 && c.g.i_field_count[i - 1] as usize != count) {
+                return punt(c, "sig-from-field");
+            }
+            for (var j: usize = 0; j < count; j += 1) {
+                if (c.s.nf_name[first + j] == id) {
+                    if (i != 0) {
+                        field = c.g.i_field_pool[c.g.i_field_first[i - 1] as usize + j];
+                    } else {
+                        field = c.s.nf_type[first + j];
+                    }
+                }
+            }
+        }
+        if (field == 0) {
+            msg_start(c);
+            msg_text(c, "'from' field '");
+            c.msg.extend_from_slice(text);
+            msg_text(c, "' is not a ref struct field");
+            return fail(c, "E0204", fstart, fend);
+        }
+        t = field;
+    }
+    if (!contains_borrow(c, t)) {
+        return sig_span_fail(c, "E0204", "'from' must name a borrowed field", fstart, fend);
+    }
+    let wants = mutable_borrow(c, result);
+    if (wants == 0) {
+        return ok;
+    }
+    let has = mutable_borrow(c, t);
+    if (wants == 2 || has == 2) {
+        return punt(c, "sig-mutable-borrow");
+    }
+    if (exclusive == 0 || has == 0) {
         return sig_span_fail(c, "E0204", "a mutable returned borrow requires an exclusive input", fstart, fend);
     }
     return ok;
@@ -5647,6 +6044,7 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     let self_name = c.types.operand(c.n_type[k]);
     c.seen_names.clear();
     let fields = view::count(v, node, CxfTag.fields);
+    let nf_first = c.s.nf_name.len() as u32;
     for (var i: u32 = 0; i < fields; i += 1) {
         let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
         if (f == 0) {
@@ -5698,7 +6096,15 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             return fail(c, "E0102", start, end);
         }
         field_line(c, "    field ", name, t);
+        c.s.nf_name.push(fid);
+        c.s.nf_type.push(t);
     }
+    while (c.s.nf_at.len() <= k) {
+        c.s.nf_at.push(no_index);
+        c.s.nf_count.push(0);
+    }
+    c.s.nf_at[k] = nf_first;
+    c.s.nf_count[k] = fields;
     return ok;
 }
 
@@ -6171,6 +6577,14 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             c.rt = c.s.self_type;
             return ok;
         }
+        if (spelled && c.s.self_node != 0) {
+            // A statement member's `Self` reads as the statement's written target.
+            let target = c.s.self_node;
+            c.s.self_node = 0;
+            let r = named(c, v, target, start, end);
+            c.s.self_node = target;
+            return r;
+        }
         if (spelled && c.s.self_name != 0) {
             return self_type(c);
         }
@@ -6506,6 +6920,7 @@ fn settle_alias(c: &mut C, a: usize): u8 {
 const job_alias: u8 = 0;
 const job_expand: u8 = 1;
 const job_instance: u8 = 2;
+const job_field: u8 = 3;
 
 fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
     let asts = c.g.asts;
@@ -6573,6 +6988,8 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
         r = alias_target(c, v, x);
     } else if (job == job_expand) {
         r = expand_alias(c, v, x);
+    } else if (job == job_field) {
+        r = field_named(c, v, x);
     } else {
         r = build_instance(c, v, x);
     }
