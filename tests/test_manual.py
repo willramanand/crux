@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -255,13 +256,31 @@ class Bounds:
         return self.tripped
 
 
+def shard_chapters(chapters: list[Path]) -> list[Path]:
+    """CRUX_TEST_SHARD=i/n (ctest manual-doctest-<i>, T2 D-T2.3): this shard's chapters. Chapters are dealt
+    largest first (```crux fence count) round robin, so the n shards together check each chapter once and
+    split the blocks about evenly; unset = every chapter."""
+    spec = os.environ.get("CRUX_TEST_SHARD")
+    if not spec:
+        return chapters
+    try:
+        index, count = (int(part) for part in spec.split("/"))
+    except ValueError:
+        raise SystemExit(f"CRUX_TEST_SHARD={spec!r}: want i/n")
+    if count < 1 or not 0 <= index < count:
+        raise SystemExit(f"CRUX_TEST_SHARD={spec!r}: want 0 <= i < n")
+    weight = {path: path.read_text(encoding="utf-8").count("```crux") for path in chapters}
+    dealt = sorted(chapters, key=lambda path: (-weight[path], path.name))
+    return sorted(dealt[index::count])
+
+
 def run_docs(docs: Path, cruxc: list[str], work: Path) -> Report:
     report = Report()
     shutil.rmtree(work, ignore_errors=True)
     cache = work / "cache"
     cache.mkdir(parents=True)
     bounds = Bounds(report)
-    for chapter in sorted(docs.glob("*.md")):
+    for chapter in shard_chapters(sorted(docs.glob("*.md"))):
         if bounds.over(chapter.name):
             break
         blocks, errors = parse_chapter(chapter)

@@ -651,18 +651,18 @@ if(BUILD_TESTING)
   target_link_libraries(crux-lex-probe PRIVATE crux_frontend)
   target_compile_options(crux-lex-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME fmt-cx-lexer COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux-lex-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-work")
-  set_tests_properties(fmt-cx-lexer PROPERTIES LABELS fast)
+  set_tests_properties(fmt-cx-lexer PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
   # S1 slice 3: Crux formatter layout parser (declarations) vs the C++ SyntaxLayout roles.
   add_test(NAME fmt-cx-layout COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --layout "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux-lex-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-layout-work")
-  set_tests_properties(fmt-cx-layout PROPERTIES LABELS fast)
+  set_tests_properties(fmt-cx-layout PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
   # S1 slices 5-8: `fmt-cx` output bytes vs `crux fmt` (corpus x option sets), CLI behavior, and the
   # seeded fuzz differential over the crux-fuzz-formatter seeds.
   add_test(NAME fmt-cx-render COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --render "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CRUX_FMT_CX}" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-render-work")
-  set_tests_properties(fmt-cx-render PROPERTIES LABELS fast)
+  set_tests_properties(fmt-cx-render PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
   add_test(NAME fmt-cx-cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --cli "${CRUX_FMT_CX}" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-cli-work")
   set_tests_properties(fmt-cx-cli PROPERTIES LABELS fast)
   add_test(NAME fmt-cx-fuzz COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --fuzz "${CRUX_FMT_CX}" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-fuzz-work")
-  set_tests_properties(fmt-cx-fuzz PROPERTIES LABELS fast)
+  set_tests_properties(fmt-cx-fuzz PROPERTIES LABELS fast PROCESSORS 4 ENVIRONMENT CRUX_TEST_JOBS=4)
   # D-C263: a staged `cmake --install` ships fmt-cx beside crux and `crux fmt` runs it.
   add_test(NAME stage-install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/stage_install.py" "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test-stage-install" --config "$<CONFIG>")
   set_tests_properties(stage-install PROPERTIES LABELS fast)
@@ -1043,14 +1043,24 @@ if(BUILD_TESTING)
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
-  add_test(NAME conformance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work")
+  # T2 (gate-speed-t1.md `### T2`, D-T2.2): the suite runs as ctest shards (CRUX_TEST_SHARD=i/n, every test
+  # exactly once), each with CRUX_SUITE_SHARD_JOBS workers and PROCESSORS to match, so `ctest -j` packs them
+  # beside the other tests instead of one 8-worker test that holds every slot (G3 was 576 s + 951 s serial).
+  set(CRUX_SUITE_SHARD_JOBS 2)
   # Full suites report every failure (no stop at the first failing worker); the fast smoke keeps failfast.
-  set_tests_properties(conformance PROPERTIES ENVIRONMENT CRUX_TEST_NO_FAILFAST=1)
+  foreach(shard RANGE 5)
+    add_test(NAME conformance-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work-${shard}")
+    set_tests_properties(conformance-${shard} PROPERTIES PROCESSORS ${CRUX_SUITE_SHARD_JOBS}
+      ENVIRONMENT "CRUX_TEST_NO_FAILFAST=1;CRUX_TEST_SHARD=${shard}/6;CRUX_TEST_JOBS=${CRUX_SUITE_SHARD_JOBS}")
+  endforeach()
   # Programmer's manual doc-tests (docs/architecture/manual.md): every ```crux block in docs/manual/*.md is
   # checked / run with this build tree's cruxc, so a chapter that drifts from the compiler fails here. The
   # self-test shows the runner reports a drifted block (fixtures in tests/manual_fixtures).
-  add_test(NAME manual-doctest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-work")
-  set_tests_properties(manual-doctest PROPERTIES LABELS fast)
+  # T2 (D-T2.3): 4 chapter shards (CRUX_TEST_SHARD=i/n, every chapter once; G2 long pole was 235 s).
+  foreach(shard RANGE 3)
+    add_test(NAME manual-doctest-${shard} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-work-${shard}")
+    set_tests_properties(manual-doctest-${shard} PROPERTIES LABELS fast ENVIRONMENT CRUX_TEST_SHARD=${shard}/4)
+  endforeach()
   add_test(NAME manual-doctest-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_selftest.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-selftest-work")
   set_tests_properties(manual-doctest-selftest PROPERTIES LABELS fast)
   # AX (D-C250): the agent cheat sheet docs/agents/crux-for-agents.md runs through the same runner.
@@ -1133,8 +1143,12 @@ if(BUILD_TESTING)
   # The suite again with every IR build also lowered through the LlvmSink and compared with the
   # TextSink text (fast-builds P1b 10b, D22): a disagreement fails the build with E9000. Full, not
   # fast; a standing gate after the in-process switch too.
-  add_test(NAME ir-sink-equivalence COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sink-work")
-  set_tests_properties(ir-sink-equivalence PROPERTIES LABELS sink ENVIRONMENT "CRUX_INTERNAL_SINK_CHECK=1;CRUX_TEST_NO_FAILFAST=1")
+  # T2 (D-T2.2): 8 shards like conformance-*.
+  foreach(shard RANGE 7)
+    add_test(NAME ir-sink-equivalence-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sink-work-${shard}")
+    set_tests_properties(ir-sink-equivalence-${shard} PROPERTIES LABELS sink PROCESSORS ${CRUX_SUITE_SHARD_JOBS}
+      ENVIRONMENT "CRUX_INTERNAL_SINK_CHECK=1;CRUX_TEST_NO_FAILFAST=1;CRUX_TEST_SHARD=${shard}/8;CRUX_TEST_JOBS=${CRUX_SUITE_SHARD_JOBS}")
+  endforeach()
   # Borrow-checker loops needing 261+ fixpoint rounds (two minutes in Debug): its own test so
   # it runs beside conformance instead of lengthening it, and stays out of the fast subset.
   add_test(NAME loop-rounds COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-loop-rounds-work"
@@ -1224,6 +1238,9 @@ if(BUILD_TESTING)
   add_test(NAME job-guard COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_job_guard.py")
   add_test(NAME check-cpp-tests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_check_cpp.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-check-cpp-work")
+  # T2 (D-T2.2, D-T2.3): ctest shard selection covers every test / manual chapter exactly once.
+  add_test(NAME ctest-shards COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ctest_shard.py")
+  set_tests_properties(ctest-shards PROPERTIES LABELS fast TIMEOUT 60)
   add_test(NAME bench-units COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_units.py")
   # gates.ps1 ext4 mirror (T1.2, D90): content compare + delete guard (containment, no symlinks, build*/ kept).
   add_test(NAME wsl-mirror COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wsl_mirror.py")
@@ -1287,8 +1304,8 @@ if(BUILD_TESTING)
   # programs, Python model vs `cruxc check`. unsound (compiler accepts, model rejects) = 0;
   # imprecise / over-strict <= tests/borrow_model/baseline.json. Fast: 300 seeds; slow: 20k.
   add_test(NAME borrow-model COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
-    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-work" --tier fast)
-  set_tests_properties(borrow-model PROPERTIES LABELS fast)
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-work" --tier fast --jobs 4)
+  set_tests_properties(borrow-model PROPERTIES LABELS fast PROCESSORS 4)
   # R4a+ sp1 harness (borrow-sparse.md): CRUX_INTERNAL_BORROW_LOG hook, tests/borrow_diff.py, borrow_shapes.py,
   # scripts/borrow_bench.py.
   add_test(NAME borrow-harness COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_harness.py"
@@ -1299,17 +1316,20 @@ if(BUILD_TESTING)
   # Fast = the fast model tier; slow = the model's slow tier (like borrow-model-slow).
   add_test(NAME borrow-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/borrow_diff.py"
     --oracle "$<TARGET_FILE:cruxc>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-diff-work" --tier fast --jobs 4)
-  set_tests_properties(borrow-diff PROPERTIES LABELS fast TIMEOUT 1200)
+  set_tests_properties(borrow-diff PROPERTIES LABELS fast TIMEOUT 1200 PROCESSORS 4)
   add_test(NAME borrow-diff-slow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/borrow_diff.py"
     --oracle "$<TARGET_FILE:cruxc>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-diff-slow-work" --tier slow --jobs 4)
-  set_tests_properties(borrow-diff-slow PROPERTIES LABELS slow TIMEOUT 3600)
+  set_tests_properties(borrow-diff-slow PROPERTIES LABELS slow TIMEOUT 3600 PROCESSORS 4)
   add_test(NAME borrow-model-slow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
-    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-slow-work" --tier slow)
-  set_tests_properties(borrow-model-slow PROPERTIES LABELS slow TIMEOUT 1800)
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-slow-work" --tier slow --jobs 4)
+  set_tests_properties(borrow-model-slow PROPERTIES LABELS slow TIMEOUT 1800 PROCESSORS 4)
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
   # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.
-  add_test(NAME conformance-smoke CONFIGURATIONS Fast COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-smoke-work"
+  # T2 (D-T2.3): 3 shards (CRUX_TEST_SHARD=i/n over the listed names, each once; G2 pole was 150 s).
+  set(CRUX_SMOKE_SHARDS "")
+  foreach(shard RANGE 2)
+  add_test(NAME conformance-smoke-${shard} CONFIGURATIONS Fast COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-smoke-work-${shard}"
     CompilerTests.test_scalar_programs CompilerTests.test_negative_cases CompilerTests.test_doc_checks CompilerTests.test_doc_json CompilerTests.test_runtime_checks
     CompilerTests.test_local_module_execution CompilerTests.test_cache_invalidation
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
@@ -1318,8 +1338,10 @@ if(BUILD_TESTING)
     CompilerTests.test_std_arraylist_differential CompilerTests.test_std_string_lossy_differential)
   # R5.4b / R5.5b: the ArrayList (10^5 sequences) and String lossy (10^6 inputs) differentials
   # run in full in the conformance run, fewer here.
-  set_tests_properties(conformance-smoke PROPERTIES ENVIRONMENT
-    "CRUX_ARRAYLIST_SEQUENCES=2000;CRUX_LOSSY_INPUTS=5000")
+  set_tests_properties(conformance-smoke-${shard} PROPERTIES ENVIRONMENT
+    "CRUX_ARRAYLIST_SEQUENCES=2000;CRUX_LOSSY_INPUTS=5000;CRUX_TEST_SHARD=${shard}/3")
+  list(APPEND CRUX_SMOKE_SHARDS conformance-smoke-${shard})
+  endforeach()
   # D115 / D466: the generic instance tests again with every instance rechecked (substitution
   # complete + borrow check of the substituted body).
   add_test(NAME generic-recheck COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-generic-recheck-work"
@@ -1329,7 +1351,7 @@ if(BUILD_TESTING)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel arch-table hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
-    formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke generic-recheck host-lease job-guard check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+    formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars ${CRUX_SMOKE_SHARDS} generic-recheck host-lease job-guard check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.

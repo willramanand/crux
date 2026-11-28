@@ -37,6 +37,8 @@ LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
 LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
 WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
+# Worker pool size: CRUX_TEST_JOBS (ctest sets it to match the test's PROCESSORS, T2 D-T2.2), else every CPU.
+JOBS = int(os.environ.get("CRUX_TEST_JOBS") or os.cpu_count() or 4)
 # Known fmt-cx gaps (each a docs/hardening-debt.md row); none open.
 GAP_FILES = set()
 # D-C261: `crux fmt` runs fmt-cx when it sits beside crux; this harness compares fmt-cx against the
@@ -1287,7 +1289,7 @@ def cli_or_fuzz(mode, fmt_cx, crux, work):
         print(f"fmt-cx cli: {len(failures)} failed")
     else:
         seeds, inputs = fuzz_inputs()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
             results = list(pool.map(lambda job: check_fuzz(fmt_cx, crux, work, job[0], *job[1]),
                                     enumerate(inputs)))
         failures = [line for line, passed in results if not passed]
@@ -1329,7 +1331,7 @@ def main():
                 case = snippets / f"{name}.cx"
                 case.write_bytes(data)
                 files.append(case)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
             results = list(pool.map(lambda job: check_render(fmt_cx, probe, work, *job),
                                     enumerate(files)))
             if not args[3:]:
@@ -1357,7 +1359,7 @@ def main():
                 case = snippets / f"{name}.cx"
                 case.write_bytes(data)
                 files.append(case)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
             results = list(pool.map(lambda job: check_layout(cruxc, probe, work, *job),
                                     enumerate(files)))
         failed = sum(1 for _, passed, _ in results if not passed)
@@ -1377,7 +1379,7 @@ def main():
             case = snippets / f"{name}.cx"
             case.write_bytes(data)
             files.append(case)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
         results = list(pool.map(lambda job: check(cruxc, probe, work, *job), enumerate(files)))
         if not args[3:]:
             results += list(pool.map(lambda item: check_cap(cruxc, work, item[0], *item[1]),

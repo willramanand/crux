@@ -22,6 +22,8 @@ import time
 import unittest
 
 import borrow_shapes as shapes
+import ctest_shard
+from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n: ctest shards, T2 D-T2.2)
 from host_timing import SCALE  # hang guards x shared-host load (D337)
 from schema_check import validate
 from legacy_syntax import canonical_source
@@ -35270,7 +35272,8 @@ def run_parallel(jobs):
     import concurrent.futures
     import re
     import threading
-    names = [f"CompilerTests.{name}" for name in unittest.TestLoader().getTestCaseNames(CompilerTests)]
+    # CRUX_TEST_SHARD=i/n (ctest shards conformance-*, ir-sink-equivalence-*): this shard's names only.
+    names = ctest_shard.pick(f"CompilerTests.{name}" for name in unittest.TestLoader().getTestCaseNames(CompilerTests))
     # Single tests vary from milliseconds to tens of seconds; small chunks keep workers balanced.
     chunk = max(1, int(os.environ.get("CRUX_TEST_CHUNK", "1")))
     chunks = [names[i:i + chunk] for i in range(0, len(names), chunk)]
@@ -35285,6 +35288,7 @@ def run_parallel(jobs):
         if stop.is_set():
             return
         env = dict(os.environ, CRUX_TEST_JOBS="1")
+        env.pop("CRUX_TEST_SHARD", None)  # the batch is already this shard's
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(COMPILER), str(REPORT_WORK), *batch],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         ran = re.search(r"^Ran (\d+) tests?", result.stderr, re.M)
@@ -35327,4 +35331,12 @@ if __name__ == "__main__":
         except OSError:
             pass
         sys.exit(run_parallel(jobs))
+    # Explicit names under CRUX_TEST_SHARD (conformance-smoke-*): keep this shard's names; an empty
+    # shard would make unittest run every test, so refuse it.
+    listed = [arg for arg in sys.argv[1:] if arg.startswith("CompilerTests.")]
+    if listed and ctest_shard.shard_spec():
+        kept = set(ctest_shard.pick(listed))
+        if not kept:
+            raise SystemExit(f"CRUX_TEST_SHARD={os.environ['CRUX_TEST_SHARD']}: no test names left of {len(listed)}")
+        sys.argv[1:] = [arg for arg in sys.argv[1:] if not arg.startswith("CompilerTests.") or arg in kept]
     unittest.main(verbosity=2, failfast=os.environ.get("CRUX_TEST_NO_FAILFAST") != "1")
