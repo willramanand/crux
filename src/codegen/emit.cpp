@@ -197,6 +197,9 @@ OptRecipe opt_recipe(const EmitOptions& options) {
         return {"default<O2>", LLVMCodeGenLevelDefault, true, true, true, true};
     }
     const std::string text = o1_pipeline_override();
+    if (!o1_pipeline_valid(text)) {
+        return {};
+    }
     if (text.empty()) {
         // D-P2.36: O1 IR + CodeGenOpt::Less + loop unrolling. Unrolling off made the 100k
         // codegen 22x slower (SelectionDAG on the O1 IR) and SIMD loops 1.5x slower; the

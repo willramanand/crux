@@ -2081,6 +2081,28 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual([d["code"] for d in result["diagnostics"]], ["E0005"], result)
                 self.assertIn(message, result["diagnostics"][0]["message"])
 
+    def test_o1_pipeline_override_refuses_control_characters(self):
+        # P2 a7: CRUX_INTERNAL_O1_PIPELINE reaches newline-joined fingerprints (cache slot, link
+        # identity); a newline, control character, space or an over-long text is the malformed
+        # recipe (E9001), never handed to LLVM or keyed into a slot.
+        source = WORK / "o1_pipeline_refusals.cx"
+        source.write_text("module o1_pipeline_refusals;\nfn main(): i32 { return 0; }\n")
+        executable = WORK / ("o1_pipeline_refusals" + (".exe" if os.name == "nt" else ""))
+        for recipe in ("default<O1>\n-O2", "default<O1>\x01", "default<O1> ;unroll",
+                       "default<O1>" + ";unroll" * 200):
+            with self.subTest(recipe=recipe[:24]):
+                result = self.envelope(self.invoke("build", source, "-o", executable,
+                                                   "--opt-level=1", "--format", "json",
+                                                   env={"CRUX_INTERNAL_O1_PIPELINE": recipe}))
+                self.assertEqual([d["code"] for d in result["diagnostics"]], ["E9001"], result)
+                self.assertIn("CRUX_INTERNAL_O1_PIPELINE: malformed recipe",
+                              result["diagnostics"][0]["message"])
+        # The shipped recipe syntax still builds.
+        result = self.envelope(self.invoke("build", source, "-o", executable, "--opt-level=1",
+                                           "--format", "json",
+                                           env={"CRUX_INTERNAL_O1_PIPELINE": "default<O1>;unroll"}))
+        self.assertEqual(result["diagnostics"], [], result)
+
     # Seeds whose feature landed after the advertised list was written: they run against their
     # expected outcome (the capabilities list is not part of this pin).
     LANDED_SEED_CASES = {"c_scalar_export"}  # R6a.1 `export C fn` + C scalars

@@ -211,11 +211,18 @@ std::string o1_pipeline_override() {
     return environment_value("CRUX_INTERNAL_O1_PIPELINE").value_or("");
 }
 
+bool o1_pipeline_valid(std::string_view recipe) {
+    return recipe.size() <= 1024 &&
+           std::all_of(recipe.begin(), recipe.end(), [](char c) { return c > ' ' && c < 0x7f; });
+}
+
 std::string opt_option(int level) {
     std::string option = "-O" + std::to_string(level);
     if (level == 1) {
         if (auto recipe = o1_pipeline_override(); !recipe.empty()) {
-            option += "[" + recipe + "]";
+            // A refused recipe never builds (emit_object: malformed), so its fixed spelling
+            // keys nothing a valid recipe could reuse, and no newline reaches a fingerprint.
+            option += o1_pipeline_valid(recipe) ? "[" + recipe + "]" : std::string("[!malformed]");
         }
     }
     return option;
