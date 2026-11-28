@@ -249,6 +249,10 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   2 = unsigned plain `char`, 4 = the program has a target), bounded at 7 (selftest refusal), so the
   Crux resolver maps C scalars exactly as target.cpp c_scalar_type without a target table of its own.
   Statement members are found by the target's written name (first or last dot) and punt sig-member.
+- D-P3.41 (P3.4b p3-4b11) Facts format 5: the target word gains 8 = x86_64 and 16 = aarch64, bounded
+  at 31 (selftest refusal row past 31), so C records by value pick c_aggregate_rule (Win64 / SysV /
+  AAPCS64) on the Crux side. Simd types are scalar-kind table entries named `Simd<T, N>` (the C++
+  primitive name), no new kind.
 - D-P3.60 (P3.3b) Load walk = Crux decides, host answers: ABI 6 `cxf_load(session, CxfLoadInput{facts, context,
   query}, CxfResolved)`; resolve.cx `run_load` runs the slice-1 walk with every file-system question sent to a
   per-call query callback (ops probe / load / report / forget / complete / within; reply = bounded words + bytes,
@@ -763,3 +767,18 @@ No D-calls (D-P3.41 free), no friction. Carry (in order): type-form fn pointer t
 target-word bits + selftest bound), fields-c-layout 3 (distinct / generic c / gpu), owner Fn bounds
 (0 corpus hits), named directive constants, then s7 conformances / instance requests, s8 c6 + c7,
 `p_` display.
+
+p3-4b11 built (slices, one commit each; D-P3.41): fn pointer types (own k_fn kind named by the whole
+signature, R6a.7 C parts), interface referents + closure types (k_dyn: `&I`, `&Fn(..)`, `own FnOnce(..)`;
+E0111 / E0901 / `&FnOnce` refusal), distinct + generic c struct fields (repr chain, generic c union /
+directive / bit-field E0609), facts format 5 target arch bits, C records + distincts by value in C sigs
+(c_record_part: tuple / native E0609, zero-size E0609, SysV Simd / f16 parts), associated type
+projections (`T.Name`, `Self.X` in requirements, E0100), wraps variants (E0304 / E0305), async fn sigs,
+Simd types (`TxN` simd_alias + `Simd<T, N>` with E0850). Corpus 1611 checked, 97 -> 0 tail units, 0 diffs.
+Tests: `FN_POINTER_FILES`, `DYN_FILES`, `DISTINCT_FILES`, `C_RECORD_FILES`, `PROJECTION_FILES`, `WRAPS_FILES`,
+`ASYNC_FILES`, `SIMD_FILES` (each fails on e6f3198e). Still punting with 0 corpus hits: sig-c-target
+(non-x86_64 / aarch64 records, SysV holds), std.ops `Output` projections, typed-interface projections,
+type-const-arg, non-scalar bound args, owner Fn bounds, named directive constants, Simd in c storage /
+impl targets / C sigs, `p_` display (needs the host's package spellings in the facts). Carry (in order):
+s7 conformances (check_statements / check_conformances / instance requests: new dump facts), s8 c6 + c7,
+`p_` display, then the 0-hit punts above.

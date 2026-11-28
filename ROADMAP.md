@@ -1165,10 +1165,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [x] P3.4b s4 closure bounds: Fn bounds on sealed / sig generics (D766 traits); 104 tail units, 0 diffs
   - [x] P3.4b s4/s6 carry: globals (storage lines), named lengths, directives + bitfields, c layout, C nullable
         pointers, Self-mentioning interface arrays; 97 tail units, 0 diffs
-  - [ ] P3.4b rest (plan s4-s8 in frontend-crux.md `### P3.4b`): const type args (rides s6), type-form fn
-        pointer types (63), sig-member-struct 5, sig-c-record 4, fields-c-layout 3, owner Fn bounds, named
-        directive constants, s7 conformances / instance requests (concrete bounded args), s8 c6 + c7;
-        non-scalar bound args, `p_` display
+  - [x] P3.4b p3-4b11: fn pointer + dyn / closure types, distinct + generic c fields, C records by value
+        (D-P3.41 facts format 5), projections, wraps, async sigs, Simd; 1611 checked / 0 tail units, 0 diffs
+  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` last para): s7 conformances / instance requests (concrete
+        bounded args), s8 c6 + c7, `p_` display; 0-hit punts (const type args, non-scalar bound args, owner
+        Fn bounds, named directive constants, sig-c-target, Output projections)
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
