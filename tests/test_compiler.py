@@ -11086,6 +11086,21 @@ fn main(): i32 {
                 status = "unsupported" if code == "E0901" else "error"
                 self.reject(head + body, code, status, env=recheck)
 
+    def test_double_ampersand_reference_types(self):
+        # CX-279: `&&T` / `&&mut T` in type position is `& &T` / `& &mut T` (the lexer makes one
+        # `&&` token; was E0003 "expected identifier"), in parameters, closure parameters and
+        # fn-pointer types.
+        program = ("module main; struct S{a:u32;}"
+                   "fn deep(x:&&u32):u32{return **x;}"
+                   "fn field(x:&&mut S):u32{return x.a;}"
+                   "fn pick(f:fn(&&u32):bool,x:&&u32):bool{return f(x);}"
+                   "fn main():i32{let v:u32=40;let r=&v;var s=S{a:2};let m=&mut s;"
+                   "if(!pick(fn(x:&&u32):bool => **x>3,&r)){return 1;}"
+                   "return (deep(&r)+field(&m)) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_local_ref_to_ref_struct(self):
         # DF.3b slice 7 (D769): a local may hold a reference to a borrow-carrying local
         # (`let rr = &r`); each use of rr (and every read through it) also reads r, so the loans

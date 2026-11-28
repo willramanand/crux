@@ -1524,6 +1524,13 @@ class Parser {
             auto form = eat("mut") ? Type::MutableReference : Type::SharedReference;
             return Type::compose(form, type_head());
         }
+        if (eat("&&")) {
+            // CX-279: `&&T` / `&&mut T` in type position is two `&` (the lexer's longest match
+            // makes one `&&` token): `& &T` / `& &mut T`, as Rust splits it.
+            mark_previous(SyntaxLayout::Prefix);
+            auto form = eat("mut") ? Type::MutableReference : Type::SharedReference;
+            return Type::compose(Type::SharedReference, Type::compose(form, type_head()));
+        }
         if (eat("own")) {
             return Type::compose(Type::Owner, type_head());
         }
