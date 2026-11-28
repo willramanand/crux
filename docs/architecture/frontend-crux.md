@@ -322,11 +322,11 @@ Phase P3b:
 
 | Feature | Commit | Spec | Owning step | State |
 |---|---|---|---|---|
-| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2b (parse) onward | tokens: 0 diffs; Crux parser falls back on tuple syntax (D-P3.31) |
-| Crux parser: `@runtime` / `@link` / `@layout` builtin annotations | - | 4 | P3.2b | falls back (D-P3.31) |
-| Crux parser: closures `fn(..)` / `fn [move ..]`, interpolated `$"..."` | - | 7, 10 | P3.2b | falls back |
-| Crux parser: explicit owner args (`fn Cell<T: Copy>.get`, `type H<T>.I.X`), legacy impl blocks | - | 6 | P3.2b | falls back |
-| Crux parser: extern C fn types, `export C const/let/var`, statement `@target {}`, `@build::` conditions | - | 4, 12 | P3.2b | falls back |
+| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2c (parse) onward | tokens: 0 diffs; Crux parser falls back on tuple syntax (D-P3.31). No corpus file uses it; the AST format has no tuple Type recipe nor Destructure `tuple` / `arity` / `indices` / `allow_ref` tags yet (D-P3.2b.2) |
+| Crux parser: `@runtime` / `@link` / `@layout` builtin annotations | - | 4 | P3.2b | ported (registry via host predicate modes 2-4) |
+| Crux parser: closures `fn(..)` / `fn [move ..]`, interpolated `$"..."` | - | 7, 10 | P3.2b | ported (raw `$"""` too); a hole holding a closure / embed falls back |
+| Crux parser: explicit owner args (`fn Cell<T: Copy>.get`, `type H<T>.I.X`), legacy impl blocks | - | 6 | P3.2b | owner args ported; legacy `impl` blocks are E0003 rejects (fallback by design, D-P3.2b.1) |
+| Crux parser: extern C fn types, `export C const/let/var`, statement `@target {}`, `@build::` conditions | - | 4, 12 | P3.2b | ported (`@build::embed` / `embed_text` too); named fn-type params (E0003), `export C const/let/var` (E0610), `extern C var = init` (E0603) are rejects (D-P3.2b.1) |
 | CX-463 prefix operators bind tighter than `as` (`*p as u64` = `(*p) as u64`; C++ parser `prefix_operand` 13) | fric-fix | 20 | P3.2b | ported (grammar.cx `prefix` 13); frontend-diff-ast 0 diffs |
 | CX-279 `&&T` / `&&mut T` type = `& &T` / `& &mut T` (parser splits the `&&` token; lexer unchanged) | fric-fix | 5 | P3.2b | ported (grammar.cx `type_head`) |
 
@@ -423,6 +423,31 @@ best of 5, single run, CONTENDED: Win CPU 93%):
 
 Carries: P3.2b = Port queue parser rows (fallback -> 0); fuzz stage `parse`; 100k / Vortex AST diff; AST RSS
 <= 10x source; quiet perf rerun incl. import cost.
+
+### P3.2b
+
+Built (`p3-2b`): grammar.cx ports built-in `@ns::name` annotations (registry via host predicate modes 2-4: entry
+bits, choice check, reserved namespace), explicit owner args + owner bounds, statement `@target {}` condition
+blocks, interpolated `$".."` + raw `$"""` (holes masked to U+0001 as C++ `decode_raw_masked`), closures
+(`$closure<N>`, `new fn [move ..]`, generics adoption), `@build::embed` / `embed_text` (k_embed sites).
+Coverage: fallback 564 -> 17 of 2212 corpus parses; all 17 are rejects.
+
+- D-P3.2b.1: "fallback 0" counts valid sources. A file the C++ parser rejects (E0003 / E0007 / E0102 / E0603 /
+  E0610 ..: hole errors, legacy `impl`, named fn-type params, `export C let`, over-long import, depth fixtures)
+  stays a fallback by design (D-P3.31: the Crux parser bails on any error, C++ reports it).
+- D-P3.2b.2: tuples (L2) stay a fallback, P3.2c: no corpus file uses them, and the AST format first needs a
+  `ty_tuple` recipe plus Destructure `tuple` / `arity` / `indices` / `allow_ref` tags (C++ writer + reader +
+  ast.cx), then grammar.cx types / literals / `.N` / binding + match patterns.
+- Fuzz stage `parse`: `scripts/frontend_fuzz.py CRUXC --stage parse --runs N --seed S` (seeded mutation of the
+  fuzz + examples seeds, both frontends, exit + diags + AST dump must match; run count, D96). Local run: 1000
+  runs seed 1, 239 taken whole by the Crux parser, 0 findings.
+- 100k / Vortex AST diff (gen seed 1, packages flattened, one `cruxc check` per file per side): 100k 204 files,
+  0 diffs, 123 s; Vortex 1511 files (4.3 GB dumped; `main.cx` skipped, its flat-layout check alone > 300 s),
+  0 diffs, 1150 s, contended (host load 13% before, 43% after).
+- AST RSS (one package merged into a 1.74 MB module, parsed whole): peak 552 MB crux vs 502 MB cxx, +50 MB = ~29x
+  source for the arena on top of the imported C++ AST. Over the 10x target: tuning stays with the quiet perf rerun
+  (first free the arena after import).
+- Tests: test_frontend_cx `crux_parser` program grew one case per construct (fallback 0, same dump + diags).
 
 ### P3.3
 
