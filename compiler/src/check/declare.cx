@@ -125,6 +125,13 @@ pub struct C {
     u_b_punt: ArrayList<u8>;
     /// One template parameter's interfaces (global interface index).
     bound_ifs: ArrayList<u32>;
+    /// The index pass (before any declare): per unit its interface names (first, count;
+    /// count = no_index for a unit without an arena), so a path names another unit's interface
+    /// before that unit declares.
+    next_index: u32;
+    x_first: ArrayList<u32>;
+    x_count: ArrayList<u32>;
+    x_name: ArrayList<u32>;
     /// Program-wide C symbols by name id: the declaring module's name id (0 = none) and the
     /// importing unit + 1 for an `extern C fn` (0 = a definition).
     sym_module: ArrayList<u32>;
@@ -244,6 +251,10 @@ pub fn C.new(): C {
         u_b_end: ArrayList<u64>.new(),
         u_b_punt: ArrayList<u8>.new(),
         bound_ifs: ArrayList<u32>.new(),
+        next_index: 0,
+        x_first: ArrayList<u32>.new(),
+        x_count: ArrayList<u32>.new(),
+        x_name: ArrayList<u32>.new(),
         sym_module: ArrayList<u32>.new(),
         sym_import: ArrayList<u32>.new(),
         unit: 0,
@@ -344,6 +355,10 @@ fn C.reset(self: &mut C) {
     self.u_b_start.clear();
     self.u_b_end.clear();
     self.u_b_punt.clear();
+    self.next_index = 0;
+    self.x_first.clear();
+    self.x_count.clear();
+    self.x_name.clear();
     self.sym_module.clear();
     self.sym_import.clear();
     self.seen.clear();
@@ -1554,10 +1569,32 @@ fn written_interface(c: &mut C, v: &View, root: u32, t: u32): u8 {
         return written_unknown;
     }
     let name = view::name(v, t);
+    var dot = name.len();
     for (var i: usize = 0; i < name.len(); i += 1) {
         if (name[i] == b'.') {
-            return written_unknown;
+            dot = i;
         }
+    }
+    if (dot != name.len()) {
+        // `m::I`: exact_member, then the home module's interfaces (this unit's own, or the
+        // index pass's names of another unit).
+        let prefix = c.names.intern(name[0..dot]);
+        let member = c.names.intern(name[dot + 1..name.len()]);
+        let found = exact_member(c, prefix, member);
+        let home = (found >> 32) as u32;
+        let real = (found & 0xffffffff) as u32;
+        if (home == no_unit) {
+            return written_no;
+        }
+        if (home == c.unit) {
+            var spelled = ArrayList<u8>.new();
+            spelled.extend_from_slice(c.names.bytes_of(real));
+            if (local_interface(c, v, root, spelled.as_slice()) != 0) {
+                return written_yes;
+            }
+            return written_no;
+        }
+        return indexed_interface(c, home, real);
     }
     if (local_interface(c, v, root, name) != 0 || imported_kind(c, name) == symbol_interface + 1) {
         return written_yes;
@@ -1944,7 +1981,7 @@ fn qualified(c: &mut C, v: &View, root: u32, f: u32): u8 {
     if (written == written_no) {
         msg_start(c);
         msg_text(c, "'");
-        if (view::has(v, q, CxfTag.args) || !plain_display(c, v, q)) {
+        if (!plain_display(c, v, q)) {
             return punt(c, "qualified-display");
         }
         msg_text(c, "' is not an interface; a member is 'fn Type.member' or 'fn Type.Interface<A>.member'");
@@ -2242,18 +2279,39 @@ fn qualifier_text(c: &mut C, v: &View, t: u32): bool {
     return true;
 }
 
-// display_type of a Named-form type whose name has no module path, into `msg`.
+// display_type of a Named-form type, into `msg` (display_name: `ops.Mul` -> `ops::Mul`).
 fn plain_display(c: &mut C, v: &View, t: u32): bool {
     if (!named_form(v, t)) {
         return false;
     }
-    let name = type_name(v, t);
+    return display_name(c, type_name(v, t));
+}
+
+// source.cpp display_name of a written path into `msg`: each `.` -> `::`. False = a spelling
+// this pass cannot show: a leading package identity (`p_..`, relabelled by the host's package
+// spellings), a `:` already in the name, or a lang item's internal name (display_type's
+// StringView / CStr / WStr short names).
+fn display_name(c: &mut C, name: Slice<u8>): bool {
+    if (name.len() >= 2 && name[0] == b'p' && name[1] == b'_') {
+        return false;
+    }
+    if (slice::eq<u8>(name, "std.string.view.StringView".bytes()) ||
+        slice::eq<u8>(name, "std.ffi.cstr.CStr".bytes()) ||
+        slice::eq<u8>(name, "std.ffi.cstr.WStr".bytes())) {
+        return false;
+    }
     for (var i: usize = 0; i < name.len(); i += 1) {
-        if (name[i] == b'.' || name[i] == b':') {
+        if (name[i] == b':') {
             return false;
         }
     }
-    c.msg.extend_from_slice(name);
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            msg_text(c, "::");
+        } else {
+            c.msg.push(name[i]);
+        }
+    }
     return true;
 }
 
@@ -2773,8 +2831,8 @@ fn fail(c: &mut C, code: StringView, start: u32, end: u32): u8 {
 // false) of every struct / enum / alias with parameters, per unit in index order under `each`.
 // It needs every unit's interfaces, so it runs as a second pass (`bounds_unit`) after all units
 // declared; `record_unit` keeps what it reads. Written interface arguments need resolve_type
-// (P3.4a carry (b)) and a dotted path in a message needs display_name: both are punts, and so is
-// an interface of a unit this side did not declare. `finish` splices each unit's bounds text
+// (P3.4a carry (b)), a punt, and so is an interface of a unit this side did not declare or a
+// path display_name relabels (a package identity). `finish` splices each unit's bounds text
 // after its declare section (a punted unit's section becomes `unsupported`).
 
 // After `declare_one`: the unit's section and, when it was declared in full, its tables.
@@ -2851,6 +2909,63 @@ fn record_bare(c: &mut C, start: usize) {
     c.u_if_count.push(0);
     c.u_t_first.push(c.t_node.len() as u32);
     c.u_t_count.push(0);
+}
+
+const no_index: u32 = 0xffffffff;
+
+/// The index pass over the next unit (before any `unit`): its interface names. An arena
+/// that is not valid indexes nothing (`unit` refuses it).
+pub fn index_unit(c: &mut C, v: &View) {
+    let u = c.next_index;
+    c.next_index += 1;
+    if (u >= c.unit_count) {
+        c.bad = true;
+        return;
+    }
+    c.x_first.push(c.x_name.len() as u32);
+    if (c.u_exported[u as usize] == 0 || !view::valid(v)) {
+        c.x_count.push(no_index);
+        return;
+    }
+    let root = v.root;
+    let interfaces = view::count(v, root, CxfTag.interfaces);
+    for (var i: u32 = 0; i < interfaces; i += 1) {
+        let node = child(c, v, root, CxfTag.interfaces, i, ast::k_interface);
+        if (node == 0) {
+            c.x_name.truncate(c.x_first[u as usize] as usize);
+            c.x_count.push(no_index);
+            return;
+        }
+        c.x_name.push(c.names.intern(view::name(v, node)));
+    }
+    c.x_count.push(interfaces);
+}
+
+/// The index pass over a unit without an arena.
+pub fn index_skip(c: &mut C) {
+    let u = c.next_index;
+    c.next_index += 1;
+    if (u >= c.unit_count) {
+        c.bad = true;
+        return;
+    }
+    c.x_first.push(c.x_name.len() as u32);
+    c.x_count.push(no_index);
+}
+
+// Whether unit `u` declares an interface named `name`: written_yes / written_no, or
+// written_unknown when the index pass saw no arena for it.
+fn indexed_interface(c: &mut C, u: u32, name: u32): u8 {
+    if (u as usize >= c.x_count.len() || c.x_count[u as usize] == no_index) {
+        return written_unknown;
+    }
+    let first = c.x_first[u as usize] as usize;
+    for (var k = first; k < first + c.x_count[u as usize] as usize; k += 1) {
+        if (c.x_name[k] == name) {
+            return written_yes;
+        }
+    }
+    return written_no;
 }
 
 /// The bounds pass over the next unit (index order) with its arena.
@@ -3115,9 +3230,13 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
     let name = view::name(v, g);
     let start = v.starts[g as usize];
     let end = v.ends[g as usize];
-    if (path_spelling(path)) {
+    // display_name(path), shown by every message below.
+    msg_start(c);
+    if (!display_name(c, path)) {
         return punt(c, "bound-display");
     }
+    var shown = ArrayList<u8>.new();
+    shown.extend_from_slice(c.msg.as_slice());
     var dot = path.len();
     for (var j: usize = 0; j < path.len(); j += 1) {
         if (path[j] == b'.') {
@@ -3142,12 +3261,9 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         }
     }
     if (home == no_unit) {
-        if (dotted) {
-            return punt(c, "bound-display");
-        }
         msg_start(c);
         msg_text(c, "unknown interface '");
-        c.msg.extend_from_slice(path);
+        c.msg.extend_from_slice(shown.as_slice());
         msg_text(c, "'");
         return fail(c, "E0102", start, end);
     }
@@ -3163,12 +3279,9 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         }
     }
     if (found == 0) {
-        if (dotted) {
-            return punt(c, "bound-display");
-        }
         msg_start(c);
         msg_text(c, "unknown interface '");
-        c.msg.extend_from_slice(path);
+        c.msg.extend_from_slice(shown.as_slice());
         msg_text(c, "' in the bounds of '");
         c.msg.extend_from_slice(name);
         msg_text(c, "'");
@@ -3179,12 +3292,9 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         return poison;
     }
     if (home != c.unit && c.if_public[i] == 0) {
-        if (dotted) {
-            return punt(c, "bound-display");
-        }
         msg_start(c);
         msg_text(c, "interface '");
-        c.msg.extend_from_slice(path);
+        c.msg.extend_from_slice(shown.as_slice());
         msg_text(c, "' is private to module ");
         c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
         return fail(c, "E0111", start, end);
@@ -3201,12 +3311,9 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         given = view::count(v, list, CxfTag.item);
     }
     if (given > c.if_generics[i]) {
-        if (dotted) {
-            return punt(c, "bound-display");
-        }
         msg_start(c);
         msg_text(c, "interface ");
-        c.msg.extend_from_slice(path);
+        c.msg.extend_from_slice(shown.as_slice());
         msg_text(c, " takes ");
         number(&mut c.msg, c.if_generics[i] as u64);
         msg_text(c, " type argument(s), ");
@@ -3227,25 +3334,23 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         return punt(c, "bound-args");
     }
     if (given < c.if_needs[i]) {
-        if (dotted) {
-            return punt(c, "bound-display");
-        }
         msg_start(c);
         msg_text(c, "bound ");
-        c.msg.extend_from_slice(path);
+        c.msg.extend_from_slice(shown.as_slice());
         msg_text(c, " needs its type argument(s): write `");
         c.msg.extend_from_slice(name);
         msg_text(c, ": ");
-        c.msg.extend_from_slice(path);
+        c.msg.extend_from_slice(shown.as_slice());
         msg_text(c, "<..>`");
         return fail(c, "E0102", start, end);
     }
     for (var k: usize = 0; k < c.bound_ifs.len(); k += 1) {
         if (c.bound_ifs[k] as usize == i) {
-            if (dotted) {
-                return punt(c, "bound-display");
-            }
-            return duplicate_bound(c, path, start, end);
+            msg_start(c);
+            msg_text(c, "duplicate bound '");
+            c.msg.extend_from_slice(shown.as_slice());
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
         }
     }
     c.bound_ifs.push(i as u32);

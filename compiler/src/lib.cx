@@ -476,12 +476,12 @@ export C fn cxf_check(
                                     let units = Slice.from_raw_parts(u, i.unit_count as usize);
                                     var status = declare::invalid;
                                     if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
-                                        for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, units[k], false);
-                                        }
-                                        // P3.4b: the template bounds, once every unit declared.
-                                        for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, units[k], true);
+                                        // P3.4b: every unit's interface names, then declare, then
+                                        // the template bounds once every unit declared.
+                                        for (var pass: u8 = 0; pass < 3; pass += 1) {
+                                            for (var k: usize = 0; k < units.len(); k += 1) {
+                                                check_unit(&mut (*p).c, units[k], pass);
+                                            }
                                         }
                                         status = declare::finish(&mut (*p).c);
                                     }
@@ -507,7 +507,7 @@ export C fn cxf_check(
 
 // One unit's arena as a View (every column present), else `skip` (a unit the host could not
 // export passes no columns; an exported one without them makes the call invalid).
-fn check_unit(c: &mut C, a: CxfAst, bounds: bool) {
+fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
     let n = a.node_count as usize;
     if let kinds = a.kinds {
         if let subs = a.subs {
@@ -544,7 +544,9 @@ fn check_unit(c: &mut C, a: CxfAst, bounds: bool) {
                                                     string_ends: ends_of,
                                                     root: a.root,
                                                 };
-                                                if (bounds) {
+                                                if (pass == 0) {
+                                                    declare::index_unit(c, &v);
+                                                } else if (pass == 2) {
                                                     declare::bounds_unit(c, &v);
                                                 } else {
                                                     declare::unit(c, &v);
@@ -561,7 +563,9 @@ fn check_unit(c: &mut C, a: CxfAst, bounds: bool) {
             }
         }
     }
-    if (bounds) {
+    if (pass == 0) {
+        declare::index_skip(c);
+    } else if (pass == 2) {
         declare::bounds_skip(c);
     } else {
         declare::skip(c);

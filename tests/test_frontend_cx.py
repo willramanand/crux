@@ -778,6 +778,86 @@ pub interface Ord2 {
 }
 
 
+# P3.4b carries: a dotted bound in each refusal message (display_name `util::X`), the private
+# and too-many-args refusals, and a qualified member through a module path (`fn
+# V.util::Mul2<f32>.mul`, written_interface over the index pass's names of a later unit).
+BOUNDS_DISPLAY_FILES = {
+    "main.cx": """module main;
+import util;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+struct NoModule<T: nomod::Eq2> {
+    t: T;
+}
+
+struct NoMember<T: util::Nope> {
+    t: T;
+}
+
+struct Hidden<T: util::Secret> {
+    t: T;
+}
+
+struct TooMany<T: Show<i32>> {
+    t: T;
+}
+
+struct TooManyDotted<T: util::Eq2<i32, u8>> {
+    t: T;
+}
+
+struct NeedsArgs<T: util::Pair3> {
+    t: T;
+}
+
+struct Again<T: util::Eq2 + util::Eq2> {
+    t: T;
+}
+
+struct V impl util::Mul2<f32> {
+    x: f32;
+}
+
+fn V.util::Mul2<f32>.mul(self: V, rhs: f32): V {
+    return V { x: self.x * rhs };
+}
+
+fn V.util::NotI<f32>.mul(self: V, rhs: f32): V {
+    return self;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub interface Eq2 {
+    fn eq2(self: &Self): bool;
+}
+
+interface Secret {
+    fn secret(self: &Self): i32;
+}
+
+pub interface Pair3<A> {
+    fn pair(self: &Self): i32;
+}
+
+pub interface Mul2<Rhs> {
+    fn mul(self: Self, rhs: Rhs): Self;
+}
+
+pub struct NotI {
+    x: i32;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-2` dump equals the C++ one, no unit unsupported, and it holds every `want`."""
@@ -827,6 +907,14 @@ def crux_checker(cruxc, work):
         'generics enum "Choice" 0', 'generics struct "Twice" 1', "duplicate bound 'Copy'",
         "cannot have a default", "needs its signature", "'Linear' is not a bound",
         "both Plain and Linear", "unknown interface 'Missing'", "needs its type argument(s)"])
+    types_parity(cruxc, work, "bounds-display", BOUNDS_DISPLAY_FILES, [
+        "unknown interface 'nomod::Eq2'", "unknown interface 'util::Nope' in the bounds of 'T'",
+        "interface 'util::Secret' is private to module util",
+        "interface Show takes 0 type argument(s), 1 given",
+        "interface util::Eq2 takes 0 type argument(s), 2 given",
+        "bound util::Pair3 needs its type argument(s): write `T: util::Pair3<..>`",
+        "duplicate bound 'util::Eq2'", '"crux_fn_main$V.util::Mul2<f32>.mul"',
+        "'util::NotI' is not an interface"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
