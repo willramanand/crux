@@ -3317,7 +3317,7 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         if (c.d_owner[k] != 0) {
             onode = no_index;
             if (node != 0) {
-                let t = owner_template(c, v, view::name(v, node));
+                let t = owner_template(c, v, node);
                 if (t != 0 && view::count(v, t, CxfTag.generics) == c.d_owner[k]) {
                     onode = t;
                 }
@@ -3339,8 +3339,9 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
 }
 
 // adopt_owner_generics' owner_params: the last generic local struct / enum named like the
-// method's owner (the name before its first dot), 0 = none.
-fn owner_template(c: &mut C, v: &View, name: Slice<u8>): u32 {
+// method's owner (the name before its first dot; a destructor's target), 0 = none.
+fn owner_template(c: &mut C, v: &View, node: u32): u32 {
+    let name = view::name(v, node);
     var dot = name.len();
     for (var i: usize = 0; i < name.len(); i += 1) {
         if (name[i] == b'.') {
@@ -3348,10 +3349,13 @@ fn owner_template(c: &mut C, v: &View, name: Slice<u8>): u32 {
             break;
         }
     }
-    if (dot == name.len()) {
-        return 0;
+    var owner = view::text(v, string(c, v, node, CxfTag.destructor_target));
+    if (owner.len() == 0) {
+        if (dot == name.len()) {
+            return 0;
+        }
+        owner = name[0..dot];
     }
-    let owner = name[0..dot];
     let root = v.root;
     var found: u32 = 0;
     let structs = view::count(v, root, CxfTag.structures);
@@ -4648,9 +4652,8 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     if (cabi && view::num(v, node, CxfTag.abi, 0) != 0) {
         return punt(c, "sig-c-abi");
     }
-    if (view::text(v, string(c, v, node, CxfTag.destructor_target)).len() != 0) {
-        return punt(c, "sig-destructor");
-    }
+    let target = view::text(v, string(c, v, node, CxfTag.destructor_target));
+    let destructor = target.len() != 0;
     if (view::has(v, node, CxfTag.conformance_statement) || view::has(v, node, CxfTag.conformance_qualifier)) {
         return punt(c, "sig-member");
     }
@@ -4683,11 +4686,16 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             break;
         }
     }
-    let method = dot != name.len();
+    let method = dot != name.len() && !destructor;
     var owner_n: usize = 0;
     var owner_enum = false;
     var nested = false;
     var method_id: u32 = 0;
+    if (destructor && onode != 0) {
+        // adopt_owner_generics: `Self` in a generic owner's destructor is `Holder<T>` (a
+        // non-generic one keeps `Self`).
+        c.s.self_name = c.names.intern(target);
+    }
     if (method) {
         let owner = name[0..dot];
         let owner_id = c.names.intern(owner);
@@ -4859,6 +4867,15 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             return r;
         }
     }
+    if (destructor) {
+        // The destructor rules replace the method / returned-borrow ones.
+        let r = sig_destructor(c, v, node, target, fstart, fend);
+        if (r != ok) {
+            return r;
+        }
+        sig_lines(c, result, never);
+        return ok;
+    }
     // The method rules.
     let self_id = c.names.intern("self".bytes());
     let receiver = method && c.s.p_name.len() != 0 && c.s.p_name[0] == self_id;
@@ -4904,6 +4921,12 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     if (r != ok) {
         return r;
     }
+    sig_lines(c, result, never);
+    return ok;
+}
+
+// The checked fn's `param` / `result` lines into `f_tmp`.
+fn sig_lines(c: &mut C, result: u32, never: bool) {
     for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
         c.f_tmp.extend_from_slice("    param ".bytes());
         quote(&mut c.f_tmp, c.names.bytes_of(c.s.p_name[i]));
@@ -4922,6 +4945,58 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         c.f_tmp.extend_from_slice(" 1\n".bytes());
     } else {
         c.f_tmp.extend_from_slice(" 0\n".bytes());
+    }
+}
+
+// Phases::signatures' destructor rules (c5 slices 5 / 7, D486): the target is a struct or enum
+// of this module, the one parameter `self: &mut Target` (a generic target's parametric
+// instance, its own params in order), and a c struct / union takes none (E0609).
+fn sig_destructor(c: &mut C, v: &View, node: u32, target: Slice<u8>, fstart: u32, fend: u32): u8 {
+    let id = c.names.intern(target);
+    let unit = c.unit;
+    var n = registered(c, unit, id, 0);
+    var structure = true;
+    if (n == 0) {
+        n = registered(c, unit, id, 1);
+        structure = false;
+    }
+    if (n == 0) {
+        return sig_span_fail(c, "E0111", "destructors must name a struct or enum in their defining module", fstart, fend);
+    }
+    let k = n - 1;
+    if (c.n_poison[k] == 2) {
+        return punt(c, "sig-destructor");
+    }
+    var fits = false;
+    if (c.s.p_type.len() == 1 && c.s.p_name[0] == c.names.intern("self".bytes())) {
+        let p = child(c, v, node, CxfTag.parameters, 0, ast::k_parameter);
+        let t = c.s.p_type[0];
+        if (p != 0 && !flag(v, p, CxfTag.mutable_binding) && c.types.kind(t) == table::k_mut) {
+            let element = c.types.operand(t);
+            fits = element == c.n_type[k];
+            if (!fits && c.n_generic[k] == 1) {
+                let r = self_instance(c, k);
+                if (r != ok) {
+                    return r;
+                }
+                fits = element == c.rt;
+            }
+        }
+    }
+    if (!fits) {
+        msg_start(c);
+        msg_text(c, "a destructor requires exactly self: &mut ");
+        c.msg.extend_from_slice(target);
+        return fail(c, "E0102", fstart, fend);
+    }
+    if (structure) {
+        let s = c.n_node[k];
+        if (flag(v, s, CxfTag.c_union)) {
+            return sig_span_fail(c, "E0609", "a c union has no custom destructor (C frees it as plain bytes)", fstart, fend);
+        }
+        if (flag(v, s, CxfTag.c_layout)) {
+            return sig_span_fail(c, "E0609", "a c struct has no custom destructor (C frees it as plain bytes)", fstart, fend);
+        }
     }
     return ok;
 }

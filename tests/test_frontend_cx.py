@@ -1451,6 +1451,84 @@ fn main(): i32 {
 }
 
 
+DESTRUCTOR_FILES = {
+    "main.cx": """module main;
+
+struct S {
+    a: i32;
+}
+
+struct Holder<T> {
+    x: T;
+}
+
+enum E {
+    a,
+}
+
+enum Opt<T> {
+    some { v: T },
+    none,
+}
+
+struct Bad {
+    a: i32;
+}
+
+struct Extra {
+    a: i32;
+}
+
+struct Var {
+    a: i32;
+}
+
+struct Named {
+    a: i32;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+drop fn S(self: &mut S) {
+}
+
+drop fn Holder(self: &mut Self) {
+}
+
+drop fn E(self: &mut E) {
+}
+
+drop fn Opt(self: &mut Opt<T>) {
+}
+
+drop fn Bad(self: &Bad) {
+}
+
+drop fn Extra(self: &mut Extra, more: i32) {
+}
+
+drop fn Var(var self: &mut Var) {
+}
+
+drop fn Named(other: &mut Named) {
+}
+
+drop fn Missing(self: &mut S) {
+}
+
+drop fn Pair(self: &mut Pair<B, A>) {
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want, tails=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -1591,6 +1669,13 @@ def crux_checker(cruxc, work):
         'sig "c_ok" 0', 'param "q" "const u8*"', "native type 'bool' cannot be exposed in a C signature; use `c_bool`",
         "native type 'char' cannot be exposed in a C signature; use C scalars",
         "interface has no associated type 'Missing'", "arrays of Self in interfaces are not implemented"])
+    types_parity(cruxc, work, "destructors", DESTRUCTOR_FILES, [
+        'sig "$drop.S" 0', 'param "self" "&mut (main.S)"', 'sig "$drop.Holder" 0',
+        'param "self" "&mut (main.Holder<T>)"', 'param "self" "&mut (main.E)"',
+        'param "self" "&mut (main.Opt<T>)"', 'sig "$drop.Bad" 1',
+        "a destructor requires exactly self: &mut Extra", "a destructor requires exactly self: &mut Var",
+        "a destructor requires exactly self: &mut Named", "a destructor requires exactly self: &mut Pair",
+        "destructors must name a struct or enum in their defining module"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
