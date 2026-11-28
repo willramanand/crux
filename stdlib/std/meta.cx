@@ -7,15 +7,20 @@ import std::string::StringView;
 /// Cannot be implemented manually; satisfied by user `struct` and `c struct` types.
 pub interface Record {}
 
+/// Marker interface implemented by every Crux `enum`.
+/// Cannot be implemented manually; satisfied by user `enum` types.
+pub interface Enum {}
+
 /// Compile-time descriptor for a single field of `T`, with field type `F`.
-/// Only valid as the loop variable of a `const for` statement over `meta::fields<T>()`.
+/// Only valid as the loop variable of a `const for` statement over `meta::fields<T>()` or
+/// `v.fields()`.
 pub struct Field<linear ref T, linear ref F> {
     _sealed: u8;
 }
 
 /// Compile-time descriptor for a single variant of enum `E`.
 /// Only valid as the loop variable of a `const for` statement over `meta::variants<E>()`.
-pub struct Variant<ref E> {
+pub struct Variant<linear ref E> {
     _sealed: u8;
 }
 
@@ -23,6 +28,11 @@ pub struct Variant<ref E> {
 /// Only valid as the iterable of a `const for` statement.
 @runtime::builtin
 pub fn fields<ref T: Record>();
+
+/// Returns the compile-time variant sequence of enum `E`.
+/// Only valid as the iterable of a `const for` statement.
+@runtime::builtin
+pub fn variants<linear ref E: Enum>();
 
 /// Returns `true` if `T` has any non-`pub` fields hidden from external callers.
 @runtime::builtin
@@ -67,3 +77,44 @@ pub fn Field.get_if<ref X>(self: Self, v: &T): &X? from v;
 /// Projects a mutable reference when `F` is `X`, or `nil` otherwise.
 @runtime::builtin
 pub fn Field.get_mut_if<ref X>(self: Self, v: &mut T): &mut X? from v;
+
+/// Projects a shared reference to this variant payload field from `&E`, or `nil` if `v` holds another variant.
+@runtime::builtin
+pub fn Field.get_in(self: Self, v: &T): &F? from v;
+
+/// Projects a mutable reference to this variant payload field from `&mut E`, or `nil` if `v` holds another variant.
+@runtime::builtin
+pub fn Field.get_mut_in(self: Self, v: &mut T): &mut F? from v;
+
+/// Projects a shared reference to this variant payload field when `F` is `X` and `v` holds this variant, or `nil` otherwise.
+@runtime::builtin
+pub fn Field.get_if_in<ref X>(self: Self, v: &T): &X? from v;
+
+/// Projects a mutable reference to this variant payload field when `F` is `X` and `v` holds this variant, or `nil` otherwise.
+@runtime::builtin
+pub fn Field.get_mut_if_in<ref X>(self: Self, v: &mut T): &mut X? from v;
+
+/// Returns the variant's declared identifier.
+@runtime::builtin
+pub fn Variant.name(self: Self): StringView;
+
+/// Returns the zero-based declaration tag index of the variant within `E`.
+@runtime::builtin
+pub fn Variant.tag(self: Self): usize;
+
+/// Returns the attached user annotation value of type `A`, or `nil` if absent.
+@runtime::builtin
+pub fn Variant.annotation<ref A>(self: Self): A?;
+
+/// Returns `true` if the variant carries a user annotation of type `A`.
+@runtime::builtin
+pub fn Variant.has<ref A>(self: Self): bool;
+
+/// Returns `true` if enum value `e` currently holds this variant.
+@runtime::builtin
+pub fn Variant.is(self: Self, e: &E): bool;
+
+/// Returns the compile-time payload field sequence of this variant.
+/// Only valid as the iterable of a `const for` statement.
+@runtime::builtin
+pub fn Variant.fields(self: Self);

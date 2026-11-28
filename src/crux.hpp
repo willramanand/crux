@@ -1002,6 +1002,8 @@ struct GenericParam {
     bool share_bound = false, transfer_bound = false, reload_safe_bound = false;
     // UA.2: `std::meta::Record` builtin marker bound (all user `struct` and `c struct` types).
     bool record_bound = false;
+    // UA.5: `std::meta::Enum` builtin marker bound (all user `enum` types).
+    bool enum_bound = false;
     // c7 slice 5 (D737): a bound's written interface args (`T: ops::Mul<f32>`), parallel to
     // `bounds` (null = none written); the checker's resolved ones parallel `interfaces`
     // (leading written args only; the rest take the interface defaults, `Self` = the type).
@@ -1381,14 +1383,18 @@ struct Stmt {
         bool allow_ref = false;
     };
     std::shared_ptr<const Destructure> destructure;
-    // UA.2: `const for [<F: Bounds>] (f in meta::fields<T>()) { body }`.
+    // UA.2 / UA.5: `const for [<F: Bounds>] (f in meta::fields<T>() | meta::variants<E>() |
+    // v.fields()) { body }`.
     struct ConstForInfo {
+        enum class Kind : uint8_t { Fields, Variants, VariantFields };
+        Kind kind = Kind::Fields;
         std::string var_name;
         Span var_span;
         std::string param_name;
         std::vector<GenericParam> bounds;
         Type target_type;
         Type field_type;
+        int parent_variant_symbol = -1;
     };
     std::shared_ptr<ConstForInfo> const_for;
     std::optional<Type> annotation;
@@ -1673,6 +1679,7 @@ struct Function {
     // with `{ .. }`, and per-conformance `default_needs_record` when `Self` hits `meta::Record`.
     bool default_body_template = false;
     bool default_needs_record = false;
+    bool default_needs_enum = false;
     bool has_default_body = false;
     Function* default_template = nullptr;
     // Parser recovery (R3b.2, D227). placeholder: the signature failed to parse; the name is
@@ -3092,8 +3099,9 @@ void index_declarations(const Program& program, size_t unit, ResolutionIndex& in
 // Resolves a type path exactly as the checker would inside `unit`; no diagnostics remain.
 std::optional<SymbolReference> resolve_type_reference(Program& program, size_t unit,
                                                       const std::string& name);
-// UA.2 (checker.cpp -> instances.cpp): shared meta reflection queries and constant cloning.
+// UA.2 / UA.5 (checker.cpp -> instances.cpp): shared meta reflection queries and constant cloning.
 bool is_meta_record(const Program& program, const Type& type);
+bool is_meta_enum(const Program& program, const Type& type);
 std::string const_for_bound_miss(const Program& program, const GenericParam& param,
                                  const Type& field_type);
 uint64_t meta_field_offset(const Program& program, const Type& type, size_t field_index);

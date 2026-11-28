@@ -6513,8 +6513,19 @@ class BorrowChecker {
             // anchor's loans, like a call's `from` input), else its pointer's own place (scoped
             // like `&p`), so storing or returning it past that source is E0204.
             // H2.3b: `bytes_of[_mut](&v)` borrows its reference operand the same way (an anchor).
+            // UA.5: `meta_variant_field[_mut](&e)` borrows `&E` into `&F?` / `&mut F?`.
             const bool bytes_view =
-                e.kind == Expr::PointerMethod && (e.text == "bytes_of" || e.text == "bytes_of_mut");
+                e.kind == Expr::PointerMethod &&
+                (e.text == "bytes_of" || e.text == "bytes_of_mut" ||
+                 e.text == "meta_variant_field" || e.text == "meta_variant_field_mut");
+            if (e.kind == Expr::PointerMethod && e.text == "meta_variant_is") {
+                const auto& arg = *e.args[0];
+                const bool reborrow =
+                    arg.kind == Expr::Name && arg.type.form == Type::MutableReference;
+                auto target = expression(arg, state, reborrow);
+                result.moves.insert(target.moves.begin(), target.moves.end());
+                return result;
+            }
             if (e.kind == Expr::PointerMethod && e.text == "from_raw_parts_split") {
                 // DF.3c (D772): the split anchor. The named anchor is read, not moved; the
                 // owner stays borrowed (writing it while a view lives is E0202) and a view
@@ -6560,7 +6571,8 @@ class BorrowChecker {
             }
             if (e.kind == Expr::PointerMethod &&
                 (bytes_view || e.text == "from_raw_parts" || e.text == "from_raw_parts_mut")) {
-                const bool mut = e.text == "from_raw_parts_mut" || e.text == "bytes_of_mut";
+                const bool mut = e.text == "from_raw_parts_mut" || e.text == "bytes_of_mut" ||
+                                 e.text == "meta_variant_field_mut";
                 const bool anchored = bytes_view || e.args.size() == 3;
                 if (anchored) {
                     // A `&mut` local anchor is reborrowed like a call argument, not moved.
@@ -6582,7 +6594,11 @@ class BorrowChecker {
                             place.ignore_local = arg.symbol;
                             place.held_limit = start;
                         }
-                        result.references.add(borrow(e, place, mut && place.mut, state));
+                        auto out = borrow(e, place, mut && place.mut, state);
+                        if (e.text == "meta_variant_field" || e.text == "meta_variant_field_mut") {
+                            out.at = {optional_payload};
+                        }
+                        result.references.add(out);
                     }
                 } else {
                     // places() evaluates index operands and borrow() reports a moved-from place

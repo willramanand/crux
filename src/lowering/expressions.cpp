@@ -708,6 +708,16 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             atomic_operation(e, &dest);
             return;
         }
+        if (e.text == "meta_variant_field" || e.text == "meta_variant_field_mut") {
+            const auto target = referent(*e.args[0], e.cast_type);
+            const auto tag = fn.load(fn.field(target, 0));
+            const auto present =
+                fn.icmp(Pred::Eq, tag, fn.integer(types.i32(), std::to_string(e.symbol)));
+            const auto payload =
+                fn.field(target, static_cast<size_t>(e.symbol) + 1, e.field_indices[0]);
+            optional_pointer(dest, e.type, present, payload.value(types));
+            return;
+        }
         if (e.text.starts_with("read")) {
             // H2.2b slice 2 (D663, A15): a bitwise copy out of `*p`; the pointee keeps its
             // bytes, so the caller owns the only live copy by contract.
@@ -1687,6 +1697,11 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         fn.store(value, slot);
         fn.black_box_barrier(slot.value(types));
         return fn.load(slot);
+    }
+    if (op == "meta_variant_is") {
+        const auto target = referent(*e.args[0], e.cast_type);
+        const auto tag = fn.load(fn.field(target, 0));
+        return fn.icmp(Pred::Eq, tag, fn.integer(types.i32(), std::to_string(e.symbol)));
     }
     auto base = expression(*e.args[0]);
     if (op == "cast" || op == "cast_mut" || op == "cast_const") {

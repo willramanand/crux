@@ -401,12 +401,16 @@ class Instantiator {
     bool expanding_concrete = false;
     bool preserve_place = false;
     std::map<int, const Expr*> const_struct_bindings;
-    // UA.2: active `const for` expansion scopes and per-iteration symbol remapping.
+    // UA.2 / UA.5: active `const for` expansion scopes and per-iteration symbol remapping.
     struct MetaScope {
+        enum class Kind : uint8_t { StructField, Variant, VariantField };
+        Kind kind = Kind::StructField;
         int var_symbol = -1;
         std::string param_name;
         Type target_type;
         const Structure* structure = nullptr;
+        const Enumeration* enumeration = nullptr;
+        size_t variant_index = 0;
         size_t field_index = 0;
         Type field_type;
         std::string site_module;
@@ -451,6 +455,9 @@ class Instantiator {
             // D475: a projection `T.Name` maps through T's argument's impl.
             const auto parts = projection_parts(t);
             for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
+                if (it->kind == MetaScope::Kind::Variant) {
+                    continue;
+                }
                 if (parts && it->param_name == parts->first) {
                     Type projected =
                         project_associated(program, it->bound_param, it->field_type, t);
@@ -1000,8 +1007,79 @@ class Instantiator {
         }
         return nullptr;
     }
+    E rewrite_meta_variant_call(const Expr& e, const std::string& method, const MetaScope& scope) {
+        const Variant& var = scope.enumeration->variants[scope.variant_index];
+        auto make_bool = [&](bool val) {
+            auto b = std::make_unique<Expr>();
+            b->kind = Expr::Boolean;
+            b->span = e.span;
+            b->text = val ? "true" : "false";
+            b->constant = Wide{val ? 1 : 0};
+            b->type = Type{"bool"};
+            return b;
+        };
+        if (method == "Variant.name") {
+            auto s = std::make_unique<Expr>();
+            s->kind = Expr::Integer;
+            s->literal = Expr::Literal::Text;
+            s->span = e.span;
+            s->text = var.name;
+            s->type = substitute(e.type);
+            return s;
+        }
+        if (method == "Variant.tag") {
+            auto u = std::make_unique<Expr>();
+            u->kind = Expr::Integer;
+            u->literal = Expr::Literal::Number;
+            u->span = e.span;
+            u->text = std::to_string(scope.variant_index);
+            u->constant = Wide{scope.variant_index};
+            u->type = Type{"usize"};
+            return u;
+        }
+        if (method == "Variant.has") {
+            const Type ann = substitute(e.instance_call->args[1]);
+            const bool found =
+                std::ranges::any_of(var.user_annotations, [&](const UserAnnotation& ua) {
+                    return ua.resolved_struct == ann.name.str();
+                });
+            return make_bool(found);
+        }
+        if (method == "Variant.annotation") {
+            const Type ann = substitute(e.instance_call->args[1]);
+            const Type opt_type = substitute(e.type);
+            for (const auto& ua : var.user_annotations) {
+                if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
+                    auto p = std::make_unique<Expr>();
+                    p->kind = Expr::Present;
+                    p->span = e.span;
+                    p->type = opt_type;
+                    p->args.push_back(clone_constant_expr(*ua.evaluated, e.span));
+                    return p;
+                }
+            }
+            auto n = std::make_unique<Expr>();
+            n->kind = Expr::Null;
+            n->span = e.span;
+            n->type = opt_type;
+            return n;
+        }
+        // Variant.is(e: &E): bool
+        auto p = std::make_unique<Expr>();
+        p->kind = Expr::PointerMethod;
+        p->span = e.span;
+        p->text = "meta_variant_is";
+        p->type = Type{"bool"};
+        p->symbol = static_cast<int>(scope.variant_index);
+        p->cast_type = scope.target_type;
+        p->args.push_back(clone(*e.args[1]));
+        return p;
+    }
     E rewrite_meta_field_call(const Expr& e, const std::string& method, const MetaScope& scope) {
-        const Field& fld = scope.structure->fields[scope.field_index];
+        const Field& fld =
+            scope.kind == MetaScope::Kind::VariantField
+                ? scope.enumeration->variants[scope.variant_index].fields[scope.field_index]
+                : scope.structure->fields[scope.field_index];
         auto make_bool = [&](bool val) {
             auto b = std::make_unique<Expr>();
             b->kind = Expr::Boolean;
@@ -1097,6 +1175,41 @@ class Instantiator {
             const bool is_mut = method == "Field.get_mut";
             return make_borrow(is_mut, substitute(e.type));
         }
+        if (method == "Field.get_in" || method == "Field.get_mut_in") {
+            auto pm = std::make_unique<Expr>();
+            pm->kind = Expr::PointerMethod;
+            pm->span = e.span;
+            pm->text =
+                method == "Field.get_mut_in" ? "meta_variant_field_mut" : "meta_variant_field";
+            pm->type = substitute(e.type);
+            pm->symbol = static_cast<int>(scope.variant_index);
+            pm->field_indices = {scope.field_index};
+            pm->cast_type = scope.target_type;
+            pm->args.push_back(clone(*e.args[1]));
+            return pm;
+        }
+        if (method == "Field.get_if_in" || method == "Field.get_mut_if_in") {
+            const Type want = substitute(e.instance_call->args[2]);
+            const Type opt_type = substitute(e.type);
+            if (scope.field_type == want) {
+                auto pm = std::make_unique<Expr>();
+                pm->kind = Expr::PointerMethod;
+                pm->span = e.span;
+                pm->text = method == "Field.get_mut_if_in" ? "meta_variant_field_mut"
+                                                           : "meta_variant_field";
+                pm->type = opt_type;
+                pm->symbol = static_cast<int>(scope.variant_index);
+                pm->field_indices = {scope.field_index};
+                pm->cast_type = scope.target_type;
+                pm->args.push_back(clone(*e.args[1]));
+                return pm;
+            }
+            auto n = std::make_unique<Expr>();
+            n->kind = Expr::Null;
+            n->span = e.span;
+            n->type = opt_type;
+            return n;
+        }
         const bool is_mut = method == "Field.get_mut_if";
         const Type want = substitute(e.instance_call->args[2]);
         const Type opt_type = substitute(e.type);
@@ -1133,15 +1246,28 @@ class Instantiator {
             e.instance_call->generic->builtin) {
             const size_t fn_unit = unit_of.at(e.instance_call->generic);
             if (program.units[fn_unit]->shipped_std &&
-                program.units[fn_unit]->module.name == "std.meta" &&
-                e.instance_call->generic->name.starts_with("Field.")) {
-                const MetaScope* scope =
-                    e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
-                if (!scope) {
-                    fail(current_unit, "E0805",
-                         "`meta::Field` method has no enclosing `const for` iteration", e.span);
+                program.units[fn_unit]->module.name == "std.meta") {
+                if (e.instance_call->generic->name.starts_with("Field.")) {
+                    const MetaScope* scope =
+                        e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+                    if (!scope || scope->kind == MetaScope::Kind::Variant) {
+                        fail(current_unit, "E0805",
+                             "`meta::Field` method has no enclosing `const for` iteration", e.span);
+                    }
+                    const MetaScope scope_copy = *scope;
+                    return rewrite_meta_field_call(e, e.instance_call->generic->name, scope_copy);
                 }
-                return rewrite_meta_field_call(e, e.instance_call->generic->name, *scope);
+                if (e.instance_call->generic->name.starts_with("Variant.")) {
+                    const MetaScope* scope =
+                        e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+                    if (!scope || scope->kind != MetaScope::Kind::Variant) {
+                        fail(current_unit, "E0805",
+                             "`meta::Variant` method has no enclosing `const for` iteration",
+                             e.span);
+                    }
+                    const MetaScope scope_copy = *scope;
+                    return rewrite_meta_variant_call(e, e.instance_call->generic->name, scope_copy);
+                }
             }
         }
         if (e.kind == Expr::Member && !keep_place && e.args.size() == 1 &&
@@ -1589,6 +1715,100 @@ class Instantiator {
     }
     S clone(const Stmt& s) {
         if (s.kind == Stmt::ConstFor && s.const_for && s.body) {
+            const std::string& site_module = program.units[current_unit]->module.name;
+            auto out = std::make_unique<Stmt>();
+            out->kind = Stmt::ConstFor;
+            out->span = s.span;
+            out->name = s.name;
+            out->label = s.label;
+            out->type = Type{"void"};
+            out->symbol = s.symbol;
+            if (s.const_for->kind == Stmt::ConstForInfo::Kind::Variants) {
+                const Type target = substitute(s.const_for->target_type);
+                if (!is_meta_enum(program, target)) {
+                    fail(request_unit, "E0102",
+                         "type " + display_type(target) +
+                             " does not implement meta::Enum (expected an `enum`)",
+                         s.span);
+                }
+                const auto found = program.enumerations->find(target.name);
+                if (found == program.enumerations->end()) {
+                    fail(request_unit, "E0102",
+                         "type " + display_type(target) + " is not a concrete enum", s.span);
+                }
+                const Enumeration* en = found->second;
+                for (size_t i = 0; i < en->variants.size(); ++i) {
+                    if (en->variants[i].inactive) {
+                        continue;
+                    }
+                    MetaScope scope;
+                    scope.kind = MetaScope::Kind::Variant;
+                    scope.var_symbol = s.symbol;
+                    scope.target_type = target;
+                    scope.enumeration = en;
+                    scope.variant_index = i;
+                    scope.site_module = site_module;
+                    meta_scopes.push_back(std::move(scope));
+                    symbol_remaps.emplace_back();
+                    out->statements.push_back(clone(*s.body));
+                    symbol_remaps.pop_back();
+                    meta_scopes.pop_back();
+                }
+                return out;
+            }
+            if (s.const_for->kind == Stmt::ConstForInfo::Kind::VariantFields) {
+                const MetaScope* parent = find_meta_scope(s.const_for->parent_variant_symbol);
+                if (!parent || parent->kind != MetaScope::Kind::Variant || !parent->enumeration) {
+                    fail(request_unit, "E0805",
+                         "`v.fields()` has no enclosing `meta::variants<E>()` iteration", s.span);
+                }
+                const Enumeration* parent_enum = parent->enumeration;
+                const size_t parent_variant_index = parent->variant_index;
+                const Type parent_target = parent->target_type;
+                const Variant& var = parent_enum->variants[parent_variant_index];
+                for (size_t i = 0; i < var.fields.size(); ++i) {
+                    const Field& field = var.fields[i];
+                    if (!s.const_for->bounds.empty()) {
+                        if (const auto why =
+                                const_for_bound_miss(program, s.const_for->bounds[0], field.type);
+                            !why.empty()) {
+                            std::string chain;
+                            for (const auto& step : instantiation_stack) {
+                                chain +=
+                                    (chain.empty() ? " (instantiation chain: " : " -> ") + step;
+                            }
+                            if (!chain.empty()) {
+                                chain += ')';
+                            }
+                            fail(request_unit, "E0806",
+                                 "variant '" + var.name + "' field '" + field.name + "' of " +
+                                     display_type(parent_target) +
+                                     " does not satisfy `const for` bound '" +
+                                     s.const_for->bounds[0].name + "': " + why + chain,
+                                 request_span);
+                        }
+                    }
+                    MetaScope scope;
+                    scope.kind = MetaScope::Kind::VariantField;
+                    scope.var_symbol = s.symbol;
+                    scope.param_name = s.const_for->param_name;
+                    scope.target_type = parent_target;
+                    scope.enumeration = parent_enum;
+                    scope.variant_index = parent_variant_index;
+                    scope.field_index = i;
+                    scope.field_type = field.type;
+                    scope.site_module = site_module;
+                    if (!s.const_for->bounds.empty()) {
+                        scope.bound_param = s.const_for->bounds[0];
+                    }
+                    meta_scopes.push_back(std::move(scope));
+                    symbol_remaps.emplace_back();
+                    out->statements.push_back(clone(*s.body));
+                    symbol_remaps.pop_back();
+                    meta_scopes.pop_back();
+                }
+                return out;
+            }
             const Type target = substitute(s.const_for->target_type);
             if (!is_meta_record(program, target)) {
                 fail(request_unit, "E0102",
@@ -1602,14 +1822,6 @@ class Instantiator {
                      "type " + display_type(target) + " is not a concrete struct", s.span);
             }
             const Structure* st = found->second;
-            const std::string& site_module = program.units[current_unit]->module.name;
-            auto out = std::make_unique<Stmt>();
-            out->kind = Stmt::ConstFor;
-            out->span = s.span;
-            out->name = s.name;
-            out->label = s.label;
-            out->type = Type{"void"};
-            out->symbol = s.symbol;
             for (size_t i = 0; i < st->fields.size(); ++i) {
                 const Field& field = st->fields[i];
                 if (!meta_field_visible(*st, field, site_module)) {
@@ -1634,6 +1846,7 @@ class Instantiator {
                     }
                 }
                 MetaScope scope;
+                scope.kind = MetaScope::Kind::StructField;
                 scope.var_symbol = s.symbol;
                 scope.param_name = s.const_for->param_name;
                 scope.target_type = target;

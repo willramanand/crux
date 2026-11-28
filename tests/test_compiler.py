@@ -40015,6 +40015,455 @@ fn main(): i32 {
         self.assertEqual(r2.returncode, 0, self.envelope(r2))
         self.assertEqual(subprocess.run([str(rekey_exe)]).returncode, 20)
 
+    def test_ua5_enum_variants(self):
+        # 1. Tagged-packet dispatch round trip + get_mut_in + enum default-body derivation + IR gate.
+        ua5_dir = WORK / 'ua5_pkg'
+        ua5_dir.mkdir(parents=True, exist_ok=True)
+        net_cx = ua5_dir / 'net.cx'
+        net_cx.write_text(
+            'module net;\n'
+            'import std::meta;\n'
+            '@meta::annotation("variant")\n'
+            'pub struct Tag {\n'
+            '    pub id: u32;\n'
+            '}\n'
+            '@meta::annotation("field")\n'
+            'pub struct Bits {\n'
+            '    pub bits: u8;\n'
+            '}\n'
+            '@meta::annotation("field")\n'
+            'pub struct Quant {\n'
+            '    pub bits: u8;\n'
+            '    pub min: f32;\n'
+            '    pub max: f32;\n'
+            '}\n'
+            'pub struct BitWriter {\n'
+            '    pub buf: u8[64];\n'
+            '    pub len: usize;\n'
+            '}\n'
+            'pub fn BitWriter.new(): BitWriter {\n'
+            '    return BitWriter { buf: [0; 64], len: 0 };\n'
+            '}\n'
+            'pub fn BitWriter.push_byte(self: &mut Self, b: u8) {\n'
+            '    if (self.len < 64) {\n'
+            '        self.buf[self.len] = b;\n'
+            '        self.len = self.len + 1;\n'
+            '    }\n'
+            '}\n'
+            'pub fn BitWriter.bits(self: &mut Self, v: u32, width: u8) {\n'
+            '    self.push_byte(width);\n'
+            '    self.push_byte((v & 255) as u8);\n'
+            '}\n'
+            'pub fn BitWriter.quantized(self: &mut Self, v: f32, width: u8, min_v: f32, max_v: f32) {\n'
+            '    self.push_byte(width);\n'
+            '    let norm = ((v - min_v) * 255.0) / (max_v - min_v);\n'
+            '    self.push_byte((norm as i32 & 255) as u8);\n'
+            '}\n'
+            'pub interface Encode {\n'
+            '    fn encode(self: &Self, w: &mut BitWriter);\n'
+            '}\n'
+            'u16 impl Encode;\n'
+            'pub fn u16.encode(self: &Self, w: &mut BitWriter) {\n'
+            '    w.push_byte((*self & 255) as u8);\n'
+            '    w.push_byte(((*self >> 8) & 255) as u8);\n'
+            '}\n'
+            'u32 impl Encode;\n'
+            'pub fn u32.encode(self: &Self, w: &mut BitWriter) {\n'
+            '    w.bits(*self, 32);\n'
+            '}\n'
+            'f32 impl Encode;\n'
+            'pub fn f32.encode(self: &Self, w: &mut BitWriter) {\n'
+            '    w.quantized(*self, 32, -100.0, 100.0);\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        src = ua5_dir / 'main.cx'
+        src.write_text(
+            'module main;\n'
+            'import std::meta;\n'
+            'import std::string::StringView;\n'
+            'import net;\n'
+            'import net::BitWriter;\n'
+            'import net::Encode;\n'
+            'pub interface PacketEncode {\n'
+            '    fn pack(self: &Self, w: &mut BitWriter) {\n'
+            '        const for (v in meta::variants<Self>()) {\n'
+            '            if (v.is(self)) {\n'
+            '                w.push_byte(v.tag() as u8);\n'
+            '                const for <F: Encode>(f in v.fields()) {\n'
+            '                    if let pf = f.get_in(self) {\n'
+            '                        (*pf).encode(w);\n'
+            '                    }\n'
+            '                }\n'
+            '                break;\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+            'pub enum Packet impl PacketEncode {\n'
+            '    @net::Tag { id: 1 } walk { @net::Bits { bits: 6 } pub entity: u32, @net::Quant { bits: 12, min: -64.0, max: 64.0 } pub x: f32 },\n'
+            '    @net::Tag { id: 2 } hit { pub damage: u16 },\n'
+            '    @net::Tag { id: 3 } ping,\n'
+            '}\n'
+            'pub fn write_packet<E: meta::Enum>(w: &mut BitWriter, pkt: &E) {\n'
+            '    const for (v in meta::variants<E>()) {\n'
+            '        if (v.is(pkt)) {\n'
+            '            if let t = v.annotation<net::Tag>() {\n'
+            '                w.bits(t.id, 4);\n'
+            '            } else {\n'
+            '                w.bits(v.tag() as u32, 4);\n'
+            '            }\n'
+            '            const for <F: Encode>(f in v.fields()) {\n'
+            '                if (f.has<net::Quant>() && f.is<f32>()) {\n'
+            '                    if let q = f.annotation<net::Quant>() {\n'
+            '                        if let px = f.get_if_in<f32>(pkt) {\n'
+            '                            w.quantized(*px, q.bits, q.min, q.max);\n'
+            '                        }\n'
+            '                    }\n'
+            '                } else if (f.has<net::Bits>() && f.is<u32>()) {\n'
+            '                    if let b = f.annotation<net::Bits>() {\n'
+            '                        if let pu = f.get_if_in<u32>(pkt) {\n'
+            '                            w.bits(*pu, b.bits);\n'
+            '                        }\n'
+            '                    }\n'
+            '                } else {\n'
+            '                    if let pf = f.get_in(pkt) {\n'
+            '                        (*pf).encode(w);\n'
+            '                    }\n'
+            '                }\n'
+            '            }\n'
+            '            break;\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+            'pub fn write_packet_hand(w: &mut BitWriter, pkt: &Packet) {\n'
+            '    match pkt {\n'
+            '        .walk { entity: entity, x: x } => {\n'
+            '            w.bits(1, 4);\n'
+            '            w.bits(*entity, 6);\n'
+            '            w.quantized(*x, 12, -64.0, 64.0);\n'
+            '        },\n'
+            '        .hit { damage: damage } => {\n'
+            '            w.bits(2, 4);\n'
+            '            (*damage).encode(w);\n'
+            '        },\n'
+            '        .ping => {\n'
+            '            w.bits(3, 4);\n'
+            '        },\n'
+            '    }\n'
+            '}\n'
+            'pub fn variant_name<E: meta::Enum>(pkt: &E): StringView {\n'
+            '    const for (v in meta::variants<E>()) {\n'
+            '        if (v.is(pkt)) {\n'
+            '            if (v.has<net::Tag>()) {\n'
+            '                return v.name();\n'
+            '            }\n'
+            '            return v.name();\n'
+            '        }\n'
+            '    }\n'
+            '    return "";\n'
+            '}\n'
+            'pub fn bump_damage<E: meta::Enum>(pkt: &mut E, delta: u16): u16 {\n'
+            '    const for (v in meta::variants<E>()) {\n'
+            '        if (v.is(&*pkt)) {\n'
+            '            const for (f in v.fields()) {\n'
+            '                if let d = f.get_mut_if_in<u16>(pkt) {\n'
+            '                    *d = *d + delta;\n'
+            '                    return *d;\n'
+            '                }\n'
+            '            }\n'
+            '            return 0;\n'
+            '        }\n'
+            '    }\n'
+            '    return 0;\n'
+            '}\n'
+            'pub fn bump_first_mut<E: meta::Enum>(pkt: &mut E, delta: u16): bool {\n'
+            '    const for (v in meta::variants<E>()) {\n'
+            '        if (v.is(&*pkt)) {\n'
+            '            const for (f in v.fields()) {\n'
+            '                if let m = f.get_mut_in(pkt) {\n'
+            '                    return delta == 1;\n'
+            '                }\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '    return false;\n'
+            '}\n'
+            'fn str_eq(a: StringView, b: StringView): bool {\n'
+            '    if (a.byte_len() != b.byte_len()) { return false; }\n'
+            '    for (i in 0..a.byte_len()) { if (a.byte(i) != b.byte(i)) { return false; } }\n'
+            '    return true;\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    let p1 = Packet.walk { entity: 17, x: 0.0 };\n'
+            '    var p2 = Packet.hit { damage: 300 };\n'
+            '    let p3 = Packet.ping;\n'
+            '    var w1 = BitWriter.new();\n'
+            '    var wh1 = BitWriter.new();\n'
+            '    write_packet(&mut w1, &p1);\n'
+            '    write_packet_hand(&mut wh1, &p1);\n'
+            '    if (w1.len != wh1.len) { return 1; }\n'
+            '    for (i in 0..w1.len) { if (w1.buf[i] != wh1.buf[i]) { return 2; } }\n'
+            '    var w2 = BitWriter.new();\n'
+            '    var wh2 = BitWriter.new();\n'
+            '    write_packet(&mut w2, &p2);\n'
+            '    write_packet_hand(&mut wh2, &p2);\n'
+            '    if (w2.len != wh2.len) { return 3; }\n'
+            '    for (i in 0..w2.len) { if (w2.buf[i] != wh2.buf[i]) { return 4; } }\n'
+            '    var w3 = BitWriter.new();\n'
+            '    var wh3 = BitWriter.new();\n'
+            '    write_packet(&mut w3, &p3);\n'
+            '    write_packet_hand(&mut wh3, &p3);\n'
+            '    if (w3.len != wh3.len) { return 5; }\n'
+            '    for (i in 0..w3.len) { if (w3.buf[i] != wh3.buf[i]) { return 6; } }\n'
+            '    if (!str_eq(variant_name(&p1), "walk")) { return 7; }\n'
+            '    if (!str_eq(variant_name(&p2), "hit")) { return 8; }\n'
+            '    if (!str_eq(variant_name(&p3), "ping")) { return 9; }\n'
+            '    if (bump_damage(&mut p2, 42) != 342) { return 10; }\n'
+            '    var p1_mut = Packet.walk { entity: 3, x: 1.0 };\n'
+            '    if (bump_damage(&mut p1_mut, 5) != 0) { return 11; }\n'
+            '    if (!bump_first_mut(&mut p2, 1)) { return 12; }\n'
+            '    var wd = BitWriter.new();\n'
+            '    p2.pack(&mut wd);\n'
+            '    if (wd.len != 3 || wd.buf[0] != 1) { return 13; }\n'
+            '    let val = (wd.buf[1] as u16) | ((wd.buf[2] as u16) << 8);\n'
+            '    if (val != 342) { return 14; }\n'
+            '    return 0;\n'
+            '}\n',
+        )
+
+        def build_and_run_ua5(tag, opt_flag):
+            exe = WORK / f'ua5-{tag}.exe'
+            cache = WORK / f'ua5-cache-{tag}'
+            if cache.exists():
+                shutil.rmtree(cache)
+            res = self.invoke('build', src, opt_flag, '--emit-llvm', '-o', exe,
+                              '--cache-root', cache, '--format', 'json')
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace')
+            self.assertEqual(run.returncode, 0, f'{tag}: rc={run.returncode}\n{run.stdout}\n{run.stderr}')
+            ir_files = []
+            for path in (cache / 'cache').glob('*/metadata.json'):
+                if Path(json.loads(path.read_text())['output']) == exe:
+                    ir_files = sorted((path.parent / 'ir').glob('*.ll'), key=lambda p: int(p.stem))
+                    break
+            self.assertTrue(ir_files, f'missing IR files for {tag}')
+            return ir_files
+
+        ir_o0 = build_and_run_ua5('o0', '--opt-level=0')
+        ir_o2 = build_and_run_ua5('o2', '--opt-level=2')
+
+        def extract_define(text, predicate):
+            for m in re.finditer(r'(?m)^define [^\n]*@"?([^\s"(]+)"?\([^\n]*\{\n.*?\n\}', text, re.S):
+                if predicate(m.group(1), m.group(0)):
+                    return m.group(1), m.group(0)
+            return None
+
+        def find_pair(ir_files):
+            meta_hit = None
+            hand_hit = None
+            for p in ir_files:
+                txt = p.read_text(encoding='utf-8', errors='replace')
+                if not meta_hit:
+                    found = extract_define(
+                        txt, lambda sym, _b: sym.startswith('crux_fn_main$write_packet$g'))
+                    if found:
+                        meta_hit = (p, found[0], found[1])
+                if not hand_hit:
+                    found = extract_define(txt, lambda sym, _b: sym == 'crux_fn_main$write_packet_hand')
+                    if found:
+                        hand_hit = (p, found[0], found[1])
+            self.assertIsNotNone(meta_hit, 'missing monomorphized write_packet<Packet>')
+            self.assertIsNotNone(hand_hit, 'missing write_packet_hand')
+            return meta_hit, hand_hit
+
+        (_, meta_sym, meta_o0), (_, hand_sym, hand_o0) = find_pair(ir_o0)
+        # O0 IR gate: no loops/tables, exact same BitWriter call list & literal constant args.
+        self.assertNotRegex(meta_o0, r'getelementptr[^\n]*@')
+        labels0 = [bm.group(1) for bm in re.finditer(r'(?m)^("?[\w.$]+"?):', meta_o0)]
+        pos0 = {lbl: idx for idx, lbl in enumerate(labels0)}
+        cur_lbl = None
+        for line in meta_o0.splitlines():
+            bm = re.match(r'^("?[\w.$]+"?):', line)
+            if bm:
+                cur_lbl = bm.group(1)
+                continue
+            for jm in re.finditer(r'label %("?[\w.$]+"?)', line):
+                tgt = jm.group(1)
+                if cur_lbl in pos0 and tgt in pos0:
+                    self.assertGreater(pos0[tgt], pos0[cur_lbl], meta_o0)
+
+        def call_signature(ir_body):
+            calls = []
+            for line in ir_body.splitlines():
+                cm = re.search(r'\bcall void @"?([^\s"(]+)"?\(([^)]*)\)', line)
+                if not cm:
+                    continue
+                callee = cm.group(1)
+                args = [a.strip() for a in cm.group(2).split(',')]
+                const_args = [re.sub(r'\s+', ' ', a) for a in args if not a.startswith('ptr ')
+                              and '%' not in a]
+                calls.append((callee, const_args))
+            return calls
+
+        meta_calls = call_signature(meta_o0)
+        hand_calls = call_signature(hand_o0)
+        self.assertEqual(meta_calls, hand_calls)
+        self.assertEqual(
+            meta_calls,
+            [
+                ('crux_fn_net$BitWriter.bits', ['i32 1', 'i8 4']),
+                ('crux_fn_net$BitWriter.bits', ['i8 6']),
+                ('crux_fn_net$BitWriter.quantized',
+                 ['i8 12', 'float 0xC050000000000000', 'float 0x4050000000000000']),
+                ('crux_fn_net$BitWriter.bits', ['i32 2', 'i8 4']),
+                ('crux_fn_net$u16.encode', []),
+                ('crux_fn_net$BitWriter.bits', ['i32 3', 'i8 4']),
+            ],
+        )
+
+        # O2 IR gate: optimize via clang -O2 and verify single tag dispatch & identical calls/constants.
+        clang_bin = shutil.which('clang')
+        if not clang_bin and os.name == 'nt':
+            candidate = Path(r'C:\Program Files\LLVM\bin\clang.exe')
+            if candidate.exists():
+                clang_bin = str(candidate)
+        self.assertTrue(clang_bin, 'clang not found for O2 IR equivalence gate')
+
+        (meta_ll2, _, _), (hand_ll2, _, _) = find_pair(ir_o2)
+        opt_ir = {}
+        for ll_path in {meta_ll2, hand_ll2}:
+            opt_ll = WORK / f'ua5-opt-{ll_path.stem}.ll'
+            r1 = subprocess.run([clang_bin, '-x', 'ir', '-O2', '-S', '-emit-llvm', str(ll_path), '-o', str(opt_ll)],
+                                capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            opt_ir[ll_path] = opt_ll.read_text(encoding='utf-8', errors='replace')
+
+        _, meta_o2 = extract_define(opt_ir[meta_ll2], lambda sym, _b: sym == meta_sym)
+        _, hand_o2 = extract_define(opt_ir[hand_ll2], lambda sym, _b: sym == hand_sym)
+        self.assertEqual(call_signature(meta_o2), call_signature(hand_o2))
+        # At O2, LLVM collapses the unrolled `if (v.is(pkt))` chain into a single `switch i32` on
+        # the enum discriminant (matching `match pkt`), with identical constant header bytes stored
+        # (`4, 1, 6, 12, 4, 2, 4, 3`) and no static dispatch tables.
+        self.assertRegex(meta_o2, r'\bswitch i32\b', meta_o2)
+        self.assertRegex(hand_o2, r'\bswitch i32\b', hand_o2)
+        self.assertEqual(
+            re.findall(r'store i8 (\d+), ptr', meta_o2),
+            re.findall(r'store i8 (\d+), ptr', hand_o2),
+        )
+        self.assertNotRegex(meta_o2, r'@\.table|select.*ptr')
+
+        # 2. Negative diagnostic checks for meta::variants, Variant, and meta::Enum.
+        bad_cases = [
+            (
+                'ua5_bad_struct.cx',
+                'module main; import std::meta;\n'
+                'struct S { pub a: u32; }\n'
+                'fn main(): i32 {\n'
+                '    const for (v in meta::variants<S>()) { }\n'
+                '    return 0;\n'
+                '}\n',
+                'E0102',
+                'meta::Enum',
+            ),
+            (
+                'ua5_bad_outside_variants.cx',
+                'module main; import std::meta;\n'
+                'enum E { a, b }\n'
+                'fn main(): i32 { meta::variants<E>(); return 0; }\n',
+                'E0805',
+                'meta::variants',
+            ),
+            (
+                'ua5_bad_outside_vfields.cx',
+                'module main; import std::meta;\n'
+                'enum E { a { pub x: u32 } }\n'
+                'fn main(): i32 {\n'
+                '    const for (v in meta::variants<E>()) { v.fields(); }\n'
+                '    return 0;\n'
+                '}\n',
+                'E0805',
+                'v.fields()',
+            ),
+            (
+                'ua5_bad_get_on_variant.cx',
+                'module main; import std::meta;\n'
+                'enum E { a { pub x: u32 } }\n'
+                'fn check(e: &E) {\n'
+                '    const for (v in meta::variants<E>()) {\n'
+                '        const for (f in v.fields()) {\n'
+                '            discard f.get(e);\n'
+                '        }\n'
+                '    }\n'
+                '}\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0805',
+                'get_in',
+            ),
+            (
+                'ua5_bad_get_in_on_struct.cx',
+                'module main; import std::meta;\n'
+                'struct S { pub x: u32; }\n'
+                'fn check(s: &S) {\n'
+                '    const for (f in meta::fields<S>()) {\n'
+                '        discard f.get_in(s);\n'
+                '    }\n'
+                '}\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0805',
+                'Field.get_in',
+            ),
+            (
+                'ua5_bad_bound.cx',
+                'module main; import std::meta;\n'
+                'interface Need {}\n'
+                'struct Bad { pub x: u32; }\n'
+                'enum E { a { pub b: Bad } }\n'
+                'fn dump<T: meta::Enum>() {\n'
+                '    const for (v in meta::variants<T>()) {\n'
+                '        const for <F: Need>(f in v.fields()) { }\n'
+                '    }\n'
+                '}\n'
+                'fn main(): i32 { dump<E>(); return 0; }\n',
+                'E0806',
+                "variant 'a' field 'b'",
+            ),
+            (
+                'ua5_bad_manual_enum.cx',
+                'module main; import std::meta;\n'
+                'enum E impl meta::Enum { a }\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0102',
+                'meta::Enum',
+            ),
+            (
+                'ua5_bad_non_ann.cx',
+                'module main; import std::meta;\n'
+                'struct PlainS { pub x: u8; }\n'
+                'enum E { a }\n'
+                'fn main(): i32 {\n'
+                '    const for (v in meta::variants<E>()) {\n'
+                '        discard v.annotation<PlainS>();\n'
+                '    }\n'
+                '    return 0;\n'
+                '}\n',
+                'E0801',
+                '@meta::annotation',
+            ),
+        ]
+        for fname, code, want_code, want_sub in bad_cases:
+            p = WORK / fname
+            p.write_text(code, encoding='utf-8')
+            r = self.invoke('check', p, '--format', 'json')
+            self.assertNotEqual(r.returncode, 0, fname)
+            diags = json.loads(r.stdout).get('diagnostics', [])
+            self.assertTrue(
+                any(d.get('code') == want_code and want_sub in d.get('message', '') for d in diags),
+                f'{fname}: {diags}',
+            )
+
+
 
 
 

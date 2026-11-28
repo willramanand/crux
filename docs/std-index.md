@@ -64,7 +64,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
-- `std::meta` (15 items, `stdlib/std/meta.cx`)
+- `std::meta` (27 items, `stdlib/std/meta.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -1660,9 +1660,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Record` | interface | `pub interface Record` | Marker interface implemented by every `struct` and `c struct`. |
+| `Enum` | interface | `pub interface Enum` | Marker interface implemented by every Crux `enum`. |
 | `Field` | struct | `pub struct Field<linear ref T, linear ref F>` | Compile-time descriptor for a single field of `T`, with field type `F`. |
-| `Variant` | struct | `pub struct Variant<ref E>` | Compile-time descriptor for a single variant of enum `E`. |
+| `Variant` | struct | `pub struct Variant<linear ref E>` | Compile-time descriptor for a single variant of enum `E`. |
 | `fields` | fn | `pub fn fields<ref T: Record>()` | Returns the compile-time field sequence of record `T`. |
+| `variants` | fn | `pub fn variants<linear ref E: Enum>()` | Returns the compile-time variant sequence of enum `E`. |
 | `has_hidden` | fn | `pub fn has_hidden<ref T: Record>(): bool` | Returns `true` if `T` has any non-`pub` fields hidden from external callers. |
 | `Field.name` | fn | `pub fn Field.name(self: Self): StringView` | Returns the field's declared identifier. |
 | `Field.index` | fn | `pub fn Field.index(self: Self): usize` | Returns the zero-based declaration index of the field within `T`. |
@@ -1674,6 +1676,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Field.get_mut` | fn | `pub fn Field.get_mut(self: Self, v: &mut T): &mut F from v` | Projects a mutable reference to this field from `&mut T`. |
 | `Field.get_if` | fn | `pub fn Field.get_if<ref X>(self: Self, v: &T): &X? from v` | Projects a shared reference when `F` is `X`, or `nil` otherwise. |
 | `Field.get_mut_if` | fn | `pub fn Field.get_mut_if<ref X>(self: Self, v: &mut T): &mut X? from v` | Projects a mutable reference when `F` is `X`, or `nil` otherwise. |
+| `Field.get_in` | fn | `pub fn Field.get_in(self: Self, v: &T): &F? from v` | Projects a shared reference to this variant payload field from `&E`, or `nil` if `v` holds another variant. |
+| `Field.get_mut_in` | fn | `pub fn Field.get_mut_in(self: Self, v: &mut T): &mut F? from v` | Projects a mutable reference to this variant payload field from `&mut E`, or `nil` if `v` holds another variant. |
+| `Field.get_if_in` | fn | `pub fn Field.get_if_in<ref X>(self: Self, v: &T): &X? from v` | Projects a shared reference to this variant payload field when `F` is `X` and `v` holds this variant, or `nil` otherwise. |
+| `Field.get_mut_if_in` | fn | `pub fn Field.get_mut_if_in<ref X>(self: Self, v: &mut T): &mut X? from v` | Projects a mutable reference to this variant payload field when `F` is `X` and `v` holds this variant, or `nil` otherwise. |
+| `Variant.name` | fn | `pub fn Variant.name(self: Self): StringView` | Returns the variant's declared identifier. |
+| `Variant.tag` | fn | `pub fn Variant.tag(self: Self): usize` | Returns the zero-based declaration tag index of the variant within `E`. |
+| `Variant.annotation` | fn | `pub fn Variant.annotation<ref A>(self: Self): A?` | Returns the attached user annotation value of type `A`, or `nil` if absent. |
+| `Variant.has` | fn | `pub fn Variant.has<ref A>(self: Self): bool` | Returns `true` if the variant carries a user annotation of type `A`. |
+| `Variant.is` | fn | `pub fn Variant.is(self: Self, e: &E): bool` | Returns `true` if enum value `e` currently holds this variant. |
+| `Variant.fields` | fn | `pub fn Variant.fields(self: Self)` | Returns the compile-time payload field sequence of this variant. |
 
 ## `std::ops`
 
