@@ -190,7 +190,7 @@ AST_BOUNDS = {
     "depth": "deeper than", "enum": "out of range", "flag": "bool value", "type": "lacks a part",
     "recipe": "recipe", "ref": "outside the tree", "diag": "past its words",
     "diag-text": "diagnostic text out of bounds", "diag-code": "diagnostic code",
-    "null-column": "without node columns", "pattern-kind": "sub-kind 6 out of range",
+    "null-column": "without node columns", "pattern-kind": "sub-kind 7 out of range",
     "tuple-arity": "lacks a part",
 }
 
