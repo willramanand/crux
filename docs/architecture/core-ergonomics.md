@@ -528,5 +528,20 @@ Calls:
 - Tests (`tests/test_compiler.py`): `test_l2_2_struct_and_nested_destructuring`,
   `test_l2_2_for_destructuring_and_enumerate`, `test_l2_2_match_tuple_and_struct_patterns`, plus updated math
   & fast-math tests (`test_float_math_*`, `test_fast_math_*`).
-- Not done yet (next batch):
-  - `L2.3`: LSP hover / completion, `fmt-cx`, tree-sitter / VS Code / Zed grammars.
+
+### L2 slice 3 (`l2-3`: tooling — LSP, formatter/`fmt-cx`, editor grammars)
+
+- LSP (`src/checker.cpp`, `src/parser.cpp`, `src/lsp/features_completion.cpp`, `src/lsp/features_navigation.cpp`):
+  tuple element hover and `.0`/`.1` dot-completion (`index_member`, `Collector::members`), renamed/nested field
+  links (`splice_pattern_elements` span fix, `check_destructure`, `check_match_subpattern`), tuple type-slot
+  completion (`type_slot` resetting `commas` inside `(`), `for ((i, x) in ...)` head completion (`probe_texts`
+  and `enumerate`), and tuple filtering in `type_definition`. Tested in `test_l2_3_tuples_hover_and_completion`.
+- Formatter & `fmt-cx` (`src/formatter.cpp`, `tools/fmt-cx/writer.cx`, `tools/fmt-cx/layout.cx`): tuple types
+  `(A, B)`, tuple literals `(a, b)`, `.0`/`.0.1`/`.0.x` chains, destructuring bindings, `for-in` patterns,
+  `match` tuple/struct patterns, negative pattern signs in `(-1, { x: -2 })`, and tuple-paren vs call-paren
+  spacing (`space_between`). Tested in `test_formatter.py::test_tuples_and_destructuring_patterns` and
+  `test_fmt_cx.py`.
+- Editor grammars (`editors/tree-sitter-crux`, `editors/vscode`, `editors/zed`): tuple types, tuple literals,
+  tuple/struct destructuring, `for`-in pattern heads, `match` tuple/struct patterns, `..` rest patterns, and
+  element access `.0`/`.0.1`/`.0.x`, verified via `tree-sitter test` (84/84), VS Code `npm test`, and
+  `scripts/check-editor-grammars.py` queries/corpus.
