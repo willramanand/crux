@@ -47,6 +47,9 @@ template <> constexpr uint32_t enum_max<Expr::Kind>() {
 template <> constexpr uint32_t enum_max<Stmt::Kind>() {
     return Stmt::Discard;
 }
+template <> constexpr uint32_t enum_max<MatchPattern::Kind>() {
+    return static_cast<uint32_t>(MatchPattern::Kind::Bool);
+}
 
 [[noreturn]] void malformed(const std::string& what) {
     throw Malformed(what);
@@ -234,6 +237,16 @@ class Reader {
     template <class X> void shared_node(uint32_t tag, std::shared_ptr<const X>& x) {
         if (const auto id = one(tag)) {
             x = shared<X>(*id);
+        }
+    }
+    void pattern(uint32_t tag, std::shared_ptr<MatchPattern>& p) {
+        if (const auto id = one(tag)) {
+            p = owned_pattern(*id);
+        }
+    }
+    void patterns(uint32_t tag, std::vector<std::shared_ptr<MatchPattern>>& values) {
+        for (const uint32_t id : take(tag)) {
+            values.push_back(owned_pattern(id));
         }
     }
     void ref(uint32_t tag, Expr*& pointer) {
@@ -474,6 +487,13 @@ class Reader {
         shared_by_id.emplace(id, x);
         return x;
     }
+    // A pattern tree child: never shared (the checker writes no pattern state), so a node id seen
+    // twice is read twice and the open-node check still refuses a cycle.
+    std::shared_ptr<MatchPattern> owned_pattern(uint32_t id) {
+        auto p = std::make_shared<MatchPattern>();
+        read(id, *p);
+        return p;
+    }
     std::shared_ptr<const TypeArguments> args_at(uint32_t id) {
         if (const auto found = args_by_id.find(id); found != args_by_id.end()) {
             if (v.kinds[id] != k_list) {
@@ -496,7 +516,7 @@ class Reader {
         Enter entered(*this, id, k_type);
         TypeParts parts;
         const uint32_t recipe = v.subs[id];
-        if (recipe > ty_fn_interface) {
+        if (recipe > ty_tuple) {
             malformed("Type recipe " + std::to_string(recipe) + " out of range");
         }
         parts.recipe = static_cast<TypeRecipe>(recipe);
@@ -534,6 +554,9 @@ class Reader {
                 flag(CxfTag_variadic, parts.variadic);
                 num(CxfTag_abi, parts.abi, Abi::C);
             }
+            break;
+        case ty_tuple:
+            types(CxfTag_params, parts.params);
             break;
         }
         const bool named = parts.recipe == ty_named;
@@ -892,7 +915,9 @@ size_t find_pair(const ast::Arena& a, uint32_t id, uint32_t tag) {
 }
 bool make_sample(Sample& s) {
     s.source.path = "<ast selftest>";
-    s.source.text = "module t;\nfn f(x: i32): i32 {\n    let y = \"a\";\n    return (x);\n}\n";
+    s.source.text =
+        "module t;\nfn f(x: i32): i32 {\n    let y = \"a\";\n    return (x);\n}\n"
+        "fn g(t: (i32, i32)): i32 {\n    return match t {\n        (a, _) => a,\n    };\n}\n";
     s.source.validate();
     const auto tokens = lex(s.source);
     auto parsed = parse_unfinished(s.source, tokens);
@@ -914,6 +939,8 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
     const uint32_t block = find_node(a, ast::k_stmt, Stmt::Block);
     const uint32_t named = find_node(a, ast::k_type, ast::ty_named);
     const uint32_t embed = find_node(a, ast::k_embed);
+    const uint32_t pattern = find_node(a, ast::k_match_pattern);
+    const uint32_t tuple = find_node(a, ast::k_type, ast::ty_tuple);
     const uint32_t text = find_node(a, ast::k_expr, Expr::Integer);
     const size_t functions = find_pair(a, module, CxfTag_functions);
     const size_t parameters = find_pair(a, fn, CxfTag_parameters);
@@ -924,7 +951,8 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
     const size_t embed_node = embed ? find_pair(a, embed, CxfTag_node) : SIZE_MAX;
     if (!fn || !block || !named || functions == SIZE_MAX || parameters == SIZE_MAX ||
         statements == SIZE_MAX || literal == SIZE_MAX || parenthesized == SIZE_MAX ||
-        embed_node == SIZE_MAX || a.string_ends.size() < 2 || a.diags.size() < 3) {
+        embed_node == SIZE_MAX || !pattern || !tuple || a.lens[tuple] < 2 ||
+        a.string_ends.size() < 2 || a.diags.size() < 3) {
         return false;
     }
     const auto node_count = static_cast<uint32_t>(a.kinds.size());
@@ -963,7 +991,11 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
     } else if (which == "type") {
         a.subs[named] = ast::ty_compose;
     } else if (which == "recipe") {
-        a.subs[named] = 9;
+        a.subs[named] = ast::ty_tuple + 1;
+    } else if (which == "pattern-kind") {
+        a.subs[pattern] = static_cast<uint8_t>(MatchPattern::Kind::Bool) + 1;
+    } else if (which == "tuple-arity") {
+        a.lens[tuple] = 1; // a tuple type keeps one element
     } else if (which == "ref") {
         a.extra[embed_node + 1] = block;
     } else if (which == "diag") {
@@ -985,10 +1017,11 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
 
 const std::vector<std::string>& ast_selftest_cases() {
     static const std::vector<std::string> cases = {
-        "root",        "kind",  "pairs",     "child",     "child-kind", "string",
-        "string-ends", "span",  "span-past", "tag",       "tag-range",  "duplicate",
-        "cycle",       "depth", "enum",      "flag",      "type",       "recipe",
-        "ref",         "diag",  "diag-text", "diag-code", "null-column"};
+        "root",      "kind",        "pairs",       "child",        "child-kind",
+        "string",    "string-ends", "span",        "span-past",    "tag",
+        "tag-range", "duplicate",   "cycle",       "depth",        "enum",
+        "flag",      "type",        "recipe",      "ref",          "diag",
+        "diag-text", "diag-code",   "null-column", "pattern-kind", "tuple-arity"};
     return cases;
 }
 

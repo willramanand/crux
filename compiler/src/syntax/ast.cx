@@ -23,7 +23,10 @@
 //   ty_named = `Type{text}`; ty_compose = `Type::compose(form, element)`; ty_array =
 //   `Type::array(element, length, length_text)`; ty_result = `Type::result(element, error)`;
 //   ty_fn_pointer = `Type::function_pointer(params.., element, c_abi, variadic, abi)`;
-//   ty_fn_interface = `Type::fn_interface_type(text, params.., element)`.
+//   ty_fn_interface = `Type::fn_interface_type(text, params.., element)`; ty_tuple =
+//   `Type::tuple(params..)` (at least 2).
+// - MatchPattern = k_match_pattern (sub = its Kind; text = name), MatchPattern::Entry =
+//   k_pattern_entry (text = key, `sub` = the element pattern); pattern trees are never shared.
 module syntax::ast;
 
 import abi::CxfTag;
@@ -66,7 +69,10 @@ pub const k_embed: u8 = 32;
 pub const k_std_only: u8 = 33;
 /// A `shared_ptr<vector<X>>` field (Type.args, Expr.type_args, a bound_args entry): repeated
 /// `item` pairs.
-pub const k_list: u8 = 34;
+pub const k_match_pattern: u8 = 34;
+pub const k_pattern_entry: u8 = 35;
+/// The last kind (check/view.cx bounds node kinds by it).
+pub const k_list: u8 = 36;
 
 /// Type node sub-kinds: the C++ constructor the importer replays (D-P3.31).
 pub const ty_named: u8 = 0;
@@ -75,6 +81,7 @@ pub const ty_array: u8 = 2;
 pub const ty_result: u8 = 3;
 pub const ty_fn_pointer: u8 = 4;
 pub const ty_fn_interface: u8 = 5;
+pub const ty_tuple: u8 = 6;
 
 pub struct Ast {
     pub kinds: ArrayList<u8>;

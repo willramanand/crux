@@ -651,6 +651,7 @@ class Dumper {
         flag("range_for", s.range_for);
         flag("for_in", s.for_in);
         flag("for_exclusive", s.for_exclusive);
+        flag("for_enumerate", s.for_enumerate);
         flag("destructure_part", s.destructure_part);
         flag("destructure_end", s.destructure_end);
         if (s.destructure) {
@@ -662,6 +663,10 @@ class Dumper {
             strings("names", d.names);
             list("spans", d.spans, [&](const std::string& l, Span v) { line(l + " " + spans(v)); });
             flag("rest", d.rest);
+            numbers("indices", d.indices);
+            num("arity", d.arity);
+            flag("tuple", d.tuple);
+            flag("allow_ref", d.allow_ref);
             --depth;
         }
         optional_type("annotation", s.annotation);
@@ -685,6 +690,51 @@ class Dumper {
         --depth;
     }
 
+    void value_patterns(const char* key, const std::vector<MatchValuePattern>& values) {
+        list(key, values, [&](const std::string& l, const MatchValuePattern& v) {
+            line(l + " " + spans(v.span) + (v.exclusive ? " exclusive" : ""));
+            ++depth;
+            expr_field("low", v.low.get());
+            expr_field("high", v.high.get());
+            --depth;
+        });
+    }
+    static const char* pattern_kind_name(MatchPattern::Kind kind) {
+        switch (kind) {
+        case MatchPattern::Kind::Wildcard:
+            return "Wildcard";
+        case MatchPattern::Kind::Binding:
+            return "Binding";
+        case MatchPattern::Kind::Tuple:
+            return "Tuple";
+        case MatchPattern::Kind::Struct:
+            return "Struct";
+        case MatchPattern::Kind::Value:
+            return "Value";
+        case MatchPattern::Kind::Bool:
+            return "Bool";
+        }
+        return "?";
+    }
+    void pattern(const std::string& key, const MatchPattern& p) {
+        line(key + " MatchPattern " + pattern_kind_name(p.kind) + " " + spans(p.span));
+        ++depth;
+        text("name", p.name);
+        optional_type("struct_type", p.struct_type);
+        list("entries", p.entries, [&](const std::string& l, const MatchPattern::Entry& e) {
+            line(l + " " + quote(e.key) + " " + spans(e.span));
+            if (e.sub) {
+                ++depth;
+                pattern("sub", *e.sub);
+                --depth;
+            }
+        });
+        value_patterns("values", p.values);
+        flag("bool_val", p.bool_val);
+        num("arity", p.arity);
+        flag("rest", p.rest);
+        --depth;
+    }
     void arm(const std::string& key, const MatchArm& a) {
         ids.emplace(&a, next_id++);
         line(key + " MatchArm " + spans(a.span));
@@ -699,12 +749,17 @@ class Dumper {
         flag("wildcard", a.wildcard);
         flag("terminates", a.terminates);
         flag("positional", a.positional);
-        list("values", a.values, [&](const std::string& l, const MatchArm::ValuePattern& v) {
-            line(l + " " + spans(v.span) + (v.exclusive ? " exclusive" : ""));
-            ++depth;
-            expr_field("low", v.low.get());
-            expr_field("high", v.high.get());
-            --depth;
+        flag("is_struct_pattern", a.is_struct_pattern);
+        value_patterns("values", a.values);
+        if (a.pattern) {
+            pattern("pattern", *a.pattern);
+        }
+        list("payload_patterns", a.payload_patterns, [&](const std::string& l, const auto& p) {
+            if (p) {
+                pattern(l, *p);
+            } else {
+                line(l + " null");
+            }
         });
         expr_field("guard", a.guard.get());
         expr_field("expr", a.expr.get());

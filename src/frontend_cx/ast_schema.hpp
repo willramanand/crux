@@ -14,6 +14,7 @@
 //   type_args(_list)       shared TypeArguments (a k_list of k_type_argument), vector of them
 //   expr shared_expr exprs stmt stmts arms   tree children (a null vector entry = value 0)
 //   nodes / shared_node    vector / shared_ptr of a nested struct with its own node kind
+//   pattern / patterns     an owned (unshared) MatchPattern tree child, vector of them
 //   ref                    Module::embeds / condition_blocks pointers into the tree (a node id)
 //   unencoded              a checker-only field: the Writer refuses a non-default value
 #pragma once
@@ -66,7 +67,9 @@ enum Kind : uint8_t {
     k_condition_block = 31,
     k_embed = 32,
     k_std_only = 33,
-    k_list = 34,
+    k_match_pattern = 34,
+    k_pattern_entry = 35,
+    k_list = 36, // the last kind (check/view.cx bounds kinds by it)
     k_last = k_list,
 };
 // Type node subs (ast.cx ty_*): the constructor the Reader replays.
@@ -77,6 +80,7 @@ enum TypeRecipe : uint8_t {
     ty_result = 3,
     ty_fn_pointer = 4,
     ty_fn_interface = 5,
+    ty_tuple = 6,
 };
 
 using StdOnly = std::pair<std::string, Span>;
@@ -118,6 +122,8 @@ CRUX_AST_KIND(Module::ExplicitOwnerArgs, k_owner_args)
 CRUX_AST_KIND(Module::ConditionBlock, k_condition_block)
 CRUX_AST_KIND(Module::EmbedSite, k_embed)
 CRUX_AST_KIND(StdOnly, k_std_only)
+CRUX_AST_KIND(MatchPattern, k_match_pattern)
+CRUX_AST_KIND(MatchPattern::Entry, k_pattern_entry)
 #undef CRUX_AST_KIND
 
 // A Type equal to a default-constructed one: omitted (frontend_dump.cpp plain_default).
@@ -233,6 +239,10 @@ template <class V> void schema(V& v, Stmt::Destructure& d) {
     v.strs(CxfTag_names, d.names);
     v.spans(CxfTag_spans, CxfTag_spans_end, d.spans);
     v.flag(CxfTag_rest, d.rest);
+    v.nums(CxfTag_indices, d.indices);
+    v.wide(CxfTag_arity, CxfTag_arity_hi, d.arity, size_t{0});
+    v.flag(CxfTag_tuple, d.tuple);
+    v.flag(CxfTag_allow_ref, d.allow_ref);
 }
 template <class V> void schema(V& v, Stmt& s) {
     v.span(s.span);
@@ -247,6 +257,7 @@ template <class V> void schema(V& v, Stmt& s) {
     v.flag(CxfTag_range_for, s.range_for);
     v.flag(CxfTag_for_in, s.for_in);
     v.flag(CxfTag_for_exclusive, s.for_exclusive);
+    v.flag(CxfTag_for_enumerate, s.for_enumerate);
     v.flag(CxfTag_destructure_part, s.destructure_part);
     v.flag(CxfTag_destructure_end, s.destructure_end);
     v.shared_node(CxfTag_destructure, s.destructure);
@@ -269,6 +280,23 @@ template <class V> void schema(V& v, MatchArm::ValuePattern& p) {
     v.expr(CxfTag_high, p.high);
     v.flag(CxfTag_exclusive, p.exclusive);
 }
+template <class V> void schema(V& v, MatchPattern& p);
+template <class V> void schema(V& v, MatchPattern::Entry& e) {
+    v.span(e.span);
+    v.text(e.key);
+    v.pattern(CxfTag_sub, e.sub);
+}
+template <class V> void schema(V& v, MatchPattern& p) {
+    v.span(p.span);
+    v.text(p.name);
+    v.kind(p.kind);
+    v.opt_type(CxfTag_struct_type, p.struct_type);
+    v.nodes(CxfTag_entries, p.entries);
+    v.nodes(CxfTag_values, p.values);
+    v.flag(CxfTag_bool_val, p.bool_val);
+    v.wide(CxfTag_arity, CxfTag_arity_hi, p.arity, size_t{0});
+    v.flag(CxfTag_rest, p.rest);
+}
 template <class V> void schema(V& v, MatchArm& a) {
     v.span(a.span);
     v.str(CxfTag_variant, a.variant);
@@ -281,7 +309,12 @@ template <class V> void schema(V& v, MatchArm& a) {
     v.flag(CxfTag_wildcard, a.wildcard);
     v.flag(CxfTag_terminates, a.terminates);
     v.flag(CxfTag_positional, a.positional);
+    v.flag(CxfTag_is_struct_pattern, a.is_struct_pattern);
     v.nodes(CxfTag_values, a.values);
+    v.pattern(CxfTag_pattern, a.pattern);
+    v.patterns(CxfTag_payload_patterns, a.payload_patterns);
+    v.unencoded(a.field_paths.empty() && a.field_tests.empty() && a.drop_paths.empty(),
+                "MatchArm checker state");
     v.expr(CxfTag_guard, a.guard);
     v.expr(CxfTag_expr, a.expr);
     v.stmt(CxfTag_body, a.body);

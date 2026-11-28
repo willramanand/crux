@@ -212,6 +212,19 @@ class Writer {
             put(tag, shared(*x));
         }
     }
+    void pattern(uint32_t tag, std::shared_ptr<MatchPattern>& p) {
+        if (p) {
+            put(tag, node(*p));
+        }
+    }
+    void patterns(uint32_t tag, std::vector<std::shared_ptr<MatchPattern>>& values) {
+        for (const auto& p : values) {
+            if (!p) {
+                throw Unencodable("a null payload pattern");
+            }
+            put(tag, node(*p));
+        }
+    }
     template <class X> void ref(uint32_t tag, X*& pointer) {
         if (pointer) {
             const auto found = ids.find(pointer);
@@ -336,6 +349,9 @@ class Writer {
         case Type::Result:
             parts.recipe = ty_result;
             break;
+        case Type::Tuple:
+            parts.recipe = ty_tuple;
+            break;
         default:
             parts.recipe = ty_named;
             break;
@@ -395,6 +411,15 @@ class Writer {
                 if (parts.abi != Abi::C) {
                     put(CxfTag_abi, static_cast<uint32_t>(parts.abi));
                 }
+            }
+            break;
+        case ty_tuple:
+            if (!t.params) {
+                throw Unencodable("tuple Type " + t.name.str() + " without elements");
+            }
+            for (const auto& p : *t.params) {
+                put(CxfTag_params, type_node(p));
+                parts.params.push_back(p);
             }
             break;
         }
@@ -462,6 +487,11 @@ std::optional<Type> replay_type(TypeParts parts) {
         }
         return Type::fn_interface_type(parts.text, std::move(parts.params),
                                        std::move(*parts.element));
+    case ty_tuple:
+        if (parts.params.size() < 2) {
+            return std::nullopt;
+        }
+        return Type::tuple(std::move(parts.params));
     }
     return std::nullopt;
 }
