@@ -1879,7 +1879,8 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
     if (tok(g, t, "(")) {
         let inner = try expr(g, 1, true, false);
         discard try need(g, ")");
-        add(g, inner, CxfTag.parenthesized, 1);
+        // Once per expression: `((x))` reaches here per paren level (C++ sets a bool).
+        set(g, inner, CxfTag.parenthesized, 1);
         return ok(inner);
     }
     if (tok(g, t, "[")) {

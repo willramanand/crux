@@ -1,0 +1,13 @@
+// Nested parentheses mark the inner expression `parenthesized` once (the Crux parser used to
+// add the tag per paren level, and the AST import refused the repeated tag).
+module nested_parens;
+
+fn f(): i32 {
+    return ((1));
+}
+
+fn main(): i32 {
+    let a: i32 = (((f())));
+    let b: i32 = ((((a)) + ((f()))));
+    return (((a))) + b - ((b));
+}
