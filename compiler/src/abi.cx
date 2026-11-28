@@ -7,7 +7,7 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 5,
+    current = 6,
 }
 
 /// `cxf_check` results (P3.4a).
@@ -49,6 +49,32 @@ pub c enum CxfResolveStatus: u32 {
     /// Bad arguments or facts past a bound (names/resolve.cx `read`): nothing resolved; the host
     /// reports E9000.
     invalid = 1,
+    /// `cxf_load` (P3.3b): the walk stopped (a fatal diagnostic, as a C++ `Stop` the per-import
+    /// recovery does not absorb); the dump holds what resolved before it.
+    stopped = 2,
+}
+
+/// One host answer to a `CxfLoadInput.query` (P3.3b, D-P3.60): words + bytes owned by the host,
+/// valid until its next query. The frontend copies them and bounds both counts.
+pub c struct CxfReply {
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+}
+
+/// One `cxf_load` call's input (P3.3b, D-P3.60): the load facts (names/resolve.cx `run_load`
+/// has the word format: plan, packages, roots, the entry unit) plus the host's file-system
+/// table for this walk. `query(context, op, words, word_count, bytes, byte_len, reply)` answers
+/// one walk question (names/resolve.cx `op_*`: probe, load, report, forget, complete, within,
+/// prefetch) and returns its status.
+pub c struct CxfLoadInput {
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+    pub context: void*?;
+    pub query: extern C fn(void*?, u32, (const u32*)?, u64, (const u8*)?, u64, CxfReply*?): u32;
 }
 
 /// One `cxf_resolve` call's input: the program facts (names/resolve.cx `run` has the word

@@ -13,6 +13,7 @@ import abi::CxfCheckStatus;
 import abi::CxfChecked;
 import abi::CxfHost;
 import abi::CxfLexStatus;
+import abi::CxfLoadInput;
 import abi::CxfParseInput;
 import abi::CxfParseStatus;
 import abi::CxfResolved;
@@ -438,6 +439,49 @@ export C fn cxf_resolve(
                                 });
                                 if (status == resolve::resolved) {
                                     return CxfResolveStatus.resolved;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return CxfResolveStatus.invalid;
+}
+
+/// Loads and resolves one program from its entry unit (P3.3b, D-P3.60;
+/// src/frontend_cx/resolve.cpp): the load facts in `input` (names/resolve.cx `run_load` format),
+/// every file-system answer from `input.query` -> the `crux-resolve-1` dump in `out` (valid
+/// until the session's next `cxf_resolve` / `cxf_load` or `cxf_close`). `stopped` = a fatal
+/// diagnostic ended the walk. Bounds first: a null pointer, more than 2^32 - 1 words or bytes,
+/// facts past any bound, or a host reply past `reply_limit` / with a null pointer is `invalid`.
+export C fn cxf_load(
+    session: CxfSession*?,
+    input: (const CxfLoadInput*)?,
+    out: CxfResolved*?
+): CxfResolveStatus {
+    if let p = session {
+        if let table = out {
+            if let given = input {
+                unsafe {
+                    let i = given.read();
+                    if (i.word_count < 0xffffffff && i.byte_len < 0xffffffff) {
+                        if let w = i.words {
+                            if let b = i.bytes {
+                                let words = Slice.from_raw_parts(w, i.word_count as usize);
+                                let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
+                                let status = resolve::run_load(&mut (*p).r, words, bytes, i.context, i.query);
+                                table.write(CxfResolved {
+                                    dump: (*p).r.out.as_slice().as_ptr(),
+                                    dump_len: (*p).r.out.len() as u64,
+                                    diag_count: (*p).r.diag_count,
+                                });
+                                if (status == resolve::resolved) {
+                                    return CxfResolveStatus.resolved;
+                                }
+                                if (status == resolve::stopped) {
+                                    return CxfResolveStatus.stopped;
                                 }
                             }
                         }

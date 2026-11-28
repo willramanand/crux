@@ -10,9 +10,19 @@
 // holds a unit under its key. The resolver merges every unit's local string table into the
 // program interner in unit order (remap), resolves, and writes the `crux-resolve-1` dump the
 // C++ side writes from its Program (src/frontend_cx/resolve.cpp), so frontend_diff.py diffs them.
+//
+// P3.3b load mode (`run_load`, D-P3.60): the walk loads the program itself. Every file-system
+// question goes to the host's query table (CxfLoadInput.query; src/frontend_cx/resolve.cpp
+// answers it as C++ Loader does: probe = exists + exact case, load = regular + canonical +
+// root check + bounded read + validate / lex / parse + pub(std) + target selection); the
+// decisions (which path an import selects, E0110 / E0112 / E0113 / E0114 / E0116 / E0901,
+// per-import recovery and forget, the error limit, cycles) are made here, and every diagnostic
+// is reported to the host as it happens, so the host's Sources number them in C++ order.
 module names::resolve;
 
+import abi::CxfReply;
 import std::collection::ArrayList;
+import std::memory;
 import std::slice;
 import std::string::StringView;
 import syntax::intern::Interner;
@@ -20,6 +30,45 @@ import syntax::intern::Interner;
 /// `run` results (CxfResolveStatus numbers).
 pub const resolved: u32 = 0;
 pub const invalid: u32 = 1;
+/// `run_load`: a fatal diagnostic ended the walk (C++ `Stop` past recover()).
+pub const stopped: u32 = 2;
+
+/// The load facts format `run_load` reads (word 0).
+pub const load_format: u32 = 2;
+/// Roots past this count are refused.
+pub const root_limit: u32 = 0x0fffffff;
+/// A host reply of more words or bytes than this is refused (offsets are u32).
+pub const reply_limit: u64 = 0xfffffffe;
+
+// Host query ops (CxfLoadInput.query); words / bytes in, a status out.
+/// words [root], bytes = relative path (empty = the root itself) -> 0 missing, 1 found,
+/// 2 unusable (reply words [2 = E0002 path too long, else E0110], bytes = the error text).
+pub const op_probe: u32 = 0;
+/// words [root, allowed root, package (none), shipped std, package entry], bytes = relative path
+/// -> `ld_*`; `ld_ok` replies one unit record (the `run` format, `entry` = it is its package's
+/// entry file).
+pub const op_load: u32 = 1;
+/// words [unit, code number, start, end, message end, related count, R x (start, end, text
+/// end)], bytes = message + related texts -> 1 = fatal (E0002, or the error limit reached).
+pub const op_report: u32 = 2;
+/// words [units kept]: the host drops its units past them (C++ Loader::forget).
+pub const op_forget: u32 = 3;
+/// words [unit]: the unit's frame completed: the host resolves its `@build::embed`s -> 1 = fatal.
+pub const op_complete: u32 = 4;
+/// words [root, other root], bytes = relative path -> 1 = root/path lies within the other root.
+pub const op_within: u32 = 5;
+
+// op_load statuses (C++ Loader::load's failure order).
+pub const ld_ok: u32 = 0;
+pub const ld_missing: u32 = 1;
+pub const ld_unusable: u32 = 2;
+pub const ld_outside: u32 = 3;
+pub const ld_too_large: u32 = 4;
+pub const ld_not_regular: u32 = 5;
+pub const ld_stopped: u32 = 6;
+
+/// The host query callback (CxfLoadInput.query).
+pub type Query = extern C fn(void*?, u32, (const u32*)?, u64, (const u8*)?, u64, CxfReply*?): u32;
 
 /// The facts format this resolver reads (word 0).
 pub const facts_format: u32 = 1;
@@ -143,6 +192,23 @@ struct Req {
     key: u32;
     entry: bool;
     has_path: bool;
+    // Load mode: the selected package, module root, the path (root + relative path id; 0 =
+    // the root itself), the root the canonical file must lie in, the logical module name.
+    pkg: u32;
+    root: u32;
+    path_root: u32;
+    rel: u32;
+    allowed: u32;
+    logical: u32;
+    /// The shipped std file (`std#` key).
+    shipped: bool;
+}
+
+fn Req.new(): Req {
+    return Req {
+        key: 0, entry: false, has_path: true, pkg: none, root: none, path_root: none, rel: 0,
+        allowed: none, logical: 0, shipped: false,
+    };
 }
 
 /// The resolver's tables, kept in the session between calls (capacity reuse).
@@ -213,8 +279,41 @@ pub struct R {
     diag_text: ArrayList<u8>;
     buf: ArrayList<u8>;
     msg: ArrayList<u8>;
+    msg2: ArrayList<u8>;
+    // Load mode (`run_load`): the host's query table, the roots (display strings, interned) and
+    // per package its module root, package root and entry file (root indices).
+    lmode: bool;
+    ctx: void*?;
+    query: Query;
+    roots: ArrayList<u32>;
+    pkg_source_root: ArrayList<u32>;
+    pkg_root: ArrayList<u32>;
+    pkg_entry_root: ArrayList<u32>;
+    module_root: u32;
+    std_root: u32;
+    /// The current import reported (C++ recover() caught its Stop).
+    failed: bool;
+    /// A diagnostic the recovery rethrows (E0002, a stopped file): the walk ends.
+    fatal: bool;
+    /// A host reply past a bound: the walk ends, `invalid`.
+    bad: bool;
+    qw: ArrayList<u32>;
+    qb: ArrayList<u8>;
+    rw: ArrayList<u32>;
+    rb: ArrayList<u8>;
     /// The dump (`crux-resolve-1` body).
     pub out: ArrayList<u8>;
+}
+
+extern C fn no_query(context: void*?, op: u32, words: (const u32*)?, word_count: u64, bytes: (const u8*)?, byte_len: u64, reply: CxfReply*?): u32 {
+    discard context;
+    discard op;
+    discard words;
+    discard word_count;
+    discard bytes;
+    discard byte_len;
+    discard reply;
+    return 0xffffffff;
 }
 
 pub fn R.new(): R {
@@ -277,6 +376,23 @@ pub fn R.new(): R {
         diag_text: ArrayList<u8>.new(),
         buf: ArrayList<u8>.new(),
         msg: ArrayList<u8>.new(),
+        msg2: ArrayList<u8>.new(),
+        lmode: false,
+        ctx: null,
+        query: no_query,
+        roots: ArrayList<u32>.new(),
+        pkg_source_root: ArrayList<u32>.new(),
+        pkg_root: ArrayList<u32>.new(),
+        pkg_entry_root: ArrayList<u32>.new(),
+        module_root: none,
+        std_root: none,
+        failed: false,
+        fatal: false,
+        bad: false,
+        qw: ArrayList<u32>.new(),
+        qb: ArrayList<u8>.new(),
+        rw: ArrayList<u32>.new(),
+        rb: ArrayList<u8>.new(),
         out: ArrayList<u8>.new(),
     };
 }
@@ -340,6 +456,19 @@ fn R.reset(self: &mut R) {
     self.diag_text.clear();
     self.buf.clear();
     self.msg.clear();
+    self.msg2.clear();
+    self.lmode = false;
+    self.ctx = null;
+    self.query = no_query;
+    self.roots.clear();
+    self.pkg_source_root.clear();
+    self.pkg_root.clear();
+    self.pkg_entry_root.clear();
+    self.module_root = none;
+    self.std_root = none;
+    self.failed = false;
+    self.fatal = false;
+    self.bad = false;
     self.out.clear();
 }
 
@@ -365,6 +494,122 @@ pub fn run(r: &mut R, words: Slice<u32>, bytes: Slice<u8>): u32 {
     visit(r);
     write_dump(r);
     return resolved;
+}
+
+/// Loads and resolves the program from its entry unit (load mode, D-P3.60): the load facts in
+/// `words` / `bytes`, every file-system answer from `query(context, ...)`. `invalid` = the facts
+/// or a host reply break a bound (nothing is resolved then); `stopped` = a fatal diagnostic
+/// ended the walk (the dump holds what resolved so far); `resolved` = the walk completed (its
+/// diagnostics, if any, were reported to the host).
+///
+/// Load facts (u32 words; strings are byte ranges of `bytes`):
+///   format (= load_format), plan (0 / 1), package count P, root count N (1..=root_limit),
+///   module root (root index), std root (root index or none)
+///   N x: start, end (the root's display string, non-empty)
+///   P x: id start, id end, has entry (0 / 1), dependency count D, D x (alias start, alias end,
+///        package index), module root, package root, entry file (root indices; none = no entry,
+///        exactly when has entry = 0)
+///   then the entry unit (one `run` unit record)
+pub fn run_load(r: &mut R, words: Slice<u32>, bytes: Slice<u8>, context: void*?, query: Query): u32 {
+    r.reset();
+    if (!read_load(r, words, bytes)) {
+        r.reset();
+        return invalid;
+    }
+    r.lmode = true;
+    r.ctx = context;
+    r.query = query;
+    setup(r);
+    visit(r);
+    if (r.bad) {
+        r.reset();
+        return invalid;
+    }
+    write_dump(r);
+    if (r.fatal) {
+        return stopped;
+    }
+    return resolved;
+}
+
+fn read_load(r: &mut R, w: Slice<u32>, bytes: Slice<u8>): bool {
+    let n = w.len();
+    if (n < 6 || w[0] != load_format || w[1] > 1) {
+        return false;
+    }
+    r.plan = w[1] == 1;
+    let packages = w[2] as usize;
+    let roots = w[3];
+    if (roots == 0 || roots > root_limit || (!r.plan && packages != 0)) {
+        return false;
+    }
+    let module_root = w[4];
+    let std_root = w[5];
+    if (module_root >= roots || (std_root != none && std_root >= roots)) {
+        return false;
+    }
+    r.module_root = module_root;
+    r.std_root = std_root;
+    var at: usize = 6;
+    if (roots as usize > (n - at) / 2) {
+        return false;
+    }
+    for (var k: u32 = 0; k < roots; k += 1) {
+        let id = global(r, bytes, w[at], w[at + 1]);
+        if (id == 0) {
+            return false;
+        }
+        r.roots.push(id);
+        at += 2;
+    }
+    // Packages: 7 words each at least.
+    if (packages > (n - at) / 7) {
+        return false;
+    }
+    for (var p: usize = 0; p < packages; p += 1) {
+        if (n - at < 4) {
+            return false;
+        }
+        let id = global(r, bytes, w[at], w[at + 1]);
+        if (id == 0 || w[at + 2] > 1) {
+            return false;
+        }
+        let has_entry = w[at + 2] == 1;
+        let deps = w[at + 3] as usize;
+        at += 4;
+        if (deps > (n - at) / 3) {
+            return false;
+        }
+        r.pkg_id.push(id);
+        r.pkg_entry.push(w[at - 2] as u8);
+        r.pkg_dep_first.push(r.dep_alias.len() as u32);
+        r.pkg_dep_count.push(deps as u32);
+        for (var d: usize = 0; d < deps; d += 1) {
+            let alias = global(r, bytes, w[at], w[at + 1]);
+            if (alias == 0 || w[at + 2] as usize >= packages) {
+                return false;
+            }
+            r.dep_alias.push(alias);
+            r.dep_pkg.push(w[at + 2]);
+            at += 3;
+        }
+        if (n - at < 3) {
+            return false;
+        }
+        let entry_root = w[at + 2];
+        if (w[at] >= roots || w[at + 1] >= roots || (entry_root != none && entry_root >= roots) ||
+            (entry_root != none) != has_entry) {
+            return false;
+        }
+        r.pkg_source_root.push(w[at]);
+        r.pkg_root.push(w[at + 1]);
+        r.pkg_entry_root.push(entry_root);
+        at += 3;
+    }
+    if (!read_unit(r, w, &mut at, bytes)) {
+        return false;
+    }
+    return at == n;
 }
 
 // FRICTION(P3.3-1): read-only helpers take `&mut R` (no shared reborrow); reads hoisted to locals.
@@ -414,6 +659,20 @@ fn read(r: &mut R, w: Slice<u32>, bytes: Slice<u8>): bool {
         }
     }
     for (var u: u32 = 0; u < units; u += 1) {
+        if (!read_unit(r, w, &mut at, bytes)) {
+            return false;
+        }
+    }
+    return at == n;
+}
+
+// One unit record of `w` at `*cursor` (the `run` facts format), appended to the unit tables;
+// false = past a bound (the tables are then partly written: the caller refuses the whole input).
+fn read_unit(r: &mut R, w: Slice<u32>, cursor: &mut usize, bytes: Slice<u8>): bool {
+    let n = w.len();
+    let packages = r.pkg_id.len();
+    var at = *cursor;
+    {
         if (n - at < 2) {
             return false;
         }
@@ -513,7 +772,8 @@ fn read(r: &mut R, w: Slice<u32>, bytes: Slice<u8>): bool {
             at += 5;
         }
     }
-    return at == n;
+    *cursor = at;
+    return true;
 }
 
 // A global string (start, end) of `bytes`, interned; 0 = out of bounds or empty.
@@ -593,10 +853,20 @@ fn visit(r: &mut R) {
     r.discovered[0] = 1;
     r.loaded.push(0);
     enter(r, 0);
-    while (r.f_unit.len() > 0) {
+    while (r.f_unit.len() > 0 && !r.fatal && !r.bad) {
         let top = r.f_unit.len() - 1;
         let u = r.f_unit[top];
         if (r.f_next[top] == r.u_imp_count[u as usize]) {
+            if (r.lmode) {
+                // C++ visit: resolve_embeds at the frame's completion (outside recover: fatal).
+                r.qw.clear();
+                r.qw.push(u);
+                r.qb.clear();
+                if (ask(r, op_complete) != 0) {
+                    r.fatal = true;
+                    break;
+                }
+            }
             r.active[u as usize] = 0;
             r.complete[u as usize] = 1;
             r.order.push(u);
@@ -606,10 +876,446 @@ fn visit(r: &mut R) {
         }
         let i = r.u_imp_first[u as usize] + r.f_next[top];
         r.f_next[top] += 1;
+        // One recovery per import (C++ visit, D201).
+        let kept = units(r);
+        let alias_taken = r.map.get(key(t_module, u, r.i_alias[i as usize])) != none;
+        r.failed = false;
         if (follow(r, u, i)) {
             r.f_next[top] -= 1; // retried after the dependency's visit
+        } else if (r.lmode && r.failed && !r.fatal && !r.bad) {
+            forget(r, u, i, kept, alias_taken);
         }
     }
+}
+
+// --- load mode ----------------------------------------------------------------------------------
+
+// One host query: op + r.qw / r.qb in, the reply copied into r.rw / r.rb. A reply past
+// reply_limit, or a null pointer with a non-zero count, sets `bad` (status none).
+fn ask(r: &mut R, op: u32): u32 {
+    r.rw.clear();
+    r.rb.clear();
+    if (r.bad) {
+        return none;
+    }
+    var reply = CxfReply { words: null, word_count: 0, bytes: null, byte_len: 0 };
+    let f = r.query;
+    let ctx = r.ctx;
+    let words = r.qw.as_slice().as_ptr();
+    let word_count = r.qw.len() as u64;
+    let bytes = r.qb.as_slice().as_ptr();
+    let byte_len = r.qb.len() as u64;
+    var status: u32 = 0;
+    unsafe {
+        status = f(ctx, op, words, word_count, bytes, byte_len, &raw mut reply);
+    }
+    if (reply.word_count > reply_limit || reply.byte_len > reply_limit) {
+        r.bad = true;
+        return none;
+    }
+    if (reply.word_count > 0) {
+        if let p = reply.words {
+            unsafe {
+                r.rw.extend_from_slice(Slice.from_raw_parts(p, reply.word_count as usize));
+            }
+        } else {
+            r.bad = true;
+            return none;
+        }
+    }
+    if (reply.byte_len > 0) {
+        if let p = reply.bytes {
+            unsafe {
+                r.rb.extend_from_slice(Slice.from_raw_parts(p, reply.byte_len as usize));
+            }
+        } else {
+            r.bad = true;
+            return none;
+        }
+    }
+    return status;
+}
+
+// `root` / rel (0 = the root itself) into the query: words [root], bytes = rel.
+fn query_path(r: &mut R, root: u32, rel: u32) {
+    r.qw.clear();
+    r.qw.push(root);
+    r.qb.clear();
+    if (rel != 0) {
+        r.qb.extend_from_slice(r.names.bytes_of(rel));
+    }
+}
+
+// C++ Loader::probe: exists + exact case. An unusable path reports (failed) and reads as false.
+fn probe(r: &mut R, u: u32, ix: usize, root: u32, rel: u32): bool {
+    query_path(r, root, rel);
+    let status = ask(r, op_probe);
+    if (status == 1) {
+        return true;
+    }
+    if (status == 2) {
+        unusable(r, u, ix);
+        return false;
+    }
+    if (status != 0) {
+        r.bad = true;
+    }
+    return false;
+}
+
+// root/rel lies within `other` (C++ within_root).
+fn within(r: &mut R, root: u32, rel: u32, other: u32): bool {
+    query_path(r, root, rel);
+    r.qw.push(other);
+    let status = ask(r, op_within);
+    if (status > 1) {
+        r.bad = true;
+    }
+    return status == 1;
+}
+
+// C++ Loader::unusable from the reply: words [2 = path too long, else 0], bytes = the error text.
+fn unusable(r: &mut R, u: u32, ix: usize) {
+    var long = false;
+    if (r.rw.len() > 0) {
+        long = r.rw[0] == 2;
+    }
+    msg_start(r);
+    if (long) {
+        msg_text(r, "module import '");
+        msg_import_path(r, ix);
+        msg_text(r, "' names a path longer than the host allows");
+        diag_import(r, u, "E0002", ix);
+        return;
+    }
+    msg_text(r, "cannot resolve module import '");
+    msg_import_path(r, ix);
+    msg_text(r, "': ");
+    r.msg.extend_from_slice(r.rb.as_slice());
+    diag_import(r, u, "E0110", ix);
+}
+
+// `name` with `.` -> `/` + ".cx", interned (a module's path relative to its root).
+fn module_rel(r: &mut R, name: u32, from: usize): u32 {
+    r.buf.clear();
+    {
+        let spelled = r.names.bytes_of(name);
+        for (var k = from; k < spelled.len(); k += 1) {
+            if (spelled[k] == b'.') {
+                r.buf.push(b'/');
+            } else {
+                r.buf.push(spelled[k]);
+            }
+        }
+    }
+    r.buf.extend_from_slice(".cx".bytes());
+    return intern_buf(r);
+}
+
+// C++ Loader::request in load mode: keys interned (the unit may not be loaded yet), the path
+// selected, E0113 / E0116 reported (`failed`).
+fn lrequest(r: &mut R, u: u32, ix: usize, name: u32): Req {
+    var result = Req.new();
+    var pkg = r.u_pkg[u as usize];
+    var module_root = r.module_root;
+    if (r.plan) {
+        module_root = r.pkg_source_root[pkg as usize];
+    }
+    result.logical = name;
+    let spelled_len = r.names.bytes_of(name).len();
+    var dot = spelled_len;
+    {
+        let spelled = r.names.bytes_of(name);
+        for (var k: usize = 0; k < spelled.len(); k += 1) {
+            if (spelled[k] == b'.' && dot == spelled.len()) {
+                dot = k;
+            }
+        }
+    }
+    if (r.plan) {
+        r.buf.clear();
+        copy_prefix(&r.names, name, dot, &mut r.buf);
+        let alias = intern_buf(r);
+        let first = r.pkg_dep_first[pkg as usize] as usize;
+        let count = r.pkg_dep_count[pkg as usize] as usize;
+        var found = none;
+        for (var d = first; d < first + count; d += 1) {
+            if (r.dep_alias[d] == alias) {
+                found = r.dep_pkg[d];
+            }
+        }
+        if (found != none) {
+            let local_rel = module_rel(r, name, 0);
+            var conflict = probe(r, u, ix, module_root, local_rel);
+            if (r.failed || r.bad) {
+                return result;
+            }
+            if (!conflict) {
+                r.buf.clear();
+                copy_name(&r.names, r.pkg_id[pkg as usize], &mut r.buf);
+                r.buf.push(b'.');
+                copy_name(&r.names, name, &mut r.buf);
+                let local_key = intern_buf(r);
+                conflict = unit_of_key(r, local_key) != none;
+            }
+            if (conflict) {
+                msg_start(r);
+                msg_text(r, "dependency alias conflicts with a local module: '");
+                msg_name(r, alias);
+                msg_text(r, "'");
+                diag_import(r, u, "E0113", ix);
+                return result;
+            }
+            pkg = found;
+            module_root = r.pkg_source_root[pkg as usize];
+            result.entry = dot == spelled_len;
+            if (result.entry) {
+                result.path_root = r.pkg_entry_root[pkg as usize];
+                result.has_path = result.path_root != none;
+            } else {
+                r.buf.clear();
+                copy_suffix(&r.names, name, dot + 1, &mut r.buf);
+                result.logical = intern_buf(r);
+            }
+        }
+        r.buf.clear();
+        copy_name(&r.names, r.pkg_id[pkg as usize], &mut r.buf);
+        if (result.entry) {
+            r.buf.extend_from_slice("#entry".bytes());
+        } else {
+            r.buf.push(b'.');
+            copy_name(&r.names, result.logical, &mut r.buf);
+        }
+        result.key = intern_buf(r);
+        result.pkg = pkg;
+    } else {
+        result.key = name;
+    }
+    if (!result.entry) {
+        result.rel = module_rel(r, result.logical, 0);
+        result.path_root = module_root;
+    }
+    result.root = module_root;
+    result.allowed = module_root;
+    if (result.entry) {
+        result.allowed = r.pkg_root[pkg as usize];
+    }
+    if (!result.entry && std_name(&r.names, name)) {
+        var inside_std = false;
+        if (r.std_root != none) {
+            let std_root = r.std_root;
+            inside_std = within(r, result.path_root, result.rel, std_root);
+        }
+        if (!inside_std) {
+            let path_root = result.path_root;
+            let rel = result.rel;
+            if (probe(r, u, ix, path_root, rel)) {
+                msg_start(r);
+                msg_text(r, "local module '");
+                msg_import_path(r, ix);
+                msg_text(r, "' is under the reserved root 'std'; the shipped std cannot be shadowed - rename the local module");
+                diag_import(r, u, "E0116", ix);
+            }
+            if (r.failed || r.bad) {
+                return result;
+            }
+        }
+        if (r.std_root != none) {
+            result.root = r.std_root;
+            result.allowed = r.std_root;
+            result.path_root = r.std_root;
+            result.rel = module_rel(r, name, 0);
+            result.logical = name;
+            result.shipped = true;
+            r.buf.clear();
+            r.buf.extend_from_slice("std#".bytes());
+            copy_name(&r.names, name, &mut r.buf);
+            result.key = intern_buf(r);
+        }
+    }
+    return result;
+}
+
+// C++ Loader::available: the key is loaded, or (load mode) the selected file exists.
+fn available(r: &mut R, u: u32, ix: usize, selected: Req): bool {
+    if (unit_of_key(r, selected.key) != none) {
+        return true;
+    }
+    if (!r.lmode || selected.path_root == none || r.failed) {
+        return false;
+    }
+    return probe(r, u, ix, selected.path_root, selected.rel);
+}
+
+fn flag(value: bool): u32 {
+    if (value) {
+        return 1;
+    }
+    return 0;
+}
+
+// C++ Loader::load in load mode: the host opens, reads and parses the selected file; its
+// failures and the name checks are diagnosed here.
+fn lload(r: &mut R, u: u32, ix: usize, selected: Req): u32 {
+    let dep = unit_of_key(r, selected.key);
+    if (dep != none) {
+        return dep;
+    }
+    if (selected.entry && selected.path_root == none) {
+        msg_start(r);
+        msg_text(r, "this dependency has no Crux entry module; prepare supported bindings explicitly");
+        diag_import(r, u, "E0901", ix);
+        return none;
+    }
+    let n = units(r);
+    query_path(r, selected.path_root, selected.rel);
+    r.qw.push(selected.allowed);
+    r.qw.push(selected.pkg);
+    r.qw.push(flag(selected.shipped));
+    r.qw.push(flag(selected.entry));
+    let status = ask(r, op_load);
+    if (r.bad) {
+        return none;
+    }
+    if (status == ld_stopped) {
+        r.fatal = true;
+        return none;
+    }
+    if (status != ld_ok) {
+        msg_start(r);
+        if (status == ld_missing) {
+            msg_text(r, "cannot find module or symbol import '");
+            msg_import_path(r, ix);
+            msg_text(r, "' under ");
+            let root_name = r.roots[selected.root as usize];
+            msg_name(r, root_name);
+            diag_import(r, u, "E0110", ix);
+        } else if (status == ld_unusable) {
+            unusable(r, u, ix);
+        } else if (status == ld_outside) {
+            msg_text(r, "module resolves outside the declared module root");
+            diag_import(r, u, "E0114", ix);
+        } else if (status == ld_too_large) {
+            msg_text(r, "imported module '");
+            msg_import_path(r, ix);
+            msg_text(r, "' exceeds ");
+            r.msg.extend_from_slice(r.rb.as_slice());
+            diag_import(r, u, "E0002", ix);
+        } else if (status == ld_not_regular) {
+            msg_text(r, "module import '");
+            msg_import_path(r, ix);
+            msg_text(r, "' does not resolve to a regular file");
+            diag_import(r, u, "E0110", ix);
+        } else {
+            r.bad = true;
+        }
+        return none;
+    }
+    // The unit record, read from the reply (swapped out: read_unit borrows R).
+    var w = ArrayList<u32>.new();
+    var b = ArrayList<u8>.new();
+    memory::swap(&mut w, &mut r.rw);
+    memory::swap(&mut b, &mut r.rb);
+    var at: usize = 0;
+    let ok = read_unit(r, w.as_slice(), &mut at, b.as_slice()) && at == w.len();
+    memory::swap(&mut w, &mut r.rw);
+    memory::swap(&mut b, &mut r.rb);
+    if (!ok || units(r) != n + 1 || r.u_pkg[n as usize] != selected.pkg ||
+        r.u_std[n as usize] as u32 != flag(selected.shipped)) {
+        r.bad = true;
+        return none;
+    }
+    r.active.push(0);
+    r.complete.push(0);
+    r.discovered.push(1);
+    r.loaded.push(n);
+    var name = r.u_name[n as usize];
+    if (!selected.entry && name != selected.logical) {
+        msg_start(r);
+        msg_text(r, "import '");
+        msg_import_path(r, ix);
+        msg_text(r, "' resolved to a file declaring module '");
+        msg_spelling(r, name);
+        msg_text(r, "'");
+        diag_import(r, u, "E0112", ix);
+        return none;
+    }
+    if (r.plan && !selected.shipped) {
+        // D782: shipped std keeps its own names.
+        r.buf.clear();
+        copy_name(&r.names, r.pkg_id[selected.pkg as usize], &mut r.buf);
+        r.buf.push(b'.');
+        copy_name(&r.names, name, &mut r.buf);
+        name = intern_buf(r);
+        r.u_name[n as usize] = name;
+    }
+    let existing = unit_of_key(r, name);
+    if (existing != none && existing != n) {
+        msg_start(r);
+        msg_text(r, "two source files declare the same package/module identity");
+        diag_import(r, u, "E0112", ix);
+        return none;
+    }
+    bind(r, selected.key, n);
+    bind(r, name, n);
+    if (r.plan && r.u_entry[n as usize] == 1) {
+        r.buf.clear();
+        copy_name(&r.names, r.pkg_id[selected.pkg as usize], &mut r.buf);
+        r.buf.extend_from_slice("#entry".bytes());
+        let k = intern_buf(r);
+        bind(r, k, n);
+    }
+    return n;
+}
+
+// C++ Loader::forget after a failed import of `u`: the alias record (unless an earlier import
+// set it), every key naming a unit past `kept`, those units; the host drops them too.
+fn forget(r: &mut R, u: u32, i: u32, kept: u32, alias_taken: bool) {
+    if (!alias_taken) {
+        let mk = key(t_module, u, r.i_alias[i as usize]);
+        let record = r.map.get(mk);
+        if (record != none) {
+            r.map.set(mk, none);
+            r.m_dep[record as usize] = none;
+        }
+    }
+    for (var k: usize = 0; k < r.key_unit.len(); k += 1) {
+        if (r.key_unit[k] != none && r.key_unit[k] >= kept) {
+            r.key_unit[k] = none;
+        }
+    }
+    let n = kept as usize;
+    if (r.u_name.len() > n) {
+        r.d_kind.truncate(r.u_decl_first[n] as usize);
+        r.d_name.truncate(r.u_decl_first[n] as usize);
+        r.d_pub.truncate(r.u_decl_first[n] as usize);
+        r.d_start.truncate(r.u_decl_first[n] as usize);
+        r.d_end.truncate(r.u_decl_first[n] as usize);
+        r.so_name.truncate(r.u_so_first[n] as usize);
+        r.i_path.truncate(r.u_imp_first[n] as usize);
+        r.i_alias.truncate(r.u_imp_first[n] as usize);
+        r.i_pub.truncate(r.u_imp_first[n] as usize);
+        r.i_start.truncate(r.u_imp_first[n] as usize);
+        r.i_end.truncate(r.u_imp_first[n] as usize);
+        r.u_name.truncate(n);
+        r.u_pkg.truncate(n);
+        r.u_std.truncate(n);
+        r.u_entry.truncate(n);
+        r.u_decl_first.truncate(n);
+        r.u_decl_count.truncate(n);
+        r.u_so_first.truncate(n);
+        r.u_so_count.truncate(n);
+        r.u_imp_first.truncate(n);
+        r.u_imp_count.truncate(n);
+        r.active.truncate(n);
+        r.complete.truncate(n);
+        r.discovered.truncate(n);
+        r.loaded.truncate(n);
+    }
+    r.qw.clear();
+    r.qw.push(kept);
+    r.qb.clear();
+    discard ask(r, op_forget);
 }
 
 // C++ Loader::enter: the frame of `u` with its declarations introduced.
@@ -660,22 +1366,23 @@ fn follow(r: &mut R, u: u32, i: u32): bool {
         msg_name(r, alias);
         msg_text(r, "'; use 'as Alias' or a qualified name");
         let p = previous as usize;
-        diag_import(r, u, "E0101", ix);
         // related: conflicts with <declaration 'x' | import 'p'>
-        r.msg.clear();
-        msg_text(r, "conflicts with ");
+        r.msg2.clear();
+        r.msg2.extend_from_slice("conflicts with ".bytes());
         let text = r.n_text[p];
         if (r.n_import[p] == 1) {
-            msg_text(r, "import '");
-            msg_spelling(r, text);
+            r.msg2.extend_from_slice("import '".bytes());
+            spelling(&r.names, text, &mut r.msg2);
         } else {
-            msg_text(r, "declaration '");
-            msg_name(r, text);
+            r.msg2.extend_from_slice("declaration '".bytes());
+            copy_name(&r.names, text, &mut r.msg2);
         }
-        msg_text(r, "'");
-        let start = r.n_start[p];
-        let end = r.n_end[p];
-        related(r, start, end);
+        r.msg2.push(b'\'');
+        let start = r.i_start[ix];
+        let end = r.i_end[ix];
+        let rel_start = r.n_start[p];
+        let rel_end = r.n_end[p];
+        diag_full(r, u, "E0101", start, end, true, rel_start, rel_end);
         return false;
     }
     let import_start = r.i_start[ix];
@@ -686,9 +1393,15 @@ fn follow(r: &mut R, u: u32, i: u32): bool {
         set_builtin(r, u, alias, builtin);
         return false;
     }
-    var selected = request(r, u, path);
+    var selected = request(r, u, ix, path);
+    if (r.failed || r.bad) {
+        return false;
+    }
     var member: u32 = 0;
-    if (!selected.entry && unit_of_key(r, selected.key) == none) {
+    if (!selected.entry && !available(r, u, ix, selected)) {
+        if (r.failed || r.bad) {
+            return false;
+        }
         let spelled = r.names.bytes_of(path);
         var dot = spelled.len();
         for (var k: usize = 0; k < spelled.len(); k += 1) {
@@ -700,8 +1413,15 @@ fn follow(r: &mut R, u: u32, i: u32): bool {
             r.buf.clear();
             copy_prefix(&r.names, path, dot, &mut r.buf);
             let parent_name = intern_buf(r);
-            let parent = request(r, u, parent_name);
-            if (unit_of_key(r, parent.key) != none || parent.entry) {
+            let parent = request(r, u, ix, parent_name);
+            if (r.failed || r.bad) {
+                return false;
+            }
+            let parent_available = available(r, u, ix, parent);
+            if (r.failed || r.bad) {
+                return false;
+            }
+            if (parent_available || parent.entry) {
                 r.buf.clear();
                 copy_suffix(&r.names, path, dot + 1, &mut r.buf);
                 member = intern_buf(r);
@@ -709,7 +1429,12 @@ fn follow(r: &mut R, u: u32, i: u32): bool {
             }
         }
     }
-    let dep = load(r, u, i, selected);
+    var dep = none;
+    if (r.lmode) {
+        dep = lload(r, u, ix, selected);
+    } else {
+        dep = load(r, u, i, selected);
+    }
     if (dep == none) {
         return false;
     }
@@ -795,8 +1520,11 @@ fn copy_suffix(names: &Interner, id: u32, start: usize, out: &mut ArrayList<u8>)
 }
 
 // C++ Loader::request: the key import name `name` of unit `u` selects.
-fn request(r: &mut R, u: u32, name: u32): Req {
-    var result = Req { key: 0, entry: false, has_path: true };
+fn request(r: &mut R, u: u32, ix: usize, name: u32): Req {
+    if (r.lmode) {
+        return lrequest(r, u, ix, name);
+    }
+    var result = Req.new();
     let spelled_len = r.names.bytes_of(name).len();
     var dot = spelled_len;
     {
@@ -1100,6 +1828,14 @@ fn spelling(names: &Interner, id: u32, out: &mut ArrayList<u8>) {
 }
 
 fn diag(r: &mut R, u: u32, code: StringView, start: u32, end: u32) {
+    diag_full(r, u, code, start, end, false, 0, 0);
+}
+
+// One diagnostic of unit `u` (message r.msg; with `has_related`, one related note r.msg2 at
+// rel_start..rel_end). The import fails (`failed`); load mode reports it to the host, whose
+// answer 1 (E0002, the error limit) ends the walk (C++ recover() rethrows then).
+fn diag_full(r: &mut R, u: u32, code: StringView, start: u32, end: u32, has_related: bool, rel_start: u32, rel_end: u32) {
+    r.failed = true;
     r.diag_count += 1;
     r.diag_text.extend_from_slice("diag ".bytes());
     number(&mut r.diag_text, u as u64);
@@ -1110,14 +1846,49 @@ fn diag(r: &mut R, u: u32, code: StringView, start: u32, end: u32) {
     r.diag_text.push(b' ');
     quote(&mut r.diag_text, r.msg.as_slice());
     r.diag_text.push(b'\n');
-}
-
-fn related(r: &mut R, start: u32, end: u32) {
-    r.diag_text.extend_from_slice("  related ".bytes());
-    span(&mut r.diag_text, start, end);
-    r.diag_text.push(b' ');
-    quote(&mut r.diag_text, r.msg.as_slice());
-    r.diag_text.push(b'\n');
+    if (has_related) {
+        r.diag_text.extend_from_slice("  related ".bytes());
+        span(&mut r.diag_text, rel_start, rel_end);
+        r.diag_text.push(b' ');
+        quote(&mut r.diag_text, r.msg2.as_slice());
+        r.diag_text.push(b'\n');
+    }
+    if (!r.lmode) {
+        return;
+    }
+    // words [unit, code number, start, end, message end, related count, R x (start, end,
+    // text end)]; bytes = message + related texts.
+    var code_number: u32 = 0;
+    let digits = code.bytes();
+    for (var k: usize = 1; k < digits.len(); k += 1) {
+        code_number = code_number * 10 + (digits[k] - b'0') as u32;
+    }
+    r.qw.clear();
+    r.qb.clear();
+    r.qb.extend_from_slice(r.msg.as_slice());
+    r.qw.push(u);
+    r.qw.push(code_number);
+    r.qw.push(start);
+    r.qw.push(end);
+    r.qw.push(r.qb.len() as u32);
+    if (has_related) {
+        r.qb.extend_from_slice(r.msg2.as_slice());
+        r.qw.push(1);
+        r.qw.push(rel_start);
+        r.qw.push(rel_end);
+        r.qw.push(r.qb.len() as u32);
+    } else {
+        r.qw.push(0);
+    }
+    let status = ask(r, op_report);
+    if (status == 1) {
+        r.fatal = true;
+    } else if (status != 0) {
+        r.bad = true;
+    }
+    if (slice::eq<u8>(digits, "E0002".bytes())) {
+        r.fatal = true;
+    }
 }
 
 // --- dump ---------------------------------------------------------------------------------------
@@ -1162,6 +1933,10 @@ fn write_dump(r: &mut R) {
         r.out.push(b'\n');
         while (mi < m_order.len() && r.m_unit[m_order[mi] as usize] == u) {
             let k = m_order[mi] as usize;
+            if (r.m_dep[k] == none) {
+                mi += 1; // erased by a forget (load mode)
+                continue;
+            }
             if (r.m_which[k] == 0) {
                 r.out.extend_from_slice("  import ".bytes());
             } else {
