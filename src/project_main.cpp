@@ -54,6 +54,23 @@ constexpr const char* executable_suffix = "";
 // output is buffered for the report. Past this, the report says program_output_truncated.
 // (Compiler output is captured whole; see capture_process.)
 constexpr size_t program_output_limit = size_t{4} * 1024 * 1024;
+// Writes captured child output to one of our streams. On Windows the stream is text mode (it
+// turns '\n' into CRLF) while cruxc already wrote CRLF through its own text-mode streams, so a
+// CR before '\n' is dropped here: each relayed line ends in exactly one CRLF, not `\r\r\n`.
+void relay(std::ostream& stream, const std::string& text) {
+#ifdef _WIN32
+    std::string lines;
+    lines.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '\r' || i + 1 >= text.size() || text[i + 1] != '\n') {
+            lines += text[i];
+        }
+    }
+    stream << lines;
+#else
+    stream << text;
+#endif
+}
 const char* const host = crux::host_target().name;
 // R6a.9e slice 3 (D791): the crux.lock row of one generated (or vendored) output: its bind-c
 // manifest (untrusted, bounded reader) names every header opened; only inputs under the package
@@ -322,12 +339,12 @@ struct Report {
         crux::progress::stop(); // the report never lands on the progress line
         if (!json) {
             if (compiler) {
-                std::cout << compiler->out;
-                std::cerr << compiler->err;
+                relay(std::cout, compiler->out);
+                relay(std::cerr, compiler->err);
             }
             if (program) {
-                std::cout << program->out;
-                std::cerr << program->err;
+                relay(std::cout, program->out);
+                relay(std::cerr, program->err);
             }
             if (!diagnostic.empty()) {
                 std::cerr << diagnostic << ": " << message << '\n';
@@ -489,8 +506,8 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         return built;
     }
     if (!report.json && report.compiler) {
-        std::cout << report.compiler->out;
-        std::cerr << report.compiler->err;
+        relay(std::cout, report.compiler->out);
+        relay(std::cerr, report.compiler->err);
     }
     report.compiler.reset();
     report.unit_ran = true;
@@ -1713,8 +1730,8 @@ int run_project(int argc, char** argv) {
                 }
                 // Text: the fuzzer inherits stdout / stderr, so its progress shows live and
                 // Ctrl-C loses nothing. The build output prints first, then is not re-emitted.
-                std::cout << report.compiler->out;
-                std::cerr << report.compiler->err;
+                relay(std::cout, report.compiler->out);
+                relay(std::cerr, report.compiler->err);
                 report.compiler.reset();
                 std::cout.flush();
                 std::cerr.flush();

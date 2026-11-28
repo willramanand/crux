@@ -1064,6 +1064,30 @@ class ProjectTests(unittest.TestCase):
                        env=env,expected=1)
         self.assertIn('--progress takes auto, always or never',bad.stdout+bad.stderr)
 
+    def test_relayed_output_line_endings(self):
+        # The driver relays cruxc's diagnostics and the program's output it captured. cruxc
+        # writes through text-mode streams (CRLF on Windows), and the driver's own text-mode
+        # stream added a second CR: `\r\r\n` per diagnostic line. Each relayed line now ends
+        # in exactly one platform newline.
+        app=self.new('relay-newlines')
+        main=app/'src/main.cx'
+        main.write_text('module main;\nfn main(): i32 { let x: i32 = true; return x; }\n')
+        broken=subprocess.run([str(TOOL),'build','--manifest-path',str(app/'crux.toml'),'--offline'],
+                              cwd=self.root,capture_output=True,timeout=90*SLOW)
+        self.assertNotEqual(broken.returncode,0)
+        self.assertIn(b'E0102',broken.stderr)
+        newline=b'\r\n' if os.name=='nt' else b'\n'
+        for stream in (broken.stdout,broken.stderr):
+            self.assertNotIn(b'\r\r',stream)
+        self.assertTrue(broken.stderr.endswith(newline),broken.stderr)
+        main.write_text('module main;\nimport std::io;\n'
+                        'fn main(): i32 { discard io::println("one"); discard io::println("two"); return 0; }\n')
+        ran=subprocess.run([str(TOOL),'run','--manifest-path',str(app/'crux.toml'),'--offline'],
+                           cwd=self.root,capture_output=True,timeout=90*SLOW)
+        self.assertEqual(ran.returncode,0,ran.stderr)
+        self.assertNotIn(b'\r\r',ran.stdout+ran.stderr)
+        self.assertIn(b'one'+newline+b'two'+newline,ran.stdout)
+
     def test_progress_default_output_unchanged(self):
         # Off a terminal the default (auto) shows nothing: stdout and stderr are byte-identical
         # to `--progress=never` (a stray CRUX_PROGRESS value never changes that either).
