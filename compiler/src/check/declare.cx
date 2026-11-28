@@ -5191,7 +5191,8 @@ fn mutable_borrow(c: &mut C, t: u32): u8 {
             let name = c.types.operand(t);
             state = param_mutable(c, name);
         } else if (instance_of(c, t) != 0) {
-            state = 2;
+            let i = instance_of(c, t) - 1;
+            state = instance_mutable(c, i);
         }
         if (state == 1) {
             return 1;
@@ -5217,6 +5218,32 @@ fn mutable_borrow(c: &mut C, t: u32): u8 {
         return 2;
     }
     return 0;
+}
+
+// An instance's traits.mutable_borrows during Phases::signatures: a struct / enum instance
+// settles only once traits are final (make_instance's build), so false; a tuple settles at
+// make_tuple from its elements (a parametric one read its parameters' traits in the scope it
+// was made in: 2, unknown here).
+fn instance_mutable(c: &mut C, i: usize): u8 {
+    if (c.g.i_nom[i] != tuple_nom) {
+        return 0;
+    }
+    if (c.g.i_params[i] == 1) {
+        return 2;
+    }
+    var state: u8 = 0;
+    let first = c.g.i_field_first[i] as usize;
+    for (var j = first; j < first + c.g.i_field_count[i] as usize; j += 1) {
+        let field = c.g.i_field_pool[j];
+        let m = mutable_borrow(c, field);
+        if (m == 1) {
+            return 1;
+        }
+        if (m == 2) {
+            state = 2;
+        }
+    }
+    return state;
 }
 
 // A `ref T` parameter's mutable_borrows: without Copy / Plain it may hold an exclusive loan.

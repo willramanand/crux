@@ -1529,6 +1529,52 @@ fn main(): i32 {
 }
 
 
+MUTABLE_FILES = {
+    "main.cx": """module main;
+
+ref struct Lend<T> {
+    a: &mut T;
+}
+
+ref struct Look {
+    a: &mut i32;
+}
+
+fn lend<T>(x: &mut T): Lend<T> {
+    return Lend<T> { a: x };
+}
+
+fn lend_shared(x: &i32): Lend<i32> {
+    return none;
+}
+
+fn made(): Lend<u8> {
+    return none;
+}
+
+fn look(): Look {
+    return none;
+}
+
+fn tup(a: &mut i32): (&mut i32, u8) {
+    return (a, 0);
+}
+
+fn tup_shared(a: &i32): (&mut i32, u8) {
+    return (a, 0);
+}
+
+fn tup_none(): (&mut i32, u8) {
+    return none;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want, tails=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -1676,6 +1722,12 @@ def crux_checker(cruxc, work):
         "a destructor requires exactly self: &mut Extra", "a destructor requires exactly self: &mut Var",
         "a destructor requires exactly self: &mut Named", "a destructor requires exactly self: &mut Pair",
         "destructors must name a struct or enum in their defining module"])
+    # Instances' mutable_borrows before Phases::traits: struct / enum unsettled, tuples settled.
+    types_parity(cruxc, work, "mutable-borrow", MUTABLE_FILES, [
+        'sig "lend" 0', 'result "main.Lend<T>" 0', 'sig "lend_shared" 0', 'sig "made" 0',
+        'sig "tup" 0', 'sig "tup_shared" 1', 'sig "tup_none" 1',
+        "a mutable returned borrow requires an exclusive input",
+        "a returned borrow requires a borrowed input"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
