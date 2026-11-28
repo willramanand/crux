@@ -7,7 +7,7 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 2,
+    current = 3,
 }
 
 /// `cxf_lex` results.
@@ -59,4 +59,88 @@ pub c struct CxfHost {
     pub context: void*?;
     /// Monotonic nanoseconds (the host's steady clock).
     pub now_ns: extern C fn(void*?): u64;
+    /// P3.2 target predicate tables (src/target.cpp): `mode` 0 = is `name` a condition
+    /// predicate (C++ `condition_predicate`), 1 = is `value` valid for it
+    /// (`target_predicate_value`). 1 = yes, 0 = no.
+    pub predicate: extern C fn(void*?, (const u8*)?, u64, (const u8*)?, u64, u32): u32;
+}
+
+/// `cxf_parse` results (P3.2).
+pub c enum CxfParseStatus: u32 {
+    /// A module (or lazy body) in `CxfAst.root`; recovered diagnostics may be listed.
+    parsed = 0,
+    /// The diagnostics in `CxfAst` end the parse (C++ `Stop` escaped `parse`): the host
+    /// reports them in order, then throws Stop.
+    stopped = 1,
+    /// A construct this parser does not handle yet: the host parses the file with C++ (a
+    /// counted fallback, frontend-crux.md "Notes" P3.2). Nothing in `CxfAst` is valid.
+    unsupported = 2,
+    /// Bad arguments (null pointers, `len >= 2^32 - 1`, a token span out of order or bounds,
+    /// a kind past 7, no End token last): nothing is parsed; the host reports E9000.
+    invalid = 3,
+    /// Lazy mode: the body does not parse alone exactly as in its file (C++ `lazy_body`
+    /// nullptr): the host keeps the file parse's verdict.
+    refused = 4,
+}
+
+/// One `cxf_parse` call's input: the C++ token vector as columns (kinds = `Token::Kind`, 7 = a
+/// skipped `{..}` body) over `text`, plus the host's limits.
+pub c struct CxfParseInput {
+    pub text: (const u8*)?;
+    pub len: u64;
+    pub count: u32;
+    pub kinds: (const u8*)?;
+    pub starts: (const u32*)?;
+    pub ends: (const u32*)?;
+    /// 0 = a file (`parse`), 1 = a lazy body (`parse_lazy_body`).
+    pub mode: u32;
+    /// Lazy mode: the function's parameter names, `local_ends[k]` = end of name k in `locals`.
+    pub local_count: u32;
+    pub locals: (const u8*)?;
+    pub local_ends: (const u32*)?;
+    /// `depth_limits().nesting` (parser recursion, E0002 past it).
+    pub nesting_limit: u64;
+    /// `depth_limits().expression` (expression tree depth, E0002 past it).
+    pub expression_limit: u64;
+    /// `error_limit()` (0 = unlimited) and the source's diagnostics before this parse.
+    pub error_limit: u64;
+    pub base_errors: u64;
+}
+
+/// One `cxf_parse` result: the AST arena's columns (syntax/ast.cx). Node 0 = none; node k has
+/// `kinds[k]` (ast.cx `k_*`), `subs[k]`, span `starts[k]..ends[k]`, text string `texts[k]` and
+/// pairs `extra[firsts[k] .. firsts[k] + 2 * lens[k]]` = (CxfTag, value). String j (1-based)
+/// = `strings[string_ends[j - 2] .. string_ends[j - 1]]` (from 0 for j = 1); 0 = "".
+/// Diagnostics: `diag_count` records in `diags` (`diag_words` u32s): `code, message start,
+/// message end, span start, span end, related count`, then per note `start, end, text start,
+/// text end`; texts index `diag_bytes`. Valid until the session's next call or `cxf_close`.
+pub c struct CxfAst {
+    pub node_count: u32;
+    pub kinds: (const u8*)?;
+    pub subs: (const u8*)?;
+    pub starts: (const u32*)?;
+    pub ends: (const u32*)?;
+    pub texts: (const u32*)?;
+    pub firsts: (const u32*)?;
+    pub lens: (const u32*)?;
+    pub extra_len: u32;
+    pub extra: (const u32*)?;
+    pub string_count: u32;
+    pub strings: (const u8*)?;
+    pub string_ends: (const u32*)?;
+    pub root: u32;
+    pub diag_count: u32;
+    pub diag_words: u32;
+    pub diags: (const u32*)?;
+    pub diag_bytes_len: u32;
+    pub diag_bytes: (const u8*)?;
+    /// `unsupported`: the parser's token index where it gave up (fallback statistics).
+    pub unsupported_at: u32;
+}
+
+/// AST pair tags: one per C++ field the parser sets (ast.cx header has the encoding rules).
+pub c enum CxfTag: u32 {
+    none = 0,
+    // BEGIN generated tags (scripts/gen_cxf_tags.py)
+    // END generated tags
 }

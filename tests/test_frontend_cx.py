@@ -201,8 +201,11 @@ def main():
               f"selftest {mode}", result)
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="abi-mismatch")
-    check(result.returncode == 1 and "E9000" in result.stderr and
-          "refused the handshake (host ABI 3, library ABI 2)" in result.stderr,
+    # The selftest offers the library's version + 1 (any ABI bump keeps this pattern).
+    handshake = re.search(r"refused the handshake \(host ABI (\d+), library ABI (\d+)\)",
+                          result.stderr)
+    check(result.returncode == 1 and "E9000" in result.stderr and handshake is not None and
+          int(handshake.group(1)) == int(handshake.group(2)) + 1,
           "ABI mismatch is E9000", result)
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="panic")

@@ -7,13 +7,18 @@ module cxfront;
 
 import abi;
 import abi::CxfAbiVersion;
+import abi::CxfAst;
 import abi::CxfHost;
 import abi::CxfLexStatus;
+import abi::CxfParseInput;
+import abi::CxfParseStatus;
 import abi::CxfTokens;
 import std::collection::ArrayList;
 import std::memory;
 import syntax::lex;
 import syntax::lex::Tokens;
+import syntax::parse;
+import syntax::parse::P;
 
 /// One handle slot. `generation` counts frees, so a freed or forged handle never matches again.
 struct Slot {
@@ -26,8 +31,13 @@ struct Slot {
 struct CxfSession {
     host: CxfHost;
     slots: ArrayList<Slot>;
-    /// The last `cxf_lex` result: the columns its CxfTokens points at.
-    tokens: Tokens;
+    /// The parser state: `p.t` = the last `cxf_lex` result (the columns its CxfTokens points
+    /// at), reused by `cxf_parse` when the host passes the same tokens; `p.a` = the last
+    /// `cxf_parse` arena (CxfAst points at it).
+    p: P;
+    /// The text `p.t` was lexed from (pointer, length): a parse of other text re-interns.
+    lexed_text: usize;
+    lexed_len: u64;
 }
 
 /// The library's ABI revision, for the host's startup handshake.
@@ -41,7 +51,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
     if (abi_version != CxfAbiVersion.current.raw()) {
         return null;
     }
-    var copy = CxfHost { size: 0, context: null, now_ns: no_clock };
+    var copy = CxfHost { size: 0, context: null, now_ns: no_clock, predicate: no_predicate };
     if let table = host {
         unsafe {
             copy = table.read();
@@ -60,7 +70,9 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
             session.write(CxfSession {
                 host: copy,
                 slots: ArrayList<Slot>.new(),
-                tokens: Tokens.new(),
+                p: P.new(copy),
+                lexed_text: 0,
+                lexed_len: 0,
             });
             return session;
         }
@@ -156,7 +168,7 @@ export C fn cxf_lex(
                     if let pairs = skips {
                         let flat = Slice.from_raw_parts(pairs, (skip_count * 2) as usize);
                         status = lex::lex(
-                            &mut (*p).tokens,
+                            &mut (*p).p.t,
                             src,
                             from as usize,
                             to as usize,
@@ -167,7 +179,7 @@ export C fn cxf_lex(
                         // FRICTION(P3-F5): no empty Slice value -> a 1-element array sliced to 0.
                         let none: u32[1] = [0];
                         status = lex::lex(
-                            &mut (*p).tokens,
+                            &mut (*p).p.t,
                             src,
                             from as usize,
                             to as usize,
@@ -175,7 +187,9 @@ export C fn cxf_lex(
                             nesting_limit as usize
                         );
                     }
-                    table.write(columns(&(*p).tokens));
+                    table.write(columns(&(*p).p.t));
+                    (*p).lexed_text = bytes.addr();
+                    (*p).lexed_len = len;
                 }
                 if (status == lex::lexed) {
                     return CxfLexStatus.lexed;
@@ -210,6 +224,165 @@ fn columns(t: &Tokens): CxfTokens {
         message_len: t.message.len() as u32,
         related: t.note.as_slice().as_ptr(),
         related_len: t.note.len() as u32,
+    };
+}
+
+/// Parses one file or lazy body (P3.2, src/frontend_cx/ast_import.cpp): the C++ token vector
+/// as columns over the source (`CxfParseInput`), into the session's arena (`out`: valid until
+/// the session's next `cxf_lex` / `cxf_parse` or `cxf_close`). Bounds first (frontend-crux.md
+/// "Security review points"): a source of 2^32 - 1 bytes or more, a null pointer, a token span
+/// out of order or past the source, a kind past 7, no End token last, a mode past 1 or a
+/// locals table out of order is `invalid`, with nothing parsed. Nesting is bounded by
+/// `nesting_limit` (E0002), so no input recurses past the host's stack budget.
+export C fn cxf_parse(
+    session: CxfSession*?,
+    input: (const CxfParseInput*)?,
+    out: CxfAst*?
+): CxfParseStatus {
+    if let p = session {
+        if let table = out {
+            if let given = input {
+                var status: u32 = parse::refused + 1;
+                unsafe {
+                    status = parse_call(&mut *p, given.read());
+                    table.write(ast_view(&(*p).p));
+                }
+                if (status == parse::parsed) {
+                    return CxfParseStatus.parsed;
+                }
+                if (status == parse::stopped) {
+                    return CxfParseStatus.stopped;
+                }
+                if (status == parse::unsupported) {
+                    return CxfParseStatus.unsupported;
+                }
+                if (status == parse::refused) {
+                    return CxfParseStatus.refused;
+                }
+            }
+        }
+    }
+    return CxfParseStatus.invalid;
+}
+
+// `cxf_parse` after the null checks: validates `i`, adopts its tokens, runs the parser.
+// Returns a parse status, or refused + 1 = invalid.
+fn parse_call(s: &mut CxfSession, i: CxfParseInput): u32 {
+    let bad = parse::refused + 1;
+    s.p.a.reset();
+    s.p.unsupported_at = 0;
+    if (i.len >= 0xffffffff || i.count == 0 || i.mode > 1) {
+        return bad;
+    }
+    if let text = i.text {
+        if let kind_column = i.kinds {
+            if let start_column = i.starts {
+                if let end_column = i.ends {
+                    unsafe {
+                        let src = Slice.from_raw_parts(text, i.len as usize);
+                        let n = i.count as usize;
+                        let kinds = Slice.from_raw_parts(kind_column, n);
+                        let starts = Slice.from_raw_parts(start_column, n);
+                        let ends = Slice.from_raw_parts(end_column, n);
+                        for (var k: usize = 0; k < n; k += 1) {
+                            if (starts[k] > ends[k] || ends[k] as u64 > i.len || kinds[k] > 7) {
+                                return bad;
+                            }
+                            if ((kinds[k] == lex::end) != (k + 1 == n)) {
+                                return bad;
+                            }
+                        }
+                        let same = s.lexed_text == text.addr() && s.lexed_len == i.len;
+                        adopt(&mut s.p.t, src, kinds, starts, ends, same);
+                        if (i.local_count == 0) {
+                            return run(s, src, i, src[0..0], starts[0..0]);
+                        }
+                        if let name_bytes = i.locals {
+                            if let name_ends = i.local_ends {
+                                let local_ends = Slice.from_raw_parts(name_ends, i.local_count as usize);
+                                var last: u32 = 0;
+                                for (var k: usize = 0; k < local_ends.len(); k += 1) {
+                                    if (local_ends[k] < last) {
+                                        return bad;
+                                    }
+                                    last = local_ends[k];
+                                }
+                                let locals = Slice.from_raw_parts(name_bytes, last as usize);
+                                return run(s, src, i, locals, local_ends);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return bad;
+}
+
+fn run(s: &mut CxfSession, src: Slice<u8>, i: CxfParseInput, locals: Slice<u8>, local_ends: Slice<u32>): u32 {
+    let limits = parse::Limits {
+        nesting: i.nesting_limit as usize,
+        expression: i.expression_limit as usize,
+        error_limit: i.error_limit as usize,
+        base_errors: i.base_errors as usize,
+    };
+    return parse::run(&mut s.p, src, i.mode == 1, locals, local_ends, limits);
+}
+
+// Makes `t` the host's token columns: kept as is when `same` text and identical columns (the
+// host's tokens are this session's last `cxf_lex`), else rebuilt with fresh word ids.
+fn adopt(t: &mut Tokens, src: Slice<u8>, kinds: Slice<u8>, starts: Slice<u32>, ends: Slice<u32>, same: bool) {
+    let n = kinds.len();
+    if (same && t.kinds.len() == n) {
+        var equal = true;
+        for (var k: usize = 0; k < n && equal; k += 1) {
+            equal = t.kinds[k] == kinds[k] && t.starts[k] == starts[k] && t.ends[k] == ends[k];
+        }
+        if (equal) {
+            return;
+        }
+    }
+    t.kinds.clear();
+    t.starts.clear();
+    t.ends.clear();
+    t.ids.clear();
+    t.names.reset();
+    for (var k: usize = 0; k < n; k += 1) {
+        t.kinds.push(kinds[k]);
+        t.starts.push(starts[k]);
+        t.ends.push(ends[k]);
+        var id: u32 = 0;
+        if (kinds[k] == lex::word) {
+            id = t.names.intern(src[starts[k] as usize..ends[k] as usize]);
+        }
+        t.ids.push(id);
+    }
+}
+
+// The C view of the arena.
+fn ast_view(p: &P): CxfAst {
+    let a = &p.a;
+    return CxfAst {
+        node_count: a.kinds.len() as u32,
+        kinds: a.kinds.as_slice().as_ptr(),
+        subs: a.subs.as_slice().as_ptr(),
+        starts: a.starts.as_slice().as_ptr(),
+        ends: a.ends.as_slice().as_ptr(),
+        texts: a.texts.as_slice().as_ptr(),
+        firsts: a.firsts.as_slice().as_ptr(),
+        lens: a.lens.as_slice().as_ptr(),
+        extra_len: a.extra.len() as u32,
+        extra: a.extra.as_slice().as_ptr(),
+        string_count: a.strings.count() as u32,
+        strings: a.strings.bytes.as_slice().as_ptr(),
+        string_ends: a.strings.ends.as_slice().as_ptr(),
+        root: a.root,
+        diag_count: a.diag_count,
+        diag_words: a.diags.len() as u32,
+        diags: a.diags.as_slice().as_ptr(),
+        diag_bytes_len: a.diag_bytes.len() as u32,
+        diag_bytes: a.diag_bytes.as_slice().as_ptr(),
+        unsupported_at: p.unsupported_at,
     };
 }
 
@@ -266,5 +439,15 @@ fn encode(index: usize, generation: u32): u64 {
 
 extern C fn no_clock(context: void*?): u64 {
     discard context;
+    return 0;
+}
+
+extern C fn no_predicate(context: void*?, name: (const u8*)?, name_len: u64, value: (const u8*)?, value_len: u64, mode: u32): u32 {
+    discard context;
+    discard name;
+    discard name_len;
+    discard value;
+    discard value_len;
+    discard mode;
     return 0;
 }

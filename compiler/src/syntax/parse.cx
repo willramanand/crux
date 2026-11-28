@@ -1,0 +1,54 @@
+// The Crux frontend's parser (P3.2, docs/architecture/frontend-crux.md): a port of
+// src/parser.cpp's grammar, recovery and diagnostics into the AST arena (syntax/ast.cx; the
+// encoding rules there). src/frontend_cx/ast_import.cpp rebuilds the C++ Module from it.
+module syntax::parse;
+
+import abi::CxfHost;
+import abi::CxfTag;
+import std::collection::ArrayList;
+import syntax::ast;
+import syntax::ast::Ast;
+import syntax::lex;
+import syntax::lex::Tokens;
+
+/// `run` results (CxfParseStatus numbers).
+pub const parsed: u32 = 0;
+pub const stopped: u32 = 1;
+pub const unsupported: u32 = 2;
+pub const refused: u32 = 4;
+
+/// The host limits of one parse (CxfParseInput).
+pub struct Limits {
+    pub nesting: usize;
+    pub expression: usize;
+    pub error_limit: usize;
+    pub base_errors: usize;
+}
+
+/// Parser state kept in the session between calls (capacity reuse): the token stream being
+/// parsed and the arena it fills.
+pub struct P {
+    pub t: Tokens;
+    pub a: Ast;
+    pub host: CxfHost;
+    /// `unsupported`: the token index where the parser gave up.
+    pub unsupported_at: u32;
+}
+
+pub fn P.new(host: CxfHost): P {
+    return P { t: Tokens.new(), a: Ast.new(), host: host, unsupported_at: 0 };
+}
+
+/// Parses the file in `p.t` over `src` (C++ `parse`): `parsed` with the module at `p.a.root`.
+/// `locals` (lazy mode) = the function's parameter names (`local_ends` ends), for
+/// `parse_lazy_body`.
+pub fn run(p: &mut P, src: Slice<u8>, lazy: bool, locals: Slice<u8>, local_ends: Slice<u32>, limits: Limits): u32 {
+    discard src;
+    discard lazy;
+    discard locals;
+    discard local_ends;
+    discard limits;
+    p.a.reset();
+    p.unsupported_at = 0;
+    return unsupported;
+}

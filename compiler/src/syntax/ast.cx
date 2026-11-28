@@ -1,0 +1,496 @@
+// The Crux frontend's AST arena (P3.2, docs/architecture/frontend-crux.md "Data layout").
+// One arena per parse: SoA node columns (kind, sub-kind, span, text) and a flat `extra` list of
+// (tag, value) u32 pairs per node. A tag names one C++ field (abi.cx `CxfTag`); a repeated tag
+// is a list in order (`push_back`). A value is a node id, a string id, a number or a bool, as
+// the tag says. Node 0 = none, string 0 = "". The arena is append-only: a node's pairs are
+// copied to `extra` when it finishes; a later field change rewrites a pair in place or moves
+// the node's pairs to the end (the old copy stays as garbage until the next reset).
+//
+// Encoding (the contract with src/frontend_cx/ast_import.cpp, D-P3.30):
+// - kind = the C++ struct (`k_*`); start / end = its `span` field (0 / 0 when it has none);
+//   text = its `text` field, else its `name` field (string id), else unused.
+// - Every other field the C++ parser sets is a pair whose tag is the field's own name
+//   (`CxfTag.<field>` here, `CxfTag_<field>` in C++); an absent tag = the C++ default.
+//   bool = 0 / 1; enum = its C++ number; integer = the value, and a u64 past 32 bits adds
+//   `<field>_hi` (high word); string = string id; Span field `x` = tags `x` (start) and
+//   `x_end`; child struct / unique_ptr / shared_ptr / optional = a node id; vector = one pair
+//   per element in order (vector<Span> = alternating `x`, `x_end`).
+// - Expr / Stmt kind = `sub` (C++ `Kind` number); Expr `literal` and every other enum = a tag.
+// - Nested C++ structs get their own node kinds (Stmt::Destructure = k_destructure, MatchArm::
+//   ValuePattern = k_value_pattern, TargetPredicate = k_predicate, BuiltinAnnotation =
+//   k_annotation, Module::ExplicitOwnerArgs = k_owner_args, ConditionBlock / EmbedSite ..).
+// - Type: `sub` = the constructor the importer replays, then the field tags it sets directly:
+//   ty_named = `Type{text}`; ty_compose = `Type::compose(form, element)`; ty_array =
+//   `Type::array(element, length, length_text)`; ty_result = `Type::result(element, error)`;
+//   ty_fn_pointer = `Type::function_pointer(params.., element, c_abi, variadic, abi)`;
+//   ty_fn_interface = `Type::fn_interface_type(text, params.., element)`.
+module syntax::ast;
+
+import abi::CxfTag;
+import std::collection::ArrayList;
+import syntax::intern::Interner;
+
+/// Node kinds: the C++ AST struct a node becomes (src/frontend_cx/ast_import.cpp).
+pub const k_module: u8 = 1;
+pub const k_function: u8 = 2;
+pub const k_constant: u8 = 3;
+pub const k_alias: u8 = 4;
+pub const k_import: u8 = 5;
+pub const k_structure: u8 = 6;
+pub const k_enumeration: u8 = 7;
+pub const k_global: u8 = 8;
+pub const k_interface: u8 = 9;
+pub const k_statement_record: u8 = 10;
+pub const k_conformance: u8 = 11;
+pub const k_associated_definition: u8 = 12;
+pub const k_static_assert: u8 = 13;
+pub const k_variant: u8 = 14;
+pub const k_field: u8 = 15;
+pub const k_parameter: u8 = 16;
+pub const k_generic: u8 = 17;
+pub const k_type: u8 = 18;
+pub const k_type_argument: u8 = 19;
+pub const k_expr: u8 = 20;
+pub const k_stmt: u8 = 21;
+pub const k_arm: u8 = 22;
+pub const k_value_pattern: u8 = 23;
+pub const k_predicate: u8 = 24;
+pub const k_annotation: u8 = 25;
+pub const k_associated_type: u8 = 26;
+pub const k_associated_const: u8 = 27;
+pub const k_destructure: u8 = 28;
+pub const k_c_enum_member: u8 = 29;
+pub const k_owner_args: u8 = 30;
+pub const k_condition_block: u8 = 31;
+pub const k_embed: u8 = 32;
+pub const k_std_only: u8 = 33;
+/// A `shared_ptr<vector<X>>` field (Type.args, Expr.type_args, a bound_args entry): repeated
+/// `item` pairs.
+pub const k_list: u8 = 34;
+
+/// Type node sub-kinds: the C++ constructor the importer replays (D-P3.31).
+pub const ty_named: u8 = 0;
+pub const ty_compose: u8 = 1;
+pub const ty_array: u8 = 2;
+pub const ty_result: u8 = 3;
+pub const ty_fn_pointer: u8 = 4;
+pub const ty_fn_interface: u8 = 5;
+
+pub struct Ast {
+    pub kinds: ArrayList<u8>;
+    pub subs: ArrayList<u8>;
+    pub starts: ArrayList<u32>;
+    pub ends: ArrayList<u32>;
+    pub texts: ArrayList<u32>;
+    pub firsts: ArrayList<u32>;
+    pub lens: ArrayList<u32>;
+    pub extra: ArrayList<u32>;
+    pub strings: Interner;
+    /// Diagnostics, flat: per record `code, message start, message end, span start, span end,
+    /// related count` then per related note `start, end, text start, text end`; texts in
+    /// `diag_bytes`.
+    pub diags: ArrayList<u32>;
+    pub diag_bytes: ArrayList<u8>;
+    pub diag_count: u32;
+    pub root: u32;
+    /// Pairs of the open nodes, innermost last; `open` = (node, work mark) per open node.
+    work: ArrayList<u32>;
+    open: ArrayList<u32>;
+}
+
+pub fn Ast.new(): Ast {
+    return Ast {
+        kinds: ArrayList<u8>.new(),
+        subs: ArrayList<u8>.new(),
+        starts: ArrayList<u32>.new(),
+        ends: ArrayList<u32>.new(),
+        texts: ArrayList<u32>.new(),
+        firsts: ArrayList<u32>.new(),
+        lens: ArrayList<u32>.new(),
+        extra: ArrayList<u32>.new(),
+        strings: Interner.new(),
+        diags: ArrayList<u32>.new(),
+        diag_bytes: ArrayList<u8>.new(),
+        diag_count: 0,
+        root: 0,
+        work: ArrayList<u32>.new(),
+        open: ArrayList<u32>.new(),
+    };
+}
+
+/// Empties the arena (capacity kept); node 0 is the "none" node.
+pub fn Ast.reset(self: &mut Ast) {
+    self.kinds.clear();
+    self.subs.clear();
+    self.starts.clear();
+    self.ends.clear();
+    self.texts.clear();
+    self.firsts.clear();
+    self.lens.clear();
+    self.extra.clear();
+    self.strings.reset();
+    self.diags.clear();
+    self.diag_bytes.clear();
+    self.diag_count = 0;
+    self.root = 0;
+    self.work.clear();
+    self.open.clear();
+    self.push_node(0, 0, 0, 0);
+}
+
+fn Ast.push_node(self: &mut Ast, kind: u8, sub: u8, start: usize, end: usize): u32 {
+    let id = self.kinds.len() as u32;
+    self.kinds.push(kind);
+    self.subs.push(sub);
+    self.starts.push(start as u32);
+    self.ends.push(end as u32);
+    self.texts.push(0);
+    self.firsts.push(0);
+    self.lens.push(0);
+    return id;
+}
+
+/// The id of `bytes` in the string table (0 for empty).
+pub fn Ast.string(self: &mut Ast, bytes: Slice<u8>): u32 {
+    if (bytes.len() == 0) {
+        return 0;
+    }
+    return self.strings.intern(bytes);
+}
+
+/// The bytes of string `id`.
+pub fn Ast.string_bytes(self: &Ast, id: u32): Slice<u8> {
+    if (id == 0) {
+        return self.strings.bytes.as_slice()[0..0];
+    }
+    let k = (id - 1) as usize;
+    var start: usize = 0;
+    if (k > 0) {
+        start = self.strings.ends[k - 1] as usize;
+    }
+    return self.strings.bytes.as_slice()[start..self.strings.ends[k] as usize];
+}
+
+/// Opens a node; `put` adds pairs to the innermost open node until `finish`.
+pub fn Ast.begin(self: &mut Ast, kind: u8, sub: u8, start: usize): u32 {
+    let id = self.push_node(kind, sub, start, start);
+    self.open.push(id);
+    self.open.push(self.work.len() as u32);
+    return id;
+}
+
+/// A node without pairs.
+pub fn Ast.leaf(self: &mut Ast, kind: u8, sub: u8, start: usize, end: usize, text: u32): u32 {
+    let id = self.push_node(kind, sub, start, end);
+    self.texts[id as usize] = text;
+    return id;
+}
+
+/// The number of open nodes (a recovery point unwinds back to it).
+pub fn Ast.depth(self: &Ast): usize {
+    return self.open.len() / 2;
+}
+
+/// Abandons every node opened past `depth` (a failed parse below a recovery point).
+pub fn Ast.unwind(self: &mut Ast, depth: usize) {
+    if (self.open.len() > depth * 2) {
+        let mark = self.open[depth * 2 + 1] as usize;
+        self.work.resize_zeroed(mark);
+        self.open.resize_zeroed(depth * 2);
+    }
+}
+
+/// Whether `id` is the innermost open node.
+pub fn Ast.innermost(self: &Ast, id: u32): bool {
+    let n = self.open.len();
+    return n >= 2 && self.open[n - 2] == id;
+}
+
+pub fn Ast.put(self: &mut Ast, tag: CxfTag, value: u32) {
+    self.work.push(tag.raw());
+    self.work.push(value);
+}
+
+/// `put` unless `value` is 0 (an absent child / false flag / empty string).
+pub fn Ast.put_some(self: &mut Ast, tag: CxfTag, value: u32) {
+    if (value != 0) {
+        self.put(tag, value);
+    }
+}
+
+/// Closes the innermost open node (`id`): its pairs move to `extra`.
+pub fn Ast.finish(self: &mut Ast, id: u32) {
+    let n = self.open.len();
+    assert(n >= 2 && self.open[n - 2] == id, "ast: finish of a node that is not innermost");
+    let mark = self.open[n - 1] as usize;
+    let k = id as usize;
+    self.firsts[k] = self.extra.len() as u32;
+    self.lens[k] = ((self.work.len() - mark) / 2) as u32;
+    for (var i: usize = mark; i < self.work.len(); i += 1) {
+        self.extra.push(self.work[i]);
+    }
+    self.work.resize_zeroed(mark);
+    self.open.resize_zeroed(n - 2);
+}
+
+pub fn Ast.set_end(self: &mut Ast, id: u32, end: usize) {
+    self.ends[id as usize] = end as u32;
+}
+
+pub fn Ast.set_start(self: &mut Ast, id: u32, start: usize) {
+    self.starts[id as usize] = start as u32;
+}
+
+pub fn Ast.set_text(self: &mut Ast, id: u32, text: u32) {
+    self.texts[id as usize] = text;
+}
+
+pub fn Ast.set_sub(self: &mut Ast, id: u32, sub: u8) {
+    self.subs[id as usize] = sub;
+}
+
+// The open-stack index of `id` (pairs index into `open`), or n when it is not open.
+fn Ast.open_slot(self: &Ast, id: u32): usize {
+    var i = self.open.len();
+    while (i >= 2) {
+        i -= 2;
+        if (self.open[i] == id) {
+            return i;
+        }
+    }
+    return self.open.len();
+}
+
+/// The first value of `tag` on `id` (open or finished), 0 when absent.
+pub fn Ast.get(self: &Ast, id: u32, tag: CxfTag): u32 {
+    let t = tag.raw();
+    let slot = self.open_slot(id);
+    if (slot < self.open.len()) {
+        let from = self.open[slot + 1] as usize;
+        var to = self.work.len();
+        if (slot + 2 < self.open.len()) {
+            to = self.open[slot + 3] as usize;
+        }
+        for (var i: usize = from; i + 1 < to; i += 2) {
+            if (self.work[i] == t) {
+                return self.work[i + 1];
+            }
+        }
+        return 0;
+    }
+    let first = self.firsts[id as usize] as usize;
+    let count = self.lens[id as usize] as usize;
+    for (var i: usize = 0; i < count; i += 1) {
+        if (self.extra[first + i * 2] == t) {
+            return self.extra[first + i * 2 + 1];
+        }
+    }
+    return 0;
+}
+
+/// Whether `id` carries `tag` (any value).
+pub fn Ast.has(self: &Ast, id: u32, tag: CxfTag): bool {
+    let t = tag.raw();
+    let slot = self.open_slot(id);
+    if (slot < self.open.len()) {
+        let from = self.open[slot + 1] as usize;
+        var to = self.work.len();
+        if (slot + 2 < self.open.len()) {
+            to = self.open[slot + 3] as usize;
+        }
+        for (var i: usize = from; i + 1 < to; i += 2) {
+            if (self.work[i] == t) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let first = self.firsts[id as usize] as usize;
+    let count = self.lens[id as usize] as usize;
+    for (var i: usize = 0; i < count; i += 1) {
+        if (self.extra[first + i * 2] == t) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Sets the first `tag` pair of `id` to `value`, adding the pair when absent. An open node
+/// that is not innermost can only overwrite.
+pub fn Ast.set(self: &mut Ast, id: u32, tag: CxfTag, value: u32) {
+    let t = tag.raw();
+    let slot = self.open_slot(id);
+    if (slot < self.open.len()) {
+        let from = self.open[slot + 1] as usize;
+        var to = self.work.len();
+        if (slot + 2 < self.open.len()) {
+            to = self.open[slot + 3] as usize;
+        }
+        for (var i: usize = from; i + 1 < to; i += 2) {
+            if (self.work[i] == t) {
+                self.work[i + 1] = value;
+                return;
+            }
+        }
+        assert(slot + 2 == self.open.len(), "ast: add to an open node that is not innermost");
+        self.work.push(t);
+        self.work.push(value);
+        return;
+    }
+    let first = self.firsts[id as usize] as usize;
+    let count = self.lens[id as usize] as usize;
+    for (var i: usize = 0; i < count; i += 1) {
+        if (self.extra[first + i * 2] == t) {
+            self.extra[first + i * 2 + 1] = value;
+            return;
+        }
+    }
+    self.add(id, tag, value);
+}
+
+/// Appends a `tag` pair to finished node `id` (a list entry after the node closed).
+pub fn Ast.add(self: &mut Ast, id: u32, tag: CxfTag, value: u32) {
+    let slot = self.open_slot(id);
+    if (slot < self.open.len()) {
+        assert(slot + 2 == self.open.len(), "ast: add to an open node that is not innermost");
+        self.work.push(tag.raw());
+        self.work.push(value);
+        return;
+    }
+    let k = id as usize;
+    let first = self.firsts[k] as usize;
+    let count = self.lens[k] as usize;
+    if (first + count * 2 != self.extra.len()) {
+        let moved = self.extra.len();
+        for (var i: usize = 0; i < count * 2; i += 1) {
+            // FRICTION(P3.2-1): v.push(v[i]) is E0202, so the value is read first.
+            let value = self.extra[first + i];
+            self.extra.push(value);
+        }
+        self.firsts[k] = moved as u32;
+    }
+    self.extra.push(tag.raw());
+    self.extra.push(value);
+    self.lens[k] = (count + 1) as u32;
+}
+
+/// Removes every `tag` pair of finished or innermost node `id` (a list cleared / moved away).
+pub fn Ast.clear(self: &mut Ast, id: u32, tag: CxfTag) {
+    let t = tag.raw();
+    let slot = self.open_slot(id);
+    if (slot < self.open.len()) {
+        assert(slot + 2 == self.open.len(), "ast: clear on an open node that is not innermost");
+        let from = self.open[slot + 1] as usize;
+        var w = from;
+        for (var i: usize = from; i + 1 < self.work.len(); i += 2) {
+            if (self.work[i] != t) {
+                self.work[w] = self.work[i];
+                self.work[w + 1] = self.work[i + 1];
+                w += 2;
+            }
+        }
+        self.work.resize_zeroed(w);
+        return;
+    }
+    let k = id as usize;
+    let first = self.firsts[k] as usize;
+    let count = self.lens[k] as usize;
+    var kept: usize = 0;
+    for (var i: usize = 0; i < count; i += 1) {
+        let tg = self.extra[first + i * 2];
+        let v = self.extra[first + i * 2 + 1];
+        if (tg != t) {
+            self.extra[first + kept * 2] = tg;
+            self.extra[first + kept * 2 + 1] = v;
+            kept += 1;
+        }
+    }
+    self.lens[k] = kept as u32;
+}
+
+/// The values of every `tag` pair of finished node `id`, in order, appended to `out`.
+pub fn Ast.values(self: &Ast, id: u32, tag: CxfTag, out: &mut ArrayList<u32>) {
+    let t = tag.raw();
+    let first = self.firsts[id as usize] as usize;
+    let count = self.lens[id as usize] as usize;
+    for (var i: usize = 0; i < count; i += 1) {
+        if (self.extra[first + i * 2] == t) {
+            out.push(self.extra[first + i * 2 + 1]);
+        }
+    }
+}
+
+/// A copy of finished node `id` (same kind, span, text and pairs): C++ value copies.
+pub fn Ast.copy(self: &mut Ast, id: u32): u32 {
+    let k = id as usize;
+    // FRICTION(P3.2-1): fields read into locals before the &mut self call.
+    let kind = self.kinds[k];
+    let sub = self.subs[k];
+    let start = self.starts[k] as usize;
+    let end = self.ends[k] as usize;
+    let fresh = self.push_node(kind, sub, start, end);
+    self.texts[fresh as usize] = self.texts[k];
+    let first = self.firsts[k] as usize;
+    let count = self.lens[k] as usize;
+    self.firsts[fresh as usize] = self.extra.len() as u32;
+    self.lens[fresh as usize] = count as u32;
+    for (var i: usize = 0; i < count * 2; i += 1) {
+        let value = self.extra[first + i];
+        self.extra.push(value);
+    }
+    return fresh;
+}
+
+/// Records one diagnostic (no related notes yet: `note` adds them).
+pub fn Ast.diagnostic(self: &mut Ast, code: u32, message: Slice<u8>, start: usize, end: usize) {
+    let from = self.diag_bytes.len();
+    self.diag_bytes.extend_from_slice(message);
+    self.diags.push(code);
+    self.diags.push(from as u32);
+    self.diags.push(self.diag_bytes.len() as u32);
+    self.diags.push(start as u32);
+    self.diags.push(end as u32);
+    self.diags.push(0);
+    self.diag_count += 1;
+}
+
+/// Adds a related note to the last diagnostic.
+pub fn Ast.note(self: &mut Ast, start: usize, end: usize, text: Slice<u8>) {
+    var i: usize = 0;
+    var last: usize = 0;
+    // Walk to the last record's related count.
+    while (i < self.diags.len()) {
+        last = i;
+        i += 6 + (self.diags[i + 5] as usize) * 4;
+    }
+    self.diags[last + 5] += 1;
+    let from = self.diag_bytes.len();
+    self.diag_bytes.extend_from_slice(text);
+    self.diags.push(start as u32);
+    self.diags.push(end as u32);
+    self.diags.push(from as u32);
+    self.diags.push(self.diag_bytes.len() as u32);
+}
+
+/// The code number (E0003 -> 3) of the last diagnostic, 0 when none.
+pub fn Ast.last_code(self: &Ast): u32 {
+    var i: usize = 0;
+    var code: u32 = 0;
+    while (i < self.diags.len()) {
+        code = self.diags[i];
+        i += 6 + (self.diags[i + 5] as usize) * 4;
+    }
+    return code;
+}
+
+/// Drops diagnostics past `count` (a speculative parse undone).
+pub fn Ast.truncate_diags(self: &mut Ast, count: u32) {
+    var i: usize = 0;
+    var n: u32 = 0;
+    while (i < self.diags.len() && n < count) {
+        i += 6 + (self.diags[i + 5] as usize) * 4;
+        n += 1;
+    }
+    self.diags.resize_zeroed(i);
+    self.diag_count = n;
+}

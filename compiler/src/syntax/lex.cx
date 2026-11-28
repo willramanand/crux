@@ -767,6 +767,8 @@ fn hole(src: Slice<u8>, open: usize, nesting: usize, limit: usize): Scan {
     let n = src.len();
     var i = open + 1;
     var depth: usize = 0;
+    // The first `,` / `:` at depth 0 (C++ `InterpolationHole::split`), n = none yet.
+    var split = n;
     while (true) {
         if (i >= n) {
             return fail(.hole_unterminated, open, i);
@@ -813,13 +815,23 @@ fn hole(src: Slice<u8>, open: usize, nesting: usize, limit: usize): Scan {
             i += 1;
         } else if (c == b'}') {
             if (depth == 0) {
-                return ok(i);
+                if (split == n) {
+                    split = i;
+                }
+                // `from` carries the split on success (`ok` leaves it unused).
+                return Scan { end: i, msg: .none, from: split, to: 0 };
             }
             depth -= 1;
             i += 1;
         } else if (c == b':' && at(src, i + 1) == b':') {
             i += 2;
+        } else if (depth == 0 && c == b',' && split == n) {
+            split = i;
+            i += 1;
         } else if (depth == 0 && c == b':') {
+            if (split == n) {
+                split = i;
+            }
             // Format text: no escapes, runs to the closing brace.
             while (i < n && src[i] != b'}' && src[i] != b'\n' && src[i] != b'"') {
                 i += 1;
@@ -899,6 +911,61 @@ fn interpolated(src: Slice<u8>, start: usize, nesting: usize, limit: usize): Sca
         }
     }
     return fail(.interp_unterminated, start, i);
+}
+
+/// The top-level holes of the interpolated literal at `start` (a lexed token, so it scans
+/// clean): one (open `{`, split, close `}`) triple per hole, C++ `scan_interpolated` order;
+/// split = the first depth-0 `,` / `:` (D604), else close.
+pub fn holes(src: Slice<u8>, start: usize, limit: usize, out: &mut ArrayList<u32>) {
+    out.clear();
+    let n = src.len();
+    var i = start + 1;
+    var quotes: usize = 0;
+    while (i < n && src[i] == b'"') {
+        i += 1;
+        quotes += 1;
+    }
+    if (quotes == 2) {
+        return;
+    }
+    let raw = quotes >= 3;
+    while (i < n) {
+        let c = src[i];
+        if (c == b'"') {
+            if (raw == false) {
+                return;
+            }
+            var run: usize = 0;
+            while (i < n && src[i] == b'"') {
+                i += 1;
+                run += 1;
+            }
+            if (run >= quotes) {
+                return;
+            }
+        } else if (raw == false && c == b'\\') {
+            i += 1;
+            if (i < n && src[i] == b'u' && at(src, i + 1) == b'{') {
+                while (i < n && src[i] != b'}' && src[i] != b'"' && src[i] != b'\n') {
+                    i += 1;
+                }
+            }
+            i += 1;
+        } else if ((c == b'{' || c == b'}') && at(src, i + 1) == c) {
+            i += 2;
+        } else if (c == b'{') {
+            let h = hole(src, i, 1, limit);
+            if (bad(h)) {
+                return;
+            }
+            out.push(i as u32);
+            out.push(h.from as u32);
+            out.push(h.end as u32);
+            i = h.end + 1;
+        } else {
+            i += 1;
+        }
+    }
 }
 
 // `decode_c_text`: does the escape-checked body [from, to) of a `c"..."` decode to a NUL?
