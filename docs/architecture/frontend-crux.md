@@ -1,0 +1,281 @@
+# P3 Frontend in Crux (S2), data-oriented
+
+Status: plan, P3.0 next. ROADMAP `## P3` (= `## S` S2). Anchors = main 57f15568. Calls D-P3.n.
+Scratch `C:\repos\tmp\p3\`. Precedent `crux-fmt-s1.md` (fmt-cx: byte-identical vs C++, CMake-built by cruxc).
+
+## Problem
+
+C++ frontend cold = 3.8-5.2 MB/s/thread on 100k, 1.4-2.4 on Vortex shape (Profile); gate >= 20. P2 closed incremental
+(100k one-body 130 ms Linux); still slow: cold builds, CI, `crux check`, LSP full analyses, Vortex cold (8-14 s
+serial frontend). Cause = data layout, not algorithm: pointer-graph AST (`unique_ptr<Expr>`, `src/crux.hpp:1098`),
+`std::string` per token (`:329`), value `Type` copied everywhere, ~30% CPU in malloc / free, peak RSS ~130x source.
+User 2026-11-27: one rewrite, in Crux (dogfoods a ~100k-line program), no C++ relayout.
+
+## Profile
+
+Release, `--debug=none`, cold (`CRUX_NO_INCREMENTAL=1`), 1 thread (`CRUX_FRONTEND_THREADS=1`), `--timings` stage ms,
+best of 3-4. Linux = WSL ext4, clang-23 Release `-g` build of 57f15568; Win = p2-b8 `build-release` (b-stack
+pre-rebase, same frontend). Host CONTENDED (Win CPU 41-71%, other lanes' ctest / builds): ratios hold, absolutes
++10-40% (Win worst). MB/s = user source / stage (std < 0.7 MB, ignored). 100k = gen seed 1: 3.61 MB, 103k lines, 201
+modules. Vortex = `--shape vortex` seed 1: 20.18 MB, 773k lines, 1517 modules, 60.9k `test` blocks. Raw JSON:
+`C:\repos\tmp\p3plan\evidence\`; P3.0 commits a quiet rerun under `benchmarks/performance/`.
+
+| Stage ms (MB/s/thread) | 100k Linux | 100k Win | Vortex Linux | Vortex Win |
+|---|---:|---:|---:|---:|
+| read | 2 | 17 | 27-38 | 166-285 |
+| lex | 80 (45) | 75 (48) | 674-840 (24-30) | 541-753 (27-37) |
+| parse | 151 (24) | 199 (18) | 1343-1524 (13-15) | 1409-1833 (11-14) |
+| load_modules (+ probes, validate) | 246 (14.7) | 377 (9.6) | 2462 (8.2) | 3738-5020 (4.0-5.4) |
+| check signatures / bodies | 3 / 244 | 5 / 317 | 131-191 / 2641-2791 | 240-280 / 4541-5157 |
+| check (`resolve_and_typecheck`) | 250 (14.4) | 328 (11.0) | 2921-3507 (5.8-6.9) | 5071-5635 (3.6-4.0) |
+| borrow (`reference_loans`) | 194 (18.6) | 243 (14.9) | 3029-3520 (5.7-6.7) | 3544-3820 (5.3-5.7) |
+| frontend sum | 690 (5.2) | 948 (3.8) | 8.4-9.5 s (2.1-2.4) | 12.4-14.5 s (1.4-1.6) |
+| summary_verify / summary_write | 8 / 4 | 7 / 13 | 118 / 0 | - |
+| `crux check` CPU / peak RSS | 0.75 s / 473 MB (131x) | - | 6.6-8.6 s / 2.56 GB (127x) | - |
+
+- Default threads (Win; b3 prefetch + parallel borrow): 100k load 81, check 461-488, borrow 32; Vortex load 380,
+  check 2443, borrow 127 -> serial check bodies = wall floor (D-P2.41 -> P3).
+- Warm 100k one-body (Linux, summaries on): 130-143 ms total; frontend ~43 (load 24, check 12, verify 6); link 41-46.
+  -> P3 keeps the summary path (P3.3). Its wins: cold / CI / check / LSP / Vortex.
+- Hot functions (gprofng 2.42, Linux, `cruxc check` Vortex, 1 thread, ~600 samples = shares only; WPR on Win needs
+  elevation): malloc + free + `operator new` incl. ~30%; unresolved libc static 15% excl (string-copy region);
+  `Checker::expression_value` incl. 27%; `Parser::module` 20.5% (`expr` 12.6); `BorrowChecker::run` 22%
+  (`forward` 9.4, `Liveness` ctor 6.8); `lex_range` 9%; `Type` copy / dtor + `TypeName` ctor ~7.5% excl;
+  `Program::~Program` 7% (teardown); `Stmt` dtor 5.3%; `vector<Token>` realloc 2.8%.
+- Read: every stage is bound by allocation and copying -> SoA tables, arenas and ids fix it; algorithms can be ported unchanged.
+
+## Approach
+
+New frontend in Crux (`compiler/` package), data-oriented from day one, feeding the existing C++ backend over a C ABI until
+S3. C++ frontend = stage0 builder + test oracle, default until P3.7. Each step ports one stage, run **hybrid**: Crux up
+to stage N, a bridge rebuilds the C++ structure, C++ does the rest -> whole ctest runs under `CRUX_FRONTEND=crux` from
+P3.1 (D-P3.2). Checker + borrow slices run in **shadow** (both engines, compare; Crux `unsupported` = counted skip, 0 at
+P3.4c / P3.5) (D-P3.3). One session per step; slices allowed, gate per slice (P2 rule).
+
+### Data layout
+- Source: byte slice per file, `FileId` u32, offsets u32 (C++ `Source::validate` already bounds text to u32).
+- Tokens SoA: `kind u8`, `start u32`, `end u32` (9 B/token vs ~56 B + heap); text = span; literals decoded on demand.
+- AST per file, Zig-style: `tag u8`, `main_token u32`, `lhs u32`, `rhs u32`; children / extra fields in flat
+  `extra: ArrayList<u32>` (start, len); `NodeId` u32. Append-only: C++ in-place rewrites (MethodCall -> PointerMethod,
+  `desugar_statements`, `replace_self`) = side tables or appended nodes.
+- Interner: one per program; per-file local tables during parallel parse, merged in serial unit order (ids =
+  serial run), remap pass over u32 columns; keywords pre-interned fixed ids.
+- Decls / scopes: `DeclId` per kind table; scope = parent u32 + sorted (symbol, decl) range; locals = fn slots.
+- Types: hash-consed `TypeId` u32 (kind + operands in extra) -> equality = id compare, no copies; instance = (template,
+  args) key.
+- Typed results: per-NodeId side columns (type, decl, link, flag bits); diagnostics table (code, span, message in byte
+  arena, related range, sequence = C++ `Source::fail` order).
+- Borrow: per-fn dense tables (places, loans, blocks, flat edges), liveness = u64-word bitsets, per-thread scratch
+  reset per fn.
+- Memory: per-file / per-program arenas freed whole (no teardown walk); target RSS <= 30x source.
+- Ids = single-field structs (`struct NodeId { raw: u32 }`; spec has no distinct types); IR check: zero-cost (D-P3.19).
+
+### C ABI seam (minimal per step)
+- Types defined once in Crux: `compiler/src/abi.cx` `c struct`s of (ptr, len) columns + `CXF_ABI_VERSION`;
+  `--emit-header` writes `build/generated/cxf_abi.h` (D-P3.4). C++ -> Crux = `export C fn cxf_*`; Crux -> C++ =
+  fn-pointer vtable `CxfHost` (read, probe, canonical, now_ns, pool submit). No bind-c at build time.
+- P3.1 `cxf_lex` -> `src/frontend_cx/tokens.cpp` -> `vector<Token>` at `src/modules.cpp:49`. P3.2 `cxf_parse` ->
+  `ast_import.cpp` -> `Module`. P3.3 `cxf_load` (program handle: units, interner, resolution, summary facts in / out).
+  P3.4-P3.5 `cxf_check` / `cxf_borrow` (diag table + typed columns, shadow compare). P3.6 `cxf_tables` ->
+  `program_import.cpp` rehydrates the typed C++ `Program` that lowering (`src/lowering/sink.hpp:338`),
+  `async_transform` (`src/async_transform.cpp:734`) and instances (`src/codegen/instances.cpp:271`, `:286`, `:1368`
+  call checker helpers on it) expect (D-P3.1).
+- Ownership: Crux owns its tables. C++ copies them on import, then calls `cxf_free(handle)`. Crux keeps no host pointer past the call
+  except the vtable. A panic in the Crux code aborts the process; the SIGABRT report in `src/crash.cpp` is an E9000-class ICE (D-P3.18).
+- Threads: entry points reentrant, no globals; run on C++ pool threads on the frontend stack (`src/stack.cpp:147`);
+  depth caps = C++ (E0002).
+
+### Bootstrap build
+- `cruxc0` = today's `cruxc` target (`CMakeLists.txt:391-392`, C++ only). Custom command (fmt-cx precedent
+  `:413-424`): `cruxc0 build compiler/src/lib.cx --lib static --emit-header` (`--release` off Debug, cache root in build
+  dir) -> `cxfront.lib` / `libcxfront.a` + `cxf_abi.h`. `cruxc` = same objects + `src/frontend_cx/*.cpp` + the lib.
+  `crux` builds nothing here: `crux build` spawns its sibling `cruxc` -> cycle (D-P3.5). `compiler/crux.toml` exists for dev
+  (`crux check`, `crux test`, LSP).
+- Option `CRUX_FRONTEND_CX` (default ON). OFF = C++-only fast loop, and `--frontend=crux` gives E0005.
+- Build cost (D-P3.6): lib DEPENDS = `compiler/**.cx` + std + `cruxc0`. Any C++ edit changes the build id
+  (`scripts/build_id.cmake`), so the lib cold-builds. Each step records: lib cold build in the Debug and Release trees,
+  plus the extra `cruxc` link. Debug tree > 15 s -> `CRUX_CXFRONT_SEED` = a Release `cruxc0`. With the lib linked
+  in, the P2 paths must not slow down: noop / one-body / link-only CPU <= 1.02x paired at `--frontend=cxx`. Exe size delta recorded.
+- Frontend id joins compiler identity (summary context `src/main.cpp:1174`, CGU key `:1611`) -> crux / cxx never share
+  cache entries, no format bump (D-P3.7).
+
+### Differential harness
+- `scripts/frontend_diff.py`, grown from `scripts/first_diag_parity.py`, compares `--frontend=cxx` vs `crux` in the same
+  `cruxc`. Modes: `tokens`, `ast`, `resolve`, `types`, `diags` (full JSON incl. order + sequence), `summaries` (bytes).
+  Corpus: `docs/{conformance,syntax_adjustment,c_interop}_cases.json`, `tests/test_compiler.py` run dirs, `stdlib/`,
+  `examples/`, `tools/fmt-cx/`, `compiler/` itself, `tests/fuzz/*/` seeds, gen 10k / 100k / vortex seeds 1-3.
+  ctest `frontend-diff` (fast) + `frontend-diff-full`.
+- Dumps (test-only, versioned): C++ via `CRUX_INTERNAL_DUMP=<mode>:<path>` (`tests/lex_probe.cpp` tokens, new
+  `src/frontend_dump.cpp` AST / types / resolve over `ResolutionIndex` `src/crux.hpp:2691`). Crux side writes the same text.
+- Whole suite: `gates.ps1 -GateEnv *:CRUX_FRONTEND=crux` on G2 / G3 / G4 from P3.1. G5 `ir_snapshot`
+  (`scripts/gates.ps1:19`) with it from P3.6.
+- Fuzz: `tests/fuzz/fuzz_frontend.cpp` stage `diff` (grows per step; Linux ASan), seeds replay ctest. Borrow:
+  `tests/borrow_model/` seeds + `tests/borrow_diff.py` under both frontends.
+- Perf: `benchmark_builds.py --crux-env CRUX_FRONTEND=crux`, baseline = same exe -> paired, `--clock cpu`. Crux sub-stages
+  report as `cx.*` in `--timings`.
+- `tests/frontend_diff/pending.txt` lists known diffs, each tied to a port-queue row. The gate fails on any new diff and on any stale entry.
+
+### Churn policy (C++ frontend keeps moving during P3)
+- Until P3.7, language changes land in C++ first, with conformance cases as today (parallel lane: L2 tuples, user
+  annotations + `const for`, `source::Caller`, TypeId). That lane has no duty to port.
+- Lead adds a `## Port queue` row at merge (feature, commit, spec section, owning step, state). If the area is not
+  ported yet, the row waits for its step's brief. If the area is ported, the row is drained before the next P3 step
+  merges; its cases sit in `pending.txt` until then.
+- Drift that skips the queue -> caught by whole-suite `CRUX_FRONTEND=crux` + `frontend-diff`.
+- `compiler/` uses only features stage0 compiles (automatic: `cruxc0` builds it).
+- After P3.7: language work lands in Crux first; C++ frontend frozen (bug fixes only; oracle until S4 seed policy).
+
+### Language / std the frontend needs
+| Need | State @57f15568 | From | Stopgap (port-queue row; swap + A/B when std lands) |
+|---|---|---|---|
+| fast hash (interner, tables) | SipHash13 only | R5.10b slice 4 | `util/hash.cx` (wyhash-class) + own open-addressing table |
+| BitSet | open | R5c.7 | `util/bits.cx` over `ArrayList<u64>` |
+| sort (diag order, tables) | open | R5c.3 | `util/sort.cx` merge sort |
+| tuples / multi-return | in flight | L2 (parallel lane) | result structs |
+| match guards / or-patterns | open | L8 | nested `if` |
+| monotonic clock | none (R5.10 carry) | std::time | `CxfHost.now_ns` |
+| iterator adaptors | open | R5d.1 | loops |
+| arena of Drop types | E0102 (R5.6b) | - | SoA `ArrayList`s + byte arena |
+| `c struct` export, callbacks, header, static lib | done | RF2.a / RF2.b | - |
+| fs / threads | done (R6a, R8) | - | unused: host vtable + C++ pool |
+Each step logs friction in `docs/friction-log.md` (S rule).
+
+## Perf gates (CPU, 1 thread, Release, paired vs C++ stage in same exe, Win + Linux)
+
+| 100k stage | Today Linux | Target | x |
+|---|---:|---:|---:|
+| lex | 45 MB/s | >= 250 MB/s (14 ms) | 5.5 |
+| parse | 24 | >= 100 (36 ms) | 4.2 |
+| load + resolve rest (host I/O incl.) | ~15 ms | <= 20 ms | - |
+| check | 14.4 | >= 60 (60 ms) | 4.2 |
+| borrow | 18.6 | >= 100 (36 ms) | 5.4 |
+| frontend | 5.2 | >= 21 (166 ms; cutover gate >= 20) | 4.2 |
+Vortex >= 4x C++ (>= 9 MB/s/thread) = gate, 20 = goal (D-P3.13). RSS <= 30x source. Default-thread diags == serial.
+P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <= 1.0x. A step missing its stage target
+-> record + debt; cutover gate is firm. Check / borrow targets exceed ROADMAP's 2-4x: profile says layout-bound.
+
+## Calls (default taken; user may overrule)
+
+- D-P3.1 Seam = rehydrate typed C++ `Program` (lowering unchanged) vs C++ lowering reading Crux tables (= S3 work).
+- D-P3.2 Hybrid pipeline each step (bridge -> C++ rest), so whole suite runs Crux stages from P3.1. Bridge cost not gated
+  before P3.6.
+- D-P3.3 Shadow mode for checker / borrow slices; `unsupported` counter -> 0 by P3.4c / P3.5.
+- D-P3.4 ABI source of truth = Crux `abi.cx` + `--emit-header`, vs a C header + bind-c `[c-import]` (needs `crux`, cycle).
+- D-P3.5 Build by `cruxc0` single-file mode (`--lib static`), not `crux build`.
+- D-P3.6 Lib rebuild on every `cruxc0` change (correct); seed switch only if Debug-tree cost > 15 s.
+- D-P3.7 Frontend id in compiler identity: no shared cache entries until S4; no format bump.
+- D-P3.8 C++ keeps file I/O + summary file I/O (MAC, `src/summary.hpp:97`); Crux gets bytes / authenticated facts via
+  host. Crux never opens cache files. Summary bytes must be identical (diff mode).
+- D-P3.9 Lexer forked from `tools/fmt-cx/lex.cx` (already == C++ tokens + errors); fmt-cx switches to it at P3.7.
+- D-P3.10 Diagnostics byte-identical: message text, related, order, sequence, not only codes / spans.
+- D-P3.11 Borrow work units identical (same E0002 cutoffs; perf-gate `borrow_work` counter comparable).
+- D-P3.12 std gaps -> local stopgaps in `compiler/src/util/` (table above), swapped when std lands.
+- D-P3.13 Gates: 100k >= 20 MB/s/thread Win + Linux at cutover; Vortex >= 4x C++ gate (20 goal).
+- D-P3.14 LSP stays on C++ `AnalysisSession` through P3; P3.7 adds `cxf_recheck` behind env + `lsp_bench.py`
+  `edit_diagnostics` row (<= 0.5x C++ p50); full LSP move = S6. `cruxc doc` stays C++ until S6.
+- D-P3.15 Churn: C++ first + port queue until P3.7, Crux first after.
+- D-P3.16 Parallel checker bodies (D-P2.41) in Crux at P3.4c: per-unit tasks on the host pool, merge in serial order.
+- D-P3.17 Cutover flips build / check / run / test only; `--frontend=cxx` oracle stays until S4.
+- D-P3.18 Crux panic = abort -> crash report (E9000 class); differential counts any panic as a failure.
+- D-P3.19 Ids = single-field structs (no distinct types in spec).
+- D-P3.20 Phase split (rule: 5-8 steps): P3a = P3.0-P3.4a, P3b = P3.4b-P3.7. P3.4 has 10 slices -> 3 steps.
+
+## Format-bump plan
+
+- `CXF_ABI_VERSION` 1; bump on any `abi.cx` change; startup handshake mismatch = E9000.
+- Test dumps `crux-tokens-1`, `crux-ast-1`, `crux-types-1`, `crux-resolve-1` (text, versioned header; bump on change).
+- Cache formats unchanged: `crux-summary-3`, `crux-cgu-9`, `crux-iface-4`, `crux-deep-14`. Crux must emit the same
+  bytes / surface text; a step that must change one bumps per fast-builds-p2.md rules.
+- Timings JSON 0.2 additive (`cx.*`), bench JSON `/1` additive (`frontend`). Compiler minor per phase end; cutover = 0.5.0.
+
+## Security review points
+
+- Untrusted source (P3.1-P3.4): size bound before lex (= C++ `source_size_limit`, u32), token count <= bytes + 1,
+  node / extra counts checked before u32 narrowing, depth caps + error limit + borrow budget = C++. No recursion
+  without a depth counter. Crux bounds checks -> panic = abort (DoS only).
+- FFI: every (ptr, len) bounded on entry; opaque handles freed once (double free / forged handle refused); ABI
+  version handshake; no retained host pointers.
+- Summaries / cache: only C++ reads files (MAC before parse); Crux re-bounds the facts it gets (counts <= bytes / 5,
+  ascending ids).
+- Tests: one per mitigation (oversize, deep nesting, count overflow, forged handle, ABI mismatch). Fuzz diff under ASan (Crux
+  lib `--sanitize=address` + C++ ASan). Review at P3.3 (summary facts in / out) and P3.7 (whole seam).
+
+## File map
+
+- Seams: `src/main.cpp:534-718` (flags: `--frontend=`), `:1188` summary_read, `:1198` load, `:1245` check, `:1275`
+  borrow, `:1294` async_transform, `:1539` partition; `src/parser.cpp:253` / `:406` lex, `:4729` parse;
+  `src/modules.cpp:49` lex_and_parse (`:215` prefetch, `:850` serial), `:1264-1285` load_program;
+  `src/checker.cpp:5114` Checker, `:18293` Phases, `:23191` run_phases; `src/borrowing.cpp:8269` check_borrows;
+  `src/crux.hpp:25-43` Diagnostic, `:2161` Program, `:2400` BodySkips.
+- Build: `CMakeLists.txt:374` (C++ `crux_frontend`, name taken -> Crux lib = `cxfront`), `:391-392`, `:413-424`.
+- New: `compiler/{crux.toml, src/lib.cx, src/abi.cx, src/syntax/, src/names/, src/types/, src/check/, src/borrow/,
+  src/diag/, src/util/}`; `src/frontend_cx/{bridge.hpp, host.cpp, tokens.cpp, ast_import.cpp, program_import.cpp}`;
+  `src/frontend_dump.cpp`; `scripts/frontend_diff.py`; `tests/frontend_diff/pending.txt`; `tests/test_frontend_cx.py`.
+
+## Steps
+
+All [O]: each ports judgement-heavy code. [S] candidates = `pending.txt` cleanups the lead splits out.
+
+Phase P3a:
+- P3.0 [O] Skeleton. (1) Quiet rerun of Profile -> JSON committed. (2) `compiler/` package + `abi.cx`
+  + `cxf_version` / `cxf_selftest`. (3) CMake `cruxc0` -> `cxfront` -> `cruxc`, `CRUX_FRONTEND_CX`. (4) `--frontend=` +
+  `CRUX_FRONTEND` (crux passes it through), frontend id in identity. (5) `frontend_diff.py` corpus collector +
+  `pending.txt` + ctest. (6) Cost rows (lib cold build Debug / Release, noop / one-body <= 1.02x, exe size).
+  (7) 8 pool threads call `cxf_selftest` (TSan G10 case); panic -> crash report test. Check: `test_frontend_cx.py`
+  (handshake, threads, panic, ABI mismatch), G1 G2 G10, rows recorded.
+- P3.1 [O] Lexer. (1) fmt-cx lexer -> `syntax/lex.cx` SoA, no per-token allocation, optional trivia, holes. (2) Error codes /
+  spans / order == C++ (UTF-8, size bound). (3) Lazy-body tokens (`BodySkips`). (4) `cxf_lex` + `tokens.cpp`
+  hybrid hook. (5) `tokens` dump both sides + diff mode. (6) Fuzz stage `lex`. Check: tokens identical on the whole corpus +
+  100k + Vortex; G2 / G3 / G4 under `CRUX_FRONTEND=crux` green; fuzz 0 mismatch; lex >= 250 MB/s/thread.
+- P3.2 [O] Parser + AST arena. (1) `ast.cx` layout. (2) Declarations, types, annotations, target predicates, tests. (3)
+  Statements + expressions (precedence, generic `<`, closures, match, interpolation). (4) Recovery, error limit, depth
+  caps, lazy bodies. (5) `ast` dump C++ (`frontend_dump.cpp`) + Crux. (6) `ast_import.cpp` hybrid. (7) Fuzz stage
+  `parse`. Check: AST + parse diags identical on corpus / 100k / Vortex; whole suite crux mode; parse >= 100 MB/s;
+  AST RSS <= 10x source.
+- P3.3 [O] Modules + resolver + interner. (1) Interner + merge / remap. (2) Loader walk over `CxfHost` I/O: source plan,
+  packages, re-exports, cycles, prefetch waves (b3 scheme). (3) Declare + imports / aliases / visibility + scope
+  tables. (4) `resolve` dump vs `ResolutionIndex`. (5) Summary facts in / out, lazy bodies; `<slot>/summaries`
+  bytes identical. (6) E01xx diags identical. Check: resolve + summaries diff 0; `incremental_fuzz.py` both
+  frontends green; load + resolve <= 20 ms (100k); security review (summary facts).
+- P3.4a [O] Checker 1 (shadow). c1 type table + Phases prepare..layouts (`src/checker.cpp:19171-20253`, `:22672`);
+  c2 literals / numerics / operators / casts / let / assign / if / while / for / ranges (spec section 5, 7); c3 structs /
+  enums / match / patterns / destructure / optionals / defer (section 7, 9); c4 fails / try / wrap + text / bytes / arrays /
+  views / interpolation (section 8, 10). `types` dump (Expr type, link_name, instance_call). Check per slice: diags JSON
+  + types identical on in-area cases; `unsupported` trend recorded; phase end P3a (gates, phase_bench, bump).
+
+Phase P3b:
+- P3.4b [O] Checker 2. c5 generics / interfaces / conformances / bounds / instance requests (`:7810-8527`,
+  `:22297-22948`); c6 closures / dyn / fn pointers (`:7374-7674`, `:8812-9217`, `:9560-10104`); c7 const fn /
+  reflect / embed / constants / statics (section 13; `:17286-18024`). Check: as P3.4a.
+- P3.4c [O] Checker 3. c8 C interop / unsafe / raw / pointers / atomics / layout annotations (section 14-15;
+  `:18351-18611`, `:10540-10938`, `:12375-12705`); c9 async / gen + SIMD / arch / fast-math / target features
+  (section 12, App. A; `:13052-13312`, `:11515-11872`, `:5218-5516`); c10 lints / doc-check / surface text (`interface_surface_hash`
+  identical) + parallel bodies (D-P3.16). Check: whole-corpus diags identical, `unsupported` 0, check >= 60
+  MB/s/thread, parallel == serial (order).
+- P3.5 [O] Borrow checker. CFG (`borrow/cfg.cx`), dense places / loans, bitset liveness, transfer, moves / init,
+  E02xx text, work units (D-P3.11). Check: E02xx identical on corpus + borrow-model seeds + `borrow_diff.py`;
+  `unsupported` 0; borrow >= 100 MB/s/thread; Vortex borrow >= 4x.
+- P3.6 [O] Lowering handoff. `program_import.cpp`: declarations eager, bodies lazily per CGU on the pool; async_transform /
+  instances / partition unchanged. Check: G5 `ir_snapshot` identical with `CRUX_FRONTEND=crux`; G3 + G4 crux mode;
+  rehydrate <= 15% of cold wall; cold 100k <= 0.6x, one-body <= 1.0x.
+- P3.7 [O] Cutover. Default flip (D-P3.17); fmt-cx on compiler lexer; `cxf_recheck` + LSP row (D-P3.14); gates: 100k >=
+  20 MB/s/thread Win + Linux, Vortex >= 9, RSS <= 30x; security review (whole seam); phase_bench; 0.5.0; ROADMAP S2
+  tick + sign-off checklist.
+
+## Verification
+
+- Per commit: targeted ctest + fast tier. Step end: full Debug on tip, `frontend-diff-full`, G2 / G3 / G4 under
+  `CRUX_FRONTEND=crux` (from P3.1), fuzz diff replay, paired perf row (CPU, 1 thread) vs C++ stage.
+- New guards shown failing on old code (stale `pending.txt` entry, injected token / AST / diag mutation).
+- Phase ends: gates, security review points above, phase_bench record, `PERFORMANCE.md` rows.
+- User sign-off (P3.7): gen 100k + vortex; `crux build --timings` both frontends (stage ms, diags identical);
+  edit one body -> one-body <= C++ path; open a file in the editor and edit it -> diagnostics latency row.
+
+## Port queue
+
+| Feature | Commit | Spec | Owning step | State |
+|---|---|---|---|---|
+
+## Notes
+
+(Each step adds its measured result + implementation notes.)
