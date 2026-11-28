@@ -2690,3 +2690,13 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: E0002 nesting tested only with a lowered stack (CRUX_INTERNAL_STACK_SIZE); no fixture at the default limit | tests/test_frontend_cx.py.
 - gap: unreachable-by-fixture messages (incomplete text / byte string escape, single-line empty raw, char / byte not UTF-8: validate() rejects first) have no parity fixture | tests/frontend_diff/lex/.
 - skipped: token dump has no versioned `crux-tokens-1` header (internal, both sides same exe) | src/parser.cpp dump_tokens.
+## T2 gate speed (`gate-speed`, fast mode)
+- gap: `.githooks/pre-push` still runs G2-style ctest at `-j 4` (shares the host with lanes; not moved to -Jobs) | .githooks/pre-push.
+- gap: conformance-smoke shards uneven (contended 50 / 119 / 32 s); split is by name, not cost | tests/ctest_shard.py.
+- gap: test_vendor_intrinsics_every_row (461 s) makes conformance-5 / ir-sink-equivalence-5 the suite poles (1027 / 907 s vs ~400); split by measured cost (run_parallel `slow:` lines) | tests/ctest_shard.py.
+- bug: lsp-incremental + lsp-incremental-full `FAIL shapes root lib bound back` under a 100%-busy host (G3 run 1); passes alone and in run 2 = load-dependent race, pre-existing | tests/test_lsp_incremental.py run_shapes, src/lsp.
+- bug (main d1e34801, not T2): 5 conformance tests fail alone, deterministic (generic_type_impls / _destructors / _method_cache CGUs (3, 0) != (2, 0); interface_is1_a7_review_fixes; std_alloc_ref_heap_path_has_no_indirect_call); likely D1101 8f2fe849 | src/checker.cpp.
+- gap: fmt-cx-render (~150 s, 4 workers) is now the G2 pole; shard it or trim its fuzz count | tests/test_fmt_cx.py.
+- gap: heavy-gate slot covers G3 + full G8 only; G4 / G10 (WSL) and phase_end stages take no slot | scripts/heavy_gate_lock.ps1.
+- gap: no quiet-host G2 / G3 wall measured (host at 90-100% CPU all session); numbers in gate-speed-t1.md `### T2` are CONTENDED | docs/architecture/gate-speed-t1.md.
+- skipped: reviewer pass (fast mode).

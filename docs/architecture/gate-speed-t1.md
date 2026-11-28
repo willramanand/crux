@@ -490,3 +490,55 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   232 tests OK (4 skipped), 69 s alone / 67 s beside lsp-incremental-full; `lsp-incremental-full` 300
   sequences, 1385 edits, 1059 root rechecks, 0 failures, 147 s alone / 166 s paired. Both far under ctest
   TIMEOUT; no scaling bug -> no fix. Load arriving mid-run stays unseen (D337 residual).
+
+### T2 (branch gate-speed) - parallel G3, parallel tidy, perf tier split (D-T2.1-D-T2.8)
+User 2026-11-28: "gates are stalling work completely". Same tests, same checks; only scheduling changed.
+Host 32 logical CPUs, 90-100% busy from other lanes all session -> every "after" number is CONTENDED (a quiet
+host can only be faster). Before numbers come from earlier lane logs.
+
+| Gate | Before | After (CONTENDED) | Change |
+|---|---|---|---|
+| G8 full tidy (133 files) | 1555-1759 s wall (serial) | 572 s wall, 16 jobs (-65%) | D-T2.1 |
+| G3 full ctest, wall | 5106 s (167 tests, serial; `gates-p2-b4s2`) | 3066 s at -j 8, COST hints, fresh cost history (-40%); 4480 s before COST hints | D-T2.2, D-T2.7 |
+| G3 test time (sum) | 5106 s | 12624 s (4.1x overlap on a host already at 100%) | |
+| G2 fast ctest | 452 s wall at -j 4, test sum 1807 s (`gates-p2-b8`, host then quieter) | 468 / 548 / 666 s at -j 8 (147 tests; 100+ other-lane python procs, CPU utility 75-137%): no gain measurable contended | D-T2.3 |
+| G2 poles | manual-doctest 126 s, conformance-smoke (one test each) | doctest shards 51-107 s, smoke shards 32-119 s (10 tests -j 8: 180 s wall) | D-T2.3 |
+
+G2 note: quiet-host G2 / G3 (targets <= 4 / <= 25 min) not measured - no quiet window all session; owed (debt row).
+G3 runs in this step: both red only on 5 deterministic conformance tests that also fail alone on main d1e34801
+(test_generic_type_impls / _destructors / _method_cache: CGUs (3, 0) != (2, 0); test_interface_is1_a7_review_fixes;
+test_std_alloc_ref_heap_path_has_no_indirect_call) - in conformance-0/1/3/4 + ir-sink-equivalence-0/3/5/6; src
+is unchanged on this branch, likely D1101 (8f2fe849). Run 1 also: conformance-5 Timeout at the 1500 s default
+(-> D-T2.8) and lsp-incremental + lsp-incremental-full `FAIL shapes root lib bound back` (passes alone and in
+run 2: a load-dependent race, pre-existing, debt row).
+
+- D-T2.1 `check_cpp.py --jobs` / `CRUX_TIDY_JOBS` (default max(1, cpu/2)): files largest first on a thread pool,
+  each file's tidy output captured and printed whole in start order; every failing file named, gate red.
+  `tests/test_check_cpp.py` pins serial + parallel failure naming, order, env parsing.
+- D-T2.2 G3 = `ctest -j <Jobs>` (default cpu/4 = 8; `-Jobs`, `CRUX_GATE_JOBS`; `-Jobs 1` = old serial).
+  Long suites sharded through `tests/ctest_shard.py` (`CRUX_TEST_SHARD=i/n`, sorted names, i::n):
+  ir-sink-equivalence-0..7 and conformance-0..5, each shard 2 workers + PROCESSORS 2. Own-pool tests declare
+  a PROCESSORS 4 weight (borrow-diff / borrow-model / fmt-cx-*) but keep their main pool sizes: a first cut capped fmt-cx at 4 workers (CRUX_TEST_JOBS, default still all CPUs) and borrow-model at 4 -> fmt-cx-layout 55 -> 205 s, reverted. No RESOURCE_LOCK / RUN_SERIAL:
+  each test has its own work dir; vendor cache is content-addressed (mkstemp + os.replace). Vendor tests stay
+  in G3, run under -j, never skipped.
+- D-T2.3 G2: manual-doctest-0..3 (chapters dealt by doctest count, round robin), conformance-smoke-0..2,
+  `-j <Jobs>`. `ctest-shards` (fast) proves every name / chapter lands in exactly one shard.
+- D-T2.4 hang guards, semantics unchanged: test_std_thread_start run guard 60*SCALE (was 10*SCALE),
+  test_aggregate_scratch_reuse build guard 40*SCALE (was 20*SCALE). No test moved to perf-target: the other
+  ratio tests in conformance already compare CPU time, not wall.
+- D-T2.5 heavy-gate slots (`scripts/heavy_gate_lock.ps1`): G3 and full G8 (no -TidySince) hold one slot under
+  `C:\repos\tmp\gate-locks` (CRUX_GATE_LOCK_DIR); default 1 slot, `-HeavySlots` / CRUX_HEAVY_GATE_SLOTS 2.
+  Waiter prints one line; after `-HeavyWaitMin` (default 90) it runs anyway, counts say CONTENDED. Lock = open
+  exclusive file handle -> a killed holder frees the slot. G3 starts last in the concurrent group so a wait
+  never delays G12 / G4. ctest `heavy-gate-lock` (fast) pins serialize / overlap / timeout / stale.
+- D-T2.6 phase_end.ps1 stage T4 runs `ctest -L perf-target` (Win + Linux Release) report only: a red target
+  prints FAIL + a "perf targets red" line, not in the verdict (frontend-scaling is known red, D-P2.14).
+  Before T2 nothing ran the perf-target tier.
+- D-T2.7 COST hints (CMakeLists `crux_test_costs`): a fresh worktree build has no CTestCostData, so ctest
+  started the suites in test-number order and borrow-diff-slow (870 s) ran alone at the tail; with hints it
+  starts first (run 2: the long tests finish in the first 16 results). History overrides them after a run.
+- D-T2.8 conformance-* / ir-sink-equivalence-* TIMEOUT 3000 (was the 1500 default). Outer hang bound only;
+  each test keeps its own SCALE-d guard.
+- Shard balance data: run_parallel prints the ten slowest batches. Pole = test_vendor_intrinsics_every_row
+  (461 s alone; conformance-5 1027 s vs 400-550 s for the rest). Debt row: cost-balanced split.
+- Debt: hardening-debt.md `## T2 gate speed`.
