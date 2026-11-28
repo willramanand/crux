@@ -333,7 +333,12 @@ fn main(): i32 {
         return 1;
     }
     let label = $"p={p.x} {{x}} \\u{41}{p.y,4:x}";
-    let total = p.size() + helper() + BASE;
+    let k = 1;
+    let twice = fn(x: i32): i32 => x * 2;
+    let boxed = new fn [move k](x: i32): i32 {
+        return x + k;
+    };
+    let total = p.size() + helper() + BASE + twice(0);
     return total - 7;
 }
 

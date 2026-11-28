@@ -117,6 +117,10 @@ pub ref struct G {
     conds: ArrayList<u32>;
     /// H5.4 k_condition_block nodes (Module::condition_blocks), inner first.
     cond_blocks: ArrayList<u32>;
+    /// C++ `closures`: each `$closure<N>` Function node at index N (0 until it finishes).
+    closures: ArrayList<u32>;
+    /// C++ `enclosing_generics`: the current signature's GenericParam nodes.
+    enclosing: ArrayList<u32>;
     /// C++ `builtins`: the `@ns::name` stack not attached yet (k_annotation ids) + each one's
     /// registry bits (host predicate mode 2); `fn_notes` = the ones the next fn node takes.
     builtins: ArrayList<u32>;
@@ -175,6 +179,8 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         owner_names: ArrayList<u32>.new(),
         conds: ArrayList<u32>.new(),
         cond_blocks: ArrayList<u32>.new(),
+        closures: ArrayList<u32>.new(),
+        enclosing: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
         builtin_bits: ArrayList<u32>.new(),
         fn_notes: ArrayList<u32>.new(),
@@ -1609,6 +1615,8 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         owner_names: ArrayList<u32>.new(),
         conds: ArrayList<u32>.new(),
         cond_blocks: ArrayList<u32>.new(),
+        closures: ArrayList<u32>.new(),
+        enclosing: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
         builtin_bits: ArrayList<u32>.new(),
         fn_notes: ArrayList<u32>.new(),
@@ -1624,7 +1632,8 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         ok(v) => v,
         err(e) => 0,
     };
-    if (value == 0 || peek_kind(&mut h) != lex::end) {
+    // A closure in a hole: C++ `Parser inner` drops it from the module; the C++ parser decides.
+    if (value == 0 || peek_kind(&mut h) != lex::end || h.closures.len() != 0) {
         return 0;
     }
     return value;
@@ -1986,10 +1995,6 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
         return ok(id);
     }
     if (tok(g, t, "new")) {
-        if (at(g, "fn")) {
-            // `new fn [..](..) { .. }` (a boxed closure): not ported yet.
-            return err(bail(g));
-        }
         var segments: usize = 0;
         let name = try path(g, &mut segments);
         let value = expr_node(g, e_name, start, start, name);
@@ -2158,13 +2163,142 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
     return err(bail(g));
 }
 
+/// Whether `names` holds string `id`.
+fn holds(names: &ArrayList<u32>, id: u32): bool {
+    for (var i: usize = 0; i < (*names).len(); i += 1) {
+        if ((*names)[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// C++ `closure_literal` after `fn` (token `t`): the literal lifts to a private module fn
+/// `$closure<N>` (`closures`); the expression is a Name of it. Every error: C++ reports.
+fn closure_literal(g: &mut G, t: usize): u32 fails Stop {
+    var moves = ArrayList<u32>.new();
+    if (eat(g, "[")) {
+        while (at(g, "]") == false) {
+            if (eat(g, "move") == false) {
+                return err(bail(g));
+            }
+            let word = try identifier(g);
+            let id = str_at(g, word);
+            if (holds(&g.locals, id) == false || holds(&moves, id)) {
+                return err(bail(g));
+            }
+            moves.push(id);
+            if (eat(g, ",") == false) {
+                break;
+            }
+        }
+        discard try need(g, "]");
+    }
+    if (at(g, "(") == false) {
+        return err(bail(g));
+    }
+    let number = g.closures.len();
+    g.closures.push(0);
+    buf_clear(g);
+    buf_text(g, "$closure");
+    buf_number(g, number as u64);
+    let name = buf_done(g);
+    let start = start_at(g, t);
+    var h = head_new(start);
+    h.name = name;
+    var outer = ArrayList<u32>.new();
+    outer.extend_from_slice(g.locals.as_slice());
+    var saved_types = ArrayList<u32>.new();
+    saved_types.extend_from_slice(g.tparams.as_slice());
+    var outer_generics = ArrayList<u32>.new();
+    outer_generics.extend_from_slice(g.enclosing.as_slice());
+    let first_token = g.pos;
+    try signature(g, &mut h, true);
+    if (h.generics_to != h.generics_from) {
+        return err(bail(g));
+    }
+    if (h.params_to > h.params_from) {
+        let last = g.list[h.params_to - 1];
+        if (get(g, last, CxfTag.params) != 0) {
+            return err(bail(g));
+        }
+    }
+    g.tparams.clear();
+    g.tparams.extend_from_slice(saved_types.as_slice());
+    g.enclosing.clear();
+    g.enclosing.extend_from_slice(outer_generics.as_slice());
+    for (var i = h.params_from; i < h.params_to; i += 1) {
+        let p = g.list[i];
+        let pn = text_of(g, p);
+        if (holds(&moves, pn)) {
+            return err(bail(g));
+        }
+        g.locals.push(pn);
+    }
+    var body: u32 = 0;
+    var expression_form = false;
+    if (at(g, "=>")) {
+        body = try expression_body(g, &mut h, true);
+        expression_form = true;
+    } else if (at(g, "{")) {
+        body = try block(g);
+    } else {
+        return err(bail(g));
+    }
+    g.locals.clear();
+    g.locals.extend_from_slice(outer.as_slice());
+    // d3 slice 7 (D755): naming an enclosing type parameter makes the literal generic over all.
+    var adopt = false;
+    for (var i = first_token; i < g.pos && adopt == false && outer_generics.len() != 0; i += 1) {
+        if (kind_at(g, i) == lex::word) {
+            let word = str_at(g, i);
+            for (var k: usize = 0; k < outer_generics.len(); k += 1) {
+                let gp = outer_generics[k];
+                if (text_of(g, gp) == word) {
+                    adopt = true;
+                }
+            }
+        }
+    }
+    h.end = end_of(g, body);
+    let f = function_node(g, &mut h, body);
+    if (adopt) {
+        for (var k: usize = 0; k < outer_generics.len(); k += 1) {
+            let gp = outer_generics[k];
+            let copy = (*g.a).copy(gp);
+            add(g, f, CxfTag.generics, copy);
+        }
+    }
+    add_flag(g, f, CxfTag.expression_body, expression_form);
+    add(g, f, CxfTag.closure, 1);
+    add_all(g, f, CxfTag.closure_outer, &outer);
+    add_all(g, f, CxfTag.closure_moves, &moves);
+    g.closures[number] = f;
+    return ok(expr_node(g, e_name, start, h.end, name));
+}
+
 /// C++ `expr`.
 fn expr(g: &mut G, lowest: u32, named_initializer: bool, statement_match: bool): u32 fails Stop {
     discard try enter(g);
     let t = take(g);
     if (tok(g, t, "fn")) {
-        // A closure literal: not ported yet.
-        return err(bail(g));
+        let closure = try closure_literal(g, t);
+        if (lowest <= 13 && at(g, "(")) {
+            return err(bail(g));
+        }
+        leave(g);
+        return ok(closure);
+    }
+    if (tok(g, t, "new") && at(g, "fn")) {
+        // R4d d4 slice 3 (D753): `new fn [move x](..) { .. }` boxes the closure's env.
+        let keyword = take(g);
+        let closure = try closure_literal(g, keyword);
+        let ns = start_at(g, t);
+        let ne = end_of(g, closure);
+        let boxed = expr_node(g, e_new, ns, ne, 0);
+        add(g, boxed, CxfTag.args, closure);
+        leave(g);
+        return ok(boxed);
     }
     if (tok(g, t, "@") && at(g, "build") == false) {
         return err(bail(g));
@@ -3111,6 +3245,7 @@ struct Mark {
     hidden_loops: usize;
     hidden_destructures: usize;
     cond_blocks: usize;
+    closures: usize;
     flags: u32;
 }
 
@@ -3121,14 +3256,14 @@ fn flag_bits(g: &mut G): u32 {
 
 fn body_mark(g: &mut G): Mark {
     let bits = flag_bits(g);
-    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, cond_blocks: g.cond_blocks.len(), flags: bits };
+    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, cond_blocks: g.cond_blocks.len(), closures: g.closures.len(), flags: bits };
 }
 
 /// C++ `body_unchanged` (closures / embeds / conditions / diagnostics cannot change here: any of
 /// them stops the parse).
 fn body_unchanged(g: &mut G, m: Mark): bool {
     if (g.hidden_loops != m.hidden_loops || g.hidden_destructures != m.hidden_destructures ||
-        g.cond_blocks.len() != m.cond_blocks || flag_bits(g) != m.flags) {
+        g.cond_blocks.len() != m.cond_blocks || g.closures.len() != m.closures || flag_bits(g) != m.flags) {
         return false;
     }
     for (var k = m.pos; k < g.pos && k < count(g); k += 1) {
@@ -3271,6 +3406,11 @@ fn signature(g: &mut G, h: &mut Head, closure: bool) fails Stop {
     h.generics_from = g.list.len();
     discard try generic_params(g);
     h.generics_to = g.list.len();
+    g.enclosing.clear();
+    for (var i = h.generics_from; i < h.generics_to; i += 1) {
+        let p = g.list[i];
+        g.enclosing.push(p);
+    }
     g.tparams.clear();
     for (var i = h.generics_from; i < h.generics_to; i += 1) {
         let p = g.list[i];
@@ -3446,7 +3586,7 @@ fn empty_block(g: &mut G, start: usize, end: usize): u32 {
 }
 
 /// C++ `expression_body` (after the signature, at `=>`).
-fn expression_body(g: &mut G, h: &mut Head): u32 fails Stop {
+fn expression_body(g: &mut G, h: &mut Head, closure: bool): u32 fails Stop {
     let arrow = try need(g, "=>");
     if (at(g, "{")) {
         return err(bail(g));
@@ -3458,8 +3598,12 @@ fn expression_body(g: &mut G, h: &mut Head): u32 fails Stop {
     }
     let start = peek_start(g);
     let value = try expr(g, 1, true, false);
-    let close = try need(g, ";");
-    let end = end_at(g, close);
+    // A closure's `=> e` ends with the expression (the enclosing statement owns the `;`).
+    var end = end_of(g, value);
+    if (closure == false) {
+        let close = try need(g, ";");
+        end = end_at(g, close);
+    }
     var kind = s_return;
     if (plain_void) {
         kind = s_expression;
@@ -4075,7 +4219,7 @@ fn function_declaration(g: &mut G, m: &mut Lists, h: &mut Head, written_unsafe: 
             body = empty_block(g, lazy_start, lazy_end);
             portable_body = true;
         } else if (at(g, "=>")) {
-            body = try expression_body(g, h);
+            body = try expression_body(g, h, false);
             expression_form = true;
         } else {
             let mark = body_mark(g);
@@ -5359,6 +5503,11 @@ fn module_file(g: &mut G): u32 fails Stop {
             gate(g, &m.associated_definitions, before.associated_definitions);
             gate(g, &m.static_asserts, before.static_asserts);
         }
+    }
+    // R4d d3 slice 4: closures in literal order (`closures` is indexed by N).
+    for (var i: usize = 0; i < g.closures.len(); i += 1) {
+        let c = g.closures[i];
+        m.functions.push(c);
     }
     if (g.range_value_used) {
         let path_id = intern(g, "std.ops.Range");
